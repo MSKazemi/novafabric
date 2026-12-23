@@ -3296,6 +3296,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "flag": "--advisory-snapshot"
       },
       {
+        "key": "troubleshoot",
+        "label": "--troubleshoot",
+        "type": "toggle",
+        "hint": "Guided offline check (experimental): storage, the serve extra, a local `nova serve` on its default port and the seal config, each with what is known and the next step. Prints no paths, values or error text. Exits 1 on any FAILED.",
+        "flag": "--troubleshoot"
+      },
+      {
         "key": "server-config",
         "label": "--server-config",
         "type": "text",
@@ -15757,6 +15764,20 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "hint": "Collect only *.log files modified within this many hours (from NOVAFABRIC_LOG_DIR or $NOVAFABRIC_HOME/logs); recorded in the manifest.",
         "flag": "--log-window-hours",
         "defaultValue": "24"
+      },
+      {
+        "key": "dry-run",
+        "label": "--dry-run",
+        "type": "toggle",
+        "hint": "List the files a bundle would hold, then stop. Writes no archive.",
+        "flag": "--dry-run"
+      },
+      {
+        "key": "confirm",
+        "label": "--confirm",
+        "type": "toggle",
+        "hint": "List the files, then ask before writing the archive (default answer: no).",
+        "flag": "--confirm"
       }
     ],
     "docsPath": "/docs/cli-reference/",
