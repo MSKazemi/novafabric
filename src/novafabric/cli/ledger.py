@@ -32,7 +32,6 @@ from novafabric.compliance.export._seal_guard import StrictCoverageError, refuse
 from novafabric.evidence.signing import LocalSigner, verify_with_pem
 from novafabric.trust.ledger._anchor import (
     NotCurrentKeyError,
-    UnsignedAttestationLineError,
     anchor_capsule,
     attestation_stream_bytes,
     discover_jsonl_streams,
@@ -120,7 +119,8 @@ def ledger_anchor_cmd(
             help=(
                 "Operator-held root public key (PEM) the attestation lines are checked "
                 "against; --key must then be the current key. Without it the anchoring "
-                "key is the root, which accepts a self-made chain."
+                "key is the root, which accepts a self-made chain. Required with "
+                "--rotate-from."
             ),
         ),
     ] = None,
@@ -130,8 +130,8 @@ def ledger_anchor_cmd(
             "--rotate-from",
             help=(
                 "Rotate this capsule's ledger key: the PEM ed25519 private key that is "
-                "current now. It signs a rotation line, then --key anchors. From the "
-                "second rotation on, pass --root-pubkey too."
+                "current now. It signs a rotation line, then --key anchors. Needs "
+                "--root-pubkey, the ledger's first public key."
             ),
         ),
     ] = None,
@@ -158,9 +158,17 @@ def ledger_anchor_cmd(
     Examples:
       nova ledger anchor ./run --key ed25519.pem --node-id n1 --epoch 0
       nova ledger anchor ./run --key k.pem --agent-id a --principal alice@x
-      nova ledger anchor ./run --key new.pem --rotate-from old.pem
+      nova ledger anchor ./run --key new.pem --rotate-from old.pem --root-pubkey first.pub
     """
     capsule_dir = _resolve_capsule(capsule)
+    if rotate_from is not None and root_pubkey is None:
+        # Without it a wrong --rotate-from key is accepted on a capsule with no lines.
+        console.print(
+            "[red]✗[/red] --rotate-from needs --root-pubkey: the first public key of this "
+            "capsule's ledger, kept outside the capsule. Nothing was written.",
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=1)
     try:
         # A checkpoint is a signature over the capsule's streams; a broken seal exits 2.
         refuse_uncovered(capsule_dir, attesting=True)
@@ -185,7 +193,7 @@ def ledger_anchor_cmd(
 
     rotated: bool | None = None
     try:
-        if outgoing is not None:
+        if outgoing is not None and root_pem is not None:  # refused above without a root
             rotated = rotate_key(
                 capsule_dir, outgoing, signer.public_pem, root_public_pem=root_pem
             )
@@ -197,7 +205,6 @@ def ledger_anchor_cmd(
                 )
             else:
                 console.print("[green]✓[/green] Rotation already recorded")
-            root_pem = root_pem if root_pem is not None else outgoing.public_pem
         record = anchor_capsule(
             capsule_dir,
             signer,
@@ -209,13 +216,6 @@ def ledger_anchor_cmd(
         )
     except ValueError as exc:  # sealed files, a refused line or a key that may not sign
         console.print(f"[red]✗[/red] {safe(exc)}", soft_wrap=True)
-        if outgoing is not None and root_pubkey is None:
-            if isinstance(exc, UnsignedAttestationLineError):
-                console.print(
-                    "Without --root-pubkey the --rotate-from key is taken as the root, "
-                    "which holds only for the first rotation: pass --root-pubkey.",
-                    soft_wrap=True,
-                )
         if rotated:
             console.print("The rotation line is recorded; run the same command again.")
         raise typer.Exit(code=1) from exc

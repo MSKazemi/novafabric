@@ -81,7 +81,7 @@ def test_rotate_then_verify_from_the_root(tmp_path: Path) -> None:
     (old, old_pub), (new, new_pub) = _keys(tmp_path, "old", "new")
     capsule = _anchored(tmp_path, old)
 
-    code, output = _rotate(capsule, old, new)
+    code, output = _rotate(capsule, old, new, "--root-pubkey", old_pub)
 
     assert code == 0, output
     assert "Rotation line appended" in output
@@ -100,7 +100,7 @@ def test_rotate_then_verify_from_the_root(tmp_path: Path) -> None:
 def test_after_a_rotation_only_the_new_key_signs(tmp_path: Path) -> None:
     (old, old_pub), (new, new_pub) = _keys(tmp_path, "old", "new")
     capsule = _anchored(tmp_path, old)
-    assert _rotate(capsule, old, new)[0] == 0
+    assert _rotate(capsule, old, new, "--root-pubkey", old_pub)[0] == 0
     code, output = _attest_anchor(capsule, new, tmp_path, "--root-pubkey", old_pub)
     assert code == 0, output
     before = _state(capsule)
@@ -119,7 +119,7 @@ def test_after_a_rotation_only_the_new_key_signs(tmp_path: Path) -> None:
 def test_without_a_root_a_retired_key_anchors_with_a_warning(tmp_path: Path) -> None:
     (old, old_pub), (new, _new_pub) = _keys(tmp_path, "old", "new")
     capsule = _anchored(tmp_path, old)
-    assert _rotate(capsule, old, new)[0] == 0
+    assert _rotate(capsule, old, new, "--root-pubkey", old_pub)[0] == 0
 
     result = runner.invoke(app, ["ledger", "anchor", str(capsule), "--key", old])
 
@@ -128,19 +128,18 @@ def test_without_a_root_a_retired_key_anchors_with_a_warning(tmp_path: Path) -> 
     assert _verify(capsule, "--root-pubkey", old_pub)[0] == 6
 
 
-def test_a_second_rotation_needs_the_root(tmp_path: Path) -> None:
+def test_every_rotation_needs_the_root(tmp_path: Path) -> None:
     (a, a_pub), (b, _b_pub), (c, c_pub) = _keys(tmp_path, "a", "b", "c")
     capsule = _anchored(tmp_path, a)
-    assert _rotate(capsule, a, b)[0] == 0
-    before = _state(capsule)
 
-    code, output = _rotate(capsule, b, c)
-
-    assert code == 1, output
-    assert "pass --root-pubkey" in output
-    assert _state(capsule) == before
-    code, output = _rotate(capsule, b, c, "--root-pubkey", a_pub)
-    assert code == 0, output
+    for old, new in ((a, b), (b, c)):
+        before = _state(capsule)
+        code, output = _rotate(capsule, old, new)
+        assert code == 1, output
+        assert "needs --root-pubkey" in output
+        assert _state(capsule) == before
+        code, output = _rotate(capsule, old, new, "--root-pubkey", a_pub)
+        assert code == 0, output
     assert _verify(capsule, "--root-pubkey", a_pub, "--pubkey", c_pub)[0] == 0
 
 
@@ -157,8 +156,8 @@ def test_a_refused_rotation_leaves_the_capsule_as_it_was(why: str, tmp_path: Pat
         "not-current": (other, new, "--root-pubkey", old_pub),
         "wrong-root": (old, new, "--root-pubkey", other_pub),
         "empty-root": (old, new, "--root-pubkey", str(empty)),
-        "same-key": (old, old),
-        "not-a-key": (old_pub, new),
+        "same-key": (old, old, "--root-pubkey", old_pub),
+        "not-a-key": (old_pub, new, "--root-pubkey", old_pub),
     }[why]
 
     code, output = _rotate(capsule, *args)
@@ -194,11 +193,11 @@ def test_a_rotation_stopped_before_its_anchor_is_completed_by_running_it_again(
 
     with monkeypatch.context() as patched:
         patched.setattr(ledger_cli, "anchor_capsule", _stops)
-        assert _rotate(capsule, old, new)[0] != 0
+        assert _rotate(capsule, old, new, "--root-pubkey", old_pub)[0] != 0
     assert _rotation_lines(capsule) == 1
     assert _verify(capsule, "--root-pubkey", old_pub)[0] == 6  # not anchored yet
 
-    code, output = _rotate(capsule, old, new)
+    code, output = _rotate(capsule, old, new, "--root-pubkey", old_pub)
 
     assert code == 0, output
     assert "already recorded" in output
@@ -234,7 +233,7 @@ def test_verify_refuses_an_unusable_root(what: str, tmp_path: Path) -> None:
 def test_verify_says_tamper_for_a_line_the_current_key_slipped_in(tmp_path: Path) -> None:
     (old, old_pub), (new, _new_pub) = _keys(tmp_path, "old", "new")
     capsule = _anchored(tmp_path, old)
-    assert _rotate(capsule, old, new)[0] == 0
+    assert _rotate(capsule, old, new, "--root-pubkey", old_pub)[0] == 0
     with (capsule / STREAM).open("a") as fh:
         fh.write('{"planted": true}\n')
     _forge_checkpoint(capsule, LocalSigner(Path(new)))  # chains are consistent again
@@ -246,10 +245,10 @@ def test_verify_says_tamper_for_a_line_the_current_key_slipped_in(tmp_path: Path
 
 
 def test_nova_validate_accepts_a_rotation_line(tmp_path: Path) -> None:
-    (old, _old_pub), (new, _new_pub) = _keys(tmp_path, "old", "new")
+    (old, old_pub), (new, _new_pub) = _keys(tmp_path, "old", "new")
     capsule = _anchored(tmp_path, old)
     before = runner.invoke(app, ["validate", str(capsule)])
-    assert _rotate(capsule, old, new)[0] == 0
+    assert _rotate(capsule, old, new, "--root-pubkey", old_pub)[0] == 0
 
     after = runner.invoke(app, ["validate", str(capsule)])
 
@@ -262,14 +261,13 @@ def test_rotating_a_sealed_capsule_warns_and_fails_strict_verify(tmp_path: Path)
     capsule = _captured(tmp_path)
     _seal(capsule, tmp_path)
 
-    result = runner.invoke(
-        app, ["ledger", "anchor", str(capsule), "--key", new, "--rotate-from", old]
-    )
+    rotation = ["--key", new, "--rotate-from", old, "--root-pubkey", old_pub]
+    result = runner.invoke(app, ["ledger", "anchor", str(capsule), *rotation])
 
     assert result.exit_code == 0, result.output
     assert "attestations.jsonl" in result.stderr
     assert "not covered by the seal" in result.stderr
-    assert _rotate(capsule, old, new)[0] == 0  # the same run again is not refused
+    assert _rotate(capsule, old, new, "--root-pubkey", old_pub)[0] == 0  # the same run again is not refused
     assert _verify(capsule, "--root-pubkey", old_pub, "--pubkey", new_pub)[0] == 0
     assert runner.invoke(app, ["verify", str(capsule)]).exit_code == 0
     strict = runner.invoke(
@@ -282,14 +280,14 @@ def test_rotating_a_sealed_capsule_warns_and_fails_strict_verify(tmp_path: Path)
 
 
 def test_a_seal_over_the_attestations_stops_a_rotation(tmp_path: Path) -> None:
-    (old, _old_pub), (new, _new_pub) = _keys(tmp_path, "old", "new")
+    (old, old_pub), (new, _new_pub) = _keys(tmp_path, "old", "new")
     capsule = _captured(tmp_path)
     line = sign_attestation_line({"run_id": capsule.name, "n": 1}, LocalSigner(Path(old)))
     (capsule / STREAM).write_text(json.dumps(line) + "\n")
     _seal(capsule, tmp_path)
     before = _state(capsule)
 
-    code, output = _rotate(capsule, old, new)
+    code, output = _rotate(capsule, old, new, "--root-pubkey", old_pub)
 
     assert code == 1, output
     assert "cannot be rotated" in output

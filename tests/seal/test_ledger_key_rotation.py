@@ -373,7 +373,7 @@ def test_rotate_key_twice_and_verify_from_the_first_root(tmp_path: Path) -> None
     capsule = _anchorable(tmp_path)
     _write(capsule, _line(a))
 
-    assert anchor.rotate_key(capsule, a, b.public_pem) is True
+    assert anchor.rotate_key(capsule, a, b.public_pem, root_public_pem=a.public_pem) is True
     anchor.anchor_capsule(capsule, b, root_public_pem=a.public_pem)
     assert anchor.rotate_key(capsule, b, c.public_pem, root_public_pem=a.public_pem) is True
     anchor.anchor_capsule(capsule, c, root_public_pem=a.public_pem)
@@ -386,10 +386,10 @@ def test_rotate_key_twice_and_verify_from_the_first_root(tmp_path: Path) -> None
 def test_rotate_key_after_a_stopped_run_appends_no_second_line(tmp_path: Path) -> None:
     old, new = _signer(tmp_path, "old"), _signer(tmp_path, "new")
     capsule = _anchorable(tmp_path)
-    assert anchor.rotate_key(capsule, old, new.public_pem) is True
+    assert anchor.rotate_key(capsule, old, new.public_pem, root_public_pem=old.public_pem)
     after_first = _stream(capsule)
 
-    assert anchor.rotate_key(capsule, old, new.public_pem) is False
+    assert not anchor.rotate_key(capsule, old, new.public_pem, root_public_pem=old.public_pem)
 
     assert _stream(capsule) == after_first
 
@@ -399,31 +399,28 @@ def test_rotate_key_on_a_stream_without_a_final_newline(tmp_path: Path) -> None:
     capsule = _anchorable(tmp_path)
     (capsule / anchor.ATTESTATION_STREAM).write_bytes(_serialized(_line(old)).rstrip(b"\n"))
 
-    anchor.rotate_key(capsule, old, new.public_pem)
+    anchor.rotate_key(capsule, old, new.public_pem, root_public_pem=old.public_pem)
 
     assert anchor.verify_attestation_lines(capsule, old.public_pem).current == new.public_pem
 
 
-@pytest.mark.parametrize("why", ["not-current", "same-key", "used-key", "no-root-second-time"])
+@pytest.mark.parametrize("why", ["not-current", "same-key", "used-key", "wrong-root"])
 def test_a_refused_rotation_writes_nothing(why: str, tmp_path: Path) -> None:
     a, b, c = (_signer(tmp_path, n) for n in ("a", "b", "c"))
     capsule = _anchorable(tmp_path)
     _write(capsule, _line(a))
-    anchor.rotate_key(capsule, a, b.public_pem)
+    anchor.rotate_key(capsule, a, b.public_pem, root_public_pem=a.public_pem)
     before = _stream(capsule)
     outgoing, incoming, root = {
         "not-current": (c, b, a),
         "same-key": (b, b, a),
         "used-key": (b, a, a),
-        "no-root-second-time": (b, c, None),
+        "wrong-root": (b, c, c),
     }[why]
 
     with pytest.raises(ValueError):
         anchor.rotate_key(
-            capsule,
-            outgoing,
-            incoming.public_pem,
-            root_public_pem=None if root is None else root.public_pem,
+            capsule, outgoing, incoming.public_pem, root_public_pem=root.public_pem
         )
 
     assert _stream(capsule) == before

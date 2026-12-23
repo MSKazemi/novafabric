@@ -9140,14 +9140,14 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "root-pubkey",
         "label": "--root-pubkey",
         "type": "text",
-        "hint": "Operator-held root public key (PEM) the attestation lines are checked against; --key must then be the current key. Without it the anchoring key is the root, which accepts a self-made chain.",
+        "hint": "Operator-held root public key (PEM) the attestation lines are checked against; --key must then be the current key. Without it the anchoring key is the root, which accepts a self-made chain. Required with --rotate-from.",
         "flag": "--root-pubkey"
       },
       {
         "key": "rotate-from",
         "label": "--rotate-from",
         "type": "text",
-        "hint": "Rotate this capsule's ledger key: the PEM ed25519 private key that is current now. It signs a rotation line, then --key anchors. From the second rotation on, pass --root-pubkey too.",
+        "hint": "Rotate this capsule's ledger key: the PEM ed25519 private key that is current now. It signs a rotation line, then --key anchors. Needs --root-pubkey, the ledger's first public key.",
         "flag": "--rotate-from"
       }
     ],

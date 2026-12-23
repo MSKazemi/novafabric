@@ -14384,7 +14384,7 @@ Options:
 - `--epoch INT` — ratchet epoch of the signing key (default: `0`); `nova ledger verify --observed-epoch` rejects a checkpoint below the epoch you last saw
 - `--agent-id TEXT` / `--principal TEXT` — optional agent identity and principal (OIDC/RBAC subject) bound into the checkpoint
 - `--root-pubkey PEM` — **experimental**. A public key you hold outside the capsule, against which the `attestations.jsonl` lines are checked. A key-rotation line signed by the current key hands over to the incoming key, a later line from the retired key is refused, and `--key` must be the current key. Without the option the `--key` is the root, and a retired key is not refused (a warning on stderr says so when the capsule rotates away from `--key`). A file that cannot be read or holds no Ed25519 public key exits `1`.
-- `--rotate-from PEM` — **experimental**. The private key that is current now: rotate this capsule to `--key`. See [Ledger key rotation](#ledger-key-rotation).
+- `--rotate-from PEM` — **experimental**. The private key that is current now: rotate this capsule to `--key`. Needs `--root-pubkey`. See [Ledger key rotation](#ledger-key-rotation).
 
 **What it refuses (works today).** A sealed capsule whose seal does not cover every file exits
 `1` with `files-not-covered` (a seal that fails verification exits `2`), by the rule of signed
@@ -14419,10 +14419,11 @@ or without `--ledger-pubkey`, because nothing recognises `attestations.jsonl`.
 by the old key, that names the new public key and holds the SHA-256 of every byte of the stream
 before it (`prior_sha256`), then anchors with the new key:
 
+Every rotation needs `--root-pubkey`, the first public key: a capsule without attestation lines
+records no key, so nothing else could tell a wrong `--rotate-from` from the right one.
+
 ```bash
-# first rotation: the old key is the root
-nova ledger anchor ./my-capsule --key new.pem --rotate-from old.pem
-# every later one: name the root
+nova ledger anchor ./my-capsule --key new.pem --rotate-from old.pem --root-pubkey old.pub.pem
 nova ledger anchor ./my-capsule --key newer.pem --rotate-from new.pem --root-pubkey old.pub.pem
 
 nova ledger verify ./my-capsule --root-pubkey old.pub.pem --pubkey newer.pub.pem
@@ -14444,7 +14445,7 @@ as before, and nothing already signed is re-signed. New capsules start with the 
   again. On a sealed capsule, run `nova verify` as well.
 
 **Refusals and failures.** A rotation is refused, with exit `1` and nothing written, when
-`--rotate-from` is not the current key, when `--key` was already used in the capsule, when a line
+`--root-pubkey` is missing, when `--rotate-from` is not the current key, when `--key` was already used in the capsule, when a line
 of the stream is not acceptable, or when the seal covers `attestations.jsonl` or the ledger. A
 rotation line without `prior_sha256` is refused too: earlier releases could write one through the
 library. If a run stops after the line was written and before the checkpoint, run the same command
