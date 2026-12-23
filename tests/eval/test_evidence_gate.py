@@ -177,3 +177,16 @@ def test_cli_says_report_only_and_exits_zero_on_fail(tmp_path: Path) -> None:
     result = CliRunner().invoke(app, [*args, "--direction", "higher-better"])
     assert result.exit_code == 0, result.output
     assert "REPORT ONLY (nothing is blocked): FAIL" in result.output
+
+
+def test_items_scored_on_both_sides_raise_no_unpaired_finding(tmp_path: Path) -> None:
+    base = _experiment(tmp_path, "base", [True] * 30)
+    cand = _experiment(tmp_path, "cand", [True] * 30)
+    assert "item_unpaired" not in _gate(base, cand)[1]
+
+
+def test_an_item_only_one_side_scored_is_not_a_pass(tmp_path: Path) -> None:
+    # The candidate fails ten items the baseline never ran.
+    base = _experiment(tmp_path, "base", [True] * 30)
+    cand = _experiment(tmp_path, "cand", [True] * 30 + [False] * 10)
+    assert _gate(base, cand) == ("UNKNOWN", {"items_differ", "item_unpaired"})

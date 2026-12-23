@@ -188,6 +188,16 @@ def evaluate_evidence_gate(
                 base, cand, metric=metric, p0=p0, p1=p1, alpha=alpha, beta=beta
             )
             significance = comparison.significance
+            # The statistics see paired items only: a failure on an unpaired item is invisible.
+            unpaired = [
+                i.item_id for i in comparison.per_item if i.baseline is None or i.candidate is None
+            ]
+            if unpaired:
+                add(
+                    "item_unpaired",
+                    f"{len(unpaired)} of {len(comparison.per_item)} item(s) lack a {metric!r} "
+                    f"score on one side or both and were not judged, e.g. {unpaired[0]!r}",
+                )
             if comparison.score_config and comparison.score_config.comparable is False:
                 add("score_config_differs", comparison.score_config.message)
             _judge(comparison.significance, direction=direction, p0=p0, findings=findings)

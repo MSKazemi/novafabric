@@ -24,6 +24,7 @@ from novafabric.assure.baseline import (
     supersede,
     verify_pin,
 )
+from novafabric.evidence.merkle import capsule_merkle_root
 
 _ROOT = "sha256:" + "a" * 64
 _OTHER = "sha256:" + "b" * 64
@@ -196,6 +197,24 @@ def test_a_run_with_no_capsule_supplied_is_skipped_not_failed(
     record = pin_baseline("bl", [run], "goal", pinned_at="2026-07-01T00:00:00Z")
 
     assert verify_pin(record, {}) == []
+
+
+def test_a_directory_without_a_manifest_cannot_be_pinned(tmp_path: Path) -> None:
+    with pytest.raises(BaselineError, match="no capsule.yaml"):
+        baseline_run_from_capsule("run-8f2a", tmp_path)
+
+
+def test_an_old_pin_of_an_empty_directory_does_not_verify(tmp_path: Path) -> None:
+    root = capsule_merkle_root(tmp_path)
+    root = root if root.startswith("sha256:") else f"sha256:{root}"
+    record = pin_baseline(
+        "bl",
+        [BaselineRun(run_id="run-8f2a", baseline_root=root)],
+        "goal",
+        pinned_at="2026-07-01T00:00:00Z",
+    )
+
+    assert verify_pin(record, {"run-8f2a": tmp_path})[0].matches is False
 
 
 # ── fail-open and additive ───────────────────────────────────────────────────
