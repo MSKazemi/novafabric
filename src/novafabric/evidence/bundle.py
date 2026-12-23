@@ -104,7 +104,7 @@ VERIFIER_INSTRUCTIONS = (
 )
 
 
-#: Post-seal files an opt-in export may carry under ``derived/`` (#677), by exact capsule-relative
+#: Post-seal files an opt-in export may carry under ``derived/``, by exact capsule-relative
 #: name. Everything else added after sealing stays out and listed, as before.
 CARRIED_ALLOWLIST: frozenset[str] = frozenset({
     "c2pa-manifest.json",
@@ -594,7 +594,7 @@ class EvidenceBundleBuilder:
         include_derived: bool = False,
     ) -> None:
         self._capsule_dir = capsule_dir
-        #: Carry the allowlisted post-seal files under ``derived/`` (#677). Off by default.
+        #: Carry the allowlisted post-seal files under ``derived/``. Off by default.
         self._include_derived = include_derived
         #: Refuse a capsule that carries no ``.seal`` (default: it exports, visibly unsealed).
         self._require_seal = require_seal
@@ -853,7 +853,7 @@ class EvidenceBundleBuilder:
         """Drop from the capsule copy what the seal does not cover, and remember it.
 
         The run statement signs the capsule copy, so these files are not in the
-        bundle at all; it lists each with its digest instead. With *carry_root* (#677),
+        bundle at all; it lists each with its digest instead. With *carry_root*,
         an allowlisted file is scanned and written there instead, and its entry names
         the ``bundle_path`` it is carried at.
         """

@@ -101,7 +101,7 @@ class BundleSignatureReport:
     members_predicate: dict[str, Any] | None = None
     #: Whether a verified run statement names a members statement (``members_statement``).
     members_statement_promised: bool = False
-    #: Carried post-seal files (#677): ``bundle_path`` -> ``sha256:`` digest, as the trusted
+    #: Carried post-seal files: ``bundle_path`` -> ``sha256:`` digest, as the trusted
     #: run statements sign them.
     carried: dict[str, str] = field(default_factory=dict)
     #: What verified run statements record their capsule's seal not to cover. A note
