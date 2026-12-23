@@ -10354,7 +10354,7 @@ Options:
 - `--backend TEXT` — `sqlite` (default) or `postgres`, which needs `NOVAFABRIC_POSTGRES_DSN` (otherwise exit `2`)
 - `--host TEXT` — bind address (default from config or `127.0.0.1`)
 - `--port, -p INTEGER` — bind port (default from config or `7433`)
-- `--insecure-no-auth` — disable local-token auth; anonymous admin (ADR-0184). Loopback only unless also passing `--i-know-this-is-public`. Every such start appends a `server.insecure_no_auth` entry to the hash-chained audit log (`NOVAFABRIC_AUDIT_LOG_PATH`); if that entry cannot be written, the server refuses to start. In this mode a request from a web page is refused with 403 (works today): an `Origin` that does not name the host asked, and, on a connection that arrives on a loopback address, a `Host` that is not `localhost`, an IP address or the `--host` name. List any other name a local reverse proxy or sidecar keeps in `Host` in `NOVAFABRIC_SERVER_ALLOWED_HOSTS` (comma-separated, no port)
+- `--insecure-no-auth` — disable local-token auth; anonymous admin (ADR-0184). Loopback only unless also passing `--i-know-this-is-public`. Every such start appends a `server.insecure_no_auth` entry to the hash-chained audit log (`NOVAFABRIC_AUDIT_LOG_PATH`); if that entry cannot be written, the server refuses to start. In this mode a request from a web page is refused with 403 (works today): an `Origin` that does not name the host asked, and, on every connection, a `Host` that is not `localhost`, an IP address or the `--host` name. List every other name that clients, proxies, sidecars or healthchecks use for the server, such as a compose or Kubernetes service name, in `NOVAFABRIC_SERVER_ALLOWED_HOSTS` (comma-separated, no scheme or port)
 - `--i-know-this-is-public` — second confirmation required to combine `--insecure-no-auth` with a non-loopback `--host`
 - `--i-accept-shared-capsule-store` — acknowledge the unpartitioned capsule store and run multiple organizations anyway. Env: `NOVAFABRIC_SERVER_I_ACCEPT_SHARED_CAPSULE_STORE`
 - `--workers, -w INTEGER` — uvicorn worker processes for horizontal scaling (default `1`, **experimental**, v0.98.0). Values `>1` require `--backend postgres` — multiple processes cannot safely share a SQLite file — and launch the app through an import-string factory (`server/factory.py`) so each worker reconstructs its config from the config file and environment
@@ -11539,7 +11539,9 @@ Exits with code 1 if the hold ID is not found or already released.
 
 Delete a capsule: removes the capsule directory and its runs-cache index rows through the
 same governed core as `DELETE /v0/capsules/{run_id}` and the dashboard delete route
-(ADR-0206), and reports success only once the capsule is actually gone.
+(ADR-0206), and reports success only once the capsule is actually gone. A delete that fails
+keeps the capsule together with its lineage, metadata-store and query-cache rows (works today);
+run the command again once the cause is fixed.
 
 ```bash
 nova capsule delete cap-01JXXXXX --registry my-registry

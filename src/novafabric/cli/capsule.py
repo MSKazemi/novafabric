@@ -235,24 +235,21 @@ def capsule_delete(
         console.print(f"[red]Deletion blocked:[/red] {exc}", soft_wrap=True)
         raise typer.Exit(code=1) from None
 
-    # Before the bytes, as in the retention sweep: a failure keeps the capsule, and
-    # the command can be run again. Every refusal above has already had its say.
-    try:
-        drop_derived_rows(capsule_id, store / capsule_id)
-    except Exception as exc:  # noqa: BLE001 -- any failure must keep the capsule
-        console.print(
-            f"[red]Delete failed:[/red] could not clear index rows, nothing deleted: "
-            f"{escape(str(exc))}",
-            soft_wrap=True,
-        )
-        raise typer.Exit(code=1) from None
-
     conn = get_connection()
     try:
         init_schema(conn)
-        outcome = core.execute_delete(store, capsule_id, conn, actor=_ACTOR)
+        outcome = core.execute_delete(
+            store,
+            capsule_id,
+            conn,
+            actor=_ACTOR,
+            # Inside the delete, so a failure that keeps the capsule keeps its rows.
+            drop_rows=lambda: drop_derived_rows(capsule_id, store / capsule_id),
+        )
     except core.DeleteFailedError as exc:
-        console.print(f"[red]Delete failed ({exc.code}):[/red] {exc}", soft_wrap=True)
+        console.print(
+            f"[red]Delete failed ({exc.code}):[/red] {escape(str(exc))}", soft_wrap=True
+        )
         raise typer.Exit(code=1) from None
     finally:
         conn.close()

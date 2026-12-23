@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -249,3 +250,41 @@ def test_delete_keeps_the_capsule_when_its_rows_cannot_be_cleared(
     assert res.exit_code == 1
     assert d.is_dir()
     assert "capsule.delete" not in ws.audit_events()
+
+
+def _unusable_tombstone_dir(ws: WS) -> None:
+    (ws.home / ".deleting").write_text("not a directory")
+
+
+def _pending_tombstone(ws: WS) -> None:
+    (ws.home / ".deleting" / f"{RUN}.1.abcd.inconsistent").mkdir(parents=True)
+
+
+def _unusable_metadata_db(ws: WS) -> None:
+    (ws.home / "metadata.db").write_text("not a database " * 100)
+
+
+@pytest.mark.parametrize(
+    "break_it", [_unusable_tombstone_dir, _pending_tombstone, _unusable_metadata_db]
+)
+def test_a_failed_delete_keeps_the_capsule_and_its_rows(
+    ws: WS, monkeypatch: pytest.MonkeyPatch, break_it: Callable[[WS], None]
+) -> None:
+    monkeypatch.delenv("NOVAFABRIC_DB_PATH", raising=False)
+    monkeypatch.delenv("NOVAFABRIC_METADATA_DB_PATH", raising=False)
+    d = ws.capsule()
+    _index(ws)
+    edges, refs, runs = _rows(ws)
+    if break_it is _unusable_metadata_db:
+        saved = (ws.home / "metadata.db").read_bytes()
+    break_it(ws)
+
+    res = _delete()
+
+    assert res.exit_code == 1, res.output
+    assert "Deleted" not in res.output
+    assert d.is_dir()
+    assert "capsule.delete" not in ws.audit_events()
+    if break_it is _unusable_metadata_db:
+        (ws.home / "metadata.db").write_bytes(saved)
+    assert _rows(ws) == (edges, refs, runs)
