@@ -8,6 +8,7 @@ they must be supplied via env vars only.
 
 from __future__ import annotations
 
+import difflib
 import ipaddress
 import logging
 import os
@@ -67,6 +68,21 @@ def check_insecure_bind(config: "ServerConfig") -> None:
             f"Pass --i-know-this-is-public to confirm, or drop "
             f"--insecure-no-auth (ADR-0184)."
         )
+
+
+_TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
+_FALSE_VALUES = frozenset({"0", "false", "no", "off"})
+
+
+def _env_bool(name: str, value: str) -> bool:
+    """A boolean override. A typo used to read as false, which switched off TLS,
+    step-up or key binding without a word."""
+    text = value.strip().lower()
+    if text in _TRUE_VALUES:
+        return True
+    if text in _FALSE_VALUES:
+        return False
+    raise ValueError(f"{name} must be one of 1/true/yes/on or 0/false/no/off")
 
 
 class MissingPostgresDsnError(ValueError):
@@ -690,21 +706,21 @@ class ServerConfig(BaseModel):
         if val := os.environ.get("NOVAFABRIC_OFFLINE_KEY_PATH"):
             self.offline_key_path = val
         if val := os.environ.get("NOVAFABRIC_SERVER_STEP_UP_ENABLED"):
-            self.step_up.enabled = val.lower() in ("1", "true", "yes", "on")
+            self.step_up.enabled = _env_bool("NOVAFABRIC_SERVER_STEP_UP_ENABLED", val)
         if val := os.environ.get("NOVAFABRIC_SERVER_STEP_UP_MAX_AGE_SECONDS"):
             self.step_up.max_age_seconds = int(val)
         if val := os.environ.get("NOVA_TLS_ENABLED"):
-            self.tls.enabled = val.lower() in ("1", "true", "yes", "on")
+            self.tls.enabled = _env_bool("NOVA_TLS_ENABLED", val)
         if val := os.environ.get("NOVA_TLS_CERT_PATH"):
             self.tls.cert_path = val
         if val := os.environ.get("NOVA_TLS_KEY_PATH"):
             self.tls.key_path = val
         if val := os.environ.get("NOVAFABRIC_SERVER_SCIM_ENABLED"):
-            self.scim.enabled = val.lower() in ("1", "true", "yes", "on")
+            self.scim.enabled = _env_bool("NOVAFABRIC_SERVER_SCIM_ENABLED", val)
         if val := os.environ.get("NOVAFABRIC_SERVER_METRICS_EXEMPT"):
-            self.observability.metrics_exempt = val.lower() in ("1", "true", "yes", "on")
+            self.observability.metrics_exempt = _env_bool("NOVAFABRIC_SERVER_METRICS_EXEMPT", val)
         if val := os.environ.get("NOVAFABRIC_SERVER_SELF_TRACING"):
-            self.observability.self_tracing = val.lower() in ("1", "true", "yes", "on")
+            self.observability.self_tracing = _env_bool("NOVAFABRIC_SERVER_SELF_TRACING", val)
         if val := os.environ.get("NOVAFABRIC_SERVER_SELF_TRACING_ENDPOINT"):
             self.observability.self_tracing_endpoint = val
         if val := os.environ.get("NOVAFABRIC_SERVER_MAX_BODY_BYTES"):
@@ -715,7 +731,7 @@ class ServerConfig(BaseModel):
             self.ingest.max_inflight_upload_bytes = int(val)
         # ADR-0179 rate-limit overrides (NOVAFABRIC_SERVER_RATE_LIMITS_*)
         if val := os.environ.get("NOVAFABRIC_SERVER_RATE_LIMITS_ENABLED"):
-            self.rate_limits.enabled = val.lower() in ("1", "true", "yes", "on")
+            self.rate_limits.enabled = _env_bool("NOVAFABRIC_SERVER_RATE_LIMITS_ENABLED", val)
         for cls_name in ("ingest", "read", "admin"):
             prefix = f"NOVAFABRIC_SERVER_RATE_LIMITS_{cls_name.upper()}"
             if val := os.environ.get(f"{prefix}_RATE"):
@@ -742,7 +758,7 @@ class ServerConfig(BaseModel):
             self.ingest.max_concurrent_unpack = int(val)
         # ADR-0208 usage-metering overrides (NOVAFABRIC_SERVER_USAGE_*)
         if val := os.environ.get("NOVAFABRIC_SERVER_USAGE_METERING_ENABLED"):
-            self.usage.metering_enabled = val.lower() in ("1", "true", "yes", "on")
+            self.usage.metering_enabled = _env_bool("NOVAFABRIC_SERVER_USAGE_METERING_ENABLED", val)
         if val := os.environ.get("NOVAFABRIC_SERVER_USAGE_FLUSH_INTERVAL_S"):
             self.usage.flush_interval_s = float(val)
         if val := os.environ.get("NOVAFABRIC_SERVER_USAGE_ACCUMULATOR_MAX_ENTRIES"):
@@ -753,11 +769,11 @@ class ServerConfig(BaseModel):
             self.usage.ledger_retention_months = int(val)
         # ADR-0294 D2: API-key workspace-binding enforcement
         if val := os.environ.get("NOVAFABRIC_SERVER_API_KEYS_ENFORCE_WORKSPACE_BINDING"):
-            self.api_keys.enforce_workspace_binding = val.lower() in (
-                "1", "true", "yes", "on",
+            self.api_keys.enforce_workspace_binding = _env_bool(
+                "NOVAFABRIC_SERVER_API_KEYS_ENFORCE_WORKSPACE_BINDING", val
             )
         if val := os.environ.get("NOVAFABRIC_SERVER_REPLAYS_ALLOW_MOCKED"):
-            self.replays.allow_mocked = val.lower() in ("1", "true", "yes", "on")
+            self.replays.allow_mocked = _env_bool("NOVAFABRIC_SERVER_REPLAYS_ALLOW_MOCKED", val)
         # ADR-0206 bulk-ops / pagination overrides
         if val := os.environ.get("NOVAFABRIC_SERVER_BULK_MAX_ITEMS"):
             # Route through the model so the 1–1000 bound holds for env too.
@@ -765,14 +781,14 @@ class ServerConfig(BaseModel):
         if val := os.environ.get(
             "NOVAFABRIC_SERVER_PAGINATION_LEGACY_OFFSET_CURSORS"
         ):
-            self.pagination.legacy_offset_cursors = val.lower() in (
-                "1", "true", "yes", "on",
+            self.pagination.legacy_offset_cursors = _env_bool(
+                "NOVAFABRIC_SERVER_PAGINATION_LEGACY_OFFSET_CURSORS", val
             )
 
         # ADR-0205 webhook overrides (NOVAFABRIC_SERVER_WEBHOOKS_*; the spec
         # additionally names NOVAFABRIC_WEBHOOKS_QUEUE_MAX for the queue bound).
         if val := os.environ.get("NOVAFABRIC_SERVER_WEBHOOKS_ENABLED"):
-            self.webhooks.enabled = val.lower() in ("1", "true", "yes", "on")
+            self.webhooks.enabled = _env_bool("NOVAFABRIC_SERVER_WEBHOOKS_ENABLED", val)
         if val := (
             os.environ.get("NOVAFABRIC_WEBHOOKS_QUEUE_MAX")
             or os.environ.get("NOVAFABRIC_SERVER_WEBHOOKS_QUEUE_MAX")
@@ -787,28 +803,34 @@ class ServerConfig(BaseModel):
         if val := os.environ.get("NOVAFABRIC_SERVER_WEBHOOKS_DELIVERY_RETENTION_ROWS"):
             self.webhooks.delivery_retention_rows = int(val)
         if val := os.environ.get("NOVAFABRIC_SERVER_WEBHOOKS_ALLOW_INSECURE_URL"):
-            self.webhooks.allow_insecure_url = val.lower() in ("1", "true", "yes", "on")
+            self.webhooks.allow_insecure_url = _env_bool(
+                "NOVAFABRIC_SERVER_WEBHOOKS_ALLOW_INSECURE_URL", val
+            )
         if val := os.environ.get("NOVAFABRIC_SCIM_TOKEN"):
             self.scim_token = val
         for field in ("backend", "bucket", "prefix", "endpoint_url"):
             if val := os.environ.get(f"NOVAFABRIC_SERVER_CAPSULE_STORE_{field.upper()}"):
                 setattr(self.capsule_store, field, val)
         if val := os.environ.get("NOVAFABRIC_SERVER_CAPSULE_STORE_REQUIRE_OBJECT_LOCK"):
-            self.capsule_store.require_object_lock = val.lower() in ("1", "true", "yes", "on")
+            self.capsule_store.require_object_lock = _env_bool(
+                "NOVAFABRIC_SERVER_CAPSULE_STORE_REQUIRE_OBJECT_LOCK", val
+            )
         if val := os.environ.get("NOVAFABRIC_SERVER_CAPSULE_STORE_ALLOW_INSECURE_ENDPOINT"):
-            self.capsule_store.allow_insecure_endpoint = val.lower() in (
-                "1", "true", "yes", "on",
+            self.capsule_store.allow_insecure_endpoint = _env_bool(
+                "NOVAFABRIC_SERVER_CAPSULE_STORE_ALLOW_INSECURE_ENDPOINT", val
             )
         if val := os.environ.get("NOVAFABRIC_SERVER_INSECURE_NO_AUTH"):
-            self.insecure_no_auth = val.lower() in ("1", "true", "yes", "on")
+            self.insecure_no_auth = _env_bool("NOVAFABRIC_SERVER_INSECURE_NO_AUTH", val)
         if val := os.environ.get("NOVAFABRIC_SERVER_I_KNOW_THIS_IS_PUBLIC"):
-            self.i_know_this_is_public = val.lower() in ("1", "true", "yes", "on")
+            self.i_know_this_is_public = _env_bool("NOVAFABRIC_SERVER_I_KNOW_THIS_IS_PUBLIC", val)
         if val := os.environ.get("NOVAFABRIC_SERVER_I_ACCEPT_SHARED_CAPSULE_STORE"):
-            self.i_accept_shared_capsule_store = val.lower() in ("1", "true", "yes", "on")
+            self.i_accept_shared_capsule_store = _env_bool(
+                "NOVAFABRIC_SERVER_I_ACCEPT_SHARED_CAPSULE_STORE", val
+            )
         if val := os.environ.get("NOVAFABRIC_SERVER_TOKEN"):
             self.local_token = val
         if val := os.environ.get("NOVAFABRIC_SERVER_DEMO_DEVICE_GRANT"):
-            self.demo_device_grant = val.lower() in ("1", "true", "yes", "on")
+            self.demo_device_grant = _env_bool("NOVAFABRIC_SERVER_DEMO_DEVICE_GRANT", val)
         self._revalidate_after_overrides()
         return self
 
@@ -985,6 +1007,45 @@ def yaml_secret_keys(raw: Mapping[Any, Any]) -> list[str]:
     return sorted(k for k in _YAML_SECRET_KEYS if k in raw)
 
 
+#: Blocks where an unknown key is refused: ignoring one leaves a protection off.
+_STRICT_BLOCKS = ("tls", "step_up", "api_keys")
+
+
+def _near_miss(key: str, name: str) -> bool:
+    """True when *key* is one slip from *name*, ignoring case, ``_`` and ``-``.
+
+    One slip is a character added, dropped or changed, or two neighbours swapped.
+    A similarity ratio would not do: ``tools`` scores above ``tsl`` against ``tls``.
+    """
+    a, b = (text.lower().replace("_", "").replace("-", "") for text in (key, name))
+    start = 0
+    while start < min(len(a), len(b)) and a[start] == b[start]:
+        start += 1
+    a, b = a[start:], b[start:]
+    swapped = len(a) > 1 and len(b) > 1 and a[1::-1] == b[:2] and a[2:] == b[2:]
+    return a == b or a[1:] == b or a == b[1:] or a[1:] == b[1:] or swapped
+
+
+def refused_config_keys(raw: Mapping[Any, Any]) -> list[str]:
+    """One line for each unknown key that must be spelt right: any key inside a
+    strict block, and a top-level near-miss of the block's own name."""
+    refused: list[str] = []
+    for path in unknown_config_keys(raw):
+        block, _, key = path.partition(".")
+        if not key:
+            near = next((name for name in _STRICT_BLOCKS if _near_miss(block, name)), None)
+            if near:
+                refused.append(f"{path} (did you mean {near}?)")
+            continue
+        if block not in _STRICT_BLOCKS:
+            continue
+        model = _model_in(ServerConfig.model_fields[block].annotation)
+        assert model is not None  # every strict block is a model
+        closest = difflib.get_close_matches(key, list(model[1].model_fields), 1, 0)[0]
+        refused.append(f"{path} (did you mean {block}.{closest}?)")
+    return refused
+
+
 def _warn_ignored(source: Path, raw: Mapping[Any, Any]) -> None:
     unknown = unknown_config_keys(raw)
     if unknown:
@@ -1022,9 +1083,12 @@ def load_config(config_path: Path | None = None, *, strict: bool = False) -> Ser
     location is optional either way: a missing default file means defaults plus
     environment, unchanged.
 
-    Keys no config field reads, and secret keys that must come from the
-    environment, are logged as a warning naming each key path (never a value):
-    see :func:`unknown_config_keys`. They are still ignored, as before.
+    An unknown key under ``tls``, ``step_up`` or ``api_keys``, or a near-miss of
+    one of those names, raises
+    :class:`ServerConfigFileError`. Other keys no config field reads, and secret
+    keys that must come from the environment, are logged as a warning naming each
+    key path (never a value): see :func:`unknown_config_keys`. They are still
+    ignored, as before.
     """
     if strict and config_path is not None:
         path = config_path
@@ -1037,6 +1101,10 @@ def load_config(config_path: Path | None = None, *, strict: bool = False) -> Ser
     if isinstance(raw, Mapping):
         # Warn, do not refuse: an unknown key is ignored today and refusing it now
         # would stop servers whose files carry a stray key (review server item 1).
+        if refused := refused_config_keys(raw):
+            raise ServerConfigFileError(
+                f"server config {path}: unknown key(s): {', '.join(refused)}"
+            )
         _warn_ignored(path, raw)
     # Strip secret keys that must not come from YAML
     for secret_key in _YAML_SECRET_KEYS:
