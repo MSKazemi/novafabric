@@ -340,14 +340,13 @@ class LineageStore:
         params: tuple[Any, ...] = (start, *et_param, depth, *et_param)
         rows = self._conn.execute(
             f"""
-            WITH RECURSIVE blast AS (
-                SELECT source_id, 1 AS depth, ',' || source_id || ',' AS path
+            WITH RECURSIVE blast(source_id, depth) AS (
+                SELECT source_id, 1
                 FROM lineage_edges WHERE target_id = ? {root_filter}
-                UNION ALL
-                SELECT e.source_id, b.depth + 1, b.path || e.source_id || ','
+                UNION
+                SELECT e.source_id, b.depth + 1
                 FROM lineage_edges e JOIN blast b ON e.target_id = b.source_id
                 WHERE b.depth < ? {edge_filter}
-                  AND instr(b.path, ',' || e.source_id || ',') = 0
             )
             SELECT DISTINCT n.node_id, n.kind, n.ref, n.payload
             FROM blast JOIN lineage_nodes n ON n.node_id = blast.source_id
@@ -373,14 +372,13 @@ class LineageStore:
         params: tuple[Any, ...] = (start, *et_param, depth, *et_param)
         rows = self._conn.execute(
             f"""
-            WITH RECURSIVE prov AS (
-                SELECT target_id, 1 AS depth, ',' || target_id || ',' AS path
+            WITH RECURSIVE prov(target_id, depth) AS (
+                SELECT target_id, 1
                 FROM lineage_edges WHERE source_id = ? {root_filter}
-                UNION ALL
-                SELECT e.target_id, p.depth + 1, p.path || e.target_id || ','
+                UNION
+                SELECT e.target_id, p.depth + 1
                 FROM lineage_edges e JOIN prov p ON e.source_id = p.target_id
                 WHERE p.depth < ? {edge_filter}
-                  AND instr(p.path, ',' || e.target_id || ',') = 0
             )
             SELECT DISTINCT n.node_id, n.kind, n.ref, n.payload
             FROM prov JOIN lineage_nodes n ON n.node_id = prov.target_id
@@ -388,6 +386,19 @@ class LineageStore:
             params,
         ).fetchall()
         return self._rows_to_dicts(rows)
+
+    def cut_by_depth(
+        self, ref: str, kind: str | None = None, depth: int = 5,
+        edge_type: EdgeTypeFilter = None, *, downstream: bool = False,
+    ) -> bool:
+        """Does the depth limit leave nodes out of :meth:`provenance`?
+
+        With *downstream*, the same question about :meth:`blast_radius`.
+        """
+        walk = self.blast_radius if downstream else self.provenance
+        return len(walk(ref, kind, depth + 1, edge_type)) > len(
+            walk(ref, kind, depth, edge_type)
+        )
 
     def replay_chain(self, run_id: str) -> list[dict[str, Any]]:
         """The runs *run_id* was replayed from, following ``replayed_from`` edges.
