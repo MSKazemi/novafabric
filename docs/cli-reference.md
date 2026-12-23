@@ -3895,6 +3895,11 @@ anything; it now refuses. To rebuild lineage from capsule directories use
 A file with a row that lacks `edge_id`, `edge_type`, `source_run_id` or `target_run_id` is
 refused and nothing is written.
 
+The optional `source_node` and `target_node` columns hold each endpoint as a JSON object, so
+asset and artifact nodes keep their kind (works today); a value that is not a JSON object
+refuses the file. A file written without these columns still loads, with every endpoint read
+as a run: regenerate it from the JSONL to keep the node kinds.
+
 Exit codes: 0 = success, 1 = argument error, an unreadable or refused source file, or
 `--from-ocs` (not implemented), 2 = divergence detected, or `--ocs-tenant` / `--ocs-run-ids`
 passed (not implemented).
@@ -3970,7 +3975,8 @@ with a `failures` count.
 A commit is rebuilt only when its own record names the tenant and run of the key path it
 is stored under. A chain written before tenant and run ids had to be single key segments
 (a `/` in either, e.g. tenant `acme/x`) is listed under another tenant's run and is skipped,
-with a warning that counts the skipped commits; those capsules are not in the rebuilt DB.
+with a warning that counts the skipped commits; those capsules are not in the rebuilt DB, so
+the command reports `Incomplete` and exits 1.
 
 **Reference:** `src/novafabric/cli/rebuild.py`, `src/novafabric/object_capsule_store/rebuild.py`.
 

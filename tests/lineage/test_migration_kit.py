@@ -510,3 +510,46 @@ def test_migrate_refuses_parquet_that_holds_no_edge_records(
     with pytest.raises(ValueError, match="edge_id"):
         _call_migrate(source, target, commit=True)
     assert not (tmp_path / "target.db").exists()
+
+
+@pytest.mark.parametrize("with_node_columns", [True, False], ids=["new-file", "old-file"])
+def test_migrate_keeps_node_kinds_from_parquet(
+    tmp_path: Path, with_node_columns: bool
+) -> None:
+    import pyarrow.parquet as pq
+
+    asset = {"kind": "asset", "registry": "local", "asset_ref": "m@1"}
+    edge = {
+        "edge_id": "e1",
+        "edge_type": "uses",
+        "source": {"kind": "run", "run_id": "r1"},
+        "target": asset,
+    }
+    jsonl = tmp_path / "edges.jsonl"
+    jsonl.write_text(json.dumps(edge) + "\n")
+    source = jsonl_to_parquet(jsonl, tmp_path / "edges.parquet")
+    if not with_node_columns:
+        table = pq.read_table(source).drop_columns(["source_node", "target_node"])
+        pq.write_table(table, source)
+    target = MagicMock()
+    _call_migrate(source, target, validate=False, commit=True)
+    written = target.insert.call_args.args[0]
+    assert written.source == {"kind": "run", "run_id": "r1"}
+    if with_node_columns:
+        assert written.target == asset
+    else:
+        assert written.target["kind"] == "run"
+
+
+def test_migrate_refuses_a_damaged_node_column(tmp_path: Path) -> None:
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    columns = {name: ["x"] for name in ("edge_id", "edge_type", "source_run_id")}
+    columns |= {"target_run_id": ["y"], "source_node": ["[1]"]}
+    source = tmp_path / "damaged.parquet"
+    pq.write_table(pa.table(columns), source)
+    target = MagicMock()
+    with pytest.raises(ValueError, match="source_node"):
+        _call_migrate(source, target, commit=True)
+    target.insert.assert_not_called()
