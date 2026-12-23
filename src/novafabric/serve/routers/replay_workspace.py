@@ -567,7 +567,7 @@ def _jsonl_counted(text: str | None) -> tuple[list[Any], int]:
     """``(records, unreadable_lines)`` of a JSONL stream; blank lines are neither."""
     records: list[Any] = []
     unreadable = 0
-    for line in (text or "").splitlines():
+    for line in (text or "").split("\n"):
         if line.strip():
             try:
                 records.append(json.loads(line))
