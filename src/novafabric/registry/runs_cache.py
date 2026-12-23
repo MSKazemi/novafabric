@@ -393,8 +393,9 @@ def _window_where(
 ) -> tuple[str, list[Any]]:
     """Build the shared created_at window predicate.
 
-    ``until`` compares on the date prefix so a bare date covers its whole day
-    (same convention as the analytics summary endpoint).
+    A bare ``until`` date covers its whole day; a time, with or without an
+    offset, is an inclusive UTC instant. The date prefix is compared first so the
+    day index still serves the query.
     """
     where = ["created_at IS NOT NULL"]
     params: list[Any] = []
@@ -402,8 +403,12 @@ def _window_where(
         where.append("created_at >= ?")
         params.append(lower_bound(since))
     if until:
+        last = upper_bound(until)
         where.append("substr(created_at, 1, 10) <= ?")
-        params.append(until[:10])
+        params.append(last[:10])
+        if "T" in last:
+            where.append("created_at <= ?")
+            params.append(last)
     return " AND ".join(where), params
 
 
