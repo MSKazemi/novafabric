@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 import threading
 from collections.abc import Collection, Iterator
 from datetime import datetime, timezone
@@ -244,6 +245,21 @@ class AuditLog:
                 _funlock(fd)
         finally:
             os.close(fd)
+
+    def copy_to(self, dest: Path) -> None:
+        """Copy the log to the new file *dest* while no append is in progress.
+
+        Reads from the descriptor that holds ``LOCK_SH``, so a concurrent append
+        is in the copy whole or not at all. A line already torn by a writer that
+        died is copied as it is.
+        """
+        with self._path.open("rb") as src:
+            _flock(src.fileno(), exclusive=False)
+            try:
+                with dest.open("xb") as dst:
+                    shutil.copyfileobj(src, dst)
+            finally:
+                _funlock(src.fileno())
 
     def append(
         self,

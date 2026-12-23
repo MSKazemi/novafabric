@@ -26,7 +26,7 @@ from novafabric import _capsule_fs
 from novafabric._capsule_fs import CapsuleLinkError, open_capsule_file
 from novafabric._paths import capsule_dir_for_home
 from novafabric._sqlite_util import refuse_database_in_sealed_capsule
-from novafabric.audit import resolve_audit_log_path
+from novafabric.audit import AuditLog, resolve_audit_log_path
 from novafabric.backup.models import BackupMember, CoverageEntry, MemberOrigin
 from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.retention.holds import capsule_base_holds_root, legacy_cli_holds_root
@@ -352,7 +352,8 @@ def collect_extended_components(
     if log_path.is_file():
         dst = stage / AUDIT_ARC
         dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(log_path, dst)
+        # Under the writers' lock: a half-written last line would not chain-verify.
+        AuditLog(log_path).copy_to(dst)
         out.append(
             CollectedComponent(
                 members=[

@@ -339,8 +339,7 @@ def restore_backup(
     # ADR-0217 D4: the database analogue of move-aside is a safety dump.
     if is_pg and target_tables > 0:
         if moved_aside is None:
-            timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-            moved_aside = home / f"{_PRE_RESTORE_PREFIX}{timestamp}"
+            moved_aside = _new_aside_dir(home)
         steps.append(_safety_dump_db(resolved_dsn or "", moved_aside))
         if not steps[-1].ok:
             return _failed_result(verdict, home, steps, moved_aside)
@@ -582,8 +581,7 @@ def _prepare_external(
                 "hash-chained audit log). Pass --force to move it aside."
             )
         if pre_restore is None:
-            timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-            pre_restore = home / f"{_PRE_RESTORE_PREFIX}{timestamp}"
+            pre_restore = _new_aside_dir(home)
         aside = pre_restore / "external" / member.origin / strip_external_prefix(member.path)
         aside.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(dst), str(aside))
@@ -614,10 +612,8 @@ def _prepare_home(home: Path, member_paths: list[str], *, force: bool) -> Option
             f"{_PRE_RESTORE_PREFIX}<timestamp>/ directory."
         )
 
-    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    pre_restore = home / f"{_PRE_RESTORE_PREFIX}{timestamp}"
+    pre_restore: Optional[Path] = None
     top_level = {PurePosixPath(p).parts[0] for p in member_paths}
-    moved = False
     sidecars = {
         name + suffix
         for name in top_level
@@ -627,13 +623,31 @@ def _prepare_home(home: Path, member_paths: list[str], *, force: bool) -> Option
     for name in sorted(top_level | sidecars):
         existing = home / name
         if os.path.lexists(existing):
-            pre_restore.mkdir(parents=True, exist_ok=True)
+            if pre_restore is None:
+                pre_restore = _new_aside_dir(home)
             shutil.move(str(existing), str(pre_restore / name))
-            moved = True
-    if moved:
+    if pre_restore is not None:
         fsync_dir(home)
         fsync_dir(pre_restore)
-    return pre_restore if moved else None
+    return pre_restore
+
+
+def _new_aside_dir(home: Path) -> Path:
+    """Create a ``.pre-restore-…/`` directory no other restore has used.
+
+    The timestamp has one-second resolution. Reusing a directory would move this
+    restore's data over what an earlier one kept there, so a name already taken
+    gets a ``-NN`` suffix; the exclusive ``mkdir`` also holds between processes.
+    """
+    stem = f"{_PRE_RESTORE_PREFIX}{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}"
+    path = home / stem
+    for attempt in range(2, 101):
+        try:
+            path.mkdir()
+            return path
+        except FileExistsError:
+            path = home / f"{stem}-{attempt:02d}"
+    raise RestoreError(f"No unused {stem} directory under {home}; retry in a second.")
 
 
 def _extract_members(
@@ -2052,7 +2066,7 @@ def _read_shred_records(decision_log_path: Path) -> Optional[list[dict[str, obje
 
 
 def _aside_audit_logs(home: Path) -> list[Path]:
-    """The audit log each ``--force`` restore into *home* moved aside, oldest first."""
+    """The audit log each ``--force`` restore into *home* moved aside (replay is a union)."""
     return sorted(home.glob(f"{_PRE_RESTORE_PREFIX}*/external/audit/audit.jsonl"))
 
 
