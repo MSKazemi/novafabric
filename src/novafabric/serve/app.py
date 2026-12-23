@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import datetime as _dt
+import errno
 import functools
 import importlib.metadata as importlib_metadata
 import importlib.util
@@ -30,6 +31,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, BinaryIO
 from urllib.parse import unquote_to_bytes
 
+import yaml
 from fastapi import (
     APIRouter,
     Body,
@@ -1550,6 +1552,27 @@ def create_app(
                 "database, so this cannot be answered",
             },
         )
+
+    # A YAML file the request needs (capsule.yaml) is damaged: 422 from any route
+    # that does not answer for it itself. The parser's message holds server paths.
+    @app.exception_handler(yaml.YAMLError)
+    async def yaml_unreadable(request: Request, exc: yaml.YAMLError) -> JSONResponse:
+        logger.warning("unreadable YAML while serving %s: %s", request.url.path, exc)
+        return JSONResponse(
+            status_code=422,
+            content={
+                "detail": "a YAML file this request needs (such as capsule.yaml) "
+                "is damaged and cannot be read",
+            },
+        )
+
+    # A name too long for the filesystem names nothing: 404, not a 500. Any other
+    # OSError stays as it was.
+    @app.exception_handler(OSError)
+    async def name_too_long(request: Request, exc: OSError) -> JSONResponse:
+        if exc.errno != errno.ENAMETOOLONG:
+            raise exc
+        return JSONResponse(status_code=404, content={"detail": "not found: name too long"})
 
     # ---------- middleware ----------
 
