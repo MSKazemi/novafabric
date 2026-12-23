@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -91,7 +92,13 @@ def _lifecycle_events(
 
 
 def _event(ts: object, run_id: str, seq: int, kind: str, detail: str) -> TimelineEvent | None:
-    """Build an event, or return None when ``ts`` is not a timezone-aware ISO-8601 string."""
+    """Build an event, or return None when ``ts`` is not a timezone-aware ISO-8601 value.
+
+    An unquoted YAML timestamp in ``capsule.yaml`` loads as a ``datetime``; it is rendered
+    back to ISO-8601, so one with no offset is still refused.
+    """
+    if isinstance(ts, datetime):
+        ts = ts.isoformat()
     if not isinstance(ts, str) or not ts:
         return None
     try:

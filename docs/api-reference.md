@@ -933,7 +933,8 @@ merge `nova forensics timeline` uses. **Honest scope:** it only reconstructs
 what the capsule already carries (run start/finish, model-call and
 tool-call events with a usable timestamp); a documented follow-on "incident →
 session → lineage collector" does not exist yet, so lineage coverage is
-always reported as a gap, never fabricated. Each source is capped
+always reported as a gap, never fabricated. A `capsule.yaml` timestamp may be
+quoted or unquoted; one with no timezone offset is a gap (works today). Each source is capped
 (`MAX_EVENTS_PER_SOURCE`); anything beyond the cap is a gap, not a silent drop.
 
 ## Assets & registry  (19)
