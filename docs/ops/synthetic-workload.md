@@ -120,7 +120,7 @@ created for that run and lives only inside `--out`.
 | Lineage in the capsule | the planned consumed assets | `consumed` edges in `lineage.jsonl` |
 | Lineage index | the planned consumed assets | `LineageStore.all_edges()` for the run |
 | Content protection | the payload marker | absent from every capsule file (`capsule.yaml` and `.seal/` included), and from every file under `<out>/home`: the registry database with its WAL files and the audit log. Files are read in 1 MiB chunks, never written; a file over 1 GiB fails the check instead of being skipped, and a scan that did not include `registry.db` fails as vacuous |
-| Seal (`--seal` only) | a seal that verifies and binds this directory | `.seal/` checked with NovaFabric's own NovaSeal verifier (signature, Merkle-log integrity) and capsule binding (the signed manifest and `evidence_digests` match the files on disk). Signature checking is the one check the oracle does not recompute independently |
+| Seal (`--seal` only) | a seal that verifies and binds this directory | recomputed without NovaSeal code: the DSSE signature under the workload's own certificate (not the one the envelope carries), the signed manifest against `capsule.yaml`, and the signed `evidence_digests` against the files. The Merkle log is not checked here; the `nova verify` read-back below covers it |
 | Whole streams | every record the oracle reads is a complete JSON object | `tool-calls.jsonl`, `model-calls.jsonl`, `file_events.jsonl`, `lineage.jsonl`: a last line without a newline, or a line that is not a JSON object, fails the `jsonl` check (the oracle never crashes on it) |
 
 ### Read-back through the `nova` CLI
