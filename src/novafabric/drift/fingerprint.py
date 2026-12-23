@@ -154,7 +154,7 @@ class FingerprintComparison(BaseModel):
     threshold: float
     distance: float | None = None
     shifted: bool | None = None
-    #: Present only when the comparison could not produce a distance, saying why.
+    #: What was not compared, or why ``shifted`` does not follow from ``distance``.
     note: str | None = None
     # Intentionally NO regressed/failed/ok field — a shift is an observation, not a verdict.
 
@@ -204,6 +204,7 @@ def fingerprint_run(
     calls: Iterable[ToolCall] | Iterable[Mapping[str, Any]] = (),
     *,
     scores: Sequence[float] | None = None,
+    calls_captured: bool = False,
     commutable: Iterable[str] = (),
     idempotent: Iterable[str] = (),
     rules: Iterable[str] | None = None,
@@ -214,6 +215,9 @@ def fingerprint_run(
         run_id: the run this fingerprint describes.
         calls: the observed trajectory — :class:`ToolCall`\\ s or ``{name, arguments}`` mappings.
         scores: per-step or per-run quality scores, higher-is-better in ``[0, 1]``.
+        calls_captured: the caller knows every tool call was recorded, so an empty ``calls``
+            means none happened. Without it an empty trajectory is unknown, because a
+            capsule's empty ``tool-calls.jsonl`` does not show that no tool was called.
         commutable: tool names whose relative order carries no meaning (passed to C3).
         idempotent: tool names whose consecutive repeat is a retry (passed to C3).
         rules: canonicalization rule names; C3's defaults when omitted.
@@ -243,7 +247,7 @@ def fingerprint_run(
     profile = _score_profile(scores) if scores else None
 
     basis: list[str] = []
-    if trajectory:
+    if trajectory or calls_captured:
         basis.append(BASIS_TRAJECTORY)
         basis.append(BASIS_TOOL_MIX)
     if profile is not None:
@@ -309,7 +313,7 @@ def _tool_mix_distance(a: Mapping[str, int], b: Mapping[str, int]) -> float:
     total_a = sum(a.values())
     total_b = sum(b.values())
     if total_a == 0 or total_b == 0:
-        return 1.0
+        return 0.0 if total_a == total_b else 1.0
     names = set(a) | set(b)
     return 0.5 * sum(
         abs(a.get(name, 0) / total_a - b.get(name, 0) / total_b) for name in names
@@ -330,6 +334,14 @@ def compare_fingerprints(
     Only components present on **both** sides contribute — a component missing on one side is not
     a distance of zero, and averaging it in as zero would dilute a real shift towards "unchanged".
     The distance is the unweighted mean of the contributing components.
+
+    Two cases override that mean, so that it never reads as "stable" when it should not:
+
+    - The baseline called tools and this run is known to have called none
+      (``calls_captured``): ``shifted`` is ``True`` whatever the threshold.
+    - The trajectory is known on one side only, or the baseline has scores and this run none:
+      unless what was compared already shifted, ``distance`` and ``shifted`` are ``None``.
+      The ``note`` says what was not compared.
 
     Raises:
         IncomparableFingerprintsError: if the two were built under different fingerprint or
@@ -403,7 +415,25 @@ def compare_fingerprints(
             ),
         )
 
-    distance = sum(c.distance for c in components) / len(components)
+    mean = sum(c.distance for c in components) / len(components)
+    distance: float | None = mean
+    # ADR-0147: the alarm is value >= threshold, as in the detectors (review misc-1-13).
+    shifted: bool | None = mean >= threshold
+    note: str | None = None
+    uncompared: list[str] = []
+    if (BASIS_TRAJECTORY in fingerprint.basis) != (BASIS_TRAJECTORY in baseline.basis):
+        uncompared += [BASIS_TRAJECTORY, BASIS_TOOL_MIX]
+    if BASIS_SCORE_PROFILE in baseline.basis and BASIS_SCORE_PROFILE not in fingerprint.basis:
+        uncompared.append(BASIS_SCORE_PROFILE)
+    if BASIS_TRAJECTORY in shared and baseline.trajectory and not fingerprint.trajectory:
+        shifted = True
+        note = "the baseline called tools and this run made no tool calls"
+    if uncompared:
+        missing = f"not compared, missing on one side: {', '.join(uncompared)}"
+        if not shifted:
+            distance, shifted = None, None
+            missing += "; the shift is unknown, which is not unchanged"
+        note = f"{note}; {missing}" if note else missing
     return FingerprintComparison(
         run_id=fingerprint.run_id,
         signature=fingerprint.signature,
@@ -412,8 +442,8 @@ def compare_fingerprints(
         components=components,
         threshold=threshold,
         distance=distance,
-        # ADR-0147: the alarm is value >= threshold, as in the detectors (review misc-1-13).
-        shifted=distance >= threshold,
+        shifted=shifted,
+        note=note,
     )
 
 
