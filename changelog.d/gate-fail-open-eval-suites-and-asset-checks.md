@@ -14,3 +14,6 @@ section: Fixed
 - **The reference `budget_gate.rego` denies a ceiling or `missing_evidence` mode it cannot read,
   and `dataset_license.rego` denies a dated dataset when `context.timestamp` is missing.** Both
   allowed them before. Fix the policy input if it now denies.
+- **`nova assure-alarm` fires on late failures.** It read the window oldest first, so a dozen
+  healthy runs gave `no-regression` whatever followed. It now reads the newest outcomes first;
+  give the window oldest first.

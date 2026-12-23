@@ -2836,7 +2836,10 @@ nova assure-alarm check --window window.json
 ```
 
 The window document is `{"metric": "...", "baseline": [1,0,...], "window": [1,0,...]}`,
-where each outcome is `1 = healthy`. An outcome that is not `0` or `1` (including a
+where each outcome is `1 = healthy` and both lists are **oldest first**. The test reads the
+window **newest first** and stops at its first verdict: older outcomes are counted in the output
+but not weighed, so late failures fire whatever came before them, and a failure burst followed
+by enough healthy outcomes does not. An outcome that is not `0` or `1` (including a
 nested list or object) exits `2`.
 
 Options:

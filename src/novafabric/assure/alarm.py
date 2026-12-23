@@ -33,6 +33,13 @@ those are opposite. A drifted-as-1 sequence fed straight in makes the alarm fire
 looking plausible. So the input here is named for its polarity (``1 = healthy``) and
 inversion is an explicit argument, not something the caller must remember.
 
+**Order, and data after a verdict.** Both sequences are given oldest first. The
+window is scored **newest first**: the SPRT stops at its first boundary, so reading
+oldest first let a run of early healthy outcomes hide any later failures. Outcomes
+older than the deciding one are not weighed by the test (the recorded ``*_n`` and
+``*_successes`` still count the whole window), so a failure burst followed by enough
+healthy outcomes does not fire.
+
 **This is not the promote gate.** ADR-0147 D4 says so directly: *"a standing alarm,
 not a second promote gate — ADR-0080 is unchanged"*. It deliberately does not use
 ``SignificanceDiff.exit_code()``, whose ``3`` is the promote gate's contract. An
@@ -122,7 +129,8 @@ def evaluate(
 
     Args:
         baseline_outcomes: the pinned baseline's outcomes, ``1 = healthy``.
-        window_outcomes: the production window's outcomes, ``1 = healthy``.
+        window_outcomes: the production window's outcomes, ``1 = healthy``,
+            oldest first.
         metric: what the outcomes measure.
         outcomes_are_drift_flags: set when the sequences are ``1 = drifted``
             rather than ``1 = healthy``; both are inverted before scoring.
@@ -140,7 +148,7 @@ def evaluate(
         window = [1 - o for o in window]
 
     try:
-        diff = significance_diff(base, window, metric=metric, **sprt_kwargs)
+        diff = significance_diff(base, window[::-1], metric=metric, **sprt_kwargs)
     except (TypeError, ValueError) as exc:
         raise AlarmError(f"cannot evaluate the alarm: {exc}") from exc
 
