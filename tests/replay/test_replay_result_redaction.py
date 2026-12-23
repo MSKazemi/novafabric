@@ -21,6 +21,13 @@ from novafabric.replay._result import ReplayResult, write_replay_result
 
 _runner = CliRunner()
 
+
+@pytest.fixture
+def full_content(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Secret redaction of values a result *states*: a level that keeps them.
+    Below it they are digests (``test_replay_result_content.py``)."""
+    monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "forensic")
+
 # Built at run time, so no file in this repository holds a token-shaped string.
 _TOKEN = "gh" + "p_" + "a1B2c3D4e5F6" * 3
 #: A rule finds this one only beside the name of its key.
@@ -89,6 +96,7 @@ def _intervene(tmp_path: Path, checks: list[dict[str, Any]]) -> tuple[Any, Path]
     "prompt", "response", "response-contains", "arguments", "argument-by-name", "result",
     "spec-equals", "spec-contains", "spec-by-name",
 ])
+@pytest.mark.usefixtures("full_content")
 def test_a_check_detail_holds_no_secret_in_either_file(
     tmp_path: Path, check: dict[str, Any]
 ) -> None:
@@ -102,6 +110,7 @@ def test_a_check_detail_holds_no_secret_in_either_file(
         assert "[REDACTED:" in outcome["detail"]
 
 
+@pytest.mark.usefixtures("full_content")
 def test_redaction_does_not_change_whether_a_check_passes(tmp_path: Path) -> None:
     result, _ = _intervene(tmp_path, [
         {"name": "same", "stream": "tool-calls", "field": f"result.{_NAMED_KEY}",
@@ -115,6 +124,7 @@ def test_redaction_does_not_change_whether_a_check_passes(tmp_path: Path) -> Non
     assert [c["passed"] for c in result.intervention["checks"]] == [True, False, True]
 
 
+@pytest.mark.usefixtures("full_content")
 def test_a_detail_without_a_secret_is_unchanged(tmp_path: Path) -> None:
     result, _ = _intervene(
         tmp_path, [{"name": "c", "field": "model_call_id", "equals": "m2"}]
@@ -133,6 +143,7 @@ def test_a_detail_without_a_secret_is_unchanged(tmp_path: Path) -> None:
     ({_NAMED_KEY: _NAMED}, {"type": "array"}, _NAMED),
     ([{_NAMED_KEY: _NAMED}], {"type": "object"}, _NAMED),
 ], ids=["leaf", "after-newline", "leaf-by-name", "whole-object", "list"])
+@pytest.mark.usefixtures("full_content")
 def test_a_drift_message_holds_no_secret(
     tmp_path: Path, arguments: Any, schema: dict[str, Any], secret: str
 ) -> None:
@@ -327,6 +338,7 @@ def test_the_result_file_keeps_its_digests_ids_and_names(tmp_path: Path) -> None
     assert written == result.as_dict()
 
 
+@pytest.mark.usefixtures("full_content")
 def test_a_file_name_the_replay_writes_is_masked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

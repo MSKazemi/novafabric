@@ -151,7 +151,7 @@ describe('DiffTab picking another run', () => {
 
   it('drops the old trace comparison when a recent run is picked', async () => {
     await compare();
-    fireEvent.click(screen.getAllByRole('button', { name: 'B' })[0]);
+    fireEvent.click(screen.getAllByRole('button', { name: /^B: use / })[0]);
     expect(screen.queryByText('Trace comparison')).toBeNull();
   });
 });

@@ -23,7 +23,7 @@ import EmptyState from '../../../ui/EmptyState';
 import { ErrorBox, Loading } from '../../helpers';
 import type { RunAction } from './types';
 import TrustChecks from '../../trust/TrustChecks';
-import { CAPTURE_INCOMPLETE_VERDICT, buildTrustChecks, trustVerdict } from '../../trust/checks';
+import { CAPTURE_INCOMPLETE_VERDICT, buildTrustChecks, logInclusionOk, trustVerdict } from '../../trust/checks';
 import { CaptureIncompleteBadge, isCaptureIncomplete } from './CaptureIncomplete';
 import SkippedLineageNote from './SkippedLineageNote';
 import SealInvalidBadge from './SealInvalidBadge';
@@ -132,7 +132,7 @@ export function CapsuleSummary({
 }
 
 /** `ok: null` is "not checked" (e.g. no RFC 3161 token present) — not a failure. */
-type Check = { label: string; ok: boolean | null | undefined };
+type Check = { id?: string; label: string; ok: boolean | null | undefined };
 
 export interface IntegrityHeadline {
   kind: 'verified' | 'partial' | 'failed' | 'no-verdict' | 'capture-incomplete';
@@ -247,17 +247,19 @@ export function IntegrityPanel({
   const verified = !!r && r.sealed && r.signature_ok !== undefined;
   const checks: Check[] = r && verified
     ? [
-        { label: 'DSSE signature', ok: r.signature_ok },
+        { id: 'signature', label: 'DSSE signature', ok: r.signature_ok },
         {
+          id: 'timestamp-token',
           label: r.timestamp_trust === 'unanchored'
             ? 'RFC 3161 timestamp (token intact; TSA unanchored, time not trusted)'
             : 'RFC 3161 timestamp',
           ok: r.timestamp_ok,
         },
-        { label: 'Merkle log inclusion', ok: r.log_integrity_ok },
+        { id: 'log-inclusion', label: 'Merkle log inclusion', ok: logInclusionOk(r) },
       ]
     : [];
   const headline = r && checks.length > 0 ? integrityHeadline(r, checks, captureIncomplete) : null;
+  const reasons = new Map(r && verified ? buildTrustChecks(r).map(c => [c.id, c.reason]) : []);
 
   return (
     <section aria-label="Seal verification" className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-3">
@@ -321,10 +323,13 @@ export function IntegrityPanel({
             )}
             <ul className="space-y-1">
               {checks.map(c => (
-                <li key={c.label} className="flex items-center gap-2 text-xs">
+                <li key={c.id} data-testid={`integrity-summary-${c.id}`} className="flex items-center gap-2 flex-wrap text-xs">
                   <StatusPill status={c.ok == null ? 'unknown' : c.ok ? 'passed' : 'failed'} variant="dot" />
                   <span>{c.label}</span>
                   <span className="text-[var(--color-text-faint)]">{c.ok == null ? 'not checked' : c.ok ? 'ok' : 'failed'}</span>
+                  {c.ok == null && c.id && (
+                    <span className="w-full pl-4 text-[10px] text-[var(--color-text-faint)]">{reasons.get(c.id)}</span>
+                  )}
                 </li>
               ))}
             </ul>

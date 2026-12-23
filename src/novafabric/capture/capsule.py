@@ -103,7 +103,7 @@ class CapsuleWriter:
         return LEGACY_CONTENT_POLICY
 
     def content_omission_counts(self) -> dict[str, int]:
-        """Model-call records whose content was omitted, by fixed reason (a copy).
+        """Model-call and tool-call records whose content was omitted, by fixed reason (a copy).
 
         Internal accounting, logged at DEBUG; not part of ``capture-health.json``.
         """
@@ -117,32 +117,46 @@ class CapsuleWriter:
         Raises only ``ContentProjectionError`` (a fixed message), which the hook's
         fail-open guard counts as a dropped record.
         """
-        from novafabric.capture._content_projection import (
-            REASON_PROJECTION_FAILED,
-            apply_content_policy,
-        )
+        from novafabric.capture._content_projection import apply_content_policy
 
         assert self._content_policy is not None
         projected, omitted = apply_content_policy(record, self._content_policy)
-        if omitted is not None:
-            with self._omissions_lock:
-                first = omitted not in self._omissions
-                if not first or len(self._omissions) < _MAX_OMISSION_REASONS:
-                    self._omissions[omitted] = self._omissions.get(omitted, 0) + 1
-            # Internal accounting only: not written to capture-health.json.
-            _log.debug(
-                "capture: model-call content and commitments omitted (%s)",
-                omitted,
-                extra={"nova_event": "capture.content_omitted", "reason": omitted},
-            )
-            if first and omitted == REASON_PROJECTION_FAILED:
-                # Once per run; the count above keeps the rest. No exception text.
-                _log.warning(
-                    "capture: a model-call record could not be projected; its content "
-                    "and commitments were omitted and the workload continues",
-                    extra={"nova_event": "capture.content_projection_failed"},
-                )
+        self._count_omission(omitted, "model-call")
         return projected
+
+    def _project_tool_call(self, record: dict) -> dict:  # type: ignore[type-arg]
+        """The tool-record counterpart of :meth:`_project_model_call`."""
+        from novafabric.capture._tool_content_projection import apply_tool_content_policy
+
+        assert self._content_policy is not None
+        projected, omitted = apply_tool_content_policy(record, self._content_policy)
+        self._count_omission(omitted, "tool-call")
+        return projected
+
+    def _count_omission(self, omitted: str | None, kind: str) -> None:
+        if omitted is None:
+            return
+        from novafabric.capture._content_projection import REASON_PROJECTION_FAILED
+
+        with self._omissions_lock:
+            first = omitted not in self._omissions
+            if not first or len(self._omissions) < _MAX_OMISSION_REASONS:
+                self._omissions[omitted] = self._omissions.get(omitted, 0) + 1
+        # Internal accounting only: not written to capture-health.json.
+        _log.debug(
+            "capture: %s content and commitments omitted (%s)",
+            kind,
+            omitted,
+            extra={"nova_event": "capture.content_omitted", "reason": omitted},
+        )
+        if first and omitted == REASON_PROJECTION_FAILED:
+            # Once per run; the count above keeps the rest. No exception text.
+            _log.warning(
+                "capture: a %s record could not be projected; its content "
+                "and commitments were omitted and the workload continues",
+                kind,
+                extra={"nova_event": "capture.content_projection_failed"},
+            )
 
     def _seal_appends(self) -> None:
         """Take no more records; finalisation may still rewrite whole files."""
@@ -305,7 +319,11 @@ class CapsuleWriter:
         self._append("model-calls.jsonl", record)
 
     def append_tool_call(self, record: dict) -> None:  # type: ignore[type-arg]
+        if self._content_policy is not None and self._appends_sealed:
+            return  # as for a model call: a finished capsule projects nothing
         validate_severity_fields(record)  # ADR-0127 write-time gate
+        if self._content_policy is not None:
+            record = self._project_tool_call(record)  # before every step below
         mark_nested(record)  # ADR-0306 D3: inside a record.tool boundary
         # ADR-0128: when the record declares arguments_schema_ref /
         # result_schema_ref, attach a record-only schema_validation verdict.

@@ -26,7 +26,7 @@ import StatusPill from '../../../ui/primitives/StatusPill';
 import Button from '../../../ui/primitives/Button';
 import EmptyState from '../../../ui/EmptyState';
 import {
-  PROVENANCE_HELP, PROVENANCE_LABEL, STREAM_LABEL, firstObservedFailure, runEventsFor,
+  PROVENANCE_HELP, PROVENANCE_LABEL, STREAM_LABEL, observedFailures, runEventsFor,
   type RunEvent,
 } from './eventModel';
 import { clampWindow, showEarlier, showLater, windowIncluding, type RowWindow } from './eventWindow';
@@ -283,7 +283,8 @@ export default function EventInspector({
 
   const model = runEventsFor(capsule);
   const { events } = model;
-  const firstFailure = useMemo(() => firstObservedFailure(events), [events]);
+  const failures = useMemo(() => observedFailures(events), [events]);
+  const firstFailure = failures[0] ?? null;
   const byKey = useMemo(() => new Map(events.map(ev => [ev.key, ev])), [events]);
   const byRecordId = useMemo(() => {
     const m = new Map<string, RunEvent>();
@@ -378,11 +379,18 @@ export default function EventInspector({
     }
   }
 
-  function jumpToFirstFailure() {
-    if (!firstFailure) return;
+  // Stepping is relative to the selection's place in the whole list, so it also
+  // works from an event that did not fail. No wrap-around.
+  const at = selected ? events.indexOf(selected) : -1;
+  const failureNo = selected ? failures.indexOf(selected) + 1 : 0;
+  const previousFailure = failures.filter(ev => events.indexOf(ev) < at).at(-1) ?? null;
+  const nextFailure = failures.find(ev => events.indexOf(ev) > at) ?? null;
+
+  function goToFailure(ev: RunEvent | null, which: string) {
+    if (!ev) return;
     scrollPending.current = true;
-    select(firstFailure.key);
-    setAnnouncement(`Selected the first observed failure: ${STREAM_LABEL[firstFailure.stream]} ${firstFailure.label}.`);
+    select(ev.key);
+    setAnnouncement(`Selected ${which}: ${STREAM_LABEL[ev.stream]} ${ev.label}.`);
     listRef.current?.focus();
   }
 
@@ -406,7 +414,24 @@ export default function EventInspector({
           </div>
           <div className="flex items-center gap-1.5 flex-wrap">
             {firstFailure ? (
-              <Button size="sm" variant="secondary" onClick={jumpToFirstFailure}>Jump to first failure</Button>
+              <>
+                <Button size="sm" variant="secondary" onClick={() => goToFailure(firstFailure, 'the first observed failure')}>
+                  Jump to first failure
+                </Button>
+                {failures.length > 1 && (
+                  <>
+                    <Button size="sm" variant="ghost" disabled={!previousFailure} onClick={() => goToFailure(previousFailure, 'the previous failure')}>
+                      Previous failure
+                    </Button>
+                    <Button size="sm" variant="ghost" disabled={!nextFailure} onClick={() => goToFailure(nextFailure, 'the next failure')}>
+                      Next failure
+                    </Button>
+                    <span className="text-[10px] text-[var(--color-text-muted)] tabular-nums" data-testid="failure-position">
+                      {failureNo > 0 ? `Failure ${failureNo} of ${failures.length}` : `${failures.length} failures`}
+                    </span>
+                  </>
+                )}
+              </>
             ) : (
               <span className="text-[10px] text-[var(--color-text-muted)]" data-testid="event-no-failure">
                 {(() => { const t = firstFailureTarget(capsule); return t.kind === 'none' ? t.message : ''; })()}

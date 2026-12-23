@@ -1231,11 +1231,15 @@ class MockModelDispatcher:
         divergence_policy: str = "fail",
         events: ReplayEventLog | None = None,
         refuse_undeclared_tools: frozenset[str] | None = None,
+        recorded_tool_names: frozenset[str] | None = None,
     ) -> None:
         self._queues = model_queues(model_calls)
         #: ``--refuse-undeclared``: the tool names the capsule recorded. ``None`` keeps
         #: the default, where an undeclared call runs live as before.
         self._refuse_undeclared = refuse_undeclared_tools
+        #: The same names, always: a served reply that asks for another one is
+        #: reported, because that function runs live if the workload runs it.
+        self._recorded_tool_names = recorded_tool_names
         self._order = recorded_provider_order(model_calls)
         #: A capsule captured before ADR-0304 never recorded its async or
         #: streamed calls; serving one from the queue would hand it another
@@ -2255,6 +2259,13 @@ class MockModelDispatcher:
             stream=stream,
             asynchronous=asynchronous,
         )
+        if self._recorded_tool_names is not None:
+            names = undeclared_tool_names(record, self._recorded_tool_names)
+            if names:
+                self._events.emit(
+                    "undeclared_tool_asked", queue=queue, tool_names=names,
+                    model_call_id=record.get("model_call_id"),
+                )
         return record, None
 
     def _recorded_exception(
@@ -2907,6 +2918,25 @@ class MockToolDispatcher:
             )
             return await self._run_live(original, inner_self, name, arguments, *args, **kwargs)
         match = self._matcher.match(None, name, arguments)
+        if match.record is not None and _tool_codec.is_withheld_tool_record(match.record):
+            # No recorded answer to serve, and running the tool is not the answer
+            # either: refused under every divergence policy.
+            refusal = ReplayToolRecordNotServableError(
+                f"{TOOL_SURFACE_MCP}({name!r}) matched a recorded call that cannot be "
+                f"served: {_tool_codec.WITHHELD_TOOL_REASON}; the call was refused",
+                tool_name=name,
+                arguments_hash=_tool_codec.redacted_arguments_digest(arguments),
+                reason=_tool_codec.WITHHELD_TOOL_REASON,
+                surface=TOOL_SURFACE_MCP,
+                mutation_class=gating,
+                consumed=True,
+            )
+            _report_divergence(self._events, self._policy, refusal)  # raises under ``fail``
+            self._events.emit(
+                "tool_refused", tool_name=name, surface=TOOL_SURFACE_MCP, mutation_class=gating,
+                **{AFTER_DIVERGENCE: True},
+            )
+            raise refusal
         if match.record is not None:
             self._events.emit(
                 "tool_mocked",
@@ -3025,17 +3055,17 @@ def install_from_env() -> None:
     try:
         model_calls = json.loads(Path(model_path).read_text())
         tool_path = os.environ.get("NOVAFABRIC_REPLAY_TOOL_QUEUE_PATH", "")
-        refuse_undeclared: frozenset[str] | None = None
-        if os.environ.get(REFUSE_UNDECLARED_ENV) == "1":
-            recorded_tools = json.loads(Path(tool_path).read_text()) if tool_path else []
-            refuse_undeclared = frozenset(
-                str(r["tool_name"])
-                for r in recorded_tools
-                if isinstance(r, dict) and r.get("tool_name")
-            )
+        recorded_tools = json.loads(Path(tool_path).read_text()) if tool_path else []
+        recorded_names = frozenset(
+            str(r["tool_name"])
+            for r in recorded_tools
+            if isinstance(r, dict) and r.get("tool_name")
+        )
+        refuse = os.environ.get(REFUSE_UNDECLARED_ENV) == "1"
         model_dispatcher = MockModelDispatcher(
             model_calls, divergence_policy=policy, events=events,
-            refuse_undeclared_tools=refuse_undeclared,
+            refuse_undeclared_tools=recorded_names if refuse else None,
+            recorded_tool_names=recorded_names,
         )
         model_dispatcher.install()
         surfaces = list(model_dispatcher.installed_surfaces)

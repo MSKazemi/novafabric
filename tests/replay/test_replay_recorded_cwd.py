@@ -13,6 +13,7 @@ import hashlib
 import sys
 from pathlib import Path
 
+import _standin_sandbox
 import pytest
 import yaml
 
@@ -117,8 +118,11 @@ def test_hermetic_accepts_the_recorded_directory_when_run_from_it(
 
 
 def test_a_replay_with_its_own_directory_does_not_use_the_recorded_one(
-    tmp_path: Path, recorded: Path, invoking: Path
+    tmp_path: Path, recorded: Path, invoking: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Such a replay takes bubblewrap only: it also limits what the command reads.
+    stand_in = _standin_sandbox.StandInBwrap(bwrap="stand-in", version=None)
+    monkeypatch.setattr(_engine, "select_sandbox", lambda _choice: stand_in)
     capsule = _adapter_capsule(tmp_path, recorded)
     work = tmp_path / "job"
     work.mkdir()
@@ -130,3 +134,4 @@ def test_a_replay_with_its_own_directory_does_not_use_the_recorded_one(
     assert (work / "written").exists()
     assert not (recorded / "written").exists()
     assert not (invoking / "written").exists()
+    assert stand_in.reads[-1] is not None

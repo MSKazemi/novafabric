@@ -181,12 +181,18 @@ class CapsuleTreeAssembler:
         return None if coverage == "absent" else coverage == "bound"
 
     def is_sealed(self, run_id: str) -> bool:
-        """Whether the capsule of *run_id* carries a seal (not whether it verifies)."""
+        """Whether the capsule of *run_id* carries or lost a seal (not whether it verifies).
+
+        A removed seal counts: its run was sealed, so its tree is not a never-sealed one.
+        """
         from novafabric.capsule._manifest_write import is_sealed  # noqa: PLC0415
+        from novafabric.compliance.export._seal_guard import seal_verdict  # noqa: PLC0415
 
         self._scan_capsules()
         directory = self._dirs.get(run_id)
-        return directory is not None and is_sealed(directory)
+        if directory is None:
+            return False
+        return is_sealed(directory) or seal_verdict(directory).coverage != "absent"
 
     def get_children(
         self, parent_run_id: str, *, verify_membership: bool = False

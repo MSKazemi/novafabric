@@ -5,6 +5,8 @@ import { withBearer } from '../../../lib/bearer';
 import { relativeTime } from '../../../lib/time';
 import { usePolling } from '../../../lib/usePolling';
 import type { Tab } from '../Sidebar';
+import { FEATURE_CAPABILITY, isUnavailable, unavailableProps, useCapabilityStale, useCapabilityState } from '../../../lib/featureGate';
+import FeatureUnavailable from '../../ui/FeatureUnavailable';
 
 // ── System Health types ───────────────────────────────────────────────
 
@@ -294,8 +296,17 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
   useEffect(() => { load(); }, [load]);
   usePolling(load, 30000);
 
-  // One-time evidence count fetch on mount (no polling — bundles are immutable)
+  // A server that does not mount the evidence route is named below the cards,
+  // not asked. A stale capability answer is no evidence: ask, the server decides.
+  const evidenceCap = useCapabilityState(FEATURE_CAPABILITY.homeEvidence.capability);
+  const capabilityStale = useCapabilityStale();
+  const evidencePending = !capabilityStale && evidenceCap.state === 'pending';
+  const evidenceAbsent = !capabilityStale && isUnavailable(evidenceCap) ? evidenceCap : null;
+  const skipEvidence = evidencePending || evidenceAbsent !== null;
+
+  // One-time evidence count fetch (no polling — bundles are immutable)
   useEffect(() => {
+    if (skipEvidence) return;
     api.listEvidence()
       .then((data) => {
         setEvidenceCount({
@@ -306,7 +317,7 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
         });
       })
       .catch(() => { /* leave null — card shows '—' */ });
-  }, []);
+  }, [skipEvidence]);
 
   // 7-day cost summary from ClickHouse (graceful no-op when not configured)
   useEffect(() => {
@@ -345,6 +356,8 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
       })
       .catch(() => { /* leave null */ });
   }, []);
+
+  const evidence = evidenceAbsent ? null : evidenceCount;
 
   // #273: /api/stats counts by recorded status, so a capture that stopped part way
   // (recorded `success`) is in "recorded success" there. A current server also sends
@@ -432,15 +445,15 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
           title="Audit & Verify"
           description="Walk the provenance chain, verify evidence bundles, export signed reports for compliance."
           stats={[
-            { value: evidenceCount !== null ? evidenceCount.total : '—', label: 'evidence bundles' },
-            { value: evidenceCount !== null ? evidenceCount.verified : '—', label: 'verified', tone: 'success' },
+            { value: evidence !== null ? evidence.total : '—', label: 'evidence bundles' },
+            { value: evidence !== null ? evidence.verified : '—', label: 'verified', tone: 'success' },
             // No policy-violation count is served to this page, so none is shown (it read a
             // constant "0 violations" in green — review frontend-dashboard-14). What the
             // page does know is how many bundles are not verified.
             {
-              value: evidenceCount !== null ? Math.max(evidenceCount.total - evidenceCount.verified, 0) : '—',
+              value: evidence !== null ? Math.max(evidence.total - evidence.verified, 0) : '—',
               label: 'unverified',
-              tone: evidenceCount !== null && evidenceCount.total > evidenceCount.verified ? 'pending' : 'normal',
+              tone: evidence !== null && evidence.total > evidence.verified ? 'pending' : 'normal',
             },
           ]}
           cta="Go to Evidence"
@@ -462,6 +475,10 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
           />
         )}
       </div>
+
+      {evidenceAbsent && (
+        <FeatureUnavailable {...unavailableProps(FEATURE_CAPABILITY.homeEvidence, evidenceAbsent)} />
+      )}
 
       {/* Bottom row: activity + resume */}
       <div className="grid gap-3 lg:grid-cols-2">

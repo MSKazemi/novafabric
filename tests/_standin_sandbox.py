@@ -21,9 +21,12 @@ from novafabric.replay import _hermetic
 class StandInBwrap(_hermetic.HermeticSandbox):
     #: ``(writable, cwd)`` of every command it was asked to wrap.
     calls: list[tuple[list[Path], Path]] = field(default_factory=list)
+    #: The read list of each of those commands (``None``: the whole host).
+    reads: list[tuple[Path, ...] | None] = field(default_factory=list)
 
     def wrap(self, command: Sequence[str], *, writable: Sequence[Path], cwd: Path) -> list[str]:
         self.calls.append(([Path(p) for p in writable], Path(cwd)))
+        self.reads.append(getattr(self, "readable", None))
         return list(command)
 
     def trace_connects(

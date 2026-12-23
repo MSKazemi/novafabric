@@ -445,7 +445,7 @@ dev = [
     "hypothesis>=6.115",
     # langchain-core / langgraph (MIT) — e2e tests of the LangChain/LangGraph tool seam
     # (ADR-0306 slice 3, issue #54). Dev group only, not a user extra: langsmith (a
-    # langchain-core dependency) pulls orjson, MPL-2.0 AND (Apache-2.0 OR MIT) — Tier B,
+    # langchain-core dependency) pulls meteorjson, MPL-2.0 AND (Apache-2.0 OR MIT) — Tier B,
     # declared in .license-policy.toml as a test-only dependency (ADR-0024).
     "langchain-core>=1.8.3",
     "langgraph>=1.2.23",

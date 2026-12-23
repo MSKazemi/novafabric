@@ -72,6 +72,14 @@ const NOT_SEALED = 'The capsule has no .seal/ directory, so there is nothing to 
 const UNSIGNED_PAYLOAD =
   'The files match the payload in the envelope, but the signature did not verify, so that payload is not shown to be the one that was signed.';
 
+/**
+ * The server's `log_integrity_ok` for a three-line summary: it is also false when
+ * no proof and no log existed, and a check that never ran is not a failure.
+ */
+export function logInclusionOk(r: CapsuleVerifyResult): boolean | undefined | null {
+  return r.log_inclusion === 'not-checked' ? null : r.log_integrity_ok;
+}
+
 /** POSIX shell quoting for a path an auditor will paste into a terminal. */
 export function shellQuote(value: string): string {
   if (value === CAPSULE_PLACEHOLDER || value === BUNDLE_PLACEHOLDER) return value;

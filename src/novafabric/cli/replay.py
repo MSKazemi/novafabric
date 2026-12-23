@@ -357,7 +357,9 @@ def replay_cmd(
          and intervention check a sealed capsule's seal before anything is
          served or run; the other modes report it -- CapsuleNotReplayable,
          ModelSurfaceNotServable, ToolSurfaceNotServed, a
-         divergence under the fail-closed default, a replayed command that
+         ReplayContentWithheld refusal -- the run's content policy did not
+         store what the replay must serve, and --permissive does not lift it --
+         a divergence under the fail-closed default, a replayed command that
          could not be launched: error.type ReplayLaunchError)
       2  --environment did not match the capsule's recorded environment, or
          a file the replay needs (capsule.yaml, replay.yaml, env.lock, a call
@@ -915,6 +917,12 @@ def _print_fidelity(fidelity: dict[str, Any]) -> None:
             "checked (coverage note, not a safety claim)",
             markup=False, highlight=False,
         )
+    for check in checks:  # work that may have run live, said even beside `faithful`
+        if check.get("name") == "undeclared_tool_calls":
+            console.print(
+                f"    warning: {check.get('note')}",
+                style="yellow", markup=False, highlight=False,
+            )
     for check in checks:  # why a required check could not be computed
         if check.get("name") in uncompared and check.get("note"):
             console.print(
@@ -948,13 +956,23 @@ def _print_fidelity(fidelity: dict[str, Any]) -> None:
     if excluded:  # never silently: each with the observed rule that excluded it
         named = ", ".join(f"{e.get('path')} ({e.get('rule')})" for e in excluded[:5])
         more = f" (+{len(excluded) - 5} more)" if len(excluded) > 5 else ""
+        if files.get("content_withheld"):  # the rules still, one per excluded path
+            named = ", ".join(str(e.get("rule")) for e in excluded[:5])
+            named = f"{len(excluded)} path(s), names withheld: {named}"
         console.print(
             f"    excluded from the file comparison: {named}{more}",
             markup=False, highlight=False,
         )
     for check in checks:  # a file the replay changed: name it (first 5)
         diffs = check.get("differences") if check.get("equal") is False else None
-        if isinstance(diffs, list) and diffs:
+        if isinstance(diffs, list) and diffs and check.get("content_withheld"):
+            console.print(
+                f"    {check.get('name')}: {len(diffs)} file(s) listed in replay_result.yaml, "
+                "file names withheld at this capture level (NOVA_CAPTURE_LEVEL=forensic "
+                "keeps them)",
+                style=colour, markup=False, highlight=False,
+            )
+        elif isinstance(diffs, list) and diffs:
             paths = [str(d.get("path")) for d in diffs[:5] if isinstance(d, dict)]
             more = f" (+{len(diffs) - len(paths)} more)" if len(diffs) > len(paths) else ""
             text = (

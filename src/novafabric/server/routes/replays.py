@@ -184,7 +184,10 @@ async def schedule_replay(
     if claimed is not None:
         threading.Thread(
             target=_run_replay_job,
-            args=(replay_id, worker_id, capsule_path, mode),
+            args=(
+                replay_id, worker_id, capsule_path, mode,
+                request.app.state.config.secret_paths(),
+            ),
             daemon=True,
         ).start()
 
@@ -312,7 +315,11 @@ def _keep_lease(replay_id: str, worker_id: str, done: threading.Event) -> None:
 
 
 def _run_replay_job(
-    replay_id: str, worker_id: str, capsule_path: Path, mode: str
+    replay_id: str,
+    worker_id: str,
+    capsule_path: Path,
+    mode: str,
+    protected: tuple[Path, ...] = (),
 ) -> None:
     """Execute the replay; terminal state goes through the guarded store write,
     so a job cancelled meanwhile keeps ``cancelled`` and this thread's late
@@ -347,7 +354,9 @@ def _run_replay_job(
                 capsule_dir=capsule_path,
                 flags=flags,
                 base_dir=capsule_path.parent,
-                work_dir=Path(work),
+                # Resolved: the sandbox's root holds real paths, not the links to them.
+                work_dir=Path(work).resolve(),
+                protected_paths=protected,
             )
             # The caller learns nothing about server files from the capsule's claims.
             with entry_files_unread():

@@ -6869,7 +6869,7 @@ paths:
       description: 'Shortest attack path between two entities — mirrors `nova kg attack-path` (UC2).
 
 
-        Read-only. Builds an in-process SPKG LPG from the capsule''s lineage, then runs a
+        Read-only. Builds a temporary SPKG LPG from the capsule''s lineage, then runs a
 
         bounded shortest-path query. Requires the ``[spkg]`` extra.'
       parameters:

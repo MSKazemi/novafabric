@@ -1,0 +1,3062 @@
+{
+ "mcp-hook@minimal": [
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "read_file",
+   "tool_version": "unknown",
+   "tool_provider": "mcp://filesystem",
+   "transport": "mcp",
+   "mutates": false,
+   "mutation_class": "unknown",
+   "arguments": {
+    "path": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": {
+    "content": [
+     {
+      "type": "text",
+      "text": "canary-result-M4X9PD"
+     }
+    ],
+    "isError": false
+   },
+   "result_schema_ref": null,
+   "status": "success",
+   "agent_call_id": null,
+   "mcp": {
+    "server_name": "filesystem",
+    "server_version": "1.2.3",
+    "method": "tools/call",
+    "request_id": "<ulid>",
+    "envelope": {
+     "jsonrpc": "2.0",
+     "id": "<ulid>",
+     "method": "tools/call",
+     "params": {
+      "name": "read_file",
+      "arguments": {
+       "path": "canary-arg-7QK2XW"
+      }
+     }
+    },
+    "response_envelope": {
+     "jsonrpc": "2.0",
+     "id": "<ulid>",
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": "canary-result-M4X9PD"
+       }
+      ],
+      "isError": false
+     }
+    }
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "broken",
+   "tool_version": "unknown",
+   "tool_provider": "mcp://filesystem",
+   "transport": "mcp",
+   "mutates": false,
+   "mutation_class": "unknown",
+   "arguments": {
+    "path": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "error",
+   "agent_call_id": null,
+   "error": {
+    "type": "RuntimeError",
+    "message": "canary-error-T8C1RB",
+    "traceback_ref": null
+   },
+   "mcp": {
+    "server_name": "filesystem",
+    "server_version": "1.2.3",
+    "method": "tools/call",
+    "request_id": "<ulid>",
+    "envelope": {
+     "jsonrpc": "2.0",
+     "id": "<ulid>",
+     "method": "tools/call",
+     "params": {
+      "name": "broken",
+      "arguments": {
+       "path": "canary-arg-7QK2XW"
+      }
+     }
+    },
+    "response_envelope": null
+   }
+  }
+ ],
+ "mcp-stdio@minimal": [
+  {
+   "tool_call_id": "<ulid>",
+   "kind": "mcp",
+   "mcp_method": "elicitation/inputResponses",
+   "mcp_exchange_id": "<ulid>",
+   "round": 1,
+   "direction": "client_to_server",
+   "payload_digest": "sha256:2a83888f67d7cc1375c4161331c1db8b2ed5b03b3edee60ca73603df355caac6",
+   "mutates": false,
+   "mcp_protocol_version": "unknown"
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "read_file",
+   "tool_version": "unknown",
+   "tool_provider": "mcp://unknown",
+   "transport": "mcp",
+   "mutates": false,
+   "mutation_class": "unknown",
+   "arguments": {
+    "path": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": {
+    "content": [
+     {
+      "type": "text",
+      "text": "canary-result-M4X9PD"
+     }
+    ]
+   },
+   "result_schema_ref": null,
+   "status": "success",
+   "agent_call_id": null,
+   "mcp": {
+    "server_name": "unknown",
+    "server_version": "unknown",
+    "method": "tools/call",
+    "request_id": "2",
+    "envelope": {
+     "jsonrpc": "2.0",
+     "id": "2",
+     "method": "tools/call",
+     "params": {
+      "name": "read_file",
+      "arguments": {
+       "path": "canary-arg-7QK2XW"
+      }
+     }
+    },
+    "response_envelope": {
+     "jsonrpc": "2.0",
+     "id": "2",
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": "canary-result-M4X9PD"
+       }
+      ]
+     }
+    }
+   },
+   "extensions": {
+    "io.novafabric.capture_method": "proxy",
+    "io.novafabric.mcp_protocol_version": "unknown"
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "broken",
+   "tool_version": "unknown",
+   "tool_provider": "mcp://unknown",
+   "transport": "mcp",
+   "mutates": false,
+   "mutation_class": "unknown",
+   "arguments": {
+    "path": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "error",
+   "agent_call_id": null,
+   "mcp": {
+    "server_name": "unknown",
+    "server_version": "unknown",
+    "method": "tools/call",
+    "request_id": "3",
+    "envelope": {
+     "jsonrpc": "2.0",
+     "id": "3",
+     "method": "tools/call",
+     "params": {
+      "name": "broken",
+      "arguments": {
+       "path": "canary-arg-7QK2XW"
+      }
+     }
+    },
+    "response_envelope": {
+     "jsonrpc": "2.0",
+     "id": "3",
+     "error": {
+      "code": -32000,
+      "message": "canary-error-T8C1RB"
+     }
+    }
+   },
+   "extensions": {
+    "io.novafabric.capture_method": "proxy",
+    "io.novafabric.mcp_protocol_version": "unknown"
+   },
+   "error": {
+    "type": "JsonRpcError",
+    "message": "canary-error-T8C1RB",
+    "traceback_ref": null
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "silent",
+   "tool_version": "unknown",
+   "tool_provider": "mcp://unknown",
+   "transport": "mcp",
+   "mutates": false,
+   "mutation_class": "unknown",
+   "arguments": {
+    "path": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "error",
+   "agent_call_id": null,
+   "mcp": {
+    "server_name": "unknown",
+    "server_version": "unknown",
+    "method": "tools/call",
+    "request_id": "4",
+    "envelope": {
+     "jsonrpc": "2.0",
+     "id": "4",
+     "method": "tools/call",
+     "params": {
+      "name": "silent",
+      "arguments": {
+       "path": "canary-arg-7QK2XW"
+      }
+     }
+    },
+    "response_envelope": {}
+   },
+   "extensions": {
+    "io.novafabric.capture_method": "proxy",
+    "io.novafabric.mcp_protocol_version": "unknown"
+   },
+   "error": {
+    "type": "NoResponse",
+    "message": "the session ended without the response to this request",
+    "traceback_ref": null
+   }
+  }
+ ],
+ "mcp-http@minimal": [
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "read_file",
+   "tool_version": "unknown",
+   "tool_provider": "mcp://unknown",
+   "transport": "mcp",
+   "mutates": false,
+   "mutation_class": "unknown",
+   "arguments": {
+    "path": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": {
+    "content": [
+     {
+      "type": "text",
+      "text": "canary-result-M4X9PD"
+     }
+    ]
+   },
+   "result_schema_ref": null,
+   "status": "success",
+   "agent_call_id": null,
+   "mcp": {
+    "server_name": "unknown",
+    "server_version": "unknown",
+    "method": "tools/call",
+    "request_id": "0",
+    "envelope": {
+     "jsonrpc": "2.0",
+     "id": "0",
+     "method": "tools/call",
+     "params": {
+      "name": "read_file",
+      "arguments": {
+       "path": "canary-arg-7QK2XW"
+      }
+     }
+    },
+    "response_envelope": {
+     "jsonrpc": "2.0",
+     "id": "0",
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": "canary-result-M4X9PD"
+       }
+      ]
+     }
+    }
+   },
+   "extensions": {
+    "io.novafabric.capture_method": "proxy",
+    "io.novafabric.mcp_protocol_version": "unknown",
+    "io.novafabric.transport_kind": "http"
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "broken",
+   "tool_version": "unknown",
+   "tool_provider": "mcp://unknown",
+   "transport": "mcp",
+   "mutates": false,
+   "mutation_class": "unknown",
+   "arguments": {
+    "path": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "error",
+   "agent_call_id": null,
+   "mcp": {
+    "server_name": "unknown",
+    "server_version": "unknown",
+    "method": "tools/call",
+    "request_id": "1",
+    "envelope": {
+     "jsonrpc": "2.0",
+     "id": "1",
+     "method": "tools/call",
+     "params": {
+      "name": "broken",
+      "arguments": {
+       "path": "canary-arg-7QK2XW"
+      }
+     }
+    },
+    "response_envelope": {
+     "jsonrpc": "2.0",
+     "id": "1",
+     "error": {
+      "code": -32000,
+      "message": "canary-error-T8C1RB"
+     }
+    }
+   },
+   "extensions": {
+    "io.novafabric.capture_method": "proxy",
+    "io.novafabric.mcp_protocol_version": "unknown",
+    "io.novafabric.transport_kind": "http"
+   },
+   "error": {
+    "type": "JsonRpcError",
+    "message": "canary-error-T8C1RB",
+    "traceback_ref": null
+   }
+  }
+ ],
+ "record-tool@minimal": [
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "lookup",
+   "tool_version": "unknown",
+   "tool_provider": "python://<module>",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {},
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "success",
+   "agent_call_id": null,
+   "extensions": {
+    "io.novafabric.tool_surface": "python.function",
+    "io.novafabric.tool_qualname": "<module>:record_tool.<locals>.lookup",
+    "io.novafabric.arguments_digest": "530ef0d9638f0a6bf46c04d21e52e52e",
+    "io.novafabric.result_digest": "sha256:c03ecbd5b79ed84e7be0c8669d98d09a0ca6d207f4da200170a05868bd68288d",
+    "io.novafabric.result_codec": "not-servable",
+    "io.novafabric.not_servable_reason": "arguments and result were not recorded: payload capture was off at capture time (capture level below forensic) -- re-capture with payload capture enabled (NOVA_CAPTURE_LEVEL=forensic) to make this tool servable"
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "fail",
+   "tool_version": "unknown",
+   "tool_provider": "python://<module>",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {},
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "error",
+   "agent_call_id": null,
+   "error": {
+    "type": "ValueError",
+    "message": "(not recorded at this capture level)",
+    "traceback_ref": null
+   },
+   "extensions": {
+    "io.novafabric.tool_surface": "python.function",
+    "io.novafabric.tool_qualname": "<module>:record_tool.<locals>.fail",
+    "io.novafabric.arguments_digest": "530ef0d9638f0a6bf46c04d21e52e52e",
+    "io.novafabric.exception_builtin": true,
+    "io.novafabric.result_codec": "not-servable",
+    "io.novafabric.not_servable_reason": "arguments and result were not recorded: payload capture was off at capture time (capture level below forensic) -- re-capture with payload capture enabled (NOVA_CAPTURE_LEVEL=forensic) to make this tool servable"
+   }
+  }
+ ],
+ "adk@minimal": [
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "lookup",
+   "tool_version": "unknown",
+   "tool_provider": "google-adk://google.adk.tools.function_tool.FunctionTool",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {},
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "success",
+   "agent_call_id": null,
+   "extensions": {
+    "io.novafabric.tool_surface": "google.adk.tool",
+    "io.novafabric.tool_qualname": "<module>:adk.<locals>.lookup",
+    "io.novafabric.adk_tool_class": "google.adk.tools.function_tool.FunctionTool",
+    "io.novafabric.adk_function_call_id": "call-lookup",
+    "io.novafabric.arguments_digest": "530ef0d9638f0a6bf46c04d21e52e52e",
+    "io.novafabric.result_digest": "sha256:c03ecbd5b79ed84e7be0c8669d98d09a0ca6d207f4da200170a05868bd68288d",
+    "io.novafabric.result_codec": "not-servable",
+    "io.novafabric.not_servable_reason": "arguments and result were not recorded: payload capture was off at capture time (capture level below forensic) -- re-capture with payload capture enabled (NOVA_CAPTURE_LEVEL=forensic) to make this tool servable"
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "fail",
+   "tool_version": "unknown",
+   "tool_provider": "google-adk://google.adk.tools.function_tool.FunctionTool",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {},
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "error",
+   "agent_call_id": null,
+   "error": {
+    "type": "ValueError",
+    "message": "(not recorded at this capture level)",
+    "traceback_ref": null
+   },
+   "extensions": {
+    "io.novafabric.tool_surface": "google.adk.tool",
+    "io.novafabric.tool_qualname": "<module>:adk.<locals>.fail",
+    "io.novafabric.adk_tool_class": "google.adk.tools.function_tool.FunctionTool",
+    "io.novafabric.adk_function_call_id": "call-fail",
+    "io.novafabric.arguments_digest": "530ef0d9638f0a6bf46c04d21e52e52e",
+    "io.novafabric.exception_builtin": true,
+    "io.novafabric.result_codec": "not-servable",
+    "io.novafabric.not_servable_reason": "arguments and result were not recorded: payload capture was off at capture time (capture level below forensic) -- re-capture with payload capture enabled (NOVA_CAPTURE_LEVEL=forensic) to make this tool servable; the tool raised: a recorded ADK tool failure is not served -- ADK wraps an exception raised by a plugin callback in RuntimeError and skips the on_tool_error callbacks, so it cannot be replayed faithfully through the plugin seam"
+   }
+  }
+ ],
+ "langchain@minimal": [
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "lookup",
+   "tool_version": "unknown",
+   "tool_provider": "langchain://langchain_core.tools.structured.StructuredTool",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {},
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "success",
+   "agent_call_id": null,
+   "extensions": {
+    "io.novafabric.tool_surface": "langchain.tool",
+    "io.novafabric.tool_qualname": "<module>:langchain.<locals>.lookup",
+    "io.novafabric.langchain_tool_class": "langchain_core.tools.structured.StructuredTool",
+    "io.novafabric.arguments_digest": "530ef0d9638f0a6bf46c04d21e52e52e",
+    "io.novafabric.result_digest": "sha256:b1ed9ea75ced081f477e24cec75d9d6e76ce314fdadc4fb807754281f3f97b56",
+    "io.novafabric.result_codec": "not-servable",
+    "io.novafabric.not_servable_reason": "arguments and result were not recorded: payload capture was off at capture time (capture level below forensic) -- re-capture with payload capture enabled (NOVA_CAPTURE_LEVEL=forensic) to make this tool servable",
+    "io.novafabric.langchain_tool_seam": "wrap_tools"
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "fail",
+   "tool_version": "unknown",
+   "tool_provider": "langchain://langchain_core.tools.structured.StructuredTool",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {},
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "error",
+   "agent_call_id": null,
+   "error": {
+    "type": "ToolException",
+    "message": "(not recorded at this capture level)",
+    "traceback_ref": null
+   },
+   "extensions": {
+    "io.novafabric.tool_surface": "langchain.tool",
+    "io.novafabric.tool_qualname": "<module>:langchain.<locals>.fail",
+    "io.novafabric.langchain_tool_class": "langchain_core.tools.structured.StructuredTool",
+    "io.novafabric.arguments_digest": "530ef0d9638f0a6bf46c04d21e52e52e",
+    "io.novafabric.result_codec": "not-servable",
+    "io.novafabric.not_servable_reason": "arguments and result were not recorded: payload capture was off at capture time (capture level below forensic) -- re-capture with payload capture enabled (NOVA_CAPTURE_LEVEL=forensic) to make this tool servable; the tool raised: a recorded LangChain tool failure is not served -- LangChain either turns it into a model-visible error message (handle_tool_error / ToolNode handle_tool_errors) or fails the run, and replay cannot reproduce the choice faithfully from the seam",
+    "io.novafabric.langchain_tool_seam": "wrap_tools"
+   }
+  }
+ ],
+ "openai-agents@minimal": [
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "lookup",
+   "tool_version": "unknown",
+   "tool_provider": "openai-agents://agents.tool.FunctionTool",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {},
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "success",
+   "agent_call_id": null,
+   "extensions": {
+    "io.novafabric.tool_surface": "openai.agents.tool",
+    "io.novafabric.tool_qualname": "<module>:openai_agents.<locals>.lookup",
+    "io.novafabric.openai_agents_tool_class": "agents.tool.FunctionTool",
+    "io.novafabric.openai_agents_call_id": "call-lookup",
+    "io.novafabric.arguments_digest": "530ef0d9638f0a6bf46c04d21e52e52e",
+    "io.novafabric.result_digest": "sha256:b1ed9ea75ced081f477e24cec75d9d6e76ce314fdadc4fb807754281f3f97b56",
+    "io.novafabric.result_codec": "not-servable",
+    "io.novafabric.not_servable_reason": "arguments and result were not recorded: payload capture was off at capture time (capture level below forensic) -- re-capture with payload capture enabled (NOVA_CAPTURE_LEVEL=forensic) to make this tool servable",
+    "io.novafabric.openai_agents_tool_seam": "wrap_tools"
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "fail",
+   "tool_version": "unknown",
+   "tool_provider": "openai-agents://agents.tool.FunctionTool",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {},
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "error",
+   "agent_call_id": null,
+   "error": {
+    "type": "ValueError",
+    "message": "(not recorded at this capture level)",
+    "traceback_ref": null
+   },
+   "extensions": {
+    "io.novafabric.tool_surface": "openai.agents.tool",
+    "io.novafabric.tool_qualname": "<module>:openai_agents.<locals>.fail",
+    "io.novafabric.openai_agents_tool_class": "agents.tool.FunctionTool",
+    "io.novafabric.openai_agents_call_id": "call-fail",
+    "io.novafabric.arguments_digest": "530ef0d9638f0a6bf46c04d21e52e52e",
+    "io.novafabric.exception_builtin": true,
+    "io.novafabric.result_codec": "not-servable",
+    "io.novafabric.not_servable_reason": "arguments and result were not recorded: payload capture was off at capture time (capture level below forensic) -- re-capture with payload capture enabled (NOVA_CAPTURE_LEVEL=forensic) to make this tool servable; the tool raised: a recorded Agents SDK tool failure is not served -- the SDK either turns it into a model-visible error string (recorded as that string) or fails the run, and replay cannot reproduce the second faithfully",
+    "io.novafabric.openai_agents_tool_seam": "wrap_tools"
+   }
+  }
+ ],
+ "smolagents@minimal": [
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "lookup",
+   "tool_version": "unknown",
+   "tool_provider": "python://smolagents",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {},
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "success",
+   "agent_call_id": null,
+   "extensions": {
+    "io.novafabric.tool_surface": "smolagents.tool",
+    "io.novafabric.result_codec": "not-servable",
+    "io.novafabric.not_servable_reason": "smolagents tool calls are observed at step granularity; their results are not individually captured or replay-served",
+    "io.novafabric.smolagents.outcome_scope": "step",
+    "io.novafabric.arguments_digest": "530ef0d9638f0a6bf46c04d21e52e52e"
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "fail",
+   "tool_version": "unknown",
+   "tool_provider": "python://smolagents",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {},
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "error",
+   "agent_call_id": null,
+   "extensions": {
+    "io.novafabric.tool_surface": "smolagents.tool",
+    "io.novafabric.result_codec": "not-servable",
+    "io.novafabric.not_servable_reason": "smolagents tool calls are observed at step granularity; their results are not individually captured or replay-served",
+    "io.novafabric.smolagents.outcome_scope": "step",
+    "io.novafabric.smolagents.requested_only": true,
+    "io.novafabric.arguments_digest": "530ef0d9638f0a6bf46c04d21e52e52e"
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "final_answer",
+   "tool_version": "unknown",
+   "tool_provider": "python://smolagents",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {},
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "success",
+   "agent_call_id": null,
+   "extensions": {
+    "io.novafabric.tool_surface": "smolagents.tool",
+    "io.novafabric.result_codec": "not-servable",
+    "io.novafabric.not_servable_reason": "smolagents tool calls are observed at step granularity; their results are not individually captured or replay-served",
+    "io.novafabric.smolagents.outcome_scope": "step",
+    "io.novafabric.arguments_digest": "83497274cc7affcc460bca7452c14d5e"
+   }
+  }
+ ],
+ "mcp-hook@standard": [
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "read_file",
+   "tool_version": "unknown",
+   "tool_provider": "mcp://filesystem",
+   "transport": "mcp",
+   "mutates": false,
+   "mutation_class": "unknown",
+   "arguments": {
+    "path": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": {
+    "content": [
+     {
+      "type": "text",
+      "text": "canary-result-M4X9PD"
+     }
+    ],
+    "isError": false
+   },
+   "result_schema_ref": null,
+   "status": "success",
+   "agent_call_id": null,
+   "mcp": {
+    "server_name": "filesystem",
+    "server_version": "1.2.3",
+    "method": "tools/call",
+    "request_id": "<ulid>",
+    "envelope": {
+     "jsonrpc": "2.0",
+     "id": "<ulid>",
+     "method": "tools/call",
+     "params": {
+      "name": "read_file",
+      "arguments": {
+       "path": "canary-arg-7QK2XW"
+      }
+     }
+    },
+    "response_envelope": {
+     "jsonrpc": "2.0",
+     "id": "<ulid>",
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": "canary-result-M4X9PD"
+       }
+      ],
+      "isError": false
+     }
+    }
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "broken",
+   "tool_version": "unknown",
+   "tool_provider": "mcp://filesystem",
+   "transport": "mcp",
+   "mutates": false,
+   "mutation_class": "unknown",
+   "arguments": {
+    "path": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "error",
+   "agent_call_id": null,
+   "error": {
+    "type": "RuntimeError",
+    "message": "canary-error-T8C1RB",
+    "traceback_ref": null
+   },
+   "mcp": {
+    "server_name": "filesystem",
+    "server_version": "1.2.3",
+    "method": "tools/call",
+    "request_id": "<ulid>",
+    "envelope": {
+     "jsonrpc": "2.0",
+     "id": "<ulid>",
+     "method": "tools/call",
+     "params": {
+      "name": "broken",
+      "arguments": {
+       "path": "canary-arg-7QK2XW"
+      }
+     }
+    },
+    "response_envelope": null
+   }
+  }
+ ],
+ "mcp-stdio@standard": [
+  {
+   "tool_call_id": "<ulid>",
+   "kind": "mcp",
+   "mcp_method": "elicitation/inputResponses",
+   "mcp_exchange_id": "<ulid>",
+   "round": 1,
+   "direction": "client_to_server",
+   "payload_digest": "sha256:2a83888f67d7cc1375c4161331c1db8b2ed5b03b3edee60ca73603df355caac6",
+   "mutates": false,
+   "mcp_protocol_version": "unknown"
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "read_file",
+   "tool_version": "unknown",
+   "tool_provider": "mcp://unknown",
+   "transport": "mcp",
+   "mutates": false,
+   "mutation_class": "unknown",
+   "arguments": {
+    "path": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": {
+    "content": [
+     {
+      "type": "text",
+      "text": "canary-result-M4X9PD"
+     }
+    ]
+   },
+   "result_schema_ref": null,
+   "status": "success",
+   "agent_call_id": null,
+   "mcp": {
+    "server_name": "unknown",
+    "server_version": "unknown",
+    "method": "tools/call",
+    "request_id": "2",
+    "envelope": {
+     "jsonrpc": "2.0",
+     "id": "2",
+     "method": "tools/call",
+     "params": {
+      "name": "read_file",
+      "arguments": {
+       "path": "canary-arg-7QK2XW"
+      }
+     }
+    },
+    "response_envelope": {
+     "jsonrpc": "2.0",
+     "id": "2",
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": "canary-result-M4X9PD"
+       }
+      ]
+     }
+    }
+   },
+   "extensions": {
+    "io.novafabric.capture_method": "proxy",
+    "io.novafabric.mcp_protocol_version": "unknown"
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "broken",
+   "tool_version": "unknown",
+   "tool_provider": "mcp://unknown",
+   "transport": "mcp",
+   "mutates": false,
+   "mutation_class": "unknown",
+   "arguments": {
+    "path": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "error",
+   "agent_call_id": null,
+   "mcp": {
+    "server_name": "unknown",
+    "server_version": "unknown",
+    "method": "tools/call",
+    "request_id": "3",
+    "envelope": {
+     "jsonrpc": "2.0",
+     "id": "3",
+     "method": "tools/call",
+     "params": {
+      "name": "broken",
+      "arguments": {
+       "path": "canary-arg-7QK2XW"
+      }
+     }
+    },
+    "response_envelope": {
+     "jsonrpc": "2.0",
+     "id": "3",
+     "error": {
+      "code": -32000,
+      "message": "canary-error-T8C1RB"
+     }
+    }
+   },
+   "extensions": {
+    "io.novafabric.capture_method": "proxy",
+    "io.novafabric.mcp_protocol_version": "unknown"
+   },
+   "error": {
+    "type": "JsonRpcError",
+    "message": "canary-error-T8C1RB",
+    "traceback_ref": null
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "silent",
+   "tool_version": "unknown",
+   "tool_provider": "mcp://unknown",
+   "transport": "mcp",
+   "mutates": false,
+   "mutation_class": "unknown",
+   "arguments": {
+    "path": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "error",
+   "agent_call_id": null,
+   "mcp": {
+    "server_name": "unknown",
+    "server_version": "unknown",
+    "method": "tools/call",
+    "request_id": "4",
+    "envelope": {
+     "jsonrpc": "2.0",
+     "id": "4",
+     "method": "tools/call",
+     "params": {
+      "name": "silent",
+      "arguments": {
+       "path": "canary-arg-7QK2XW"
+      }
+     }
+    },
+    "response_envelope": {}
+   },
+   "extensions": {
+    "io.novafabric.capture_method": "proxy",
+    "io.novafabric.mcp_protocol_version": "unknown"
+   },
+   "error": {
+    "type": "NoResponse",
+    "message": "the session ended without the response to this request",
+    "traceback_ref": null
+   }
+  }
+ ],
+ "mcp-http@standard": [
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "read_file",
+   "tool_version": "unknown",
+   "tool_provider": "mcp://unknown",
+   "transport": "mcp",
+   "mutates": false,
+   "mutation_class": "unknown",
+   "arguments": {
+    "path": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": {
+    "content": [
+     {
+      "type": "text",
+      "text": "canary-result-M4X9PD"
+     }
+    ]
+   },
+   "result_schema_ref": null,
+   "status": "success",
+   "agent_call_id": null,
+   "mcp": {
+    "server_name": "unknown",
+    "server_version": "unknown",
+    "method": "tools/call",
+    "request_id": "0",
+    "envelope": {
+     "jsonrpc": "2.0",
+     "id": "0",
+     "method": "tools/call",
+     "params": {
+      "name": "read_file",
+      "arguments": {
+       "path": "canary-arg-7QK2XW"
+      }
+     }
+    },
+    "response_envelope": {
+     "jsonrpc": "2.0",
+     "id": "0",
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": "canary-result-M4X9PD"
+       }
+      ]
+     }
+    }
+   },
+   "extensions": {
+    "io.novafabric.capture_method": "proxy",
+    "io.novafabric.mcp_protocol_version": "unknown",
+    "io.novafabric.transport_kind": "http"
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "broken",
+   "tool_version": "unknown",
+   "tool_provider": "mcp://unknown",
+   "transport": "mcp",
+   "mutates": false,
+   "mutation_class": "unknown",
+   "arguments": {
+    "path": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "error",
+   "agent_call_id": null,
+   "mcp": {
+    "server_name": "unknown",
+    "server_version": "unknown",
+    "method": "tools/call",
+    "request_id": "1",
+    "envelope": {
+     "jsonrpc": "2.0",
+     "id": "1",
+     "method": "tools/call",
+     "params": {
+      "name": "broken",
+      "arguments": {
+       "path": "canary-arg-7QK2XW"
+      }
+     }
+    },
+    "response_envelope": {
+     "jsonrpc": "2.0",
+     "id": "1",
+     "error": {
+      "code": -32000,
+      "message": "canary-error-T8C1RB"
+     }
+    }
+   },
+   "extensions": {
+    "io.novafabric.capture_method": "proxy",
+    "io.novafabric.mcp_protocol_version": "unknown",
+    "io.novafabric.transport_kind": "http"
+   },
+   "error": {
+    "type": "JsonRpcError",
+    "message": "canary-error-T8C1RB",
+    "traceback_ref": null
+   }
+  }
+ ],
+ "record-tool@standard": [
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "lookup",
+   "tool_version": "unknown",
+   "tool_provider": "python://<module>",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {},
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "success",
+   "agent_call_id": null,
+   "extensions": {
+    "io.novafabric.tool_surface": "python.function",
+    "io.novafabric.tool_qualname": "<module>:record_tool.<locals>.lookup",
+    "io.novafabric.arguments_digest": "530ef0d9638f0a6bf46c04d21e52e52e",
+    "io.novafabric.result_digest": "sha256:c03ecbd5b79ed84e7be0c8669d98d09a0ca6d207f4da200170a05868bd68288d",
+    "io.novafabric.result_codec": "not-servable",
+    "io.novafabric.not_servable_reason": "arguments and result were not recorded: payload capture was off at capture time (capture level below forensic) -- re-capture with payload capture enabled (NOVA_CAPTURE_LEVEL=forensic) to make this tool servable"
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "fail",
+   "tool_version": "unknown",
+   "tool_provider": "python://<module>",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {},
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "error",
+   "agent_call_id": null,
+   "error": {
+    "type": "ValueError",
+    "message": "(not recorded at this capture level)",
+    "traceback_ref": null
+   },
+   "extensions": {
+    "io.novafabric.tool_surface": "python.function",
+    "io.novafabric.tool_qualname": "<module>:record_tool.<locals>.fail",
+    "io.novafabric.arguments_digest": "530ef0d9638f0a6bf46c04d21e52e52e",
+    "io.novafabric.exception_builtin": true,
+    "io.novafabric.result_codec": "not-servable",
+    "io.novafabric.not_servable_reason": "arguments and result were not recorded: payload capture was off at capture time (capture level below forensic) -- re-capture with payload capture enabled (NOVA_CAPTURE_LEVEL=forensic) to make this tool servable"
+   }
+  }
+ ],
+ "adk@standard": [
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "lookup",
+   "tool_version": "unknown",
+   "tool_provider": "google-adk://google.adk.tools.function_tool.FunctionTool",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {},
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "success",
+   "agent_call_id": null,
+   "extensions": {
+    "io.novafabric.tool_surface": "google.adk.tool",
+    "io.novafabric.tool_qualname": "<module>:adk.<locals>.lookup",
+    "io.novafabric.adk_tool_class": "google.adk.tools.function_tool.FunctionTool",
+    "io.novafabric.adk_function_call_id": "call-lookup",
+    "io.novafabric.arguments_digest": "530ef0d9638f0a6bf46c04d21e52e52e",
+    "io.novafabric.result_digest": "sha256:c03ecbd5b79ed84e7be0c8669d98d09a0ca6d207f4da200170a05868bd68288d",
+    "io.novafabric.result_codec": "not-servable",
+    "io.novafabric.not_servable_reason": "arguments and result were not recorded: payload capture was off at capture time (capture level below forensic) -- re-capture with payload capture enabled (NOVA_CAPTURE_LEVEL=forensic) to make this tool servable"
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "fail",
+   "tool_version": "unknown",
+   "tool_provider": "google-adk://google.adk.tools.function_tool.FunctionTool",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {},
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "error",
+   "agent_call_id": null,
+   "error": {
+    "type": "ValueError",
+    "message": "(not recorded at this capture level)",
+    "traceback_ref": null
+   },
+   "extensions": {
+    "io.novafabric.tool_surface": "google.adk.tool",
+    "io.novafabric.tool_qualname": "<module>:adk.<locals>.fail",
+    "io.novafabric.adk_tool_class": "google.adk.tools.function_tool.FunctionTool",
+    "io.novafabric.adk_function_call_id": "call-fail",
+    "io.novafabric.arguments_digest": "530ef0d9638f0a6bf46c04d21e52e52e",
+    "io.novafabric.exception_builtin": true,
+    "io.novafabric.result_codec": "not-servable",
+    "io.novafabric.not_servable_reason": "arguments and result were not recorded: payload capture was off at capture time (capture level below forensic) -- re-capture with payload capture enabled (NOVA_CAPTURE_LEVEL=forensic) to make this tool servable; the tool raised: a recorded ADK tool failure is not served -- ADK wraps an exception raised by a plugin callback in RuntimeError and skips the on_tool_error callbacks, so it cannot be replayed faithfully through the plugin seam"
+   }
+  }
+ ],
+ "langchain@standard": [
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "lookup",
+   "tool_version": "unknown",
+   "tool_provider": "langchain://langchain_core.tools.structured.StructuredTool",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {},
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "success",
+   "agent_call_id": null,
+   "extensions": {
+    "io.novafabric.tool_surface": "langchain.tool",
+    "io.novafabric.tool_qualname": "<module>:langchain.<locals>.lookup",
+    "io.novafabric.langchain_tool_class": "langchain_core.tools.structured.StructuredTool",
+    "io.novafabric.arguments_digest": "530ef0d9638f0a6bf46c04d21e52e52e",
+    "io.novafabric.result_digest": "sha256:b1ed9ea75ced081f477e24cec75d9d6e76ce314fdadc4fb807754281f3f97b56",
+    "io.novafabric.result_codec": "not-servable",
+    "io.novafabric.not_servable_reason": "arguments and result were not recorded: payload capture was off at capture time (capture level below forensic) -- re-capture with payload capture enabled (NOVA_CAPTURE_LEVEL=forensic) to make this tool servable",
+    "io.novafabric.langchain_tool_seam": "wrap_tools"
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "fail",
+   "tool_version": "unknown",
+   "tool_provider": "langchain://langchain_core.tools.structured.StructuredTool",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {},
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "error",
+   "agent_call_id": null,
+   "error": {
+    "type": "ToolException",
+    "message": "(not recorded at this capture level)",
+    "traceback_ref": null
+   },
+   "extensions": {
+    "io.novafabric.tool_surface": "langchain.tool",
+    "io.novafabric.tool_qualname": "<module>:langchain.<locals>.fail",
+    "io.novafabric.langchain_tool_class": "langchain_core.tools.structured.StructuredTool",
+    "io.novafabric.arguments_digest": "530ef0d9638f0a6bf46c04d21e52e52e",
+    "io.novafabric.result_codec": "not-servable",
+    "io.novafabric.not_servable_reason": "arguments and result were not recorded: payload capture was off at capture time (capture level below forensic) -- re-capture with payload capture enabled (NOVA_CAPTURE_LEVEL=forensic) to make this tool servable; the tool raised: a recorded LangChain tool failure is not served -- LangChain either turns it into a model-visible error message (handle_tool_error / ToolNode handle_tool_errors) or fails the run, and replay cannot reproduce the choice faithfully from the seam",
+    "io.novafabric.langchain_tool_seam": "wrap_tools"
+   }
+  }
+ ],
+ "openai-agents@standard": [
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "lookup",
+   "tool_version": "unknown",
+   "tool_provider": "openai-agents://agents.tool.FunctionTool",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {},
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "success",
+   "agent_call_id": null,
+   "extensions": {
+    "io.novafabric.tool_surface": "openai.agents.tool",
+    "io.novafabric.tool_qualname": "<module>:openai_agents.<locals>.lookup",
+    "io.novafabric.openai_agents_tool_class": "agents.tool.FunctionTool",
+    "io.novafabric.openai_agents_call_id": "call-lookup",
+    "io.novafabric.arguments_digest": "530ef0d9638f0a6bf46c04d21e52e52e",
+    "io.novafabric.result_digest": "sha256:b1ed9ea75ced081f477e24cec75d9d6e76ce314fdadc4fb807754281f3f97b56",
+    "io.novafabric.result_codec": "not-servable",
+    "io.novafabric.not_servable_reason": "arguments and result were not recorded: payload capture was off at capture time (capture level below forensic) -- re-capture with payload capture enabled (NOVA_CAPTURE_LEVEL=forensic) to make this tool servable",
+    "io.novafabric.openai_agents_tool_seam": "wrap_tools"
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "fail",
+   "tool_version": "unknown",
+   "tool_provider": "openai-agents://agents.tool.FunctionTool",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {},
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "error",
+   "agent_call_id": null,
+   "error": {
+    "type": "ValueError",
+    "message": "(not recorded at this capture level)",
+    "traceback_ref": null
+   },
+   "extensions": {
+    "io.novafabric.tool_surface": "openai.agents.tool",
+    "io.novafabric.tool_qualname": "<module>:openai_agents.<locals>.fail",
+    "io.novafabric.openai_agents_tool_class": "agents.tool.FunctionTool",
+    "io.novafabric.openai_agents_call_id": "call-fail",
+    "io.novafabric.arguments_digest": "530ef0d9638f0a6bf46c04d21e52e52e",
+    "io.novafabric.exception_builtin": true,
+    "io.novafabric.result_codec": "not-servable",
+    "io.novafabric.not_servable_reason": "arguments and result were not recorded: payload capture was off at capture time (capture level below forensic) -- re-capture with payload capture enabled (NOVA_CAPTURE_LEVEL=forensic) to make this tool servable; the tool raised: a recorded Agents SDK tool failure is not served -- the SDK either turns it into a model-visible error string (recorded as that string) or fails the run, and replay cannot reproduce the second faithfully",
+    "io.novafabric.openai_agents_tool_seam": "wrap_tools"
+   }
+  }
+ ],
+ "smolagents@standard": [
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "lookup",
+   "tool_version": "unknown",
+   "tool_provider": "python://smolagents",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {},
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "success",
+   "agent_call_id": null,
+   "extensions": {
+    "io.novafabric.tool_surface": "smolagents.tool",
+    "io.novafabric.result_codec": "not-servable",
+    "io.novafabric.not_servable_reason": "smolagents tool calls are observed at step granularity; their results are not individually captured or replay-served",
+    "io.novafabric.smolagents.outcome_scope": "step",
+    "io.novafabric.arguments_digest": "530ef0d9638f0a6bf46c04d21e52e52e"
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "fail",
+   "tool_version": "unknown",
+   "tool_provider": "python://smolagents",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {},
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "error",
+   "agent_call_id": null,
+   "extensions": {
+    "io.novafabric.tool_surface": "smolagents.tool",
+    "io.novafabric.result_codec": "not-servable",
+    "io.novafabric.not_servable_reason": "smolagents tool calls are observed at step granularity; their results are not individually captured or replay-served",
+    "io.novafabric.smolagents.outcome_scope": "step",
+    "io.novafabric.smolagents.requested_only": true,
+    "io.novafabric.arguments_digest": "530ef0d9638f0a6bf46c04d21e52e52e"
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "final_answer",
+   "tool_version": "unknown",
+   "tool_provider": "python://smolagents",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {},
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "success",
+   "agent_call_id": null,
+   "extensions": {
+    "io.novafabric.tool_surface": "smolagents.tool",
+    "io.novafabric.result_codec": "not-servable",
+    "io.novafabric.not_servable_reason": "smolagents tool calls are observed at step granularity; their results are not individually captured or replay-served",
+    "io.novafabric.smolagents.outcome_scope": "step",
+    "io.novafabric.arguments_digest": "83497274cc7affcc460bca7452c14d5e"
+   }
+  }
+ ],
+ "mcp-hook@forensic": [
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "read_file",
+   "tool_version": "unknown",
+   "tool_provider": "mcp://filesystem",
+   "transport": "mcp",
+   "mutates": false,
+   "mutation_class": "unknown",
+   "arguments": {
+    "path": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": {
+    "content": [
+     {
+      "type": "text",
+      "text": "canary-result-M4X9PD"
+     }
+    ],
+    "isError": false
+   },
+   "result_schema_ref": null,
+   "status": "success",
+   "agent_call_id": null,
+   "mcp": {
+    "server_name": "filesystem",
+    "server_version": "1.2.3",
+    "method": "tools/call",
+    "request_id": "<ulid>",
+    "envelope": {
+     "jsonrpc": "2.0",
+     "id": "<ulid>",
+     "method": "tools/call",
+     "params": {
+      "name": "read_file",
+      "arguments": {
+       "path": "canary-arg-7QK2XW"
+      }
+     }
+    },
+    "response_envelope": {
+     "jsonrpc": "2.0",
+     "id": "<ulid>",
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": "canary-result-M4X9PD"
+       }
+      ],
+      "isError": false
+     }
+    }
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "broken",
+   "tool_version": "unknown",
+   "tool_provider": "mcp://filesystem",
+   "transport": "mcp",
+   "mutates": false,
+   "mutation_class": "unknown",
+   "arguments": {
+    "path": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "error",
+   "agent_call_id": null,
+   "error": {
+    "type": "RuntimeError",
+    "message": "canary-error-T8C1RB",
+    "traceback_ref": null
+   },
+   "mcp": {
+    "server_name": "filesystem",
+    "server_version": "1.2.3",
+    "method": "tools/call",
+    "request_id": "<ulid>",
+    "envelope": {
+     "jsonrpc": "2.0",
+     "id": "<ulid>",
+     "method": "tools/call",
+     "params": {
+      "name": "broken",
+      "arguments": {
+       "path": "canary-arg-7QK2XW"
+      }
+     }
+    },
+    "response_envelope": null
+   }
+  }
+ ],
+ "mcp-stdio@forensic": [
+  {
+   "tool_call_id": "<ulid>",
+   "kind": "mcp",
+   "mcp_method": "elicitation/inputResponses",
+   "mcp_exchange_id": "<ulid>",
+   "round": 1,
+   "direction": "client_to_server",
+   "payload_digest": "sha256:2a83888f67d7cc1375c4161331c1db8b2ed5b03b3edee60ca73603df355caac6",
+   "mutates": false,
+   "mcp_protocol_version": "unknown"
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "read_file",
+   "tool_version": "unknown",
+   "tool_provider": "mcp://unknown",
+   "transport": "mcp",
+   "mutates": false,
+   "mutation_class": "unknown",
+   "arguments": {
+    "path": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": {
+    "content": [
+     {
+      "type": "text",
+      "text": "canary-result-M4X9PD"
+     }
+    ]
+   },
+   "result_schema_ref": null,
+   "status": "success",
+   "agent_call_id": null,
+   "mcp": {
+    "server_name": "unknown",
+    "server_version": "unknown",
+    "method": "tools/call",
+    "request_id": "2",
+    "envelope": {
+     "jsonrpc": "2.0",
+     "id": "2",
+     "method": "tools/call",
+     "params": {
+      "name": "read_file",
+      "arguments": {
+       "path": "canary-arg-7QK2XW"
+      }
+     }
+    },
+    "response_envelope": {
+     "jsonrpc": "2.0",
+     "id": "2",
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": "canary-result-M4X9PD"
+       }
+      ]
+     }
+    }
+   },
+   "extensions": {
+    "io.novafabric.capture_method": "proxy",
+    "io.novafabric.mcp_protocol_version": "unknown"
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "broken",
+   "tool_version": "unknown",
+   "tool_provider": "mcp://unknown",
+   "transport": "mcp",
+   "mutates": false,
+   "mutation_class": "unknown",
+   "arguments": {
+    "path": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "error",
+   "agent_call_id": null,
+   "mcp": {
+    "server_name": "unknown",
+    "server_version": "unknown",
+    "method": "tools/call",
+    "request_id": "3",
+    "envelope": {
+     "jsonrpc": "2.0",
+     "id": "3",
+     "method": "tools/call",
+     "params": {
+      "name": "broken",
+      "arguments": {
+       "path": "canary-arg-7QK2XW"
+      }
+     }
+    },
+    "response_envelope": {
+     "jsonrpc": "2.0",
+     "id": "3",
+     "error": {
+      "code": -32000,
+      "message": "canary-error-T8C1RB"
+     }
+    }
+   },
+   "extensions": {
+    "io.novafabric.capture_method": "proxy",
+    "io.novafabric.mcp_protocol_version": "unknown"
+   },
+   "error": {
+    "type": "JsonRpcError",
+    "message": "canary-error-T8C1RB",
+    "traceback_ref": null
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "silent",
+   "tool_version": "unknown",
+   "tool_provider": "mcp://unknown",
+   "transport": "mcp",
+   "mutates": false,
+   "mutation_class": "unknown",
+   "arguments": {
+    "path": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "error",
+   "agent_call_id": null,
+   "mcp": {
+    "server_name": "unknown",
+    "server_version": "unknown",
+    "method": "tools/call",
+    "request_id": "4",
+    "envelope": {
+     "jsonrpc": "2.0",
+     "id": "4",
+     "method": "tools/call",
+     "params": {
+      "name": "silent",
+      "arguments": {
+       "path": "canary-arg-7QK2XW"
+      }
+     }
+    },
+    "response_envelope": {}
+   },
+   "extensions": {
+    "io.novafabric.capture_method": "proxy",
+    "io.novafabric.mcp_protocol_version": "unknown"
+   },
+   "error": {
+    "type": "NoResponse",
+    "message": "the session ended without the response to this request",
+    "traceback_ref": null
+   }
+  }
+ ],
+ "mcp-http@forensic": [
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "read_file",
+   "tool_version": "unknown",
+   "tool_provider": "mcp://unknown",
+   "transport": "mcp",
+   "mutates": false,
+   "mutation_class": "unknown",
+   "arguments": {
+    "path": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": {
+    "content": [
+     {
+      "type": "text",
+      "text": "canary-result-M4X9PD"
+     }
+    ]
+   },
+   "result_schema_ref": null,
+   "status": "success",
+   "agent_call_id": null,
+   "mcp": {
+    "server_name": "unknown",
+    "server_version": "unknown",
+    "method": "tools/call",
+    "request_id": "0",
+    "envelope": {
+     "jsonrpc": "2.0",
+     "id": "0",
+     "method": "tools/call",
+     "params": {
+      "name": "read_file",
+      "arguments": {
+       "path": "canary-arg-7QK2XW"
+      }
+     }
+    },
+    "response_envelope": {
+     "jsonrpc": "2.0",
+     "id": "0",
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": "canary-result-M4X9PD"
+       }
+      ]
+     }
+    }
+   },
+   "extensions": {
+    "io.novafabric.capture_method": "proxy",
+    "io.novafabric.mcp_protocol_version": "unknown",
+    "io.novafabric.transport_kind": "http"
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "broken",
+   "tool_version": "unknown",
+   "tool_provider": "mcp://unknown",
+   "transport": "mcp",
+   "mutates": false,
+   "mutation_class": "unknown",
+   "arguments": {
+    "path": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "error",
+   "agent_call_id": null,
+   "mcp": {
+    "server_name": "unknown",
+    "server_version": "unknown",
+    "method": "tools/call",
+    "request_id": "1",
+    "envelope": {
+     "jsonrpc": "2.0",
+     "id": "1",
+     "method": "tools/call",
+     "params": {
+      "name": "broken",
+      "arguments": {
+       "path": "canary-arg-7QK2XW"
+      }
+     }
+    },
+    "response_envelope": {
+     "jsonrpc": "2.0",
+     "id": "1",
+     "error": {
+      "code": -32000,
+      "message": "canary-error-T8C1RB"
+     }
+    }
+   },
+   "extensions": {
+    "io.novafabric.capture_method": "proxy",
+    "io.novafabric.mcp_protocol_version": "unknown",
+    "io.novafabric.transport_kind": "http"
+   },
+   "error": {
+    "type": "JsonRpcError",
+    "message": "canary-error-T8C1RB",
+    "traceback_ref": null
+   }
+  }
+ ],
+ "record-tool@forensic": [
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "lookup",
+   "tool_version": "unknown",
+   "tool_provider": "python://<module>",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {
+    "query": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": {
+    "value": {
+     "answer": "canary-result-M4X9PD"
+    }
+   },
+   "result_schema_ref": null,
+   "status": "success",
+   "agent_call_id": null,
+   "extensions": {
+    "io.novafabric.tool_surface": "python.function",
+    "io.novafabric.tool_qualname": "<module>:record_tool.<locals>.lookup",
+    "io.novafabric.result_codec": "json-v1"
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "fail",
+   "tool_version": "unknown",
+   "tool_provider": "python://<module>",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {
+    "query": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "error",
+   "agent_call_id": null,
+   "error": {
+    "type": "ValueError",
+    "message": "canary-error-T8C1RB",
+    "traceback_ref": null
+   },
+   "extensions": {
+    "io.novafabric.tool_surface": "python.function",
+    "io.novafabric.tool_qualname": "<module>:record_tool.<locals>.fail",
+    "io.novafabric.exception_builtin": true,
+    "io.novafabric.result_codec": "json-v1"
+   }
+  }
+ ],
+ "adk@forensic": [
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "lookup",
+   "tool_version": "unknown",
+   "tool_provider": "google-adk://google.adk.tools.function_tool.FunctionTool",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {
+    "query": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": {
+    "value": {
+     "answer": "canary-result-M4X9PD"
+    }
+   },
+   "result_schema_ref": null,
+   "status": "success",
+   "agent_call_id": null,
+   "extensions": {
+    "io.novafabric.tool_surface": "google.adk.tool",
+    "io.novafabric.tool_qualname": "<module>:adk.<locals>.lookup",
+    "io.novafabric.adk_tool_class": "google.adk.tools.function_tool.FunctionTool",
+    "io.novafabric.adk_function_call_id": "call-lookup",
+    "io.novafabric.result_codec": "json-v1"
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "fail",
+   "tool_version": "unknown",
+   "tool_provider": "google-adk://google.adk.tools.function_tool.FunctionTool",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {
+    "query": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "error",
+   "agent_call_id": null,
+   "error": {
+    "type": "ValueError",
+    "message": "canary-error-T8C1RB",
+    "traceback_ref": null
+   },
+   "extensions": {
+    "io.novafabric.tool_surface": "google.adk.tool",
+    "io.novafabric.tool_qualname": "<module>:adk.<locals>.fail",
+    "io.novafabric.adk_tool_class": "google.adk.tools.function_tool.FunctionTool",
+    "io.novafabric.adk_function_call_id": "call-fail",
+    "io.novafabric.exception_builtin": true,
+    "io.novafabric.result_codec": "not-servable",
+    "io.novafabric.not_servable_reason": "the tool raised: a recorded ADK tool failure is not served -- ADK wraps an exception raised by a plugin callback in RuntimeError and skips the on_tool_error callbacks, so it cannot be replayed faithfully through the plugin seam"
+   }
+  }
+ ],
+ "langchain@forensic": [
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "lookup",
+   "tool_version": "unknown",
+   "tool_provider": "langchain://langchain_core.tools.structured.StructuredTool",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {
+    "query": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": {
+    "value": "canary-result-M4X9PD"
+   },
+   "result_schema_ref": null,
+   "status": "success",
+   "agent_call_id": null,
+   "extensions": {
+    "io.novafabric.tool_surface": "langchain.tool",
+    "io.novafabric.tool_qualname": "<module>:langchain.<locals>.lookup",
+    "io.novafabric.langchain_tool_class": "langchain_core.tools.structured.StructuredTool",
+    "io.novafabric.result_codec": "json-v1",
+    "io.novafabric.langchain_tool_seam": "wrap_tools"
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "fail",
+   "tool_version": "unknown",
+   "tool_provider": "langchain://langchain_core.tools.structured.StructuredTool",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {
+    "query": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "error",
+   "agent_call_id": null,
+   "error": {
+    "type": "ToolException",
+    "message": "canary-error-T8C1RB",
+    "traceback_ref": null
+   },
+   "extensions": {
+    "io.novafabric.tool_surface": "langchain.tool",
+    "io.novafabric.tool_qualname": "<module>:langchain.<locals>.fail",
+    "io.novafabric.langchain_tool_class": "langchain_core.tools.structured.StructuredTool",
+    "io.novafabric.result_codec": "not-servable",
+    "io.novafabric.not_servable_reason": "the tool raised: a recorded LangChain tool failure is not served -- LangChain either turns it into a model-visible error message (handle_tool_error / ToolNode handle_tool_errors) or fails the run, and replay cannot reproduce the choice faithfully from the seam",
+    "io.novafabric.langchain_tool_seam": "wrap_tools"
+   }
+  }
+ ],
+ "openai-agents@forensic": [
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "lookup",
+   "tool_version": "unknown",
+   "tool_provider": "openai-agents://agents.tool.FunctionTool",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {
+    "query": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": {
+    "value": "canary-result-M4X9PD"
+   },
+   "result_schema_ref": null,
+   "status": "success",
+   "agent_call_id": null,
+   "extensions": {
+    "io.novafabric.tool_surface": "openai.agents.tool",
+    "io.novafabric.tool_qualname": "<module>:openai_agents.<locals>.lookup",
+    "io.novafabric.openai_agents_tool_class": "agents.tool.FunctionTool",
+    "io.novafabric.openai_agents_call_id": "call-lookup",
+    "io.novafabric.result_codec": "json-v1",
+    "io.novafabric.openai_agents_tool_seam": "wrap_tools"
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "fail",
+   "tool_version": "unknown",
+   "tool_provider": "openai-agents://agents.tool.FunctionTool",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {
+    "query": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "error",
+   "agent_call_id": null,
+   "error": {
+    "type": "ValueError",
+    "message": "canary-error-T8C1RB",
+    "traceback_ref": null
+   },
+   "extensions": {
+    "io.novafabric.tool_surface": "openai.agents.tool",
+    "io.novafabric.tool_qualname": "<module>:openai_agents.<locals>.fail",
+    "io.novafabric.openai_agents_tool_class": "agents.tool.FunctionTool",
+    "io.novafabric.openai_agents_call_id": "call-fail",
+    "io.novafabric.exception_builtin": true,
+    "io.novafabric.result_codec": "not-servable",
+    "io.novafabric.not_servable_reason": "the tool raised: a recorded Agents SDK tool failure is not served -- the SDK either turns it into a model-visible error string (recorded as that string) or fails the run, and replay cannot reproduce the second faithfully",
+    "io.novafabric.openai_agents_tool_seam": "wrap_tools"
+   }
+  }
+ ],
+ "smolagents@forensic": [
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "lookup",
+   "tool_version": "unknown",
+   "tool_provider": "python://smolagents",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {
+    "query": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "success",
+   "agent_call_id": null,
+   "extensions": {
+    "io.novafabric.tool_surface": "smolagents.tool",
+    "io.novafabric.result_codec": "not-servable",
+    "io.novafabric.not_servable_reason": "smolagents tool calls are observed at step granularity; their results are not individually captured or replay-served",
+    "io.novafabric.smolagents.outcome_scope": "step"
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "fail",
+   "tool_version": "unknown",
+   "tool_provider": "python://smolagents",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {
+    "query": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "error",
+   "agent_call_id": null,
+   "extensions": {
+    "io.novafabric.tool_surface": "smolagents.tool",
+    "io.novafabric.result_codec": "not-servable",
+    "io.novafabric.not_servable_reason": "smolagents tool calls are observed at step granularity; their results are not individually captured or replay-served",
+    "io.novafabric.smolagents.outcome_scope": "step",
+    "io.novafabric.smolagents.requested_only": true
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "final_answer",
+   "tool_version": "unknown",
+   "tool_provider": "python://smolagents",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {
+    "answer": "done"
+   },
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "success",
+   "agent_call_id": null,
+   "extensions": {
+    "io.novafabric.tool_surface": "smolagents.tool",
+    "io.novafabric.result_codec": "not-servable",
+    "io.novafabric.not_servable_reason": "smolagents tool calls are observed at step granularity; their results are not individually captured or replay-served",
+    "io.novafabric.smolagents.outcome_scope": "step"
+   }
+  }
+ ],
+ "mcp-hook@air_gapped": [
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "read_file",
+   "tool_version": "unknown",
+   "tool_provider": "mcp://filesystem",
+   "transport": "mcp",
+   "mutates": false,
+   "mutation_class": "unknown",
+   "arguments": {
+    "path": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": {
+    "content": [
+     {
+      "type": "text",
+      "text": "canary-result-M4X9PD"
+     }
+    ],
+    "isError": false
+   },
+   "result_schema_ref": null,
+   "status": "success",
+   "agent_call_id": null,
+   "mcp": {
+    "server_name": "filesystem",
+    "server_version": "1.2.3",
+    "method": "tools/call",
+    "request_id": "<ulid>",
+    "envelope": {
+     "jsonrpc": "2.0",
+     "id": "<ulid>",
+     "method": "tools/call",
+     "params": {
+      "name": "read_file",
+      "arguments": {
+       "path": "canary-arg-7QK2XW"
+      }
+     }
+    },
+    "response_envelope": {
+     "jsonrpc": "2.0",
+     "id": "<ulid>",
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": "canary-result-M4X9PD"
+       }
+      ],
+      "isError": false
+     }
+    }
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "broken",
+   "tool_version": "unknown",
+   "tool_provider": "mcp://filesystem",
+   "transport": "mcp",
+   "mutates": false,
+   "mutation_class": "unknown",
+   "arguments": {
+    "path": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "error",
+   "agent_call_id": null,
+   "error": {
+    "type": "RuntimeError",
+    "message": "canary-error-T8C1RB",
+    "traceback_ref": null
+   },
+   "mcp": {
+    "server_name": "filesystem",
+    "server_version": "1.2.3",
+    "method": "tools/call",
+    "request_id": "<ulid>",
+    "envelope": {
+     "jsonrpc": "2.0",
+     "id": "<ulid>",
+     "method": "tools/call",
+     "params": {
+      "name": "broken",
+      "arguments": {
+       "path": "canary-arg-7QK2XW"
+      }
+     }
+    },
+    "response_envelope": null
+   }
+  }
+ ],
+ "mcp-stdio@air_gapped": [
+  {
+   "tool_call_id": "<ulid>",
+   "kind": "mcp",
+   "mcp_method": "elicitation/inputResponses",
+   "mcp_exchange_id": "<ulid>",
+   "round": 1,
+   "direction": "client_to_server",
+   "payload_digest": "sha256:2a83888f67d7cc1375c4161331c1db8b2ed5b03b3edee60ca73603df355caac6",
+   "mutates": false,
+   "mcp_protocol_version": "unknown"
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "read_file",
+   "tool_version": "unknown",
+   "tool_provider": "mcp://unknown",
+   "transport": "mcp",
+   "mutates": false,
+   "mutation_class": "unknown",
+   "arguments": {
+    "path": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": {
+    "content": [
+     {
+      "type": "text",
+      "text": "canary-result-M4X9PD"
+     }
+    ]
+   },
+   "result_schema_ref": null,
+   "status": "success",
+   "agent_call_id": null,
+   "mcp": {
+    "server_name": "unknown",
+    "server_version": "unknown",
+    "method": "tools/call",
+    "request_id": "2",
+    "envelope": {
+     "jsonrpc": "2.0",
+     "id": "2",
+     "method": "tools/call",
+     "params": {
+      "name": "read_file",
+      "arguments": {
+       "path": "canary-arg-7QK2XW"
+      }
+     }
+    },
+    "response_envelope": {
+     "jsonrpc": "2.0",
+     "id": "2",
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": "canary-result-M4X9PD"
+       }
+      ]
+     }
+    }
+   },
+   "extensions": {
+    "io.novafabric.capture_method": "proxy",
+    "io.novafabric.mcp_protocol_version": "unknown"
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "broken",
+   "tool_version": "unknown",
+   "tool_provider": "mcp://unknown",
+   "transport": "mcp",
+   "mutates": false,
+   "mutation_class": "unknown",
+   "arguments": {
+    "path": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "error",
+   "agent_call_id": null,
+   "mcp": {
+    "server_name": "unknown",
+    "server_version": "unknown",
+    "method": "tools/call",
+    "request_id": "3",
+    "envelope": {
+     "jsonrpc": "2.0",
+     "id": "3",
+     "method": "tools/call",
+     "params": {
+      "name": "broken",
+      "arguments": {
+       "path": "canary-arg-7QK2XW"
+      }
+     }
+    },
+    "response_envelope": {
+     "jsonrpc": "2.0",
+     "id": "3",
+     "error": {
+      "code": -32000,
+      "message": "canary-error-T8C1RB"
+     }
+    }
+   },
+   "extensions": {
+    "io.novafabric.capture_method": "proxy",
+    "io.novafabric.mcp_protocol_version": "unknown"
+   },
+   "error": {
+    "type": "JsonRpcError",
+    "message": "canary-error-T8C1RB",
+    "traceback_ref": null
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "silent",
+   "tool_version": "unknown",
+   "tool_provider": "mcp://unknown",
+   "transport": "mcp",
+   "mutates": false,
+   "mutation_class": "unknown",
+   "arguments": {
+    "path": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "error",
+   "agent_call_id": null,
+   "mcp": {
+    "server_name": "unknown",
+    "server_version": "unknown",
+    "method": "tools/call",
+    "request_id": "4",
+    "envelope": {
+     "jsonrpc": "2.0",
+     "id": "4",
+     "method": "tools/call",
+     "params": {
+      "name": "silent",
+      "arguments": {
+       "path": "canary-arg-7QK2XW"
+      }
+     }
+    },
+    "response_envelope": {}
+   },
+   "extensions": {
+    "io.novafabric.capture_method": "proxy",
+    "io.novafabric.mcp_protocol_version": "unknown"
+   },
+   "error": {
+    "type": "NoResponse",
+    "message": "the session ended without the response to this request",
+    "traceback_ref": null
+   }
+  }
+ ],
+ "mcp-http@air_gapped": [
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "read_file",
+   "tool_version": "unknown",
+   "tool_provider": "mcp://unknown",
+   "transport": "mcp",
+   "mutates": false,
+   "mutation_class": "unknown",
+   "arguments": {
+    "path": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": {
+    "content": [
+     {
+      "type": "text",
+      "text": "canary-result-M4X9PD"
+     }
+    ]
+   },
+   "result_schema_ref": null,
+   "status": "success",
+   "agent_call_id": null,
+   "mcp": {
+    "server_name": "unknown",
+    "server_version": "unknown",
+    "method": "tools/call",
+    "request_id": "0",
+    "envelope": {
+     "jsonrpc": "2.0",
+     "id": "0",
+     "method": "tools/call",
+     "params": {
+      "name": "read_file",
+      "arguments": {
+       "path": "canary-arg-7QK2XW"
+      }
+     }
+    },
+    "response_envelope": {
+     "jsonrpc": "2.0",
+     "id": "0",
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": "canary-result-M4X9PD"
+       }
+      ]
+     }
+    }
+   },
+   "extensions": {
+    "io.novafabric.capture_method": "proxy",
+    "io.novafabric.mcp_protocol_version": "unknown",
+    "io.novafabric.transport_kind": "http"
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "broken",
+   "tool_version": "unknown",
+   "tool_provider": "mcp://unknown",
+   "transport": "mcp",
+   "mutates": false,
+   "mutation_class": "unknown",
+   "arguments": {
+    "path": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "error",
+   "agent_call_id": null,
+   "mcp": {
+    "server_name": "unknown",
+    "server_version": "unknown",
+    "method": "tools/call",
+    "request_id": "1",
+    "envelope": {
+     "jsonrpc": "2.0",
+     "id": "1",
+     "method": "tools/call",
+     "params": {
+      "name": "broken",
+      "arguments": {
+       "path": "canary-arg-7QK2XW"
+      }
+     }
+    },
+    "response_envelope": {
+     "jsonrpc": "2.0",
+     "id": "1",
+     "error": {
+      "code": -32000,
+      "message": "canary-error-T8C1RB"
+     }
+    }
+   },
+   "extensions": {
+    "io.novafabric.capture_method": "proxy",
+    "io.novafabric.mcp_protocol_version": "unknown",
+    "io.novafabric.transport_kind": "http"
+   },
+   "error": {
+    "type": "JsonRpcError",
+    "message": "canary-error-T8C1RB",
+    "traceback_ref": null
+   }
+  }
+ ],
+ "record-tool@air_gapped": [
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "lookup",
+   "tool_version": "unknown",
+   "tool_provider": "python://<module>",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {
+    "query": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": {
+    "value": {
+     "answer": "canary-result-M4X9PD"
+    }
+   },
+   "result_schema_ref": null,
+   "status": "success",
+   "agent_call_id": null,
+   "extensions": {
+    "io.novafabric.tool_surface": "python.function",
+    "io.novafabric.tool_qualname": "<module>:record_tool.<locals>.lookup",
+    "io.novafabric.result_codec": "json-v1"
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "fail",
+   "tool_version": "unknown",
+   "tool_provider": "python://<module>",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {
+    "query": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "error",
+   "agent_call_id": null,
+   "error": {
+    "type": "ValueError",
+    "message": "canary-error-T8C1RB",
+    "traceback_ref": null
+   },
+   "extensions": {
+    "io.novafabric.tool_surface": "python.function",
+    "io.novafabric.tool_qualname": "<module>:record_tool.<locals>.fail",
+    "io.novafabric.exception_builtin": true,
+    "io.novafabric.result_codec": "json-v1"
+   }
+  }
+ ],
+ "adk@air_gapped": [
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "lookup",
+   "tool_version": "unknown",
+   "tool_provider": "google-adk://google.adk.tools.function_tool.FunctionTool",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {
+    "query": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": {
+    "value": {
+     "answer": "canary-result-M4X9PD"
+    }
+   },
+   "result_schema_ref": null,
+   "status": "success",
+   "agent_call_id": null,
+   "extensions": {
+    "io.novafabric.tool_surface": "google.adk.tool",
+    "io.novafabric.tool_qualname": "<module>:adk.<locals>.lookup",
+    "io.novafabric.adk_tool_class": "google.adk.tools.function_tool.FunctionTool",
+    "io.novafabric.adk_function_call_id": "call-lookup",
+    "io.novafabric.result_codec": "json-v1"
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "fail",
+   "tool_version": "unknown",
+   "tool_provider": "google-adk://google.adk.tools.function_tool.FunctionTool",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {
+    "query": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "error",
+   "agent_call_id": null,
+   "error": {
+    "type": "ValueError",
+    "message": "canary-error-T8C1RB",
+    "traceback_ref": null
+   },
+   "extensions": {
+    "io.novafabric.tool_surface": "google.adk.tool",
+    "io.novafabric.tool_qualname": "<module>:adk.<locals>.fail",
+    "io.novafabric.adk_tool_class": "google.adk.tools.function_tool.FunctionTool",
+    "io.novafabric.adk_function_call_id": "call-fail",
+    "io.novafabric.exception_builtin": true,
+    "io.novafabric.result_codec": "not-servable",
+    "io.novafabric.not_servable_reason": "the tool raised: a recorded ADK tool failure is not served -- ADK wraps an exception raised by a plugin callback in RuntimeError and skips the on_tool_error callbacks, so it cannot be replayed faithfully through the plugin seam"
+   }
+  }
+ ],
+ "langchain@air_gapped": [
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "lookup",
+   "tool_version": "unknown",
+   "tool_provider": "langchain://langchain_core.tools.structured.StructuredTool",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {
+    "query": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": {
+    "value": "canary-result-M4X9PD"
+   },
+   "result_schema_ref": null,
+   "status": "success",
+   "agent_call_id": null,
+   "extensions": {
+    "io.novafabric.tool_surface": "langchain.tool",
+    "io.novafabric.tool_qualname": "<module>:langchain.<locals>.lookup",
+    "io.novafabric.langchain_tool_class": "langchain_core.tools.structured.StructuredTool",
+    "io.novafabric.result_codec": "json-v1",
+    "io.novafabric.langchain_tool_seam": "wrap_tools"
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "fail",
+   "tool_version": "unknown",
+   "tool_provider": "langchain://langchain_core.tools.structured.StructuredTool",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {
+    "query": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "error",
+   "agent_call_id": null,
+   "error": {
+    "type": "ToolException",
+    "message": "canary-error-T8C1RB",
+    "traceback_ref": null
+   },
+   "extensions": {
+    "io.novafabric.tool_surface": "langchain.tool",
+    "io.novafabric.tool_qualname": "<module>:langchain.<locals>.fail",
+    "io.novafabric.langchain_tool_class": "langchain_core.tools.structured.StructuredTool",
+    "io.novafabric.result_codec": "not-servable",
+    "io.novafabric.not_servable_reason": "the tool raised: a recorded LangChain tool failure is not served -- LangChain either turns it into a model-visible error message (handle_tool_error / ToolNode handle_tool_errors) or fails the run, and replay cannot reproduce the choice faithfully from the seam",
+    "io.novafabric.langchain_tool_seam": "wrap_tools"
+   }
+  }
+ ],
+ "openai-agents@air_gapped": [
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "lookup",
+   "tool_version": "unknown",
+   "tool_provider": "openai-agents://agents.tool.FunctionTool",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {
+    "query": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": {
+    "value": "canary-result-M4X9PD"
+   },
+   "result_schema_ref": null,
+   "status": "success",
+   "agent_call_id": null,
+   "extensions": {
+    "io.novafabric.tool_surface": "openai.agents.tool",
+    "io.novafabric.tool_qualname": "<module>:openai_agents.<locals>.lookup",
+    "io.novafabric.openai_agents_tool_class": "agents.tool.FunctionTool",
+    "io.novafabric.openai_agents_call_id": "call-lookup",
+    "io.novafabric.result_codec": "json-v1",
+    "io.novafabric.openai_agents_tool_seam": "wrap_tools"
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "fail",
+   "tool_version": "unknown",
+   "tool_provider": "openai-agents://agents.tool.FunctionTool",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {
+    "query": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "error",
+   "agent_call_id": null,
+   "error": {
+    "type": "ValueError",
+    "message": "canary-error-T8C1RB",
+    "traceback_ref": null
+   },
+   "extensions": {
+    "io.novafabric.tool_surface": "openai.agents.tool",
+    "io.novafabric.tool_qualname": "<module>:openai_agents.<locals>.fail",
+    "io.novafabric.openai_agents_tool_class": "agents.tool.FunctionTool",
+    "io.novafabric.openai_agents_call_id": "call-fail",
+    "io.novafabric.exception_builtin": true,
+    "io.novafabric.result_codec": "not-servable",
+    "io.novafabric.not_servable_reason": "the tool raised: a recorded Agents SDK tool failure is not served -- the SDK either turns it into a model-visible error string (recorded as that string) or fails the run, and replay cannot reproduce the second faithfully",
+    "io.novafabric.openai_agents_tool_seam": "wrap_tools"
+   }
+  }
+ ],
+ "smolagents@air_gapped": [
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "lookup",
+   "tool_version": "unknown",
+   "tool_provider": "python://smolagents",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {
+    "query": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "success",
+   "agent_call_id": null,
+   "extensions": {
+    "io.novafabric.tool_surface": "smolagents.tool",
+    "io.novafabric.result_codec": "not-servable",
+    "io.novafabric.not_servable_reason": "smolagents tool calls are observed at step granularity; their results are not individually captured or replay-served",
+    "io.novafabric.smolagents.outcome_scope": "step"
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "fail",
+   "tool_version": "unknown",
+   "tool_provider": "python://smolagents",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {
+    "query": "canary-arg-7QK2XW"
+   },
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "error",
+   "agent_call_id": null,
+   "extensions": {
+    "io.novafabric.tool_surface": "smolagents.tool",
+    "io.novafabric.result_codec": "not-servable",
+    "io.novafabric.not_servable_reason": "smolagents tool calls are observed at step granularity; their results are not individually captured or replay-served",
+    "io.novafabric.smolagents.outcome_scope": "step",
+    "io.novafabric.smolagents.requested_only": true
+   }
+  },
+  {
+   "schema_version": "0.1.0",
+   "tool_call_id": "<ulid>",
+   "parent_span_id": "<span>",
+   "started_at": "<time>",
+   "finished_at": "<time>",
+   "duration_ms": 0,
+   "tool_name": "final_answer",
+   "tool_version": "unknown",
+   "tool_provider": "python://smolagents",
+   "transport": "python",
+   "mutates": true,
+   "mutation_class": "unknown",
+   "arguments": {
+    "answer": "done"
+   },
+   "arguments_schema_ref": null,
+   "result": null,
+   "result_schema_ref": null,
+   "status": "success",
+   "agent_call_id": null,
+   "extensions": {
+    "io.novafabric.tool_surface": "smolagents.tool",
+    "io.novafabric.result_codec": "not-servable",
+    "io.novafabric.not_servable_reason": "smolagents tool calls are observed at step granularity; their results are not individually captured or replay-served",
+    "io.novafabric.smolagents.outcome_scope": "step"
+   }
+  }
+ ]
+}

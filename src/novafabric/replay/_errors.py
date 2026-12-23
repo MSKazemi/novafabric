@@ -151,6 +151,35 @@ class CapsuleSealError(Exception):
         return {"type": self.error_type, "message": str(self)}
 
 
+class ReplayContentWithheldError(Exception):
+    """A replay refused to start: the capsule does not store the content of calls
+    the replay would have to answer, because the run's content policy withheld it.
+
+    There is nothing to serve and nothing to compare with, so neither
+    ``--permissive`` nor intervention mode lifts the refusal. Not a divergence:
+    nothing was re-run. ``nova replay`` exits 1 (also under ``--dry-run``).
+    """
+
+    error_type = "ReplayContentWithheld"
+
+    def __init__(self, model_calls: int, tool_calls: int) -> None:
+        self.model_calls = model_calls
+        self.tool_calls = tool_calls
+        counted = " and ".join(
+            f"{count} {kind} call(s)"
+            for count, kind in ((model_calls, "model"), (tool_calls, "tool"))
+            if count
+        )
+        super().__init__(
+            f"the capsule does not store the content of {counted}, so they cannot be "
+            "replayed; nothing was run. --permissive does not lift this, and neither "
+            "does intervention mode."
+        )
+
+    def as_error(self) -> dict[str, str]:
+        return {"type": self.error_type, "message": str(self)}
+
+
 class UnknownReplayModeError(ValueError):
     """The flags name a mode the engine does not have. Raised before the capsule is read."""
 

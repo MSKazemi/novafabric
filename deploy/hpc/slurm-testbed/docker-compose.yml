@@ -85,6 +85,24 @@ services:
       - munge-key:/run/testbed-secrets
       - shared:/shared
 
+  # Destination of the job-end drain proof (epilog-drain.sh), which writes its
+  # config, certificate and token into the shared volume before starting it. Same
+  # NATS release as deploy/hpc/test-cluster.
+  hub:
+    profiles: [epilog]
+    image: nats:2.14.10-alpine@sha256:311da47e2f31c26e99c623cd78d486a1e8ab039c49b32652770bb91a4f70512e
+    hostname: hub
+    command: ["-c", "/shared/epilog-proof/nats.conf"]
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - shared:/shared:ro
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:8222/healthz"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+
 volumes:
   shared:
   munge-key:

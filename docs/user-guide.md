@@ -1593,7 +1593,7 @@ Requires `pip install 'novafabric[scale,scale-kg]'` (nats-py + kuzu) and a
 running NATS JetStream server.
 
 ```bash
-nova lineage consume --nats-url nats://nats:4222 --kuzu-path .nova/kg/lineage.kuzu
+nova lineage consume --nats-url nats://127.0.0.1:4222 --kuzu-path .nova/kg/lineage.kuzu
 ```
 
 Options include `--subject` (default `novafabric.lineage.>`), `--batch-size`,
@@ -1709,9 +1709,10 @@ nova export-evidence <capsule> \
   covered by the seal. Off by default; any other added file is still left out. With the flag,
   each of the three that ships is secret-scanned, also one that stays in `run-capsule/`
   (an unsealed capsule, a seal made before per-file digests, or a file the seal covers). A
-  finding, or a file that is not UTF-8 JSON, refuses the export (exit 1). One exception: a
-  DSSE envelope's `signatures[].sig` is random base64, so when it has the form of an ed25519
-  signature the rules for keys known only by length and alphabet do not read it.
+  finding, or a file that is not UTF-8 JSON, refuses the export (exit 1). The rules for keys
+  known only by length and alphabet do not read two random values: a DSSE envelope's
+  `signatures[].sig` in the form of an ed25519 signature, and the `content` of a SHA-256 hash
+  object in a CycloneDX document's `components[].hashes[]`.
 - `--timestamp` / `--timestamp-url URL` / `--timestamp-optional` — opt-in RFC 3161
   timestamp of the bundle (off by default; see `nova export-evidence --help`)
 - `--sigstore` — publish the run attestation's DSSE envelope to a Rekor transparency
@@ -2412,7 +2413,7 @@ unchanged.)
 - **Evidence tab** — list signed bundles; in-browser ed25519 verify; full server-side cryptographic verify of the bundle.
 - **Holds tab** — place and release legal holds on registries; view all active holds with duration and reason; sidebar count badge.
 - **Lineage tab** — interactive DAG rendered with React Flow; provenance, blast-radius, and replay-chain highlight modes; ancestry breadcrumb; click or double-click a node to select it.
-- **Diff tab** — structural diff; 2-run or N-run (up to 5) comparison; stacked collapsible cards in N-run mode; URL-persistent `?run_ids=a,b,c` for sharing.
+- **Diff tab** — structural diff; 2-run or N-run (up to 5) comparison; an aligned table (3–5 runs, with each run's first divergence) and stacked collapsible cards in N-run mode; URL-persistent `?run_ids=a,b,c` for sharing.
 - **Audit tab** — unified mutation audit log (every dashboard write action with equivalent `nova` command); action-type filter.
 - **Policy tab** — interactive OPA/Rego policy tester; ALLOW/DENY badge; explain toggle for full OPA trace output. Checking the packaged policies needs a `read` token; submitting your own Rego needs `admin`, and `opa` always runs sandboxed (no server environment, no `opa.runtime`/`http.send`/`net.lookup_ip_addr`).
 - **Commands tab** — live command builders across journey tracks with copy buttons.

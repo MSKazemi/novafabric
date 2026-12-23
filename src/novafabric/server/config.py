@@ -19,7 +19,7 @@ from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 import yaml
-from pydantic import BaseModel, Field, TypeAdapter, field_validator, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, TypeAdapter, field_validator, model_validator
 from pydantic import ValidationError as PydanticValidationError
 
 from novafabric import _bounded_yaml
@@ -241,9 +241,9 @@ class ReplaysConfig(BaseModel):
     """``server.replays`` block (experimental).
 
     ``allow_mocked`` — a ``mocked`` replay runs the command recorded in the
-    capsule on the server host, with the server's environment. Capsules are
-    uploaded by writers, so it is refused unless this is set, and then needs the
-    ``admin`` role. ``forensic`` and ``dry_run`` run nothing.
+    capsule on the server host, in a sandbox (bubblewrap) and with a fixed list of
+    environment variables. Capsules are uploaded by writers, so it is refused unless
+    this is set, and then needs the ``admin`` role. ``forensic`` and ``dry_run`` run nothing.
     """
 
     allow_mocked: bool = False
@@ -561,6 +561,9 @@ def check_tls_config(tls: TlsConfig) -> None:
 
 
 class ServerConfig(BaseModel):
+    #: The YAML file this configuration was read from, when there was one.
+    _source_path: Path | None = PrivateAttr(default=None)
+
     host: str = Field(default="127.0.0.1")
     port: int = Field(default=7433, ge=1, le=65535)
     # "sqlite" or "postgres"
@@ -645,6 +648,12 @@ class ServerConfig(BaseModel):
     local_token: str | None = Field(default=None, exclude=True)
 
     # ------------------------------------------------------------------ #
+
+    def secret_paths(self) -> tuple[Path, ...]:
+        """The server's own files this configuration names: none is a replay's to read."""
+        named = (self.db_path, self.offline_key_path, self.tls.cert_path, self.tls.key_path)
+        source = () if self._source_path is None else (self._source_path,)
+        return (*source, *(Path(p).expanduser() for p in named if p))
 
     @model_validator(mode="after")
     def _apply_env_overrides(self) -> "ServerConfig":
@@ -1013,4 +1022,7 @@ def load_config(config_path: Path | None = None, *, strict: bool = False) -> Ser
     # Strip secret keys that must not come from YAML
     for secret_key in _YAML_SECRET_KEYS:
         raw.pop(secret_key, None)
-    return ServerConfig.model_validate(raw)
+    config = ServerConfig.model_validate(raw)
+    # An empty file declares nothing to protect and still equals the defaults.
+    config._source_path = path if raw else None
+    return config

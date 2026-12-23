@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -155,11 +155,20 @@ def replayed_streams(
     return models_out, tools_out
 
 
-def _environment(created_at: str, replay_id: str) -> dict[str, Any] | None:
+def _environment(
+    created_at: str, replay_id: str, command_environ: Mapping[str, str] | None
+) -> dict[str, Any] | None:
     from novafabric.capture.env import capture_environment
 
     try:
-        return capture_environment(created_at=created_at, run_id=replay_id)
+        if command_environ is None:
+            return capture_environment(created_at=created_at, run_id=replay_id)
+        # A service replay: its command got these variables and an empty directory,
+        # not this process's environment and project.
+        return capture_environment(
+            created_at=created_at, run_id=replay_id,
+            environ=command_environ, lock_files=False,
+        )
     except Exception:  # noqa: BLE001 -- fail-open: the replay result stands without it
         logger.warning("novafabric: replay capsule env.lock could not be captured", exc_info=True)
         return None
@@ -181,6 +190,7 @@ def write_mocked_replay_capsule(
     created_at: str,
     finished_at: str,
     finish: Callable[[Path | None], _T],
+    command_environ: Mapping[str, str] | None = None,
 ) -> _T:
     """Write the mocked replay's capsule into *result_dir* and return what *finish* does.
 
@@ -188,7 +198,8 @@ def write_mocked_replay_capsule(
     before the capsule is sealed, so the seal covers that file, and is given the
     capsule directory, or ``None`` when the output streams were not stored after a
     successful secret scan (the fidelity check then uses the raw digests). What it
-    raises is raised here.
+    raises is raised here. ``env.lock`` describes this process's environment, or
+    *command_environ* where the command was given its own (a server replay).
     """
     from novafabric.capture.capsule import CapsuleWriter
     from novafabric.capture.finalize import finalize_in_process_capsule
@@ -204,7 +215,7 @@ def write_mocked_replay_capsule(
     served_models, served_tools = replayed_streams(model_calls, tool_calls, events)
     writer.write_text("model-calls.jsonl", _jsonl(served_models))
     writer.write_text("tool-calls.jsonl", _jsonl(served_tools))
-    env_lock = _environment(created_at, replay_id)
+    env_lock = _environment(created_at, replay_id, command_environ)
     if env_lock is not None:
         writer.write_text("env.lock", yaml.dump(env_lock, allow_unicode=True))
     manifest: dict[str, Any] = {

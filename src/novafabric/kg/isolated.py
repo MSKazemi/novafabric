@@ -12,6 +12,9 @@ a cap, and the first call after the pause tries again. After
 restarts. A call that returns a result ends the streak. A store locked by another
 process is only busy, and an operation that raises inside the worker fails only
 that call; neither counts as a failure.
+
+:class:`IsolatedGraphQuery` runs the same workers on temporary graphs, where a
+failure fails only its own call.
 """
 from __future__ import annotations
 
@@ -288,6 +291,21 @@ class IsolatedKG:
             db_path, db_path, db_path, db_path,
         )
         raise KGUnavailableError(self._reason)
+
+
+class IsolatedGraphQuery(IsolatedKG):
+    """The same workers, for a temporary graph that lives for one request.
+
+    Such a store is built from the request's own input and removed after it, so a
+    worker that dies says nothing about the next request: nothing is paused and no
+    rebuild is advised. Calls still run one at a time.
+    """
+
+    def _pause(self, db_path: Path, why: str, detail: str = "") -> NoReturn:
+        message = f"the graph query gave no result: {why}."
+        logger.error("%s%s The server keeps running.", message,
+                     f" Detail: {detail}." if detail else "")
+        raise KGUnavailableError(message)
 
 
 def _relay(message: dict[str, Any]) -> None:

@@ -2,6 +2,7 @@ import { useId, useMemo, useState } from 'react';
 import { clsx } from 'clsx';
 
 import type { AlignedRow } from './alignedComparison';
+import ContentWordDiff from './ContentWordDiff';
 import {
   CONTENT_ASPECTS,
   contentNotStored,
@@ -23,7 +24,7 @@ import {
  * Nothing here is a verdict: the row's verdict and aspects are the server's.
  * The records come from the capsules the Diff tab loaded — the same records the
  * run explorer's Event inspector shows — and record content is rendered only
- * after the user opens a record.
+ * after the user opens a record or asks for the word differences.
  */
 
 export interface StreamRecords {
@@ -134,7 +135,7 @@ export default function PairDetail({
         </button>
       </div>
       <p className="text-[11px] text-[var(--color-text-faint)]">
-        Values as recorded in each run's capsule. The verdict is the server's; "differs" marks a shown value that is not the same in both runs. Message, choice, argument and result content is not listed here.
+        Values as recorded in each run's capsule. The verdict is the server's; "differs" marks a shown value that is not the same in both runs. Message, choice, argument and result content is not listed in this table.
       </p>
       <SideNote side="A" lookup={lookupA} />
       <SideNote side="B" lookup={lookupB} />
@@ -190,6 +191,8 @@ export default function PairDetail({
           The server reports a {hiddenAspects.join(' and ')} change. Part of it may be in content this table does not list; open the records below to {notStored.length > 0 ? 'see what each run stored' : 'read them in full'}.
         </p>
       )}
+
+      {recA && recB && <ContentWordDiff key={row.key} stream={row.stream} a={recA} b={recB} />}
 
       {(recA || recB) && (
         <div className="grid gap-3 sm:grid-cols-2">

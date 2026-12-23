@@ -127,9 +127,8 @@ What a binding grants, when a credential's own roles fall short:
 ### Replays that run the capsule's command
 
 **Status: experimental.** A `mocked` replay runs the command recorded in the
-capsule. Through `POST /v0/replays` that means on the server host, with the
-server process's environment, and any `writer` can upload a capsule. It is
-therefore refused with `403 server_execution_disabled` by default. To allow it:
+capsule. Through `POST /v0/replays` that means on the server host, and any
+`writer` can upload a capsule. It is therefore refused with `403 server_execution_disabled` by default. To allow it:
 
 ```yaml
 replays:
@@ -139,11 +138,48 @@ replays:
 With the setting on, `mocked` still needs the `admin` role (`403 forbidden`
 otherwise). The command runs under bubblewrap (`bwrap`, ADR-0322): no network beyond
 its own loopback, a read-only host file system (file permissions and timestamps
-included), and writes only in two directories made for that job, both outside the
-capsule store and removed when the job ends: an empty working directory and a temporary
-directory for the replay's own files. The server's working directory and the capsule's
+included), writes only in two directories made for that job, both outside the
+capsule store and removed when the job ends (an empty working directory and a temporary
+directory for the replay's own files), and reads only what its program needs. The server's working directory and the capsule's
 recorded one are not used, so a command that reads or writes files by a relative path
 does not find them, and the files it writes are discarded.
+
+**What a server replay can read.** The sandbox does not show the host's file system. It
+holds only:
+
+- the server's own Python installation (the `bin`, `lib`, `lib64` and `pyvenv.cfg` of
+  its virtual environment and of the interpreter under it) and the `novafabric` package;
+- system programs and libraries: `/usr/bin`, `/usr/sbin`, `/usr/lib*`, `/usr/libexec`,
+  `/usr/local/bin`, `/usr/local/lib*`, `/bin`, `/sbin`, `/lib*`;
+- `/usr/share/zoneinfo`, `/etc/localtime`, `/etc/alternatives`, `/etc/ld.so.cache`,
+  `/etc/ld.so.conf`, `/etc/ld.so.conf.d`, `/etc/hosts` and `/etc/nsswitch.conf`;
+- the job's two directories, a new `/dev` and `/proc`, and empty temporary directories.
+
+The capsule store, the server's home, working, state and configuration directories, key
+files, `/etc/passwd` and everything else are not there. **Do not keep anything private
+inside the directories listed above**: a command can read it. Where the capsule store,
+`~/.novafabric`, `~/.config/novafabric`, the server's working directory or a path named
+by a `NOVAFABRIC_*` variable lies inside one of them, the replay is refused (`check:
+readable-path`; the server log names the path). A file the server is given only by its
+YAML file or a command-line option is not checked. So a recorded command that needs a
+program or library from anywhere else does not work in a server replay: another virtual
+or Conda environment, `/opt`, `/srv`, `/nix`, an `LD_LIBRARY_PATH` outside the list, or
+data under the rest of `/usr/share` or `/etc` (certificates included). Run it with
+`nova replay`.
+
+**What environment it gets.** Not the server's. The command receives only these
+variables of the server process, where they are set: `PATH`, `LANG`, `LANGUAGE`,
+`LC_ALL`, `LC_COLLATE`, `LC_CTYPE`, `LC_MESSAGES`, `LC_MONETARY`, `LC_NUMERIC`,
+`LC_TIME`, `TZ`, `LD_LIBRARY_PATH` and `PYTHONPATH` (keep nothing secret in them).
+`HOME` is the job's working directory, and the replay adds its own
+`NOVAFABRIC_REPLAY_*` variables (and `PYTHONUSERBASE` where `novafabric` is installed
+per user). Nothing in the capsule or the request adds to the list, and there is no
+setting that does. The replay capsule's `env.lock` records from that list, not from
+the server's environment, and names no project lock file. So API keys, database addresses, proxy settings and other
+`NOVAFABRIC_*` settings (a URL registry included) do not reach the command. Recorded
+model calls are still answered from the capsule, but a program that refuses to start
+without a key or another variable of its own fails in a server replay; run it with
+`nova replay`.
 
 **bubblewrap is required.** Where it cannot start, the replay ends `aborted` with
 `error.type: HermeticUnavailable` and the command does not run; Landlock is not used
@@ -160,11 +196,9 @@ unprivileged user namespaces. **Neither shipped deployment provides this as it i
   [Hermetic replay](../architecture/replay-modes.md#hermetic-replay---hermetic-experimental-adr-0322)).
 
 Relaxing any of these weakens the host's or the service's hardening; decide that
-deliberately. Environment variables are not cleared, and the sandbox does not limit
-reads of other capsules; turn the setting on only where every capsule in the store is
-trusted to run. The server's own file checks read only the job's working directory, so
-a recorded file anywhere else is reported as not compared; the command itself can still
-read what the sandbox leaves readable. `forensic` and `dry_run` run nothing and keep
+deliberately. The server's own file checks read only the
+job's working directory, so a recorded file anywhere else is reported as not compared.
+`forensic` and `dry_run` run nothing and keep
 needing `writer` (`dry_run` does not check for bubblewrap). In every mode the server
 reads no entry file a capsule names: an adapter capsule started as a script or module
 is refused (`entry_not_verifiable`). To replay without giving the server this power,
@@ -181,7 +215,7 @@ A successful write on the API-key, offline-token, role, organisation, workspace,
 service-account or SCIM routes of the same server process makes open streams check at
 once. Only that process is told. **With more than one worker (or replica), a change
 made through another one is caught only at the next interval: up to 15 seconds by
-default.** The same holds for a change made by the CLI or directly in the store (for
+default** (see the upper limit below). The same holds for a change made by the CLI or directly in the store (for
 example an organisation-level membership, which has no REST route). Set the interval
 with `NOVA_SERVE_STREAM_RECHECK_SECONDS` (more than 0; a larger value than 30 is
 lowered to 30, and a value that is not a positive number means 15), the same variable
@@ -189,7 +223,14 @@ lowered to 30, and a value that is not a positive number means 15), the same var
 that serves other requests, and it has a time limit of 5 seconds: a re-check that does not
 answer in time is treated as a failed one, and the stream ends (the server logs "re-check
 timed out"). At most 4 re-check threads exist at once, including ones whose read has not
-returned; a re-check that finds them all busy does not wait and is treated the same way.
+returned; a re-check that finds them all busy waits for one within the same 5 seconds, and
+is treated the same way if none comes free.
+
+**How long taking access away can take.** An open stream ends within one interval plus 10
+seconds (twice the time limit): 25 seconds at the default interval, 40 at the longest. The
+extra time covers a re-check that was already running when access was taken away. With a
+registry database that answers promptly, expect about the interval, or at once for a write
+made through the same process.
 
 ## 4. Tenancy and isolation
 

@@ -488,6 +488,7 @@ def _file_check(doc: dict[str, Any]) -> dict[str, Any]:
     return check
 
 
+@pytest.mark.usefixtures("result_values_kept")
 def test_a_stripped_env_child_that_rewrites_a_recorded_file_makes_the_replay_diverge(
     work: Workload, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -614,6 +615,7 @@ def test_capture_marks_the_record_incomplete_when_the_child_dies_without_handing
     assert "without handing off" in record["reason"]
 
 
+@pytest.mark.usefixtures("result_values_kept")
 def test_a_child_recorded_at_capture_that_re_appends_at_replay_diverges(work: Workload) -> None:
     """Symmetric: the file is recorded from the child at capture, and the child's
     re-append at replay is judged."""

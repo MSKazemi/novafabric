@@ -17,6 +17,8 @@ import { clsx } from 'clsx';
 import { api, type AnalyticsSummary } from '../../../../lib/api';
 import AggregateRefusal from '../../AggregateRefusal';
 import SealCountNotice from '../../../ui/SealCountNotice';
+import CapabilityGate from '../../../ui/CapabilityGate';
+import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 
 type Metric = 'runs' | 'failed' | 'p95';
 
@@ -30,16 +32,26 @@ function fmtMs(ms: number): string {
   return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`;
 }
 
-export default function AggregateStrip({
-  since, until, filterText, statusFilter, search, refreshTick,
-}: {
+export default function AggregateStrip(props: Props) {
+  return (
+    <CapabilityGate gate={FEATURE_CAPABILITY.runAggregates}>
+      <Strip {...props} />
+    </CapabilityGate>
+  );
+}
+
+interface Props {
   since: string;
   until: string;
   filterText: string;
   statusFilter: string;
   search: string;
   refreshTick: number;
-}) {
+}
+
+function Strip({
+  since, until, filterText, statusFilter, search, refreshTick,
+}: Props) {
   const [data, setData] = useState<AnalyticsSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [metric, setMetric] = useState<Metric>('runs');

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 import pytest
+import yaml
 
 pytest.importorskip("fastapi")
 
@@ -94,3 +95,31 @@ def test_consent_is_not_signed_over_a_file_that_cannot_be_read(
     assert code != 0, output
     assert not out.exists()
     assert "Traceback" not in output
+
+
+@pytest.mark.parametrize("covered", [False, True])
+def test_the_default_name_in_a_sealed_capsule(
+    covered: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run from inside the capsule: a new file is said, a sealed one is never replaced."""
+    capsule = _consented(tmp_path, "unsealed")
+    default = capsule / f"{yaml.safe_load((capsule / 'capsule.yaml').read_text())['run_id']}"
+    default = default.with_name(f"{default.name}.consent.intoto.json")
+    if covered:
+        default.write_text("{}")
+    _seal(capsule, tmp_path, with_digests=True)
+    monkeypatch.chdir(capsule)
+
+    result = runner.invoke(
+        app,
+        ["consent", "attest", "--capsule", str(capsule), "--key", str(_key(tmp_path))],
+        terminal_width=400,
+    )
+
+    if covered:
+        assert result.exit_code == 2, result.output
+        assert "Nothing was written" in " ".join(result.output.replace("│", " ").split())
+        assert default.read_text() == "{}"
+    else:
+        assert result.exit_code == 0, result.output
+        assert result.stderr.count("the seal does not cover") == 1, result.stderr

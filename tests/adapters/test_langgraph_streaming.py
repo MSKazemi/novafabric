@@ -38,6 +38,8 @@ import pytest
 import yaml
 
 import novafabric.adapters.langgraph as _langgraph_adapter
+from novafabric.capture._content_policy import resolve_run_content_policy
+from novafabric.capture.capsule import CapsuleWriter
 
 
 def _quiet_capsule() -> Any:
@@ -133,6 +135,26 @@ class _FakeGraph:
 @pytest.fixture(autouse=True)
 def _standard_level(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("NOVA_CAPTURE_LEVEL", raising=False)
+
+
+@pytest.mark.parametrize("how", ["invoke", "stream"])
+def test_under_a_content_policy_no_unkeyed_state_digest_is_written(
+    how: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    policy = resolve_run_content_policy(preview=True, key_dir=tmp_path / "keys")
+    monkeypatch.setattr(CapsuleWriter, "content_policy", property(lambda _self: policy))
+    wrapped = _wrap(_FakeGraph(["a", "b"]), tmp_path / "caps")
+
+    with _quiet_capsule():
+        if how == "invoke":
+            wrapped.invoke({"q": 1})
+        else:
+            list(wrapped.stream({"q": 1}))
+
+    assert _sole(tmp_path / "caps")["status"] == "success"
+    for path in (tmp_path / "caps").rglob("*"):
+        if path.is_file():
+            assert b"state_digest" not in path.read_bytes(), path.name
 
 
 class TestSyncStream:

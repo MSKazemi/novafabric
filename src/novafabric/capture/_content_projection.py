@@ -1,6 +1,7 @@
 """Project a model-call record through a run's content policy (internal, experimental).
 
-This applies to model-call records (``model-calls.jsonl``) only.
+This module projects model-call records (``model-calls.jsonl``); tool-call records
+are projected by :mod:`novafabric.capture._tool_content_projection`.
 
 :func:`apply_content_policy` is called by
 :meth:`~novafabric.capture.capsule.CapsuleWriter.append_model_call` before
@@ -71,6 +72,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from novafabric.capture._content_policy import ContentRetention, RunContentPolicy
 from novafabric.capture._jsonable import json_default
+from novafabric.capture._tool_codec import CONTENT_EXT
 
 __all__ = [
     "CHOICE_DOMAIN",
@@ -91,8 +93,6 @@ __all__ = [
     "apply_content_policy",
 ]
 
-#: Extension key of the block that describes what a projected record kept.
-CONTENT_EXT: Final[str] = "io.novafabric.content"
 #: Version of the block, its commitment domains and its canonical encoding.
 PROJECTION_VERSION: Final[int] = 1
 
@@ -240,11 +240,14 @@ def _chars(value: Any) -> int:
 
 
 def _endpoint(value: Any) -> str | None:
-    """Scheme, host, port and path of a URL; ``None`` when that is not short."""
+    """Scheme, host, port and path of a URL; ``None`` when there is no scheme and
+    host (free text is content, not an endpoint) or the result is not short."""
     if not isinstance(value, str):
         return None
     parts = urlsplit(value)
     host = parts.hostname or ""
+    if not parts.scheme or not host:
+        return None
     netloc = f"{host}:{parts.port}" if parts.port is not None else host
     kept = urlunsplit((parts.scheme, netloc, parts.path, "", ""))
     return kept if len(kept) <= MAX_NAME_CHARS else None

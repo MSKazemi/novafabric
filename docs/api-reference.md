@@ -1072,6 +1072,8 @@ Both routes bind to the served capsule's content (review cli-b-01): a bypass sig
 
 The routes that read or write the knowledge graph store run in a worker process and answer
 `503` with `KG unavailable: <reason>` when it cannot be used ([details](cli-reference.md)).
+`attack-path` and `blast-radius` query a temporary graph in a worker of their own: a job
+that dies answers `503`, one that raises answers `500`, never an empty result.
 
 ## Assurance & MCP  (3)
 

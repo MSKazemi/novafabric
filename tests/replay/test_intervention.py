@@ -21,6 +21,7 @@ from novafabric.replay._intervention import (
     load_intervention_spec,
     run_checks,
 )
+from novafabric.replay._result_content import ResultContent
 
 GOLDEN_VALID_SPEC = {
     "target": {"stream": "model-calls", "event_index": 1},
@@ -193,7 +194,7 @@ class TestChecks:
             }
         )
         mutated, tools, _ = apply_intervention(spec, _model_calls(), _tool_calls())
-        [outcome] = run_checks(spec.checks, mutated, tools)
+        [outcome] = run_checks(spec.checks, mutated, tools, ResultContent(keep=True))
         assert not outcome.passed
         assert "APPROVE" in outcome.detail
 

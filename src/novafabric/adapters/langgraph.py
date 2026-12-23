@@ -47,6 +47,7 @@ from novafabric.adapters._streaming import (
     record_outcome,
 )
 from novafabric.capture import record as _record
+from novafabric.capture._content_policy import allows_unkeyed_digests
 from novafabric.capture.env import capture_environment, host_info
 from novafabric.capture.finalize import finalize_in_process_capsule
 from novafabric.capture.hooks._lifecycle import finaliser_safe, guarded
@@ -287,13 +288,18 @@ class _Transitions:
     single-key dict chunk (the default ``"updates"`` shape) names its node.
     """
 
-    def __init__(self, graph_input: Any) -> None:
+    def __init__(self, graph_input: Any, writer: Any) -> None:
+        # A StateTransition cannot be written without its unkeyed digests, so a run
+        # under a content policy records none.
+        self._on = allows_unkeyed_digests(writer)
         self._payloads_on = _payloads_enabled()
-        self._prev_digest = _state_digest(graph_input)
+        self._prev_digest = _state_digest(graph_input) if self._on else ""
         self._prev_payload = _state_payload(graph_input, self._payloads_on)
         self._step = 0
 
     def record(self, chunk: Any) -> None:
+        if not self._on:
+            return
         cur_digest = _state_digest(chunk)
         agent_id: str | None = None
         if isinstance(chunk, dict) and len(chunk) == 1:
@@ -366,20 +372,26 @@ class _WrappedGraph:
             return None
         return writer, run_id, root_span_id, writer.capsule_dir
 
-    def _start_invoke(self, input: Any) -> tuple[_GraphRun, str, dict[str, Any] | None]:
+    def _start_invoke(
+        self, input: Any
+    ) -> tuple[_GraphRun, str | None, dict[str, Any] | None]:
         # ADR-0209 D2.2 (experimental): invoke() emits a start→end
         # StateTransition pair — a start marker at entry (input digest on both
         # sides: no transition observed yet) and the whole-invocation
         # transition on success. Digests always; payloads only at
         # forensic/air_gapped capture level (D5.2). Fail-open via the façade.
         run = _GraphRun(self)
+        if not allows_unkeyed_digests(run.writer):
+            return run, None, None
         input_digest = _state_digest(input)
         input_payload = _state_payload(input, _payloads_enabled())
         _record.state_transition(0, input_digest, input_digest, state_before=input_payload)
         return run, input_digest, input_payload
 
     @staticmethod
-    def _end_invoke(input_digest: str, input_payload: Any, result: Any) -> None:
+    def _end_invoke(input_digest: str | None, input_payload: Any, result: Any) -> None:
+        if input_digest is None:
+            return
         _record.state_transition(
             1, input_digest, _state_digest(result),
             state_before=input_payload,
@@ -427,13 +439,16 @@ class _WrappedGraph:
         """
         if _in_flight.get():
             return self._inner.stream(input, config, **kwargs)  # type: ignore[no-any-return]
-        closer = Closer(_GraphRun(self))
+        run = _GraphRun(self)
+        closer = Closer(run)
         try:
             inner = self._inner.stream(input, config, **kwargs)
         except Exception as exc:
             closer.close(error=exc)
             raise
-        guarded = guard_iterator(_recorded(inner, _Transitions(input)), closer, _in_flight)
+        guarded = guard_iterator(
+            _recorded(inner, _Transitions(input, run.writer)), closer, _in_flight
+        )
         close_when_collected(guarded, closer)
         return guarded
 
@@ -442,14 +457,15 @@ class _WrappedGraph:
         ``partial`` / ``cancelled``."""
         if _in_flight.get():
             return self._inner.astream(input, config, **kwargs)  # type: ignore[no-any-return]
-        closer = Closer(_GraphRun(self))
+        run = _GraphRun(self)
+        closer = Closer(run)
         try:
             inner = self._inner.astream(input, config, **kwargs)
         except Exception as exc:
             closer.close(error=exc)
             raise
         guarded = guard_async_iterator(
-            _arecorded(inner, _Transitions(input)), closer, _in_flight
+            _arecorded(inner, _Transitions(input, run.writer)), closer, _in_flight
         )
         close_when_collected(guarded, closer)
         return guarded

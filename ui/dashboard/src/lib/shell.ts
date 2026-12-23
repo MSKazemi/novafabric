@@ -3,9 +3,12 @@
  * to copy. No imports: any view can use it without pulling in a command registry.
  */
 
-/** POSIX-shell quoting: bare when safe, else `'…'` with embedded `'` as `'\\''`. */
+/**
+ * POSIX-shell quoting: bare when safe, else `'…'` with embedded `'` as `'\\''`.
+ * A leading `=` is never safe: zsh replaces a bare `=name` with the path of `name`.
+ */
 export function shellQuote(value: string): string {
-  return /^[A-Za-z0-9_@%+=:,./-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
+  return /^[A-Za-z0-9_@%+=:,./-]+$/.test(value) && !value.startsWith('=') ? value : `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
 export type SplitResult = { ok: true; argv: string[] } | { ok: false; error: string };

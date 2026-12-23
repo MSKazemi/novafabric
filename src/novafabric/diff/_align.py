@@ -34,6 +34,8 @@ from difflib import Match, SequenceMatcher
 from itertools import accumulate
 from typing import Any
 
+from novafabric.capture._tool_codec import CONTENT_EXT, is_withheld_tool_record
+
 _log = logging.getLogger(__name__)
 
 Call = dict[str, Any]
@@ -73,7 +75,14 @@ def _request_key(call: Call) -> str:
 
 
 def _tool_key(call: Call) -> tuple[str, str]:
-    return (str(call.get("tool_name", "")), _arg_hash(call.get("arguments", {})))
+    name = str(call.get("tool_name", ""))
+    if is_withheld_tool_record(call):
+        # No arguments are stored: the keyed commitment pairs reordered calls.
+        block = call["extensions"][CONTENT_EXT]
+        digest = block.get("arguments_digest")
+        if isinstance(digest, str) and digest:
+            return (name, f"{block.get('key_id')}/v{block.get('version')}:{digest}")
+    return (name, _arg_hash(call.get("arguments", {})))
 
 
 class _WorkLimitExceeded(Exception):

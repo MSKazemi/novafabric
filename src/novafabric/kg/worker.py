@@ -25,6 +25,7 @@ from typing import IO, Any
 from novafabric.compliance.export._seal_guard import seal_verdict
 from novafabric.kg.capsule_ingest import capsule_event_files, ingest_capsule_dir
 from novafabric.kg.pipeline import KGIngestionPipeline
+from novafabric.kg.spkg.graph_store import SpkgGraphStore
 from novafabric.kg.store import LOCKED_MESSAGE, KGStore
 from novafabric.trust.novaseal.capsule_verify import seal_status_of
 
@@ -159,9 +160,30 @@ class _ForwardLogs(logging.Handler):
         })
 
 
+#: Operations on a temporary graph: built from the request's edges, never the
+#: persistent store.
+_GRAPH_QUERY_OPS = frozenset({"attack_path", "blast_radius"})
+
+
+def run_graph_query(store: SpkgGraphStore, op: str, args: dict[str, Any]) -> Any:
+    """Build the temporary graph from ``args["edges"]`` and answer one query."""
+    store.ingest_edges(args["edges"])
+    if op == "attack_path":
+        return store.attack_path(
+            args["source_id"], args["target_id"], max_depth=args["max_depth"]
+        )
+    walk = store.ancestors if args["upstream"] else store.descendants
+    return walk(args["node_id"], args["max_depth"])
+
+
 def _serve(request: dict[str, Any], channel: _Channel, stop: threading.Event) -> None:
+    query = request["op"] in _GRAPH_QUERY_OPS
     try:
-        store = KGStore(request["path"], read_only=request["op"] in _READ_OPS)
+        store: Any = (
+            SpkgGraphStore(request["path"])
+            if query
+            else KGStore(request["path"], read_only=request["op"] in _READ_OPS)
+        )
     except ImportError as exc:
         channel.send({"type": "error", "kind": "import", "message": str(exc)})
         return
@@ -171,12 +193,16 @@ def _serve(request: dict[str, Any], channel: _Channel, stop: threading.Event) ->
         return
     try:
         try:
-            value = run_op(
-                store,
-                request["op"],
-                request["args"],
-                progress=lambda name: channel.send({"type": "progress", "item": name}),
-                should_stop=stop.is_set,
+            value = (
+                run_graph_query(store, request["op"], request["args"])
+                if query
+                else run_op(
+                    store,
+                    request["op"],
+                    request["args"],
+                    progress=lambda name: channel.send({"type": "progress", "item": name}),
+                    should_stop=stop.is_set,
+                )
             )
         finally:
             # A crash from here on is the store's, not the last capsule's.

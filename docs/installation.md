@@ -546,7 +546,9 @@ digest it verified. It signs the bundle keyless, as it signs the release manifes
 attaches it to the GitHub Release as `novafabric-compose-<version>.tar.gz`, with
 `novafabric-compose-<version>.tar.gz.sigstore.json`. The first release built with the
 script, v0.110.0, gets one once its image is published. Earlier releases have none.
-Because the check runs daily, the newest release may not carry the bundle yet.
+Publishing a release does not build the bundle, so the newest release may not carry it yet.
+The check is scheduled for 06:41 UTC, and GitHub often starts it several hours late: expect
+to wait up to a day or so, and longer if a run fails.
 
 No GitHub login is needed. The commands below take the newest release that has the
 bundle (from the public releases API, which limits anonymous requests per hour), download

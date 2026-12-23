@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
+from novafabric.capture.file_effects import display_path
 from novafabric.replay._fidelity import REQUIRED_CHECKS
+from novafabric.replay._result_content import FILE_PATH_DOMAIN, ResultContent
 
 
 def assert_only_a_served_tools_file_is_uncompared(
-    fidelity: dict[str, Any], written: str = "side.log"
+    fidelity: dict[str, Any], written: Path
 ) -> None:
     """A replay that served a tool which, at capture, wrote *written*: the tool does
     not run, so that one file is not compared and the verdict is ``not_compared`` --
@@ -24,4 +27,13 @@ def assert_only_a_served_tools_file_is_uncompared(
     assert (files["equal"], files["finding"], files["uncompared_files"]) == (
         None, "not_observed", 1,
     ), files
-    assert written in files["note"] and "served tool result" in files["note"], files
+    assert "served tool result" in files["note"], files
+    # The path as the file-effects record holds it, relative to the run's directories.
+    recorded = display_path(str(written.resolve()), cwd=Path.cwd(), home=Path.home())
+    if not files.get("content_withheld"):
+        assert recorded in files["note"], files
+        return
+    # The default: the name is withheld, its digest under the installation key is not.
+    (only,) = files["uncompared"]
+    digest, _ = ResultContent(keep=False).digest(recorded, FILE_PATH_DOMAIN)
+    assert only["path_digest"] == digest, files

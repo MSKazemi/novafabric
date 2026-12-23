@@ -338,7 +338,8 @@ def test_replacing_the_oracles_with_the_report_flips_the_verdict(corpus: Corpus)
     assert score.report["fidelity_verdict"] == "faithful", score.report
     # Reported, advisory: a reader sees the new file even though the verdict does not.
     written = score.report["fidelity_replay_only_writes"]
-    assert any(p.endswith("outside/ledger.replay-new-file.txt") for p in written), written
+    # One file, its name withheld at the default level; the oracle above names it.
+    assert written == ["(withheld)"], written
     assert score.verdict == "live-unreported", "fixed? pick a case the report still misses"
     assert mutated != score.verdict
 

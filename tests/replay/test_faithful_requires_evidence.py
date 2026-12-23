@@ -299,6 +299,7 @@ def test_an_empty_lock_file_does_not_hide_a_report_that_was_never_written(
     _assert_not_compared(result, replay, "file_effects")
 
 
+@pytest.mark.usefixtures("result_values_kept")
 def test_a_partial_comparison_is_not_compared(box: dict[str, Path]) -> None:
     script = _script(box, (
         "import sys\n"
@@ -333,6 +334,7 @@ def test_a_complete_comparison_is_faithful(box: dict[str, Path]) -> None:
 
 
 @pytest.mark.parametrize("value,verdict", [("42", "faithful"), ("WRONG", "diverged")])
+@pytest.mark.usefixtures("result_values_kept")
 def test_an_atomic_write_is_compared_at_its_target(
     box: dict[str, Path], value: str, verdict: str
 ) -> None:

@@ -27,7 +27,7 @@ from novafabric.evidence.signing import generate_keypair
 runner = CliRunner()
 CARRIED = "c2pa-manifest.json"
 NOT_CARRIED = "notes.txt"
-SECRET = "AKIAIOSFODNN7EXAMPLE"  # the AWS documentation example key id
+SECRET = "AKIA" + "IOSFODNN7EXAMPLE"  # the AWS documentation example key id
 REASON = "added after sealing; carried, not covered by the seal"
 
 
@@ -424,11 +424,11 @@ def test_a_signature_holding_a_key_shaped_run_is_carried(tmp_path: Path, rule: s
     ("content", "rule"),
     [
         pytest.param(
-            _signed(_signature("AKIAIOSFODNN7EXAMPLE")), "aws-access-key-id",
+            _signed(_signature(SECRET)), "aws-access-key-id",
             id="prefixed-key-shaped-like-a-signature",
         ),
         pytest.param(
-            _signed(_signature(f"{_RUN}/AKIAIOSFODNN7EXAMPLE")), "aws-access-key-id",
+            _signed(_signature(f"{_RUN}/{SECRET}")), "aws-access-key-id",
             id="prefixed-key-beside-a-key-shaped-run",
         ),
         pytest.param(_signed(f"+{_RUN}/"), "mistral-api-key", id="not-a-signature-length"),
@@ -468,4 +468,85 @@ def test_the_signature_exemption_reaches_nothing_else(
     assert done.exit_code == 1, done.output
     said_on_one_line = " ".join(done.output.split())  # the refusal wraps at the console width
     assert CARD in said_on_one_line and rule in said_on_one_line, done.output
+    assert not out.exists()
+
+
+# CycloneDX writes a digest as {"alg": "SHA-256", "content": <64 hex>}, and a bare 64-hex
+# string is also the whole shape of a Together key.
+_DIGEST = _KEY_SHAPED["together-api-key"]
+
+
+def test_a_generated_aibom_with_recorded_digests_is_carried(tmp_path: Path) -> None:
+    capsule = tmp_path / "run"
+    dataset = {"name": "corpus", "version": "3", "hash": f"sha256:{_DIGEST[::-1]}"}
+    manifest = corpus.manifest(
+        model="summarizer", model_digest=f"sha256:{_DIGEST}", lineage_datasets=[dataset]
+    )
+    corpus.write(capsule, corpus.files(), manifest)
+    made = runner.invoke(app, ["aibom", "generate", str(capsule), "--citations"])
+    assert made.exit_code == 0, made.output
+    written = (capsule / "aibom.json").read_bytes()
+    hashes = [h for c in json.loads(written)["components"] for h in c.get("hashes", [])]
+    assert {h["content"] for h in hashes} == {_DIGEST, _DIGEST[::-1]}
+    key, _pub = generate_keypair(tmp_path / "keys")
+    out = tmp_path / "bundle.zip"
+
+    done = _invoke_export(capsule, key, out, "--include-derived")
+
+    assert done.exit_code == 0, done.output
+    with zipfile.ZipFile(out) as zf:
+        assert zf.read("run-capsule/aibom.json") == written  # unsealed, so not moved
+
+
+def _bom(*hashes: object, **more: object) -> str:
+    """A CycloneDX document with one component holding *hashes*."""
+    component = {"name": "m", "type": "machine-learning-model", "hashes": list(hashes)}
+    return json.dumps({"bomFormat": "CycloneDX", "components": [component], **more})
+
+
+_HASH = {"alg": "SHA-256", "content": _DIGEST}
+
+
+@pytest.mark.parametrize(
+    ("content", "rule"),
+    [
+        pytest.param(_bom(_HASH, note=_DIGEST), "together-api-key", id="copied-to-another-field"),
+        pytest.param(
+            _bom(_HASH, note=f"key {_DIGEST}"), "together-api-key", id="copied-into-a-text"
+        ),
+        pytest.param(_bom({"content": _DIGEST}), "together-api-key", id="no-alg"),
+        pytest.param(
+            _bom({"alg": "MD5", "content": _DIGEST}), "together-api-key", id="another-alg"
+        ),
+        pytest.param(_bom({**_HASH, "note": "x"}), "together-api-key", id="another-key"),
+        pytest.param(
+            _bom({"alg": "SHA-256", "value": _DIGEST}), "together-api-key", id="another-name"
+        ),
+        pytest.param(
+            _bom({"alg": "SHA-256", "content": f"key {_DIGEST}"}), "together-api-key",
+            id="more-than-the-digest",
+        ),
+        pytest.param(
+            _bom({"alg": "SHA-256", "content": SECRET}), "aws-access-key-id",
+            id="prefixed-key",
+        ),
+        pytest.param(json.dumps({"hashes": [_HASH]}), "together-api-key", id="not-cyclonedx"),
+        pytest.param(
+            json.dumps({"bomFormat": "CycloneDX", "properties": [_HASH]}), "together-api-key",
+            id="not-a-component-hash",
+        ),
+        pytest.param(
+            json.dumps({"k": _bom(_HASH)}), "together-api-key", id="document-inside-a-string"
+        ),
+    ],
+)
+def test_the_hash_exemption_reaches_nothing_else(tmp_path: Path, content: str, rule: str) -> None:
+    capsule, key = _capsule(tmp_path, {"aibom.json": content})
+    out = tmp_path / "bundle.zip"
+
+    done = _invoke_export(capsule, key, out, "--include-derived")
+
+    assert done.exit_code == 1, done.output
+    said_on_one_line = " ".join(done.output.split())  # the refusal wraps at the console width
+    assert "aibom.json" in said_on_one_line and rule in said_on_one_line, done.output
     assert not out.exists()

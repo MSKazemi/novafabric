@@ -35,6 +35,8 @@ from a2a.types.a2a_pb2 import (  # noqa: E402
 )
 
 from novafabric.adapters.a2a import NovaA2AInterceptor  # noqa: E402
+from novafabric.capture._content_policy import resolve_run_content_policy  # noqa: E402
+from novafabric.capture.capsule import CapsuleWriter  # noqa: E402
 
 
 def _status(state: int) -> StreamResponse:
@@ -264,3 +266,18 @@ def test_at_a_payload_level_the_task_stream_holds_the_payloads(
     assert request["input"]["message"]["parts"][0]["text"] == _TEXT
     assert response["result"]["task"]["status"]["message"]["parts"][0]["text"] == _REPLY
     assert "input_digest" not in request and "result_digest" not in response
+
+
+@pytest.mark.parametrize("level", [None, "standard"])
+def test_under_a_content_policy_the_task_stream_holds_no_unkeyed_digest(
+    level: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _level(monkeypatch, level)
+    policy = resolve_run_content_policy(preview=True, key_dir=tmp_path.parent / "keys")
+    monkeypatch.setattr(CapsuleWriter, "content_policy", property(lambda _self: policy))
+
+    request, response = _exchange(tmp_path, _TEXT, _REPLY)
+
+    assert not {"input", "input_digest"} & set(request)
+    assert not {"result", "result_digest"} & set(response)
+    assert response["state"] == "TASK_STATE_COMPLETED"

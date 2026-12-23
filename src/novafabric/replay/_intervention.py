@@ -29,6 +29,11 @@ from pydantic import BaseModel, Field, model_validator
 from novafabric import _bounded_yaml
 from novafabric.capture.hooks._reply_blocks import CONTENT_BLOCKS_EXT
 from novafabric.capture.secrets import redact_json_strings, redact_secrets_in_text
+from novafabric.replay._result_content import (
+    CHECK_VALUE_DOMAIN,
+    ResultContent,
+    resolve_result_content,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +90,11 @@ class CheckOutcome(BaseModel):
     name: str
     passed: bool
     detail: str
+    # Set only when the compared values are withheld; unset fields are not written.
+    content_withheld: bool | None = None
+    expected_digest: dict[str, str] | None = None
+    actual_digest: dict[str, str] | None = None
+    digest_unavailable: str | None = None
 
 
 class InterventionSpec(BaseModel):
@@ -300,12 +310,43 @@ def _detail(check: CheckFunction, record: dict[str, Any], value: Any) -> str:
     return redact_secrets_in_text(detail)
 
 
+def _outcome(
+    check: CheckFunction,
+    name: str,
+    passed: bool,
+    record: dict[str, Any],
+    value: Any,
+    content: ResultContent,
+) -> CheckOutcome:
+    """The outcome as it is written: the compared values, or digests of them."""
+    if content.keep:
+        return CheckOutcome(name=name, passed=passed, detail=_detail(check, record, value))
+    wanted = check.equals if check.equals is not None else check.contains
+    relation = "==" if check.equals is not None else "contains"
+    extra: dict[str, Any] = {}
+    content.add_digest(extra, "expected_digest", wanted, CHECK_VALUE_DOMAIN)
+    content.add_digest(extra, "actual_digest", value, CHECK_VALUE_DOMAIN)
+    return CheckOutcome(
+        name=name,
+        passed=passed,
+        detail=redact_secrets_in_text(f"{check.field} {relation}: values withheld"),
+        content_withheld=True,
+        **extra,
+    )
+
+
 def run_checks(
     checks: list[CheckFunction],
     model_calls: list[dict[str, Any]],
     tool_calls: list[dict[str, Any]],
+    content: ResultContent | None = None,
 ) -> list[CheckOutcome]:
-    """Evaluate every check; failures are reported, never swallowed."""
+    """Evaluate every check; failures are reported, never swallowed.
+
+    Each check is decided on the raw values. *content* says whether the outcome
+    states them or their digests (default: as the capture level says).
+    """
+    content = content or resolve_result_content()
     outcomes: list[CheckOutcome] = []
     for check in checks:
         name = redact_secrets_in_text(check.name)  # spec text, written to disk
@@ -329,10 +370,9 @@ def run_checks(
             passed = check.contains is not None and isinstance(value, str) and (
                 check.contains in value
             )
-        outcomes.append(CheckOutcome(
-            name=name, passed=passed,
-            detail=_detail(check, events[check.event_index], value),
-        ))
+        outcomes.append(
+            _outcome(check, name, passed, events[check.event_index], value, content)
+        )
     return outcomes
 
 
@@ -373,7 +413,7 @@ def write_intervention_capsule(
         "intervention": {
             **spec.describe(),
             "matched_event_index": matched_index,
-            "checks": [o.model_dump() for o in check_outcomes],
+            "checks": [o.model_dump(exclude_none=True) for o in check_outcomes],
         },
         "redaction_proof_ref": "redaction-proof.json",
     }

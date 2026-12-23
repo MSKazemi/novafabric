@@ -17,6 +17,7 @@ import os
 import re
 import sqlite3
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import AsyncGenerator, Callable, Iterable, Mapping, Sequence
@@ -1289,6 +1290,7 @@ def create_app(
         # Start KG auto-ingest background task.  The loop itself is a no-op
         # until the KG store is initialised, so it is always safe to launch.
         _kg.start()
+        _spkg.start()
         _kg_task = asyncio.create_task(
             _kg_auto_ingest_loop(), name="nova-serve-kg-auto-ingest"
         )
@@ -1334,6 +1336,7 @@ def create_app(
                         pass
             # A running KG worker finishes its capsule and closes the store.
             await asyncio.to_thread(_kg.stop)
+            await asyncio.to_thread(_spkg.stop)
             _bg_tasks = [_kg_task, _cost_task]
             if _topo_task is not None:
                 _bg_tasks.append(_topo_task)
@@ -7789,13 +7792,18 @@ def create_app(
     # Kuzu is a native library: a damaged store ends the process that opens it.
     # The server never does; every operation runs in a worker process.
     from novafabric.kg.isolated import (  # noqa: PLC0415
+        IsolatedGraphQuery,
         IsolatedKG,
         KGBusyError,
+        KGOpError,
         KGUnavailableError,
     )
 
     _kg = IsolatedKG()
     app.state.kg_worker = _kg
+    # Temporary graphs (attack path, blast radius): their failures do not pause _kg.
+    _spkg = IsolatedGraphQuery()
+    app.state.spkg_worker = _spkg
     #: Capsules per worker process, so requests get a turn during a long ingest.
     _KG_INGEST_BATCH = 200
 
@@ -8890,17 +8898,36 @@ def create_app(
         kind, ref = spec.split(":", 1)
         return kind, ref
 
-    # Temporary SPKG graphs are built off the event loop, by one thread: each open
-    # Kùzu database reserves terabytes of address space, so they must not pile up,
-    # and waiting ones must not occupy the default executor. Each graph has its own
-    # mkdtemp path, created and removed here, so no database file is opened twice.
+    # Temporary SPKG graphs are built and queried in a worker process, one at a time:
+    # each open Kùzu database reserves terabytes of address space. One thread waits
+    # for it, so queued requests do not occupy the default executor. Each graph has
+    # its own directory, created and removed here, so no database file is opened
+    # twice and a dead worker leaves nothing behind.
     spkg_graphs = ThreadPoolExecutor(max_workers=1, thread_name_prefix="spkg-graph")
+
+    async def _spkg_query(
+        op: str, target: Path, args: dict[str, Any], where: str
+    ) -> Any:
+        from novafabric.kg.spkg.provo_mapping import read_lineage_edges  # noqa: PLC0415
+
+        def _run() -> Any:
+            edges = list(read_lineage_edges(target))
+            with tempfile.TemporaryDirectory(prefix="nova-spkg-") as tmp:
+                return _spkg.call(Path(tmp) / "spkg.kuzu", op, {**args, "edges": edges})
+
+        try:
+            return await asyncio.get_running_loop().run_in_executor(spkg_graphs, _run)
+        except KGOpError as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Knowledge graph query failed: {client_error_text(exc, where=where)}",
+            ) from exc
 
     @app.post("/api/kg/attack-path", dependencies=[Depends(verify_token)])
     async def kg_attack_path_endpoint(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         """Shortest attack path between two entities — mirrors `nova kg attack-path` (UC2).
 
-        Read-only. Builds an in-process SPKG LPG from the capsule's lineage, then runs a
+        Read-only. Builds a temporary SPKG LPG from the capsule's lineage, then runs a
         bounded shortest-path query. Requires the ``[spkg]`` extra.
         """
         require_types(body, strings=("capsule_path", "from_entity", "to_entity"))
@@ -8914,28 +8941,25 @@ def create_app(
                 detail="capsule_path, from_entity, and to_entity are required",
             )
         target = _capsule_target(str(capsule_path_str))
+        from novafabric.lineage._types import node_id_for  # noqa: PLC0415
+        s_kind, s_ref = _spkg_parse_entity(from_entity)
+        t_kind, t_ref = _spkg_parse_entity(to_entity)
         try:
-            from novafabric.kg.spkg.graph_store import SpkgGraphStore
-            from novafabric.kg.spkg.provo_mapping import read_lineage_edges
-            from novafabric.lineage._types import node_id_for
+            hops = await _spkg_query(
+                "attack_path",
+                target,
+                {
+                    "source_id": node_id_for(s_kind, s_ref),
+                    "target_id": node_id_for(t_kind, t_ref),
+                    "max_depth": max_depth,
+                },
+                "KG attack-path",
+            )
         except ImportError as exc:
             return {
                 "ok": False, "error": client_error_text(exc, where="KG attack-path"),
                 "note": "Install novafabric[spkg].",
             }
-        s_kind, s_ref = _spkg_parse_entity(from_entity)
-        t_kind, t_ref = _spkg_parse_entity(to_entity)
-        def _shortest_path() -> int | None:
-            store = SpkgGraphStore()
-            try:
-                store.ingest_edges(read_lineage_edges(target))
-                return store.attack_path(
-                    node_id_for(s_kind, s_ref), node_id_for(t_kind, t_ref), max_depth=max_depth
-                )
-            finally:
-                store.close()
-
-        hops = await asyncio.get_running_loop().run_in_executor(spkg_graphs, _shortest_path)
         return {
             "ok": True,
             "from_entity": from_entity,
@@ -8962,30 +8986,25 @@ def create_app(
                 status_code=422, detail="capsule_path and entity are required"
             )
         target = _capsule_target(str(capsule_path_str))
+        from novafabric.lineage._types import node_id_for  # noqa: PLC0415
+        kind, ref = _spkg_parse_entity(entity)
         try:
-            from novafabric.kg.spkg.graph_store import SpkgGraphStore
-            from novafabric.kg.spkg.provo_mapping import read_lineage_edges
-            from novafabric.lineage._types import node_id_for
+            affected = await _spkg_query(
+                "blast_radius",
+                target,
+                {
+                    "node_id": node_id_for(kind, ref),
+                    "upstream": upstream,
+                    "max_depth": max_depth,
+                },
+                "KG blast-radius",
+            )
         except ImportError as exc:
             return {
                 "ok": False, "error": client_error_text(exc, where="KG blast-radius"),
                 "note": "Install novafabric[spkg].",
             }
-        kind, ref = _spkg_parse_entity(entity)
-        def _reachable() -> list[tuple[str, str, str]]:
-            store = SpkgGraphStore()
-            try:
-                store.ingest_edges(read_lineage_edges(target))
-                node_id = node_id_for(kind, ref)
-                return (
-                    store.ancestors(node_id, max_depth)
-                    if upstream
-                    else store.descendants(node_id, max_depth)
-                )
-            finally:
-                store.close()
 
-        affected = await asyncio.get_running_loop().run_in_executor(spkg_graphs, _reachable)
         return {
             "ok": True,
             "entity": entity,

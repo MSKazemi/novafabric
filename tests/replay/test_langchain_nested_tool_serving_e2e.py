@@ -326,7 +326,7 @@ def _assert_served_and_covered(
     assert contract["model_calls_covered"] == 2  # the sub-agent's two calls
     assert contract["model_calls_unconsumed"] == 0
     assert result["queues_fully_consumed"] is True
-    assert_only_a_served_tools_file_is_uncompared(result["fidelity"])
+    assert_only_a_served_tools_file_is_uncompared(result["fidelity"], env.side)
 
 
 @pytest.mark.parametrize("mode", ["invoke", "ainvoke"])
@@ -494,7 +494,7 @@ def test_an_unservable_inner_model_call_inside_a_served_sub_agent_does_not_refus
     contract = result["replay_contract"]
     assert contract["model_calls_covered"] == 1  # the servable sub-2; sub-1 is never asked
     assert contract["model_calls_unconsumed"] == 0
-    assert_only_a_served_tools_file_is_uncompared(result["fidelity"])
+    assert_only_a_served_tools_file_is_uncompared(result["fidelity"], env.side)
 
     dry, _, cli = env.replay(capsule, "--dry-run")
     assert cli.exit_code == 0, cli.output

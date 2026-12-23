@@ -250,7 +250,7 @@ def test_strict_replay_serves_the_agent_tool_and_covers_the_sub_run(
     assert result["model_calls_mocked"] == 2  # the root agent's two calls
     assert contract["model_calls_covered"] == 2  # the sub-agent's two calls
     assert contract["model_calls_unconsumed"] == 0
-    assert_only_a_served_tools_file_is_uncompared(result["fidelity"])
+    assert_only_a_served_tools_file_is_uncompared(result["fidelity"], env.side)
 
     dry, _, cli = env.replay(capsule, "--dry-run")
     assert cli.exit_code == 0, cli.output
@@ -277,7 +277,7 @@ def test_a_default_level_capsule_recovers_the_outer_result_from_the_echo(env: En
     assert contract["model_calls_unconsumed"] == 0
     echo = contract["tool_result_echo"]
     assert (echo["matched"], echo["mismatched"], echo["not_checked"]) == (1, 0, 0), echo
-    assert_only_a_served_tools_file_is_uncompared(result["fidelity"])
+    assert_only_a_served_tools_file_is_uncompared(result["fidelity"], env.side)
     assert env.side_effects == []
 
 

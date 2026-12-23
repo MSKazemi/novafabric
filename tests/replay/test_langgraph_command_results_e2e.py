@@ -288,7 +288,7 @@ def test_strict_replay_serves_the_command_and_reaches_the_same_final_state(
     contract = result["replay_contract"]
     assert contract["divergences"] == []
     assert contract["tool_calls_unconsumed"] == 0
-    assert_only_a_served_tools_file_is_uncompared(result["fidelity"])
+    assert_only_a_served_tools_file_is_uncompared(result["fidelity"], env.side)
 
 
 @pytest.mark.parametrize(("tool", "args", "why"), [

@@ -22,7 +22,9 @@ import { ErrorBox } from '../helpers';
 import { runLabel, shortTs } from '../../../lib/runUtils';
 import { SuggestInput } from '../../ui/SuggestInput';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
-import { forgetDiffPair, recallDiffPair, rememberDiffPair, useDiffPairUrl } from '../../../lib/diffUrlState';
+import { forgetDiffPair, recallDiffPair, rememberDiffPair, useDiffPairUrl, type DiffPair } from '../../../lib/diffUrlState';
+import { notifyUrlStateChanged } from '../../../lib/useUrlState';
+import MultiAlignedTable from '../../diff/MultiAlignedTable';
 import { refusalText } from '../../../lib/freshness';
 import { classifyRunLookupError } from '../../../lib/investigationContext';
 
@@ -48,7 +50,9 @@ function unreadTraceLines(capsule: FullCapsule): number {
 
 function ExitDot({ exitCode }: { exitCode: number | null }) {
   const ok = exitCode === 0 || exitCode === null;
-  return <span className={clsx('inline-block w-2 h-2 rounded-full shrink-0', ok ? 'bg-[var(--color-status-success)]' : 'bg-[var(--color-status-failure)]')} />;
+  const label = !ok ? 'failed' : exitCode === 0 ? 'succeeded' : 'no exit code';
+  // Round or square, so the outcome does not rest on colour alone.
+  return <span role="img" aria-label={label} title={label} className={clsx('inline-block w-2 h-2 shrink-0', ok ? 'rounded-full bg-[var(--color-status-success)]' : 'bg-[var(--color-status-failure)]')} />;
 }
 
 function suggestPairs(runs: RunSummary[]): Array<[RunSummary, RunSummary]> {
@@ -182,6 +186,9 @@ interface MultiDiffResult {
 }
 
 // ---- component ----
+
+/** Columns beyond this stop being readable; more runs keep the cards. */
+const MAX_TABLE_RUNS = 5;
 
 export default function DiffTab({ initialIds, onOpenInvestigation }: {
   initialIds?: string[];
@@ -328,8 +335,8 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
       setRuns(sorted);
       if (initialIds && initialIds.length >= 2) {
         const [first, ...rest] = initialIds;
-        setA(first);
         if (rest.length === 1) {
+          setA(first);
           setB(rest[0]);
           setAutoRun(true);
         } else {
@@ -364,10 +371,34 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
     }
   }, [autoRun, a, b, busy, runDiff]);
 
+  // From several runs to a pair: one history entry, so Back returns to the runs.
+  const leaveMulti = useCallback((next: DiffPair) => {
+    dropMultiRun();
+    pairRef.current = next;
+    setPair(next, { push: true, endsRunList: true });
+    notifyUrlStateChanged();
+  }, [dropMultiRun, setPair]);
+
+  const openPair = useCallback((runId: string) => {
+    leaveMulti({ a: multiBaseline, b: runId });
+    // The button leaves with the view; focus stays in the page (#280).
+    document.getElementById('main-content')?.focus({ preventScroll: true });
+    runDiff(multiBaseline, runId);
+  }, [leaveMulti, multiBaseline, runDiff]);
+
   const onQuery = useCallback(async (e: React.FormEvent) => {
     e.preventDefault();
+    // A pair asked for by hand replaces the several-run view and its address.
+    if (multiResults) leaveMulti({ a, b });
     runDiff(a, b);
-  }, [a, b, runDiff]);
+  }, [a, b, multiResults, leaveMulti, runDiff]);
+
+  // The answers as the table reads them.
+  const multiRuns = useMemo(() => (multiResults ?? []).map(m => ({
+    runId: m.runId,
+    busy: m.busy,
+    comparison: m.raw != null ? buildAlignedComparison(m.raw, { runA: multiBaseline, runB: m.runId }) : null,
+  })), [multiResults, multiBaseline]);
 
   // Swap A and B. With a comparison on screen it is re-run the other way round,
   // so the view never shows A→B results under B→A labels.
@@ -422,12 +453,27 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
             </div>
             <button
               type="button"
-              onClick={dropMultiRun}
+              onClick={() => {
+                leaveMulti({ a: multiBaseline, b: '' });
+                // The button leaves with the view; focus stays in the page (#280).
+                document.getElementById('main-content')?.focus({ preventScroll: true });
+              }}
               className="shrink-0 text-[10px] font-mono text-[var(--color-text-faint)] hover:text-[var(--color-text)] border border-[var(--color-border)] rounded px-2 py-1"
             >
-              ← 2-run mode
+              <span aria-hidden="true">←</span> 2-run mode
             </button>
           </div>
+          <p role="status" className="sr-only">
+            {`${multiResults.filter(m => m.report).length} of ${multiResults.length} runs compared with the baseline.`}
+            {multiResults.some(m => m.error) && ` ${multiResults.filter(m => m.error).length} could not be compared.`}
+          </p>
+          {multiResults.length >= 2 && multiResults.length <= MAX_TABLE_RUNS - 1 ? (
+            <MultiAlignedTable key={multiBaseline} baseline={multiBaseline} runs={multiRuns} onOpenPair={openPair} onOpenInvestigation={openFromDiff} />
+          ) : multiResults.length >= MAX_TABLE_RUNS && (
+            <p className="text-xs text-[var(--color-text-muted)]">
+              {`The aligned table holds up to ${MAX_TABLE_RUNS} runs; all ${multiResults.length + 1} are compared in the cards below.`}
+            </p>
+          )}
           {multiResults.map((m, idx) => (
             <MultiDiffCard
               key={m.runId}
@@ -487,6 +533,7 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
               const quiet = selected ? 'text-[var(--color-text-muted)]' : 'text-[var(--color-text-faint)]';
               return (
               <button key={i} type="button"
+                aria-pressed={selected}
                 onClick={() => { setBoth(ra.run_id, rb.run_id); setReport(null); setError(null); forgetDiffPair(); }}
                 className={clsx(
                   'w-full text-left flex items-center gap-2 px-3 py-2 rounded border text-xs font-mono transition-colors',
@@ -526,9 +573,9 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
                 <ExitDot exitCode={r.exit_code} />
                 <span className="flex-1 truncate text-[var(--color-text-muted)]" title={r.run_id}>{runLabel(r)}</span>
                 <span className="text-[var(--color-text-faint)] text-[10px] shrink-0">{shortTs(r.created_at)}</span>
-                <button type="button" onClick={() => { setA(r.run_id); setReport(null); forgetDiffPair(); }}
+                <button type="button" aria-label={`A: use ${runLabel(r)} ${r.run_id} as run A`} aria-pressed={a === r.run_id} onClick={() => { setA(r.run_id); setReport(null); forgetDiffPair(); }}
                   className={clsx('px-1.5 py-0.5 rounded text-[10px] border transition-colors shrink-0', a === r.run_id ? 'border-[var(--color-accent)] bg-[var(--color-accent)] text-[var(--color-accent-fg)]' : 'border-[var(--color-border)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)]')}>A</button>
-                <button type="button" onClick={() => { setB(r.run_id); setReport(null); forgetDiffPair(); }}
+                <button type="button" aria-label={`B: use ${runLabel(r)} ${r.run_id} as run B`} aria-pressed={b === r.run_id} onClick={() => { setB(r.run_id); setReport(null); forgetDiffPair(); }}
                   className={clsx('px-1.5 py-0.5 rounded text-[10px] border transition-colors shrink-0', b === r.run_id ? 'border-[var(--color-accent)] bg-[var(--color-accent)] text-[var(--color-accent-fg)]' : 'border-[var(--color-border)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)]')}>B</button>
               </div>
             ))}
@@ -554,11 +601,13 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
       {report && shownPair && capsuleA && capsuleB && (
         <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] overflow-hidden">
           <button
+            type="button"
+            aria-expanded={traceExpanded}
             onClick={() => setTraceExpanded(e => !e)}
             className="w-full flex items-center justify-between px-5 py-3 text-sm hover:bg-[var(--color-bg-sunken)] transition-colors"
           >
             <span className="font-medium text-[var(--color-text)]">Trace comparison</span>
-            <span className="text-xs text-[var(--color-text-faint)]">{traceExpanded ? '▲ collapse' : '▼ expand'}</span>
+            <span aria-hidden="true" className="text-xs text-[var(--color-text-faint)]">{traceExpanded ? '▲ collapse' : '▼ expand'}</span>
           </button>
           {traceExpanded && (
             <div className="px-5 pb-5 border-t border-[var(--color-border)]">
@@ -613,6 +662,7 @@ function MultiDiffCard({
       <button
         type="button"
         onClick={onToggle}
+        aria-expanded={result.expanded}
         className="w-full flex items-center justify-between px-4 py-3 text-sm hover:bg-[var(--color-bg-sunken)] transition-colors"
       >
         <div className="flex items-center gap-2 min-w-0">
@@ -630,7 +680,7 @@ function MultiDiffCard({
             </span>
           )}
         </div>
-        <span className="text-xs text-[var(--color-text-faint)] shrink-0 ml-2">
+        <span aria-hidden="true" className="text-xs text-[var(--color-text-faint)] shrink-0 ml-2">
           {result.expanded ? '▲' : '▼'}
         </span>
       </button>

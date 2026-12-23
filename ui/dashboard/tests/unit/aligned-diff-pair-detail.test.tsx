@@ -205,9 +205,9 @@ describe('<AlignedDiffView> pair detail', () => {
 
   it('opens the first divergent pair beneath its row, with the differing fields named', () => {
     render(<AlignedDiffView raw={apiResponse()} recordsA={RECORDS_A} recordsB={RECORDS_B} />);
-    expect(row('model_calls-1')).toHaveAttribute('aria-expanded', 'true');
-    expect(row('model_calls-2')).toHaveAttribute('aria-expanded', 'false');
-    expect(row('model_calls-0')).not.toHaveAttribute('aria-expanded');
+    expect(row('model_calls-1')).toHaveAttribute('data-expanded', 'true');
+    expect(row('model_calls-2')).toHaveAttribute('data-expanded', 'false');
+    expect(row('model_calls-0')).not.toHaveAttribute('data-expanded');
     const detail = screen.getByRole('region', { name: 'Fields of Model calls pair #1' });
     const table = within(detail).getByRole('table', { name: /Recorded fields, run A beside run B: \d+ of \d+ differ/ });
     const temp = within(table).getByRole('rowheader', { name: 'Param temperature' }).closest('tr')!;
@@ -267,7 +267,7 @@ describe('<AlignedDiffView> pair detail', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Next difference' }));
     fireEvent.click(screen.getByRole('button', { name: 'Next difference' }));
     expect(document.activeElement).toBe(row('model_calls-2'));
-    expect(row('model_calls-1')).toHaveAttribute('aria-expanded', 'false');
+    expect(row('model_calls-1')).toHaveAttribute('data-expanded', 'false');
     const detail = screen.getByRole('region', { name: 'Fields of Model calls pair #2' });
     expect(within(detail).getByText('Run A: no call (added in B).')).toBeInTheDocument();
 
@@ -307,7 +307,7 @@ describe('<AlignedDiffView> pair detail', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Hide fields' }));
     expect(screen.queryByTestId('pair-detail')).toBeNull();
     expect(document.activeElement).toBe(row('model_calls-1'));
-    expect(row('model_calls-1')).toHaveAttribute('aria-expanded', 'false');
+    expect(row('model_calls-1')).toHaveAttribute('data-expanded', 'false');
   });
 
   it('says a run could not be loaded instead of showing a guessed record', () => {
@@ -321,6 +321,6 @@ describe('<AlignedDiffView> pair detail', () => {
   it('opens no detail without records, as before', () => {
     render(<AlignedDiffView raw={apiResponse()} />);
     expect(screen.queryByTestId('pair-detail')).toBeNull();
-    expect(row('model_calls-1')).not.toHaveAttribute('aria-expanded');
+    expect(row('model_calls-1')).not.toHaveAttribute('data-expanded');
   });
 });

@@ -124,7 +124,7 @@ def test_openai_tool_calls_round_trip_through_capture_and_mocked_replay(
     # The verdict is `not_compared` only because the served tool's file was not
     # written again.
     fidelity = replay["fidelity"]
-    assert_only_a_served_tools_file_is_uncompared(fidelity)  # the MCP tool did not run
+    assert_only_a_served_tools_file_is_uncompared(fidelity, env["side"])  # the MCP tool did not run
     differing = [c for c in fidelity["checks"] if c["equal"] is False]
     assert [(c["name"], c.get("advisory")) for c in differing] == [("stderr_sha256", True)]
     (replay_dir,) = list(env["replays"].iterdir())

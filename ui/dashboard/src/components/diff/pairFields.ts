@@ -180,6 +180,27 @@ const NATIVE_CONTENT_EXT = 'io.novafabric.content';
 const isEmptyList = (v: unknown) => Array.isArray(v) && v.length === 0;
 
 /**
+ * What a record's content policy kept out of it (`io.novafabric.content`), under the
+ * engine's rule: a record labelled "not stored" that still holds content is believed
+ * for the content.
+ */
+export function nativeWithheld(stream: StreamKey, record: Obj): string | null {
+  const block = isObj(record.extensions) ? record.extensions[NATIVE_CONTENT_EXT] : undefined;
+  if (!isObj(block) || block.content_stored !== false) return null;
+  const empty = (v: unknown) => v === undefined || v === null || (isObj(v) && Object.keys(v).length === 0);
+  const model = stream === 'model_calls';
+  const holdsNone = model
+    ? isEmptyList(record['gen_ai.request.messages']) && isEmptyList(record['gen_ai.response.choices'])
+    : empty(record.arguments) && empty(record.result);
+  if (!holdsNone) return null;
+  const what = model ? 'its message content' : 'its arguments and result';
+  // `omitted`: the run had no usable key, so there is no digest either.
+  return typeof block.omitted === 'string'
+    ? `${what} or digests of ${model ? 'it' : 'them'} (${truncateText(block.omitted, FIELD_VALUE_MAX)})`
+    : what;
+}
+
+/**
  * What a record says it did not store, as the object of "did not store …", or
  * null. Read from the record's own markers, under the engine's rule: a record
  * labelled "not stored" that still holds the content is believed for the content.
@@ -190,17 +211,8 @@ export function contentNotStored(stream: StreamKey, record: Obj): string | null 
   if (isObj(withheld) && Object.keys(withheld).length > 0) {
     return `the content of ${truncateText(Object.keys(withheld).sort().join(', '), FIELD_VALUE_MAX)}`;
   }
-  if (stream === 'model_calls') {
-    const block = isObj(record.extensions) ? record.extensions[NATIVE_CONTENT_EXT] : undefined;
-    if (isObj(block) && block.content_stored === false
-      && isEmptyList(record['gen_ai.request.messages']) && isEmptyList(record['gen_ai.response.choices'])) {
-      // `omitted`: the run had no usable key, so there is no digest either.
-      return typeof block.omitted === 'string'
-        ? `its message content or digests of it (${truncateText(block.omitted, FIELD_VALUE_MAX)})`
-        : 'its message content';
-    }
-    return null;
-  }
+  const native = nativeWithheld(stream, record);
+  if (native !== null || stream === 'model_calls') return native;
   // A tool record captured with payloads off holds the argument digest instead.
   const args = record.arguments;
   const noArguments = args === undefined || args === null || (isObj(args) && Object.keys(args).length === 0);

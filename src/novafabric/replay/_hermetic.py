@@ -23,6 +23,16 @@ The replayed command -- and every process it starts -- runs under bubblewrap
 * **environment**: variables naming host sockets (``SSH_AUTH_SOCK``,
   ``DBUS_SESSION_BUS_ADDRESS``, ``DOCKER_HOST``) are not passed in.
 
+A **server replay** reads less: instead of the host tree, bwrap's empty root gets
+only the system programs and libraries (:data:`SERVER_SYSTEM_PATHS`), the server's
+own Python installation and ``novafabric`` package (:func:`server_read_paths`) and
+the two writable directories; the rest of the root is read-only and empty.
+:func:`confine_reads` refuses it (``check: readable-path``) where that list would
+still hold the server's capsule store, state, configuration or working directory.
+Its environment is built from a fixed list (:func:`server_env`), not inherited.
+``nova replay --hermetic`` is not narrowed: it reads what its user can read and
+keeps that user's environment, the host socket variables aside.
+
 No silent downgrade: if bwrap is missing, the platform is not Linux, or a
 preflight ``bwrap <same args> -- true`` fails (an AppArmor userns restriction,
 ``kernel.unprivileged_userns_clone=0``, a container seccomp profile), the replay is
@@ -51,19 +61,24 @@ stays visible (for example in ``$HOME`` or the working directory) remains connec
 from __future__ import annotations
 
 import json
+import logging
 import os
 import platform as _platform
 import re
 import shutil
+import site
 import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+import novafabric
 from novafabric.replay import _landlock_exec
+
+logger = logging.getLogger(__name__)
 
 #: Exit status of ``nova replay --hermetic`` when the sandbox cannot be set up
 #: (1-4 and 124 are taken, ``cli/replay.py``).
@@ -86,6 +101,32 @@ MASKED_DIRS: tuple[str, ...] = ("/run", "/tmp", "/var/tmp")
 
 #: Environment variables naming host sockets: not passed into the sandbox.
 HOST_SOCKET_ENV: tuple[str, ...] = ("SSH_AUTH_SOCK", "DBUS_SESSION_BUS_ADDRESS", "DOCKER_HOST")
+
+#: What a server replay may read besides its own Python installation: programs, shared
+#: libraries, the loader's configuration, time zones and local host names. Not ``/etc``,
+#: ``/var``, ``/home``, ``/opt``, ``/srv``, ``/sys`` or the rest of ``/usr``.
+SERVER_SYSTEM_PATHS: tuple[str, ...] = (
+    "/usr/bin", "/usr/sbin", "/usr/lib", "/usr/lib32", "/usr/lib64", "/usr/libx32",
+    "/usr/libexec", "/usr/local/bin", "/usr/local/lib", "/usr/local/lib64",
+    "/usr/share/zoneinfo", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32",
+    "/etc/alternatives", "/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d",
+    "/etc/localtime", "/etc/nsswitch.conf", "/etc/hosts",
+)
+
+#: The variables of a server's own environment that its replayed command is given:
+#: where programs and libraries are, and how to read text and time. The rest of a
+#: service's environment -- credentials above all -- is left out.
+SERVER_ENV_PASSED: tuple[str, ...] = (
+    "PATH", "LANG", "LANGUAGE", "LC_ALL", "LC_COLLATE", "LC_CTYPE", "LC_MESSAGES",
+    "LC_MONETARY", "LC_NUMERIC", "LC_TIME", "TZ", "LD_LIBRARY_PATH", "PYTHONPATH",
+)
+
+#: The parts of an installation an interpreter needs. Never the whole prefix:
+#: ``/usr/local`` or a virtual environment can hold configuration and data beside them.
+_PREFIX_PARTS: tuple[str, ...] = ("bin", "lib", "lib64", "pyvenv.cfg")
+
+#: Most links followed from the interpreter to its file.
+_MAX_LINKS = 16
 
 #: Seconds the preflight ``bwrap ... -- true`` may take.
 PREFLIGHT_TIMEOUT_S = 20
@@ -216,6 +257,117 @@ def check_recorded_directory(recorded: Path, *, invoking: Path) -> None:
         )
 
 
+def _interpreter_prefixes(executable: str) -> list[str]:
+    """The installation of every name *executable* is reached by, link by link."""
+    out: list[str] = []
+    path = os.path.abspath(executable)
+    for _ in range(_MAX_LINKS):
+        for name in (path, os.path.realpath(path)):
+            if os.path.basename(os.path.dirname(name)) == "bin":
+                out.append(os.path.dirname(os.path.dirname(name)))
+        if not os.path.islink(path):
+            break
+        path = os.path.normpath(os.path.join(os.path.dirname(path), os.readlink(path)))
+    return out
+
+
+def _user_site_of(package: str) -> str | None:
+    """The per-user ``site-packages`` when ``novafabric`` is installed in it."""
+    user_site = site.getusersitepackages() if site.ENABLE_USER_SITE else None
+    return user_site if user_site and _under(package, user_site) else None
+
+
+def server_env(
+    environ: Mapping[str, str], home: Path, *, package_dir: Path | None = None
+) -> dict[str, str]:
+    """The environment of a server replay's command before the replay adds its own
+    variables: :data:`SERVER_ENV_PASSED` from *environ* and *home* (the job's directory)
+    as ``HOME``. Neither the capsule nor the request can add to it."""
+    env = {name: environ[name] for name in SERVER_ENV_PASSED if name in environ}
+    env["HOME"] = str(home)
+    if _user_site_of(str(package_dir or Path(novafabric.__file__).parent)):
+        env["PYTHONUSERBASE"] = site.getuserbase()  # ``HOME`` no longer leads there
+    return env
+
+
+def server_read_paths(
+    *,
+    executable: str | None = None,
+    prefixes: Sequence[str] | None = None,
+    package_dir: Path | None = None,
+) -> tuple[Path, ...]:
+    """What a server replay's command may read: :data:`SERVER_SYSTEM_PATHS`, this
+    interpreter's installation and the ``novafabric`` package (an editable install is
+    outside the installation). Nothing here comes from a capsule."""
+    executable = executable or sys.executable
+    if prefixes is None:
+        prefixes = (sys.prefix, sys.exec_prefix, sys.base_prefix, sys.base_exec_prefix)
+    package = str(package_dir or Path(novafabric.__file__).parent)
+    installations = [*prefixes, *_interpreter_prefixes(executable)]
+    installations += [os.path.realpath(prefix) for prefix in installations]
+    paths = [*SERVER_SYSTEM_PATHS, package]
+    paths += [os.path.join(prefix, part) for prefix in installations for part in _PREFIX_PARTS]
+    user_site = _user_site_of(package)
+    if user_site:
+        paths.append(user_site)
+    # Sorted, so a directory is bound before anything inside it.
+    return tuple(Path(p) for p in sorted(set(paths)) if os.path.exists(p))
+
+
+def _server_state_paths() -> list[str]:
+    """Where this process keeps state, configuration and keys: its working directory,
+    NovaFabric's default directories and every path a ``NOVAFABRIC_*`` or ``NOVA_*``
+    variable names."""
+    paths = [os.getcwd()]
+    paths += [os.path.expanduser(p) for p in ("~/.novafabric", "~/.config/novafabric")]
+    for name, value in os.environ.items():
+        if name.startswith(("NOVAFABRIC_", "NOVA_")):
+            paths += [
+                os.path.expanduser(part)
+                for part in value.split(os.pathsep)
+                if os.sep in part and "://" not in value
+            ]
+    return paths
+
+
+def confine_reads(
+    sandbox: Sandbox,
+    *,
+    protected: Sequence[Path],
+    readable: Sequence[Path] | None = None,
+) -> HermeticSandbox:
+    """*sandbox* narrowed to *readable* (default :func:`server_read_paths`), or refused
+    (``check: readable-path``) where that would still show a *protected* path or one of
+    the server's own (:func:`_server_state_paths`). Only bubblewrap can do this."""
+    readable = server_read_paths() if readable is None else readable
+    if not isinstance(sandbox, HermeticSandbox):
+        raise _unconfinable("sandbox", "the sandbox cannot limit what is read")
+    for kept in [*(str(p) for p in protected), *_server_state_paths()]:
+        for root in readable:
+            if _under(os.path.abspath(kept), os.path.abspath(root)) or _under(
+                os.path.realpath(kept), os.path.realpath(root)
+            ):
+                # The caller is a tenant: the paths go to the server's log only.
+                logger.warning("server replay refused: %s is inside %s, which the "
+                               "replayed command must read", kept, root)
+                raise _unconfinable(
+                    "readable-path",
+                    "the server's capsule store, state, configuration, key or working "
+                    "directory lies inside a directory the replayed command must read "
+                    "(the server's Python installation or the system libraries); the "
+                    "server log names both",
+                )
+    return replace(sandbox, readable=tuple(readable))
+
+
+def _unconfinable(check: str, detail: str) -> HermeticUnavailableError:
+    return HermeticUnavailableError(
+        check,
+        f"a server replay cannot be isolated here: {detail}. Nothing was run.",
+        mechanism=MECHANISM,
+    )
+
+
 def build_argv(
     bwrap: str,
     command: Sequence[str],
@@ -224,14 +376,24 @@ def build_argv(
     cwd: Path,
     runtime_dir: str | None,
     is_dir: Callable[[str], bool] = os.path.isdir,
+    readable: Sequence[Path] | None = None,
 ) -> list[str]:
-    """The ``bwrap`` command line that runs *command* hermetically (pure)."""
-    argv = [bwrap, *NAMESPACE_ARGS, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
+    """The ``bwrap`` command line that runs *command* hermetically (pure).
+
+    With *readable*, the sandbox's root is empty and holds only those paths (and the
+    *writable* ones) instead of the whole host, and is read-only.
+    """
+    host = ["--ro-bind", "/", "/"] if readable is None else []
+    argv = [bwrap, *NAMESPACE_ARGS, *host, "--dev", "/dev", "--proc", "/proc"]
     for directory in _masked_dirs(runtime_dir, is_dir):
         argv += ["--tmpfs", directory]
-    # After the masks, so a writable dir under a masked /tmp is visible again.
+    # After the masks, so a listed or writable dir under a masked /tmp is visible again.
+    for path in readable or ():
+        argv += ["--ro-bind", str(path), str(path)]
     for path in writable:
         argv += ["--bind", str(path), str(path)]
+    if readable is not None:
+        argv += ["--remount-ro", "/"]  # last: the mount points above are made in it
     argv += ["--chdir", str(cwd), "--", *command]
     return argv
 
@@ -258,11 +420,13 @@ class HermeticSandbox:
 
     bwrap: str
     version: str | None
+    #: What the command may read (:func:`confine_reads`); ``None``: the whole host.
+    readable: tuple[Path, ...] | None = None
 
     def wrap(self, command: Sequence[str], *, writable: Sequence[Path], cwd: Path) -> list[str]:
         return build_argv(
             self.bwrap, command, writable=writable, cwd=cwd,
-            runtime_dir=os.environ.get("XDG_RUNTIME_DIR"),
+            runtime_dir=os.environ.get("XDG_RUNTIME_DIR"), readable=self.readable,
         )
 
     @property

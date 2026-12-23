@@ -1103,7 +1103,8 @@ ROWS: tuple[SurfaceRow, ...] = (
         ),
         replay="not intercepted",
         replay_note=(
-            "runs **live**; the result it sends back is compared with the recorded one "
+            "runs **live** (listed in the advisory fidelity check `undeclared_tool_calls`; the "
+            "verdict is unchanged); the result it sends back is compared with the recorded one "
             "(redacted digests, by `tool_call_id`): a difference is reported in "
             "`replay_contract.tool_result_echo` (report-only, experimental, ADR-0306 "
             "D10). The request carrying it is then a changed model request, which fails a "

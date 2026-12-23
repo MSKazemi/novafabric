@@ -40,6 +40,9 @@ comparing the replay with what the capsule recorded:
 * ``divergence`` -- the replay contract's divergence state (ADR-0300);
 * ``live_calls`` -- calls the replay reported going live or could not intercept;
 * ``tool_result_echo`` -- the report-only echo check (ADR-0306 D10);
+* ``undeclared_tool_calls`` -- only when a served model reply asks for a function
+  the capsule holds no result for. **Advisory**: whether it then ran (live)
+  cannot be observed, so the check is ``null`` and names the functions;
 * ``observation`` -- the launched program is a Python interpreter the replay can
   hook, and that process reported its observers installed
   (``_launched_program.py``). Required;
@@ -108,6 +111,7 @@ from novafabric.replay._contract import (
     served_model_records,
     tool_surface,
 )
+from novafabric.replay._errors import ReplayUndeclaredToolError
 from novafabric.replay._normalize import NORMALIZER_ID, normalize_volatile
 from novafabric.replay._reach import Reach
 from novafabric.replay._request_compare import (
@@ -115,6 +119,7 @@ from novafabric.replay._request_compare import (
     TIME_ONLY_NOTE,
     TIME_ONLY_OUTCOME,
 )
+from novafabric.replay._result_content import FILE_PATH_DOMAIN, WITHHELD_TEXT, ResultContent
 from novafabric.replay._stream_bytes import (
     BYTES_DIFFER,
     BYTES_EXACT,
@@ -128,6 +133,9 @@ from novafabric.replay._tool_call_outcomes import collapse_tool_divergences
 #: Replay events that show a recorded call was substituted: a model call served from the
 #: capsule, or a tool call mocked from its record.
 SERVED_EVENTS: tuple[str, ...] = ("model_served", "tool_mocked")
+
+#: Checks whose note, ``differences`` and ``excluded`` name files of the run.
+FILE_NAME_CHECKS: tuple[str, ...] = ("file_effects", "file_writes_not_recorded")
 
 VERDICT_FAITHFUL = "faithful"
 VERDICT_DIVERGED = "diverged"
@@ -164,7 +172,8 @@ MAX_NAMED_UNCOMPARED = 5
 
 #: Checks that are computed and reported but never decide the verdict.
 ADVISORY_CHECKS: frozenset[str] = frozenset(
-    {"stdout_sha256", "stderr_sha256", "file_writes_not_recorded", "model_request_content"}
+    {"stdout_sha256", "stderr_sha256", "file_writes_not_recorded", "model_request_content",
+     "undeclared_tool_calls"}
 )
 
 #: Largest stored stream read to normalise (capture keeps at most 64 MiB).
@@ -242,12 +251,19 @@ class FidelityCheck:
     #: Not serialised: an otherwise advisory check decides the verdict in this
     #: replay (``model_request_content`` without ``--allow-request-changes``).
     enforced: bool = False
+    #: Not serialised: the note of a check that names files, without the names.
+    note_without_names: str | None = None
+    #: Not serialised: ``file_effects``, the files the note names as not compared,
+    #: by reason. Where names are withheld, their digests are written instead.
+    uncompared_named: list[tuple[str, list[str]]] | None = None
 
     @property
     def advisory(self) -> bool:
         return self.name in ADVISORY_CHECKS and not self.enforced
 
-    def as_dict(self) -> dict[str, Any]:
+    def as_dict(self, content: ResultContent | None = None) -> dict[str, Any]:
+        """The check as a result writes it; *content* (when it does not keep values)
+        replaces the file names of :data:`FILE_NAME_CHECKS` with digests."""
         out: dict[str, Any] = {
             "name": self.name,
             "equal": self.equal,
@@ -270,7 +286,39 @@ class FidelityCheck:
             out["comparison"] = self.comparison
         if self.advisory:
             out["advisory"] = True
+        if content is not None and not content.keep and self.name in FILE_NAME_CHECKS:
+            self._withhold_names(out, content)
         return out
+
+    def _withhold_names(self, out: dict[str, Any], content: ResultContent) -> None:
+        if self.note:
+            # Fail closed: a note with no name-free form is not written at all.
+            out["note"] = (
+                (self.note_without_names or "details withheld")
+                + " (file names withheld at this capture level)"
+            )
+        for key, fields_named in (("differences", ("path",)), ("excluded", ("path", "to"))):
+            if key not in out:
+                continue
+            shown = []
+            for entry in out[key]:
+                item = dict(entry)
+                for name in fields_named:
+                    if name not in item:
+                        continue
+                    content.add_digest(item, f"{name}_digest", item[name], FILE_PATH_DOMAIN)
+                    item[name] = WITHHELD_TEXT
+                shown.append(item)
+            out[key] = shown
+        named = []
+        for reason, paths in self.uncompared_named or []:
+            for path in paths[:MAX_NAMED_UNCOMPARED]:  # as many as the note would name
+                item = {"reason": reason, "path": WITHHELD_TEXT}
+                content.add_digest(item, "path_digest", path, FILE_PATH_DOMAIN)
+                named.append(item)
+        if named:
+            out["uncompared"] = named
+        out["content_withheld"] = True
 
 
 @dataclass
@@ -301,12 +349,12 @@ class Fidelity:
             if c.equal is None and (c.name in required or c.enforced)
         ]
 
-    def as_dict(self) -> dict[str, Any]:
+    def as_dict(self, content: ResultContent | None = None) -> dict[str, Any]:
         normalizers = sorted({c.normalizer for c in self.checks if c.normalizer})
         out: dict[str, Any] = {
             "verdict": self.verdict,
             "normalization": normalizers[0] if normalizers else NORMALIZATION_NONE,
-            "checks": [c.as_dict() for c in self.checks],
+            "checks": [c.as_dict(content) for c in self.checks],
         }
         if self.reason:
             out["reason"] = self.reason
@@ -513,7 +561,11 @@ def _stream_check(
 
 
 def _uncompared_files(note: str) -> FidelityCheck:
-    return FidelityCheck("file_effects", None, None, None, note, finding=FINDING_NOT_OBSERVED)
+    """*note* states why nothing was compared; it never names a file of the run."""
+    return FidelityCheck(
+        "file_effects", None, None, None, note, finding=FINDING_NOT_OBSERVED,
+        note_without_names=note,
+    )
 
 
 def _names_file_effects(ref: str) -> bool:
@@ -584,6 +636,11 @@ def _recorded_file_effects(
     if not record.complete:
         return None, "the recorded file effects are incomplete: " + (record.reason or "unknown")
     return record, None
+
+
+def _counted(groups: list[tuple[str, list[str]]]) -> list[str]:
+    """:func:`_named` without the names: how many files each reason covers."""
+    return [f"{label}: {len(paths)} file(s)" for label, paths in groups]
 
 
 def _named(label: str, paths: list[str]) -> str:
@@ -675,11 +732,14 @@ def file_effects_check(
     excluded = record.excluded
     if written is None:
         if total:
-            return FidelityCheck(
-                "file_effects", None, total, None,
+            why = (
                 (unknown or "the replay's file writes are unknown")
-                + "; the recorded files cannot be compared",
+                + "; the recorded files cannot be compared"
+            )
+            return FidelityCheck(
+                "file_effects", None, total, None, why,
                 finding=FINDING_NOT_OBSERVED, excluded=excluded, uncompared_files=total,
+                note_without_names=why,
             )
         written = set()  # nothing recorded to compare: the replay's writes do not matter
     touched = written | (replay_removals or set())
@@ -756,35 +816,24 @@ def file_effects_check(
         f"{len({p for p in written - matched if not scope_rule(p)})} file(s) written only by "
         "the replay (advisory)"
     )
-    reasons = []
-    if missing:
-        reasons.append(_named("the replay did not write, remove or rename", missing))
-        if served_tools:
-            reasons.append("a served tool result may explain that, but does not compare the file")
-    if unchanged:
-        reasons.append(_named(
-            "opened but not written by the replay (what is there is what the capture left)",
-            unchanged,
-        ))
-    if discarded:
-        reasons.append(_named(
-            "written and then discarded, so what was written cannot be compared", discarded
-        ))
-    if unexplained:
-        reasons.append(_named(
-            "absent with neither a removal nor a rename observed, so why it is absent is "
-            "not known", unexplained,
-        ))
-    if uncomparable:
-        reasons.append(_named(
-            "too large, unreadable, not a regular file, or a database with a pending journal",
-            uncomparable
-        ))
-    if outside or unread_moves:
-        reasons.append(_named(
-            "outside the directory this replay may read, so not compared",
-            outside + unread_moves,
-        ))
+    groups = [(label, paths) for label, paths in (
+        ("the replay did not write, remove or rename", missing),
+        ("opened but not written by the replay (what is there is what the capture left)",
+         unchanged),
+        ("written and then discarded, so what was written cannot be compared", discarded),
+        ("absent with neither a removal nor a rename observed, so why it is absent is "
+         "not known", unexplained),
+        ("too large, unreadable, not a regular file, or a database with a pending journal",
+         uncomparable),
+        ("outside the directory this replay may read, so not compared",
+         outside + unread_moves),
+    ) if paths]
+    reasons = [_named(label, paths) for label, paths in groups]
+    counted = _counted(groups)
+    if missing and served_tools:
+        hint = "a served tool result may explain that, but does not compare the file"
+        reasons.insert(1, hint)
+        counted.insert(1, hint)
     if differences:
         listed = differences[:MAX_LISTED_FILE_DIFFERENCES]
         more = len(differences) - len(listed)
@@ -798,6 +847,9 @@ def file_effects_check(
             "file_effects", False, total, compared, note, differences=listed,
             finding=FINDING_DIFFERS, excluded=excluded, uncompared_files=uncompared,
             content_compared=content_compared,
+            note_without_names=f"{len(differences)} file(s) differ after the replay. "
+            + "; ".join([*counted, summary]),
+            uncompared_named=groups,
         )
     if uncompared or unread_moves:
         note = (
@@ -807,16 +859,19 @@ def file_effects_check(
         return FidelityCheck(
             "file_effects", None, total, compared, note, finding=FINDING_NOT_OBSERVED,
             excluded=excluded, uncompared_files=uncompared,
+            note_without_names=f"{uncompared} of {total} recorded file effect(s) not "
+            "compared -- " + "; ".join([*counted, summary]),
+            uncompared_named=groups,
         )
     if not total:
+        note = f"the record is complete and lists no file effect; {summary}"
         return FidelityCheck(
-            "file_effects", True, 0, 0,
-            f"the record is complete and lists no file effect; {summary}",
-            finding=FINDING_NO_FILE_EFFECTS, excluded=excluded,
+            "file_effects", True, 0, 0, note, finding=FINDING_NO_FILE_EFFECTS,
+            excluded=excluded, note_without_names=note,
         )
     return FidelityCheck(
         "file_effects", True, total, compared, summary, finding=FINDING_MATCHED,
-        excluded=excluded, content_compared=content_compared,
+        excluded=excluded, content_compared=content_compared, note_without_names=summary,
     )
 
 
@@ -838,13 +893,14 @@ def replay_only_writes_check(
     name = "file_writes_not_recorded"
     written, unknown = replay_writes
     if written is None:
-        return FidelityCheck(name, None, 0, None, unknown)
+        return FidelityCheck(name, None, 0, None, unknown, note_without_names=unknown)
     record, problem = _recorded_file_effects(capsule_dir, manifest, proof)
     if record is None:
-        return FidelityCheck(
-            name, None, 0, len(written), (problem or "no usable record")
-            + "; the files the replay wrote cannot be told apart from recorded ones",
+        why = (
+            (problem or "no usable record")
+            + "; the files the replay wrote cannot be told apart from recorded ones"
         )
+        return FidelityCheck(name, None, 0, len(written), why, note_without_names=why)
     known = {
         os.path.abspath(resolve_recorded_path(r, cwd=cwd, home=home))
         for r in [*(f.path for f in record.files), *(e["path"] for e in record.excluded)]
@@ -875,13 +931,17 @@ def replay_only_writes_check(
         for shown in (display_path(p, cwd=cwd, home=home),)
     ]
     more = len(new) - len(listed)
-    note = (
+    headline = (
         f"{len(new)} file(s) written or removed by the replay that the recording never did "
-        "(advisory, not in the verdict: only the replay touched them): "
-        + ", ".join(d["path"] for d in listed)
+        "(advisory, not in the verdict: only the replay touched them)"
+    )
+    note = (
+        headline + ": " + ", ".join(d["path"] for d in listed)
         + (f" (+{more} more)" if more else "")
     )
-    return FidelityCheck(name, False, 0, len(new), note, differences=listed)
+    return FidelityCheck(
+        name, False, 0, len(new), note, differences=listed, note_without_names=headline
+    )
 
 
 # ── call sequences ───────────────────────────────────────────────────────────
@@ -1174,6 +1234,35 @@ def _echo_check(report: ReplayContractReport) -> FidelityCheck:
     )
 
 
+def _undeclared_check(
+    events: list[dict[str, Any]], report: ReplayContractReport
+) -> FidelityCheck | None:
+    """Did a served reply ask for a function replay has no result for? ``None``
+    when none did. A reply ``--refuse-undeclared`` stopped never reached the
+    workload, so it is not counted."""
+    refused = {
+        d.get("model_call_id") for d in report.divergences
+        if d.get("kind") == ReplayUndeclaredToolError.kind
+    }
+    names = list(dict.fromkeys(
+        str(name)
+        for ev in events
+        if ev.get("event") == "undeclared_tool_asked"
+        and ev.get("model_call_id") not in refused
+        for name in ev.get("tool_names") or []
+    ))
+    if not names:
+        return None
+    listed = _listed(names)
+    return FidelityCheck(
+        "undeclared_tool_calls", None, 0, listed,
+        "a served model reply asks for " + ", ".join(repr(n) for n in listed)
+        + ", which the capsule holds no recorded result for under that name: replay "
+        "cannot serve it, so if the workload ran it, it ran live and any side effect "
+        "happened again (--refuse-undeclared refuses such a reply)",
+    )
+
+
 def _observation_check(report: ReplayContractReport) -> FidelityCheck:
     """A count of zero live calls means something only when the launched
     process is one the replay observes, and it reported that it was."""
@@ -1453,6 +1542,9 @@ def compute_fidelity(
     ))
     checks.append(_live_check(report, report.as_dict(), tool_calls))
     checks.append(_echo_check(report))
+    undeclared = _undeclared_check(events, report)
+    if undeclared is not None:
+        checks.append(undeclared)
     checks.append(_observation_check(report))
     checks.append(_evidence_check(checks, events))
 

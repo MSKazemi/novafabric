@@ -14,7 +14,7 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator
 
 import pytest
 
@@ -193,9 +193,9 @@ def _track_finished(monkeypatch: pytest.MonkeyPatch) -> queue.Queue[str]:
     finished: queue.Queue[str] = queue.Queue()
     real_run = replays._run_replay_job
 
-    def tracked(replay_id: str, worker_id: str, capsule_path: Path, mode: str) -> None:
+    def tracked(replay_id: str, *args: Any) -> None:
         try:
-            real_run(replay_id, worker_id, capsule_path, mode)
+            real_run(replay_id, *args)
         finally:
             finished.put(replay_id)
 
@@ -309,3 +309,15 @@ def test_a_failed_replay_records_no_error_text(
     assert "replay failed" in body["error"]
     assert "/srv/secret" not in body["error"]
     assert "/srv/secret/model-calls.jsonl is unreadable" in caplog.text
+
+
+def test_the_job_is_told_which_files_are_the_server_s_own(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started: queue.Queue[tuple[object, ...]] = queue.Queue()
+    monkeypatch.setattr(replays, "_run_replay_job", lambda *args: started.put(args))
+    _make_capsule(tmp_path / "capsules", "run-1")
+
+    client.post("/v0/replays", json={"run_id": "run-1", "mode": "dry_run"})
+
+    assert started.get(timeout=30)[4] == (tmp_path / "registry.db",)

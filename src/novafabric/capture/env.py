@@ -7,6 +7,7 @@ import platform
 import re
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -120,13 +121,13 @@ def _read_installed_packages() -> list[dict[str, Any]]:
     return sorted(pkgs, key=lambda p: (str(p["name"]).lower(), str(p["version"])))
 
 
-def _runtime_env() -> dict[str, Any]:
+def _runtime_env(environ: Mapping[str, str]) -> dict[str, Any]:
     deny_patterns = [re.compile(p) for p in _DEFAULT_DENY_PATTERNS]
     recorded: dict[str, str] = {}
     dropped_count = 0
     dropped_hashed: list[str] = []
 
-    for key, val in os.environ.items():
+    for key, val in environ.items():
         if any(p.match(key) for p in deny_patterns):
             dropped_count += 1
             dropped_hashed.append(_stable_hash(key))
@@ -392,7 +393,7 @@ def _os_name() -> str:
     return name if name in ("linux", "darwin", "windows") else "linux"
 
 
-def _inference_facet() -> dict[str, Any]:
+def _inference_facet(environ: Mapping[str, str]) -> dict[str, Any]:
     """LLM inference numerical-determinism params from the NOVAFABRIC_INFERENCE_* contract.
 
     Best-effort: only keys present in the environment are recorded; malformed
@@ -417,30 +418,42 @@ def _inference_facet() -> dict[str, Any]:
     }
     facet: dict[str, Any] = {}
     for suffix, key in str_fields.items():
-        val = os.environ.get(prefix + suffix)
+        val = environ.get(prefix + suffix)
         if val:
             facet[key] = val
     for suffix, key in int_fields.items():
-        val = os.environ.get(prefix + suffix)
+        val = environ.get(prefix + suffix)
         if val is None:
             continue
         try:
             facet[key] = int(val)
         except ValueError:
             pass  # malformed int degrades to omission, never crashes capture
-    det = os.environ.get(prefix + "DETERMINISTIC")
+    det = environ.get(prefix + "DETERMINISTIC")
     if det is not None:
         facet["deterministic"] = det.strip().lower() in ("1", "true", "yes", "on")
     return facet
 
 
 def capture_environment(
-    created_at: str, run_id: str, cwd: Path | None = None
+    created_at: str,
+    run_id: str,
+    cwd: Path | None = None,
+    *,
+    environ: Mapping[str, str] | None = None,
+    lock_files: bool = True,
 ) -> dict[str, Any]:
+    """The ``env.lock`` of a run on this host.
+
+    *environ* is the environment the run had, when it is not this process's (a
+    server replay's command). ``lock_files=False`` looks for no project lock file,
+    in *cwd* or here: a directory a replayed command wrote can name any file.
+    """
     import socket
 
+    environ = os.environ if environ is None else environ
     cwd = cwd or Path.cwd()
-    pkg_manager, lock_kind = _detect_package_manager(cwd)
+    pkg_manager, lock_kind = _detect_package_manager(cwd) if lock_files else ("pip", "none")
 
     best_effort_reasons: list[dict[str, str]] = []
     if lock_kind == "none":
@@ -476,8 +489,8 @@ def capture_environment(
                 )
 
     hostname_hash = _digest(socket.gethostname())[:16]
-    lang = os.environ.get("LANG", "en_US.UTF-8")
-    tz = os.environ.get("TZ", "") or "UTC"
+    lang = environ.get("LANG", "en_US.UTF-8")
+    tz = environ.get("TZ", "") or "UTC"
 
     try:
         cpu_count = os.cpu_count() or 1
@@ -522,16 +535,16 @@ def capture_environment(
             "nccl_version": None,
             "rocm_version": None,
         },
-        "runtime_env": _runtime_env(),
+        "runtime_env": _runtime_env(environ),
         "locale": {
             "lang": lang,
-            "lc_all": os.environ.get("LC_ALL"),
+            "lc_all": environ.get("LC_ALL"),
             "tz": tz,
         },
         "captured_at": created_at,
         "captured_by": f"novafabric/{__version__}",
     }
-    inference = _inference_facet()
+    inference = _inference_facet(environ)
     if inference:
         lock["hardware"]["inference"] = inference
 

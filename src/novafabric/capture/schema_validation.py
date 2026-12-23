@@ -45,6 +45,7 @@ from novafabric._capsule_fs import (
     read_capsule_file,
     read_capsule_text_or_none,
 )
+from novafabric.capture._tool_codec import is_withheld_tool_record
 
 VALIDATOR_ID = "jsonschema/2020-12"
 MAX_ERRORS = 50
@@ -243,8 +244,11 @@ def compute_verdict(
     Returns ``None`` when the record declares no schema at all — today's
     behavior is then byte-identical (no block is attached). When the tool
     errored (``status != success``), validation of ``result`` is skipped and
-    ``result_valid`` is ``None`` per the spec. Never raises.
+    ``result_valid`` is ``None`` per the spec. A record whose content a content
+    policy withheld has nothing to check, so it gets no verdict. Never raises.
     """
+    if is_withheld_tool_record(record):
+        return None
     raw_args_ref = record.get("arguments_schema_ref")
     raw_result_ref = record.get("result_schema_ref")
     args_ref: str | None = (

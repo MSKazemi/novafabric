@@ -1,46 +1,18 @@
-import { useState } from 'react';
+import { useState, useRef } from 'react';
 import { clsx } from 'clsx';
 import { diffReport as fixtureDiffReport, capsules, type DiffReport } from '../../lib/fixtures';
 import { approximateNotice, approximateStreamsOf, notComparedNotice } from '../diff/alignedComparison';
+import { diffWords, type WordSegment } from '../../lib/wordDiff';
 
 // ---- word-level diff helpers (D-1) ----
 
-type DiffToken = { text: string; type: 'same' | 'removed' | 'added' };
-
-function tokenize(s: string): string[] {
-  return s.split(/(\s+)/).filter(t => t.length > 0);
-}
-
-function lcs(a: string[], b: string[]): number[][] {
-  const m = a.length, n = b.length;
-  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
-  for (let i = 1; i <= m; i++)
-    for (let j = 1; j <= n; j++)
-      dp[i][j] = a[i-1] === b[j-1] ? dp[i-1][j-1] + 1 : Math.max(dp[i-1][j], dp[i][j-1]);
-  return dp;
-}
+type DiffToken = WordSegment;
 
 function wordDiff(before: string, after: string): DiffToken[] {
-  if (before.length + after.length > 4000) {
-    return [{ text: before, type: 'removed' }, { text: after, type: 'added' }];
-  }
-  const a = tokenize(before), b = tokenize(after);
-  const dp = lcs(a, b);
-  const result: DiffToken[] = [];
-  let i = a.length, j = b.length;
-  while (i > 0 || j > 0) {
-    if (i > 0 && j > 0 && a[i-1] === b[j-1]) {
-      result.unshift({ text: a[i-1], type: 'same' });
-      i--; j--;
-    } else if (j > 0 && (i === 0 || dp[i][j-1] >= dp[i-1][j])) {
-      result.unshift({ text: b[j-1], type: 'added' });
-      j--;
-    } else {
-      result.unshift({ text: a[i-1], type: 'removed' });
-      i--;
-    }
-  }
-  return result;
+  const whole: DiffToken[] = [{ text: before, type: 'removed' }, { text: after, type: 'added' }];
+  // Short values only here: a long one is shown whole on each side.
+  if (before.length + after.length > 4000) return whole;
+  return diffWords(before, after)?.segments ?? whole;
 }
 
 function WordDiffView({ tokens, side }: { tokens: DiffToken[]; side: 'before' | 'after' }) {
@@ -314,6 +286,7 @@ function BoundedPairList<T>({ pairs, differs, className, renderPair }: {
   renderPair: (pair: T, i: number) => React.ReactNode;
 }) {
   const [limit, setLimit] = useState(DIFF_LIST_CHUNK);
+  const list = useRef<HTMLUListElement>(null);
   const listed = pairs.length > DIFF_LIST_CHUNK ? pairs.filter(differs) : pairs;
   const shown = listed.slice(0, limit);
   const omitted = pairs.length - listed.length;
@@ -327,11 +300,15 @@ function BoundedPairList<T>({ pairs, differs, className, renderPair }: {
             : `${omitted} unchanged pairs are not listed here; the counts above include them.`}
         </p>
       )}
-      <ul className={className}>{shown.map(renderPair)}</ul>
+      <ul ref={list} tabIndex={-1} className={className}>{shown.map(renderPair)}</ul>
       {left > 0 && (
         <button
           type="button"
-          onClick={() => setLimit(n => n + DIFF_LIST_CHUNK)}
+          onClick={() => {
+            // The last chunk takes the button with it; focus stays on the list.
+            if (left <= DIFF_LIST_CHUNK) list.current?.focus({ preventScroll: true });
+            setLimit(n => n + DIFF_LIST_CHUNK);
+          }}
           className="mt-2 rounded border border-[var(--color-border-strong)] px-2.5 py-1 text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-bg-sunken)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-accent)]"
         >
           {`Show ${Math.min(DIFF_LIST_CHUNK, left)} more (${shown.length} of ${listed.length} differing pairs shown)`}

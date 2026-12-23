@@ -64,6 +64,8 @@ export default defineConfig({
     'dashboard-capability-states.spec.ts',
     // #270: the Diff tab's run A and run B live in the URL; Back and Forward restore them.
     'dashboard-diff-url-state.spec.ts',
+    // #280: axe and keyboard checks of the Diff tab's results, two runs and several.
+    'dashboard-diff-a11y.spec.ts',
     // #274: the Lineage tab at 10,000 nodes stays bounded in every view and states
     // the true total; budgets in browser-budget.json (`lineage`, `lineageNavigation`).
     'lineage-budget.spec.ts',
@@ -71,7 +73,7 @@ export default defineConfig({
     // page; timings are printed, not asserted.
     'diff-scale.spec.ts',
     // #261: the dashboard makes no request outside its own origin, on boot, on every tab
-    // and while paging a 100,000-run list; request counts are reported, not budgeted.
+    // and while paging a 100,000-run list; request counts are budgeted in browser-budget.json (`network`).
     'network-requests.spec.ts',
     // The Knowledge-graph tab: store status and each unavailable state.
     'dashboard-kg.spec.ts',

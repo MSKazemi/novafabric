@@ -318,10 +318,12 @@ A variant marked **NOT_RUN** has no result. It is not a pass.
   page makes while it boots, opens each of the 30 tabs, and pages a 100,000-run Runs list (mocked
   server), and fails on any request that is not same-origin or `data:`/`blob:`. A control request to
   another origin must be counted and is blocked, so the check cannot pass by counting nothing.
-  Request and API-call counts are attached to each test, with no budget until a baseline exists.
+  Request and API-call counts of the Home boot, of each tab and of four "Load more" clicks have
+  budgets in `ui/dashboard/browser-budget.json` (`network`), about 25% above the counts measured
+  on 2026-12-23. The run stream's retries are not counted, because the mock serves no stream.
   This checks the browser side only; it does not measure a real server.
 - **Interaction timing** *(NOT_RUN, not gated)* — INP, long tasks, frame rate, network
-  bytes (the sizes of responses; request counts are reported, not budgeted) and graph rendering at
+  bytes (the sizes of responses; only request counts are budgeted) and graph rendering at
   1,000 or more nodes are not measured.
 - **Postgres tier** — the `/v0` API's keyset path is exercised by the existing
   `postgres-scale` nightly job; this gate is deliberately SQLite-only to prove
