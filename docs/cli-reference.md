@@ -3334,7 +3334,9 @@ Subcommands:
   again from the capsule (the stored verdict is not repeated). An entry whose media or manifest
   is missing or changed is not established; pass `--manifest` again for a manifest that was
   bound from outside the capsule
-- `output` — the NF-163 per-artifact output receipts and their NF-094 cross-link
+- `output` — the NF-163 per-artifact output receipts and their NF-094 cross-link. `show` and
+  `output` print what `capsule.yaml` stores without rechecking it (`verdicts_rechecked: false`
+  in JSON)
 - `watermark show` — the NF-162 presence claims; `--bind` reads them from the manifests
 
 Key options:
@@ -5095,7 +5097,8 @@ the key was not stolen or has not been retired.
 
 The key id is the SHA-256 of the public key's PEM text, the value `export-system-card` writes in
 its signature's `keyid`. The envelope's `keyid` field is not signed and is not what the option
-compares. `nova backup verify --signer-key` uses a different fingerprint (over the DER bytes),
+compares. A pass prints the id of `--key` as `signer key id`, and the envelope's field separately
+as unverified. `nova backup verify --signer-key` uses a different fingerprint (over the DER bytes),
 so the two values are not interchangeable.
 
 Exit codes: `0` (signature verifies); `1` (key id mismatch, signature failure, tampered payload, a JSON file
