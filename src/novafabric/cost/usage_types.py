@@ -251,6 +251,32 @@ def usage_from_gemini(usage: object) -> dict[str, Any] | None:
         return None
 
 
+def usage_from_cohere(usage: object) -> dict[str, Any] | None:
+    """Build a ``nova.usage`` block from a Cohere v2 chat ``usage`` object.
+
+    ``tokens`` is what the model read and wrote and fills the named fields;
+    ``billed_units`` differs from it and is kept beside as ``extra.billed_*``.
+    Returns ``None`` when nothing usable is reported. Never raises.
+    """
+    try:
+        block: dict[str, Any] = {}
+        extra: dict[str, int] = {}
+        for field in ("input_tokens", "output_tokens"):
+            count = _as_count(_get(_get(usage, "tokens"), field))
+            if count is not None:
+                block[field] = count
+            billed = _as_count(_get(_get(usage, "billed_units"), field))
+            if billed is not None:
+                _add_extra(extra, f"billed_{field}", billed)
+        cached = _as_count(_get(usage, "cached_tokens"))
+        if cached is not None:
+            block["cached_tokens"] = cached
+        return _finalize(block, extra)
+    except Exception as exc:  # noqa: BLE001 — capture must never fail the workload
+        log.debug("nova.usage: Cohere usage extraction skipped: %s", exc)
+        return None
+
+
 def sum_usage_totals(
     blocks: Iterable[Mapping[str, Any]],
 ) -> dict[str, Any] | None:

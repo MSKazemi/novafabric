@@ -41,6 +41,12 @@ EXACT_HOST_CALLS = [
     ("https://us-api.together.ai/v1/chat/completions", "together"),
     ("https://bedrock-runtime-fips.us-east-1.amazonaws.com/model/m/converse", "aws.bedrock"),
     ("https://bedrock-mantle.eu-west-1.api.aws/v1/responses", "aws.bedrock"),
+    ("https://api.groq.com/openai/v1/chat/completions", "groq"),
+    ("https://openrouter.ai/api/v1/chat/completions", "openrouter"),
+    ("https://eu.openrouter.ai/api/v1/responses", "openrouter"),
+    ("https://api.perplexity.ai/chat/completions", "perplexity"),
+    ("https://res.openai.azure.com/openai/v1/chat/completions", "azure.ai.openai"),
+    ("https://res.services.ai.azure.com/models/chat/completions", "azure.ai.inference"),
 ]
 
 #: Regional and alternate hosts, under look-alike names. Each must classify to nothing.
@@ -53,6 +59,12 @@ REGIONAL_LOOKALIKES = [
     "https://bedrock-mantle.evil.example.api.aws/v1",
     "https://bedrock-runtime-fips.us-east-1.amazonaws.com.evil.example/model/m/converse",
     "https://evil.example/https://bedrock-runtime-fips.us-east-1.amazonaws.com/",
+    "https://api.groq.com.evil.example/openai/v1",
+    "https://evil.example/openrouter.ai/api/v1",
+    "https://evilopenrouter.ai/api/v1",
+    "https://api.perplexity.ai.evil.example/v1",
+    "https://res.openai.azure.com.evil.example/openai/v1",
+    "https://evil.example/?u=https://res.services.ai.azure.com/models",
 ]
 
 
@@ -83,6 +95,8 @@ ANCHORED_HOSTS = [
     "api.together.xyz",
     "api.mistral.ai",
     "api.replicate.com",
+    "api.groq.com",
+    "api.perplexity.ai",
 ]
 
 

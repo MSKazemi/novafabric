@@ -39,6 +39,27 @@ patterns:
     match_kind: regex
     gen_ai_system: "replicate"
     transport: "http"
+  # OpenAI-compatible hosts and Azure resource hosts, each anchored to the whole host.
+  - match: '^https?://(?:[^/?#@]*@)?api\.groq\.com\.?(:443)?(/|\?|$)'
+    match_kind: regex
+    gen_ai_system: "groq"
+    transport: "http"
+  - match: '^https?://(?:[^/?#@]*@)?(eu\.)?openrouter\.ai\.?(:443)?(/|\?|$)'
+    match_kind: regex
+    gen_ai_system: "openrouter"
+    transport: "http"
+  - match: '^https?://(?:[^/?#@]*@)?api\.perplexity\.ai\.?(:443)?(/|\?|$)'
+    match_kind: regex
+    gen_ai_system: "perplexity"
+    transport: "http"
+  - match: '^https?://(?:[^/?#@]*@)?[a-z0-9][a-z0-9-]*\.openai\.azure\.com\.?(:443)?(/|\?|$)'
+    match_kind: regex
+    gen_ai_system: "azure.ai.openai"
+    transport: "http"
+  - match: '^https?://(?:[^/?#@]*@)?[a-z0-9][a-z0-9-]*\.services\.ai\.azure\.com\.?(:443)?(/|\?|$)'
+    match_kind: regex
+    gen_ai_system: "azure.ai.inference"
+    transport: "http"
   # Hugging Face -- added 2026-10-28 (HF-02). Deliberately NOT a bare "huggingface.co":
   # that would also record Hub metadata, dataset and weight-file traffic, none of which is a
   # model call. Both entries are regexes anchored at the start of the URL (match_kind: regex),
