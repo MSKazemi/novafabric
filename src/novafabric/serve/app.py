@@ -9682,6 +9682,7 @@ def create_app(
         # ADR-0206 P2: the governed pipeline shared with ``DELETE /v0/capsules``
         # — holds (always win, even with force), WORM, NovaSeal seal, then a
         # recoverable capsule + runs-cache delete (see capsule_delete.execute_delete).
+        from novafabric.retention.derived import drop_derived_rows  # noqa: PLC0415
         from novafabric.server import capsule_delete, capsule_index  # noqa: PLC0415
 
         # One safe path segment, the same rule as DELETE /v0/capsules and every
@@ -9741,7 +9742,15 @@ def create_app(
 
         conn = capsule_index.open_index(_db_path)
         try:
-            capsule_delete.execute_delete(capsule_dir, run_id, conn, actor=actor_fp)
+            capsule_delete.execute_delete(
+                capsule_dir,
+                run_id,
+                conn,
+                actor=actor_fp,
+                drop_rows=functools.partial(
+                    drop_derived_rows, run_id, capsule_dir / run_id, _db_path
+                ),
+            )
         except capsule_delete.DeleteFailedError as exc:
             audit.append(
                 action="capsule_delete_failed",
