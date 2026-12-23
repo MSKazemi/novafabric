@@ -15,9 +15,9 @@ def minimal_capsule_dir(tmp_path: Path) -> Path:
     """Create a minimal valid capsule directory for export tests."""
     capsule_dir = tmp_path / "capsules" / "01HTEST000000000000000001"
     capsule_dir.mkdir(parents=True)
-    (capsule_dir / "model-calls.jsonl").touch()
-    (capsule_dir / "tool-calls.jsonl").touch()
-    (capsule_dir / "trace.jsonl").touch()
+    (capsule_dir / "model-calls.jsonl").write_text('{"call_id": "m1"}\n')
+    (capsule_dir / "tool-calls.jsonl").write_text('{"tool_name": "search"}\n')
+    (capsule_dir / "trace.jsonl").write_text('{"span_id": "s1"}\n')
     (capsule_dir / "assets.jsonl").touch()
     manifest = {
         "schema_version": "0.1.0",
