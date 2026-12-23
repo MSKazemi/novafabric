@@ -1415,7 +1415,7 @@ class MockModelDispatcher:
         _report_divergence(self._events, self._live_policy, ReplayUnhookedLibraryError(
             f"{name} was not importable when replay started, so its calls are not "
             "intercepted; the workload imported it later: "
-            + ("the import was refused; --permissive allows it" if self._refuses_live
+            + ("the import was refused; pass --permissive to allow it" if self._refuses_live
                else "its calls run live and are not counted (--permissive)"),
             library=name,
         ))
@@ -1785,7 +1785,7 @@ class MockModelDispatcher:
         if self._refuses_live:
             _report_divergence(self._events, "fail", ReplayUnrecordedModelCallError(
                 f"a call to {MODEL_SURFACES[queue]} has no recorded answer in the "
-                "capsule and was refused and not sent; --permissive sends it",
+                "capsule and was refused and not sent; pass --permissive to send it",
                 provider=QUEUE_PROVIDER[queue],
                 surface=MODEL_SURFACES[queue],
             ))

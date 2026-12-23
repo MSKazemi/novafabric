@@ -244,7 +244,7 @@ def unrecorded_model_call_divergence(
     )
     outcome = (
         "was sent live (--permissive)" if divergence_policy == "warn"
-        else "was refused and not sent; --permissive sends it"
+        else "was refused and not sent; pass --permissive to send it"
     )
     return {
         "kind": UNRECORDED_MODEL_CALL,
