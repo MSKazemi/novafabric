@@ -35,7 +35,8 @@ from typing import Any
 #: v9 adds the ``pwd``/``pepper`` keys (``PWD=`` in an ODBC string,
 #: ``NOVA_PII_PEPPER``), the value after a secret command-line flag
 #: (``--token <x>``) and the secret path of a Slack or Discord webhook URL.
-REDACTION_RULESET_VERSION = "v9"
+#: v10 adds a token alone in an http(s) URL (``https://<token>@host``).
+REDACTION_RULESET_VERSION = "v10"
 
 #: Placeholder written in place of any redacted value.
 REDACTED = "[REDACTED]"
@@ -261,6 +262,12 @@ _VALUE_SECRET_RE = re.compile(
 #: *last* ``@``, so a password with an unescaped ``@`` is covered in full; the
 #: scheme, user and host stay, so the value remains diagnosable.
 _URL_USERINFO_RE = re.compile(r"(://[^/\s:@]*:)[^\s/?#]+@")
+#: Ruleset v10 — a token alone as http(s) userinfo: 20+ characters mixing letters
+#: and digits, so a plain user name (``git@``, ``alice@``) stays.
+_URL_TOKEN_RE = re.compile(
+    r"(?i)(\bhttps?://|\+https?://)"
+    r"(?=[a-z_\-]{0,511}[0-9])(?=[0-9_\-]{0,511}[a-z])[a-z0-9_\-]{20,512}@"
+)
 
 
 def redact_value(value: Any) -> Any:
@@ -333,6 +340,7 @@ def redact_line(line: str) -> str:
     line = _LINE_SECRET_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", line)
     line = _WEBHOOK_URL_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
     line = _URL_USERINFO_RE.sub(lambda m: f"{m.group(1)}{REDACTED}@", line)
+    line = _URL_TOKEN_RE.sub(lambda m: f"{m.group(1)}{REDACTED}@", line)
     line = _JWT_RE.sub(REDACTED, line)
     return _VALUE_SECRET_RE.sub(REDACTED, line)
 

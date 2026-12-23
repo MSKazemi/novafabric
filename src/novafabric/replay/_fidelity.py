@@ -478,12 +478,17 @@ def replayed_stream(
 
 
 def _finding_refs(proof: dict[str, Any] | None, key: str) -> set[str]:
+    """``target_ref`` of each entry that changed bytes (``action_taken: none`` did not)."""
     if not isinstance(proof, dict):
         return set()
     items = proof.get(key)
     if not isinstance(items, list):
         return set()
-    return {str(f.get("target_ref")) for f in items if isinstance(f, dict)}
+    return {
+        str(f.get("target_ref"))
+        for f in items
+        if isinstance(f, dict) and f.get("action_taken") != "none"
+    }
 
 
 def masker_touched(proof: dict[str, Any] | None, rel: str) -> bool:

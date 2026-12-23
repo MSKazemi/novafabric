@@ -416,7 +416,7 @@ call and event streams (`capture/secrets.py:SCAN_TARGETS`), `env.lock`,
 that carries a key-shaped match is dropped. A final residual pass rescans every
 file in the finished capsule before `evidence_digests` is computed, and the final
 manifest is checked again before it is sealed. The rule pack is `gitleaks-core-v0`
-0.9.1, which matches known key formats only. Its proof file records:
+0.10.0, which matches known key formats only. Its proof file records:
 
 - the SHA-256 of each scanned file before redaction and as finally written;
 - for each finding: the rule ID, byte offset, length, redaction strategy, and the
@@ -444,7 +444,7 @@ a capsule contains no secret: detection is by pattern, so a secret in a format o
 rule knows passes through unchanged and the proof shows zero findings for it. The known
 limits are listed below.
 
-**Detected** by `gitleaks-core-v0` 0.9.1 (27 rules, `capture/secrets.py:_RULES`):
+**Detected** by `gitleaks-core-v0` 0.10.0 (28 rules, `capture/secrets.py:_RULES`):
 API keys with a known prefix for OpenAI, Anthropic, Hugging Face, Replicate,
 LangFuse, LangSmith, Weaviate, Qdrant and Pinecone (`pckey_`/`pcsk_`); Cohere,
 Together and Mistral keys by shape alone (a bare 40-character alphanumeric, 64-hex
@@ -455,6 +455,8 @@ key *when its key name is next to it* (`AWS_SECRET_ACCESS_KEY=…`,
 `github_pat_`); NovaFabric's own API keys and webhook secrets; the password in a
 `scheme://user:password@host` URL (only the password is replaced, and the proof's
 `match_hash` for it is keyed, so it is not a plain SHA-256 of the password); from
+pack 0.10.0 a token alone in an `http(s)` URL (`https://<token>@host`: 20 or more letters,
+digits, `_` or `-`, with a letter and a digit, so `git@` and `ssh://` user names stay); from
 pack 0.9.0 the body of a PEM private key (also when each line carries a short prefix: a line
 number as `cat -n` or `grep -n` print it, a file name as `grep -H` prints it, the `-` or `+`
 of a diff, `>` quoting, a `#`, `//`, `*` or `;` comment mark, a `|`, or a numeric date or time
@@ -466,7 +468,7 @@ prefixes), Stripe live keys (`sk_live_`, `rk_live_`) and the value of an
 cursor and title sequences next to or inside a token are read through, except in the forms
 listed under "Not detected".
 
-**Not detected** by the default pack (checked against pack 0.9.1):
+**Not detected** by the default pack (checked against pack 0.10.0):
 
 - a bare 40-character AWS secret access key with no key name next to it (one
   made only of letters and digits may still be caught, by accident, by the

@@ -2439,7 +2439,9 @@ Reference implementation: `novafabric.masking.examples.EmailMasker` (registered 
 `novafabric-email`; its `config.replacement` marker is inserted verbatim, so backslashes
 and `\g<0>` are plain text, not regex references). See [ADR-0135](decisions.md) for the masking-pipeline decision; schemas:
 `schemas/masking-config.schema.json`, `schemas/masker-finding.schema.json`,
-`schemas/masker-error.schema.json`. ML-based PII detectors (e.g. Presidio) are **not**
+`schemas/masker-error.schema.json`. An entry's `action_taken` is `redact` or `drop`; the
+`--pii-subject` stage also writes `none` (with `reason: oversize`) for a file it left
+unprotected, which an older validator rejects. ML-based PII detectors (e.g. Presidio) are **not**
 bundled — an external masker package may wrap one, but it must stay offline and clear
 the [ADR-0024](./decisions.md) license audit.
 

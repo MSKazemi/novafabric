@@ -32,7 +32,9 @@ Failure posture (never block the workload; never fall back to plaintext):
   (``[REDACTED:<subject-hmac>:<rule>]``, data-losing), a structured warning is logged
   once, and a ``masker_errors[]`` entry (``action_taken: redact``) is added per field;
 * an unexpected error while rewriting a file → the file is re-processed in mask-only
-  mode; if that fails too its content is **dropped** (``action_taken: drop``).
+  mode; if that fails too its content is **dropped** (``action_taken: drop``);
+* a text file over ``MAX_ARTIFACT_SCAN_BYTES`` is **left unprotected** and recorded as
+  ``reason: oversize``, ``action_taken: none``.
 
 Never raises into capture. Never logs plaintext, the raw subject id or key material.
 
@@ -278,12 +280,12 @@ class SubjectEnvelopeStage:
         out.append(value[cursor:])
         return "".join(out)
 
-    def _error(self, ref: str, action: str) -> dict[str, Any]:
+    def _error(self, ref: str, action: str, *, reason: str = "raised") -> dict[str, Any]:
         return {
             "masker_id": STAGE_ID,
             "masker_version": STAGE_VERSION,
             "target_ref": ref,
-            "reason": "raised",
+            "reason": reason,
             "action_taken": action,
             "detail_hash": None,
         }
@@ -486,7 +488,17 @@ class SubjectEnvelopeStage:
     ) -> None:
         read = _read(root, filename, max_bytes=_secrets.MAX_ARTIFACT_SCAN_BYTES)
         if read is None:
-            return  # over the artifact bound: the built-in scanner records it
+            # The built-in scanner streams such a file; this stage does not, so its
+            # PII stays in clear. Say so in the proof and to the operator.
+            logger.warning(
+                "--pii-subject did NOT protect %s: it is over %d bytes, so its PII stays "
+                "in plaintext (recorded in redaction-proof.json masker_errors)",
+                filename.replace(self._subject_id, "<subject>"),
+                _secrets.MAX_ARTIFACT_SCAN_BYTES,
+                extra={"event": "pii_envelope_file_oversize"},
+            )
+            errors.append(self._error(filename, "none", reason="oversize"))
+            return
         data, file_mode = read
         decoded = decode_text(data)
         if decoded is None:

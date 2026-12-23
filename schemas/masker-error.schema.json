@@ -35,7 +35,8 @@
     "action_taken": {
       "enum": [
         "redact",
-        "drop"
+        "drop",
+        "none"
       ]
     },
     "detail_hash": {

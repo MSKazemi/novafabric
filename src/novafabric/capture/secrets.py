@@ -45,7 +45,8 @@ PACK_NAME = "gitleaks-core-v0"
 # 0.9.0: `private-key` (PEM body), `jwt`, `bearer-token`, `slack-token`,
 #        `google-api-key`, `gitlab-token`, `stripe-live-key`, `url-access-token`.
 # 0.9.1: no new rule; `mistral-api-key` leaves a 32-letter exception class name.
-PACK_VERSION = "0.9.1"
+# 0.10.0: `url-token-userinfo`, a token alone in an http(s) URL (`https://<token>@host`).
+PACK_VERSION = "0.10.0"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
 # A rule that must not start inside a longer token is bounded on the left. In a
@@ -335,6 +336,16 @@ _RULES: list[dict[str, Any]] = [
          r"[^\s/?#\"<>\\]*(?:\\u[0-9a-fA-F]{4}[^\s/?#\"<>\\]*)*)"
          r"(?=@)"
      )},
+    # A token alone as the userinfo of an http(s) URL. Alone there it looks like a
+    # user name, so it must be long and mix letters with digits: `git@`, `alice@`
+    # and every ssh URL stay. Bounded, and no `.`/`%`, which e-mail-like names use.
+    {"id": "url-token-userinfo", "severity": "high",
+     "secret_group": 1,
+     "pattern": re.compile(
+         r"://(?:(?<=(?i:http)://)|(?<=(?i:https)://))"
+         r"(?=[A-Za-z_\-]{0,511}[0-9])(?=[0-9_\-]{0,511}[A-Za-z])"
+         r"([A-Za-z0-9_\-]{20,512})(?=@)"
+     )},
 ]
 
 _PACK_RULES_HASH = "sha256:" + hashlib.sha256(
@@ -436,7 +447,7 @@ def _sha256(data: bytes) -> str:
 
 #: Rules whose match a person chose, so it can be guessed: a plain digest of it,
 #: kept in the proof or in a ``hash`` replacement, would let a reader try candidates.
-_GUESSABLE_RULES = frozenset({"url-password", "secret-flag-value"})
+_GUESSABLE_RULES = frozenset({"url-password", "url-token-userinfo", "secret-flag-value"})
 
 
 @functools.cache
