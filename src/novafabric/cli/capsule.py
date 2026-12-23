@@ -160,10 +160,16 @@ def capsule_delete(
                         age_days=None if computed_age is None else min(asserted_age, computed_age),
                     )
             except core.DeleteBlockedError as exc:
+                hint = ""
+                if exc.code == "retention_window_active":
+                    # The message's "days elapsed" is this smaller age, not the capsule's own.
+                    hint = (
+                        " The age used is the smaller of --age-days (not given = 0) and the "
+                        "manifest age. --force skips this check."
+                    )
                 console.print(
-                    f"[red]Deletion blocked:[/red] {escape(str(exc))}"
-                    + (" --force skips this check." if exc.code == "retention_window_active"
-                       else ""),
+                    "[red]Deletion blocked:[/red] "
+                    f"{escape(str(exc).removeprefix('Deletion blocked: '))}{hint}",
                     soft_wrap=True,
                 )
                 raise typer.Exit(code=1) from None

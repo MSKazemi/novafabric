@@ -182,9 +182,12 @@ def _parse_lineage_jsonl(
                     schema_version=str(record.get("schema_version", "0.1.0")),
                     created_at=str(record.get("created_at", "")),
                 )
+                # A consumed edge's endpoints are resolved again below, outside this
+                # handler: one that cannot be resolved costs this line only.
+                unique_consumed([edge])
                 edges.append(edge)
             except (
-                ValueError, KeyError, TypeError, RecursionError,
+                AttributeError, ValueError, KeyError, TypeError, RecursionError,
                 TooManyValuesError, TooDeepError, UnbalancedError,
             ) as exc:
                 skipped += 1

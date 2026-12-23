@@ -117,7 +117,7 @@ def unrecognised_level_error() -> str | None:
     if not value or value in accepted:
         return None
     return (
-        "NOVA_CAPTURE_LEVEL is not a recognised level, so no Sigstore or Rekor call is made;"
+        "NOVA_CAPTURE_LEVEL is not a recognised level, so no Sigstore or Rekor call is made; "
         f"use one of {', '.join(accepted)} (spelt exactly), or unset it"
     )
 

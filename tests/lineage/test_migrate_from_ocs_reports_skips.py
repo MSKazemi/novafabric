@@ -19,6 +19,7 @@ from novafabric.lineage.backends.sqlite import SqliteLineageStore
 from novafabric.lineage.migration.kit import (
     _edges_from_capsule_bytes,
     _edges_from_lineage_jsonl,
+    _read_capsule_lineage,
     migrate_from_ocs,
 )
 
@@ -73,6 +74,18 @@ def test_a_non_object_line_in_an_archive_keeps_the_other_edges() -> None:
 def test_a_source_that_is_not_an_object_is_skipped() -> None:
     bad = {**_edge(3), "source": "run-3"}
     assert [e.edge_id for e in _edges_from_lineage_jsonl(_lines(bad, _edge(4)), "c")] == ["e-4"]
+
+
+def test_a_consumed_edge_with_a_non_object_artifact_ref_costs_its_line_only() -> None:
+    def consumed(i: int, artifact_ref: object) -> dict[str, object]:
+        target = {"kind": "artifact", "artifact_ref": artifact_ref}
+        return {**_edge(i), "edge_type": "consumed", "target": target}
+
+    good = {"capsule_run_id": "r", "path": "p"}
+    data = _lines(consumed(1, good), consumed(2, "p"), _edge(3))
+    edges, skipped, readable = _read_capsule_lineage(_zip(data), "c")
+    assert [e.edge_id for e in edges] == ["e-1", "e-3"]
+    assert (skipped, readable) == (1, True)
 
 
 # ── the result names what is missing ─────────────────────────────────────
