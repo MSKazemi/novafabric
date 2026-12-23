@@ -1595,6 +1595,34 @@ def create_app(
             message = whole_run_detail(exc.measure, exc.limit, exc.found, exc.file)
             raise HTTPException(status_code=413, detail=message) from exc
 
+    async def _hold_lineage_to_limits(
+        cdir: Path, request: Request, *, manifest: bool = False
+    ) -> None:
+        """413 for a ``lineage.jsonl`` too large for a route that loads it whole (ADR-0339).
+
+        The route answers nothing from part of the file: a graph or an event built
+        from the first edges would read as that of the run.
+        """
+        bounds = read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
+        if bounds is None:
+            return
+        from novafabric.diff._engine import (  # noqa: PLC0415
+            ComparisonTooLargeError,
+            ReadLimits,
+        )
+        from novafabric.serve.run_detail_read import check_lineage  # noqa: PLC0415
+
+        try:
+            await asyncio.get_running_loop().run_in_executor(
+                run_reads,
+                functools.partial(
+                    check_lineage, cdir, ReadLimits(*bounds), manifest=manifest
+                ),
+            )
+        except ComparisonTooLargeError as exc:
+            over = whole_file_detail(exc.measure, exc.limit, exc.file or "lineage.jsonl")
+            raise HTTPException(status_code=413, detail=f"Not done: {over}") from exc
+
     async def _proof_within_limits(cdir: Path, request: Request) -> dict[str, Any]:
         """The redaction proof, read within the request's limits; 413 over them."""
         bounds = read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
@@ -4255,9 +4283,12 @@ def create_app(
             }
 
     @app.get("/api/lineage/{run_id}/emit-openlineage", dependencies=[Depends(verify_token)])
-    async def lineage_emit_openlineage_endpoint(run_id: str) -> dict[str, Any]:
+    async def lineage_emit_openlineage_endpoint(
+        request: Request, run_id: str
+    ) -> dict[str, Any]:
         """Return OpenLineage events for a capsule as JSON (nova lineage emit-openlineage)."""
         cdir = _resolve_capsule(run_id, capsule_dir)
+        await _hold_lineage_to_limits(cdir, request, manifest=True)
         from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
 
         # A read answer that sends nothing, so it says so beside the events.
@@ -9029,7 +9060,9 @@ def create_app(
             }
 
     @app.post("/api/kg/detect", dependencies=[Depends(verify_token)])
-    async def kg_detect_endpoint(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    async def kg_detect_endpoint(
+        request: Request, body: dict[str, Any] = Body(...)
+    ) -> dict[str, Any]:
         """Unsupervised SPKG anomaly scan of a capsule — mirrors `nova kg detect` (ADR-0111).
 
         Read-only. Ranks the most anomalous lineage edges by structural surprisal; every
@@ -9046,6 +9079,7 @@ def create_app(
         from novafabric.kg.spkg.detect import StructuralAnomalyDetector, to_findings
         from novafabric.kg.spkg.provo_mapping import read_lineage_edges
 
+        await _hold_lineage_to_limits(target, request)
         edges = read_lineage_edges(target)
         if not edges:
             return {"ok": True, "count": 0, "findings": [], "capsule_path": capsule_path_str}
@@ -9075,7 +9109,7 @@ def create_app(
     spkg_graphs = ThreadPoolExecutor(max_workers=1, thread_name_prefix="spkg-graph")
 
     async def _spkg_query(
-        op: str, target: Path, args: dict[str, Any], where: str
+        request: Request, op: str, target: Path, args: dict[str, Any], where: str
     ) -> Any:
         from novafabric.kg.spkg.provo_mapping import read_lineage_edges  # noqa: PLC0415
 
@@ -9084,6 +9118,7 @@ def create_app(
             with tempfile.TemporaryDirectory(prefix="nova-spkg-") as tmp:
                 return _spkg.call(Path(tmp) / "spkg.kuzu", op, {**args, "edges": edges})
 
+        await _hold_lineage_to_limits(target, request)
         try:
             return await asyncio.get_running_loop().run_in_executor(spkg_graphs, _run)
         except KGOpError as exc:
@@ -9093,7 +9128,9 @@ def create_app(
             ) from exc
 
     @app.post("/api/kg/attack-path", dependencies=[Depends(verify_token)])
-    async def kg_attack_path_endpoint(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    async def kg_attack_path_endpoint(
+        request: Request, body: dict[str, Any] = Body(...)
+    ) -> dict[str, Any]:
         """Shortest attack path between two entities — mirrors `nova kg attack-path` (UC2).
 
         Read-only. Builds a temporary SPKG LPG from the capsule's lineage, then runs a
@@ -9115,6 +9152,7 @@ def create_app(
         t_kind, t_ref = _spkg_parse_entity(to_entity)
         try:
             hops = await _spkg_query(
+                request,
                 "attack_path",
                 target,
                 {
@@ -9139,7 +9177,9 @@ def create_app(
         }
 
     @app.post("/api/kg/blast-radius", dependencies=[Depends(verify_token)])
-    async def kg_blast_radius_endpoint(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    async def kg_blast_radius_endpoint(
+        request: Request, body: dict[str, Any] = Body(...)
+    ) -> dict[str, Any]:
         """Impact/blast-radius of an entity — mirrors `nova kg blast-radius` (UC3).
 
         Read-only. ``downstream`` (default) lists what the entity affects; ``upstream``
@@ -9159,6 +9199,7 @@ def create_app(
         kind, ref = _spkg_parse_entity(entity)
         try:
             affected = await _spkg_query(
+                request,
                 "blast_radius",
                 target,
                 {
