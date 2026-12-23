@@ -3848,7 +3848,8 @@ nova lineage consume --flush-batch-size 5000 --flush-interval-s 30
 acked only after the flush that writes the edge to KuzuDB. A failed flush is
 logged, acks nothing and leaves the messages for redelivery after `ack_wait`;
 so are the unflushed messages of a stopped consumer. A crash between the write
-and the ack writes an edge twice. A consumer this command creates allows twice
+and the ack redelivers the message; an edge already stored with the same source,
+target and type is not written again. A consumer this command creates allows twice
 `--flush-batch-size` unacked messages (at least 1,000). A durable consumer that
 already exists keeps its own `max_ack_pending`, and the command flushes when it
 is reached, so batches can be smaller than `--flush-batch-size`.
