@@ -431,6 +431,14 @@ registry schema change with no ROADMAP target).
   MetadataStore row or an unfinished-delete audit entry (`capsule_delete_failed`
   with no later `capsule_delete`), or if either source cannot be read. Only
   orphans whose index rows are gone are reaped after an hour.
+  **A delete whose server process was killed** (works today) leaves the capsule in
+  `<data>/.deleting/`, hidden from every reader; the reaper never removes it.
+  Call `DELETE /v0/capsules/{run_id}` again to finish it: the capsule is put back,
+  the hold, WORM, retention-prohibition and seal checks run again, and a refusal
+  moves it aside again. A delete that is still running is left alone. The bulk
+  route and `nova serve`'s delete route do not do this (`not_found` / 404); use
+  the single route or `nova capsule delete`. On Windows, or a filesystem without
+  `flock`, neither picks it up.
 - `POST /v0/capsules/bulk-delete` — body
   `{"run_ids": [...], "dry_run": false}`; per-item outcomes
   (`deleted | held | not_found | invalid_id | duplicate | error`) plus
