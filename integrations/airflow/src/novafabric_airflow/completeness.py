@@ -193,6 +193,8 @@ def evaluate(
         elif current.state == "skipped":
             if key[0] not in policy.may_skip:
                 findings.append(Finding("skipped_not_allowed", *key))
+            # A skip excuses only the last try: earlier ones ran before the retry.
+            required = range(1, current.try_number)
         elif current.state == "removed":
             findings.append(Finding("removed", *key))
         elif current.state == "upstream_failed":

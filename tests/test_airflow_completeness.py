@@ -217,6 +217,15 @@ def test_an_allowed_skip_needs_no_capsule(tmp_path: Path) -> None:
     assert run.evaluate(may_skip=frozenset({"work"})).verdict == completeness.PASS
 
 
+def test_an_allowed_skip_does_not_excuse_the_earlier_tries(tmp_path: Path) -> None:
+    run = _Run(tmp_path)
+    run.states[2] = completeness.TaskState("work", 1, 3, "skipped")
+    report = run.evaluate(may_skip=frozenset({"work"}))
+
+    assert report.verdict == completeness.FAIL
+    assert _reasons(report) == {("work", 1, "missing_capsule")}
+
+
 def test_a_task_the_scheduler_did_not_report_or_reported_twice_fails(
     tmp_path: Path,
 ) -> None:
