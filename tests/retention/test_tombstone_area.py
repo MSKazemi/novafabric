@@ -154,13 +154,15 @@ def test_no_reader_of_the_store_sees_what_is_being_erased(
         json.dumps({"capsule_id": "gone", "entries": [entry]})
     )
 
-    copied = _copy_capsules(store, tmp_path / "stage", "capsules")
+    omitted: list[str] = []
+    copied = _copy_capsules(store, tmp_path / "stage", "capsules", omitted)
     walked = [p.relative_to(store).as_posix() for p in _walk_no_follow(store)]
     migrated = migrate_capsule_dir(store, dry_run=True, backup=False)
     audit = AuditEngine.__new__(AuditEngine)
     audit._capsule_paths, audit._capsules_dir = None, store
 
     assert sorted(copied) == [".novafabric/masking.yaml", "kept/capsule.yaml"]
+    assert omitted == []  # an erasure in progress is not a "left out" row
     assert not any("deleting" in p for p in walked)
     assert _find_capsule_ids_for_subject("someone", store) == []
     assert [r.capsule_id for r in migrated.results] == ["kept"]
@@ -278,7 +280,7 @@ def test_the_same_names_deeper_in_a_capsule_are_ordinary_data(
     )
     wanted = "kept/inputs/.novafabric/deleting/data.txt"
 
-    assert wanted in _copy_capsules(store, tmp_path / "stage", "capsules")
+    assert wanted in _copy_capsules(store, tmp_path / "stage", "capsules", [])
     walked = [p.relative_to(store).as_posix() for p in _walk_no_follow(store)]
     assert wanted.rsplit("/", 1)[0] in walked  # the walk yields directories
     assert _find_capsule_ids_for_subject("someone", store) == ["kept"]
