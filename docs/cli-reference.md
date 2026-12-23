@@ -1739,8 +1739,9 @@ Only `connect`/`connect_ex` on IPv4/IPv6 Python sockets is counted.
 `replay_contract.child_processes_spawned` and named in `child_processes_argv0`; those that
 did not report their own connections are counted in `child_processes_unobserved`, and
 `network_observation_coverage: partial` marks the connection count as a lower bound —
-`nova replay` says so in words. A process that loads `grpcio`, `uvloop` or a native HTTP client
-(`curl_cffi`, `primp`, `pycurl`, `pyreqwest`, `rnet`, `smithy_http.aio.crt`) is named in
+`nova replay` says so in words. A process that loads `grpcio`, `uvloop`, a native HTTP client
+(`curl_cffi`, `primp`, `pycurl`, `pyreqwest`, `rnet`, `smithy_http.aio.crt`, `wreq`, `impit`,
+`httpr`, `tls_client`) or a native model runtime (`baml_py`, `tensorzero`) is named in
 `replay_contract.network_observation_gaps` (experimental; the transport was *loaded*, not proven
 used) and makes the coverage `partial` too (`--hermetic` still blocks such a transport at the kernel); `nova replay` prints the gap next to the fidelity
 verdict. The verdict is not changed by it, so such a run can read `faithful`; `--require-faithful`
