@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 import typer
+import yaml
 from rich.console import Console
 from rich.markup import escape
 
@@ -353,9 +354,15 @@ def _parse_overrides(items: list[str]) -> dict[str, str]:
 
 def _run_id_for_capsule(capsule_dir: Path) -> str:
     # Present but unusable (a link, FIFO, directory): CapsuleRequiredFileError.
-    manifest = _bounded_yaml.safe_load(
-        read_required_capsule_member(capsule_dir / "capsule.yaml", operation="nova redact") or ""
-    )
+    try:
+        manifest = _bounded_yaml.safe_load(
+            read_required_capsule_member(capsule_dir / "capsule.yaml", operation="nova redact")
+            or ""
+        )
+    except (yaml.YAMLError, UnicodeDecodeError) as exc:
+        raise typer.BadParameter(
+            f"capsule.yaml in {capsule_dir} cannot be read as YAML"
+        ) from exc
     run_id = manifest.get("run_id") if isinstance(manifest, dict) else None
     if not isinstance(run_id, str):
         raise typer.BadParameter(

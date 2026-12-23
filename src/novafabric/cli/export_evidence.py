@@ -887,6 +887,25 @@ def export_aibom_cmd(
 # ---------------------------------------------------------------------------
 
 
+def _require_manifest(capsule_dir: Path) -> None:
+    """Raise unless *capsule_dir* holds a manifest that reads as a mapping.
+
+    Without one there is no run to report on, and a proof would still be written.
+    The seal is not checked here: a report over a broken seal says so itself.
+    """
+    from novafabric._capsule_fs import read_required_capsule_member
+    from novafabric._capsule_manifest import MANIFEST_NAMES
+
+    for name in MANIFEST_NAMES:
+        text = read_required_capsule_member(capsule_dir / name, operation="compliance export")
+        if text is None:
+            continue
+        if isinstance(_bounded_yaml.safe_load(text), dict):
+            return
+        break
+    raise ValueError(f"no readable capsule manifest in {capsule_dir}")
+
+
 # ---------------------------------------------------------------------------
 # cap-010: HIPAA Safe Harbor proof export
 # ---------------------------------------------------------------------------
@@ -936,9 +955,13 @@ def export_hipaa_proof_cmd(
 
     exporter = HIPAASafeHarborExporter()
     try:
+        _require_manifest(capsule_dir)
         proof = exporter.build_proof(capsule_dir)
     except Exception as exc:
-        console.print(f"[red]✗[/red] HIPAA Safe Harbor proof export failed: {exc}")
+        console.print(
+            f"[red]✗[/red] HIPAA Safe Harbor proof export failed: {escape(str(exc))}",
+            soft_wrap=True,
+        )
         raise typer.Exit(code=1) from exc
 
     try:

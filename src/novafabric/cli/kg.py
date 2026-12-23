@@ -563,6 +563,15 @@ def kg_audit_cmd(
         console.print(f"[red]Error:[/red] {exc}", highlight=False)
         raise typer.Exit(1)
 
+    # Opening a store creates an absent one, so an audit of a mistyped path passed.
+    if not Path(path).exists():
+        console.print(
+            f"[red]Error:[/red] no knowledge graph at {escape(str(path))}",
+            highlight=False,
+            soft_wrap=True,
+        )
+        raise typer.Exit(1)
+
     try:
         store = KGStore(path, read_only=True)
         audit = store.get_audit()
