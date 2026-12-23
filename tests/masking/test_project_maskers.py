@@ -998,7 +998,9 @@ def test_require_faithful_passes_a_sandboxed_replay_that_left_the_project_alone(
     tmp_path: Path, project: Path, backend: str
 ) -> None:
     _configure(project)
-    capsule = _replays(tmp_path, "open('.novafabric/masking.yaml', 'a').write('# x')")
+    # Captured as it is replayed, so that only what the sandbox does can differ.
+    capsule = _captured(tmp_path, "open('.novafabric/masking.yaml', 'a').write('# x')")
+    _configure(project)
 
     cli = CliRunner().invoke(
         app,
