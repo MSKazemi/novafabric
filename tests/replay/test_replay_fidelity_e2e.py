@@ -238,6 +238,7 @@ def test_changed_stdout_is_diverged_and_names_the_stdout_check(
     assert "--require-faithful" in gate.output
 
 
+@pytest.mark.usefixtures("result_values_kept")
 def test_a_repeated_file_side_effect_is_diverged_and_names_the_file(
     env: dict[str, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

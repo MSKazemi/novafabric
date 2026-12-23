@@ -137,7 +137,9 @@ def test_an_access_log_line_with_an_encoded_name_is_written_redacted(
     monkeypatch.setattr(target, "filters", [])
     install_token_redaction([name])
     # uvicorn logs the query string as the client sent it, not decoded.
-    target.info('"GET %s" %d', f"/api/runs/stream?to%6Ben={SECRET}", 401)
+    # A neutral local value: code scanning reads a logged credential-like name as a real one.
+    canary = "nf-canary-0123456789"
+    target.info('"GET %s" %d', f"/api/runs/stream?to%6Ben={canary}", 401)
     assert lines == [f'"GET /api/runs/stream?to%6Ben={REDACTED}" 401']
 
 

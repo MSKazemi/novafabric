@@ -476,6 +476,20 @@ def count_content_withheld(
     return sum(1 for r in not_servable_records(records, coverage) if _content_withheld(r))
 
 
+def count_withheld_calls(
+    records: Sequence[Any], coverage: NestedCoverage = NO_COVERAGE,
+) -> int:
+    """Every recorded model call whose content is withheld, a failed one included.
+
+    Unlike :func:`count_content_withheld` this is not limited to unservable calls:
+    a withheld failed call is servable as an error, but the error it would raise
+    is not the recorded one."""
+    return sum(
+        1 for r, c in zip(records, classify(records))
+        if c not in (TRANSPORT, METADATA) and _content_withheld(r) and not coverage.is_covered(r)
+    )
+
+
 def describe_content_withheld(withheld: int, total: int) -> str:
     """The clause of an unservable-call report that names withheld content; ``""``
     when none of the *total* calls had content withheld."""

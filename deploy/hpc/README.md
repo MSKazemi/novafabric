@@ -283,6 +283,31 @@ RestartSec=10
 WantedBy=multi-user.target
 ```
 
+Slurm gives the epilog no search path and none of the variables in `forwarder.env`, so install
+it behind a wrapper. Without one, the drain has neither the server address nor the password, and
+may not find the forwarder at all: every spool is kept and nothing is forwarded. The wrapper runs as root and sources a file, so
+give it a copy that only root can write, never the forwarder user's `forwarder.env`:
+
+```bash
+install -o root -g root -m 0600 /etc/nats/forwarder.env /etc/nats/epilog.env
+```
+
+```sh
+#!/bin/sh
+# Set Epilog= in slurm.conf to this file (root-owned, mode 0755).
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+set -a; . /etc/nats/epilog.env; set +a
+NOVAFABRIC_SPOOL_FORWARDER=/opt/novafabric/bin/novafabric-spool-forwarder
+export NOVAFABRIC_SPOOL_FORWARDER
+exec /opt/novafabric/hpc/epilog.sh
+```
+
+**Limit:** the prolog creates the job's spool owned by root, so an unprivileged job cannot write
+events into it, and the epilog does not use a spool that another user owns. As shipped, the
+drain forwards only what a process running as root put there; a spool a job created for itself
+elsewhere is not drained at job end.
+
 The epilog drains the job's spool before it stops the leaf: it runs the forwarder with
 `--drain-until-empty`, bounded by `NOVAFABRIC_EPILOG_DRAIN_PASSES` and
 `NOVAFABRIC_EPILOG_DRAIN_TIMEOUT`, and never deletes the spool. If the hub is unreachable or a

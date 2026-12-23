@@ -51,6 +51,13 @@ interface BudgetFile {
       jsHeapUsedBytes: number;
     };
     lineageNavigation: NavigationBudget;
+    network: {
+      bootApiCalls: number;
+      bootAppRequests: number;
+      maxApiCallsPerTab: number;
+      allTabsApiCalls: number;
+      loadMoreApiCalls: number;
+    };
   };
 }
 

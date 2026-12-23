@@ -24,6 +24,7 @@ from novafabric._paths import default_capsule_dir, default_replays_dir
 from novafabric.audit import resolve_audit_log_path
 from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.cli._markup import safe
+from novafabric.cli._sealed_output import check_chosen_output
 from novafabric.cli.evidence_runai import runai_app
 from novafabric.compliance.export._seal_guard import (
     StrictCoverageError,
@@ -183,6 +184,8 @@ def evidence_completeness_cmd(
         console.print(f"[red]✗[/red] {safe(exc)} — nothing was signed.")
         raise typer.Exit(code=1) from exc
     path = output or Path("completeness.intoto.json")
+    if output is None:  # a named --output is checked for every command
+        check_chosen_output(path)
     _write_output(path, json.dumps(envelope, indent=2) + "\n")
     console.print(f"[green]✓[/green] Signed completeness attestation: {safe(path)}")
 
@@ -244,6 +247,8 @@ def evidence_bind_cmd(
     doc = {"bindings": [b.model_dump() for b in bindings]}
     if key is None:
         path = output or Path("criterion-bindings.json")
+        if output is None:
+            check_chosen_output(path)
         _write_output(path, json.dumps(doc, indent=2) + "\n")
         console.print(
             f"Wrote {len(bindings)} binding(s) to {safe(path)} "
@@ -258,6 +263,8 @@ def evidence_bind_cmd(
         console.print(f"[red]✗[/red] {safe(exc)} — nothing was signed.")
         raise typer.Exit(code=1) from exc
     path = output or Path("criterion-bindings.intoto.json")
+    if output is None:
+        check_chosen_output(path)
     _write_output(path, json.dumps(envelope, indent=2) + "\n")
     console.print(f"[green]✓[/green] Signed criterion bindings: {safe(path)}")
 
@@ -345,6 +352,9 @@ def evidence_attest_replay_cmd(
 
     capsule_dir = _resolve_capsule(capsule)
     _require_covered(capsule_dir)
+    path = output or Path(f"reperformance-{capsule_dir.name}.intoto.json")
+    if output is None:  # before the replay runs, so that a refusal leaves nothing
+        check_chosen_output(path)
     signer = _load_signer(key)
     root_pem: bytes | None = None
     if root_pubkey is not None:
@@ -375,7 +385,6 @@ def evidence_attest_replay_cmd(
     except NotAttestableError as exc:
         console.print(f"[red]✗[/red] {safe(exc)} — nothing was signed.")
         raise typer.Exit(code=1) from exc
-    path = output or Path(f"reperformance-{capsule_dir.name}.intoto.json")
     _write_output(path, json.dumps(envelope, indent=2) + "\n")
     console.print(
         f"[green]✓[/green] Re-performance attestation: {safe(path)} "

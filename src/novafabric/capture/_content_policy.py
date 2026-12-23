@@ -1,6 +1,7 @@
-"""Per-run content policy for native model-call capture (internal, experimental).
+"""Per-run content policy for native capture (internal, experimental).
 
-A run's content policy says what its capsule keeps of model-call content. It is
+A run's content policy says what its capsule keeps of model-call and tool-call
+content. It is
 resolved **once**, when the run starts, from explicit inputs, and is then fixed
 for the life of the run's :class:`~novafabric.capture.capsule.CapsuleWriter`:
 nothing the workload does later (changing the environment, writing a config
@@ -51,7 +52,7 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 from novafabric.policies.capture_level import CaptureLevel
 
@@ -91,7 +92,7 @@ REASON_KEY_UNAVAILABLE: Final[str] = "content-digest key cannot be read"
 
 
 class ContentRetention(str, Enum):
-    """What a run's capsule keeps of model-call content."""
+    """What a run's capsule keeps of model-call and tool-call content."""
 
     LEGACY = "legacy"
     MINIMIZED = "minimized"
@@ -206,7 +207,7 @@ def resolve_run_content_policy(
     if reason is not None:
         _log.warning(
             "capture: content commitments are unavailable for this run (%s); "
-            "model-call content and its commitments are omitted",
+            "model-call and tool-call content and commitments are omitted",
             reason,
             extra={"nova_event": "capture.content_key_unavailable", "reason": reason},
         )
@@ -217,3 +218,14 @@ def resolve_run_content_policy(
         key_id=key_id,
         key_unavailable=reason,
     )
+
+
+def allows_unkeyed_digests(writer: Any) -> bool:
+    """Whether an adapter may write an unkeyed digest of content into *writer*'s run.
+
+    Only under the legacy policy. Under any other a record may end up withholding its
+    content, and an unkeyed digest beside it would still commit to that content.
+    """
+    policy = getattr(writer, "content_policy", None)
+    return policy is None or policy.is_legacy
+

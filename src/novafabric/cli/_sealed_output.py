@@ -214,6 +214,27 @@ def refuse_default_in_sealed_capsule(capsule_dir: Path, name: str) -> None:
         raise typer.BadParameter(reason, param_hint="'--output'")
 
 
+def check_chosen_output(path: Path, *, flag: str = "--output") -> None:
+    """Check a file the command named itself, as a named output is checked.
+
+    For a default in the working directory, which can lie in a sealed capsule.
+
+    Raises:
+        typer.BadParameter: the seal covers the file; nothing may be written.
+    """
+    refuse_sealed_output(path, flag=flag)
+    warn_uncovered_output([path])
+
+
+def refuse_chosen_directory(path: Path, *, flag: str = "--output-dir") -> None:
+    """Refuse a default directory where the same directory given as *flag* would be.
+
+    Raises:
+        typer.BadParameter: the directory is in a sealed capsule.
+    """
+    _refuse_sealed_directory(path, flag=flag, existing_only=False)
+
+
 def _guard_command(command: Any, path: str) -> None:
     flags = OUTPUT_FLAGS | STORE_FLAGS | DIRECTORY_FLAGS
     outputs = {

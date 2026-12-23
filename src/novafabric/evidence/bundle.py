@@ -121,6 +121,7 @@ _CARRIED_JSON_DEPTH = 4
 #: The start of an in-toto digest: a bare 64-hex content address, which the shape-only key
 #: rules would read as a key. Written with its algorithm it is not one.
 _INTOTO_DIGEST = re.compile(r'("sha256"\s*:\s*")(?=[0-9a-f]{64}")')
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 #: What may stand before, between and after the JSON documents held in one string.
 _BETWEEN_DOCUMENTS = re.compile("[ \t\r\n\ufeff]*")
 
@@ -360,19 +361,23 @@ def _is_ed25519_signature(value: str) -> bool:
     return len(raw) == 64 and base64.b64encode(raw).decode() == value
 
 
+def _fields(item: object, *names: str) -> dict[str, object] | None:
+    """*item*, a JSON object read as its pairs, as a dict when it has no repeated key and
+    no key outside *names* (any key when none is given), else None.
+    """
+    if not (isinstance(item, list) and all(isinstance(pair, tuple) for pair in item)):
+        return None
+    found = dict(item)
+    if len(found) != len(item) or (names and not set(found) <= set(names)):
+        return None
+    return found
+
+
 def _dsse_signatures(document: object) -> list[str]:
     """``signatures[].sig`` of *document* (JSON objects read as their pairs) when it is a
     DSSE envelope and nothing more, else nothing.
     """
-
-    def fields(item: object, *names: str) -> dict[str, object] | None:
-        if not (isinstance(item, list) and all(isinstance(pair, tuple) for pair in item)):
-            return None
-        found = dict(item)
-        # A repeated or an unknown key makes it something else.
-        return found if len(found) == len(item) and set(found) <= set(names) else None
-
-    envelope = fields(document, "payloadType", "payload", "signatures")
+    envelope = _fields(document, "payloadType", "payload", "signatures")
     if envelope is None or not (
         isinstance(envelope.get("payloadType"), str) and isinstance(envelope.get("payload"), str)
     ):
@@ -382,30 +387,54 @@ def _dsse_signatures(document: object) -> list[str]:
         return []
     signatures: list[str] = []
     for entry in entries:
-        signature = (fields(entry, "keyid", "sig") or {}).get("sig")
+        signature = (_fields(entry, "keyid", "sig") or {}).get("sig")
         if not (isinstance(signature, str) and _is_ed25519_signature(signature)):
             return []
         signatures.append(signature)
     return signatures
 
 
-def _without_signatures(data: bytes) -> bytes:
-    """*data* as the rules are to read it. A DSSE signature is random base64 that the
-    shape-only key rules match by chance, so one that only they match is replaced by a
-    filler. One that any other rule matches, or that also stands elsewhere in the file,
-    is left to be read.
+def _cyclonedx_digests(document: object) -> list[str]:
+    """``components[].hashes[].content`` of *document* (JSON objects read as their pairs)
+    when it is a CycloneDX BOM, for each entry that is a SHA-256 hash object and nothing
+    more, else nothing.
+    """
+    bom = _fields(document)
+    if bom is None or bom.get("bomFormat") != "CycloneDX":
+        return []
+    digests: list[str] = []
+    components = bom.get("components")
+    for component in components if isinstance(components, list) else []:
+        hashes = (_fields(component) or {}).get("hashes")
+        for entry in hashes if isinstance(hashes, list) else []:
+            found = _fields(entry, "alg", "content") or {}
+            digest = found.get("content")
+            if found.get("alg") == "SHA-256" and isinstance(digest, str):
+                if _SHA256_HEX.fullmatch(digest):
+                    digests.append(digest)
+    return digests
+
+
+def _without_random_values(data: bytes) -> bytes:
+    """*data* as the rules are to read it. A DSSE signature and a CycloneDX digest are
+    random text that the shape-only key rules match, so one that only they match is
+    replaced by a filler. One that any other rule matches, or that also stands bare
+    elsewhere in the file, is left to be read.
     """
     from novafabric.capture.secrets import signature_filler  # noqa: PLC0415
 
     try:
         text = data.decode("utf-8")
-        signatures = _dsse_signatures(json.loads(text, object_pairs_hook=list))
+        document = json.loads(text, object_pairs_hook=list)
     except (ValueError, RecursionError):
         return data  # not UTF-8 JSON: the scan refuses it
-    for signature in set(signatures):
-        mark = signature_filler(signature)
-        if mark is not None and text.count(signature) == signatures.count(signature):
-            text = text.replace(signature, mark)
+    values = _dsse_signatures(document) + _cyclonedx_digests(document)
+    for value in set(values):
+        mark = signature_filler(value)
+        # A digest written with its algorithm is read by no rule, so it is not a copy.
+        bare = re.compile(f"(?<!sha256:){re.escape(value)}")
+        if mark is not None and len(bare.findall(text)) == values.count(value):
+            text = bare.sub(mark, text)
     return text.encode("utf-8")
 
 
@@ -423,7 +452,7 @@ def _carry_bytes(path: Path, name: str) -> bytes:
         data = path.read_bytes()
     except OSError as exc:
         raise CarriedFileRefusedError(f"{name} cannot be read, so it is not exported") from exc
-    rules = scan_text_rule_ids("\n".join(_decoded_texts(_without_signatures(data), name)))
+    rules = scan_text_rule_ids("\n".join(_decoded_texts(_without_random_values(data), name)))
     if rules:
         raise CarriedFileRefusedError(
             f"{name} has a secret-scan finding ({', '.join(sorted(set(rules)))}); "

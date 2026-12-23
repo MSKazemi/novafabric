@@ -128,8 +128,8 @@ describe('a pair whose content was not compared', () => {
 
     // A click opens that pair; it does not jump to the first difference.
     fireEvent.click(rowOf('Model calls', 1));
-    expect(rowOf('Model calls', 1)).toHaveAttribute('aria-expanded', 'true');
-    expect(rowOf('Model calls', 0)).toHaveAttribute('aria-expanded', 'false');
+    expect(rowOf('Model calls', 1)).toHaveAttribute('data-expanded', 'true');
+    expect(rowOf('Model calls', 0)).toHaveAttribute('data-expanded', 'false');
   });
 
   it('offers no such button when every pair was compared', () => {

@@ -282,13 +282,18 @@ export function runEventsFor(capsule: FullCapsule): RunEventsModel {
 }
 
 /**
- * The first observed failing event: earliest by recorded `started_at` (the
- * list order), whose recorded status is not `success`. Transport attempts are
- * skipped when they belong to a logical call — a retried attempt that the SDK
- * then recovered from is not the run's failure. Null when nothing failed.
+ * The observed failing events, in list order (recorded `started_at`): those whose
+ * recorded status is not `success`. A record with no status is unknown, not
+ * failed. Transport attempts are skipped when they belong to a logical call — a
+ * retried attempt that the SDK then recovered from is not the run's failure.
  */
+export function observedFailures(events: readonly RunEvent[]): RunEvent[] {
+  return events.filter(ev => ev.outcome === 'failed' && !(ev.stream === 'transport' && ev.logicalCallId));
+}
+
+/** The earliest of {@link observedFailures}, or null when nothing failed. */
 export function firstObservedFailure(events: readonly RunEvent[]): RunEvent | null {
-  return events.find(ev => ev.outcome === 'failed' && !(ev.stream === 'transport' && ev.logicalCallId)) ?? null;
+  return observedFailures(events)[0] ?? null;
 }
 
 export interface RunFailure {

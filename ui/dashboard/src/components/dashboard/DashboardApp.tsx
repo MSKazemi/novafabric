@@ -19,14 +19,14 @@ import { createPaletteSearch } from './commands/paletteSearch';
 import { navPaletteCommands } from './paletteCommands';
 import { COMPLIANCE_GROUPS } from './tabs/compliance/groups';
 import { stripRunsViewParams } from './tabs/runs/viewState';
-import { notifyUrlStateChanged } from '../../lib/useUrlState';
+import { notifyUrlStateChanged, URL_STATE_CHANGED } from '../../lib/useUrlState';
 import {
   INVESTIGATION_TARGET_TAB, applyInvestigation, type InvestigationLinkContext, type InvestigationTarget,
 } from '../../lib/investigationContext';
 import { Loading } from './helpers';
 import { usePolling } from '../../lib/usePolling';
 import { useServerReachable } from '../../lib/useServerReachable';
-import { recallDiffPair } from '../../lib/diffUrlState';
+import { parseRunIds, recallDiffPair } from '../../lib/diffUrlState';
 import { ToastProvider, useToast } from '../../lib/ToastContext';
 import { ignoreSingleKeyShortcut, isTypingTarget, keyboardHelpOpen, singleKeyShortcutsEnabled } from '../../lib/shortcuts';
 
@@ -119,21 +119,32 @@ function DashboardInner() {
 
   // Layout
   const [tab, setTab] = useState<Tab>(tabFromUrl);
-  // #276: Back and Forward move between history entries of different tabs.
-  useEffect(() => {
-    const onPop = () => setTab(tabFromUrl());
-    window.addEventListener('popstate', onPop);
-    return () => window.removeEventListener('popstate', onPop);
-  }, []);
   const [diffIds, setDiffIds] = useState<string[]>(() => {
     if (typeof window === 'undefined') return [];
+    const ids = parseRunIds(window.location.search);
+    if (ids.length > 0) return ids;
     const p = new URLSearchParams(window.location.search);
-    const ids = p.get('run_ids');
-    if (ids) return ids.split(',').filter(Boolean);
     const a = p.get('run_a');
     const b = p.get('run_b');
     return a && b ? [a, b] : [];
   });
+  // #276: Back and Forward move between history entries of different tabs. A
+  // several-run comparison follows the address: they bring its runs back, and
+  // leaving it for a pair forgets them. A pair is the Diff tab's own.
+  useEffect(() => {
+    const syncRuns = () => {
+      const ids = parseRunIds(window.location.search);
+      setDiffIds(prev => (ids.length > 2 ? ids : prev.length > 2 ? [] : prev));
+    };
+    // One handler for both: the Diff tab must never open before it has its runs.
+    const onPop = () => { syncRuns(); setTab(tabFromUrl()); };
+    window.addEventListener('popstate', onPop);
+    window.addEventListener(URL_STATE_CHANGED, syncRuns);
+    return () => {
+      window.removeEventListener('popstate', onPop);
+      window.removeEventListener(URL_STATE_CHANGED, syncRuns);
+    };
+  }, []);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try { return localStorage.getItem('novafabric.sidebar-collapsed') === 'true'; } catch { return false; }
   });

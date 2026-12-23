@@ -7,21 +7,23 @@ import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import UnsealedBadge from '../runs/UnsealedBadge';
+import { CAPSULE_PLACEHOLDER, buildTrustChecks, logInclusionOk } from '../../trust/checks';
 
-function CheckRow({ label, ok }: { label: string; ok: boolean | null | undefined }) {
+function CheckRow({ id, label, ok, why }: { id: string; label: string; ok: boolean | null | undefined; why?: string }) {
   if (ok === undefined) return null;
-  // `null` = the server did not check it (no timestamp token present): not a failure.
+  // `null` = the check did not run (no timestamp token, or no inclusion proof or log): not a failure.
   if (ok === null) {
     return (
-      <div className="flex items-center gap-2 text-[11px] font-mono">
+      <div className="flex items-center gap-2 flex-wrap text-[11px] font-mono" data-testid={`capsule-check-${id}`}>
         <span className="text-[var(--color-text-faint)]">–</span>
         <span className="text-[var(--color-text-muted)]">{label}</span>
         <span className="ml-auto font-medium text-[var(--color-text-faint)]">NOT CHECKED</span>
+        <span className="w-full pl-4 text-[10px] text-[var(--color-text-faint)]">{why}</span>
       </div>
     );
   }
   return (
-    <div className="flex items-center gap-2 text-[11px] font-mono">
+    <div className="flex items-center gap-2 text-[11px] font-mono" data-testid={`capsule-check-${id}`}>
       <span className={ok ? 'text-[var(--color-status-success)]' : 'text-[var(--color-status-failure)]'}>
         {ok ? '✓' : '✗'}
       </span>
@@ -61,7 +63,9 @@ export default function CapsuleVerifyPanel({ runIds }: { runIds: string[] }) {
   const inputClass =
     `${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none w-full`;
 
-  const cliCmd = runId.trim() ? `nova verify ${runId.trim()}` : 'nova verify <capsule_dir>';
+  // `nova verify` takes a capsule directory; a run id is not one.
+  const cliCmd = `nova verify ${CAPSULE_PLACEHOLDER}`;
+  const reasons = new Map(result ? buildTrustChecks(result).map(c => [c.id, c.reason]) : []);
 
   return (
     <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-3">
@@ -110,6 +114,9 @@ export default function CapsuleVerifyPanel({ runIds }: { runIds: string[] }) {
           <CopyButton text={cliCmd} label="CLI" />
         </div>
       </div>
+      <p className="text-[10px] text-[var(--color-text-faint)]">
+        Reproduces these checks offline. Replace {CAPSULE_PLACEHOLDER} with the run’s capsule directory.
+      </p>
 
       {error && (
         <p className="text-xs text-[var(--color-status-failure)]">Error: {error}</p>
@@ -146,8 +153,10 @@ export default function CapsuleVerifyPanel({ runIds }: { runIds: string[] }) {
                 <p className="text-[10px] text-[var(--color-text-faint)]">{result.message}</p>
               )}
               <div className="space-y-1">
-                <CheckRow label="Signature (DSSE ECDSA P-256)" ok={result.signature_ok} />
+                <CheckRow id="signature" label="Signature (DSSE ECDSA P-256)" ok={result.signature_ok} />
                 <CheckRow
+                  id="timestamp-token"
+                  why={reasons.get('timestamp-token')}
                   label={
                     result.timestamp_trust === 'unanchored'
                       ? 'Timestamp token intact (RFC 3161) — TSA unanchored'
@@ -155,7 +164,12 @@ export default function CapsuleVerifyPanel({ runIds }: { runIds: string[] }) {
                   }
                   ok={result.timestamp_ok}
                 />
-                <CheckRow label="Merkle log inclusion" ok={result.log_integrity_ok} />
+                <CheckRow
+                  id="log-inclusion"
+                  label="Merkle log inclusion"
+                  ok={logInclusionOk(result)}
+                  why={reasons.get('log-inclusion')}
+                />
               </div>
               {result.timestamp_trust === 'unanchored' && (
                 <p className="text-[10px] text-[var(--color-status-pending)]">

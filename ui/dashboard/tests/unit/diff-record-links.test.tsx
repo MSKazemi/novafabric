@@ -82,10 +82,10 @@ describe('record links in the aligned comparison', () => {
   it('opens in the app without toggling the row', () => {
     const open = vi.fn();
     render(<AlignedDiffView raw={raw} recordsA={ids(0, 1)} recordsB={ids(0, 1)} onOpenInvestigation={open} />);
-    expect(rowOf(0)).toHaveAttribute('aria-expanded', 'true');
+    expect(rowOf(0)).toHaveAttribute('data-expanded', 'true');
     fireEvent.click(links(rowOf(0))[1]);
     expect(open).toHaveBeenCalledWith('events', { runId: 'RUN-B', eventKey: 'model:MC-0' });
-    expect(rowOf(0)).toHaveAttribute('aria-expanded', 'true');
+    expect(rowOf(0)).toHaveAttribute('data-expanded', 'true');
   });
 
   it('keeps only the selected row\'s links in the Tab order', () => {

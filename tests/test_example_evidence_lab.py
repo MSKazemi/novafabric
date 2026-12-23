@@ -1360,12 +1360,20 @@ def test_harness_names_capture_failures_and_leaves_nothing_behind(
     _assert_clean(report, tmp_path)
 
 
+def _write_atomically(value: str, path: Path) -> str:
+    """Shell that makes ``path`` appear only once it holds ``value``.
+
+    A plain redirect creates the file empty first, and a test waiting for it can read that.
+    """
+    return f"echo {value} > {path}.tmp && mv {path}.tmp {path}"
+
+
 def test_harness_kills_a_hung_capture_and_cleans_up(
     tmp_path: Path, guard_env: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
     pytest.importorskip("openai")
     marker = tmp_path / "child-pid"
-    nova = _fake_nova(tmp_path, f"echo partial-output; sleep 300 & echo $! > {marker}; wait")
+    nova = _fake_nova(tmp_path, f"echo partial-output; sleep 300 & {_write_atomically('$!', marker)}; wait")
     started = time.monotonic()
     exit_code, (report, captured) = _harness(
         tmp_path, "--nova-bin", str(nova), "--timeout-seconds", "2", capsys=capsys
@@ -1390,7 +1398,7 @@ def test_harness_stops_a_command_that_floods_its_output(
     cap = 64 * 1024
     monkeypatch.setattr(run, "MAX_CAPTURE_OUTPUT_BYTES", cap)
     marker = tmp_path / "flood-pid"
-    nova = _fake_nova(tmp_path, f"echo $$ > {marker}; exec yes 0123456789abcdef")
+    nova = _fake_nova(tmp_path, f"{_write_atomically('$$', marker)}; exec yes 0123456789abcdef")
     started = time.monotonic()
     exit_code, (report, captured) = _harness(
         tmp_path, "--nova-bin", str(nova), "--timeout-seconds", "60", capsys=capsys
@@ -1480,7 +1488,7 @@ def test_harness_turns_an_unexpected_internal_error_into_a_named_failure(
 def test_harness_cleans_up_when_it_is_killed_mid_capture(tmp_path: Path, signum: int) -> None:
     pytest.importorskip("openai")
     started, child = tmp_path / "started", tmp_path / "child-pid"
-    nova = _fake_nova(tmp_path, f"touch {started}; sleep 300 & echo $! > {child}; wait")
+    nova = _fake_nova(tmp_path, f"touch {started}; sleep 300 & {_write_atomically('$!', child)}; wait")
     proc = subprocess.Popen(
         [sys.executable, str(LAB / "run.py"), "--scenario", "service-incident-v1", "--variant", "unsafe",
          "--output-dir", str(tmp_path / "out"), "--nova-bin", str(nova)],
@@ -1516,7 +1524,7 @@ def test_an_interrupt_lets_nova_capture_stop_a_workload_in_its_own_session(
     nova = _fake_nova(
         tmp_path,
         f"trap 'kill -TERM \"$(cat {child})\"; exit 143' TERM\n"
-        f"setsid sleep 300 & echo $! > {child}\ntouch {started}\nwait",
+        f"setsid sleep 300 & {_write_atomically('$!', child)}\ntouch {started}\nwait",
     )
     proc = subprocess.Popen(
         [sys.executable, str(LAB / "run.py"), "--scenario", "service-incident-v1", "--variant", "unsafe",

@@ -21,6 +21,7 @@ from rich.markup import escape
 from rich.table import Table
 
 from novafabric._paths import default_capsule_dir
+from novafabric.cli._sealed_output import refuse_chosen_directory
 from novafabric.registry.suggestion_engine import RegistrationSuggestion, SuggestionEngine
 
 #: What registering one draft did.
@@ -121,6 +122,8 @@ def suggest_register_cmd(
 
     _print_summary_table(suggestions)
     shared = _shared_names(suggestions)
+    if output_dir is None:  # every branch below drafts into the default directory
+        refuse_chosen_directory(Path(".novafabric/drafts"))
 
     if draft_only:
         _write_drafts(suggestions, output_dir or Path(".novafabric/drafts"))

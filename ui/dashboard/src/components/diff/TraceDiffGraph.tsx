@@ -208,18 +208,21 @@ export default function TraceDiffGraph({ runAId, runBId, traceA, traceB, runDiff
       )}
 
       {/* Span-by-span comparison */}
-      <div className="rounded border border-[var(--color-border)] overflow-hidden">
+      {/* A wide table scrolls sideways, so the scroll area takes keyboard focus. */}
+      <div role="group" aria-label="Span durations, side by side" tabIndex={0} className="rounded border border-[var(--color-border)] overflow-x-auto focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]">
+      <div role="table" aria-label="Span durations" className="min-w-[640px]">
         {/* Header */}
-        <div className="grid grid-cols-[220px_1fr_1fr_160px] text-[9px] uppercase tracking-wider text-[var(--color-text-faint)] font-medium border-b border-[var(--color-border)] bg-[var(--color-bg-sunken)]">
-          <div className="px-3 py-2">Span</div>
-          <div className="px-3 py-2 text-right border-l border-[var(--color-border)]">A · {runAId.slice(0, 8)}…</div>
-          <div className="px-3 py-2 text-right border-l border-[var(--color-border)]">B · {runBId.slice(0, 8)}…</div>
-          <div className="px-3 py-2 border-l border-[var(--color-border)]">Delta</div>
+        <div role="row" className="grid grid-cols-[220px_1fr_1fr_160px] text-[9px] uppercase tracking-wider text-[var(--color-text-faint)] font-medium border-b border-[var(--color-border)] bg-[var(--color-bg-sunken)]">
+          <div role="columnheader" className="px-3 py-2">Span</div>
+          <div role="columnheader" className="px-3 py-2 text-right border-l border-[var(--color-border)]">A · {runAId.slice(0, 8)}…</div>
+          <div role="columnheader" className="px-3 py-2 text-right border-l border-[var(--color-border)]">B · {runBId.slice(0, 8)}…</div>
+          <div role="columnheader" className="px-3 py-2 border-l border-[var(--color-border)]">Delta</div>
         </div>
 
         {diffs.map((d, i) => (
           <div
             key={d.name + i}
+            role="row"
             className={clsx(
               'grid grid-cols-[220px_1fr_1fr_160px] items-center text-xs border-b border-[var(--color-border)] last:border-0 transition-colors',
               d.kind === 'added'   && 'bg-[color-mix(in_oklab,var(--color-status-success)_5%,transparent)]',
@@ -229,14 +232,14 @@ export default function TraceDiffGraph({ runAId, runBId, traceA, traceB, runDiff
             )}
           >
             {/* Name */}
-            <div className="px-2 py-2 font-mono truncate" style={{ paddingLeft: `${d.depth * 12 + 8}px` }}>
+            <div role="rowheader" className="px-2 py-2 font-mono truncate" style={{ paddingLeft: `${d.depth * 12 + 8}px` }}>
               <span className={clsx(d.depth === 0 ? 'text-[var(--color-text)] font-medium' : 'text-[var(--color-text-muted)]')}>
                 {d.name}
               </span>
             </div>
 
             {/* A duration */}
-            <div className="px-3 py-2 text-right border-l border-[var(--color-border)] font-mono tabular-nums">
+            <div role="cell" className="px-3 py-2 text-right border-l border-[var(--color-border)] font-mono tabular-nums">
               {d.a ? (
                 <span className={clsx(d.kind === 'removed' ? 'text-[var(--color-status-failure)] line-through' : 'text-[var(--color-text-muted)]')}>
                   {fmtMs(d.a.duration_ms)}
@@ -245,7 +248,7 @@ export default function TraceDiffGraph({ runAId, runBId, traceA, traceB, runDiff
             </div>
 
             {/* B duration */}
-            <div className="px-3 py-2 text-right border-l border-[var(--color-border)] font-mono tabular-nums">
+            <div role="cell" className="px-3 py-2 text-right border-l border-[var(--color-border)] font-mono tabular-nums">
               {d.b ? (
                 <span className={clsx(d.kind === 'added' ? 'text-[var(--color-status-success)]' : 'text-[var(--color-text-muted)]')}>
                   {fmtMs(d.b.duration_ms)}
@@ -254,11 +257,12 @@ export default function TraceDiffGraph({ runAId, runBId, traceA, traceB, runDiff
             </div>
 
             {/* Delta */}
-            <div className="px-3 py-2 border-l border-[var(--color-border)]">
+            <div role="cell" className="px-3 py-2 border-l border-[var(--color-border)]">
               <DiffBadge kind={d.kind} delta={d.durationDelta} pct={d.durationPct} />
             </div>
           </div>
         ))}
+      </div>
       </div>
 
       <p className="mt-3 text-[10px] text-[var(--color-text-faint)] font-mono">

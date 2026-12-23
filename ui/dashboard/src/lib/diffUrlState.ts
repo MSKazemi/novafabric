@@ -15,6 +15,14 @@ export interface DiffPair {
 
 const KEY_A = 'run_a';
 const KEY_B = 'run_b';
+/** The runs of a several-run comparison, baseline first. */
+const KEY_LIST = 'run_ids';
+
+/** The usable run ids of `?run_ids=`, each once, in order. */
+export function parseRunIds(search: string): string[] {
+  const raw = new URLSearchParams(search).get(KEY_LIST);
+  return raw ? [...new Set(raw.split(',').filter(id => id !== '' && isValidRunId(id)))] : [];
+}
 
 /** Read the pair from a query string. An unusable id (path separator, control char,
  * too long) reads as empty, so a hostile link never reaches the server. */
@@ -44,15 +52,23 @@ function currentPair(): DiffPair {
 /**
  * A/B run ids backed by the URL. `setPair(next, { push: true })` records a committed
  * choice (picking a suggested pair, swap) as a history entry; the default replaces the
- * entry, which suits typing. Back/Forward update the returned pair.
+ * entry, which suits typing. `endsRunList` drops `?run_ids=` in the same entry,
+ * for the step from several runs to a pair. Back/Forward update the returned pair.
  */
-export function useDiffPairUrl(): [DiffPair, (next: DiffPair, opts?: { push?: boolean }) => void] {
+interface SetPairOptions {
+  push?: boolean;
+  endsRunList?: boolean;
+}
+
+export function useDiffPairUrl(): [DiffPair, (next: DiffPair, opts?: SetPairOptions) => void] {
   const [pair, setPairState] = useState<DiffPair>(currentPair);
 
-  const setPair = useCallback((next: DiffPair, opts: { push?: boolean } = {}) => {
+  const setPair = useCallback((next: DiffPair, opts: SetPairOptions = {}) => {
     setPairState(prev => (prev.a === next.a && prev.b === next.b ? prev : next));
     if (typeof window === 'undefined') return;
-    const qs = withDiffPair(window.location.search, next);
+    const params = new URLSearchParams(withDiffPair(window.location.search, next));
+    if (opts.endsRunList) params.delete(KEY_LIST);
+    const qs = params.toString();
     const url = window.location.pathname + (qs ? `?${qs}` : '') + window.location.hash;
     if (url === window.location.pathname + window.location.search + window.location.hash) return;
     if (opts.push) window.history.pushState({}, '', url);

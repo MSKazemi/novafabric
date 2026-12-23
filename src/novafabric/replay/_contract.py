@@ -405,9 +405,13 @@ def is_interceptable_tool_call(record: dict[str, Any]) -> bool:
 def not_servable_reason(record: dict[str, Any]) -> str | None:
     """Why an intercepted record cannot be served, or ``None`` if it can.
 
-    MCP records are always servable (ADR-0300). A python-surface, ADK or OpenAI Agents
-    record is servable only when capture marked its codec ``json-v1`` (ADR-0306 D3).
+    A record whose content a content policy withheld is never servable, on any surface.
+    Otherwise MCP records are always servable (ADR-0300), and a python-surface, ADK or
+    OpenAI Agents record is servable only when capture marked its codec ``json-v1``
+    (ADR-0306 D3).
     """
+    if _tool_codec.is_withheld_tool_record(record):
+        return _tool_codec.WITHHELD_TOOL_REASON
     if tool_surface(record) not in CODEC_TOOL_SURFACES:
         return None
     ext = record.get("extensions")

@@ -102,11 +102,11 @@ function BoundaryRow({ side, items, columns, rowIndex, onShow }: {
   );
 }
 
-function VerdictBadge({ verdict }: { verdict: Verdict }) {
+export function VerdictBadge({ verdict, label }: { verdict: Verdict; label?: string }) {
   return (
     <span className={clsx('inline-flex items-center gap-1 rounded border px-1.5 py-px text-[10px] font-medium whitespace-nowrap', VERDICT_TONE[verdict])}>
       <span aria-hidden="true">{VERDICT_MARK[verdict]}</span>
-      {verdictLabel(verdict)}
+      {label ?? verdictLabel(verdict)}
     </span>
   );
 }
@@ -244,7 +244,8 @@ function StreamTable({
               // A click that ends a text selection (e.g. a record id to copy) is
               // not a toggle; Enter is unaffected.
               onClick={selectable ? () => { if (!window.getSelection()?.toString()) onRowClick(row.key); } : undefined}
-              aria-expanded={selectable && canExpand ? expanded : undefined}
+              // A row of a plain table cannot carry `aria-expanded`: the open one says so in words.
+              data-expanded={selectable && canExpand ? expanded : undefined}
               aria-current={row.isFirstDivergence ? 'step' : undefined}
               data-verdict={row.verdict}
               data-current-difference={currentKey === row.key ? 'true' : undefined}
@@ -258,6 +259,7 @@ function StreamTable({
               <td className="py-1.5 pr-2">
                 <div className="flex flex-wrap items-center gap-1">
                   <VerdictBadge verdict={row.verdict} />
+                  {expanded && <span className="sr-only">Fields shown below.</span>}
                   {row.isFirstDivergence && (
                     <span className="rounded bg-[var(--color-accent)] px-1.5 py-px text-[10px] font-semibold text-[var(--color-accent-fg)] whitespace-nowrap">
                       First divergence

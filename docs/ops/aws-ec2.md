@@ -69,8 +69,8 @@ Verify the bundle on your workstation, then copy it and the script from a
 checkout of this repository
 ([SSH through Session Manager](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-getting-started-enable-ssh-connections.html)):
 
-The bundle is attached to a GitHub Release after that release is verified, so the newest version
-may not have it yet. If the download finds no asset, use the newest release that lists
+The bundle is attached by the daily release check, not when the release is published, so the newest
+version may not have it for up to a day or so. If the download finds no asset, use the newest release that lists
 `novafabric-compose-<version>.tar.gz`, and the same version in every command below.
 
 ```bash

@@ -133,6 +133,7 @@ def test_a_recorded_path_outside_is_neither_read_nor_statted(
     assert "outside" in files["note"]
 
 
+@pytest.mark.usefixtures("result_values_kept")
 def test_a_path_only_the_replay_names_is_listed_without_a_digest(
     tmp_path: Path, secret: Path, work: Path, touched: list[str]
 ) -> None:
@@ -196,6 +197,7 @@ def test_a_database_journal_link_is_not_followed(
     assert checks["file_effects"]["equal"] is None
 
 
+@pytest.mark.usefixtures("result_values_kept")
 def test_files_in_the_work_directory_are_still_compared(tmp_path: Path, work: Path) -> None:
     digest = "sha256:" + hashlib.sha256(b"done\n").hexdigest()
     capsule = _capsule(

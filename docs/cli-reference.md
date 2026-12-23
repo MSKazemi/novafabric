@@ -1549,7 +1549,7 @@ Options:
 - `--refuse-undeclared` — `mocked` mode only, **experimental**, opt-in: a recorded model reply that asks for a function the capsule holds no result for is refused before the reply is served, so that function never runs. The replay ends `status: aborted` with `error.type: UndeclaredToolRefused` (exit `2`), naming the call. It covers the OpenAI Chat Completions, OpenAI Responses and Anthropic Messages SDKs. Default off: such a function runs live, as before. It permits no tool and is listed in `policy_flags_used`. Exit 1 with any other mode. See [undeclared functions](architecture/replay-modes.md#undeclared-functions-experimental).
 - `--allow-request-changes` — `mocked` mode only, **experimental**: a replayed model request whose model or messages differ from the recorded one is only reported (advisory `model_request_content` check and a `warning:` line). Without it such a request is the divergence `model_request_mismatch`: the recorded response is served, and the replay ends `status: failure` (exit `1`, verdict `diverged`). Messages that differ only in text written like a date or a time of day are noted (`request changed: time values only`), not failed — a heuristic. Use it when you changed a prompt or model on purpose. It permits no tool and is listed in `policy_flags_used`. Exit 1 with any other mode. See [changed model requests](architecture/replay-modes.md#changed-model-requests-experimental).
 - `--require-faithful` — `mocked` mode only, **experimental** (ADR-0321): exit `4` unless the replay's `fidelity.verdict` is `faithful` and `replay_contract.network_observation_coverage` is not `partial` (the verdict means: it replays the recorded exit code, stdout — RFC 4122 UUIDs masked —, every file effect of the recorded run and the call sequence, with no divergence and no live call that replay can observe, in a launched Python process replay observed, with something beyond the exit code compared — see [what `faithful` covers](architecture/replay-modes.md#what-faithful-covers-the-supported-scope); raw stdout and stderr bytes are advisory; anything required that was not compared, such as a file a served tool wrote or a capsule with no file-effects record, is `not_compared`), and exit `0` when it is — also for a faithful replay of a run that failed at capture. A `partial` coverage (a child that could not report in, or a loaded `grpc`/`uvloop`) exits `4` even under a `faithful` verdict, with the reason printed, because the live-call count is then a lower bound; this gate is opt-in and the verdict value is unchanged. It replaces the replay's own exit code; a replay refused before it ran keeps its refusal code. Exit 1 with any other mode.
-- `--hermetic` — `mocked` mode only, **experimental**, Linux (ADR-0322, new in v0.109.0): run the replayed process tree in a sandbox with no network beyond its own loopback (host loopback services included), a read-only host filesystem, and only the working directory (the workload's outputs reach the host) and a temporary directory of the replay writable; served model/tool calls still work. The file-effects check reads only the working directory: a recorded file anywhere else, or behind a symbolic link, is not compared. Under bubblewrap, `strace` (when installed and able to trace the sandbox) counts from outside it the IPv4/IPv6 `connect()` calls that failed with `ENETUNREACH`, `EHOSTUNREACH`, `EACCES` or `EPERM` (`counting: strace`, `connections_blocked`, ADR-0367); `EINPROGRESS`, `ECONNREFUSED` and a blocked UDP `sendto` with no `connect()` are not counted. Otherwise, and under Landlock, `counting` is `none` and the count is `null`, never 0. Two backends, chosen by preflight: bubblewrap (`bwrap`: a private network namespace; `/run`, `/tmp`, `/var/tmp` and `$XDG_RUNTIME_DIR` masked) and, where unprivileged user namespaces are restricted (stock Ubuntu 24.04), Landlock + seccomp (Linux >= 6.7, Landlock ABI >= 4: every TCP connect/bind denied, loopback included; UDP, raw, MPTCP and Unix socket creation denied; host `/tmp` and `/run` stay readable; `TMPDIR` points into the replay's temp dir; permissions, ownership, timestamps and extended attributes of the user's files **can still be changed**). The result carries a `hermetic` block naming the `mechanism` and what it does (`enforced`) and does not (`not_enforced`) enforce, and the summary a `hermetic:` line. If no backend can be set up (not Linux, no `bwrap` or its namespaces denied and no usable Landlock, or the working directory is `/`, a masked directory or under `/run`, or an adapter capsule records a working directory other than the one you run `nova replay` from) the replay is refused before anything runs: `error.type: HermeticUnavailable` with the failed `check` (`no-backend` lists every `attempts` entry), exit `5`, also under `--dry-run`. See [Hermetic replay](architecture/replay-modes.md#hermetic-replay---hermetic-experimental-adr-0322). Exit 1 with any other mode.
+- `--hermetic` — `mocked` mode only, **experimental**, Linux (ADR-0322, new in v0.109.0): run the replayed process tree in a sandbox with no network beyond its own loopback (host loopback services included), a read-only host filesystem, and only the working directory (the workload's outputs reach the host) and a temporary directory of the replay writable; served model/tool calls still work. Reads are not limited: the command can read any file your user can, outside the masked directories. Nor is the environment: the command gets all of your variables, API keys included, except `SSH_AUTH_SOCK`, `DBUS_SESSION_BUS_ADDRESS` and `DOCKER_HOST` (a server replay is limited to what its program needs; see the [server administration guide](ops/server-admin-guide.md)). The file-effects check reads only the working directory: a recorded file anywhere else, or behind a symbolic link, is not compared. Under bubblewrap, `strace` (when installed and able to trace the sandbox) counts from outside it the IPv4/IPv6 `connect()` calls that failed with `ENETUNREACH`, `EHOSTUNREACH`, `EACCES` or `EPERM` (`counting: strace`, `connections_blocked`, ADR-0367); `EINPROGRESS`, `ECONNREFUSED` and a blocked UDP `sendto` with no `connect()` are not counted. Otherwise, and under Landlock, `counting` is `none` and the count is `null`, never 0. Two backends, chosen by preflight: bubblewrap (`bwrap`: a private network namespace; `/run`, `/tmp`, `/var/tmp` and `$XDG_RUNTIME_DIR` masked) and, where unprivileged user namespaces are restricted (stock Ubuntu 24.04), Landlock + seccomp (Linux >= 6.7, Landlock ABI >= 4: every TCP connect/bind denied, loopback included; UDP, raw, MPTCP and Unix socket creation denied; host `/tmp` and `/run` stay readable; `TMPDIR` points into the replay's temp dir; permissions, ownership, timestamps and extended attributes of the user's files **can still be changed**). The result carries a `hermetic` block naming the `mechanism` and what it does (`enforced`) and does not (`not_enforced`) enforce, and the summary a `hermetic:` line. If no backend can be set up (not Linux, no `bwrap` or its namespaces denied and no usable Landlock, or the working directory is `/`, a masked directory or under `/run`, or an adapter capsule records a working directory other than the one you run `nova replay` from) the replay is refused before anything runs: `error.type: HermeticUnavailable` with the failed `check` (`no-backend` lists every `attempts` entry), exit `5`, also under `--dry-run`. See [Hermetic replay](architecture/replay-modes.md#hermetic-replay---hermetic-experimental-adr-0322). Exit 1 with any other mode.
 - `--hermetic-backend auto|bwrap|landlock` — with `--hermetic` only, **experimental** (ADR-0322 amendment, new in v0.109.0): `auto` (default) tries bwrap, then Landlock + seccomp; `bwrap` or `landlock` is the only backend tried, refused with exit `5` if unavailable. A named backend appears in `policy_flags_used` as `--hermetic-backend=<name>`. Exit 1 without `--hermetic`.
 - `--output-dir, -o PATH` — base directory for replay output (default: `$NOVAFABRIC_HOME/replays/`, the directory `nova init` creates; up to v0.106.0 it was `./.novafabric/replays/` under the current directory)
 - `--environment ENV` — experimental (ADR-0126): only replay a capsule that recorded `ENV` as its `deployment_environment` (exact match, case-sensitive). Otherwise exit 2 before anything runs; a capsule with no recorded environment is refused. Usable as a CI gate, e.g. `nova replay --environment staging --dry-run <run-id>`. The `replay_mutating` policy input also carries the recorded value as `input.resource.deployment_environment` (`null` when absent).
@@ -3628,7 +3628,7 @@ Requires the `scale` extra (nats-py) and the `scale-kg` extra (kuzu):
 
 ```bash
 nova lineage consume
-nova lineage consume --nats-url nats://hub.example.com:4222 \
+nova lineage consume --nats-url nats://127.0.0.1:4222 \
   --kuzu-path /var/lib/novafabric/lineage.kuzu
 nova lineage consume --flush-batch-size 5000 --flush-interval-s 30
 ```
@@ -9179,7 +9179,8 @@ At capture time the same verdict is attached automatically whenever a tool-call 
 schema_ref — record-only, never raised into the workload. At replay time stored tool calls are
 re-validated against their current schemas, under the same resolution rule as `--schemas` (an
 absolute schema_ref outside the packaged schemas is `schema-unresolved`, never read): drift is recorded as `schema_drift` in
-`replay_result.yaml` (secret rules applied to the error messages) in every mode, and blocks eligibility (`exact_eligible: false`) in `exact`
+`replay_result.yaml` in every mode (each error message, which quotes the value, is a keyed digest unless the replay runs at capture level
+`forensic` or `air_gapped`; then the message is kept, with the secret rules applied), and blocks eligibility (`exact_eligible: false`) in `exact`
 mode only.
 
 ---
@@ -10904,7 +10905,7 @@ failed).
 | `NOVAFABRIC_SERVER_PORT` | `7433` | TCP port for `nova server start`. |
 | `NOVAFABRIC_SERVER_BACKEND` | `sqlite` | Storage backend for `nova server start`: `sqlite` or `postgres`. |
 | `NOVAFABRIC_SERVER_DB_PATH` | `$NOVAFABRIC_HOME/registry.db` | SQLite DB path for `nova server start` when `NOVAFABRIC_SERVER_BACKEND=sqlite`. |
-| `NOVAFABRIC_SERVER_REPLAYS_ALLOW_MOCKED` | off | Lets `POST /v0/replays` run `mocked` mode, which executes the capsule's recorded command on the server host under bubblewrap (refused where `bwrap` cannot start); then needs the `admin` role. Also `replays.allow_mocked` in the server YAML (**experimental**). |
+| `NOVAFABRIC_SERVER_REPLAYS_ALLOW_MOCKED` | off | Lets `POST /v0/replays` run `mocked` mode, which executes the capsule's recorded command on the server host under bubblewrap (refused where `bwrap` cannot start), where it can read the server's Python installation, system programs and libraries and its own job directories, not the rest of the host, and gets a fixed list of environment variables, not the server's environment; then needs the `admin` role. Also `replays.allow_mocked` in the server YAML (**experimental**). |
 | *(OIDC)* | — | There are **no OIDC environment variables**: configure `oidc.issuer_url` and `oidc.audience` in the server YAML (`--config`). |
 | `NOVA_OIDC_ISSUER`, `NOVA_OIDC_CLIENT_ID` | — | **Not OIDC configuration.** Read only to set the display-only `server_mode` field of `GET /v0/admin/roles` / `GET /api/admin/roles`. They neither enable OIDC nor (since L15) relax the last-admin guard. |
 | `NOVAFABRIC_OFFLINE_KEY_PATH` | server: unset; `issue-token`: `$NOVAFABRIC_HOME/keys/offline-key.pem` | The offline-token keypair, named by either file: the private key (`issue-token`, service accounts) or its `.pub` (enough for the server to verify). A `.pub` path signs with its private sibling. **The server accepts offline tokens only when this is set** — unset, every offline token is rejected. Environment only (ignored in `server.yaml`). |
@@ -13025,26 +13026,35 @@ auto-ingest and the dashboard's KG views, runs in a short-lived worker process, 
 at a time, because a damaged store can end the process that opens it. A request
 takes about as long as starting that process, plus the query.
 
+`POST /api/kg/attack-path` and `POST /api/kg/blast-radius` do not use that store.
+Each request builds its own temporary graph from the capsule's lineage, queries it in
+a worker process of the same kind, one request at a time, and removes it. A worker
+that dies or stops responding fails only its own request, with `503` and `KG
+unavailable: the graph query gave no result: <reason>`; nothing is paused and the next
+request is tried. A query the graph engine refuses (for example a `max_depth` it does
+not accept) answers `500` with `Knowledge graph query failed: …`. Neither is ever
+answered as "no path" or an empty list.
+
 The dashboard's KG reads open the store read-only, with the same fallback as
 [`nova kg status`](#nova-kg-status). Init and ingest, auto-ingest included, open it
 for writing: if one of them ends the worker, the graph is off for reads too (see
 below for how long).
 
-If a worker dies while working, stops responding for five minutes, or cannot open
-the store, the server logs one `Knowledge graph disabled` error and keeps serving.
-The KG routes answer `503` with `KG unavailable: <reason>` until `nova serve` is
-restarted. A store that another process holds (for example a running `nova kg
-ingest`) also answers `503`, but is not disabled and is tried again. Shutting the
-server down ends the worker too.
+If a worker dies (while working or while closing the store), stops responding for
+five minutes, cannot be started, or cannot open the store, the server pauses the
+graph, logs one `Knowledge graph paused` error and keeps serving. The KG routes
+answer `503` with `KG unavailable: <reason>`, which says when the next try is. The
+server tries again by itself: after 60 seconds, then after each further failure in a
+row twice as long; no restart is needed. A try that finishes cleanly ends the streak.
+After five failures in a row the server logs `Knowledge graph disabled`, and the
+graph stays off until `nova serve` is restarted. A store that another process holds
+(for example a running `nova kg ingest`) also answers `503`, but does not count as a
+failure and is tried again. Shutting the server down ends the worker too.
 
-A worker that dies *while closing* the store (the answer says `while closing the
-store`) only pauses the graph. Everything it wrote was committed to the store's log
-before it closed, so the server tries again by itself: after 60 seconds, then after
-each further crash in a row twice as long, up to one hour. The `503` says when the
-next try is; no restart is needed. A try that finishes cleanly ends the streak. The
-cause of such a crash in the Kuzu library is not established (it has not been
-reproduced with synthetic stores of up to 420 MB); if it keeps happening, recover
-the store as described below.
+The cause of a crash while closing the store in the Kuzu library is not established
+(it has not been reproduced with synthetic stores of up to 420 MB). Everything the
+worker wrote was committed to the store's log before it closed. If failures keep
+happening, recover the store as described below.
 
 **On 0.114.0, moving the store aside does not fix the crash.** That release opens
 the store twice in one process, so a new store can crash the server too. Until you

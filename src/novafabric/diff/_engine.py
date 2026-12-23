@@ -530,19 +530,22 @@ _NATIVE_CONTENT_EXT = "io.novafabric.content"
 def _native_withheld_block(record: dict[str, Any]) -> dict[str, Any] | None:
     """The projection block of a native record whose content was not stored, else ``None``.
 
-    The block is trusted only when the record really holds no messages and no
-    choices; a record that says "not stored" over stored content is compared by
-    that content, like any other record.
+    The block is trusted only when the record really holds no content (no messages
+    and no choices; for a tool record no arguments and no result); a record that
+    says "not stored" over stored content is compared by that content, like any
+    other record.
     """
     block = _extension(record, _NATIVE_CONTENT_EXT)
-    if (
-        isinstance(block, dict)
-        and block.get("content_stored") is False
-        and record.get("gen_ai.request.messages") == []
-        and record.get("gen_ai.response.choices") == []
-    ):
-        return block
-    return None
+    if not isinstance(block, dict) or block.get("content_stored") is not False:
+        return None
+    if "gen_ai.system" in record:
+        empty = (
+            record.get("gen_ai.request.messages") == []
+            and record.get("gen_ai.response.choices") == []
+        )
+    else:
+        empty = record.get("arguments") in (None, {}) and record.get("result") is None
+    return block if empty else None
 
 
 def _withholds_content(record: dict[str, Any]) -> bool:
@@ -570,6 +573,9 @@ def _native_digests(block: dict[str, Any]) -> dict[str, object]:
         return {"key_id": scoped, "digest": digest}
 
     found: dict[str, object] = {"native.withheld": entry(block.get("withheld_digest"))}
+    for name in ("arguments_digest", "result_digest"):  # a tool record's block
+        if name in block:
+            found[f"native.{name}"] = entry(block.get(name))
     for kind in ("messages", "choices"):
         items = block.get(kind)
         for i, item in enumerate(items if isinstance(items, list) else []):
@@ -867,6 +873,23 @@ class DiffEngine:
                     _error_type(a) != _error_type(b)
                 )
                 content = _content_fields(a, b)
+                block_a, block_b = _native_withheld_block(a), _native_withheld_block(b)
+                if block_a is not None or block_b is not None:
+                    # A withheld record holds no values: comparing the raw fields
+                    # would call it unchanged (both empty) or changed (one side
+                    # stored). Only comparable keyed digests say which.
+                    comparable = (
+                        block_a is not None and block_b is not None
+                        and "content_not_comparable" not in content
+                    )
+                    result_changed = comparable and (
+                        (block_a or {}).get("result_digest")
+                        != (block_b or {}).get("result_digest")
+                    )
+                    arguments_changed = comparable and (
+                        (block_a or {}).get("arguments_digest")
+                        != (block_b or {}).get("arguments_digest")
+                    )
                 report.tool_call_pairs.append({
                     **content,
                     "changed": result_changed

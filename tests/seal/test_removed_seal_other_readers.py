@@ -10,8 +10,10 @@ import json
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
 from novafabric.capsule.tree_assembler import CapsuleTreeAssembler
+from novafabric.cli.main import app
 from novafabric.compliance.audit.engine import AuditEngine
 from novafabric.compliance.audit.loader import load_profile
 from novafabric.eval.score_store import ScoreSealBrokenError, score_target, seal_findings
@@ -126,6 +128,27 @@ def test_a_run_tree_reads_a_never_sealed_run_as_before(never_sealed: Path) -> No
     ).root
 
     assert (root.membership_verified, root.status) == (None, "success")
+
+
+def _show_with_unsealed_child(parent: Path) -> str:
+    """``nova run show`` of *parent*, which has one child that was never sealed."""
+    run_id = _member(parent)
+    child = parent.parent / "child"
+    child.mkdir()
+    (child / "capsule.json").write_text(
+        json.dumps({"run_id": "run-child", "parent_run_id": run_id, "capsule_role": "CHILD"})
+    )
+    done = CliRunner().invoke(app, ["run", "show", str(parent)])
+    assert done.exit_code == 0, done.output
+    return done.output
+
+
+def test_a_child_listing_under_it_marks_unsealed_children(removed: Path) -> None:
+    assert "(unsealed)" in _show_with_unsealed_child(removed)
+
+
+def test_a_child_listing_under_a_never_sealed_run_marks_none(never_sealed: Path) -> None:
+    assert "(unsealed)" not in _show_with_unsealed_child(never_sealed)
 
 
 def test_a_safety_case_contests_its_seal_claim(

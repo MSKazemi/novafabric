@@ -5,7 +5,9 @@ The rule is ``nova serve``'s (:mod:`novafabric.serve.stream_guard`): every
 a request to this process changes who may do what. A change made elsewhere (the
 CLI, another worker) is picked up at the next interval. "Still good" means what
 a new request would mean: the whole of :func:`~novafabric.server.auth.verify_token`
-and the route's role.
+and the route's role. Access taken away therefore ends a stream within one interval plus twice
+:data:`_RECHECK_TIMEOUT_S`: the check running at that moment may already have read the old
+state, and the next one, an interval after it, has its own time limit.
 
 The check reads SQLite (API keys, role bindings), so it runs in a worker thread, off the
 event loop that serves every other request, and is given :data:`_RECHECK_TIMEOUT_S` to
@@ -13,8 +15,9 @@ answer: one that does not is a failed check, and ends the stream as a refusal do
 
 A thread cannot be interrupted, so a re-check that timed out keeps running until its read
 returns. These threads are therefore bounded at :data:`_RECHECK_THREADS` and are not taken
-from the pool the sync endpoints use. A re-check that finds all of them busy does not wait: it
-counts as timed out, so a stalled database ends streams instead of piling up threads.
+from the pool the sync endpoints use. A re-check that finds all of them busy waits for one
+inside its own time limit (a write wakes every stream at once), and one that gets none counts as
+timed out, so a stalled database ends streams instead of piling up threads.
 """
 
 from __future__ import annotations
@@ -39,6 +42,8 @@ _READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 _RECHECK_TIMEOUT_S = 5.0
 #: At most this many re-check threads exist at once, running or abandoned.
 _RECHECK_THREADS = 4
+#: How often a re-check that is waiting for a thread looks again.
+_SLOT_POLL_S = 0.01
 #: One slot per thread, taken before it starts and given back by the thread when it ends,
 #: not when the caller stops waiting for it. (A thread pool's limiter is given back on
 #: cancellation, so it would not count an abandoned thread.)
@@ -60,14 +65,18 @@ def _check(request: Request, minimum: Role) -> None:
     asyncio.run(check())
 
 
-class _Busy(Exception):
-    """Every re-check thread is taken: a failed check, without waiting."""
+async def _take_slot() -> None:
+    """Wait for a thread slot without blocking the loop; the caller's time limit ends the wait.
+
+    Polled, not awaited: a slot is given back by a thread, which may outlive the loop it
+    was started from.
+    """
+    while not _slots.acquire(blocking=False):
+        await asyncio.sleep(_SLOT_POLL_S)
 
 
 async def _run_in_thread(request: Request, minimum: Role) -> None:
-    """Run :func:`_check` in a new thread, never waiting for a slot; raise what it raises."""
-    if not _slots.acquire(blocking=False):
-        raise _Busy
+    """Run :func:`_check` in a new thread, which frees the caller's slot; raise what it raises."""
     loop = asyncio.get_running_loop()
     done: asyncio.Future[BaseException | None] = loop.create_future()
 
@@ -102,12 +111,20 @@ def guard_stream(
     """*body*, ended once *request*'s credential would no longer be let in."""
 
     async def still_allowed() -> bool:
+        started = False
+
+        async def check() -> None:
+            nonlocal started
+            await _take_slot()
+            started = True  # no await up to the thread's start, which owns the slot
+            await _run_in_thread(request, minimum)
+
         try:
             # On timeout the thread is left to finish (it cannot be interrupted); the stream
             # does not wait for it.
-            await asyncio.wait_for(_run_in_thread(request, minimum), timeout=_RECHECK_TIMEOUT_S)
-        except (TimeoutError, _Busy) as exc:
-            if isinstance(exc, _Busy):
+            await asyncio.wait_for(check(), timeout=_RECHECK_TIMEOUT_S)
+        except TimeoutError:
+            if not started:
                 logger.warning(
                     "ending a stream: re-check timed out (all %d re-check threads are busy)",
                     _RECHECK_THREADS,

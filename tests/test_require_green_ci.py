@@ -208,6 +208,38 @@ def test_every_job_in_a_release_workflow_needs_the_gate(workflow: str) -> None:
     assert not ungated, f"{workflow}: jobs {ungated} can run before CI is known green"
 
 
+#: Permissions that let a job put something outside the repository's Actions run.
+_PUBLISHING_SCOPES = ("contents", "packages", "id-token", "attestations")
+#: Jobs holding one of them outside the release workflows, and why no release gate applies.
+_NOT_A_RELEASE_CHANNEL = {
+    ("cla.yml", "cla"): "records contributor signatures",
+    ("scorecard.yml", "analysis"): "publishes the repository's Scorecard result",
+    # They add to a release only after its channels were checked (test_verify_release_workflow).
+    ("verify-release.yml", "sign"): "signs assets of an already published release",
+    ("verify-release.yml", "attach"): "attaches those assets to that release",
+}
+
+
+def test_no_job_may_publish_outside_the_gated_release_workflows() -> None:
+    """A new channel must join a release workflow, where every job needs the gate.
+
+    Reads permissions only: a job that publishes with a stored secret and no write scope is
+    not seen here.
+    """
+    holders: set[tuple[str, str]] = set()
+    for path in WORKFLOWS.glob("*.y*ml"):
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        for name, job in doc["jobs"].items():
+            permissions = job.get("permissions", doc.get("permissions"))
+            # Absent or `write-all` means whatever the repository default grants.
+            if not isinstance(permissions, dict) or any(
+                permissions.get(scope) == "write" for scope in _PUBLISHING_SCOPES
+            ):
+                holders.add((path.name, name))
+    outside = {holder for holder in holders if holder[0] not in _RELEASE_WORKFLOWS}
+    assert outside == set(_NOT_A_RELEASE_CHANNEL)
+
+
 def test_the_gate_workflow_runs_the_script_with_read_only_actions_access() -> None:
     doc = yaml.safe_load((WORKFLOWS / "require-green-ci.yml").read_text(encoding="utf-8"))
     on = doc.get("on", doc.get(True))

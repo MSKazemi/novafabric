@@ -18,7 +18,8 @@ const EVENT_STREAM: Record<StreamKey, string> = { model_calls: 'model', tool_cal
  * when the run or the id cannot travel in a link.
  */
 export default function RecordLink({ side, runId, stream, recordId, tabIndex, onOpen }: {
-  side: 'A' | 'B';
+  /** How the view names the run: `A`, `B`, or its number among several. */
+  side: string;
   runId: string;
   stream: StreamKey;
   recordId: string;

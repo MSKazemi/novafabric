@@ -10,6 +10,7 @@ import {
   normalizeToolCall,
 } from '../../lib/traceUtils';
 import { runLabel, shortTs } from '../../lib/runUtils';
+import { isFailedRunStatus } from '../dashboard/tabs/runs/eventModel';
 import { FIELD_EDGE } from '../../lib/fieldClass';
 
 // ─── Error boundary ───────────────────────────────────────────────────────────
@@ -102,6 +103,18 @@ function makeYamlFromManifest(manifest: Record<string, unknown>): string {
     }
   }
   return entries.join('\n');
+}
+
+const OUTCOME_DOT = {
+  success: 'bg-[var(--color-status-success)]',
+  failed: 'bg-[var(--color-status-failure)]',
+  unknown: 'bg-[var(--color-text-faint)]',
+} as const;
+
+/** Success only when the run recorded it: a missing or running status is unknown. */
+function pickerOutcome(r: RunSummary): keyof typeof OUTCOME_DOT {
+  if (isFailedRunStatus(r.status) || (r.exit_code ?? 0) !== 0) return 'failed';
+  return r.status === 'success' ? 'success' : 'unknown';
 }
 
 export default function CapsuleInspector({ capsuleData, onCompareTo }: CapsuleInspectorProps = {}) {
@@ -353,7 +366,7 @@ export default function CapsuleInspector({ capsuleData, onCompareTo }: CapsuleIn
                             onClick={() => { setPickerOpen(false); onCompareTo(runId, r.run_id); }}
                             className="w-full flex items-center gap-2 px-3 py-2 text-xs hover:bg-[var(--color-bg-sunken)] transition-colors text-left"
                           >
-                            <span className={clsx('inline-block w-2 h-2 rounded-full shrink-0', r.exit_code === 0 || r.exit_code === null ? 'bg-[var(--color-status-success)]' : 'bg-[var(--color-status-failure)]')} />
+                            <span role="img" aria-label={`Run outcome: ${pickerOutcome(r)}`} className={clsx('inline-block w-2 h-2 rounded-full shrink-0', OUTCOME_DOT[pickerOutcome(r)])} />
                             <span className="flex-1 truncate font-mono text-[var(--color-text)]">{runLabel(r)}</span>
                             <span className="shrink-0 text-[10px] text-[var(--color-text-faint)]">{shortTs(r.created_at)}</span>
                           </button>

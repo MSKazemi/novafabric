@@ -6,8 +6,9 @@
 #   testbed.sh up      build the images, start the cluster, wait until c1 and c2
 #                      are idle, then copy the checkout and create the venv
 #   testbed.sh sync    copy the checkout to /shared/src and sync /shared/venv
-#   testbed.sh test    sync, prove a job lands on a compute node, then run the
-#                      opt-in live tests and both live_slurm scripts as `nova`
+#   testbed.sh test    sync, prove a job lands on a compute node, run the opt-in
+#                      live tests and both live_slurm scripts as `nova`, then the
+#                      epilog's job-end spool drain (epilog-drain.sh)
 #   testbed.sh down    remove the containers AND the volumes
 #   testbed.sh logs    print every daemon's log
 #   testbed.sh shell   a shell as `nova` on the submit node
@@ -121,11 +122,13 @@ PY
   log "scripts/live_slurm_capture_e2e.py $PARTITION $out"
   as_nova env NOVAFABRIC_AUDIT_LOG_PATH=/tmp/nova-testbed-audit.log \
     "$VENV_PYTHON" scripts/live_slurm_capture_e2e.py "$PARTITION" "$out/e2e"
-  log "PASS: placement check, live tests and both live_slurm scripts"
+  log "the Slurm epilog's job-end spool drain (epilog-drain.sh)"
+  bash "$HERE/epilog-drain.sh"
+  log "PASS: placement check, live tests, both live_slurm scripts and the epilog drain"
 }
 
 cmd_down() {
-  compose down --volumes --remove-orphans
+  compose --profile epilog down --volumes --remove-orphans
 }
 
 case "${1:-}" in

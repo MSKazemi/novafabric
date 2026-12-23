@@ -47,6 +47,7 @@ from novafabric.capsule._manifest_write import (
     ManifestWriteError,
     write_capsule_manifest,
 )
+from novafabric.cli._sealed_output import check_chosen_output
 from novafabric.cli.hitl import CapsuleLoadError, Manifest, read_manifest
 from novafabric.compliance.export._seal_guard import StrictCoverageError, refuse_uncovered
 from novafabric.hitl._records import AccountabilityRecordError
@@ -425,6 +426,8 @@ def consent_attest(
     if output is None and not is_safe_path_segment(run_id):
         raise _fail("the capsule's run_id cannot be used as a file name; pass --output <file>")
     dest = output or Path(f"{run_id}.consent.intoto.json")
+    if output is None:  # a named --output is checked for every command
+        check_chosen_output(dest)
     try:
         dest.write_text(json.dumps(envelope, sort_keys=True, indent=2) + "\n", encoding="utf-8")
     except OSError as exc:

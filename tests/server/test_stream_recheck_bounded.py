@@ -212,6 +212,67 @@ def test_a_good_credential_keeps_the_stream_open(monkeypatch: pytest.MonkeyPatch
     assert asyncio.run(scenario()) == 30
 
 
+def test_more_streams_than_threads_stay_open_when_all_recheck_at_once(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A write wakes every stream together. With a healthy store they queue; none is ended."""
+    limit = 2
+    monkeypatch.setattr(stream_recheck, "_RECHECK_THREADS", limit)
+    monkeypatch.setattr(stream_recheck, "_slots", threading.BoundedSemaphore(limit))
+
+    async def quick(_request: object) -> object:
+        time.sleep(0.05)
+        return SimpleNamespace(roles=["admin"])
+
+    monkeypatch.setattr(stream_recheck, "verify_token", quick)
+    monkeypatch.setattr(stream_recheck, "check_role", lambda *_a: None)
+
+    async def scenario() -> list[bool]:
+        return list(await asyncio.gather(*(_still_allowed(_request()) for _ in range(10))))
+
+    with caplog.at_level(logging.WARNING, logger=stream_recheck.logger.name):
+        results = asyncio.run(scenario())
+    assert results == [True] * 10
+    assert not caplog.records, caplog.text
+
+
+@pytest.mark.parametrize("next_check", ["answers", "hangs"])
+def test_a_revocation_ends_the_stream_within_the_documented_bound(
+    monkeypatch: pytest.MonkeyPatch, next_check: str
+) -> None:
+    """The bound is one interval plus twice the time limit.
+
+    The worst case: access is taken away just after a slow check has read it, so that check
+    still passes, and the one an interval later is the first to see the change.
+    """
+    limit_s = 0.5
+    monkeypatch.setattr(stream_recheck, "_RECHECK_TIMEOUT_S", limit_s)
+    revoked = threading.Event()
+    revoked_at: list[float] = []
+
+    async def reads_then_dawdles(_request: object) -> object:
+        if revoked.is_set():
+            time.sleep(0.4 if next_check == "answers" else 1.5)
+            if next_check == "answers":
+                raise PermissionError("revoked")
+        else:
+            revoked.set()  # taken away right after this check's read
+            revoked_at.append(time.monotonic())
+            time.sleep(0.4)
+        return SimpleNamespace(roles=["admin"])
+
+    monkeypatch.setattr(stream_recheck, "verify_token", reads_then_dawdles)
+    monkeypatch.setattr(stream_recheck, "check_role", lambda *_a: None)
+
+    async def scenario() -> float:
+        await _consume(_request())
+        return time.monotonic()
+
+    ended_at = asyncio.run(scenario())
+    bound = RECHECK_S + 2 * limit_s
+    assert ended_at - revoked_at[0] < bound + 0.3  # 0.3 s: scheduling on a loaded runner
+
+
 async def _still_allowed(request: Any) -> bool:
     """Run one re-check, as the guard does: ``guard_stream`` builds the closure."""
     captured: list[Any] = []

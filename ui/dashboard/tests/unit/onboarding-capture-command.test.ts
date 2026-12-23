@@ -2,7 +2,8 @@
  * #265 — the onboarding command builder emits only real `nova capture` flags, quotes every
  * value, and refuses shell syntax instead of silently changing what the user typed.
  */
-import { splitCommandLine } from '@/lib/shell';
+import { execFileSync } from 'node:child_process';
+import { shellQuote, splitCommandLine } from '@/lib/shell';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -114,6 +115,25 @@ describe('buildCaptureCommand', () => {
     for (const p of WORKLOAD_PRESETS.filter((x) => x.commandLine)) {
       expect(buildCaptureCommand({ commandLine: p.commandLine, level: 'standard' }).ok, p.id).toBe(true);
     }
+  });
+});
+
+describe('what a real shell reads back', () => {
+  const HOSTILE = [
+    '', ' ', 'a b', "it's", "''", '"q"', '$HOME', '$(id)', '`id`', 'a;b|c&d', '<>()', '*?[a]{b,c}',
+    '~', '~/x', '#c', '!x', '=ls', 'a=b', '-n', '--', '\\', 'a\tb', 'caf\u00e9 \u2603', '%1', '^x', 'x:~/y',
+  ];
+
+  it('passes every argument through bash unchanged', () => {
+    const script = `printf '%s\\0' ${HOSTILE.map(shellQuote).join(' ')}`;
+    const out = execFileSync('bash', ['--norc', '--noprofile', '-c', script], { encoding: 'utf8' });
+    expect(out.split('\0').slice(0, -1)).toEqual(HOSTILE);
+  });
+
+  // zsh replaces an unquoted leading `=name` with the path of that command.
+  it('quotes a word that starts with =, which zsh would expand', () => {
+    const r = buildCaptureCommand({ commandLine: "python agent.py '=ls' a=b", level: 'standard' });
+    expect(r.ok && r.command).toBe("nova capture -- python agent.py '=ls' a=b");
   });
 });
 

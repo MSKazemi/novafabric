@@ -55,6 +55,7 @@ from novafabric.adapters._streaming import (
     guard_iterator,
 )
 from novafabric.capture import _tool_codec as codec
+from novafabric.capture._content_policy import allows_unkeyed_digests
 from novafabric.capture._locks import CaptureLock
 from novafabric.capture._ulid import new_span_id, new_ulid
 from novafabric.capture.hooks._fail_open import TOOL_CALLS_STREAM, fail_open
@@ -290,6 +291,7 @@ def _record_step(
     end = getattr(timing, "end_time", None) or time.time()
     error = getattr(step, "error", None)
     attrs: dict[str, Any] = {"agent": agent_label, "step_type": kind, "managed_agent": managed}
+    digests = allows_unkeyed_digests(cap.writer)
     if state.nested_run:
         attrs["nested_run"] = True
     number = getattr(step, "step_number", None)
@@ -300,7 +302,7 @@ def _record_step(
         attrs["tool_call_count"] = len(tool_calls)
         attrs["is_final_answer"] = bool(getattr(step, "is_final_answer", False))
         observations = getattr(step, "observations", None)
-        if observations:
+        if observations and digests:
             attrs["observations_digest"] = _digest(observations)
     # smolagents finalises a step even when generation raised, and then leaves `error` unset
     # (it re-raises AgentGenerationError). An action step with no model output, no tool call
@@ -325,7 +327,8 @@ def _record_step(
     if kind == "final_answer":
         output = getattr(step, "output", None)
         attrs["output_type"] = type(output).__name__
-        attrs["output_digest"] = _digest(output)
+        if digests:
+            attrs["output_digest"] = _digest(output)
 
     span_id = new_span_id()
     started = _iso(start if isinstance(start, (int, float)) else end)

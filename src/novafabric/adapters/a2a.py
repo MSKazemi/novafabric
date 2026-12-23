@@ -31,6 +31,7 @@ import yaml
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
 from novafabric._paths import current_dir, recorded_working_directory
 from novafabric.capture import _tool_codec as codec
+from novafabric.capture._content_policy import allows_unkeyed_digests
 from novafabric.capture.env import capture_environment, host_info
 from novafabric.capture.finalize import finalize_in_process_capsule
 from novafabric.capture.hooks._lifecycle import finaliser_safe
@@ -101,11 +102,14 @@ def _content(writer: Any, key: str, value: Any) -> dict[str, Any]:
 
     At a payload level ``{key: value}``. Below it ``{key}_digest``, taken as the tool
     records take theirs (over the secret-redacted value; none over the size cap).
-    ``key`` itself is then absent, so a digest cannot be read as the content.
+    ``key`` itself is then absent, so a digest cannot be read as the content. The digest
+    is unkeyed, so a run under a content policy gets neither.
     """
     plain = _jsonable(value)
     if _payloads_enabled(writer):
         return {key: plain}
+    if not allows_unkeyed_digests(writer):
+        return {}
     digest = codec.encode_result(plain, keep_value=False).digest
     return {f"{key}_digest": digest} if digest else {}
 

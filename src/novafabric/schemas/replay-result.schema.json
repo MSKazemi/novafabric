@@ -668,7 +668,7 @@
             ]
           },
           "errors": {
-            "type": "array"
+            "type": "array", "description": "Each error is {target, path, message, keyword}. Below capture level forensic/air_gapped, message, which quotes the value, is (withheld), content_withheld is true and message_digest ({alg, key_id, digest}) holds its keyed digest, or digest_unavailable says why there is none."
           }
         }
       },
@@ -726,7 +726,7 @@
             "properties": {
               "name": {
                 "type": "string",
-                "description": "exit_code, stdout_normalized_sha256, stdout_sha256, stderr_sha256, file_effects, file_writes_not_recorded, model_call_sequence, tool_call_sequence, divergence, live_calls, tool_result_echo, model_request_content, observation, outcome_evidence, stream_bytes (only when a streamed call was served); more may be added."
+                "description": "exit_code, stdout_normalized_sha256, stdout_sha256, stderr_sha256, file_effects, file_writes_not_recorded, model_call_sequence, tool_call_sequence, divergence, live_calls, tool_result_echo, model_request_content, observation, outcome_evidence, stream_bytes (only when a streamed call was served), undeclared_tool_calls (advisory; only when a served model reply asked for a function the capsule holds no result for); more may be added."
               },
               "equal": {
                 "type": [
@@ -743,17 +743,19 @@
               },
               "uncompared_files": {"type": "integer", "minimum": 1, "description": "file_effects only, additive: how many recorded file effects were not compared."},
               "finding": {"type": "string", "enum": ["matched", "no_file_effects", "differs", "not_observed"], "description": "file_effects only, additive: matched -- every recorded file effect was compared and matches; no_file_effects -- the complete record lists none; differs; not_observed -- the observation of either run is missing or incomplete (equal is null, the verdict not_compared)."},
-              "excluded": {"type": "array", "description": "file_effects only, additive: paths left out of the comparison, each with the rule that excluded it. Nothing is excluded for its name or for having been deleted.", "items": {"type": "object", "required": ["path", "rule"], "properties": {"path": {"type": "string"}, "rule": {"type": "string", "enum": ["moved_to_compared_file", "stdlib_tempdir_probe", "import_bytecode_cache", "kernel_or_device_interface"]}, "to": {"type": "string"}}}},
+              "excluded": {"type": "array", "description": "file_effects only, additive: paths left out of the comparison, each with the rule that excluded it. Nothing is excluded for its name or for having been deleted. Below capture level forensic/air_gapped, path and to are (withheld) and path_digest and to_digest ({alg, key_id, digest}) hold keyed digests, or digest_unavailable says why there is none.", "items": {"type": "object", "required": ["path", "rule"], "properties": {"path": {"type": "string"}, "rule": {"type": "string", "enum": ["moved_to_compared_file", "stdlib_tempdir_probe", "import_bytecode_cache", "kernel_or_device_interface"]}, "to": {"type": "string"}}}},
               "note": {
                 "type": "string"
               },
+              "uncompared": {"type": "array", "description": "file_effects, additive: only where file names are withheld -- the files the note counts as not compared, each {reason, path: (withheld), path_digest: {alg, key_id, digest}} or digest_unavailable. At most the first 5 per reason.", "items": {"type": "object"}},
+              "content_withheld": {"type": "boolean", "description": "file_effects and file_writes_not_recorded, additive: true -- the file names are withheld at this capture level (note, differences and excluded name no file). equal keeps its meaning: it was decided on the real files."},
               "normalizer": {
                 "type": "string",
                 "description": "The rule set this check's values went through (stdout_normalized_sha256 only)."
               },
               "differences": {
                 "type": "array",
-                "description": "file_effects: files whose state after the replay differs from the recorded end state (a moved file the replay left at its old name has recorded: absent (moved away)); file_writes_not_recorded: files only the replay wrote (recorded: not written) or removed (replayed: removed). First 50. A state is a sha256:<hex> digest or absent, not_regular, too_large(<n> bytes), unreadable.",
+                "description": "file_effects: files whose state after the replay differs from the recorded end state (a moved file the replay left at its old name has recorded: absent (moved away)); file_writes_not_recorded: files only the replay wrote (recorded: not written) or removed (replayed: removed). First 50. A state is a sha256:<hex> digest or absent, not_regular, too_large(<n> bytes), unreadable. Below capture level forensic/air_gapped, path is (withheld) and path_digest ({alg, key_id, digest}) holds its keyed digest, or digest_unavailable says why there is none.",
                 "items": {
                   "type": "object",
                   "required": [

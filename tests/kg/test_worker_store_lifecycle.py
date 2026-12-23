@@ -150,3 +150,36 @@ def test_the_worker_reuses_a_filled_store_round_after_round(tmp_path: Path) -> N
     # What the first and the last round wrote is still readable.
     for agent in ("a0-0", f"a{_ROUNDS - 1}-{_AGENTS - 1}"):
         assert kg.call(store_path, "agent_edges", {"agent_id": agent})["models"], agent
+
+
+# ── temporary graph queries ──────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("op", "args", "expected"),
+    [
+        ("attack_path", {"source_id": "s", "target_id": "t"}, 1),
+        ("attack_path", {"source_id": "t", "target_id": "s"}, None),
+        ("blast_radius", {"node_id": "s", "upstream": False}, [("t", "tool", "b")]),
+        ("blast_radius", {"node_id": "t", "upstream": True}, [("s", "run", "a")]),
+    ],
+)
+def test_a_graph_query_answers_from_the_edges_it_was_sent(
+    tmp_path: Path, op: str, args: dict[str, Any], expected: Any
+) -> None:
+    pytest.importorskip("kuzu")
+    edge = {
+        "edge_type": "executes",
+        "source": {"node_id": "s", "kind": "run", "ref": "a"},
+        "target": {"node_id": "t", "kind": "tool", "ref": "b"},
+    }
+    sent: list[dict[str, Any]] = []
+    channel: Any = types.SimpleNamespace(send=sent.append)
+    request = {
+        "path": str(tmp_path / "g.kuzu"),
+        "op": op,
+        "args": {**args, "edges": [edge], "max_depth": 6},
+    }
+    worker._serve(request, channel, threading.Event())
+    assert [message["type"] for message in sent] == ["closing", "result"]
+    assert sent[-1]["value"] == expected

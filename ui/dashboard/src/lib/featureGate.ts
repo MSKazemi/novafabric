@@ -411,6 +411,10 @@ export const FEATURE_CAPABILITY = {
     cli: 'nova redaction-xray --capsule CAPSULE_DIR',
   },
   replayWorkspace: { capability: 'replay_workspace', feature: 'Replay workspace' },
+  // Panels inside another view that read their own route. No `nova` command
+  // prints either of them.
+  runAggregates: { capability: 'analytics', feature: 'Run aggregates' },
+  homeEvidence: { capability: 'evidence', feature: 'Evidence bundle counts' },
   backupStatus: { capability: 'backup_status', feature: 'Backup status' },
   // POST /api/query takes the same query document as `nova query --query-file`.
   queryPanel: { capability: 'query', feature: 'Query panel', cli: 'nova query --query-file QUERY_FILE' },

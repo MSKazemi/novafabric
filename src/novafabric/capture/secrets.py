@@ -1395,8 +1395,9 @@ def merge_scan_results(
     return recompute_chain_hash(proof)
 
 
-#: Rules that know a key only by its length and alphabet. A signature is random base64
-#: that they match by chance, so a thinking block's and a DSSE envelope's are exempt.
+#: Rules that know a key only by its length and alphabet. A signature or a digest is random
+#: text that they match, so a thinking block's and a DSSE envelope's signature and a
+#: CycloneDX hash are exempt.
 _SHAPE_ONLY_IDS = frozenset(str(r["id"]) for r in _RULES if r.get("shape_only"))
 
 

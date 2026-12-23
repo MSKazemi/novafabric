@@ -11,6 +11,27 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+### Changed
+
+- **Development and CI dependency updates.** `langchain-core` 1.9.5, `langgraph` 1.3.5 and
+  `github/codeql-action` 4.39.7. In the development group `meteorjson` replaces `orjson`, so the four
+  `orjson` audit waivers are removed.
+- The browser gate now fails when the dashboard makes many more requests than measured: on the
+  Home boot, on any tab, or when loading more runs.
+
+### Fixed
+
+- **The HPC guide now says how to give the Slurm epilog its drain settings (experimental).** Slurm
+  passes the epilog none of the forwarder's variables, so an epilog installed as the guide described
+  kept every spool and forwarded nothing. [`deploy/hpc/README.md`](deploy/hpc/README.md) has the
+  root-owned wrapper to install, and states that a job cannot itself write the spool the prolog
+  creates. The SLURM test bed now checks the job-end drain on a real `slurmd`.
+
+### Documentation
+
+- The install and AWS EC2 pages say that the daily release check attaches the Compose bundle, not
+  the publication of the release, so the newest release may not carry it for up to a day or so.
+
 ## [0.122.0] - 2026-12-24
 
 A security and correctness minor release with behaviour changes; **read the upgrade notes.** The secret

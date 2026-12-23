@@ -188,6 +188,6 @@ test(`the run picker on a ${STORE_RUNS.toLocaleString('en-US')}-run store holds 
   console.log(`diff-picker ${body}`);
 
   // Twenty recent runs and eight suggestions, however many runs the server has.
-  await expect(page.getByRole('button', { name: 'A', exact: true })).toHaveCount(20);
+  await expect(page.getByRole('button', { name: /^A: use / })).toHaveCount(20);
   expect(elements, 'mounted elements').toBeLessThanOrEqual(BASE_ELEMENTS);
 });

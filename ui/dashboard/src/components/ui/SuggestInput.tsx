@@ -17,6 +17,13 @@ interface SuggestInputProps extends Omit<React.InputHTMLAttributes<HTMLInputElem
 export function SuggestInput({ value, onChange, suggestions, onEnter, className, ...rest }: SuggestInputProps) {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  // Focus goes back to the field, whose onFocus would reopen the list: close after.
+  const close = () => {
+    inputRef.current?.focus();
+    setOpen(false);
+  };
 
   useEffect(() => {
     function handler(e: MouseEvent) {
@@ -32,9 +39,15 @@ export function SuggestInput({ value, onChange, suggestions, onEnter, className,
     : suggestions.slice(0, 8);
 
   return (
-    <div ref={wrapRef} className="relative">
+    <div
+      ref={wrapRef}
+      className="relative"
+      // Focus left the field and its list: an open list would cover what comes next.
+      onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOpen(false); }}
+    >
       <input
         {...rest}
+        ref={inputRef}
         type="text"
         value={value}
         onChange={e => { onChange(e.target.value); setOpen(true); }}
@@ -46,12 +59,18 @@ export function SuggestInput({ value, onChange, suggestions, onEnter, className,
         className={className}
       />
       {open && filtered.length > 0 && (
-        <ul className="absolute z-50 left-0 right-0 top-full mt-0.5 rounded border border-[var(--color-border)] bg-[var(--color-bg-raised)] shadow-lg max-h-48 overflow-y-auto">
+        <ul
+          aria-label="Suggestions"
+          onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); close(); } }}
+          className="absolute z-50 left-0 right-0 top-full mt-0.5 rounded border border-[var(--color-border)] bg-[var(--color-bg-raised)] shadow-lg max-h-48 overflow-y-auto">
           {filtered.map(s => (
             <li key={s}>
               <button
                 type="button"
-                onMouseDown={e => { e.preventDefault(); onChange(s); setOpen(false); }}
+                // Keeps focus in the field on a pointer press; the choice itself is a
+                // click, so Enter and Space make it too.
+                onMouseDown={e => e.preventDefault()}
+                onClick={() => { onChange(s); close(); }}
                 className="w-full text-left px-2.5 py-1.5 font-mono text-xs text-[var(--color-text)] hover:bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] truncate"
               >
                 {s}

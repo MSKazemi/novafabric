@@ -80,13 +80,13 @@ with client.messages.stream(
 
 
 @pytest.mark.parametrize("marker", ["stored", "only-named-as-withheld", "old-skeleton"])
-def test_permissive_replay_of_a_withheld_messages_stream_call_sends_nothing(
+def test_permissive_replay_of_a_withheld_messages_stream_call_is_refused(
     env: dict[str, Path], monkeypatch: pytest.MonkeyPatch, server: _Server, tmp_path: Path,
     marker: str,
 ) -> None:
     """``only-named-as-withheld`` is a capsule minimized without the helper marker:
     its content block still names the extension it dropped. ``old-skeleton`` names
-    nothing at all; its call may go live and must be counted as live."""
+    nothing at all. None of the three is run, so none can send a request."""
     pytest.importorskip("anthropic")
     from replay.fidelity.test_fidelity_stream_chunks import _messages_events
 
@@ -125,17 +125,14 @@ def test_permissive_replay_of_a_withheld_messages_stream_call_sends_nothing(
         app, ["replay", str(capsule), "-o", str(env["replays"]), "--permissive"]
     )
 
-    live = _result(env)["replay_contract"]["model_calls_live"]
-    if marker == "old-skeleton":
-        # Nothing in the record says which helper made the call, so replay passes it
-        # through: --permissive may call live, but the report must say so.
-        assert live == server.hits - 1, f"a live call went unreported: {replay.output}"
-        assert live == 1
-        assert "[intercepted, not served (no network)]" not in dry.output
-        return
+    assert replay.exit_code == 1, replay.output
+    assert _result(env)["error"]["type"] == "ReplayContentWithheld"
     assert server.hits == 1, f"the replay sent a request: {replay.output}"
-    assert live == 0
-    assert "[intercepted, not served (no network)] model call (anthropic, " in dry.output
+    assert dry.exit_code == 1, dry.output
+    intercepted = "[intercepted, not served (no network)] model call (anthropic, " in dry.output
+    # Nothing in an old skeleton says which helper made the call, so the dry run
+    # does not claim it would have been intercepted.
+    assert intercepted is (marker != "old-skeleton"), dry.output
 
 
 @pytest.mark.parametrize("projection", ["works", "fails"])
@@ -186,23 +183,24 @@ def test_dry_run_says_the_withheld_call_is_intercepted_not_live(
 ) -> None:
     capsule = _minimized_capsule(env, monkeypatch, server, tmp_path)
     line = "[intercepted, not served (no network)] model call (openai, "
-    for flags, exit_code in (([], 1), (["--permissive"], 0)):
+    for flags in ([], ["--permissive"]):
         result = runner.invoke(
             app, ["replay", str(capsule), "-o", str(env["replays"]), "--dry-run", *flags]
         )
-        assert result.exit_code == exit_code, result.output
+        assert result.exit_code == 1, result.output
         assert line in result.output
         assert "[LIVE] model call" not in result.output
-        assert "its content was withheld" in result.output
+        said = "does not store the content of 1 model call(s)" if flags else (
+            "its content was withheld"
+        )
+        assert said in " ".join(result.output.split())
     assert server.hits == 1, "only the capture reached the server"
 
 
-def test_permissive_replay_of_a_withheld_streamed_call_is_not_faithful(
+def test_permissive_replay_of_a_withheld_streamed_call_is_refused(
     env: dict[str, Path], monkeypatch: pytest.MonkeyPatch, server: _Server, tmp_path: Path
 ) -> None:
-    """The call is intercepted, nothing is served for it, nothing runs live and the
-    divergence says the content was withheld. The workload gets an empty stream and
-    exits 1."""
+    """``--permissive`` does not lift it: nothing is run, nothing is called faithful."""
     capsule = _minimized_capsule(env, monkeypatch, server, tmp_path)
     result = runner.invoke(
         app,
@@ -215,26 +213,14 @@ def test_permissive_replay_of_a_withheld_streamed_call_is_not_faithful(
             "--require-faithful",
         ],
     )
-    assert result.exit_code != 0, result.output
+    assert result.exit_code == 1, result.output
     doc = _result(env)
+    assert doc["status"] == "aborted"
+    assert doc["error"]["type"] == "ReplayContentWithheld"
     assert doc["model_calls_not_servable"] == 1
-    fidelity = doc["fidelity"]
-    assert fidelity["verdict"] != "faithful", fidelity
-    checks = {c["name"]: c for c in fidelity["checks"]}
-    assert checks["live_calls"]["equal"] is False
-    assert checks["divergence"]["equal"] is False
-    assert "stream_bytes" not in checks, "no stream was served from the capsule"
-    divergences = {d["kind"]: d["message"] for d in doc["replay_contract"]["divergences"]}
-    assert set(divergences) >= {"model_surface_not_servable", "model_queue_exhausted"}
-    assert doc["status"] == "failure" and doc["exit_code"] == 1, doc
-    assert doc["replay_contract"]["model_calls_live"] == 0
-    assert server.hits == 1, "the replay served nothing from the live server"
-    message = divergences["model_surface_not_servable"]
-    assert "not served from the capsule" in message
-    assert "its content was withheld" in message
-    assert "no model call was counted live in this replay" in message
-    assert "ran live" not in message
-    assert "its content was withheld" in " ".join(result.output.split())
+    assert doc["fidelity"]["verdict"] != "faithful", doc["fidelity"]
+    assert server.hits == 1, "only the capture reached the server"
+    assert "does not store the content of 1 model call(s)" in " ".join(result.output.split())
 
 
 def _record(*, choices: list[Any], block: bool) -> dict[str, Any]:

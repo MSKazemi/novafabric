@@ -9,32 +9,36 @@
  * its rules are unit-tested without a browser in
  * `tests/unit/network-requests.test.ts`.
  *
- * Counts only, no wall-clock times. The number of requests and API calls per
- * scenario is attached to each test as `network-requests` and printed to the
- * log, but it has NO budget yet: a request budget needs a measured baseline on
- * the CI runner first (NOT_RUN, see docs/dashboard.md). The server is mocked
- * with route interception, so these counts say nothing about a real server.
+ * It also budgets how many requests three scenarios make, so a duplicate
+ * fetch, a fetch per row or a new poll on load fails the gate: the Home boot,
+ * one page load of each tab, and "Load more" on the Runs list. Counts only, no
+ * wall-clock times; budgets in `ui/dashboard/browser-budget.json` (`network`).
+ * The server is mocked with route interception, so these counts say nothing
+ * about a real server. The run stream's requests are left out of the budgeted
+ * counts: the mock serves no stream, so the dashboard retries it on a backoff
+ * and their number depends on how long the test takes
+ * (run-stream-backoff.spec.ts covers the backoff).
  */
-import { test, expect, type Page, type TestInfo } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { gotoDashboard, mockApi } from './fixtures/dashboard';
 import { DASHBOARD_TAB_IDS, watchNetwork, type NetworkLog } from './fixtures/network';
-import { BROWSER_BUDGET, localeNumber, routeRunSearch } from './fixtures/scale';
+import { BROWSER_BUDGET, localeNumber, reportAndCheck, routeRunSearch } from './fixtures/scale';
 
-const { fixture } = BROWSER_BUDGET;
+const { fixture, budget } = BROWSER_BUDGET;
 /** "Load more" clicks in the paging scenario. */
 const LOAD_MORE_CLICKS = 4;
 
 test.skip(({ browserName }) => browserName !== 'chromium', 'blocks and counts requests through Chromium routing');
 
-/** Attach the counts (and print them), without any budget. */
-async function report(testInfo: TestInfo, scenario: string, log: NetworkLog): Promise<void> {
-  const body = JSON.stringify(
-    { test: testInfo.titlePath.join(' › '), scenario, budget: 'NOT_RUN: no baseline yet', ...log.summary() },
-    null,
-    2,
-  );
-  await testInfo.attach('network-requests', { body, contentType: 'application/json' });
-  console.log(`network-requests ${body}`);
+const STREAM_PATHS = ['/api/stream-ticket', '/api/runs/stream'];
+
+/** Count the run stream's requests, which the budgets leave out (see above). */
+function watchStream(page: Page): { count: number } {
+  const stream = { count: 0 };
+  page.on('request', (request) => {
+    if (STREAM_PATHS.includes(new URL(request.url()).pathname)) stream.count += 1;
+  });
+  return stream;
 }
 
 /** Wait until the page has made no request for a moment, so lazy chunks are counted. */
@@ -44,20 +48,36 @@ test('boot and every tab make no request outside the app origin', async ({ page,
   test.setTimeout(180_000);
   const log = await watchNetwork(page, new URL(baseURL!).origin);
   await mockApi(page);
+  const stream = watchStream(page);
 
   await gotoDashboard(page, 'tab=home');
   await quiet(page);
-  expect(log.summary().app, 'the boot made no same-origin request, so nothing was measured').toBeGreaterThan(0);
-  expect(log.summary().api, 'the boot made no API call, so the mocked server was never reached').toBeGreaterThan(0);
+  const boot = log.summary();
+  const bootStream = stream.count;
+  expect(boot.app, 'the boot made no same-origin request, so nothing was measured').toBeGreaterThan(0);
+  expect(boot.api, 'the boot made no API call, so the mocked server was never reached').toBeGreaterThan(0);
+  expect(boot.external, 'during the boot').toEqual([]);
 
+  const perTab: Record<string, number> = {};
   for (const tab of DASHBOARD_TAB_IDS) {
+    log.reset();
+    stream.count = 0;
     await gotoDashboard(page, `tab=${tab}`);
     await quiet(page);
     expect(log.summary().external, `after opening the ${tab} tab`).toEqual([]);
+    perTab[tab] = log.summary().api - stream.count;
   }
 
-  await report(testInfo, `boot + ${DASHBOARD_TAB_IDS.length} tabs, one page load each`, log);
-  expect(log.summary().external).toEqual([]);
+  // Named per tab in the log, so a sweep over budget says which tab grew.
+  console.log(`network-requests API calls per tab ${JSON.stringify(perTab)}`);
+  const calls = Object.values(perTab);
+  const b = budget.network;
+  await reportAndCheck(testInfo, [
+    { metric: 'network.bootApiCalls', value: boot.api - bootStream, budget: b.bootApiCalls, unit: 'requests' },
+    { metric: 'network.bootAppRequests', value: boot.app - bootStream, budget: b.bootAppRequests, unit: 'requests' },
+    { metric: 'network.maxApiCallsPerTab', value: Math.max(...calls), budget: b.maxApiCallsPerTab, unit: 'requests' },
+    { metric: 'network.allTabsApiCalls', value: calls.reduce((x, y) => x + y, 0), budget: b.allTabsApiCalls, unit: 'requests' },
+  ]);
 });
 
 test(`paging through ${fixture.serverRunTotal.toLocaleString('en-US')} runs makes no request outside the app origin`, async ({ page, baseURL }, testInfo) => {
@@ -65,9 +85,13 @@ test(`paging through ${fixture.serverRunTotal.toLocaleString('en-US')} runs make
   const log = await watchNetwork(page, new URL(baseURL!).origin);
   await mockApi(page);
   await routeRunSearch(page, fixture.serverRunTotal, fixture.runPageSize);
+  const stream = watchStream(page);
 
   await gotoDashboard(page, 'tab=runs');
   await expect(page.getByRole('checkbox', { name: 'Select run run-000000 for comparison' })).toBeVisible();
+  await quiet(page);
+  log.reset();
+  stream.count = 0;
   const loadMore = page.getByRole('button', { name: 'Load more' });
   let shown = fixture.runPageSize;
   for (let i = 0; i < LOAD_MORE_CLICKS; i++) {
@@ -79,9 +103,16 @@ test(`paging through ${fixture.serverRunTotal.toLocaleString('en-US')} runs make
   }
   await quiet(page);
 
-  await report(testInfo, `Runs list, first page and ${LOAD_MORE_CLICKS} Load more clicks`, log);
-  expect(log.summary().api, 'the list made no API call').toBeGreaterThan(0);
+  expect(log.summary().api, 'Load more made no API call').toBeGreaterThanOrEqual(LOAD_MORE_CLICKS);
   expect(log.summary().external).toEqual([]);
+  await reportAndCheck(testInfo, [
+    {
+      metric: 'network.loadMoreApiCalls',
+      value: log.summary().api - stream.count,
+      budget: budget.network.loadMoreApiCalls,
+      unit: 'requests',
+    },
+  ]);
 });
 
 test('control: a request to another origin is counted and blocked', async ({ page, baseURL }) => {

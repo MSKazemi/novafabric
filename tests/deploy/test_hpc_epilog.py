@@ -307,3 +307,17 @@ def test_without_the_forwarder_the_drain_is_skipped_and_logged(
 ) -> None:
     assert _run(node, shell).returncode == 0
     assert "was not drained (kept)" in _log(node)
+
+
+def test_a_hung_drain_is_killed_by_the_wall_clock_and_keeps_the_spool(
+    node: dict[str, Path], shell: list[str]
+) -> None:
+    fwd = node["bin"] / "novafabric-spool-forwarder"
+    fwd.write_text("#!/bin/sh\nexec sleep 30\n")  # ignores its own --drain-timeout
+    fwd.chmod(0o755)
+    started = time.monotonic()
+    result = _run(node, shell, NOVAFABRIC_EPILOG_DRAIN_TIMEOUT="1")
+    assert result.returncode == 0
+    assert time.monotonic() - started < 20  # killed at the drain timeout + 10 s
+    assert "spool drain gave up after 1 s" in _log(node)
+    assert (node["spool"] / "4242").is_dir()

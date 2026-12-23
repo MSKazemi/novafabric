@@ -57,6 +57,15 @@ ARGUMENTS_DIGEST_EXT = "io.novafabric.arguments_digest"
 CODEC_JSON = "json-v1"
 CODEC_NOT_SERVABLE = "not-servable"
 
+#: Block a content policy adds to a record (``capture/_content_projection`` and
+#: ``capture/_tool_content_projection``, internal and experimental).
+CONTENT_EXT = "io.novafabric.content"
+#: Why a withheld tool record is never served; also what replay says about it.
+WITHHELD_TOOL_REASON = (
+    "the content of this tool call is withheld in this capsule, so there is no "
+    "recorded answer to serve"
+)
+
 #: Env var for the result size cap (ADR-0306 D9; default 1 MiB, open question 6).
 RESULT_MAX_BYTES_ENV = "NOVAFABRIC_TOOL_RESULT_MAX_BYTES"
 DEFAULT_RESULT_MAX_BYTES = 1024 * 1024
@@ -72,6 +81,20 @@ MUTATION_CLASSES: tuple[str, ...] = (
     "external-side-effect",
     "unknown",
 )
+
+
+def is_withheld_tool_record(record: Any) -> bool:
+    """Whether *record* is a tool call that a content policy stored without its content."""
+    if not isinstance(record, dict) or "tool_name" not in record:
+        return False
+    extensions = record.get("extensions")
+    block = extensions.get(CONTENT_EXT) if isinstance(extensions, dict) else None
+    return (
+        isinstance(block, dict)
+        and block.get("content_stored") is False
+        and record.get("arguments") == {}
+        and record.get("result") is None
+    )
 
 
 class NotJSONRepresentable(ValueError):

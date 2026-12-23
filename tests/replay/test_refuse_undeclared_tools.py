@@ -178,6 +178,46 @@ def test_an_undeclared_function_runs_live_without_the_flag(undeclared: Env) -> N
     assert result.exit_code == 0, result.output
 
 
+def _undeclared_check(replay: dict[str, Any]) -> list[dict[str, Any]]:
+    return [c for c in replay["fidelity"]["checks"] if c["name"] == "undeclared_tool_calls"]
+
+
+def test_a_replay_of_an_undeclared_function_says_so(undeclared: Env) -> None:
+    """Without the flag the function still runs live, and the result says so. The check
+    is advisory: the verdict and exit codes are what they were."""
+    undeclared.capture()
+
+    result, replay, _ = undeclared.replay("--require-faithful")
+
+    (check,) = _undeclared_check(replay)
+    assert check["equal"] is None  # whether it ran cannot be observed, so never "equal"
+    assert check["advisory"] is True
+    assert check["replayed"] == ["get_weather"]
+    assert "it ran live" in check["note"]
+    assert "warning: a served model reply asks for 'get_weather'" in " ".join(
+        result.output.split()
+    )
+    assert replay["fidelity"]["verdict"] == "faithful", replay["fidelity"]
+    assert result.exit_code == 0, result.output
+
+
+def test_a_refused_function_is_not_reported_as_having_run(undeclared: Env) -> None:
+    undeclared.capture()
+
+    _, replay, _ = undeclared.replay("--refuse-undeclared")
+
+    assert _undeclared_check(replay) == []
+
+
+def test_a_served_tool_adds_no_undeclared_check(declared: Env) -> None:
+    declared.capture()
+
+    _, replay, _ = declared.replay()
+
+    assert _undeclared_check(replay) == []
+    assert replay["status"] == "success", replay.get("divergence_reason")
+
+
 def test_a_declared_tool_is_still_served_with_the_flag(declared: Env) -> None:
     captured = declared.capture()  # the capture ran lookup; its side log is cleared
 
