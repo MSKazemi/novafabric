@@ -14439,7 +14439,7 @@ as before, and nothing already signed is re-signed. New capsules start with the 
   root. A copy of the capsule from before the rotation, put back as it was, passes under the root
   too, without any key. Only `--pubkey` with the new public key, which you keep outside the capsule,
   refuses either.
-- **Without a seal, a rotation line is not tied to one capsule.** It names the `run_id`, so it can
+- **Without a seal, a rotation line is not tied to one capsule.** It names the manifest's `run_id`, so it can
   be copied into another copy of the same run and anchored there by a key it hands over to. On a
   sealed capsule the line also signs the seal id (`seal_capsule_id`), and a line signed for
   another seal is refused. Removing `.seal/` removes that check; `nova verify` then reports the
@@ -14457,7 +14457,9 @@ of the stream is not acceptable, or when the seal covers `attestations.jsonl` or
 when `.ledger/` is not a writable directory (`attest-replay --anchor` checks that too). A rotation
 line without `prior_sha256` is refused too: earlier releases could write one through the
 library. In a sealed capsule a rotation line must be signed for that seal or be covered by it (it was
-written before sealing). If a run stops after the line was written and before the checkpoint, run the
+written before sealing). A rotation line, and every line after it, must name the manifest's
+`run_id`; lines before the first rotation may name the capsule directory instead, as earlier releases
+wrote them. A capsule whose manifest has no `run_id` cannot be rotated. If a run stops after the line was written and before the checkpoint, run the
 same command again; it adds no second line. If the old private key is lost, the capsule cannot be rotated and
 keeps its last checkpoint. On a sealed capsule a rotation can create `attestations.jsonl`, which
 `nova verify --strict` then reports, with or without `--ledger-pubkey`.

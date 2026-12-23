@@ -273,8 +273,28 @@ def sign_key_rotation(
     return sign_attestation_line(record, outgoing)
 
 
+def manifest_run_id(capsule_dir: Path) -> str | None:
+    """The ``run_id`` of the capsule's manifest (the signed one when sealed), or None."""
+    from novafabric._capsule_manifest import (  # noqa: PLC0415
+        CapsuleManifestError,
+        read_capsule_manifest,
+    )
+
+    try:
+        manifest = read_capsule_manifest(capsule_dir, operation=_OPERATION)
+    except (CapsuleManifestError, OSError, ValueError):
+        return None
+    value = manifest.data.get("run_id") if manifest is not None else None
+    return value if isinstance(value, str) and value else None
+
+
 def _run_ids(capsule_dir: Path) -> set[str]:
-    """The names a line of this capsule may carry: its directory and its ``run_id``."""
+    """The names a line written before any rotation may carry: directory and ``run_id``.
+
+    Released versions signed the directory name into every line. A rotation line and
+    the lines after it are newer than that and must carry :func:`manifest_run_id`, so
+    that a directory name, which anyone can choose, does not move them.
+    """
     names = {capsule_dir.resolve().name}
     try:
         manifest = safe_load(
@@ -354,6 +374,7 @@ def _key_history(data: bytes, root: bytes, capsule_dir: Path) -> KeyHistory:
     from novafabric.evidence.signing import verify_with_pem  # noqa: PLC0415
 
     run_ids = _run_ids(capsule_dir)
+    own = manifest_run_id(capsule_dir)
 
     # Only the last key signs: a rotation retires the key that signed it, while the
     # lines it signed before the rotation stay valid. A stranger's rotation fails the
@@ -381,11 +402,13 @@ def _key_history(data: bytes, root: bytes, capsule_dir: Path) -> KeyHistory:
                 _OTHER_KEY_REMEDY,
             )
         run_id = record.get("run_id")
-        if not isinstance(run_id, str) or run_id not in run_ids:
+        rotation = record.get("type") == KEY_ROTATION_TYPE
+        accepted = {own} if rotation or len(keys) > 1 else run_ids
+        if not isinstance(run_id, str) or run_id not in accepted:
             raise UnsignedAttestationLineError(
                 number, "was signed for another capsule", "Anchor that capsule instead."
             )
-        if record.get("type") == KEY_ROTATION_TYPE:
+        if rotation:
             keys.append(_incoming_key(record, number, data[:start], keys))
             _require_rotation_of_this_seal(record, number, capsule_dir)
     return KeyHistory(tuple(keys))
@@ -577,6 +600,12 @@ def rotate_key(
             f"{SEALED_ENVELOPE} holds no readable seal to sign into the rotation line. "
             "Nothing was written."
         )
+    run_id = manifest_run_id(capsule_dir)
+    if run_id is None:
+        raise ValueError(
+            "this capsule's manifest has no readable run_id to sign into the rotation "
+            "line. Nothing was written."
+        )
     history = verify_attestation_lines(capsule_dir, root)
     if (
         history.rotations
@@ -596,7 +625,7 @@ def rotate_key(
         return sign_key_rotation(
             outgoing,
             incoming_public_pem,
-            run_id=capsule_dir.resolve().name,
+            run_id=run_id,
             prior=prior,
             seal_capsule_id=seal_id,
         )
