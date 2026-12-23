@@ -27,6 +27,22 @@ function Stat({ label, value }: { label: string; value: React.ReactNode }) {
   );
 }
 
+/** What the signing route does, said before it runs: it can create a key, and keeps no card. */
+function SystemCardEffects({ runId }: { runId: string }) {
+  return (
+    <>
+      <p>The server builds a system card for run <code className="font-mono">{runId}</code> and signs it.</p>
+      <ul className="list-disc pl-4">
+        <li>It signs with <code className="font-mono">$NOVAFABRIC_HOME/keys/ed25519.pem</code>, not the Evidence Bundle signing key.</li>
+        <li>If that key does not exist, one is created now and kept, also when the card then cannot be built.</li>
+        <li>The server writes no card file, and this page does not keep the card.</li>
+        <li>No entry is added to the dashboard audit log.</li>
+      </ul>
+      <p>To get the signed card as a file: <code className="font-mono break-all">nova export-system-card CAPSULE_DIR --output system-card.intoto.json</code></p>
+    </>
+  );
+}
+
 export default function StorageTab() {
   const [stats, setStats] = useState<Awaited<ReturnType<typeof api.storageStats>> | null>(null);
   const [collector, setCollector] = useState<Awaited<ReturnType<typeof api.collectorStatus>> | null>(null);
@@ -159,7 +175,15 @@ export default function StorageTab() {
             />
           </label>
           <ActionButton onClick={() => inspect.run(rid)} pending={inspect.pending} disabled={!rid}>Inspect storage</ActionButton>
-          <ActionButton onClick={() => systemCard.run(rid)} pending={systemCard.pending} disabled={!rid} variant="primary">Export system card</ActionButton>
+          <ActionButton
+            onClick={() => systemCard.run(rid)}
+            pending={systemCard.pending}
+            disabled={!rid}
+            variant="primary"
+            confirm={{ title: 'Sign a system card?', body: <SystemCardEffects runId={rid} />, confirmLabel: 'Sign card' }}
+          >
+            Export system card
+          </ActionButton>
         </div>
         {inspect.result && (
           <pre className="whitespace-pre-wrap font-mono text-[10px] text-[var(--color-text-muted)] bg-[var(--color-bg-sunken)] rounded p-2 max-h-48 overflow-auto">{JSON.stringify(inspect.result, null, 2)}</pre>

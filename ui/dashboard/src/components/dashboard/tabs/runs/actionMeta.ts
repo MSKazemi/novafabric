@@ -78,7 +78,7 @@ export function buildActionMeta(actionTarget: { run: RunSummary; action: RunActi
       ? `This permanently deletes capsule ${actionTarget.run.run_id} and cannot be undone. Blocked if any active legal hold exists.`
       : 'Re-run the secret scanner against this capsule and overwrite redaction-proof.json. Existing unsafe_skips are preserved.',
     cliEquivalent: actionTarget.action === 'export'
-      ? `nova export-evidence ${actionTarget.run.capsule_path} --output ~/.novafabric/evidence/${actionTarget.run.run_id}.zip`
+      ? `nova export-evidence ${actionTarget.run.capsule_path} --output ~/.novafabric/evidence/${actionTarget.run.run_id}.zip --key ~/.novafabric/keys/signing_key.pem`
       : actionTarget.action === 'replay'
       ? `nova replay ${actionTarget.run.capsule_path} --mode forensic`
       : actionTarget.action === 'dry-run'
