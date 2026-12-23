@@ -18,7 +18,7 @@ import pytest
 from typer.testing import CliRunner
 
 from novafabric.cli._missing_extra import MODULE_EXTRAS, missing_extra_message
-from novafabric.cli.introspect import walk_leaf_commands
+from novafabric.cli.introspect import walk_commands
 from novafabric.cli.main import app
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -51,12 +51,24 @@ def _no_extras() -> Iterator[None]:
         sys.meta_path.remove(blocker)
         # Put the original objects back: a re-imported module would get fresh
         # class and ContextVar identities and break later tests.
-        sys.modules.clear()
+        added = [name for name in sys.modules if name not in saved]
+        for name in added:
+            del sys.modules[name]
         sys.modules.update(saved)
+        # Importing a submodule also binds it on its parent package; undo that
+        # too, or ``novafabric.server`` keeps pointing at the re-imported copy.
+        for name in [*added, *saved]:
+            parent, _, child = name.rpartition(".")
+            if parent.split(".")[0] != "novafabric" or parent not in sys.modules:
+                continue
+            if name in saved:
+                setattr(sys.modules[parent], child, saved[name])
+            elif child in vars(sys.modules[parent]):
+                delattr(sys.modules[parent], child)
 
 
 def test_every_command_shows_help_without_extras() -> None:
-    paths = [list(path) for path, _ in walk_leaf_commands(app)]
+    paths = [path.split()[1:] for path, _ in walk_commands(app, include_hidden=True)]
     assert len(paths) > 100
     runner = CliRunner()
     failed = []
@@ -91,6 +103,14 @@ def test_assign_role_writes_nothing_when_refused(tmp_path: Path) -> None:
             app, ["server", "assign-role", "alice", "reader", "--db-path", str(db)]
         )
     assert not db.exists()
+
+
+def test_create_app_names_the_serve_extra(tmp_path: Path) -> None:
+    with _no_extras():
+        from novafabric.serve import create_app
+
+        with pytest.raises(ImportError, match=r"novafabric\[serve\]"):
+            create_app(token="t", capsule_dir=tmp_path)
 
 
 def test_unrelated_import_error_is_not_disguised() -> None:
