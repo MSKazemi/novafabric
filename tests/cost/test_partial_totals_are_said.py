@@ -7,15 +7,19 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock, patch
 
 from typer.testing import CliRunner
 
 from novafabric.cli.cost import app
+from novafabric.cost import clickhouse_store
 from novafabric.cost.pricing_catalog import cost_for_model_call_record, load_merged_catalog
 from novafabric.evidence_fabric.duckdb_accumulator import DuckDBAccumulator
+from novafabric.lineage.analytics.insights import _cost_from_duckdb
 from novafabric.policy._budget import budget_block_from_capsule
 from novafabric.query.executor import run_query
 from novafabric.query.parser import plan_from_query_object
+from novafabric.serve.app import _cost_report_from_capsules
 from novafabric.session.view import _member_cost
 
 _CALL: dict[str, Any] = {
@@ -133,3 +137,62 @@ def test_duckdb_zero_zero_event_is_unpriced() -> None:
     assert report(10)["priced"] is True
     assert report(0)["priced"] is False
     assert report(0)["unpriced_calls"] == 1
+
+
+def test_dashboard_capsule_report_counts_calls_without_tokens() -> None:
+    def entry(record: dict[str, Any]) -> dict[str, Any]:
+        root = Path(tempfile.mkdtemp())
+        capsule = _capsule(record).rename(root / "r1")
+        (capsule / "capsule.yaml").write_text("run_id: r1\n", encoding="utf-8")
+        return _cost_report_from_capsules(root, 7, None)["gpt-4o"]
+
+    now = datetime.now(timezone.utc).isoformat()
+    assert entry({**_CALL, "started_at": now})["calls_without_tokens"] == 0
+    assert entry({**_NO_USAGE, "started_at": now})["calls_without_tokens"] == 1
+
+
+def test_clickhouse_export_marks_calls_without_tokens() -> None:
+    client = MagicMock()
+    client.query.return_value.result_rows = []
+    capsule = _capsule(_CALL, {**_NO_USAGE, "model_call_id": "b"})
+    with patch.object(clickhouse_store, "_get_client", return_value=client):
+        clickhouse_store.ingest_capsule("r1", capsule)
+    columns = client.insert.call_args.kwargs["column_names"]
+    flags = [row[columns.index("tokens_reported")] for row in client.insert.call_args.args[1]]
+    assert flags == [1, 0]
+
+
+def test_cost_report_marks_unpriced_calls() -> None:
+    def report(unpriced: int) -> Any:
+        client = MagicMock()
+
+        def query(sql: str, parameters: Any = None) -> Any:
+            rows: list[list[Any]] = [["m", "2026-12-01", 0.0, 0, 0, 3]]
+            if "countIf" in sql:
+                rows = [["m", "2026-12-01", unpriced, 0]]
+            return MagicMock(result_rows=rows)
+
+        client.query.side_effect = query
+        env = {"NOVA_CLICKHOUSE_URL": "http://localhost:8123/nova"}
+        with patch.object(clickhouse_store, "_get_client", return_value=client):
+            return CliRunner().invoke(app, ["report", "--format", "json"], env=env)
+
+    assert "Warning" not in report(0).stderr
+    partial = report(3)
+    assert json.loads(partial.stdout)[0]["unpriced_calls"] == 3
+    assert "3 call(s) have no price" in partial.stderr
+
+
+def test_insights_says_when_tokens_are_unknown() -> None:
+    def hotspot(**tokens: int) -> dict[str, Any]:
+        path = Path(tempfile.mkdtemp()) / "e.duckdb"
+        with DuckDBAccumulator(path) as accumulator:
+            accumulator.ingest_capsule_events(
+                [{"run_id": "x", "event_type": "model_call", "model": "gpt-4o", **tokens}]
+            )
+        hotspots, _ = _cost_from_duckdb(path)
+        assert hotspots is not None
+        return hotspots[0]
+
+    assert hotspot(tokens_in=5, tokens_out=5)["calls_without_usage"] == 0
+    assert hotspot()["calls_without_usage"] == 1
