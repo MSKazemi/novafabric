@@ -18,6 +18,14 @@ class WormContentMismatchError(Exception):
         self.capsule_id = capsule_id
 
 
+class WormContentConflictError(Exception):
+    """A put under an existing id with other bytes. The stored object is unchanged."""
+
+    def __init__(self, capsule_id: str) -> None:
+        super().__init__(f"{capsule_id!r} is already stored with different content")
+        self.capsule_id = capsule_id
+
+
 #: Read size when a cloud adapter stream-hashes an object (memory stays bounded).
 HASH_CHUNK_BYTES = 1024 * 1024
 

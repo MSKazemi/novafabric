@@ -1,21 +1,28 @@
-"""``GCSWormAdapter``: ``get`` checks the recorded digest; a failed ``put`` gives no receipt."""
+"""``GCSWormAdapter``: ``get`` checks the recorded digest; ``put`` never replaces an object."""
 
 from __future__ import annotations
 
 import hashlib
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from novafabric.storage._gcs_worm import GCSWormAdapter
-from novafabric.storage.worm import SHA256_METADATA_KEY, WormContentMismatchError
+from novafabric.storage.worm import (
+    SHA256_METADATA_KEY,
+    WormContentConflictError,
+    WormContentMismatchError,
+)
+
+_CREATED = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
 
 class _Missing(Exception):
     pass
 
 
-class _Refused(Exception):
-    pass
+class _PreconditionFailed(Exception):
+    code = 412
 
 
 class _Blob:
@@ -25,16 +32,20 @@ class _Blob:
         self._bucket, self.name = bucket, name
         self.metadata: dict[str, str] | None = None
         self.generation = 1
+        self.time_created = _CREATED
+        self.retention_expiration_time: datetime | None = None
 
     def download_as_bytes(self) -> bytes:
         if self.name not in self._bucket.objects:
             raise _Missing(self.name)
         return self._bucket.objects[self.name][0]
 
-    def upload_from_string(self, data: bytes, checksum: str | None = None) -> None:
-        # A bucket retention policy refuses to overwrite a retained object.
-        if self.name in self._bucket.objects:
-            raise _Refused(self.name)
+    def upload_from_string(
+        self, data: bytes, checksum: str | None = None, if_generation_match: int | None = None
+    ) -> None:
+        # No retention policy: only the precondition stops a replacement.
+        if if_generation_match == 0 and self.name in self._bucket.objects:
+            raise _PreconditionFailed(self.name)
         self._bucket.objects[self.name] = (data, self.metadata)
         self._bucket.checksums.append(checksum)
 
@@ -84,12 +95,21 @@ def test_a_missing_object_still_raises_the_client_error() -> None:
         GCSWormAdapter(bucket=_Bucket()).get("key")
 
 
-def test_a_refused_overwrite_gives_no_receipt_and_keeps_the_stored_bytes() -> None:
+def test_other_bytes_under_an_existing_id_are_refused_and_not_stored() -> None:
     bucket = _Bucket()
     adapter = GCSWormAdapter(bucket=bucket)
     adapter.put("key", b"first", retention_days=1)
-    with pytest.raises(_Refused):
+    with pytest.raises(WormContentConflictError):
         adapter.put("key", b"second", retention_days=1)
     assert adapter.get("key") == b"first"
     # The store is asked to refuse an upload that was altered on the way.
+    assert bucket.checksums == ["crc32c"]
+
+
+def test_the_same_bytes_again_succeed_without_a_write_or_a_longer_date() -> None:
+    bucket = _Bucket()
+    adapter = GCSWormAdapter(bucket=bucket)
+    adapter.put("key", b"first", retention_days=1)
+    receipt = adapter.put("key", b"first", retention_days=30)
+    assert receipt.locked_until == _CREATED + timedelta(days=30)
     assert bucket.checksums == ["crc32c"]

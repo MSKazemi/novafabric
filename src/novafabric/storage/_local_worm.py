@@ -11,7 +11,13 @@ from pydantic import ValidationError
 
 from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 
-from .worm import IntegrityResult, WormContentMismatchError, WormEntry, WormReceipt
+from .worm import (
+    IntegrityResult,
+    WormContentConflictError,
+    WormContentMismatchError,
+    WormEntry,
+    WormReceipt,
+)
 
 #: Seconds a read waits for another connection's lock before reporting the
 #: database unreadable (SQLite's own default is 5 s).
@@ -98,14 +104,6 @@ def read_worm_entries(db_path: Path) -> list[WormEntry]:
         raise
     except (sqlite3.Error, OSError, ValueError, TypeError, ValidationError) as exc:
         raise WormDatabaseUnreadableError(db_path, f"{type(exc).__name__}: {exc}") from exc
-
-
-class WormContentConflictError(Exception):
-    """A put under an existing id with other bytes. The stored object is unchanged."""
-
-    def __init__(self, capsule_id: str) -> None:
-        super().__init__(f"{capsule_id!r} is already stored with different content")
-        self.capsule_id = capsule_id
 
 
 _CREATE_SQL = """

@@ -13,5 +13,6 @@ section: Fixed
   repeated put reports the first lock date. The S3 storage adapter's `get()` raises
   `WormContentMismatchError` when an object differs from its recorded sha256; objects without one
   are returned as before. The GCS storage adapter (experimental) does the same in `get()`, and its
-  `put()` now asks GCS to verify a CRC32C checksum of the upload. The object capsule store no longer reuses a `novaseal.json` that is not a
+  `put()` now asks GCS to verify a CRC32C checksum of the upload. It no longer replaces an existing object: the same bytes are a no-op, other bytes
+  raise `WormContentConflictError`. The object capsule store no longer reuses a `novaseal.json` that is not a
   seal of the capsule: it raises `CapsuleIntegrityError` and commits nothing.
