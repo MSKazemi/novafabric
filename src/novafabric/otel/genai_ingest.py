@@ -41,7 +41,7 @@ Honesty rules (ADR-0021 §4, ADR-0009):
   so are content keys on a tool or agent span, which no record carries.
 - A NeMo Guardrails rail span or an OpenInference ``GUARDRAIL`` span that
   blocked, failed, or does not say it passed becomes a ``GuardrailEvaluated``
-  record in ``guardrail_events.jsonl`` (name, a rail's type and outcome only),
+  record in ``guardrail_events.jsonl`` (names, a rail's type and outcome only),
   and the run is ``partial`` (``guardrail_blocked``,
   ``guardrail_outcome_unknown``). Checks that report a pass, and action spans,
   are only counted.
@@ -336,6 +336,9 @@ _RAIL_TYPE_KEY = "rail.type"
 _TOOLKIT_METADATA_KEY = "nat.metadata"
 _RELAY_ALLOWED_KEYS = ("nemo_relay.end.output.allowed", "nemo_relay.end.data.allowed")
 _RELAY_REJECTED_KEYS = ("nemo_relay.end.output.rejected", "nemo_relay.end.data.rejected")
+#: The tool (or model) a Relay guardrail checked. The span is named after the
+#: guardrail, and Relay exports no span and no call id for a refused call.
+_RELAY_TARGET_KEY = "nemo_relay.start.data.target_name"
 
 # ── outcome ──────────────────────────────────────────────────────────────────
 
@@ -759,11 +762,11 @@ def _guardrail_record(
 ) -> dict[str, Any]:
     """The guardrail record of a check's span, without the capsule's own ids.
 
-    Only the check's name and a rail's type are copied: its decisions, reason
-    and input can hold request text. The schema has no "unknown" outcome, so
-    ``error`` also stands for a check nobody reported on. Such a record says so
-    in ``details``, so that it does not read as a check that failed: the check
-    may have passed.
+    Only names and a rail's type are copied (the check's, and the name of what a
+    Relay guardrail checked): decisions, reason and input can hold request text.
+    The schema has no "unknown" outcome, so ``error`` also stands for a check
+    nobody reported on. Such a record says so in ``details``, so that it does not
+    read as a check that failed: the check may have passed.
     """
     name = attrs.get(_RAIL_NAME_KEY)
     category = attrs.get(_RAIL_TYPE_KEY)
@@ -773,12 +776,16 @@ def _guardrail_record(
     # The toolkit writes the class name of what a rail raised as its status.
     raised = isinstance(status, str) and status not in ("", "ok", "blocked")
     unreported = outcome == "error" and not span["error"] and not raised
+    details = {"reason": "no_verdict_reported"} if unreported else {}
+    target = attrs.get(_RELAY_TARGET_KEY)
+    if isinstance(target, str) and target:
+        details["target_name"] = bound_name(target)
     return {
         "timestamp_utc": _iso(span["start_unix_nano"]),
         "guardrail_name": bound_name(name if isinstance(name, str) and name else span["name"]),
         "category": bound_name(category) if isinstance(category, str) else None,
         "outcome": outcome,
-        "details": {"reason": "no_verdict_reported"} if unreported else None,
+        "details": details or None,
     }
 
 
@@ -1235,7 +1242,7 @@ def _map_spans(
             result.guardrail_events.append(_guardrail_record(span, attrs, outcome))
             # Recorded here, unless the span is also a model or tool call.
             if not genai or _classify(attrs) == "unclassified":
-                copied = {_RAIL_STOP_KEY, _RAIL_NAME_KEY, _RAIL_TYPE_KEY}
+                copied = {_RAIL_STOP_KEY, _RAIL_NAME_KEY, _RAIL_TYPE_KEY, _RELAY_TARGET_KEY}
                 for key in span["attributes"].keys() - copied:
                     result.dropped_keys.append(key)
                 continue

@@ -344,11 +344,36 @@ toolkit exports functions, workflows and tasks all as `CHAIN`, so ingest also re
 - `TASK` and `CUSTOM` spans stay agent spans. A deployment that renames the `nat.` prefix
   (`NAT_SPAN_PREFIX`) is not recognised.
 
+**NeMo Relay** *(experimental; recorded from `nemo-relay` 0.11.3 and 1.0.1, OpenTelemetry file
+sink)*. **Export the `openinference` projection** if refusals matter: it is the only one of the
+three whose guardrail spans ingest can read. A refusal there becomes a `blocked` record named
+after the guardrail, with the refused tool in `details.target_name`. What an import does not
+show, and why:
+
+- **A tool that started and never ended** was in none of the three projections. Nothing else in
+  the export names it unless a model asked for it, so the run is not marked for it. Relay's
+  ATOF file has its start event, but ATOF is not an OTLP export and is refused.
+- **A refused call** gets no tool call record: Relay exports no tool span and no call id for
+  it. Where a model asked for the call, the run also says `tool_outcome_missing`.
+- **Marks** (`approval.denied` and Relay's own rejection mark) are span events, which are not
+  read. An application chooses a mark's name and data, so neither is a verdict.
+- **The `gen_ai` projection** says nothing about a guardrail span beyond its name, so a refusal
+  is not seen. A refused call that no model asked for then reads `success`.
+- **The `full` projection** has only `nemo_relay.*` attributes: nothing is imported and no
+  capsule is written.
+- **The producer's version** is not in the export.
+- **The rejection reason** is free text and is not copied.
+
 **NeMo Guardrails** *(experimental; recorded from `nemoguardrails` 0.25.0)*. A rail span
 (`guardrails.rail`) that blocked is recorded with its `rail.name`, `rail.type` and outcome, and
 the run is `partial`; the table below has the reason codes. The model call a self-check rail made
 stays `success`, because the call itself worked. Not recorded: rails that let the request through
 and action spans (only counted), a rail's decisions, reason and input, and span event content.
+`rail.stop` false says only that the rail did not stop the request, not that it passed it, so no
+`passed` record is made; an action span reports a step inside a rail, not a verdict. With
+`enable_content_capture`, Guardrails puts prompts, answers and user messages on span events.
+They are not imported at any capture level, and no digest of them is kept: each is one rendered
+string, not the role-tagged messages a model call record holds. Keep the export if you need them.
 A refusal that no rail marks with `rail.stop`, such as a dialog flow that only answers with a
 refusal, is not noticed.
 
@@ -363,11 +388,12 @@ when its producer reports a pass in one of these two ways:
 
 Any other `GUARDRAIL` span is recorded and the run is `partial`. The outcome is `blocked` only
 when the producer reports a block, and `error` otherwise. Where nothing reports that the check
-failed either, the record carries `"details": {"reason": "no_verdict_reported"}`: the check may
+failed either, the record's `details` carries `"reason": "no_verdict_reported"`: the check may
 well have passed.
 **That includes every check from a producer that reports no verdict**, even one that passed: the
 OpenAI Agents and Guardrails AI OpenInference instrumentations are two, so their runs read
-`partial` with `guardrail_outcome_unknown`. Only the span name and the outcome are recorded.
+`partial` with `guardrail_outcome_unknown`. Only the span name, the outcome and, from NeMo Relay,
+the checked target's name are recorded.
 
 **Not kept — keep the original export if you need any of this.**
 
