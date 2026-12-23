@@ -39,16 +39,19 @@ from novafabric.policy import (
 from novafabric.replay._capsule_seal import SERVING_MODES, CapsuleSeal, read_capsule_seal
 from novafabric.replay._child_observer import OBSERVE_ENV, ROLE_ENV, SITE_ENV
 from novafabric.replay._contract import (
+    MODEL_SURFACES,
     NO_COVERAGE,
     NestedCoverage,
     ReplayContractReport,
     describe_not_served,
     interceptable_tool_calls,
     is_servable_tool_record,
+    model_queue_key,
     not_served_dry_run_lines,
     not_served_tool_calls,
     read_events,
     refused_surface,
+    served_model_records,
     summarize,
 )
 from novafabric.replay._dispatcher import (
@@ -239,6 +242,42 @@ def _account_live_calls(
     if not refused:
         return None
     return {"type": "ReplayDivergence", "message": str(refused[0].get("message", ""))}
+
+
+_UNSERVED_SUBSTITUTION_NOTE = (
+    "the substituted model-call record holds neither a reply nor an error replay can serve "
+    "(clearing a failed call's error adds no reply), so the re-executed workload never saw "
+    "the substitution; it is applied to the output capsule's streams and the checks only"
+)
+
+
+def _left_unserved(
+    before: list[dict[str, Any]], after: list[dict[str, Any]], index: int
+) -> bool:
+    """The record at *index* held a replay queue position before the substitution and
+    holds none after it, so the substitution never reaches the workload."""
+    return any(r is before[index] for r in served_model_records(before)) and not any(
+        r is after[index] for r in served_model_records(after)
+    )
+
+
+def _count_the_unserved_record(
+    events: list[dict[str, Any]], surface: str
+) -> list[dict[str, Any]]:
+    """*events* with the substituted record counted in "capsule recorded N": the queue
+    the re-run was given does not hold it, the capsule does."""
+    out = []
+    for event in events:
+        count = event.get("recorded_queue_length")
+        if event.get("surface") == surface and isinstance(count, int):
+            message = str(event.get("message", "")).replace(
+                f"(capsule recorded {count})",
+                f"(capsule recorded {count + 1}, of which the substitution left one "
+                "with nothing to serve)",
+            )
+            event = {**event, "message": message}
+        out.append(event)
+    return out
 
 
 def write_replay_site(site_dir: Path) -> None:
@@ -791,6 +830,9 @@ class ReplayEngine:
 
         exit_code: int | None = None
         refusal: dict[str, Any] | None = None
+        unserved = spec.target.stream == "model-calls" and _left_unserved(
+            model_calls, mutated_model_calls, matched_index
+        )
         not_reexecuted = not_reexecutable_reason(manifest)
         if not_reexecuted is None:
             plan = require_reexecution_plan(manifest, "intervention")
@@ -798,7 +840,11 @@ class ReplayEngine:
                 plan.command, mutated_model_calls, plan=plan
             )
             status = "success" if exit_code == 0 else "failure"
-            refusal = _account_live_calls(intervention_meta, self._replay_events)
+            events = self._replay_events
+            if unserved:
+                queue = str(model_queue_key(model_calls[matched_index]))
+                events = _count_the_unserved_record(events, MODEL_SURFACES[queue])
+            refusal = _account_live_calls(intervention_meta, events)
             if refusal is not None:  # even if the workload caught it and exited 0
                 status, run_error = "failure", refusal
         else:
@@ -816,13 +862,15 @@ class ReplayEngine:
         # tool-calls substitution changes the output capsule and the checks, never
         # what the workload saw — say so rather than imply the effect was measured.
         reexecuted = not_reexecuted is None
-        delivered = reexecuted and spec.target.stream == "model-calls"
+        delivered = reexecuted and spec.target.stream == "model-calls" and not unserved
         intervention_meta["substitution_delivered_to_workload"] = delivered
         if not delivered:
             intervention_meta["substitution_note"] = (
                 f"no command was re-executed ({not_reexecuted}); the substitution "
                 "is applied to the output capsule's streams and the checks only"
                 if not reexecuted
+                else _UNSERVED_SUBSTITUTION_NOTE
+                if unserved
                 else "the re-executed workload's tools ran live and never saw the "
                 "substituted tool-call record; it is applied to the output "
                 "capsule's streams and the checks only (ADR-0300, ADR-0306)"

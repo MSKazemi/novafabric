@@ -161,6 +161,14 @@ def synthesize_intervention_payload(
 
 def _unfit_for_a_verdict(meta: dict[str, Any]) -> str | None:
     """Why the re-run of an intervention replay proves nothing either way, or ``None``."""
+    # First: what follows (a refused call) is its effect. Only a re-executed model-call
+    # intervention gets here, so this is a cleared error with no reply to serve.
+    if meta.get("substitution_delivered_to_workload") is False:
+        return (
+            "the substitution never reached the workload: the implicated call was recorded "
+            "as failed, and clearing its error leaves no reply for replay to serve, so the "
+            "re-execution says nothing about the hypothesis"
+        )
     if meta.get("model_calls_live"):
         return (
             f"the re-execution made {meta['model_calls_live']} live model call(s), so its "
