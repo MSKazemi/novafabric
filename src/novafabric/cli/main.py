@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import warnings
 from importlib.metadata import PackageNotFoundError, version
 from typing import Annotated, Any
 
@@ -173,6 +174,7 @@ from novafabric.cli.verify import verify_cmd
 from novafabric.cli.verify_envelope import verify_envelope_cmd
 from novafabric.cli.view import view_app
 from novafabric.metadata_store.cli import metadata_db_app
+from novafabric.policy import PolicyEngineWarning
 
 
 def _get_version() -> str:
@@ -255,6 +257,22 @@ class _NovaGroup(TyperGroup):
         return order_by_panel(super().list_commands(ctx))
 
 
+_python_format_warning = warnings.formatwarning
+
+
+def _format_warning(
+    message: Warning | str,
+    category: type[Warning],
+    filename: str,
+    lineno: int,
+    line: str | None = None,
+) -> str:
+    """A missing ``opa`` is one plain line; every other warning keeps Python's format."""
+    if issubclass(category, PolicyEngineWarning):
+        return f"warning: {message}\n"
+    return _python_format_warning(message, category, filename, lineno, line)
+
+
 app = typer.Typer(
     name="novafabric",
     help="Capture, replay, audit, and govern AI agent runs.",
@@ -282,6 +300,8 @@ def _root(
     ] = False,
 ) -> None:
     """Capture, replay, audit, and govern AI agent runs."""
+    # Here, not at import: only a command line owns the process's warning output.
+    warnings.formatwarning = _format_warning
 
 app.command("init")(init_cmd)
 app.command(

@@ -557,7 +557,7 @@ nova export-evidence $RUN --output bundle.zip --key ~/.novafabric/keys/signing_k
 `--key` is required (the CLI errors with a clear message if it's omitted) — it
 points at the Ed25519 private key that `nova init` writes. You can instead generate
 an Ed25519 PEM with any tool, e.g. `openssl genpkey -algorithm ed25519 -out key.pem`.
-Without the OPA binary installed, the export also prints a `UserWarning` that policy
+Without the OPA binary installed, the export also prints a `warning:` line that policy
 gates are disabled; the bundle is still written.
 
 An Evidence Bundle is a signed, self-contained ZIP: a copy of the capsule, its
