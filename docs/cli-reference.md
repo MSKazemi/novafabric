@@ -14973,6 +14973,10 @@ truncation even after a host compromise. Exit codes (ADR-0094): `0` ok, `3` tamp
 rollback (with `--observed-epoch`), `8` Merkle inclusion failure, `9` external-anchor mismatch,
 `10` no checkpoint.
 
+Exit `9` includes a local anchor (`method: none`, what `nova ledger anchor` writes) whose
+`anchored_value` is missing or is not the digest of the checkpoint signature. The `anchor` block
+is not signed, so this does not detect a removed block.
+
 A damaged or half-written ledger file gives a verdict, not a traceback: a checkpoint that is
 not a JSON object exits `10`; one with no usable stream list or epoch, and an unreadable
 sidecar chain, exit `3` (`nova ledger status` shows that stream as `tamper`).

@@ -815,11 +815,13 @@ def _once(hashed: dict[str, Any], key: str, compute: Callable[[], Any]) -> Any:
 
 
 def _chain_hash(proof: bytes) -> str | None:
+    """The proof's ``chain_hash``, or None when it records none: never "" to match."""
     recorded = json.loads(proof)
-    if not isinstance(recorded, dict):
+    value = recorded.get("chain_hash") if isinstance(recorded, dict) else None
+    if not isinstance(value, str):
         return None
-    value = _bare(recorded.get("chain_hash"))
-    return value if len(value) <= 128 else None
+    value = _bare(value)
+    return value if 0 < len(value) <= 128 else None
 
 
 def _chunks_digest(chunks: Iterable[bytes]) -> str:
