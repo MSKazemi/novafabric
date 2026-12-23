@@ -292,6 +292,13 @@ def test_bedrock_anthropic_full_pipeline_yields_correct_semconv() -> None:
     assert attrs["gen_ai.request.messages"] == raw_bedrock_body["messages"]
 
 
+def test_a_fips_runtime_url_picks_the_same_adapter() -> None:
+    from novafabric.capture import body_adapters
+
+    url = "https://bedrock-runtime-fips.us-east-1.amazonaws.com/model/cohere.command-r-v1:0/invoke"
+    assert body_adapters._resolve_adapter_name_for_url(url) == "aws.bedrock.cohere"
+
+
 def test_bedrock_cohere_full_pipeline_yields_correct_semconv() -> None:
     from novafabric.capture.hooks._otel_genai import extract_request_attributes
 
