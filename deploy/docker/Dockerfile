@@ -135,10 +135,18 @@ RUN WHL=$(ls dist/novafabric-*.whl) \
 # mounted dir regardless of owner; a host dir owned by another uid surfaces
 # as a loud permission error on first write, not silent breakage. Named
 # volumes inherit this chown on first use.
+#
+# The home holds what is user-global (~/.config/novafabric: server.yaml, keyring). It is
+# created here, with that directory, because Docker would create a missing parent of a
+# mounted server.yaml as root.
 RUN groupadd --gid 1000 nova \
-    && useradd --uid 1000 --gid 1000 --no-create-home --shell /usr/sbin/nologin nova \
-    && mkdir -p /data/capsules /data/nova /data/kuzu \
-    && chown -R nova:nova /data
+    && useradd --uid 1000 --gid 1000 --create-home --home-dir /home/nova --shell /usr/sbin/nologin nova \
+    && mkdir -p /data/capsules /data/nova /data/kuzu /home/nova/.config/novafabric \
+    && chown -R nova:nova /data /home/nova
+
+# Same value as the Compose files and the chart: without it a plain `docker run` keeps
+# the server token, keys and server-mode capsules in the container layer, not on a volume.
+ENV NOVAFABRIC_HOME=/data/nova
 
 COPY deploy/docker/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
