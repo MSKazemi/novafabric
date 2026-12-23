@@ -451,6 +451,15 @@ python3 -m venv ./nova-venv
 ./nova-venv/bin/nova --version
 ```
 
+A bundle built without the image, chart or docs site is signed and verifies as
+well. If the enclave needs all of them, add `--require-complete` to the verify
+command (**experimental**). It also refuses a bundle whose signed manifest lacks
+the NovaFabric wheel, `requirements.txt`, `bundle-info.json`, `SHA256SUMS`, an
+image, a chart or the docs site, and names each one that is absent. The advisory
+snapshot is not required. It checks that these members are listed, not their
+contents or that the wheelhouse holds every dependency; `pip install
+--require-hashes` fails on a missing wheel.
+
 `uv pip install` with the same flags works too; the `airgap-bundle` CI job
 installs that way, because this repository's CI installs with `uv`.
 
