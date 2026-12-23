@@ -39,6 +39,7 @@ design and asserted by test.
   `422` such as `limit` above 500, or an unknown route) has code `unknown_error`,
   with the reason in `message` and `details.detail`
 - Retry of a request the server turned away before running it (see *Retries*)
+- Optional deadline and `AbortSignal` (see *Timeouts and abort*)
 - RFC 9745 `Deprecation` / RFC 8594 `Sunset` header surfacing (ADR-0188):
   exposed on every result's `meta` and warned via `console.warn` once per
   process per endpoint
@@ -68,12 +69,34 @@ the request, so a `submitScore` or `exportEvidence` is safe to send again.
 - The wait is the `Retry-After` time (capped 30 s) plus jitter; without a usable
   value, a jittered backoff of up to 0.5 s, then up to 1 s.
 - After the last try the client throws `ServerBusyError`, a
-  `NovaFabricApiError` with `attempts` and `retryAfter` (seconds).
+  `NovaFabricApiError` with `attempts`.
+
+Every `NovaFabricApiError` has `retryAfter`: the answer's `Retry-After` in seconds,
+or `undefined`. A `503` with code `stream_busy` (a score stream another writer
+holds) carries it; the SDK does not retry that one, so the wait is yours.
 
 Nothing else is retried: not an unmarked `503`, not a network failure, and not a
 `429`. A browser calling a server on another origin sees the header only if that
 origin's CORS setup lists `X-Nova-Admission` and `Retry-After` in
-`Access-Control-Expose-Headers`; without it there is no retry.
+`Access-Control-Expose-Headers`; without it there is no retry and `retryAfter`
+is `undefined`.
+
+## Timeouts and abort
+
+A call has no deadline unless you set one, for the client or per call:
+
+```ts
+const client = new NovaFabricClient({ baseUrl, timeoutMs: 10_000 });
+
+const controller = new AbortController();
+await client.getCapsule(runId, { signal: controller.signal, timeoutMs: 2_000 });
+```
+
+`RequestOptions` is the last argument of every method that sends a request. The
+deadline covers the whole call: the token provider, each try, the waits between
+tries and reading the body. Past it the call rejects with a `DOMException` named
+`TimeoutError`; an aborted `signal` rejects it with `signal.reason`. A `POST` that
+was already sent may still take effect on the server.
 
 ## Module formats
 

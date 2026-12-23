@@ -1421,6 +1421,11 @@ export interface components {
             duration_ms?: number | null;
             /** Exit Code */
             exit_code?: number | null;
+            /**
+             * Findings
+             * @description Present with seal_invalid: why the capsule's seal does not verify.
+             */
+            findings?: components["schemas"]["CapsuleFinding"][] | null;
             /** Finished At */
             finished_at?: string | null;
             /** Model Call Count */
@@ -1445,6 +1450,19 @@ export interface components {
             status: string;
             /** Tool Call Count */
             tool_call_count?: number | null;
+        };
+        /**
+         * CapsuleFinding
+         * @description A problem the server found while reading a capsule.
+         */
+        CapsuleFinding: {
+            /**
+             * Code
+             * @description Machine-readable code, such as ``seal_invalid``.
+             */
+            code: string;
+            /** Message */
+            message: string;
         };
         /**
          * CapsuleListResponse

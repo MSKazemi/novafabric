@@ -10,6 +10,7 @@ export {
 } from "./client.js";
 export type {
   NovaFabricClientOptions,
+  RequestOptions,
   TokenProvider,
   ResponseMeta,
   ApiResult,
