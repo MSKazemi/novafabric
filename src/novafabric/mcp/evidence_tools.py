@@ -36,7 +36,8 @@ The rules every tool follows:
   directories' absolute paths replaced by ``<scope N>`` *before* it is
   length-capped, so a cap never cuts a secret or a path in two.
 * **Never better than it is.** Every tool that describes a capsule says when its
-  capture stopped part way or recorded tampering, and when its seal was removed
+  capture stopped part way or recorded tampering, when a record stream ends in a
+  partial record, and when its seal was removed
   (:func:`_removed_seal`) or holds no signed manifest (:func:`_unsigned_seal`). A
   sealed manifest whose DSSE signature does not verify is refused, and lineage bytes
   that are not the ones the seal signed are not returned (:data:`SEAL_CHECKS`).
@@ -84,6 +85,7 @@ from novafabric._capsule_incomplete import (
     incomplete_capsule_kind,
     incomplete_capsule_message,
     manifest_marks_incomplete,
+    torn_jsonl_streams,
 )
 from novafabric._capsule_manifest import (
     SEALED_ENVELOPE,
@@ -317,6 +319,10 @@ _TRUNCATED: Final[str] = "…[truncated]"
 #: Returned in place of a whole manifest value over :data:`MAX_NODES` or
 #: :data:`MAX_TEXT_CHARS`; never a part-way cut of it.
 TOO_LARGE: Final[str] = "[value omitted: too large to summarize]"
+#: Returned in place of an integer too long to print. A YAML hex literal gets past
+#: Python's digit limit when parsed and then cannot be turned into JSON.
+HUGE_NUMBER: Final[str] = "[number too large]"
+_MAX_INT_BITS: Final[int] = 4096
 
 
 class ScopeError(ValueError):
@@ -370,7 +376,17 @@ def _bounded(value: Any) -> Any:
         return TOO_LARGE
 
 
+def _text(value: object) -> str:
+    """``str(value)``, except for an integer too long to print."""
+    if isinstance(value, int) and value.bit_length() > _MAX_INT_BITS:
+        return HUGE_NUMBER
+    return str(value)
+
+
 def _walk(value: Any, depth: int, budget: _Budget) -> Any:
+    if isinstance(value, int) and value.bit_length() > _MAX_INT_BITS:
+        budget.spend()
+        return HUGE_NUMBER
     if value is None or isinstance(value, bool | int):
         budget.spend()
         return value
@@ -390,7 +406,7 @@ def _walk(value: Any, depth: int, budget: _Budget) -> Any:
         budget.spend()
         out: dict[str, Any] = {}
         for key, item in itertools.islice(value.items(), MAX_ITEMS):
-            text = str(key)
+            text = _text(key)
             budget.spend(len(text))
             out[text] = _walk(item, depth + 1, budget)
         return out
@@ -418,7 +434,9 @@ def _fingerprint(value: Any) -> str | None:
             raise _OverBudget
         if node is None or isinstance(node, bool | int | float):
             budget.spend()
-            token = f"{type(node).__name__}:{node!r}"
+            # hex, unlike repr, has no digit limit.
+            shown = hex(node) if type(node) is int else repr(node)
+            token = f"{type(node).__name__}:{shown}"
         elif isinstance(node, str):
             budget.spend(len(node))
             token = "str:" + node
@@ -679,10 +697,21 @@ def _unsigned_seal(directory: Path) -> bool:
         return True
 
 
-def _tampered_flag(directory: Path) -> dict[str, bool]:
-    """``tampered: true`` for a removed seal or one with no signed manifest; else absent."""
-    tampered = _unsigned_seal(directory) or _removed_seal(directory) is not None
-    return {"tampered": True} if tampered else {}
+def _tampered_flag(directory: Path) -> dict[str, Any]:
+    """What the directory itself says against it; a key is absent when there is nothing.
+
+    ``tampered: true`` for a removed seal or one with no signed manifest.
+    ``torn_streams`` names the record streams that end in a partial record: a
+    write was cut short and that record is lost, as ``nova validate``, ``replay``
+    and ``diff`` report.
+    """
+    flags: dict[str, Any] = {}
+    if _unsigned_seal(directory) or _removed_seal(directory) is not None:
+        flags["tampered"] = True
+    torn = torn_jsonl_streams(directory)
+    if torn:
+        flags["torn_streams"] = torn
+    return flags
 
 
 def _capture_flags(manifest: dict[str, Any]) -> dict[str, bool]:
@@ -1127,12 +1156,12 @@ class EvidenceScope:
         data = manifest.data
         fields = {key: _bounded(data[key]) for key in SUMMARY_FIELDS if key in data}
         withheld = sorted(
-            str(key) for key in data if key not in SUMMARY_FIELDS and key != "evidence_digests"
+            _text(key) for key in data if key not in SUMMARY_FIELDS and key != "evidence_digests"
         )
         digests = data.get("evidence_digests")
         evidence_files: dict[str, Any] | None = None
         if isinstance(digests, dict):
-            names = sorted(str(key) for key in digests)
+            names = sorted(_text(key) for key in digests)
             evidence_files = {
                 "count": len(names),
                 "names": names[:MAX_ITEMS],

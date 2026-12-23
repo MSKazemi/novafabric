@@ -98,6 +98,9 @@ No tool presents evidence as better than it is:
   that the capture stopped part way, or that the workload tampered with the capsule while it was
   recorded. Both notes live in `metadata`, which is withheld, so without the flags a capture
   killed half way reads as `status: success`. Only the booleans are returned.
+- The same four tools and `replay_support` return `torn_streams`, the names of the capsule's
+  `.jsonl` streams that end in a partial record: a write was cut short and that record is lost.
+  The field is absent otherwise. It does not change `valid`.
 - The same four tools return `tampered: true` for a capsule whose seal was removed: a `.seal/`
   renamed to a kept-seal directory that no unseal record explains, or one deleted while this host's
   NovaSeal log holds the run's seal. The field is absent otherwise. It is the verdict the exports
