@@ -63,6 +63,9 @@ class TestGDPRRoPAExporter:
             operator_config={
                 "controller_name": "Acme Corp",
                 "controller_contact": "dpo@acme.com",
+                "processing_purposes": ["support"],
+                "legal_basis": "contract",
+                "data_subject_categories": ["customers"],
             }
         )
         entry = exporter.build_ropa_entry(capsule_dir)

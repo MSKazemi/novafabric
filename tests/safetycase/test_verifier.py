@@ -41,7 +41,7 @@ def _capsule(tmp_path: Path) -> Path:
         cap / "attestations" / "reperformance.json",
         {"run_id": cap.name, "match": "exact", "replay_mode": "exact"},
     )
-    _write(cap / "completeness.json", {"run_id": cap.name, "event_counts": {}})
+    _write(cap / "completeness.json", {"run_id": cap.name, "event_counts": {"x": 1}})
     return cap
 
 
@@ -195,7 +195,10 @@ def _evaluated(tmp_path: Path, *, kappa: float = 0.9, signed: bool = True):
             "successes": 100,
         },
     )
-    _write(cap / "completeness.json", {"run_id": cap.name, "generated_at": "2026-01-01"})
+    _write(
+        cap / "completeness.json",
+        {"run_id": cap.name, "event_counts": {"x": 1}, "generated_at": "2026-01-01"},
+    )
     return cap, SafetyCaseCompiler(replay_public_keys=keys)
 
 
