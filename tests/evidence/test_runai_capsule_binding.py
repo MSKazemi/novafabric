@@ -83,9 +83,14 @@ class _Case:
 
 
 @pytest.fixture
-def case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Case:
-    seal_home(tmp_path / "home", monkeypatch)
+def case(tmp_path: Path) -> _Case:
     return _Case(tmp_path)
+
+
+@pytest.fixture
+def sealed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    seal_home(tmp_path / "home", monkeypatch)
+    return sealed_capsule(tmp_path / "sealed")
 
 
 def _predicate(envelope: dict[str, Any]) -> dict[str, Any]:
@@ -132,13 +137,14 @@ def test_the_bound_hash_is_the_one_the_evidence_bundle_signs(case: _Case) -> Non
     assert case.verify(envelope, bundle=bundle) == ("PASS", [])
 
 
-def test_files_added_after_sealing_do_not_change_the_binding(case: _Case) -> None:
-    capsule = sealed_capsule(case.tmp / "sealed")
-    envelope = case.derive(capsule)
-    (capsule / "note.txt").write_text("added later\n")
-    bundle = case.bundle(capsule)
+def test_files_added_after_sealing_do_not_change_the_binding(
+    case: _Case, sealed: Path
+) -> None:
+    envelope = case.derive(sealed)
+    (sealed / "note.txt").write_text("added later\n")
+    bundle = case.bundle(sealed)
 
-    assert case.verify(envelope, capsule_dir=capsule) == ("PASS", [])
+    assert case.verify(envelope, capsule_dir=sealed) == ("PASS", [])
     assert case.verify(envelope, bundle=bundle) == ("PASS", [])
 
 
@@ -200,13 +206,12 @@ def test_another_capsule_is_invalid(case: _Case) -> None:
     )
 
 
-def test_a_changed_sealed_capsule_file_is_invalid(case: _Case) -> None:
-    capsule = sealed_capsule(case.tmp / "sealed")
-    envelope = case.derive(capsule)
-    with (capsule / "trace.jsonl").open("a") as handle:
+def test_a_changed_sealed_capsule_file_is_invalid(case: _Case, sealed: Path) -> None:
+    envelope = case.derive(sealed)
+    with (sealed / "trace.jsonl").open("a") as handle:
         handle.write('{"added": true}\n')
 
-    assert case.verify(envelope, capsule_dir=capsule) == ("INVALID", ["capsule_seal_invalid"])
+    assert case.verify(envelope, capsule_dir=sealed) == ("INVALID", ["capsule_seal_invalid"])
 
 
 def test_a_changed_bundle_member_is_invalid(case: _Case) -> None:
@@ -234,13 +239,12 @@ def test_an_edited_binding_breaks_the_signature(case: _Case) -> None:
 # ── capsules that are refused at import ──────────────────────────────────────
 
 
-def test_a_capsule_with_a_broken_seal_is_refused(case: _Case) -> None:
-    capsule = sealed_capsule(case.tmp / "sealed")
-    with (capsule / "trace.jsonl").open("a") as handle:
+def test_a_capsule_with_a_broken_seal_is_refused(case: _Case, sealed: Path) -> None:
+    with (sealed / "trace.jsonl").open("a") as handle:
         handle.write('{"added": true}\n')
 
     with pytest.raises(RunAISourceError, match="seal"):
-        case.derive(capsule)
+        case.derive(sealed)
 
 
 def test_a_capsule_holding_a_link_is_refused(case: _Case) -> None:
@@ -313,7 +317,7 @@ def test_cli_refuses_to_write_inside_the_bound_capsule(case: _Case, inside: str)
 
     code, out = _cli(*_import_args(case, capsule, capsule / inside))
 
-    assert code == 2 and "capsule" in out
+    assert code == 2 and "inside" in out and "capsule" in out, out
     assert not (capsule / inside).exists()
 
 
@@ -322,5 +326,5 @@ def test_cli_writes_nothing_for_a_refused_capsule(case: _Case) -> None:
 
     code, out = _cli(*_import_args(case, case.tmp / "nothing", statement))
 
-    assert code == 2, out
+    assert code == 2 and "cannot be read" in out, out
     assert not statement.exists()

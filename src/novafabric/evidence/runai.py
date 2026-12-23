@@ -3,6 +3,8 @@
 Takes two JSON files an authorized operator already saved from a Run:ai control
 plane (a workload list and an audit log), and produces a DSSE-signed in-toto
 statement about **one** workload. Nothing calls Run:ai and nothing is sent.
+Optionally the statement also names one Run Capsule, by the root that an Evidence
+Bundle of that capsule signs.
 
 What the statement does and does not mean:
 
@@ -15,6 +17,8 @@ What the statement does and does not mean:
   variables, images, URLs, source addresses and free-form metadata never enter
   the statement.
 * Actors, actions and phases are what the source claims, not observed effects.
+* A capsule binding is the operator's statement that the workload and the capsule
+  belong together. Neither the exports nor the capsule show that.
 
 The accepted field names follow the public 3.0 REST API reference. They have not
 been checked against a live Run:ai installation.
@@ -24,12 +28,21 @@ from __future__ import annotations
 
 import base64
 import json
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
+import yaml
 from pydantic import ValidationError
 
+from novafabric import _bounded_yaml
+from novafabric._capsule_fs import (
+    CapsuleLinkError,
+    CapsuleSpecialFileError,
+    read_capsule_file,
+    refuse_capsule_links,
+)
 from novafabric._json_depth import loads_bounded
 from novafabric.evidence.intoto import (
     DSSE_PAYLOAD_TYPE,
@@ -51,6 +64,7 @@ from novafabric.evidence.k8s_audit import (
     _Strict,
     _text,
 )
+from novafabric.evidence.merkle import capsule_root
 from novafabric.evidence.signing import verify_with_pem
 
 PREDICATE_TYPE = "https://novafabric.ai/runai-offline-derivation/v0"
@@ -59,6 +73,7 @@ SUBJECT_NAME = "runai-workload-export"
 SUPPORTED_SOURCE_VERSIONS = ("3.0",)
 MAX_SOURCE_BYTES = 16 * 1024 * 1024
 MAX_RECORDS = 50_000
+MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 
 CAVEATS = (
     "source exports are unsigned; the signature is the ingester's, made after collection",
@@ -66,6 +81,11 @@ CAVEATS = (
     "the source version and the audit entity type are stated by the operator",
     "records removed or edited before ingest cannot be detected",
     "timestamps are the source's clocks; no event ordering is asserted",
+)
+#: Added to a statement that names a capsule.
+BINDING_CAVEAT = (
+    "the link between the workload and the capsule is the operator's statement; "
+    "neither the exports nor the capsule establish it"
 )
 
 
@@ -138,6 +158,15 @@ class Coverage(_Strict):
     audit_partial_export: bool = False
 
 
+class BoundCapsule(_Strict):
+    """The Run Capsule the operator says belongs to the workload."""
+
+    run_id: str
+    #: The capsule root an Evidence Bundle of the capsule signs: files its seal
+    #: does not cover are left out, as the export leaves them out.
+    capsule_hash: str
+
+
 class Derivation(_Strict):
     """The in-toto predicate."""
 
@@ -155,6 +184,9 @@ class Derivation(_Strict):
     caveats: list[str]
     workload: WorkloadRecord | None
     audit_records: list[AuditEntry]
+    #: Absent from the statement, not null, when no capsule was bound: a reader
+    #: that predates the field still accepts an unbound statement.
+    capsule: BoundCapsule | None = None
 
 
 def _read(path: Path) -> bytes:
@@ -324,6 +356,7 @@ def _build(
     scope: Scope,
     collected_at: str | None,
     derived_at: str,
+    capsule: BoundCapsule | None,
 ) -> Derivation:
     if scope.source_version not in SUPPORTED_SOURCE_VERSIONS:
         raise RunAISourceError(
@@ -368,10 +401,44 @@ def _build(
         coverage=coverage,
         status=status,
         reasons=invalid + gaps,
-        caveats=list(CAVEATS),
+        caveats=[*CAVEATS, BINDING_CAVEAT] if capsule else list(CAVEATS),
         workload=workload,
         audit_records=records,
+        capsule=capsule,
     )
+
+
+def _bind_capsule(capsule_dir: Path) -> BoundCapsule:
+    """The ``run_id`` and root of *capsule_dir*. The capsule is only read.
+
+    Raises ``CapsuleSealInvalidError`` for a seal that does not verify, and
+    :class:`RunAISourceError` when the directory cannot be read as a capsule.
+    """
+    from novafabric.compliance.export._seal_guard import (  # noqa: PLC0415
+        files_outside_seal,
+        seal_is_valid_or_refuse,
+    )
+
+    name = capsule_dir.resolve().name
+    try:
+        # First: nothing below may read through a link the capsule holds.
+        refuse_capsule_links(capsule_dir, operation="the capsule binding", capsule_name=name)
+        seal_is_valid_or_refuse(capsule_dir)
+        manifest = _bounded_yaml.safe_load(
+            read_capsule_file(capsule_dir, "capsule.yaml", max_bytes=MAX_MANIFEST_BYTES)
+        )
+        run_id = _text(manifest.get("run_id")) if isinstance(manifest, dict) else None
+        if run_id is None:
+            raise RunAISourceError(f"capsule {name}: capsule.yaml has no run_id")
+        outside = {item.path for item in files_outside_seal(capsule_dir)}
+        root = capsule_root(
+            capsule_dir, exclude=lambda p: p.relative_to(capsule_dir).as_posix() in outside
+        )
+    except CapsuleLinkError as exc:
+        raise RunAISourceError(str(exc)) from exc
+    except (OSError, CapsuleSpecialFileError, yaml.YAMLError, RecursionError) as exc:
+        raise RunAISourceError(f"capsule {name} cannot be read ({type(exc).__name__})") from exc
+    return BoundCapsule(run_id=run_id, capsule_hash=root)
 
 
 def derive_runai_evidence(
@@ -385,10 +452,13 @@ def derive_runai_evidence(
     audit_entity_type: str,
     signer: Any,
     collected_at: str | None = None,
+    capsule_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Return a signed DSSE envelope about one workload. The sources are only read.
 
-    Raises :class:`RunAISourceError`.
+    With *capsule_dir*, the statement names that capsule's ``run_id`` and root.
+
+    Raises :class:`RunAISourceError`, also for a capsule with a broken seal.
     """
     stated = (cluster_id, project_id, workload_id, audit_entity_type)
     if not all(stated):
@@ -405,14 +475,105 @@ def derive_runai_evidence(
         ),
         collected_at=collected_at,
         derived_at=datetime.now(timezone.utc).isoformat(),
+        capsule=_bind_for_import(capsule_dir) if capsule_dir is not None else None,
     )
+    predicate = derivation.model_dump(mode="json")
+    if derivation.capsule is None:
+        del predicate["capsule"]
     statement = make_intoto_statement(
-        PREDICATE_TYPE,
-        SUBJECT_NAME,
-        derivation.workload_source.sha256,
-        derivation.model_dump(mode="json"),
+        PREDICATE_TYPE, SUBJECT_NAME, derivation.workload_source.sha256, predicate
     )
     return dsse_sign(statement, signer)
+
+
+def _bind_for_import(capsule_dir: Path) -> BoundCapsule:
+    from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError  # noqa: PLC0415
+
+    try:
+        return _bind_capsule(capsule_dir)
+    except CapsuleSealInvalidError as exc:
+        raise RunAISourceError(str(exc)) from exc
+
+
+def _capsule_problem(binding: BoundCapsule, capsule_dir: Path) -> tuple[Status, str] | None:
+    """Why *capsule_dir* is not the bound capsule; ``None`` when it is."""
+    from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError  # noqa: PLC0415
+
+    try:
+        found = _bind_capsule(capsule_dir)
+    except CapsuleSealInvalidError as exc:
+        if exc.reason == "unredacted":
+            return "UNKNOWN", "capsule_unreadable"
+        return "INVALID", "capsule_seal_invalid"
+    except RunAISourceError:
+        return "UNKNOWN", "capsule_unreadable"
+    return None if found == binding else ("INVALID", "capsule_mismatch")
+
+
+def _bundle_problem(binding: BoundCapsule, bundle: Path) -> tuple[Status, str] | None:
+    """Why *bundle* is not an Evidence Bundle of the bound capsule; ``None`` when it is.
+
+    The bundle is verified whole. Its signer is not pinned here: what is checked
+    is that it holds the bound capsule's bytes, which the trusted statement names.
+    """
+    from novafabric.evidence.bundle_verify import (  # noqa: PLC0415
+        ARCHIVE_OPEN_ERRORS,
+        DEFAULT_MAX_MEMBERS,
+        DEFAULT_MAX_UNCOMPRESSED_BYTES,
+        BundleArchiveError,
+        verify_bundle_archive,
+    )
+
+    cannot_open: tuple[type[BaseException], ...] = (*ARCHIVE_OPEN_ERRORS, BundleArchiveError)
+    if not bundle.is_file():  # a FIFO would block the open
+        return "UNKNOWN", "bundle_unreadable"
+    try:
+        with zipfile.ZipFile(bundle) as zf:
+            outcome = verify_bundle_archive(
+                zf,
+                max_uncompressed_bytes=DEFAULT_MAX_UNCOMPRESSED_BYTES,
+                max_members=DEFAULT_MAX_MEMBERS,
+            )
+    except cannot_open:
+        return "UNKNOWN", "bundle_unreadable"
+    if not outcome.ok:
+        return "INVALID", "bundle_invalid"
+    # A verified bundle's subjects are exactly the runs its run statements sign.
+    subject = outcome.manifest.get("subject")
+    for entry in subject if isinstance(subject, list) else [subject]:
+        if isinstance(entry, dict) and (entry.get("run_id"), entry.get("capsule_hash")) == (
+            binding.run_id,
+            binding.capsule_hash,
+        ):
+            return None
+    return "INVALID", "capsule_not_in_bundle"
+
+
+def _check_binding(
+    claimed: Derivation, capsule_dir: Path | None, bundle: Path | None
+) -> Verification:
+    """The verdict on a re-derived statement, its capsule binding included."""
+    supplied = capsule_dir is not None or bundle is not None
+    problems: list[tuple[Status, str]] = []
+    if claimed.capsule is None:
+        if supplied:
+            problems.append(("UNKNOWN", "statement_has_no_capsule_binding"))
+    elif not supplied:
+        problems.append(("UNKNOWN", "capsule_not_supplied"))
+    else:
+        if capsule_dir is not None:
+            problem = _capsule_problem(claimed.capsule, capsule_dir)
+            problems += [problem] if problem else []
+        if bundle is not None:
+            problem = _bundle_problem(claimed.capsule, bundle)
+            problems += [problem] if problem else []
+    invalid = [reason for status, reason in problems if status == "INVALID"]
+    if invalid:
+        return Verification(status="INVALID", reasons=invalid)
+    status: Status = claimed.status
+    if problems and status == "PASS":
+        status = "UNKNOWN"
+    return Verification(status=status, reasons=claimed.reasons + [r for _, r in problems])
 
 
 def _open_envelope(envelope: Any, public_pem: bytes) -> tuple[Derivation, str]:
@@ -434,12 +595,16 @@ def verify_runai_evidence(
     trusted_public_key_pem: bytes | None,
     workload_export: Path | None = None,
     audit_export: Path | None = None,
+    capsule_dir: Path | None = None,
+    bundle: Path | None = None,
 ) -> Verification:
     """Check a derived statement offline.
 
     ``PASS`` needs a pinned signer key, both sources present and unchanged, records
-    that re-derive identically and a ``PASS`` recorded at derivation time. A bad
-    signature or a mismatch is ``INVALID``; anything uncheckable is ``UNKNOWN``.
+    that re-derive identically and a ``PASS`` recorded at derivation time. A
+    statement that names a capsule also needs *capsule_dir* or an Evidence Bundle
+    of it, and each one supplied must match. A bad signature or a mismatch is
+    ``INVALID``; anything uncheckable is ``UNKNOWN``.
     """
     if trusted_public_key_pem is None:
         return Verification(status="UNKNOWN", reasons=["no_trusted_signer_key"])
@@ -464,9 +629,10 @@ def verify_runai_evidence(
             scope=claimed.scope,
             collected_at=claimed.collected_at,
             derived_at=claimed.derived_at,
+            capsule=claimed.capsule,
         )
     except RunAISourceError:
         return Verification(status="INVALID", reasons=["derivation_mismatch"])
     if expected != claimed:
         return Verification(status="INVALID", reasons=["derivation_mismatch"])
-    return Verification(status=claimed.status, reasons=claimed.reasons)
+    return _check_binding(claimed, capsule_dir, bundle)
