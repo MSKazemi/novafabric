@@ -26,6 +26,7 @@ import copyreg
 import functools
 import inspect
 import logging
+import operator
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from types import MethodType
@@ -63,6 +64,44 @@ def _shallow_copy(obj: Any) -> Any:
     return copy._reconstruct(obj, None, *reduced)  # type: ignore[attr-defined]
 
 
+class _Ref:
+    """What a wrapper made by :func:`bind_to` is bound to, in place of the object itself.
+
+    Deep-copying a bound method deep-copies what it is bound to. Bound to the object, that
+    copies it a second time when its ``__deepcopy__`` has not put the clone in ``memo``,
+    and the wrapper ends up on a half-built third object. A ``_Ref`` never copies: it takes
+    the clone from ``memo`` when it is there and keeps the source otherwise.
+    """
+
+    __slots__ = ("target",)
+    #: Recognised by this attribute, not by class: a reloaded module has another ``_Ref``.
+    _novafabric_ref = True
+
+    def __init__(self, target: Any) -> None:
+        self.target = target
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> _Ref:
+        clone = memo.get(id(self.target))
+        return self if clone is None else _Ref(clone)
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return operator.getitem, ((self.target,), 0)  # pickles as the object itself
+
+    def __getattr__(self, name: str) -> Any:
+        if name == "target":
+            raise AttributeError(name)
+        return getattr(self.target, name)
+
+    def __repr__(self) -> str:
+        return repr(self.target)
+
+
+def _bound_to(value: Any) -> Any:
+    """The object a method is bound to, looking through a :class:`_Ref`."""
+    owner = value.__self__
+    return owner.target if getattr(type(owner), "_novafabric_ref", False) else owner
+
+
 def _next_copy(cls: type, obj: Any, own: Any) -> Any:
     """Copy *obj* as it would have been copied had *cls* not been patched.
 
@@ -85,11 +124,11 @@ def _rebind(source: Any, clone: Any) -> None:
     if clone is source or state is None or state is getattr(source, "__dict__", None):
         return
     for name, value in list(state.items()):
-        if inspect.ismethod(value) and value.__self__ is source:
+        if inspect.ismethod(value) and _bound_to(value) is source:
             rebind = getattr(value.__func__, _REBIND, None)
             if rebind is not None:
                 func, make = rebind
-                set_method(clone, name, bind_to(clone, MethodType(func, clone), make))
+                set_method(clone, name, _method_on(clone, func, make))
 
 
 def _rebind_on_copy(cls: type) -> None:
@@ -127,31 +166,44 @@ def bind_to(
     A plain closure stored on the instance is copied by reference: ``copy.deepcopy`` of a
     wrapped object (a DSPy optimizer copies the program) would then run the object it was
     copied *from*. A bound method is re-bound to the copy, which stays captured; a shallow
-    copy is re-bound by :func:`_rebind_on_copy`.
+    copy is re-bound by :func:`_rebind_on_copy`. See :class:`_Ref` for what it is bound to.
     """
-    if not (inspect.ismethod(original) and original.__self__ is target):
+    if not (inspect.ismethod(original) and _bound_to(original) is target):
         wrapper: Callable[..., Any] = make(original)
         return wrapper
     func: Callable[..., Any] = original.__func__
+    layered = getattr(func, _REBIND, None)
+    if layered is not None:  # already one of ours: stack the makers on the raw function
+        func, inner = layered
+        outer = make
 
-    if inspect.iscoroutinefunction(original):
+        def make(method: Any) -> Any:
+            return outer(inner(method))
+
+    _rebind_on_copy(type(target))
+    return _method_on(target, func, make)
+
+
+def _method_on(
+    target: Any, func: Callable[..., Any], make: Callable[[Any], Any]
+) -> Callable[..., Any]:
+    if inspect.iscoroutinefunction(func):
 
         @functools.wraps(func)
-        async def async_method(self: Any, *args: Any, **kwargs: Any) -> Any:
-            return await make(MethodType(func, self))(*args, **kwargs)
+        async def async_method(ref: _Ref, *args: Any, **kwargs: Any) -> Any:
+            return await make(MethodType(func, ref.target))(*args, **kwargs)
 
         bound: Callable[..., Any] = async_method
     else:
 
         @functools.wraps(func)
-        def method(self: Any, *args: Any, **kwargs: Any) -> Any:
-            return make(MethodType(func, self))(*args, **kwargs)
+        def method(ref: _Ref, *args: Any, **kwargs: Any) -> Any:
+            return make(MethodType(func, ref.target))(*args, **kwargs)
 
         bound = method
 
     setattr(bound, _REBIND, (func, make))
-    _rebind_on_copy(type(target))
-    return MethodType(bound, target)
+    return MethodType(bound, _Ref(target))
 
 
 def wrap_entry_points(

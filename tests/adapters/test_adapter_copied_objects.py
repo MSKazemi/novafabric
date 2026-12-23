@@ -279,3 +279,38 @@ def test_a_class_that_refuses_the_patch_is_still_wrapped_and_runs(tmp_path: Path
         assert copy.copy(wrapped).forward("q") == "sealed:q"
     assert "__copy__" not in _Sealed.__dict__
     assert _statuses(tmp_path) == ["success"]
+
+
+@pytest.mark.parametrize("registers", ["never", "after_the_dict", "no_memo"])
+def test_a_deepcopy_that_does_not_register_the_clone_runs_a_complete_object(
+    tmp_path: Path, registers: str
+) -> None:
+    """Such a copy keeps running its source; it must never run a half-built third object."""
+
+    class _Crew:
+        def __init__(self) -> None:
+            self.tag = "orig"
+
+        def kickoff(self) -> str:
+            return f"{self.tag}:{self.late}"  # type: ignore[attr-defined]
+
+        def copy(self) -> _Crew:
+            return _Crew()
+
+        def __deepcopy__(self, memo: dict[int, Any]) -> _Crew:
+            clone = _Crew.__new__(_Crew)
+            if registers == "no_memo":
+                state = {key: copy.deepcopy(value) for key, value in self.__dict__.items()}
+            else:
+                state = copy.deepcopy(self.__dict__, memo)
+            clone.__dict__.update(state)
+            if registers == "after_the_dict":
+                memo[id(self)] = clone
+            return clone
+
+    with patch.dict("sys.modules", FRAMEWORKS):
+        original = _wrap("crewai", "wrap_crew", _Crew(), tmp_path)
+        original.late = "late"  # type: ignore[attr-defined]
+        assert copy.deepcopy(original).kickoff() == "orig:late"
+
+    assert _statuses(tmp_path) == ["success"]
