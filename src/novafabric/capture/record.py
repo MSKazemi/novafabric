@@ -322,17 +322,22 @@ def _documents_from(result: Any) -> list[dict[str, Any]]:
     for i, item in enumerate(items):
         doc_id: str | None = None
         content: str | None = None
-        if isinstance(item, str):
-            content = item
-        elif isinstance(item, dict):
-            doc_id = _first_str(item.get, id_keys)
-            content = _first_str(item.get, content_keys)
-        else:
-            def _attr_get(key: str, _obj: Any = item) -> Any:
-                return getattr(_obj, key, None)
+        # A document's properties are user code (a lazy load can raise): the
+        # retrieval already succeeded, so such a document keeps only its position.
+        try:
+            if isinstance(item, str):
+                content = item
+            elif isinstance(item, dict):
+                doc_id = _first_str(item.get, id_keys)
+                content = _first_str(item.get, content_keys)
+            else:
+                def _attr_get(key: str, _obj: Any = item) -> Any:
+                    return getattr(_obj, key, None)
 
-            doc_id = _first_str(_attr_get, id_keys)
-            content = _first_str(_attr_get, content_keys)
+                doc_id = _first_str(_attr_get, id_keys)
+                content = _first_str(_attr_get, content_keys)
+        except Exception:  # noqa: BLE001 -- capture must never block the workload
+            logger.debug("record.wrap_retriever: document %d could not be read", i)
         docs.append({
             "document_id": doc_id or f"doc-{i}",
             "content": cut_after_redaction(content, _MAX_DOC_CONTENT_CHARS) if content else None,

@@ -104,9 +104,11 @@ def agent(
                     # Suspended between steps in the caller's context, so the
                     # capture's scope is entered for each step only (ADR-0224).
                     scope = None if capture is None else capture.detach_scope()
-                    agen = fn(*args, **kwargs)
                     failure: BaseException | None = None
                     try:
+                        # Inside the try: arguments that do not bind raise here,
+                        # and the capture still has to be finished.
+                        agen = fn(*args, **kwargs)
                         with _entered_step(scope, span):
                             value = await agen.__anext__()
                         while True:
@@ -259,8 +261,9 @@ def _ending(span: trace.Span) -> Iterator[trace.Span]:
     try:
         yield span
     except Exception as exc:
-        span.record_exception(exc)
-        span.set_status(trace.StatusCode.ERROR, f"{type(exc).__name__}: {exc}")
+        with contextlib.suppress(Exception):  # must not replace the workload's error
+            span.record_exception(exc)
+            span.set_status(trace.StatusCode.ERROR, f"{type(exc).__name__}: {_message(exc)}")
         raise
     finally:
         span.end()
@@ -274,6 +277,14 @@ class _Tags:
     variant: Mapping[str, Any] | None
     session_id: str | None
     session_sequence: int | None
+
+
+def _message(exc: BaseException) -> str:
+    """``str(exc)``, which is user code and may itself raise. Never raises."""
+    try:
+        return str(exc)
+    except Exception:  # noqa: BLE001 -- the workload's own error must propagate
+        return f"(unprintable {type(exc).__name__})"
 
 
 def _outcome(exc: BaseException | None) -> tuple[int, dict[str, Any] | None]:
@@ -296,7 +307,7 @@ def _outcome(exc: BaseException | None) -> tuple[int, dict[str, Any] | None]:
         exit_code = 130
     else:
         exit_code = 1
-    return exit_code, {"type": type(exc).__name__, "message": str(exc), "traceback_ref": None}
+    return exit_code, {"type": type(exc).__name__, "message": _message(exc), "traceback_ref": None}
 
 
 @dataclass

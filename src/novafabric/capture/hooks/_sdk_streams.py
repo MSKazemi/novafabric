@@ -768,6 +768,11 @@ class RecordingStream:
         # Bound now, in the creating context: see CaptureBinding.
         self._nf_state = _StreamState(accumulator, on_done, binding)
 
+    @property  # type: ignore[misc]
+    def __class__(self) -> type:
+        # ``isinstance(stream, openai.Stream)`` answers as it does without capture.
+        return type(self._nf_inner)
+
     def __iter__(self) -> RecordingStream:
         return self
 
@@ -827,6 +832,11 @@ class AsyncRecordingStream:
         self._nf_iter: Any = None
         # Bound now, in the creating context: see CaptureBinding.
         self._nf_state = _StreamState(accumulator, on_done, binding)
+
+    @property  # type: ignore[misc]
+    def __class__(self) -> type:
+        # ``isinstance(stream, openai.Stream)`` answers as it does without capture.
+        return type(self._nf_inner)
 
     def __aiter__(self) -> AsyncRecordingStream:
         return self
