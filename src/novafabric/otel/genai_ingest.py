@@ -182,6 +182,9 @@ MAX_SPLIT_TRACES = 32
 #: bound keeps a hostile value from exhausting the interpreter's stack.
 MAX_VALUE_DEPTH = 32
 
+#: A trace or span id as OTLP/JSON writes it.
+_HEX_ID = re.compile(r"[0-9a-fA-F]+")
+
 #: Attributes that are measurements: recorded as usage only if they are counts.
 _USAGE_KEYS = ("gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens")
 
@@ -1183,8 +1186,27 @@ def ingest_otlp_json(
     *digest_key* that is not 32 bytes.
     """
     mode = resolve_content_mode(content)
-    spans = parse_otlp_json(payload)  # a malformed payload fails before the key is read
+    # a malformed payload fails before the key is read
+    spans = _fold_ids(parse_otlp_json(payload))
     return _map_spans(spans, mode, resolve_digester(digest_key))
+
+
+def _fold_ids(spans: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*spans* with hex trace and span ids in lower case, for comparing them.
+
+    OTLP/JSON writes an id's bytes as hex, so ``AB`` and ``ab`` are one id.
+    Compared as sent, one trace split in two, a parent looked missing and a
+    repeated span went unreported. Ingest only compares ids and stores none;
+    :func:`parse_otlp_json` keeps them as sent for readers that record them.
+    """
+
+    def fold(value: str | None) -> str | None:
+        return value.lower() if value and _HEX_ID.fullmatch(value) else value
+
+    return [
+        {**span, **{key: fold(span[key]) for key in ("trace_id", "span_id", "parent_span_id")}}
+        for span in spans
+    ]
 
 
 def split_traces_enabled() -> bool:
@@ -1210,7 +1232,7 @@ def ingest_otlp_json_by_trace(
     single result covers all of it and names ``multiple_traces``.
     """
     mode = resolve_content_mode(content)
-    spans = parse_otlp_json(payload)
+    spans = _fold_ids(parse_otlp_json(payload))
     digester = resolve_digester(digest_key)
     groups: dict[str, list[dict[str, Any]]] = {}
     for span in spans:

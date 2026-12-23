@@ -523,12 +523,15 @@ collector may put unrelated traces into one. Start the server with
 must be `1`, and a request cannot change it.
 
 - Spans are grouped by `traceId`; spans without one (or with the all-zero id) form one group.
-  Each group with at least one GenAI span gets its own capsule, and the statuses and reasons in
+  Trace and span ids are hex, so ingest compares them without regard to letter case, here and
+  in the table above. Each group with at least one GenAI span gets its own capsule, and the statuses and reasons in
   the table above are evaluated inside the group.
 - Sessions do not split: a trace with two session ids keeps `multiple_sessions`.
 - A request with more than 32 trace ids is not split. It becomes one capsule, `partial` with
   `multiple_traces`, as with the setting off. Nothing is refused or dropped.
 - A trace sent in two requests stays two capsules. Capsules are never appended to.
+- The same export sent twice makes two capsules: ingest does not deduplicate requests, and a
+  capsule records no trace id or request digest to match them by.
 - Resource attributes are not a split key: two tenants' traces in one request are kept apart
   only if their trace ids differ.
 
