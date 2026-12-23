@@ -103,6 +103,7 @@ def rebuild_metadata_db(
     start = time.monotonic()
     warnings: list[str] = []
     capsules_found = 0
+    failures = 0
 
     refuse_database_in_sealed_capsule(target_db)
     conn = sqlite3.connect(target_db)
@@ -169,6 +170,7 @@ def rebuild_metadata_db(
             commits, problems = compactor.replay_checked(tenant, run_id)
         except Exception as exc:
             warnings.append(f"Replay error for {tenant}/{run_id}: {exc}")
+            failures += 1
             continue
         warnings.extend(f"{tenant}/{run_id}: {p}" for p in problems)
 
@@ -211,6 +213,7 @@ def rebuild_metadata_db(
                 capsules_found += 1
             except Exception as exc:
                 warnings.append(f"DB insert error for {commit.capsule_uri}: {exc}")
+                failures += 1
 
     conn.commit()
     conn.close()
@@ -224,6 +227,7 @@ def rebuild_metadata_db(
         capsules_found=capsules_found,
         time_to_replay_seconds=elapsed,
         integrity_warnings=warnings,
+        failures=failures,
     )
 
 

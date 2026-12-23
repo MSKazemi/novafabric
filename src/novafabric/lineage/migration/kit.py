@@ -70,6 +70,10 @@ class MigrationTooLargeError(Exception):
 # ---------------------------------------------------------------------------
 
 
+#: A row without one of these names no edge, or no endpoint.
+_REQUIRED_PARQUET_COLUMNS = ("edge_id", "edge_type", "source_run_id", "target_run_id")
+
+
 def _parquet_row_to_edge(row: dict[str, Any]) -> LineageEdge:
     """Reconstruct a LineageEdge from a Parquet row dict."""
     source_run_id = str(row.get("source_run_id", ""))
@@ -439,6 +443,9 @@ def migrate(
         removed in a future release.
 
     Returns ``{"loaded": int, "diverged": int, "committed": bool}``.
+
+    Raises:
+        ValueError: a row lacks an edge id, type or endpoint; nothing is written.
     """
     warnings.warn(
         "migrate() reads lineage from a Parquet file, which is not the "
@@ -456,6 +463,14 @@ def migrate(
     for batch in table.to_batches():
         for i in range(batch.num_rows):
             row = {col: batch.column(col)[i].as_py() for col in batch.schema.names}
+            # The divergence check compares the target against these same rows,
+            # so a row read as empty strings would be written and then "verified".
+            absent = [c for c in _REQUIRED_PARQUET_COLUMNS if not row.get(c)]
+            if absent:
+                raise ValueError(
+                    f"row {len(edges) + 1} has no {', '.join(absent)}: not a lineage "
+                    "edge file (nothing was written)"
+                )
             edge = _parquet_row_to_edge(row)
             edges.append(edge)
             run_id_set.add(str(row.get("source_run_id", "")))
