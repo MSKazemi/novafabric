@@ -23,6 +23,7 @@ pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from novafabric.audit import AuditEventType, AuditLog  # noqa: E402
+from novafabric.server import workspace_store  # noqa: E402
 from novafabric.server.app import create_app  # noqa: E402
 from novafabric.server.auth import AuthContext, verify_token  # noqa: E402
 from novafabric.server.config import ServerConfig, StepUpConfig  # noqa: E402
@@ -139,6 +140,48 @@ class TestStepUp:
             "/v0/admin/roles", json={"subject": "u@example.test", "role": "reader"}
         )
         assert resp.status_code == 201
+
+    @pytest.mark.parametrize(("age", "stale"), [(3600, True), (10, False)])
+    def test_workspace_membership_is_a_role_grant_and_revoke(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        audit_path: Path,
+        age: int,
+        stale: bool,
+    ) -> None:
+        """A membership binds a role, so it needs the same fresh auth."""
+        db = tmp_path / "r.db"
+        workspace_store.ensure_default(db_path=db)
+        ws_id = workspace_store.list_workspaces(db_path=db)[0]["id"]
+        workspace_store.add_membership(
+            "kept@example.test", "workspace", ws_id, "reader", "seed", db_path=db
+        )
+        client = _client(
+            tmp_path,
+            monkeypatch,
+            step_up=StepUpConfig(enabled=True, max_age_seconds=300),
+            auth_time=time.time() - age,
+        )
+        url = f"/v0/workspaces/{ws_id}/memberships"
+
+        grant = client.post(url, json={"principal": "u@example.test", "role": "admin"})
+        revoke = client.delete(f"{url}/kept@example.test/reader")
+
+        principals = {
+            m["principal"]
+            for m in workspace_store.list_memberships(
+                scope_type="workspace", scope_id=ws_id, db_path=db
+            )
+        }
+        if stale:
+            for resp in (grant, revoke):
+                assert resp.status_code == 401
+                assert "step_up_required" in resp.text
+            assert principals == {"kept@example.test"}
+        else:
+            assert (grant.status_code, revoke.status_code) == (201, 200)
+            assert principals == {"u@example.test"}
 
     def test_unregistered_action_fails_at_wiring_time(self) -> None:
         with pytest.raises(ValueError, match="destructive-action registry"):
