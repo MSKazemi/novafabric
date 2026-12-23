@@ -4947,11 +4947,27 @@ nova verify-envelope capsule.intoto.json --key seal.key       # private-key PEM 
 
 Options:
 - `--key PATH` — PEM-encoded Ed25519 key (public or private; the public half is derived from a private PEM). **Required.**
+- `--expected-key-id ID` — fail unless `--key` has this id, written `sha256:<64 hex digits>`.
+  Get the id from the signer by a route that does not carry the envelope or the key; on the
+  signing host, [`nova export-system-card --show-key-id`](#nova-export-system-card-capsule_dir)
+  prints it.
 
-Exit codes: `0` (signature verifies); `1` (signature failure, tampered payload, a JSON file
+**What a pass proves.** The envelope's signed content has not changed since it was signed with the
+private half of `--key`. **Without `--expected-key-id` it does not say who holds that key:** a key
+delivered together with the envelope proves only that the two belong together. With the option,
+the key is also the one whose id you named, so the pass is as trustworthy as the route that gave
+you the id. In neither case does it show that the content is true, when it was signed, or that
+the key was not stolen or has not been retired.
+
+The key id is the SHA-256 of the public key's PEM text, the value `export-system-card` writes in
+its signature's `keyid`. The envelope's `keyid` field is not signed and is not what the option
+compares. `nova backup verify --signer-key` uses a different fingerprint (over the DER bytes),
+so the two values are not interchangeable.
+
+Exit codes: `0` (signature verifies); `1` (key id mismatch, signature failure, tampered payload, a JSON file
 that is not a well-formed envelope, or a `run-capsule/` statement whose capsule digest is that
-of empty input); `2` (usage error: the envelope file is missing, unreadable or not JSON, or the
-key cannot be read or is not an Ed25519 key).
+of empty input); `2` (usage error: the envelope file is missing, unreadable or not JSON, the
+key cannot be read or is not an Ed25519 key, or the expected key id is not well formed).
 
 The empty-input case is a NovaFabric check on top of the signature: stock `cosign` verifies such
 an envelope's signature, but the statement binds no `capsule.yaml`.
@@ -7064,6 +7080,14 @@ Options:
   a sealed capsule needs a path outside it)
 - `--key PATH` — PEM-encoded ed25519 private key to seal with. If omitted, a local
   key under `$NOVAFABRIC_HOME/keys/` is created/loaded.
+- `--show-key-id` — print the id of the signing key (`--key`, or the local key) and exit. It
+  takes no capsule directory and no `--output`, creates no key, and prints no key material.
+  Exit `1` if there is no usable key.
+
+The dashboard's system-card export signs with the server's `$NOVAFABRIC_HOME/keys/ed25519.pem`.
+An operator runs `nova export-system-card --show-key-id` on that host, with the server's
+`NOVAFABRIC_HOME`, and publishes the id separately from the downloads. A recipient passes it to
+[`nova verify-envelope --expected-key-id`](#nova-verify-envelope-envelopejson---key-pem).
 
 An absent `eval_result.json` gives `"evaluation": null`. A corrupt one (not JSON, or not a
 JSON object), or a `capsule.yaml` that is not a YAML mapping, exits 1 and signs nothing.

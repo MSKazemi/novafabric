@@ -24,8 +24,9 @@ DSSE verifier in :mod:`novafabric.evidence.intoto`.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Optional
 
 import typer
 from cryptography.hazmat.primitives import serialization
@@ -33,8 +34,11 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from rich.console import Console
 
 from novafabric.evidence.intoto import binds_empty_input, dsse_verify
+from novafabric.evidence.signing import signing_key_id
 
 console = Console()
+
+_KEY_ID = re.compile(r"sha256:[0-9a-fA-F]{64}")
 
 
 def _load_public_key(key_path: Path) -> Ed25519PublicKey:
@@ -83,12 +87,25 @@ def verify_envelope_cmd(
     key: Annotated[
         Path, typer.Option("--key", help="PEM-encoded Ed25519 public (or private) key.")
     ],
+    expected_key_id: Annotated[
+        Optional[str],
+        typer.Option(
+            "--expected-key-id",
+            help="Fail unless --key has this id (sha256:<64 hex>), obtained from the "
+            "signer separately from the envelope and the key.",
+        ),
+    ] = None,
 ) -> None:
     """Verify a DSSE envelope's Ed25519 signature (exit non-zero on failure).
 
     A run-capsule statement whose capsule digest is that of empty input fails too:
-    it binds no capsule.yaml.
+    it binds no capsule.yaml. Without --expected-key-id a pass does not say who
+    holds the key.
     """
+    if expected_key_id is not None and not _KEY_ID.fullmatch(expected_key_id):
+        raise typer.BadParameter(
+            "expected sha256: followed by 64 hex digits", param_hint="'--expected-key-id'"
+        )
     try:
         env = json.loads(envelope.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:  # missing, unreadable or not JSON
@@ -96,6 +113,17 @@ def verify_envelope_cmd(
             f"cannot read the envelope {envelope}: {exc}", param_hint="'ENVELOPE'"
         ) from None
     public_key = _load_public_key(key)
+    # Compared with the key that does the verifying, never with the envelope's own
+    # ``keyid``: that field is unsigned, so anyone can write any id into it.
+    if expected_key_id is not None:
+        actual = signing_key_id(public_key)
+        if actual != expected_key_id.lower():
+            console.print(
+                "[red]✗ envelope verification FAILED[/red]: key id mismatch: --key is "
+                f"{actual}, expected {expected_key_id.lower()}",
+                soft_wrap=True,
+            )
+            raise typer.Exit(code=1)
 
     def _verify(pae: bytes, sig: bytes) -> bool:
         try:
@@ -124,3 +152,8 @@ def verify_envelope_cmd(
     console.print(
         f"[green]✓ verified[/green]  payloadType={env.get('payloadType')}  keyid={keyid}"
     )
+    if expected_key_id is not None:
+        console.print(
+            f"  signer key id matches the expected id {expected_key_id.lower()}",
+            soft_wrap=True,
+        )
