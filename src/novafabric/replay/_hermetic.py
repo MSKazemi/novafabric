@@ -73,7 +73,8 @@ import site
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -371,6 +372,49 @@ def _unconfinable(check: str, detail: str) -> HermeticUnavailableError:
     )
 
 
+#: The project's NovaFabric directory. A later run there loads the masking config in
+#: it, and with that the modules it names, so a replayed command must not write it.
+_PROJECT_DIR = ".novafabric"
+
+
+def check_project_dir(sandbox: Sandbox, cwd: Path) -> None:
+    """Refuse a ``.novafabric`` that a read-only bind cannot hold: a link or a file
+    in a writable directory can be replaced."""
+    project = cwd / _PROJECT_DIR
+    if isinstance(sandbox, HermeticSandbox) and os.path.lexists(project):
+        if project.is_symlink() or not project.is_dir():
+            raise _refusal(
+                "writable-path",
+                f"{project} is not a plain directory, so it cannot be kept read-only",
+                mechanism=MECHANISM,
+            )
+
+
+@contextmanager
+def project_dir_held(sandbox: Sandbox, cwd: Path) -> Iterator[Sandbox]:
+    """*sandbox* with ``cwd/.novafabric`` read-only (bubblewrap only: Landlock cannot
+    take write access back under a writable directory). A missing one is made for
+    the run, so that the command cannot create it, and removed after it."""
+    if not isinstance(sandbox, HermeticSandbox):
+        yield sandbox
+        return
+    project = cwd.resolve() / _PROJECT_DIR
+    created = False
+    try:
+        project.mkdir()
+        created = True
+    except FileExistsError:
+        pass
+    except OSError:  # the command, as this user, cannot create it either
+        logger.debug("hermetic: %s cannot be created", project, exc_info=True)
+    try:
+        yield replace(sandbox, read_only=(project,)) if project.is_dir() else sandbox
+    finally:
+        if created:
+            with suppress(OSError):
+                project.rmdir()
+
+
 def build_argv(
     bwrap: str,
     command: Sequence[str],
@@ -381,12 +425,14 @@ def build_argv(
     is_dir: Callable[[str], bool] = os.path.isdir,
     readable: Sequence[Path] | None = None,
     sources: Mapping[Path, Path] | None = None,
+    read_only: Sequence[Path] = (),
 ) -> list[str]:
     """The ``bwrap`` command line that runs *command* hermetically (pure).
 
     With *readable*, the sandbox's root is empty and holds only those paths (and the
     *writable* ones) instead of the whole host, and is read-only. A *writable* path in
-    *sources* is bound from its source (the private copy), never from itself.
+    *sources* is bound from its source (the private copy), never from itself. *read_only* paths
+    stay so inside a writable directory.
     """
     host = ["--ro-bind", "/", "/"] if readable is None else []
     argv = [bwrap, *NAMESPACE_ARGS, *host, "--dev", "/dev", "--proc", "/proc"]
@@ -397,6 +443,8 @@ def build_argv(
         argv += ["--ro-bind", str(path), str(path)]
     for path in writable:
         argv += ["--bind", str((sources or {}).get(path, path)), str(path)]
+    for path in read_only:  # after the writable binds, which would cover them
+        argv += ["--ro-bind", str(path), str(path)]
     if readable is not None:
         argv += ["--remount-ro", "/"]  # last: the mount points above are made in it
     argv += ["--chdir", str(cwd), "--", *command]
@@ -427,6 +475,8 @@ class HermeticSandbox:
     version: str | None
     #: What the command may read (:func:`confine_reads`); ``None``: the whole host.
     readable: tuple[Path, ...] | None = None
+    #: Held read-only inside a writable directory (:func:`project_dir_held`).
+    read_only: tuple[Path, ...] = ()
 
     def wrap(
         self, command: Sequence[str], *, writable: Sequence[Path], cwd: Path,
@@ -436,6 +486,7 @@ class HermeticSandbox:
             self.bwrap, command, writable=writable, cwd=cwd,
             runtime_dir=os.environ.get("XDG_RUNTIME_DIR"), readable=self.readable,
             sources=sources,
+            read_only=self.read_only,
         )
 
     @property

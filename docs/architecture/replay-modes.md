@@ -131,8 +131,19 @@ created on first use), and the CLI and the dashboard show the same withheld valu
   written as before. Results written by earlier releases are unchanged.
 - **Project maskers** (experimental, ADR-0135): when `.novafabric/masking.yaml` is in the
   directory `nova replay` runs in, a `mocked` or `intervention` replay runs its maskers
-  over the replay capsule and over the run-derived text of `replay_result.yaml`. A config
-  that cannot be loaded refuses the replay before the command runs.
+  over the replay capsule and over the run-derived text of `replay_result.yaml`
+  (messages, notes, names, paths). Values NovaFabric defines itself, such as the verdict,
+  the check names, `error.type` and the network coverage, are never rewritten, so a
+  failing masker cannot change what a replay is judged to be. A config that cannot be
+  loaded refuses the replay before the command runs, and so does one that is present but
+  unusable (a directory, a dangling or looping link, an unreadable `.novafabric/`).
+- **Nothing is loaded from the capsule:** a config or masker module inside the capsule
+  being replayed, or a capsule directory on the process's import path, refuses the replay.
+- **What masking does not cover in a replay:** the replayed command's raw output streams
+  are written first and masked while the capsule is finalized, so a replay process that
+  is killed in between leaves them unmasked in the replay directory: delete that
+  directory. The `stdout_sha256` and `stderr_sha256` checks in `replay_result.yaml` are
+  digests of the raw streams, so a short, guessable output can be recovered from them.
 
 ## The modes
 
@@ -1692,6 +1703,10 @@ describe the bwrap backend; how Landlock differs follows them:
   `stdout` and `stderr` are captured as usual. The event log is read back without
   following links, and a log that cannot be trusted (a link in its place, a line
   nested too deeply, an odd ledger) counts as lost lines (`event_log_incomplete`).
+- **The project's `.novafabric/`:** the one in the working directory is read-only
+  (ADR-0135: a later run there loads the masking config in it, and the modules that
+  names). A missing one is made empty for the run and removed afterwards; one that is a
+  link or a file is refused (`check: writable-path`).
 - **Processes and environment:** new pid/ipc/uts/user namespaces, no nested user
   namespace, killed with the replay; `SSH_AUTH_SOCK`, `DBUS_SESSION_BUS_ADDRESS` and
   `DOCKER_HOST` are not passed in.
@@ -1732,7 +1747,11 @@ its user could change, anywhere on the host. Host `/tmp` and `/run` stay readabl
 (`TMPDIR` points into the replay's temp directory), and a daemonised grandchild can
 outlive the replay; the result lists all three in `hermetic.not_enforced`
 (`filesystem.metadata`, `filesystem.read_hidden_dirs`, `processes.lifetime`). Server
-replays therefore do not use Landlock.
+replays therefore do not use Landlock. **The working directory's `.novafabric/` stays
+writable under Landlock**, which cannot take write access back inside a writable
+directory, and `not_enforced` does not list this: after replaying a capsule you do not
+trust, check `.novafabric/` before you run anything there, or run the replay from an
+empty directory.
 
 The result carries `hermetic: {enabled: true, mechanism: bwrap, bwrap_version, network:
 none, filesystem: read-only, writable_paths: [{role: working_directory, path}, {role:

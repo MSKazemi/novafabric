@@ -30,7 +30,6 @@ import json
 import os
 import signal
 import socket
-import stat
 import struct
 import sys
 from typing import Any
@@ -62,16 +61,21 @@ def has_project_masking_config() -> bool:
     """Whether this directory has the masking config ``nova capture`` would read.
 
     The daemon's workers run no maskers, so such a run goes to ``nova capture``.
-    A lookup that fails for any reason but "no such file" counts as present:
-    ``nova capture`` then decides, rather than the run going out unmasked.
+    Only "no such entry" is absent. A link that leads nowhere, a directory or a
+    failed lookup counts as present: ``nova capture`` then stops the run, rather
+    than it going out unmasked (the rule of ``masking/_project.py``, repeated here
+    so that this client stays stdlib-only).
     """
     try:
-        found = os.stat(os.path.join(".novafabric", "masking.yaml"))
-    except (FileNotFoundError, NotADirectoryError):
-        return False
+        for entry in (".novafabric", os.path.join(".novafabric", "masking.yaml")):
+            try:
+                os.lstat(entry)
+            except (FileNotFoundError, NotADirectoryError):
+                return False
+            os.stat(entry)
     except OSError:
         return True
-    return stat.S_ISREG(found.st_mode)
+    return True
 
 
 def build_fallback_argv(command: list[str]) -> list[str]:

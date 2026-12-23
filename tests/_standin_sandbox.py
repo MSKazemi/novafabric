@@ -23,10 +23,13 @@ class StandInBwrap(_hermetic.HermeticSandbox):
     calls: list[tuple[list[Path], Path]] = field(default_factory=list)
     #: The read list of each of those commands (``None``: the whole host).
     reads: list[tuple[Path, ...] | None] = field(default_factory=list)
+    #: The directories each of those commands was given read-only.
+    read_onlys: list[tuple[Path, ...]] = field(default_factory=list)
 
     def wrap(self, command: Sequence[str], *, writable: Sequence[Path], cwd: Path) -> list[str]:
         self.calls.append(([Path(p) for p in writable], Path(cwd)))
         self.reads.append(getattr(self, "readable", None))
+        self.read_onlys.append(tuple(getattr(self, "read_only", ())))
         return list(command)
 
     def trace_connects(

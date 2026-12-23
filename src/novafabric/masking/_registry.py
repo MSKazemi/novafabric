@@ -20,9 +20,11 @@ masking.
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+import sys
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from importlib import import_module, metadata
+from pathlib import Path
 from typing import Any
 
 from novafabric.masking._models import MaskerProtocol, MaskerSpec
@@ -44,7 +46,57 @@ class LoadedMasker:
     spec: MaskerSpec
 
 
-def _load_entry_point(name: str) -> Any | None:
+def inside(path: str | Path, root: Path) -> bool:
+    """Is *path* -- as named, or where its links lead -- under *root*?"""
+    real = root.resolve()
+    return Path(path).absolute().is_relative_to(real) or Path(path).resolve().is_relative_to(real)
+
+
+def _module_files(module_name: str) -> Iterator[str]:
+    """The files importing *module_name* would execute, found without importing it."""
+    search: list[str] | None = None
+    name = ""
+    for part in module_name.split("."):
+        name = f"{name}.{part}" if name else part
+        spec = getattr(sys.modules.get(name), "__spec__", None)
+        if spec is None:
+            # The import system's own search; `importlib.util.find_spec` would
+            # import the parent package first.
+            for finder in sys.meta_path:
+                find = getattr(finder, "find_spec", None)
+                spec = None if find is None else find(name, search)
+                if spec is not None:
+                    break
+        if spec is None:
+            return
+        if spec.has_location and spec.origin:
+            yield spec.origin
+        search = list(spec.submodule_search_locations or ())
+
+
+def _refuse_untrusted(module_name: str, untrusted_root: Path | None) -> None:
+    """Refuse, before any import, a masker whose code would come from *untrusted_root*."""
+    if untrusted_root is None:
+        return
+    # On the import path, the root could also supply what the masker imports.
+    if any(inside(entry or ".", untrusted_root) for entry in sys.path):
+        raise MaskerRegistrationError(
+            f"masker module {module_name!r} is not imported: the source capsule is on "
+            "this process's import path"
+        )
+    try:
+        planted = [f for f in _module_files(module_name) if inside(f, untrusted_root)]
+    except Exception as exc:  # unknown is not safe
+        raise MaskerRegistrationError(
+            f"masker module {module_name!r} could not be located: {exc}"
+        ) from exc
+    if planted:
+        raise MaskerRegistrationError(
+            f"masker module {module_name!r} is inside the source capsule; refusing to import it"
+        )
+
+
+def _load_entry_point(name: str, untrusted_root: Path | None = None) -> Any | None:
     """Return the loaded entry-point target for ``name``, or None."""
     try:
         eps = metadata.entry_points(group=ENTRY_POINT_GROUP)
@@ -53,6 +105,7 @@ def _load_entry_point(name: str) -> Any | None:
         return None
     for ep in eps:
         if ep.name == name:
+            _refuse_untrusted(ep.module, untrusted_root)
             try:
                 return ep.load()
             except Exception as exc:
@@ -62,7 +115,7 @@ def _load_entry_point(name: str) -> Any | None:
     return None
 
 
-def _load_import_path(path: str) -> Any | None:
+def _load_import_path(path: str, untrusted_root: Path | None = None) -> Any | None:
     """Resolve ``pkg.mod:Attr`` or ``pkg.mod.Attr``; None when not importable."""
     module_name: str
     attr: str
@@ -74,6 +127,7 @@ def _load_import_path(path: str) -> Any | None:
         return None
     if not module_name or not attr:
         return None
+    _refuse_untrusted(module_name, untrusted_root)
     try:
         module = import_module(module_name)
     except ModuleNotFoundError as exc:
@@ -133,15 +187,16 @@ def _validate_masker(obj: Any, spec: MaskerSpec) -> MaskerProtocol:
     return obj  # type: ignore[no-any-return]
 
 
-def resolve_masker(spec: MaskerSpec) -> MaskerProtocol:
+def resolve_masker(spec: MaskerSpec, untrusted_root: Path | None = None) -> MaskerProtocol:
     """Resolve one masker spec to a validated masker instance.
 
     Resolution order: entry-point name in ``novafabric.maskers``, then
     dotted import path. A class target is instantiated with no arguments.
+    No code under *untrusted_root* is imported.
     """
-    target = _load_entry_point(spec.id)
+    target = _load_entry_point(spec.id, untrusted_root)
     if target is None:
-        target = _load_import_path(spec.id)
+        target = _load_import_path(spec.id, untrusted_root)
     if target is None:
         raise MaskerRegistrationError(
             f"masker {spec.id!r} not found: no '{ENTRY_POINT_GROUP}' entry point "
@@ -157,6 +212,10 @@ def resolve_masker(spec: MaskerSpec) -> MaskerProtocol:
     return _validate_masker(target, spec)
 
 
-def load_maskers(specs: list[MaskerSpec]) -> list[LoadedMasker]:
+def load_maskers(
+    specs: list[MaskerSpec], untrusted_root: Path | None = None
+) -> list[LoadedMasker]:
     """Resolve every configured masker, preserving declared order."""
-    return [LoadedMasker(masker=resolve_masker(spec), spec=spec) for spec in specs]
+    return [
+        LoadedMasker(masker=resolve_masker(spec, untrusted_root), spec=spec) for spec in specs
+    ]

@@ -148,7 +148,10 @@ does not find them, and the files it writes are discarded.
 (experimental, ADR-0135), read from the directory you started the server in, and never
 takes one from a capsule or a request. Its maskers run in the server process and mask the
 replay capsule and result. A config that cannot be loaded ends the job `aborted`
-(`MaskingPipelineError`) before the command runs.
+(`MaskingPipelineError`) before the command runs; the job's readers get that fact only,
+and the server log says which file or module failed. An upload whose `run_id` is
+`.novafabric` is refused, so that a capsule store used as the server's directory cannot
+receive a configuration.
 
 **What a server replay can read.** The sandbox does not show the host's file system. It
 holds only:

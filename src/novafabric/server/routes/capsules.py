@@ -483,6 +483,10 @@ def _unpack_and_publish(
             if not run_id:
                 raise BadRequestError("capsule.yaml is missing run_id.")
             run_id = str(run_id)
+            # A store that is also a working directory would hand a capsule stored
+            # as `.novafabric` to `nova` as that project's configuration.
+            if run_id.casefold() == ".novafabric":
+                raise BadRequestError("capsule.yaml has an invalid run_id: the name is reserved")
             # The run_id becomes a path component of the capsule store —
             # never let it traverse (the same rule as the read routes).
             try:

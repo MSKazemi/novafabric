@@ -613,8 +613,10 @@ def replay_cmd(
         _print_network(contract)
         if result.hermetic is not None:
             _print_hermetic(result.hermetic)
+    masking_failed = (result.error or {}).get("type") == MASKING_ERROR_TYPE
     if result.error and (
         result.status == "aborted"
+        or masking_failed
         or result.error.get("type") in _STOP_REASONS_THE_EXIT_CODE_CANNOT_SHOW
     ):
         console.print(
@@ -650,7 +652,7 @@ def replay_cmd(
             highlight=False,
         )
 
-    if result.status == "aborted" and result.error:
+    if result.error and (result.status == "aborted" or masking_failed):
         raise typer.Exit(code=_refusal_exit_code(result.error))
     if require_faithful:
         verdict = (result.fidelity or {}).get("verdict")

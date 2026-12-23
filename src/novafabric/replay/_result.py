@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -148,10 +149,40 @@ _RUN_TEXT_FIELDS = (
 )
 
 
+#: Keys whose string values NovaFabric itself defines. A reader, an exit code or an
+#: attestation decides on them, so no masker sees them: one that rewrote a verdict
+#: (or failed on it) would turn ``diverged`` into "not compared". Every other string
+#: is masked, so that a field added later is covered until it is listed here.
+_OWN_KEYS = frozenset({
+    "alg", "by", "comparison", "control", "counting", "decision", "digest",
+    "digest_unavailable", "divergence_policy", "field", "filesystem", "finding",
+    "interception_surfaces",
+    "key_id", "keyword", "kind", "mechanism", "mode", "network", "network_call_surface",
+    "network_observation_coverage", "network_observation_gaps",
+    "network_observation_scope", "normalization", "normalizer", "not_enforced", "policy",
+    "role", "rule", "severity", "stream", "substitution", "surface", "type",
+    "unserved_network_policy", "verdict",
+})
+#: Own values under a key that elsewhere holds the run's text (an intervention
+#: check's ``name`` is the spec's).
+_OWN_PATH = re.compile(r"fidelity\.checks\[\d+\]\.(name|uncompared\[\d+\]\.reason)")
+_STREAM_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+
+
+def _is_own_value(path: str, value: str) -> bool:
+    leaf = path.rsplit(".", 1)[-1].split("[", 1)[0]
+    return (
+        leaf in _OWN_KEYS
+        or _OWN_PATH.fullmatch(path) is not None
+        or _STREAM_DIGEST.fullmatch(value) is not None
+    )
+
+
 def masked_by_maskers(
     result: ReplayResult, pipeline: MaskingPipeline | None
 ) -> ReplayResult:
-    """*result* with the project's maskers (ADR-0135) over its run-derived text.
+    """*result* with the project's maskers (ADR-0135) over its run-derived text:
+    messages, notes, names and paths, never the replay's own vocabulary.
 
     ``replay_result.yaml`` is written after the replay capsule's redaction proof,
     so what a masker changes here is not listed in that proof.
@@ -165,7 +196,8 @@ def masked_by_maskers(
     }
     # Fail-closed inside: a masker that fails withholds the value.
     masked, _findings, _errors = pipeline.mask_mapping(
-        values, "replay_result.yaml", "replay-result", result.replay_of_run_id
+        values, "replay_result.yaml", "replay-result", result.replay_of_run_id,
+        keep=_is_own_value,
     )
     return replace(result, **masked)
 

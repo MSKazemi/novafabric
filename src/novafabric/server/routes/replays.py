@@ -301,6 +301,20 @@ async def replay_events(
 # ---------- background job runner ----------
 
 
+def _withhold_masking_detail(replay_id: str, report: dict[str, Any]) -> None:
+    """A masking refusal names the server's config file and modules: that goes to the
+    server log, and readers of the job get the fact alone."""
+    from novafabric.replay._engine import MASKING_ERROR_TYPE
+
+    error = report.get("error")
+    if isinstance(error, dict) and error.get("type") == MASKING_ERROR_TYPE:
+        logger.warning("replay %s: %s", replay_id, error.get("message"))
+        report["error"] = {
+            "type": MASKING_ERROR_TYPE,
+            "message": "Masking pipeline error (fail-closed): see the server log",
+        }
+
+
 def _push_event(replay_id: str, event_type: str, data: dict[str, Any]) -> None:
     with _EVENTS_LOCK:
         events = _EVENTS.setdefault(replay_id, [])
@@ -377,6 +391,7 @@ def _run_replay_job(
             report = result.model_dump(mode="json")
         else:  # pragma: no cover
             report = dict(result.__dict__)
+        _withhold_masking_detail(replay_id, report)
 
         _push_event(replay_id, "progress", {"message": "Replay complete.", "result": report})
         try:

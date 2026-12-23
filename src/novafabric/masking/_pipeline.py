@@ -333,7 +333,13 @@ class MaskingPipeline:
         return True
 
     def mask_mapping(
-        self, obj: dict[str, Any], ref: str, kind: str, run_id: str
+        self,
+        obj: dict[str, Any],
+        ref: str,
+        kind: str,
+        run_id: str,
+        *,
+        keep: Callable[[str, str], bool] | None = None,
     ) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
         """Mask every string value of an in-memory mapping (the manifest).
 
@@ -345,6 +351,9 @@ class MaskingPipeline:
         A failure never returns a value unmasked: a string that cannot be masked
         becomes a marker, and a top-level entry that cannot be walked is
         withheld. Both are recorded in ``errors``.
+
+        *keep*, given a string's path and value, names the ones that are not
+        shown to the maskers: values the writer itself defines.
         """
         findings: list[dict[str, Any]] = []
         errors: list[dict[str, Any]] = []
@@ -364,6 +373,8 @@ class MaskingPipeline:
             })
 
         def apply(path: str, value: str) -> str:
+            if keep is not None and keep(path, value):
+                return value
             target_ref = ref + (f" {path}" if path else "")
             field = MaskField(target_kind=kind, target_ref=target_ref, byte_offset=0)
             try:
