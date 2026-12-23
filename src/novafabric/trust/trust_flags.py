@@ -16,6 +16,7 @@ import yaml
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file
 from novafabric._capsule_incomplete import incomplete_capsule_kind
+from novafabric._oneline import visible
 
 #: ``verified``: a seal is there and holds. ``absent``: no seal, so nothing was checked
 #: against one. ``invalid``: a seal is there (or was removed) and fails.
@@ -38,7 +39,7 @@ class CaptureFlags:
         if self.capture_tampered is not None:
             found.append(
                 "capture_tampered: the capture recorded tampering by the workload "
-                f"({self.capture_tampered})"
+                f"({visible(self.capture_tampered)})"
             )
         return found
 
