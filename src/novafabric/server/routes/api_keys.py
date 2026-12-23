@@ -26,6 +26,7 @@ from novafabric.server.auth import AuthContext
 from novafabric.server.errors import BadRequestError, NotFoundError
 from novafabric.server.key_binding import bound_workspace, enforce_bound_credential
 from novafabric.server.rbac import Role, require_role
+from novafabric.server.step_up import require_step_up
 
 router = APIRouter(prefix="/api-keys", tags=["api-keys"])
 
@@ -61,7 +62,11 @@ def _enforce_bound_key(request: Request, auth: AuthContext, key_id: str) -> None
         enforce_bound_credential(request, auth, target["workspace"])
 
 
-@router.post("", status_code=201)
+@router.post(
+    "",
+    status_code=201,
+    dependencies=[Depends(require_step_up("role.assign"))],
+)
 async def create_api_key(
     body: CreateApiKeyRequest,
     request: Request,
@@ -118,7 +123,11 @@ async def revoke_api_key(
     return {"ok": True, "key_id": key_id, "revoked": True}
 
 
-@router.post("/{key_id}/rotate", status_code=201)
+@router.post(
+    "/{key_id}/rotate",
+    status_code=201,
+    dependencies=[Depends(require_step_up("role.assign"))],
+)
 async def rotate_api_key(
     key_id: str,
     request: Request,

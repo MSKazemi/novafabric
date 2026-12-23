@@ -1172,8 +1172,9 @@ server logs a warning and adds a `webhook.delivery` audit entry with `outcome: e
 | `NOVAFABRIC_SERVER_STEP_UP_ENABLED` | `false` | Require re-auth for privileged actions |
 | `NOVAFABRIC_SERVER_STEP_UP_MAX_AGE_SECONDS` | `300` | How long a step-up stays valid |
 
-Step-up (ADR-0246, experimental) gates role grant/revoke (workspace memberships included) and
-capsule delete/bulk-delete. Which credentials it checks:
+Step-up (ADR-0246, experimental) gates role grant/revoke (workspace memberships included), API key
+create and rotate, service-account creation, and capsule delete/bulk-delete. Which credentials it
+checks:
 
 - **OIDC tokens**: freshness is `auth_time`, else `iat`.
 - **Offline tokens** (`nova server issue-token`): freshness is the token's `iat`, its issue
