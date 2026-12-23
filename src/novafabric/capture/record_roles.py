@@ -145,6 +145,18 @@ def is_transport_record(record: Any) -> bool:
     return marked_role(record) == ROLE_TRANSPORT
 
 
+def as_counted(record: dict[str, Any]) -> dict[str, Any]:
+    """*record*, re-marked logical if it is marked transport; else unchanged.
+
+    For a whole-file reader handing a promoted record (see :class:`RecordRole`)
+    to a consumer that only sees one record and would drop it on its marker.
+    Returns a copy; pass only records that count.
+    """
+    if not is_transport_record(record):
+        return record
+    return {**record, "extensions": {**_ext(record), RECORD_ROLE_EXT: ROLE_LOGICAL}}
+
+
 @dataclass(frozen=True)
 class RecordRole:
     """How one ``model-calls.jsonl`` record counts.

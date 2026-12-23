@@ -34,7 +34,7 @@ from novafabric._capsule_fs import (
     read_capsule_text_or_none,
 )
 from novafabric._capsule_incomplete import UnredactedCapsuleError, is_unfinished_capture
-from novafabric.capture.record_roles import non_counting_model_call_ids
+from novafabric.capture.record_roles import as_counted, non_counting_model_call_ids
 
 logger = logging.getLogger(__name__)
 
@@ -167,6 +167,8 @@ def ingest_capsule_dir(
             call_id = event.get("model_call_id")
             if isinstance(call_id, str) and call_id in transport:
                 continue  # not a call: neither ingested nor skipped
+            if name == "model-calls.jsonl" and isinstance(call_id, str):
+                event = as_counted(event)  # the last attempt of an orphaned call
             if not event.get("capsule_id"):
                 event = {**event, "capsule_id": capsule_id}
             if pipeline.ingest_event(event, novaseal_valid=novaseal_valid):

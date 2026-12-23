@@ -99,3 +99,43 @@ def test_a_zipped_capsule_yields_each_model_call_once(tmp_path: Path, marked: bo
         return [e async for e in CapsuleEventConsumer().iter_from_directory(tmp_path)]
 
     assert [e["model_call_id"] for e in asyncio.run(collect())] == ["sdk"]
+
+
+@pytest.mark.parametrize("zipped", [False, True])
+def test_a_call_with_only_transport_records_counts_once(tmp_path: Path, zipped: bool) -> None:
+    """ADR-0305: with no SDK record, the last attempt stands for the call."""
+    attempts = "".join(
+        json.dumps(
+            {
+                "model_call_id": call_id,
+                "parent_span_id": "a",
+                "gen_ai.request.model": "m",
+                "extensions": {
+                    "io.novafabric.record_role": "transport",
+                    "io.novafabric.logical_call_id": "never-written",
+                },
+            }
+        )
+        + "\n"
+        for call_id in ("try-1", "try-2")
+    )
+    store = kg_store.KGStore(tmp_path / "kg")
+    store.init_schema()
+    pipeline = KGIngestionPipeline(store)
+    if zipped:
+        with zipfile.ZipFile(tmp_path / "c.zip", "w") as zf:
+            zf.writestr("c/model-calls.jsonl", attempts)
+
+        async def feed() -> None:
+            async for event in CapsuleEventConsumer().iter_from_directory(tmp_path):
+                pipeline.ingest_event(event)
+
+        asyncio.run(feed())
+        pipeline.flush_to_store()
+    else:
+        cap = tmp_path / "c"
+        cap.mkdir()
+        (cap / "model-calls.jsonl").write_text(attempts)
+        assert ingest_capsule_dir(pipeline, cap).ingested == 1
+    assert [r["call_count"] for r in store.query_agent_models("a")] == [1]
+    store.close()

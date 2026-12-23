@@ -23,6 +23,7 @@ from novafabric._capsule_fs import (
     read_capsule_text_or_none,
 )
 from novafabric.capture.record_roles import (
+    as_counted,
     classify_model_calls,
     non_counting_model_call_ids,
     role_projection,
@@ -151,6 +152,8 @@ class CapsuleEventConsumer:
                 if isinstance(event, dict):
                     call_id = event.get("model_call_id")
                     if not (isinstance(call_id, str) and call_id in transport):
+                        if jsonl_path.name == "model-calls.jsonl" and isinstance(call_id, str):
+                            event = as_counted(event)
                         yield event
             except (ValueError, RecursionError) as exc:
                 logger.debug("CapsuleEventConsumer: skipping bad JSON in %s: %s", jsonl_path, exc)
@@ -189,7 +192,7 @@ class CapsuleEventConsumer:
                                 try:
                                     event = json.loads(line_str)
                                     if isinstance(event, dict):
-                                        yield event
+                                        yield event if counts is None else as_counted(event)
                                 except (ValueError, RecursionError) as exc:
                                     logger.debug(
                                         "CapsuleEventConsumer: bad JSON in %s/%s: %s",
