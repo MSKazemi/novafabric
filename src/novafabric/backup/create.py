@@ -371,7 +371,16 @@ def create_backup(
             members.append(
                 _member(redacted_path, redacted_config, kind="config", role="config")
             )
-            coverage.append(CoverageEntry(component="config", status="included"))
+            coverage.append(
+                CoverageEntry(
+                    component="config",
+                    status="included",
+                    detail=(
+                        f"secret-redacted copy as {redacted_config}; "
+                        "config.yaml itself is not restored"
+                    ),
+                )
+            )
         else:
             coverage.append(
                 CoverageEntry(component="config", status="absent", detail="no config.yaml")
