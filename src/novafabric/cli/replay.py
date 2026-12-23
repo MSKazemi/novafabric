@@ -373,7 +373,9 @@ def replay_cmd(
          a file the replay needs (capsule.yaml, replay.yaml, env.lock, a call
          stream) is present but unusable (a link, FIFO, directory): nothing ran;
          or --refuse-undeclared refused a model reply that asks for an undeclared
-         function before it ran (error.type UndeclaredToolRefused, status aborted)
+         function before it ran (error.type UndeclaredToolRefused, status aborted);
+         or the project's maskers could not be loaded or could not mask the
+         replay capsule (error.type MaskingPipelineError)
       3  mocked: refused to start (also under --dry-run) because a replay.yaml
          `allow: false` override names a tool recorded on a transport replay
          cannot intercept (error.type ToolOverrideUnenforceable); --permissive

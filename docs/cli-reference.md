@@ -1912,7 +1912,10 @@ also holds a replay capsule (`capsule.yaml` with `replay_mode: mocked` and
 `CapsuleSealInvalid`, `CapsuleNotReplayable`, `ModelSurfaceNotServable`, a replayed command that could not be launched —
 `error.type: ReplayLaunchError` — a fatal intervention check) or a usage
 error · `2` — `--environment` did not match the capsule's recorded environment, or
-`capsule.yaml` is not a YAML mapping (nothing runs) · `3` —
+a file the replay needs (`capsule.yaml`, `replay.yaml`, `env.lock`, a call stream) is present but
+unusable (nothing runs), or `--refuse-undeclared` refused a model reply
+(`UndeclaredToolRefused`, experimental), or the project's maskers could not be loaded or could not
+mask the replay capsule (`MaskingPipelineError`, experimental) · `3` —
 `mocked` refused to start because a `replay.yaml` `allow: false` override cannot be
 enforced (`ToolOverrideUnenforceable`, also under `--dry-run`) · `4` — `--require-faithful`
 and the fidelity verdict is not `faithful` (experimental) · `5` — `--hermetic` and the
