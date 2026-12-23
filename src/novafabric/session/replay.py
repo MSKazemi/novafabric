@@ -44,8 +44,8 @@ composed session attestation (P4), and the session-wide cost ceiling.
 from __future__ import annotations
 
 import hashlib
-import shlex
 import json
+import shlex
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
