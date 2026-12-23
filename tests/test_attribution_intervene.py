@@ -32,6 +32,7 @@ from novafabric.diagnose.verify import (
     synthesize_intervention_payload,
     verify_hypothesis,
 )
+from novafabric.masking import MaskingPipeline
 
 runner = CliRunner()
 
@@ -219,6 +220,36 @@ class TestVerifyHypothesis:
         assert v.counterfactual_outcome is not None
         assert v.counterfactual_outcome["status"] == "failure"
         assert "did not flip" in v.reason
+
+    def test_inconclusive_when_only_the_replay_capsule_could_not_be_masked(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The command exits 0; the replay fails for a reason unrelated to the hypothesis."""
+        cap = _write_capsule(
+            tmp_path,
+            "run-unmasked",
+            command=_script(tmp_path, _CHECK_QUEUE_SCRIPT),
+            model_calls=_erroring_model_calls(),
+        )
+        attribution = attribute_failure(cap)
+        (tmp_path / ".novafabric").mkdir()
+        (tmp_path / ".novafabric" / "masking.yaml").write_text(
+            "masking:\n  enabled: true\n  maskers:\n"
+            "    - id: novafabric.masking.examples:EmailMasker\n"
+        )
+        monkeypatch.chdir(tmp_path)
+
+        def boom(self: MaskingPipeline, *args: object, **kwargs: object) -> None:
+            raise OSError("disk")
+
+        monkeypatch.setattr(MaskingPipeline, "run", boom)
+
+        v = verify_hypothesis(cap, attribution, replays_base_dir=tmp_path / "replays")
+
+        assert v.verdict is Verdict.INCONCLUSIVE
+        assert "Masking pipeline error" in v.reason
+        assert v.counterfactual_outcome is not None
+        assert v.counterfactual_outcome["exit_code"] == 0
 
     def test_inconclusive_for_unmappable_hypothesis_class(
         self, tmp_path: Path

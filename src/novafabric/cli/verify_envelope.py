@@ -173,8 +173,12 @@ def verify_envelope_cmd(
 
     keyid = env.get("signatures", [{}])[0].get("keyid", "?")
     console.print(
-        f"[green]✓ verified[/green]  payloadType={env.get('payloadType')}  keyid={keyid}"
+        f"[green]✓ verified[/green]  payloadType={safe(env.get('payloadType'))}  "
+        f"signer key id={safe(signing_key_id(public_key))}",
+        soft_wrap=True,
     )
+    # The envelope's own keyid is outside the signature: anyone can write any id there.
+    console.print(f"  envelope keyid (unverified, not signed): {safe(keyid)}", soft_wrap=True)
     if expected_key_id is not None:
         console.print(
             f"  signer key id matches the expected id {safe(expected_key_id.lower())}",

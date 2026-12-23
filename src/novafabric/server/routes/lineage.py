@@ -233,7 +233,7 @@ async def replay_chain(
     store = LineageStore(db_path=db_path)
     results = store.replay_chain(run_id)
     nodes = _to_nodes(results)
-    return {"run_id": run_id, "chain": nodes}
+    return {"run_id": run_id, "chain": nodes, "truncated": store.replay_chain_cut(run_id)}
 
 
 # ---------- helpers ----------

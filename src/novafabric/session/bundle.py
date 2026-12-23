@@ -32,9 +32,9 @@ Guarantees:
   and ``os.replace``-d into place; file bodies are copied in fixed chunks.
 - **Verification is total** — every listed digest recomputed, unlisted
   files rejected, ``session.json`` digest and ordering re-checked, every
-  member's ``capsule.yaml`` digest matched to its ``capsule_ref`` and its
-  Merkle root recomputed. A ``session.json`` with no members fails, as
-  export refuses to write one.
+  member's ``capsule.yaml`` digest matched to its ``capsule_ref``, its
+  Merkle root recomputed and, when it carries a seal, the seal verified. A
+  ``session.json`` with no members fails, as export refuses to write one.
 - **Import is guarded** — absolute / ``..`` / backslash / drive-letter member
   names, duplicates, symlink entries, entries whose compression ratio marks
   them as a zip bomb, and archives past the entry-count or byte ceilings are
@@ -74,6 +74,7 @@ from novafabric.session.manifest import (
     validate_ordering,
 )
 from novafabric.session.view import BUNDLED_CAPSULES_DIRNAME, resolve_members
+from novafabric.trust.novaseal.capsule_verify import capsule_seal_verdict
 
 SESSION_BUNDLE_VERSION = "0.1.0"
 #: The digest index inside the archive.
@@ -214,9 +215,15 @@ def _capsule_files(capsule_dir: Path) -> list[tuple[str, Path | None]]:
 
     Raises:
         SessionBundleError: The capsule contains a symlink.
+        OSError: A directory cannot be read (never silently left out).
     """
+
+    def _unreadable(exc: OSError) -> None:
+        raise exc
+
     found: list[tuple[str, Path | None]] = []
-    for dirpath, dirnames, filenames in os.walk(capsule_dir, followlinks=False):
+    walk = os.walk(capsule_dir, onerror=_unreadable, followlinks=False)
+    for dirpath, dirnames, filenames in walk:
         current = Path(dirpath)
         for name in dirnames + filenames:
             candidate = current / name
@@ -259,14 +266,17 @@ def _plan_entries(
         assert r.capsule_dir is not None  # status == "ok" implies located
         capsule_dir = Path(r.capsule_dir)
         prefix = f"{BUNDLED_CAPSULES_DIRNAME}/{run_id}"
-        # A member whose seal fails refuses the session; what it omits stays out.
-        outside = files_outside_seal(capsule_dir)
-        with sealed_view(capsule_dir) as view:
-            capsule_hash = _merkle_root(view)
-        left_out = {f.path for f in outside}
-        for rel, path in _capsule_files(capsule_dir):
-            if rel not in left_out:
-                entries.append((f"{prefix}/{rel}", path))
+        try:
+            # A member whose seal fails refuses the session; what it omits stays out.
+            outside = files_outside_seal(capsule_dir)
+            with sealed_view(capsule_dir) as view:
+                capsule_hash = _merkle_root(view)
+            left_out = {f.path for f in outside}
+            for rel, path in _capsule_files(capsule_dir):
+                if rel not in left_out:
+                    entries.append((f"{prefix}/{rel}", path))
+        except OSError as exc:
+            raise SessionBundleError(f"capsule {run_id} cannot be read in full: {exc}") from exc
         members.append(
             (
                 BundleMember(
@@ -702,6 +712,12 @@ def _check_session(payload: Path, index: dict[str, Any], report: SessionBundleVe
             )
         if _merkle_root(capsule_dir) != entry.get("capsule_hash"):
             report.problems.append(f"member {member.run_id}: capsule_hash mismatch")
+        # The index is unsigned and can be rewritten; the member's own seal cannot.
+        # Unsealed is allowed, as it is at export.
+        seal = capsule_seal_verdict(capsule_dir)
+        if seal.coverage == "invalid":
+            detail = f" ({seal.detail})" if seal.detail else ""
+            report.problems.append(f"member {member.run_id}: broken seal: {seal.reason}{detail}")
         if entry.get("sequence") != member.sequence:
             report.problems.append(f"member {member.run_id}: sequence mismatch")
     for stray in sorted(indexed):

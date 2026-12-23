@@ -837,10 +837,11 @@ covers the providers below out of the box:
 
 | Match pattern | Provider label |
 |---------------|---------------|
-| `api.openai.com` | `openai` |
+| `api.openai.com`, and `us.`, `eu.`, `au.`, `ca.`, `jp.`, `in.`, `sg.`, `kr.`, `gb.`, `ae.api.openai.com` | `openai` |
 | `api.anthropic.com` | `anthropic` |
-| `api.cohere.ai` | `cohere` |
-| `api.together.xyz` | `together` |
+| `api.cohere.com`, `api.cohere.ai` | `cohere` |
+| `api.together.ai`, `us-api.together.ai`, `api.together.xyz` | `together` |
+| `bedrock-runtime-fips.<region>.amazonaws.com`, `bedrock-mantle.<region>.api.aws` | `aws.bedrock` |
 | `api.mistral.ai` | `mistral` |
 | `api.replicate.com` | `replicate` |
 | `bedrock-runtime.` | `aws.bedrock` (all regions) |
@@ -1133,6 +1134,12 @@ Disabled by default. This is the only path that leaves the trust boundary.
 | `NOVAFABRIC_SERVER_WEBHOOKS_TIMEOUT_S` | `5.0` | Per-attempt HTTP timeout |
 | `NOVAFABRIC_SERVER_WEBHOOKS_DELIVERY_RETENTION_DAYS` | `30` | Delivery-record age cap |
 | `NOVAFABRIC_SERVER_WEBHOOKS_DELIVERY_RETENTION_ROWS` | `10000` | Delivery-record row cap — whichever bites first |
+
+Webhooks are experimental. Disabling a webhook (`PATCH` with `"disabled": true`) also stops the
+retries of deliveries already queued for it: they end `failed` with `webhook is disabled; not sent`
+and can be redelivered after you enable it. A ping is still sent. A delivery-log database error is
+retried a few times and does not cancel a scheduled retry. If an event still cannot be queued, the
+server logs a warning and adds a `webhook.delivery` audit entry with `outcome: error`, `attempt: 0`.
 
 ### Usage metering
 

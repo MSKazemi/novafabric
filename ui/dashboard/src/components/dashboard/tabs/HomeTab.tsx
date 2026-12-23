@@ -263,7 +263,7 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
   const [recentRuns, setRecentRuns] = useState<RunSummary[]>([]);
   const [resumeItems] = useState<ResumeItem[]>(readResume);
   const [error, setError] = useState<string | null>(null);
-  const [evidenceCount, setEvidenceCount] = useState<{ total: number; verified: number } | null>(null);
+  const [evidenceCount, setEvidenceCount] = useState<{ total: number; verified: number; examined: number } | null>(null);
   const [systemHealth, setSystemHealth] = useState<SystemHealth | null>(null);
   const [costSummary, setCostSummary] = useState<{ cost_usd: number | null; calls: number | null; available: boolean; refusal: string | null } | null>(null);
 
@@ -309,11 +309,15 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
     if (skipEvidence) return;
     api.listEvidence()
       .then((data) => {
+        const verified = data.bundles.filter((b) => b.verified).length;
+        const total = data.total ?? data.count;
         setEvidenceCount({
           // Use the server's true total (accurate even when the bounded page
           // returned fewer bundles than exist on disk — S3 scale slice).
-          total: data.total ?? data.count,
-          verified: data.bundles.filter((b) => b.verified).length,
+          total,
+          verified,
+          // Only the listed bundles were opened: an unopened one is not "unverified".
+          examined: data.truncated ? data.bundles.length : total,
         });
       })
       .catch(() => { /* leave null — card shows '—' */ });
@@ -358,6 +362,7 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
   }, []);
 
   const evidence = evidenceAbsent ? null : evidenceCount;
+  const newestOnly = evidence !== null && evidence.examined < evidence.total ? ` (newest ${evidence.examined})` : '';
 
   // #273: /api/stats counts by recorded status, so a capture that stopped part way
   // (recorded `success`) is in "recorded success" there. A current server also sends
@@ -446,14 +451,14 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
           description="Walk the provenance chain, verify evidence bundles, export signed reports for compliance."
           stats={[
             { value: evidence !== null ? evidence.total : '—', label: 'evidence bundles' },
-            { value: evidence !== null ? evidence.verified : '—', label: 'verified', tone: 'success' },
+            { value: evidence !== null ? evidence.verified : '—', label: `verified${newestOnly}`, tone: 'success' },
             // No policy-violation count is served to this page, so none is shown (it read a
             // constant "0 violations" in green — review frontend-dashboard-14). What the
             // page does know is how many bundles are not verified.
             {
-              value: evidence !== null ? Math.max(evidence.total - evidence.verified, 0) : '—',
-              label: 'unverified',
-              tone: evidence !== null && evidence.total > evidence.verified ? 'pending' : 'normal',
+              value: evidence !== null ? Math.max(evidence.examined - evidence.verified, 0) : '—',
+              label: `unverified${newestOnly}`,
+              tone: evidence !== null && evidence.examined > evidence.verified ? 'pending' : 'normal',
             },
           ]}
           cta="Go to Evidence"

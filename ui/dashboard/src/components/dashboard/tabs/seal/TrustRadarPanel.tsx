@@ -54,7 +54,15 @@ function TrustRadarPanelBody({ runIds }: { runIds: string[] }) {
   const radar = useMutation<[string], TrustRadar>(api.getRunTrustRadar, {
     silentSuccess: true,
   });
-  const result = radar.result;
+  // The id the result on screen was asked for: hidden once the field names another.
+  const [askedFor, setAskedFor] = useState('');
+  const result = askedFor === runId.trim() ? radar.result : null;
+  const ask = () => {
+    const id = runId.trim();
+    if (!id) return;
+    setAskedFor(id);
+    void radar.run(id);
+  };
 
   return (
     <PanelScaffold
@@ -69,12 +77,12 @@ function TrustRadarPanelBody({ runIds }: { runIds: string[] }) {
           value={runId}
           onChange={setRunId}
           suggestions={runIds}
-          onEnter={() => runId.trim() && radar.run(runId.trim())}
+          onEnter={ask}
           placeholder="capsule run_id"
           className={`${FIELD_EDGE} w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:outline-none`}
         />
       }
-      onSubmit={() => runId.trim() && radar.run(runId.trim())}
+      onSubmit={ask}
       submitLabel="Plot radar"
       submitDisabled={!runId.trim()}
       pending={radar.pending}

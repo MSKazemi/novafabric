@@ -115,3 +115,18 @@ def test_cli_exits_1_and_raises_the_backup_failed_alert(
     assert len(alerts) == 1 and alerts[0]["operation"] == "create"
     assert "dek.db" in alerts[0]["reason"]
     assert not out.exists()
+
+
+def test_an_unreadable_capsule_store_is_a_create_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = _home(tmp_path)
+    (home / "capsules").mkdir()
+
+    def denied(*_args: Any, **_kwargs: Any) -> None:
+        raise PermissionError(13, "Permission denied", str(home / "capsules" / "run"))
+
+    monkeypatch.setattr("novafabric.backup.create.copy_tree_files", denied)
+
+    with pytest.raises(BackupCreateError, match="Cannot read the capsule store"):
+        create_backup(tmp_path / "set.tar.gz", home=home)

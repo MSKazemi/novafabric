@@ -88,10 +88,24 @@ _AI_API_ANCHORED: tuple[re.Pattern[str], ...] = (
     re.compile(r"^https://([a-z0-9-]+-)?aiplatform\.googleapis\.com(:443)?/", re.IGNORECASE),
     # The six providers the URL registry anchors (278070566): the host itself, not a
     # look-alike that merely contains it. Same rule as the registry entries.
-    re.compile(r"^https?://(?:[^/?#@]*@)?api\.openai\.com\.?(:443)?(/|\?|$)", re.IGNORECASE),
+    re.compile(
+        r"^https?://(?:[^/?#@]*@)?((us|eu|au|ca|jp|in|sg|kr|gb|ae)\.)?api\.openai\.com\.?"
+        r"(:443)?(/|\?|$)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^https?://(?:[^/?#@]*@)?bedrock-runtime-fips\.[a-z0-9-]+\.amazonaws\.com\.?"
+        r"(:443)?(/|\?|$)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^https?://(?:[^/?#@]*@)?bedrock-mantle\.[a-z0-9-]+\.api\.aws\.?(:443)?(/|\?|$)",
+        re.IGNORECASE,
+    ),
     re.compile(r"^https?://(?:[^/?#@]*@)?api\.anthropic\.com\.?(:443)?(/|\?|$)", re.IGNORECASE),
-    re.compile(r"^https?://(?:[^/?#@]*@)?api\.cohere\.ai\.?(:443)?(/|\?|$)", re.IGNORECASE),
-    re.compile(r"^https?://(?:[^/?#@]*@)?api\.together\.xyz\.?(:443)?(/|\?|$)", re.IGNORECASE),
+    re.compile(r"^https?://(?:[^/?#@]*@)?api\.cohere\.(com|ai)\.?(:443)?(/|\?|$)", re.IGNORECASE),
+    re.compile(r"^https?://(?:[^/?#@]*@)?(api\.together\.(ai|xyz)|us-api\.together\.ai)\.?(:443)?(/|\?|$)",
+               re.IGNORECASE),
     re.compile(r"^https?://(?:[^/?#@]*@)?api\.mistral\.ai\.?(:443)?(/|\?|$)", re.IGNORECASE),
     re.compile(r"^https?://(?:[^/?#@]*@)?api\.replicate\.com\.?(:443)?(/|\?|$)", re.IGNORECASE),
 )

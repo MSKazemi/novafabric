@@ -13,8 +13,10 @@ The verdict is **evidence-based, never guessed**:
 * ``REFUTED``      — the re-execution still failed after the intervention.
 * ``INCONCLUSIVE`` — the flip is not measurable: no hypothesis, the original run
   did not fail, the hypothesis class is not auto-mappable, the capsule has no
-  re-executable command, or the replay aborted/errored. The reason is always
-  recorded on the verification record.
+  re-executable command, the replay aborted/errored, the re-run cannot carry a
+  verdict (a model call refused or sent live, a network connection, a process
+  not observed), or it succeeded but its capsule could not be masked. The reason
+  is always recorded on the verification record.
 
 Deterministic auto-mappable subset (this slice): **model-call hypotheses only**.
 The corrective edit clears the error signal at the implicated model call via a
@@ -220,7 +222,7 @@ def _verify_step(
     once. Never raises for an unverifiable/unflippable step; that is always an
     ``INCONCLUSIVE`` or ``REFUTED`` verdict with the reason recorded.
     """
-    from novafabric.replay._engine import ReplayEngine
+    from novafabric.replay._engine import MASKING_ERROR_TYPE, ReplayEngine
     from novafabric.replay._flags import ReplayFlags
     from novafabric.replay._intervention import InterventionError, InterventionSpec
 
@@ -274,6 +276,7 @@ def _verify_step(
         "exit_code": result.exit_code,
     }
     intervened = str(base_dir / result.replay_id)
+    error_type = (result.error or {}).get("type")
 
     if result.status == "aborted":
         message = (result.error or {}).get("message", "replay aborted")
@@ -294,10 +297,21 @@ def _verify_step(
     # CONFIRMED and REFUTED both say what the workload did with replayed answers: neither
     # holds when a model call was refused or sent live, something else may have reached a
     # live service, or the process was not observed.
+    # Asked first: these disqualify the run itself, at any exit code, and a masking
+    # failure may since have replaced the refusal in ``result.error``.
     unfit = _unfit_for_a_verdict(result.intervention or {})
     if unfit is not None:
         return _inconclusive(
             unfit,
+            intervention=intervention_meta,
+            counterfactual=counterfactual,
+            intervened=intervened,
+        )
+    if error_type == MASKING_ERROR_TYPE and result.exit_code == 0:
+        # The command succeeded; the replay is a failure because its own capsule
+        # could not be masked. That says nothing about the hypothesis either way.
+        return _inconclusive(
+            (result.error or {}).get("message", error_type),
             intervention=intervention_meta,
             counterfactual=counterfactual,
             intervened=intervened,

@@ -144,7 +144,7 @@ def test_each_named_host_is_known_to_the_vendored_registry(
     pair: tuple[ServedSurface, ServedExample], registry: UrlRegistry
 ) -> None:
     """A host the registry calls ``unknown`` is never recorded, so never served: naming
-    it in the help would be false (e.g. Cohere's current host, api.cohere.com)."""
+    it in the help would be false."""
     _row, example = pair
     if example.url is None:
         assert "registry override" in example.label
@@ -154,8 +154,8 @@ def test_each_named_host_is_known_to_the_vendored_registry(
 
 def test_the_registry_check_catches_an_unrecorded_host(registry: UrlRegistry) -> None:
     """Non-vacuity: the host check above fails for a provider host the registry does
-    not classify -- the trap that made a Cohere example false."""
-    assert registry.gen_ai_system("https://api.cohere.com/v2/chat") == "unknown"
+    not classify."""
+    assert registry.gen_ai_system("https://api.unlisted-provider.example/v2/chat") == "unknown"
 
 
 def test_the_help_lists_exactly_the_rendered_items(help_text: str) -> None:

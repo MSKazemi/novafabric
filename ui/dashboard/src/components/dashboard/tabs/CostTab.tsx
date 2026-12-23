@@ -202,6 +202,8 @@ export default function CostTab() {
   const refresh = useCallback(async () => {
     setLoading(true);
     setErr(null);
+    // A failed run must not leave the previous run's (or window's) cost on screen.
+    setReport(null);
     try {
       const r = await api.costReport({ run_id: runId.trim() || undefined, days });
       setReport(r);

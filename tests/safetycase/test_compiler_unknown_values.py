@@ -38,7 +38,16 @@ def test_an_undecided_consensus_supports_nothing(
     assert _state(tmp_path, "eval-results/e.json", payload, "judge_aggregate") is state
 
 
-@pytest.mark.parametrize("junk", ["unsatisfied", None, ["satisfied"]])
+@pytest.mark.parametrize("extra", [{}, {"consensus_verdict": None}, {"consensus_verdict": " "}])
+def test_a_missing_consensus_verdict_is_never_supported(
+    tmp_path: Path, extra: dict[str, object]
+) -> None:
+    payload = {"successes": 100, "sample_size": 100} | extra
+    state = _state(tmp_path, "eval-results/e.json", payload, "judge_aggregate")
+    assert state is BackingState.UNKNOWN
+
+
+@pytest.mark.parametrize("junk",["unsatisfied", None, ["satisfied"]])
 def test_an_unreadable_binding_is_not_a_satisfied_one(tmp_path: Path, junk: object) -> None:
     payload = {"bindings": [{"binding_status": "satisfied"}, junk]}
     state = _state(tmp_path, "criterion-bindings.json", payload, "criterion_binding")

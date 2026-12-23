@@ -242,13 +242,17 @@ export function ScanSecretsPanel({ runIds }: { runIds: string[] }) {
   const [failOn, setFailOn] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const [data, setData] = useState<ScanSecretsResult | null>(null);
+  const [answer, setData] = useState<ScanSecretsResult | null>(null);
+  // The id the result on screen was asked for: hidden once the field names another.
+  const [askedFor, setAskedFor] = useState('');
+  const data = askedFor === runId.trim() ? answer : null;
 
   async function scan() {
     if (!runId.trim() || busy) return;
     setBusy(true);
     setErr(null);
     setData(null);
+    setAskedFor(runId.trim());
     try {
       const r = await api.scanSecrets(runId.trim(), failOn || undefined);
       setData(r);

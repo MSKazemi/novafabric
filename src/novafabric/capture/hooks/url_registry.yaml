@@ -13,7 +13,7 @@
 # deferred to v0.6 with a dedicated ADR.
 schema_version: "0.1.0"
 patterns:
-  - match: '^https?://(?:[^/?#@]*@)?api\.openai\.com\.?(:443)?(/|\?|$)'
+  - match: '^https?://(?:[^/?#@]*@)?((us|eu|au|ca|jp|in|sg|kr|gb|ae)\.)?api\.openai\.com\.?(:443)?(/|\?|$)'
     match_kind: regex
     gen_ai_system: "openai"
     transport: "http"
@@ -23,11 +23,11 @@ patterns:
     gen_ai_system: "anthropic"
     transport: "http"
     notes: "Anthropic Messages API."
-  - match: '^https?://(?:[^/?#@]*@)?api\.cohere\.ai\.?(:443)?(/|\?|$)'
+  - match: '^https?://(?:[^/?#@]*@)?api\.cohere\.(com|ai)\.?(:443)?(/|\?|$)'
     match_kind: regex
     gen_ai_system: "cohere"
     transport: "http"
-  - match: '^https?://(?:[^/?#@]*@)?api\.together\.xyz\.?(:443)?(/|\?|$)'
+  - match: '^https?://(?:[^/?#@]*@)?(api\.together\.(ai|xyz)|us-api\.together\.ai)\.?(:443)?(/|\?|$)'
     match_kind: regex
     gen_ai_system: "together"
     transport: "http"
@@ -90,6 +90,15 @@ patterns:
   # pattern. Body parsing is sub-optimal because Bedrock's request shape
   # is per-provider (Anthropic, Cohere, Titan, Llama all differ); a
   # per-provider body adapter (C-3.3b) is queued in v0.6-tracks.md.
+  # FIPS and Mantle endpoints: anchored, so a look-alike host does not match.
+  - match: '^https?://(?:[^/?#@]*@)?bedrock-runtime-fips\.[a-z0-9-]+\.amazonaws\.com\.?(:443)?(/|\?|$)'
+    match_kind: regex
+    gen_ai_system: "aws.bedrock"
+    transport: "http"
+  - match: '^https?://(?:[^/?#@]*@)?bedrock-mantle\.[a-z0-9-]+\.api\.aws\.?(:443)?(/|\?|$)'
+    match_kind: regex
+    gen_ai_system: "aws.bedrock"
+    transport: "http"
   - match: "bedrock-runtime."
     gen_ai_system: "aws.bedrock"
     transport: "http"

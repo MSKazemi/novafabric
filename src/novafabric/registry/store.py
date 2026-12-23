@@ -6,7 +6,11 @@ import threading
 from pathlib import Path
 
 from novafabric._paths import registry_db_path
-from novafabric._sqlite_util import ensure_wal, refuse_database_in_sealed_capsule
+from novafabric._sqlite_util import (
+    add_column_if_missing,
+    ensure_wal,
+    refuse_database_in_sealed_capsule,
+)
 
 # Databases whose schema this process has already ensured. The DDL below is
 # all idempotent CREATE IF NOT EXISTS, but parsing + executing the script on
@@ -323,5 +327,5 @@ def _ensure_additive_columns(conn: sqlite3.Connection) -> None:
     for table, column, col_type in _ADDITIVE_COLUMNS:
         existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
         if column not in existing:
-            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_type}")
+            add_column_if_missing(conn, table, column, col_type)
     conn.commit()

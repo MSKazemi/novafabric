@@ -163,6 +163,11 @@ forces an in-process run, and the daemon worker does not enable fast-emit. See [
 
 ## 5. Safety and security
 
+- **Maskers.** The daemon runs no [custom maskers](developer-guide.md#writing-a-custom-pii-masker-adr-0135--experimental).
+  In a directory with `.novafabric/masking.yaml`, `novacap` does not contact the daemon
+  and runs `nova capture --no-daemon` instead, so such a run pays the cold start. A worker
+  also refuses such a run (`project-masking-config`), and one whose working directory it
+  cannot enter (`working-directory-unavailable`), before the workload starts.
 - **Never blocks the workload.** Socket missing or unreachable → the client falls
   back to a direct `nova capture --no-daemon` run. If the daemon **refuses** the
   run — at the concurrency cap (`busy`), an unknown request (`bad-op`), or a

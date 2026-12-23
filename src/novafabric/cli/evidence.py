@@ -24,6 +24,7 @@ from novafabric._capsule_fs import CapsuleEntryError
 from novafabric._paths import default_capsule_dir, default_replays_dir
 from novafabric.audit import resolve_audit_log_path
 from novafabric.capsule._manifest_write import sealed_capsule_containing
+from novafabric.cli._capsule_check import require_readable_capsule
 from novafabric.cli._markup import safe
 from novafabric.cli._sealed_output import check_chosen_output
 from novafabric.cli.evidence_runai import runai_app
@@ -192,6 +193,10 @@ def evidence_completeness_cmd(
         console.print("[red]✗[/red] --coverage is not signed; drop --key.")
         raise typer.Exit(code=2)
     capsule_dir = _resolve_capsule(capsule)
+    # --coverage reports what is missing, so it runs on a damaged capsule. An empty
+    # manifest with --key is refused below, by the signer's own message.
+    if not coverage and (key is None or (capsule_dir / "capsule.yaml").stat().st_size):
+        require_readable_capsule(capsule_dir, "nova evidence completeness")
     if coverage:
         report = compute_coverage(capsule_dir, run_id=capsule_dir.name)
         payload = report.model_dump_json(indent=2)
@@ -665,6 +670,7 @@ def evidence_bind_custody_cmd(
       nova evidence bind-custody path/to/capsule -o custody.json
     """
     capsule_dir = _resolve_capsule(capsule)
+    require_readable_capsule(capsule_dir, "nova evidence bind-custody")
     # Signed or not, the block asserts how the capsule was acquired.
     _require_covered(capsule_dir)
     custodian = None

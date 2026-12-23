@@ -12,7 +12,7 @@ from rich.markup import escape
 from novafabric._capsule_manifest import CapsuleManifestError
 from novafabric._paths import default_replays_dir
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
-from novafabric.replay._engine import ReplayEngine
+from novafabric.replay._engine import MASKING_ERROR_TYPE, ReplayEngine
 from novafabric.replay._errors import ReplayOverrideUnenforceableError, ReplayUndeclaredToolError
 from novafabric.replay._fidelity import REQUIRED_CHECKS, REQUIRED_WHEN_PRESENT
 from novafabric.replay._fidelity import VERDICT_FAILED as FIDELITY_FAILED
@@ -621,8 +621,10 @@ def replay_cmd(
         )
         if result.hermetic is not None:
             _print_hermetic(result.hermetic)
+    masking_failed = (result.error or {}).get("type") == MASKING_ERROR_TYPE
     if result.error and (
         result.status == "aborted"
+        or masking_failed
         or result.error.get("type") in _STOP_REASONS_THE_EXIT_CODE_CANNOT_SHOW
     ):
         console.print(
@@ -672,7 +674,7 @@ def replay_cmd(
             highlight=False,
         )
 
-    if result.status == "aborted" and result.error:
+    if result.error and (result.status == "aborted" or masking_failed):
         raise typer.Exit(code=_refusal_exit_code(result.error))
     if require_faithful:
         verdict = (result.fidelity or {}).get("verdict")
@@ -1046,6 +1048,8 @@ _STOP_REASONS_THE_EXIT_CODE_CANNOT_SHOW = frozenset({"ReplayTimeout", "ReplayLau
 
 def _refusal_exit_code(error: dict[str, Any]) -> int:
     """Exit status of a replay refused before anything ran."""
+    if error.get("type") == MASKING_ERROR_TYPE:
+        return 2  # as `nova capture` exits for the same config
     if error.get("type") == ReplayOverrideUnenforceableError.error_type:
         return ReplayOverrideUnenforceableError.exit_code
     if error.get("type") == HermeticUnavailableError.error_type:

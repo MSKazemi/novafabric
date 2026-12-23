@@ -20,6 +20,7 @@ from typing import Any
 from novafabric._paths import default_capsule_dir
 from novafabric.capture._finalise_guard import EXIT_STATUS_ATTR, finalisation_started
 from novafabric.capture.orchestrator import CaptureOrchestrator
+from novafabric.daemon.client import has_project_masking_config
 from novafabric.daemon.protocol import read_frame, recv_fds, write_frame
 from novafabric.runners._local import INTERRUPT_GRACE_S
 from novafabric.runners._types import process_exit_status
@@ -133,8 +134,15 @@ def run_worker(conn: socket.socket, request: dict[str, Any]) -> int:  # pragma: 
     _apply_env(env)
     try:
         os.chdir(cwd)
+        # The worker runs no maskers; the client runs such a run itself (ADR-0135).
+        refusal = "project-masking-config" if has_project_masking_config() else None
     except OSError:
-        pass
+        refusal = "working-directory-unavailable"  # its masking config is unknown
+    if refusal is not None:
+        # Refused before the workload starts: the client falls back to
+        # `nova capture --no-daemon`, as for any other refusal.
+        write_frame(conn, {"event": "error", "reason": refusal})
+        return 1
     os.setpgrp()  # isolate the workload's process group for clean cancellation
 
     done = threading.Event()

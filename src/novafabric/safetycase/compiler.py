@@ -90,8 +90,8 @@ def _sha256_file(path: Path) -> str:
 _FAILING_VERDICTS = frozenset({"fail", "failed", "failing", "reject", "rejected", "unsafe"})
 
 
-#: consensus verdicts that say nothing was decided
-_UNDECIDED_VERDICTS = frozenset({"uncertain", "inconclusive", "unknown", "error"})
+#: consensus verdicts that say nothing was decided ("" is a missing verdict)
+_UNDECIDED_VERDICTS = frozenset({"", "uncertain", "inconclusive", "unknown", "error"})
 
 
 def _first_word(verdict: object) -> str:
@@ -747,6 +747,12 @@ class SafetyCaseCompiler:
             assertion = CompletenessAssertion.model_validate(data)
         except ValueError:
             return _Resolved(ev, BackingState.UNKNOWN)
+        if assertion.run_id != self._run_id(capsule_dir):
+            return _Resolved(
+                ev,
+                BackingState.CONTESTED,
+                contest_reason="The completeness assertion is for another run.",
+            )
         dropped = {k: v for k, v in assertion.dropped_counts.items() if v > 0}
         if dropped:
             detail = ", ".join(f"{k}: {v}" for k, v in sorted(dropped.items()))
@@ -757,6 +763,9 @@ class SafetyCaseCompiler:
                     f"The capture plane dropped events ({detail}); the log is incomplete."
                 ),
             )
+        if not any(count > 0 for count in assertion.event_counts.values()):
+            # It enumerates no event, so there is no log to call complete.
+            return _Resolved(ev, BackingState.UNKNOWN)
         return _Resolved(ev, BackingState.SUPPORTED)
 
     def _resolve_criterion_binding(self, capsule_dir: Path) -> _Resolved | None:

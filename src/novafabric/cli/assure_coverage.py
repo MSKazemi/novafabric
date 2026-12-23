@@ -25,7 +25,7 @@ import typer
 from rich.console import Console
 from rich.markup import escape
 
-from novafabric.cli.assure_case import resolvable_digests_from
+from novafabric.cli.assure_case import _misspelled_key, resolvable_digests_from
 
 console = Console()
 err_console = Console(stderr=True)
@@ -92,6 +92,16 @@ def assure_coverage_cmd(
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict) or "case" not in doc:
         err_console.print("[red]Document must be a JSON object with a 'case' field.[/red]")
+        raise typer.Exit(2)
+
+    misspelled = _misspelled_key(doc)
+    if misspelled is not None:
+        key, intended = misspelled
+        err_console.print(
+            f"[red]Unknown key[/red] '{escape(key)}': did you mean '{intended}'? "
+            "It would be ignored, so the document is refused.",
+            soft_wrap=True,
+        )
         raise typer.Exit(2)
 
     ledger: CurrencyLedger | None = None

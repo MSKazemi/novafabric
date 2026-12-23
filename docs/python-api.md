@@ -875,8 +875,9 @@ Each result item is a node row: a dict with `node_id`, `kind`
 payload, as a string); `replay_chain` items also carry `step`. An unknown `ref`
 returns `[]`, not an error.
 
-`time_travel(ref, asof, kind=None, limit=5000)` returns the edges touching `ref`
-created at or before the `asof` timestamp, oldest first, for point-in-time graph
+`time_travel(ref, asof, kind=None, limit=5000, depth=1)` returns the edges touching
+`ref` (with a larger `depth`, also those further upstream and downstream) created at
+or before the `asof` timestamp, oldest first, for point-in-time graph
 reconstruction. `all_nodes(*, limit=250000)` and `all_edges(*, limit=1000000)`
 read the whole graph and raise `LineageGraphTooLargeError`
 (`novafabric.lineage._store`, a `RuntimeError` subclass) above `limit` instead of

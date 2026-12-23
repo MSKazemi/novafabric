@@ -160,6 +160,16 @@ def is_denied(rel_path: PurePosixPath | str, *, allow_keys: bool = False) -> boo
     return any(name.endswith(suffix) for suffix in _DENY_SUFFIXES)
 
 
+def _copy_capsules(src_dir: Path, dest_dir: Path, arc_dir: str) -> list[str]:
+    """Copy one capsule store into the stage; one that cannot be read fails the backup."""
+    try:
+        return copy_tree_files(
+            src_dir, dest_dir, skip=_skip_denied(arc_dir), error=BackupLinkError
+        )
+    except OSError as exc:
+        raise BackupCreateError(f"Cannot read the capsule store {src_dir}: {exc}") from exc
+
+
 def create_backup(
     output_path: Path,
     *,
@@ -294,9 +304,7 @@ def create_backup(
                 continue
             # Never follow a link: rglob + copyfile put the target of a planted
             # capsules/<id>/inputs/x -> ~/.ssh/id_rsa into the set (ADR-0011 Am. 2).
-            for rel_in_dir in copy_tree_files(
-                src_dir, stage / dirname, skip=_skip_denied(dirname), error=BackupLinkError
-            ):
+            for rel_in_dir in _copy_capsules(src_dir, stage / dirname, dirname):
                 rel = PurePosixPath(dirname) / rel_in_dir
                 members.append(_member(stage / rel, str(rel), kind="blob", role="capsules"))
                 capsule_members += 1
@@ -310,11 +318,8 @@ def create_backup(
             # M12: the store capture writes to (NOVAFABRIC_CAPSULE_DIR) lives outside
             # the home — the Docker layout. Archived under external/capsule-dir/ and
             # restored by the same rule on the target (resolve_origin_root).
-            for rel_in_dir in copy_tree_files(
-                external_capsules,
-                stage / CAPSULE_DIR_ARC,
-                skip=_skip_denied(CAPSULE_DIR_ARC),
-                error=BackupLinkError,
+            for rel_in_dir in _copy_capsules(
+                external_capsules, stage / CAPSULE_DIR_ARC, CAPSULE_DIR_ARC
             ):
                 rel = PurePosixPath(CAPSULE_DIR_ARC) / rel_in_dir
                 members.append(
@@ -371,7 +376,16 @@ def create_backup(
             members.append(
                 _member(redacted_path, redacted_config, kind="config", role="config")
             )
-            coverage.append(CoverageEntry(component="config", status="included"))
+            coverage.append(
+                CoverageEntry(
+                    component="config",
+                    status="included",
+                    detail=(
+                        f"secret-redacted copy as {redacted_config}; "
+                        "config.yaml itself is not restored"
+                    ),
+                )
+            )
         else:
             coverage.append(
                 CoverageEntry(component="config", status="absent", detail="no config.yaml")

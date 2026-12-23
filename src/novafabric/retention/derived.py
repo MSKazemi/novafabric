@@ -41,14 +41,18 @@ def not_erased() -> list[str]:
     return []
 
 
-def drop_derived_rows(run_id: str, capsule_path: Path) -> None:
+def drop_derived_rows(
+    run_id: str, capsule_path: Path, registry_path: Path | None = None
+) -> None:
     """Remove the run's rows from every local derived store that exists.
+
+    *registry_path* is the registry database of a server started on another one.
 
     Raises on any failure, so the caller keeps the capsule and can retry. Nothing
     is committed until every store has taken its delete, so a store that refuses
     leaves the rows in the others too.
     """
-    paths = (registry_db_path(), metadata_db_path(), cache_db_path())
+    paths = (registry_path or registry_db_path(), metadata_db_path(), cache_db_path())
     opened: dict[Path, sqlite3.Connection] = {}  # one per file, or we block ourselves
 
     def _existing(path: Path) -> sqlite3.Connection | None:

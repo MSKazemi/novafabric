@@ -2228,9 +2228,11 @@ def create_app(
                 else:
                     summaries, cut = list_run_summaries_bounded(capsule_dir)
                     if since:
-                        summaries = [s for s in summaries if (s.get("created_at") or "") >= since]
+                        first = lower_bound(since)
+                        summaries = [s for s in summaries if (s.get("created_at") or "") >= first]
                     if until:
-                        summaries = [s for s in summaries if (s.get("created_at") or "") <= until]
+                        last = upper_bound(until)
+                        summaries = [s for s in summaries if (s.get("created_at") or "") <= last]
                     if status and status != "all":
                         summaries = [s for s in summaries if s.get("status") == status]
                     if q:
@@ -2547,10 +2549,13 @@ def create_app(
         try:
             init_schema(conn)
             try:
+                # One run past the limit shows whether the list was cut.
                 hits = search_content(
-                    conn, q, limit=limit,
+                    conn, q, limit=limit + 1,
                     since=since, until=until, status=status,
                 )
+                truncated = len(hits) > limit
+                hits = hits[:limit]
                 partial = partly_indexed_runs(
                     conn, since=since, until=until, status=status
                 )
@@ -2589,10 +2594,11 @@ def create_app(
                 # Metadata hits follow content hits, deduplicated by run_id,
                 # in the existing newest-first order (no `matches` array).
                 seen = {item["run_id"] for item in items}
-                meta_page, _ = _query_runs_cache(
+                meta_page, meta_total = _query_runs_cache(
                     conn, limit=limit, offset=0,
                     since=since, until=until, status=status, q=q,
                 )
+                truncated = truncated or meta_total > len(meta_page)
                 items.extend(
                     r for r in meta_page if r.get("run_id") not in seen
                 )
@@ -2603,6 +2609,7 @@ def create_app(
             "items": items,
             "next_cursor": None,
             "total_approx": len(items),
+            "truncated": truncated,
             "snippet_markers": list(SNIPPET_MARKERS),
             "incomplete": partial.total > 0,
             "partly_indexed": partial.as_dict(),
@@ -2634,7 +2641,8 @@ def create_app(
         ``scope=content`` / ``scope=all`` (ADR-0204, experimental) search the
         redacted capsule text via the registry's FTS5 content index; content
         results are rank-ordered and not cursor-paginated (``next_cursor`` is
-        always null for those scopes in v0).
+        always null for those scopes in v0); ``truncated`` says when more runs
+        matched than ``limit``.
         """
         from novafabric.registry.store import get_connection, init_schema  # noqa: PLC0415
 
@@ -3735,7 +3743,9 @@ def create_app(
 
     def _bounded_member(zf: Any, name: str, limit: int) -> bytes:
         """Read archive member *name*, refusing more than *limit* bytes (413)."""
-        with zf.open(name) as member:
+        from novafabric.evidence.bundle_verify import open_member  # noqa: PLC0415
+
+        with open_member(zf, name) as member:
             data = member.read(limit + 1)
         if len(data) > limit:
             raise HTTPException(
@@ -4041,7 +4051,11 @@ def create_app(
         from novafabric.lineage._store import LineageStore
 
         store = LineageStore(db_path=db_path)
-        return {"run_id": run_id, "chain": store.replay_chain(run_id)}
+        return {
+            "run_id": run_id,
+            "chain": store.replay_chain(run_id),
+            "truncated": store.replay_chain_cut(run_id),
+        }
 
     @app.get("/api/lineage/time-travel/{ref:path}", dependencies=[Depends(verify_token)])
     async def lineage_time_travel(
@@ -4056,9 +4070,16 @@ def create_app(
         # The SQLite backend supports a limited temporal query: returns edges whose
         # created_at <= `at`.  Pass `at` as the `asof` argument.
         try:
-            ancestors = store.time_travel(ref, asof=at)
+            limit = 5000
+            rows = store.time_travel(ref, asof=at, depth=depth, limit=limit + 1)
+            ancestors = rows[:limit]
+            # Cut by the edge limit, or else by the depth limit.
+            truncated = len(rows) > limit or len(
+                store.time_travel(ref, asof=at, depth=depth + 1, limit=limit + 1)
+            ) > len(rows)
         except AttributeError:
             ancestors = None  # backend doesn't support it
+            truncated = False
         except ValueError:
             raise HTTPException(
                 status_code=400, detail="'at' is not an ISO-8601 timestamp"
@@ -4069,6 +4090,7 @@ def create_app(
             "depth": depth,
             "supported": ancestors is not None,
             "ancestors": ancestors or [],
+            "truncated": truncated,
         }
 
     @app.get("/api/lineage/edges", dependencies=[Depends(verify_token)])
@@ -5483,7 +5505,9 @@ def create_app(
             )
 
         flags = ReplayFlags(mode="forensic")
-        engine = ReplayEngine(capsule_dir=cdir, flags=flags, base_dir=cdir.parent)
+        engine = ReplayEngine(
+            capsule_dir=cdir, flags=flags, base_dir=cdir.parent, evaluate_regex_schemas=False
+        )
         try:
             with entry_files_unread():
                 result = engine.run()
@@ -5538,7 +5562,9 @@ def create_app(
             )
 
         flags = ReplayFlags(mode="forensic", dry_run=True)
-        engine = ReplayEngine(capsule_dir=cdir, flags=flags, base_dir=cdir.parent)
+        engine = ReplayEngine(
+            capsule_dir=cdir, flags=flags, base_dir=cdir.parent, evaluate_regex_schemas=False
+        )
         try:
             with entry_files_unread():
                 result = engine.run()
@@ -5604,7 +5630,9 @@ def create_app(
             )
 
         flags = ReplayFlags(mode="semantic")
-        engine = ReplayEngine(capsule_dir=cdir, flags=flags, base_dir=cdir.parent)
+        engine = ReplayEngine(
+            capsule_dir=cdir, flags=flags, base_dir=cdir.parent, evaluate_regex_schemas=False
+        )
         try:
             with entry_files_unread():
                 result = engine.run()
@@ -5662,7 +5690,9 @@ def create_app(
             )
 
         flags = ReplayFlags(mode="exact")
-        engine = ReplayEngine(capsule_dir=cdir, flags=flags, base_dir=cdir.parent)
+        engine = ReplayEngine(
+            capsule_dir=cdir, flags=flags, base_dir=cdir.parent, evaluate_regex_schemas=False
+        )
         try:
             with entry_files_unread():
                 result = engine.run()
@@ -9682,6 +9712,7 @@ def create_app(
         # ADR-0206 P2: the governed pipeline shared with ``DELETE /v0/capsules``
         # — holds (always win, even with force), WORM, NovaSeal seal, then a
         # recoverable capsule + runs-cache delete (see capsule_delete.execute_delete).
+        from novafabric.retention.derived import drop_derived_rows  # noqa: PLC0415
         from novafabric.server import capsule_delete, capsule_index  # noqa: PLC0415
 
         # One safe path segment, the same rule as DELETE /v0/capsules and every
@@ -9741,7 +9772,15 @@ def create_app(
 
         conn = capsule_index.open_index(_db_path)
         try:
-            capsule_delete.execute_delete(capsule_dir, run_id, conn, actor=actor_fp)
+            capsule_delete.execute_delete(
+                capsule_dir,
+                run_id,
+                conn,
+                actor=actor_fp,
+                drop_rows=functools.partial(
+                    drop_derived_rows, run_id, capsule_dir / run_id, _db_path
+                ),
+            )
         except capsule_delete.DeleteFailedError as exc:
             audit.append(
                 action="capsule_delete_failed",

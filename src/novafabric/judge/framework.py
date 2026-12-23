@@ -117,13 +117,14 @@ class JudgeFramework:
         raw pairwise agreement of a single item. A single judge has nothing to
         agree with and passes if it reached a verdict.
 
-        False when no judge reached a verdict (every result is ``uncertain``,
-        e.g. all judges raised or the endpoint was unreachable) or when the
-        judgment names no judge: judges that all failed do not "agree".
+        False when no judge reached a verdict (no result, or every result is
+        ``uncertain``, e.g. all judges raised or the endpoint was unreachable)
+        or when the judgment names no judge: judges that all failed do not
+        "agree".
         """
-        if not judgment.judges:
+        if not judgment.judges or not judgment.results:
             return False
-        if judgment.results and all(r.verdict == "uncertain" for r in judgment.results):
+        if all(r.verdict == "uncertain" for r in judgment.results):
             return False
         if judgment.inter_judge_agreement is not None:
             return judgment.inter_judge_agreement >= self.kappa_threshold

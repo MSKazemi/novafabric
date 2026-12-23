@@ -549,6 +549,7 @@ def finalize_in_process_capsule(
     writer: Any,
     incomplete_reason: str | None = None,
     before_digests: Callable[[], None] | None = None,
+    masking_pipeline: Any = None,
 ) -> FinalizeResult:
     """Finalize a capsule written inside the user's process. Never raises.
 
@@ -561,6 +562,7 @@ def finalize_in_process_capsule(
         return _finalize_written_capsule(
             capsule_dir, manifest, run_id=run_id, writer=writer,
             incomplete_reason=incomplete_reason, before_digests=before_digests,
+            masking_pipeline=masking_pipeline,
         )
     finally:
         getattr(writer, "_seal_writes", lambda: None)()
@@ -586,6 +588,7 @@ def _finalize_written_capsule(
     writer: Any,
     incomplete_reason: str | None = None,
     before_digests: Callable[[], None] | None = None,
+    masking_pipeline: Any = None,
 ) -> FinalizeResult:
     """Finalize a capsule written inside the user's process. Never raises.
 
@@ -603,6 +606,12 @@ def _finalize_written_capsule(
     or a failed seal is recorded the same way; a capsule with no signing profile
     is simply unsealed (ADR-0301).
 
+    *masking_pipeline* runs the project's maskers (ADR-0135) where ``nova capture``
+    runs them. A masking step that raises before ``capsule.yaml`` is masked is
+    treated like a main secret scan that did not complete: no proof and no
+    ``capsule.yaml``, so the caller never takes an unmasked capsule for a finished
+    one.
+
     *incomplete_reason* is for a caller whose own capture step failed (an
     ``env.lock`` that could not be written): every scan still runs, but the
     capsule is never sealed — a signature over a capsule known to be incomplete
@@ -614,13 +623,21 @@ def _finalize_written_capsule(
         # not evidence of this run or of any run still open (ADR-0224).
         with suppressed_capture():
             scanner = SecretScannerV0(capsule_dir=capsule_dir, run_id=run_id, all_streams=True)
-            proof = scanner.scan_and_redact()
+            scanned = scanner.scan_and_redact()
+            if masking_pipeline is not None:
+                findings, errors = masking_pipeline.run(capsule_dir, run_id=run_id)
+                scanned = extend_masker_results(scanned, findings, errors)
+            # With maskers, ``proof`` stays unset until the manifest is masked too:
+            # a capsule not masked that far counts as unscanned (see above).
+            if masking_pipeline is None:
+                proof = scanned
             manifest, proof = write_redacted_manifest(
-                manifest, scanner=scanner, proof=proof, writer=writer, run_id=run_id
+                manifest, scanner=scanner, proof=scanned, writer=writer, run_id=run_id,
+                masking_pipeline=masking_pipeline,
             )
             result = finalize_capsule(
                 capsule_dir, manifest, run_id=run_id, writer=writer, scanner=scanner,
-                proof=proof,
+                proof=proof, masking_pipeline=masking_pipeline,
                 before_digests=before_digests,
                 seal=None if incomplete_reason is None else (lambda *_: incomplete_reason),
             )

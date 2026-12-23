@@ -105,6 +105,11 @@
               "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
             }
           },
+          "not_scored": {
+            "type": ["string", "null"],
+            "minLength": 1,
+            "description": "Why an item with an expected value got no score (masked_output: a masker changed the output). Optional; score_ids is then empty."
+          },
           "status": {
             "enum": [
               "ok",

@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
+
+if TYPE_CHECKING:
+    from novafabric.masking import MaskingPipeline
 
 
 @dataclass
@@ -57,6 +61,9 @@ class ReplayResult:
     exact_reasons: list[str] | None = None
     # tool-call schema drift findings (ADR-0128; additive, optional)
     schema_drift: list[dict[str, Any]] | None = None
+    # "not_checked": some tool schema was not evaluated (server replays, regex
+    # keywords), so an absent `schema_drift` does not cover it. Additive, optional.
+    schema_drift_check: str | None = None
     # ADR-0321, additive and optional, `mocked` mode: outcome equivalence with
     # the recorded run (`verdict` + `checks`). `status` keeps its meaning (how
     # the replayed process ended): a faithful replay of a run that failed is
@@ -119,6 +126,8 @@ class ReplayResult:
             d["exact_reasons"] = self.exact_reasons
         if self.schema_drift is not None:
             d["schema_drift"] = self.schema_drift
+        if self.schema_drift_check is not None:
+            d["schema_drift_check"] = self.schema_drift_check
         if self.fidelity is not None:
             d["fidelity"] = self.fidelity
         if self.replay_capsule_ref is not None:
@@ -130,11 +139,82 @@ class ReplayResult:
         return d
 
 
-def write_replay_result(result: ReplayResult, output_dir: Path) -> Path:
+#: The fields whose text comes from the run or the replayed process. Ids, mode,
+#: status and times are the replay's own and stay readable.
+_RUN_TEXT_FIELDS = (
+    "env_warnings",
+    "divergence_reason",
+    "replay_contract",
+    "error",
+    "intervention",
+    "exact_reasons",
+    "schema_drift",
+    "fidelity",
+    "hermetic",
+)
+
+
+#: Keys whose string values NovaFabric itself defines. A reader, an exit code or an
+#: attestation decides on them, so no masker sees them: one that rewrote a verdict
+#: (or failed on it) would turn ``diverged`` into "not compared". Every other string
+#: is masked, so that a field added later is covered until it is listed here.
+_OWN_KEYS = frozenset({
+    "alg", "by", "comparison", "control", "counting", "decision", "digest",
+    "digest_unavailable", "divergence_policy", "field", "filesystem", "finding",
+    "interception_surfaces",
+    "key_id", "keyword", "kind", "mechanism", "mode", "network", "network_call_surface",
+    "network_observation_coverage", "network_observation_gaps",
+    "network_observation_scope", "normalization", "normalizer", "not_enforced", "policy",
+    "role", "rule", "severity", "stream", "substitution", "surface", "type",
+    "unserved_network_policy", "verdict",
+})
+#: Own values under a key that elsewhere holds the run's text (an intervention
+#: check's ``name`` is the spec's).
+_OWN_PATH = re.compile(r"fidelity\.checks\[\d+\]\.(name|uncompared\[\d+\]\.reason)")
+_STREAM_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+
+
+def _is_own_value(path: str, value: str) -> bool:
+    leaf = path.rsplit(".", 1)[-1].split("[", 1)[0]
+    return (
+        leaf in _OWN_KEYS
+        or _OWN_PATH.fullmatch(path) is not None
+        or _STREAM_DIGEST.fullmatch(value) is not None
+    )
+
+
+def masked_by_maskers(
+    result: ReplayResult, pipeline: MaskingPipeline | None
+) -> ReplayResult:
+    """*result* with the project's maskers (ADR-0135) over its run-derived text:
+    messages, notes, names and paths, never the replay's own vocabulary.
+
+    ``replay_result.yaml`` is written after the replay capsule's redaction proof,
+    so what a masker changes here is not listed in that proof.
+    """
+    if pipeline is None:
+        return result
+    values = {
+        name: getattr(result, name)
+        for name in _RUN_TEXT_FIELDS
+        if getattr(result, name) is not None
+    }
+    # Fail-closed inside: a masker that fails withholds the value.
+    masked, _findings, _errors = pipeline.mask_mapping(
+        values, "replay_result.yaml", "replay-result", result.replay_of_run_id,
+        keep=_is_own_value,
+    )
+    return replace(result, **masked)
+
+
+def write_replay_result(
+    result: ReplayResult, output_dir: Path, masking_pipeline: MaskingPipeline | None = None
+) -> Path:
     from novafabric._capsule_fs import replace_capsule_file  # noqa: PLC0415
     from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
     from novafabric.capture.secrets import redact_identifiers  # noqa: PLC0415
 
+    result = masked_by_maskers(result, masking_pipeline)
     check_export_target(output_dir / "replay_result.yaml")
     output_dir.mkdir(parents=True, exist_ok=True)
     path = output_dir / "replay_result.yaml"

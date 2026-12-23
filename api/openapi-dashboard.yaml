@@ -9811,7 +9811,9 @@ paths:
 
         results are rank-ordered and not cursor-paginated (``next_cursor`` is
 
-        always null for those scopes in v0).'
+        always null for those scopes in v0); ``truncated`` says when more runs
+
+        matched than ``limit``.'
       parameters:
       - description: Opaque cursor from previous response
         in: query

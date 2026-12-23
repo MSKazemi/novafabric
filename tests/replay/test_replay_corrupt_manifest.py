@@ -16,7 +16,7 @@ from novafabric.trust.novaseal import merkle
 
 
 @pytest.mark.parametrize("mode", ["forensic", "mocked", "semantic", "exact"])
-@pytest.mark.parametrize("manifest", ["a: [\n", "", "- a\n"])
+@pytest.mark.parametrize("manifest", ["a: [\n", "", "- a\n", "{}\n"])
 def test_replay_refuses_a_damaged_manifest_without_a_traceback(
     tmp_path: Path, mode: str, manifest: str
 ) -> None:

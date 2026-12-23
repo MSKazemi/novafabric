@@ -34,7 +34,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from novafabric._sqlite_util import refuse_database_in_sealed_capsule
+from novafabric._sqlite_util import (
+    add_column_if_missing,
+    ensure_wal,
+    refuse_database_in_sealed_capsule,
+)
 from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.object_capsule_store.models import WalEntry
 
@@ -91,9 +95,9 @@ class LocalWal:
             )
             self._db_path = ":memory:"
         self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA synchronous=FULL")  # fsync on every commit
         self._conn.execute("PRAGMA busy_timeout=5000")  # wait, don't fail, on lock
+        ensure_wal(self._conn, what="signing WAL", required=False)
+        self._conn.execute("PRAGMA synchronous=FULL")  # fsync on every commit
         self._conn.executescript(_DDL)
         self._migrate_add_attempts()
         self._migrate_add_put_metadata()
@@ -103,8 +107,8 @@ class LocalWal:
         """Additive migration: add the ``attempts`` column to a pre-existing DB."""
         cols = {row[1] for row in self._conn.execute("PRAGMA table_info(wal_entries)")}
         if "attempts" not in cols:
-            self._conn.execute(
-                "ALTER TABLE wal_entries ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0"
+            add_column_if_missing(
+                self._conn, "wal_entries", "attempts", "INTEGER NOT NULL DEFAULT 0"
             )
 
     def _migrate_add_put_metadata(self) -> None:
@@ -117,9 +121,9 @@ class LocalWal:
         """
         cols = {row[1] for row in self._conn.execute("PRAGMA table_info(wal_entries)")}
         if "compression_dict_id" not in cols:
-            self._conn.execute("ALTER TABLE wal_entries ADD COLUMN compression_dict_id TEXT")
+            add_column_if_missing(self._conn, "wal_entries", "compression_dict_id", "TEXT")
         if "stats_json" not in cols:
-            self._conn.execute("ALTER TABLE wal_entries ADD COLUMN stats_json TEXT")
+            add_column_if_missing(self._conn, "wal_entries", "stats_json", "TEXT")
 
     # -----------------------------------------------------------------------
     # Write

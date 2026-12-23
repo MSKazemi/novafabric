@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import struct
+import tracemalloc
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -70,3 +71,26 @@ def test_a_damaged_attestation_member_is_422(env: dict[str, Any]) -> None:  # no
     response = env["client"].get("/api/evidence/genuine", headers=AUTH_HEADERS)
 
     assert response.status_code == 422, response.text
+
+
+def test_a_bzip2_attestation_is_not_inflated_to_be_shown(
+    env: dict[str, Any]  # noqa: F811
+) -> None:
+    """The verdict refuses the member; the display read must not inflate it either."""
+    bundle = env["genuine"]
+    with zipfile.ZipFile(bundle) as zf:
+        members = {n: zf.read(n) for n in zf.namelist()}
+    members[MEMBER] = b" " * (64 * 1024 * 1024)
+    with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, body in members.items():
+            zf.writestr(name, body, zipfile.ZIP_BZIP2 if name == MEMBER else None)
+
+    tracemalloc.start()
+    try:
+        response = env["client"].get("/api/evidence/genuine", headers=AUTH_HEADERS)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    assert response.status_code < 500, response.text
+    assert peak < 16 * 1024 * 1024, peak

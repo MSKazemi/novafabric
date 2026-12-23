@@ -46,7 +46,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from novafabric import _paths as _nf_paths
-from novafabric._sqlite_util import refuse_database_in_sealed_capsule
+from novafabric._sqlite_util import ensure_wal, refuse_database_in_sealed_capsule
 from novafabric.compliance._retention import retention_ends
 from novafabric.pii._private_sqlite import prepare_private_database
 
@@ -274,7 +274,7 @@ class DEKStore:
             check_same_thread=False,
             timeout=30,
         )
-        self._conn.execute("PRAGMA journal_mode=WAL")
+        ensure_wal(self._conn, what="DEK database", required=False)
         self._conn.execute("PRAGMA synchronous=FULL")
         # ADR-0314: a destroyed DEK must not survive in freed pages.
         self._conn.execute("PRAGMA secure_delete=ON")

@@ -914,6 +914,13 @@ record cut at the document limit or with one that could not be read: an empty
 the byte limit has `status: "unreadable"` in the run lists and is reported under
 any filter.
 
+Both content scopes return `truncated`: `true` when more runs matched than
+`limit`. They have no cursor, so raise `limit` (max 200) or narrow the search.
+
+In every scope `q` is a literal, case-insensitive substring of the run id or of
+the command (`%` and `_` match themselves). `total` and `total_approx` count
+everything the filters match, on every page.
+
 If the host SQLite lacks FTS5, content scopes return a `501` error envelope
 (`{"error": {"code": "fts5_unavailable", …}}`); `scope=meta` is unaffected.
 Postgres (`nova server`) parity is **planned** — no target version.
