@@ -138,9 +138,15 @@ def from_cloudevents(event: dict[str, Any]) -> EventEnvelope:
     ``subject``, and a ``dataschema`` or ``datacontenttype`` other than the ones
     this mapper emits.
 
-    Raises ``ValueError`` if a required attribute is missing or the ``source``
-    does not match ``nova://agent/<id>``.
+    Raises ``ValueError`` if a required attribute is missing, ``specversion`` is
+    present and is not ``1.0``, or the ``source`` does not match
+    ``nova://agent/<id>``.
     """
+    # An absent specversion is still read as 1.0; another version names its attributes
+    # differently (0.3 has ``schemaurl``), so reading it as 1.0 would be a guess.
+    version = event.get("specversion", _SPEC_VERSION)
+    if version != _SPEC_VERSION:
+        raise ValueError(f"unsupported CloudEvent specversion {version!r} (want {_SPEC_VERSION!r})")
     for required in ("id", "source", "type", "time", "novarunglobal", "novarun"):
         if required not in event or event[required] in (None, ""):
             raise ValueError(f"CloudEvent missing required attribute {required!r}")

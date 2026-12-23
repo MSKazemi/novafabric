@@ -26,6 +26,7 @@ func traceparentFromEnvelope(e *EventEnvelope) string {
 //   - specversion = "1.0"
 //   - Extension "traceparent" ← W3C traceparent: "00-{TraceID}-{SpanID}-01"
 //   - data       ← Payload (raw JSON bytes)
+//   - subject, dataschema, datacontenttype ← CloudEventsExtensions, when present
 //
 // Returns an error if the envelope payload is not valid JSON and is non-empty.
 func ToCloudEvent(e *EventEnvelope) (cloudevents.Event, error) {
@@ -83,6 +84,18 @@ func ToCloudEvent(e *EventEnvelope) (cloudevents.Event, error) {
 		}
 	}
 
+	// A producer's own context attributes, kept by FromCloudEvent. After SetData, which
+	// would otherwise overwrite datacontenttype.
+	if v, ok := stringExt(e.CloudEventsExtensions, "subject"); ok {
+		ce.SetSubject(v)
+	}
+	if v, ok := stringExt(e.CloudEventsExtensions, "dataschema"); ok {
+		ce.SetDataSchema(v)
+	}
+	if v, ok := stringExt(e.CloudEventsExtensions, "datacontenttype"); ok {
+		ce.SetDataContentType(v)
+	}
+
 	return ce, nil
 }
 
@@ -100,13 +113,20 @@ var (
 // FromCloudEvent reconstructs an EventEnvelope from a CloudEvents event
 // produced by [ToCloudEvent].
 //
-// Returns an error if a required attribute is absent or empty: id, source, type, time, and
+// A subject, a dataschema, and a datacontenttype other than application/json are kept in
+// CloudEventsExtensions for [ToCloudEvent].
+//
+// Returns an error if specversion is not 1.0, as in Python, or if a required attribute is
+// absent or empty: id, source, type, time, and
 // the novarunglobal and novarun extensions, the same set the Python mapper requires. A
 // missing time used to yield a zero StartedAt (which ToOTLPLogRecord then wrote as a
 // timestamp in the 24th century) and missing run identifiers an envelope with empty run_id
 // and global_run_id. A traceparent that is not a valid W3C version-00 value is ignored, as
 // in Python, instead of copying any four dash-separated fields into TraceID and SpanID.
 func FromCloudEvent(ce cloudevents.Event) (*EventEnvelope, error) {
+	if v := ce.SpecVersion(); v != cloudevents.VersionV1 {
+		return nil, fmt.Errorf("envelope: unsupported CloudEvent specversion %q (want %q)", v, cloudevents.VersionV1)
+	}
 	// Whitespace-only counts as empty, as the SDK's own setters trim before checking.
 	if strings.TrimSpace(ce.ID()) == "" {
 		return nil, fmt.Errorf("envelope: CloudEvent missing required attribute %q", "id")
@@ -178,6 +198,26 @@ func FromCloudEvent(ce cloudevents.Event) (*EventEnvelope, error) {
 	}
 	if v, ok := stringExt(exts, "novatenant"); ok {
 		e.TenantID = &v
+	}
+
+	// Context attributes without an envelope field. ToCloudEvent sets no dataschema, so
+	// any value here is the producer's.
+	contentType := ce.DataContentType()
+	if contentType == "application/json" {
+		contentType = ""
+	}
+	for name, value := range map[string]string{
+		"subject":         ce.Subject(),
+		"dataschema":      ce.DataSchema(),
+		"datacontenttype": contentType,
+	} {
+		if value == "" {
+			continue
+		}
+		if e.CloudEventsExtensions == nil {
+			e.CloudEventsExtensions = map[string]interface{}{}
+		}
+		e.CloudEventsExtensions[name] = value
 	}
 
 	// Payload from data.

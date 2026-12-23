@@ -1421,7 +1421,8 @@ Python↔Go interop holds over the same topic):
 | `nova.batch.signature` / `nova.batch.signing_key_id` | `novabatchsig` / `novabatchkid` |
 | `payload` | `data` |
 
-Both readers (Python `from_cloudevents()` and Go `FromCloudEvent`) refuse an event missing
+Both readers (Python `from_cloudevents()` and Go `FromCloudEvent`) refuse a `specversion`
+other than `1.0` (Python still reads an event that has none). They also refuse an event missing
 `id`, `source`, `type`, `time`, `novarunglobal` or `novarun`, and read `traceparent` only
 when it is a valid W3C version-00 value (lowercase hex ids); a malformed one is ignored. The
 Go writer emits `traceparent` only for well-formed ids.
@@ -1429,9 +1430,10 @@ Go writer emits `traceparent` only for well-formed ids.
 Extension attribute names are lowercase `[a-z0-9]` per the CloudEvents naming
 rule (no hyphens or dots). Unknown broker-injected extension attributes are
 preserved across a `from_cloudevents()` → `to_cloudevents()` round-trip (stashed
-under the model's `cloudevents_extensions` extra block). The Python mapper also preserves
-`subject`, and a `dataschema` or `datacontenttype` other than its own; the Go mapper does not.
-Tests: `tests/test_envelope_cloudevents.py`.
+under the model's `cloudevents_extensions` extra block); the Go mapper does not keep unknown
+extensions. Both mappers keep `subject` and a producer's own `dataschema` and `datacontenttype`
+in that block.
+Tests: `tests/test_envelope_cloudevents.py`, `collector/pkg/envelope/cloudevents_required_test.go`.
 
 > **Out of scope (Wave 2):** SCITT COSE Receipts — the other half of gap-009 —
 > are not yet implemented.

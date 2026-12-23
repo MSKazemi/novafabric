@@ -303,3 +303,21 @@ def test_default_context_attributes_are_not_stashed() -> None:
 
     assert "cloudevents_extensions" not in again.to_wire()
     assert "subject" not in to_cloudevents(again)
+
+
+@pytest.mark.parametrize("version", ["0.3", "2.0", "", None, 1.0])
+def test_from_cloudevents_rejects_another_specversion(version: Any) -> None:
+    ce = to_cloudevents(EventEnvelope(**_minimal_event()))
+    ce["specversion"] = version
+    with pytest.raises(ValueError, match="specversion"):
+        from_cloudevents(ce)
+
+
+def test_producer_datacontenttype_survives_the_envelope_wire_format() -> None:
+    ce = to_cloudevents(EventEnvelope(**_minimal_event()))
+    ce["datacontenttype"] = "application/vnd.example+json"
+    wire = from_cloudevents(ce).to_wire()
+
+    out = to_cloudevents(EventEnvelope(**wire))
+
+    assert out["datacontenttype"] == "application/vnd.example+json"
