@@ -304,6 +304,10 @@ tsa_url: https://tsa.example.org/tsr  # optional, opt-in
 merkle_db: /path/to/merkle.db    # optional; see §3
 ```
 
+**Key and certificate must match (all KMS profiles, experimental).** Every signature returned by the
+KMS is verified against `cert_path` before the envelope is written. On a mismatch nothing is sealed:
+capture prints a warning and keeps the capsule, unsealed.
+
 ---
 
 ## 3. Merkle log database (`merkle_db`)

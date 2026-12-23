@@ -36,9 +36,10 @@ import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import Prehashed
 from cryptography.x509.oid import NameOID
 
-from novafabric.trust.novaseal import KeyConfig, NovaSeal
+from novafabric.trust.novaseal import KeyConfig, NovaSeal, SealError
 
 
 @pytest.fixture()
@@ -76,7 +77,8 @@ class _RecordingBackend:
 
     def sign_digest(self, digest: bytes) -> bytes:
         self.digests.append(digest)
-        return self._key.sign(digest, ec.ECDSA(hashes.SHA256()))
+        # A KMS signs the digest itself; without Prehashed it is hashed twice.
+        return self._key.sign(digest, ec.ECDSA(Prehashed(hashes.SHA256())))
 
     def get_cert_der(self) -> bytes:
         return self._cert_der
@@ -151,3 +153,94 @@ def test_local_profile_still_uses_the_on_disk_key(
     )
     bundle = _seal(config, tmp_path, backend=None)
     assert json.loads(bundle.dsse_envelope)["signatures"]
+
+
+def _other_cert(tmp_path: Path) -> Path:
+    """A certificate for a different key than ``signing_material``'s."""
+    import datetime
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "other-key")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(minutes=5))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .sign(key, hashes.SHA256())
+    )
+    path = tmp_path / "other.pem"
+    path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    return path
+
+
+def test_backend_key_that_is_not_the_certificates_key_refuses_to_seal(
+    tmp_path: Path,
+    signing_material: tuple[ec.EllipticCurvePrivateKey, Path],
+) -> None:
+    """A KMS key id that does not match cert_path used to "seal" unverifiably."""
+    key, _ = signing_material
+    other = _other_cert(tmp_path)
+    backend = _RecordingBackend(key, other)
+    config = KeyConfig(profile="aws_kms", key_path="None", cert_path=str(other))
+
+    with pytest.raises(SealError, match="does not verify under the certificate"):
+        _seal(config, tmp_path, backend)
+
+
+def test_rotate_key_is_refused_when_a_backend_signs(
+    tmp_path: Path,
+    signing_material: tuple[ec.EllipticCurvePrivateKey, Path],
+) -> None:
+    """The backend would keep signing with the old key after a logged "rotation"."""
+    key, cert_path = signing_material
+    config = KeyConfig(profile="aws_kms", key_path="None", cert_path=str(cert_path))
+    new = KeyConfig(
+        profile="aws_kms", key_path="None", cert_path=str(_other_cert(tmp_path))
+    )
+    with NovaSeal(
+        config=config,
+        tsa_url="",
+        db_path=str(tmp_path / "merkle.db"),
+        backend=_RecordingBackend(key, cert_path),
+    ) as seal:
+        with pytest.raises(SealError, match="signing backend"):
+            seal.rotate_key(new)
+        # Nothing was logged: the next seal is the log's first entry.
+        assert seal.seal({"run_id": "r"}).log_entry["leaf_index"] == 0
+
+
+@pytest.mark.parametrize("matching", [True, False])
+def test_proof_report_is_sealed_under_a_cloud_profile(
+    matching: bool,
+    tmp_path: Path,
+    signing_material: tuple[ec.EllipticCurvePrivateKey, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``nova subject-proof`` silently left the report unsealed under a KMS profile."""
+    from novafabric.cli.redact import _try_seal_proof_report
+    from novafabric.trust.novaseal import config as seal_config
+    from novafabric.trust.novaseal.envelope import verify_envelope
+
+    key, cert_path = signing_material
+    cfg = tmp_path / "novaseal.yaml"
+    cfg.write_text(f"profile: aws_kms\nkms_key_id: alias/test\ncert_path: {cert_path}\n")
+    monkeypatch.setenv("NOVAFABRIC_SEAL_CONFIG", str(cfg))
+    signer = key if matching else ec.generate_private_key(ec.SECP256R1())
+    monkeypatch.setattr(
+        seal_config,
+        "build_signing_backend",
+        lambda profile: _RecordingBackend(signer, cert_path),
+    )
+    report = tmp_path / "proof.json"
+    report.write_bytes(b"{}")
+
+    _try_seal_proof_report(report, b"{}")
+
+    seal_path = tmp_path / "proof.seal.json"
+    assert seal_path.exists() is matching
+    if matching:
+        assert verify_envelope(seal_path.read_bytes())

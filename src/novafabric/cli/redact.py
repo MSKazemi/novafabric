@@ -249,7 +249,7 @@ def _try_seal_proof_report(report_path: Path, proof_bytes: bytes) -> None:
         console.print(f"[yellow]⚠[/yellow] NovaSeal unavailable — proof report not sealed: {exc}")
         return
 
-    if profile is None or profile.key_path is None or profile.cert_path is None:
+    if profile is None or profile.cert_path is None:
         # NovaSeal not configured; skip silently (not an error for typical usage)
         return
 
@@ -268,11 +268,19 @@ def _try_seal_proof_report(report_path: Path, proof_bytes: bytes) -> None:
             sort_keys=True,
             separators=(",", ":"),
         ).encode("utf-8")
+        # A KMS profile has no local key: it signs through its backend, as
+        # capture does.
+        backend = None
+        if profile.profile != "local":
+            from novafabric.trust.novaseal.config import build_signing_backend
+
+            backend = build_signing_backend(profile)
         dsse_bytes = create_envelope(
             payload,
-            profile.key_path,
+            profile.key_path or Path(),
             profile.cert_path,
             intent=SigningIntent.AUTHORED,
+            backend=backend,
         )
         seal_path = report_path.with_suffix(".seal.json")
         from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
