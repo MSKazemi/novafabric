@@ -1621,9 +1621,9 @@ def create_app(
     rocrate_exports = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-rocrate")
     # Validations apart from the run reads, which a long one would stall.
     validations = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-validate")
-    # A replay re-checks stored schemas for up to a minute: off the event loop,
-    # and one at a time, as it was while it ran on the loop.
-    replays = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-replay")
+    # A replay re-checks stored schemas for up to a minute: off the event loop, and
+    # a few at once, so one slow capsule does not hold back every other replay.
+    replays = ThreadPoolExecutor(max_workers=4, thread_name_prefix="nova-replay")
 
     async def _run_replay(engine: ReplayEngine) -> ReplayResult:
         from novafabric.replay._replayability import entry_files_unread  # noqa: PLC0415

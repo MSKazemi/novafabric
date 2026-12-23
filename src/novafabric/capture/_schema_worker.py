@@ -26,6 +26,9 @@ CHECK_TIMEOUT_SECONDS = 5.0
 PASS_BUDGET_SECONDS = 60.0
 #: Seconds the child may take to start.
 STARTUP_TIMEOUT_SECONDS = 30.0
+#: Bytes of schema files whose parsed form one pass keeps.
+MAX_KEPT_SCHEMA_BYTES = 8 * 1_048_576
+BUDGET_USED_UP = "the time budget for this capsule is used up"
 
 # ``sys`` is built in, so nothing is imported before the parent's path replaces
 # the child's (which would otherwise start with the working directory).
@@ -46,12 +49,35 @@ def _pump(stream: IO[str], lines: queue.Queue[str]) -> None:
 
 
 class SchemaSandbox:
-    """One child process for the checks of one pass; started on first use."""
+    """One child process for the checks of one pass; started on first use.
+
+    It also carries the pass's time budget and the schemas the pass has loaded.
+    """
 
     def __init__(self) -> None:
         self._proc: subprocess.Popen[str] | None = None
         self._lines: queue.Queue[str] = queue.Queue()
         self._spent = 0.0
+        self._kept: dict[str, Any] = {}
+        self._kept_bytes = 0
+
+    @property
+    def out_of_time(self) -> bool:
+        return self._spent >= PASS_BUDGET_SECONDS
+
+    def charge(self, seconds: float) -> None:
+        """Count work done for this pass outside the child against its budget."""
+        self._spent += seconds
+
+    def kept(self, ref: str) -> Any:
+        """What :meth:`keep` stored for *ref*, or None."""
+        return self._kept.get(ref)
+
+    def keep(self, ref: str, loaded: Any, size: int) -> None:
+        """Remember *loaded* for *ref*; *size* is what it holds of the schema file."""
+        if self._kept_bytes + size <= MAX_KEPT_SCHEMA_BYTES:
+            self._kept[ref] = loaded
+            self._kept_bytes += size
 
     def __enter__(self) -> SchemaSandbox:
         return self
@@ -112,8 +138,8 @@ class SchemaSandbox:
         Raises:
             SchemaCheckNotRun: out of time, or the child could not do the work.
         """
-        if self._spent >= PASS_BUDGET_SECONDS:
-            raise SchemaCheckNotRun("the time budget for this capsule is used up")
+        if self.out_of_time:
+            raise SchemaCheckNotRun(BUDGET_USED_UP)
         started = time.monotonic()
         try:
             # Before the child is touched: a schema too deep to send must not
@@ -124,7 +150,7 @@ class SchemaSandbox:
             )
             remaining = PASS_BUDGET_SECONDS - self._spent - (time.monotonic() - started)
             if remaining <= 0:
-                raise SchemaCheckNotRun("the time budget for this capsule is used up")
+                raise SchemaCheckNotRun(BUDGET_USED_UP)
             timeout = min(CHECK_TIMEOUT_SECONDS, remaining)
             assert proc.stdin is not None
             proc.stdin.write(f'{{"limit_seconds": {timeout}, "request": {body}}}\n')

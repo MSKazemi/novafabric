@@ -38,6 +38,7 @@ present schema_ref into a recorded ``schema_validation`` verdict block
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -51,7 +52,11 @@ from novafabric._capsule_fs import (
     read_capsule_text_or_none,
 )
 from novafabric._lines import split_lines
-from novafabric.capture._schema_worker import SchemaCheckNotRun, SchemaSandbox
+from novafabric.capture._schema_worker import (
+    BUDGET_USED_UP,
+    SchemaCheckNotRun,
+    SchemaSandbox,
+)
 from novafabric.capture._tool_codec import is_withheld_tool_record
 
 VALIDATOR_ID = "jsonschema/2020-12"
@@ -130,37 +135,45 @@ def _read_absolute(path: Path, ref: str, *, trusted: bool) -> tuple[bytes | None
 
 
 def _load_schema(ref: str, base_dir: Path, *, trusted: bool = True) -> tuple[Any, str | None]:
+    """:func:`_load_sized_schema` without the size."""
+    schema, problem, _ = _load_sized_schema(ref, base_dir, trusted=trusted)
+    return schema, problem
+
+
+def _load_sized_schema(
+    ref: str, base_dir: Path, *, trusted: bool = True
+) -> tuple[Any, str | None, int]:
     """Resolve *ref* to a parsed JSON Schema. Local-only; never the network.
 
     *trusted* is True at capture (the recorded application declared the ref)
     and False when re-validating a stored capsule; see the module docstring.
-    Returns ``(schema, None)`` on success or ``(None, reason)`` when the ref
-    cannot be resolved. Never raises.
+    Returns ``(schema, None, file size)`` on success or ``(None, reason, 0)``
+    when the ref cannot be resolved. Never raises.
     """
     if ref.startswith(("http://", "https://")):
-        return None, f"network schema refs are not fetched (offline-only): {ref}"
+        return None, f"network schema refs are not fetched (offline-only): {ref}", 0
     if "\x00" in ref:
         # os.lstat (inside Path.resolve) raises ValueError, not OSError, on an
         # embedded NUL: an absolute one escaped compute_verdict and crashed
         # `nova validate --schemas` on a capsule that recorded such a ref.
-        return None, "schema_ref contains a NUL byte (not a file path)"
+        return None, "schema_ref contains a NUL byte (not a file path)", 0
     path = Path(ref)
     if path.is_absolute():
         raw, problem = _read_absolute(path, ref, trusted=trusted)
     else:
         raw, problem = _read_relative(ref, base_dir)
     if raw is None:
-        return None, problem
+        return None, problem, 0
     try:
         schema = json.loads(raw.decode("utf-8"))
     except (json.JSONDecodeError, UnicodeDecodeError, RecursionError) as exc:
         # RecursionError: a deeply nested schema file (well under the 1 MiB cap).
         # Uncaught, it crashed `nova validate --schemas`, and at capture the
         # record silently got no verdict at all — as if no schema was declared.
-        return None, f"schema unreadable ({type(exc).__name__}): {ref}"
+        return None, f"schema unreadable ({type(exc).__name__}): {ref}", 0
     if not isinstance(schema, (dict, bool)):
-        return None, f"schema is not a JSON Schema object: {ref}"
-    return schema, None
+        return None, f"schema is not a JSON Schema object: {ref}", 0
+    return schema, None, len(raw)
 
 
 def _has_regex_keyword(schema: Any) -> bool:
@@ -179,6 +192,45 @@ def _has_regex_keyword(schema: Any) -> bool:
         elif isinstance(node, list):
             pending.extend(node)
     return False
+
+
+@dataclass(frozen=True)
+class _Loaded:
+    """A schema_ref resolved for a check: the schema, or why it is not evaluated."""
+
+    schema: Any = None
+    problem: str | None = None
+    #: The schema has a regex keyword and this pass does not evaluate those.
+    skipped: bool = False
+
+
+def _load_for_check(
+    ref: str, base_dir: Path, *, trusted: bool, skip_regex: bool,
+    sandbox: SchemaSandbox | None,
+) -> _Loaded | None:
+    """Load *ref*, once per pass when there is a *sandbox* to hold it.
+
+    Reading, parsing and walking a schema count against the pass's time budget.
+    None: the budget is used up and *ref* has not been loaded.
+    """
+    if sandbox is not None:
+        kept: _Loaded | None = sandbox.kept(ref)
+        if kept is not None:
+            return kept
+        if sandbox.out_of_time:
+            return None
+    started = time.monotonic()
+    schema, problem, size = _load_sized_schema(ref, base_dir, trusted=trusted)
+    if schema is None:
+        loaded, size = _Loaded(problem=problem or "schema unresolved"), 0
+    elif skip_regex and _has_regex_keyword(schema):
+        loaded, size = _Loaded(skipped=True), 0
+    else:
+        loaded = _Loaded(schema=schema)
+    if sandbox is not None:
+        sandbox.charge(time.monotonic() - started)
+        sandbox.keep(ref, loaded, size)
+    return loaded
 
 
 def _unresolved(target: str, message: str) -> dict[str, Any]:
@@ -250,25 +302,30 @@ def _check_target(
     that was skipped or did not finish adds *ref* to *not_checked*.
     Never raises.
     """
-    schema, problem = _load_schema(ref, base_dir, trusted=trusted)
-    if schema is None:
-        errors.append(_unresolved(target, problem or "schema unresolved"))
+    loaded = _load_for_check(
+        ref, base_dir, trusted=trusted, skip_regex=skip_regex, sandbox=sandbox
+    )
+    if loaded is None:
+        reply: dict[str, Any] = {"aborted": f": {BUDGET_USED_UP}"}
+    elif loaded.problem is not None:
+        errors.append(_unresolved(target, loaded.problem))
         return None
-    if skip_regex and _has_regex_keyword(schema):
+    elif loaded.skipped:
         if not_checked is not None:
             not_checked.append(ref)
         return None
-    request = {
-        "schema": schema,
-        "payload": payload,
-        "target": target,
-        "redact_instance": redact_instance,
-        "limit": max(MAX_ERRORS - len(errors), 0),
-    }
-    try:
-        reply = _evaluate(**request) if sandbox is None else sandbox.evaluate(request)
-    except SchemaCheckNotRun as exc:
-        reply = {"aborted": f": {exc}"}
+    else:
+        request = {
+            "schema": loaded.schema,
+            "payload": payload,
+            "target": target,
+            "redact_instance": redact_instance,
+            "limit": max(MAX_ERRORS - len(errors), 0),
+        }
+        try:
+            reply = _evaluate(**request) if sandbox is None else sandbox.evaluate(request)
+        except SchemaCheckNotRun as exc:
+            reply = {"aborted": f": {exc}"}
     if "aborted" in reply:
         errors.append(_unresolved(target, f"{_ABORTED_PREFIX} {reply['aborted']}"))
         if not_checked is not None:
@@ -484,23 +541,18 @@ def validate_capsule_tool_calls(capsule_dir: Path) -> CapsuleToolSchemaReport:
     return report
 
 
-def _keep_unfinished(verdict: dict[str, Any], stored: Any) -> bool | None:
-    """Carry over the *stored* verdict of each target whose recheck did not finish.
+def _keep_undecided(verdict: dict[str, Any], stored: Any) -> bool | None:
+    """Carry over the *stored* verdict of each target the recheck could not decide.
 
     Returns None when none had to be kept, else whether *verdict* still holds
     something the recheck established.
     """
     if not isinstance(stored, dict):
         return None
-    old_errors = stored.get("errors")
     kept = [
         target for target in ("arguments", "result")
         if isinstance(stored.get(f"{target}_valid"), bool)
-        and any(
-            e.get("target") == target
-            and str(e.get("message")).startswith(_ABORTED_PREFIX)
-            for e in verdict["errors"]
-        )
+        and verdict[f"{target}_valid"] is None
     ]
     if not kept:
         return None
@@ -509,6 +561,7 @@ def _keep_unfinished(verdict: dict[str, Any], stored: Any) -> bool | None:
     )
     for target in kept:
         verdict[f"{target}_valid"] = stored[f"{target}_valid"]
+    old_errors = stored.get("errors")
     verdict["errors"] = [e for e in verdict["errors"] if e.get("target") not in kept] + [
         e for e in (old_errors if isinstance(old_errors, list) else [])
         if isinstance(e, dict) and e.get("target") in kept
@@ -527,8 +580,9 @@ def write_back_verdicts(capsule_dir: Path) -> int:
     annotated (review capture-runners-17: the backfill used to rewrite the file
     from the parsed records alone, deleting every line it could not parse).
     Returns the number of records annotated (existing verdicts are recomputed
-    and replaced). A recheck that does not finish keeps the stored verdict of
-    that target; a record with nothing newly established is not rewritten.
+    and replaced). A recheck that cannot decide a target (unresolved or
+    unfinished) keeps its stored verdict and errors; a record with nothing newly
+    established is not rewritten.
 
     Raises:
         SealedCapsuleError: the capsule is NovaSeal-sealed; its tool calls are
@@ -565,7 +619,7 @@ def write_back_verdicts(capsule_dir: Path) -> int:
             lines.append(line)
             continue
         assert isinstance(record, dict)  # a verdict is computed only for an object
-        if _keep_unfinished(verdict, record.get("schema_validation")) is False:
+        if _keep_undecided(verdict, record.get("schema_validation")) is False:
             lines.append(line)
             continue
         record["schema_validation"] = verdict

@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 import yaml
 
-from novafabric.capture import _schema_worker
+from novafabric.capture import _schema_worker, schema_validation
 from novafabric.capture.schema_validation import (
     revalidate_tool_calls,
     validate_capsule_tool_calls,
@@ -238,3 +238,94 @@ def test_write_back_keeps_an_unfinished_target_beside_a_finished_one(
         ("arguments", False), ("result", True),
     ]
     assert verdict["checked_at"] == "2026-01-01T00:00:00.000000Z"
+
+
+def _count_schema_work(
+    monkeypatch: pytest.MonkeyPatch, seconds_per_walk: float = 0.0
+) -> tuple[list[str], list[None]]:
+    """The refs read, and one entry per regex walk of a schema."""
+    reads: list[str] = []
+    walks: list[None] = []
+    read, walk = schema_validation.read_capsule_file, schema_validation._has_regex_keyword
+
+    def counted_read(base: Path, ref: str, **kwargs: Any) -> bytes:
+        reads.append(ref)
+        return read(base, ref, **kwargs)
+
+    def counted_walk(schema: Any) -> bool:
+        walks.append(None)
+        time.sleep(seconds_per_walk)
+        return walk(schema)
+
+    monkeypatch.setattr(schema_validation, "read_capsule_file", counted_read)
+    monkeypatch.setattr(schema_validation, "_has_regex_keyword", counted_walk)
+    return reads, walks
+
+
+def _calls(*refs: str) -> list[dict[str, Any]]:
+    return [
+        {"tool_call_id": f"t{n}", "arguments": "x", "arguments_schema_ref": ref}
+        for n, ref in enumerate(refs)
+    ]
+
+
+def test_a_schema_is_read_and_walked_once_per_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = _capsule(tmp_path, {"type": "string", "pattern": "a"})
+    reads, walks = _count_schema_work(monkeypatch)
+    not_checked: list[str] = []
+
+    revalidate_tool_calls(
+        _calls(*["args.json"] * 5), capsule, skip_regex=True, not_checked=not_checked
+    )
+
+    assert (len(reads), len(walks)) == (1, 1)
+    assert not_checked == ["args.json"] * 5
+
+
+def test_no_schema_is_read_once_the_budget_is_used_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = _capsule(tmp_path, {"type": "string"})
+    refs = [f"s{n}.json" for n in range(5)]
+    for ref in refs:
+        (capsule / ref).write_text(json.dumps({"type": "string", "pattern": "a"}))
+    monkeypatch.setattr(_schema_worker, "PASS_BUDGET_SECONDS", 0.3)
+    reads, _ = _count_schema_work(monkeypatch, seconds_per_walk=0.2)
+    not_checked: list[str] = []
+
+    revalidate_tool_calls(_calls(*refs), capsule, skip_regex=True, not_checked=not_checked)
+
+    assert reads == refs[:2]
+    assert not_checked == refs
+
+
+def test_a_schema_too_large_to_keep_is_still_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_schema_worker, "MAX_KEPT_SCHEMA_BYTES", 0, raising=False)
+    capsule = _capsule(tmp_path, {"type": "integer"})
+
+    drift = revalidate_tool_calls(_calls("args.json", "args.json"), capsule)
+
+    assert [d["arguments_valid"] for d in drift] == [False, False]
+
+
+@pytest.mark.parametrize("absolute", [False, True])
+def test_write_back_keeps_the_verdict_when_the_schema_cannot_be_read(
+    tmp_path: Path, absolute: bool
+) -> None:
+    capsule = _capsule(tmp_path, {"type": "string"})
+    _with_stored_verdict(capsule, False)
+    record = _records(capsule)[0]
+    if absolute:
+        record["arguments_schema_ref"] = str(capsule / "args.json")
+    else:
+        (capsule / "args.json").unlink()
+    line = json.dumps(record) + "\n"
+    (capsule / "tool-calls.jsonl").write_text(line)
+
+    assert write_back_verdicts(capsule) == 0
+
+    assert (capsule / "tool-calls.jsonl").read_text() == line
