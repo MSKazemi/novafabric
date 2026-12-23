@@ -47,7 +47,8 @@ PACK_NAME = "gitleaks-core-v0"
 #        `google-api-key`, `gitlab-token`, `stripe-live-key`, `url-access-token`.
 # 0.9.1: no new rule; `mistral-api-key` leaves a 32-letter exception class name.
 # 0.10.0: `url-token-userinfo`, a token alone in an http(s) URL (`https://<token>@host`).
-PACK_VERSION = "0.10.0"
+# 0.11.0: `groq-api-key` (`gsk_`) and `perplexity-api-key` (`pplx-`).
+PACK_VERSION = "0.11.0"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
 # A rule that must not start inside a longer token is bounded on the left. In a
@@ -231,6 +232,12 @@ _RULES: list[dict[str, Any]] = [
      "pattern": re.compile(r"hf_[A-Za-z0-9]{34,50}")},
     {"id": "replicate-api-key", "severity": "high",
      "pattern": re.compile(r"r8_[A-Za-z0-9]{37}")},
+    # Both vendors document the prefix only, so the floor of 40 is below the lengths
+    # other scanners report (52 and 48) and there is no upper bound.
+    {"id": "groq-api-key", "severity": "high",
+     "pattern": re.compile(r"gsk_[A-Za-z0-9]{40,}")},
+    {"id": "perplexity-api-key", "severity": "high",
+     "pattern": re.compile(r"pplx-[A-Za-z0-9]{40,}")},
     {"id": "langfuse-key", "severity": "medium",
      "pattern": re.compile(r"[ps]k-lf-[A-Za-z0-9\-]{30,50}")},
     {"id": "langsmith-key", "severity": "medium",

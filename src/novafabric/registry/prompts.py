@@ -63,8 +63,12 @@ from novafabric.spec.prompt_composition import has_composition_refs
 # UNIQUE(name, version).
 _REGISTER_RETRIES = 5
 
-# Most bodies tried for one row whose hash does not match its content as stored.
+# Bounds on the search for the body a mismatched row was hashed from: at most this
+# many bodies, and about this many bytes hashed in all, so it stays well under a
+# second. A large row still gets the few bodies a genuine one needs.
 _MAX_RESTORE_ATTEMPTS = 10_000
+_MAX_RESTORE_BYTES = 8_000_000
+_MIN_RESTORE_ATTEMPTS = 8
 _NON_FINITE = (float("nan"), float("inf"), float("-inf"))
 
 
@@ -126,7 +130,13 @@ def _configs_as_hashed(config: Any) -> Iterator[Any]:
     ``None`` mapping keys (Python API) are stored as strings. Fewest
     replacements come first.
     """
-    keyed = _restore_keys(config)
+    # Values only: a top-level key is always a string (PromptAsset refuses others),
+    # so restoring one would accept a lone key renamed "null" to "None".
+    keyed = (
+        {key: _restore_keys(item) for key, item in config.items()}
+        if isinstance(config, dict)
+        else config
+    )
     variants = [config] if repr(keyed) == repr(config) else [config, keyed]
     nulls = [list(_null_paths(variant)) for variant in variants]
     for count in range(len(nulls[0]) + 1):
@@ -143,21 +153,28 @@ def _was_registered_as(record: dict[str, Any]) -> bool:
     """Whether the recorded hash is that of this content before it was stored.
 
     Only a SHA-256 match counts, so an edited row still fails. The search is
-    bounded: a row with many nulls *and* several non-finite numbers can exceed it.
+    bounded by row size: a large row, or one with many nulls *and* several
+    non-finite numbers, can exceed it.
     """
     try:
         template = _template_as_plain(record["template"])
         variables = sorted(record.get("variables") or [])
         configs = _configs_as_hashed(record.get("config") or {})
-        for config in itertools.islice(configs, _MAX_RESTORE_ATTEMPTS):
+        limit = _MAX_RESTORE_ATTEMPTS
+        tried = 0
+        for config in configs:
             body = json.dumps(
                 {"template": template, "variables": variables, "config": config},
                 sort_keys=True, ensure_ascii=False, separators=(",", ":"),
-            )
-            digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+            ).encode("utf-8")
+            digest = hashlib.sha256(body).hexdigest()
             if record.get("content_hash") == f"sha256:{digest}":
                 return True
-    except (KeyError, TypeError, ValueError):
+            tried += 1
+            limit = min(limit, max(_MIN_RESTORE_ATTEMPTS, _MAX_RESTORE_BYTES // len(body)))
+            if tried >= limit:
+                break
+    except (KeyError, TypeError, ValueError, RecursionError):
         return False
     return False
 
@@ -176,7 +193,7 @@ def require_content_hash(record: dict[str, Any]) -> None:
         actual = compute_content_hash(
             record["template"], record.get("variables"), record.get("config")
         )
-    except (KeyError, TypeError, ValueError) as exc:
+    except (KeyError, TypeError, ValueError, RecursionError) as exc:
         actual = f"not computable ({type(exc).__name__})"
     if actual != record.get("content_hash") and not _was_registered_as(record):
         raise PromptIntegrityError(
@@ -198,7 +215,13 @@ def _record_from_row(row: sqlite3.Row) -> dict[str, Any]:
     ``status`` comes from the row (promotion updates the row, never the
     frozen record).
     """
-    record: dict[str, Any] = json.loads(row["spec_json"])
+    try:
+        record: dict[str, Any] = json.loads(row["spec_json"])
+    except RecursionError:
+        raise PromptIntegrityError(
+            f"Prompt '{row['name']}@{row['version']}' failed its integrity check: the "
+            "stored record is nested too deeply to read."
+        ) from None
     record["status"] = row["status"]
     return record
 
@@ -286,7 +309,10 @@ def register_prompt_version(
     )
 
     template = validate_template(template)
-    content_hash = compute_content_hash(template, variables, config)
+    try:
+        content_hash = compute_content_hash(template, variables, config)
+    except RecursionError:
+        raise ValueError("prompt config is nested too deeply to hash") from None
     conn = get_connection(db_path)
     init_schema(conn)
     def already_registered(
