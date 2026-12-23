@@ -49,6 +49,7 @@ Limits -- none of these is seen, so such a request is still sent:
 
 from __future__ import annotations
 
+import posixpath
 from collections.abc import Iterable
 from typing import Any
 from urllib.parse import unquote, urlsplit
@@ -100,7 +101,8 @@ def _canonical_host(host: str) -> str:
 
 def model_api_path(url: Any) -> str | None:
     """The :data:`MODEL_API_PATHS` entry the path of *url* ends in, or ``None``. Case,
-    percent-encoding, a trailing slash and a URL ``urlsplit`` refuses do not hide one.
+    percent-encoding, dot segments, a trailing slash and a URL ``urlsplit`` refuses do
+    not hide one.
     Only the matched entry is returned: a path can hold a token."""
     if not isinstance(url, str):
         return None
@@ -108,7 +110,8 @@ def model_api_path(url: Any) -> str | None:
         path = urlsplit(url).path
     except ValueError:
         path = url.split("?", 1)[0].split("#", 1)[0]
-    path = unquote(path).rstrip("/").lower()
+    # Decoded first, then "." and ".." resolved: what a server that normalises routes.
+    path = posixpath.normpath(unquote(path)).lower()
     for known in MODEL_API_PATHS:
         if path.endswith(known.lower()):
             return known

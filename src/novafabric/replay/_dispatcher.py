@@ -39,6 +39,8 @@ import builtins
 import contextvars
 import functools
 import importlib
+import importlib.abc
+import importlib.util
 import inspect
 import json
 import logging
@@ -90,6 +92,7 @@ from novafabric.replay._child_observer import (
     start_tree_observation,
 )
 from novafabric.replay._client_transport import (
+    COUNTED_LIVE,
     SERVED_CLIENT_SURFACES,
     TRANSPORT_FOR_URL,
     covered,
@@ -138,6 +141,7 @@ from novafabric.replay._errors import (
     ReplayToolRecordNotServableError,
     ReplayToolUnmatchedError,
     ReplayUndeclaredToolError,
+    ReplayUnhookedLibraryError,
     ReplayUnrecordedModelCallError,
     ReplayUnsupportedSurfaceError,
     ReplayWireRequestMismatchError,
@@ -1181,11 +1185,47 @@ def _report_divergence(
     print(f"[novafabric] mocked replay (permissive): {error}", file=sys.stderr)
 
 
+class _UnhookedImports(importlib.abc.MetaPathFinder):
+    """Reports a library that replay could not import when it started, once an import
+    of it succeeds. An import that still fails is left to fail as it would anyway."""
+
+    def __init__(self, names: set[str], report: Callable[[str], None]) -> None:
+        self._names = names
+        self._report = report
+
+    def find_spec(self, fullname: str, path: Any = None, target: Any = None) -> Any:
+        if fullname not in self._names:
+            return None
+        for finder in sys.meta_path:
+            find = None if finder is self else getattr(finder, "find_spec", None)
+            spec = None if find is None else find(fullname, path, target)
+            if spec is not None:
+                self._report_once_loaded(fullname, spec.loader)
+                return spec
+        return None
+
+    def _report_once_loaded(self, name: str, loader: Any) -> None:
+        execute = getattr(loader, "exec_module", None)
+        if execute is None:  # no way to see it finish: report it now
+            self._report(name)
+            return
+
+        def exec_module(module: Any) -> None:
+            execute(module)
+            if module.__name__ == name and name in self._names:
+                self._report(name)  # raises unless --permissive: still watched
+                self._names.discard(name)
+
+        loader.exec_module = exec_module
+
+
 class _Patcher:
     """Patch class attributes and restore them exactly (own vs inherited)."""
 
     def __init__(self) -> None:
         self._saved: list[tuple[type, str, Any, bool]] = []
+        #: Top-level names of the modules an import failed for.
+        self.missing: set[str] = set()
 
     def patch(
         self, module_name: str, class_name: str, attr: str,
@@ -1195,7 +1235,10 @@ class _Patcher:
             module = importlib.import_module(module_name)
             owner = getattr(module, class_name)
             original = getattr(owner, attr)
-        except (ImportError, AttributeError):
+        except ImportError:
+            self.missing.add(module_name.partition(".")[0])
+            return False
+        except AttributeError:
             return False
         had_own = attr in vars(owner)
         setattr(owner, attr, factory(original))
@@ -1266,6 +1309,7 @@ class MockModelDispatcher:
         self._policy = divergence_policy
         self._events = events or ReplayEventLog(None)
         self._patcher = _Patcher()
+        self._late_imports: _UnhookedImports | None = None
         self.installed_surfaces: list[str] = []
         #: ADR-0320: hosts the capsule recorded Ollama calls to, and the URL
         #: registry (loaded at install) that classifies a transport request.
@@ -1357,6 +1401,24 @@ class MockModelDispatcher:
                 functools.partial(self._make_guard, provider, surface),
             )
         self._install_transports()
+        self._watch_late_imports()
+
+    def _watch_late_imports(self) -> None:
+        """A library that could not be imported holds no patch. Report it if the
+        workload imports it later: refused, or (``--permissive``) said and let run."""
+        names = {name for name in self._patcher.missing if name not in sys.modules}
+        if names:
+            self._late_imports = _UnhookedImports(names, self._report_unhooked)
+            sys.meta_path.insert(0, self._late_imports)
+
+    def _report_unhooked(self, name: str) -> None:
+        _report_divergence(self._events, self._live_policy, ReplayUnhookedLibraryError(
+            f"{name} was not importable when replay started, so its calls are not "
+            "intercepted; the workload imported it later: "
+            + ("the import was refused; --permissive allows it" if self._refuses_live
+               else "its calls run live and are not counted (--permissive)"),
+            library=name,
+        ))
 
     def _install_transports(self) -> None:
         """ADR-0320: serve Ollama ``/api/chat`` / ``/api/generate`` at the httpx
@@ -1424,8 +1486,8 @@ class MockModelDispatcher:
         """The queue that claims an httpx request -- an Ollama queue, else the generic
         wire queue -- or ``None`` (pass through). A request replay already handled
         above this seam (``handled_upstream``) is never claimed again. A request
-        passed through to a system whose recorded calls are not servable is counted
-        live here (:meth:`_count_unserved_live`)."""
+        passed through and counted live here (:meth:`_count_unserved_live`,
+        :meth:`_count_unrecorded_live`) is answered ``COUNTED_LIVE``."""
         if is_handled_upstream():
             return None
         queue = self._transport_queue(request)
@@ -1442,8 +1504,10 @@ class MockModelDispatcher:
             str(getattr(request, "method", "") or ""), url
         ):
             return HUB_SIDE_REQUEST_TARGET
-        if not self._count_unserved_live(url):
-            self._count_unrecorded_live(str(getattr(request, "method", "") or ""), url)
+        if self._count_unserved_live(url) or self._count_unrecorded_live(
+            str(getattr(request, "method", "") or ""), url
+        ):
+            return COUNTED_LIVE
         return None
 
     def transport_answer(
@@ -1503,7 +1567,7 @@ class MockModelDispatcher:
             @functools.wraps(original)
             async def handle_async_request(transport: Any, request: Any) -> Any:
                 target = dispatcher.transport_target(request)
-                if target is not None:
+                if target not in (None, COUNTED_LIVE):
                     response = dispatcher.transport_answer(
                         module_name, target, request, await request.aread(), asynchronous=True
                     )
@@ -1516,7 +1580,7 @@ class MockModelDispatcher:
         @functools.wraps(original)
         def handle_request(transport: Any, request: Any) -> Any:
             target = dispatcher.transport_target(request)
-            if target is not None:
+            if target not in (None, COUNTED_LIVE):
                 response = dispatcher.transport_answer(
                     module_name, target, request, request.read(), asynchronous=False
                 )
@@ -1730,14 +1794,14 @@ class MockModelDispatcher:
             **details,
         )
 
-    def _count_unrecorded_live(self, method: str, url: str) -> None:
+    def _count_unrecorded_live(self, method: str, url: str) -> bool:
         """The rule for a POST no seam served (``_unrecorded_model_call``): one to a
         model-API path, or to a host the capsule or the URL registry ties to a
         recorded provider, is the divergence ``unrecorded_model_call``. It is refused
         (raises, nothing is sent) unless ``--permissive``, which prints it, counts it
-        live and lets it run."""
+        live and lets it run. Whether it was counted."""
         if is_handled_upstream() or method.upper() != "POST":
-            return
+            return False
         path = model_api_path(url)
         host = system = None
         try:
@@ -1750,11 +1814,11 @@ class MockModelDispatcher:
             if path is None and system is not None and is_metadata_call(
                 {"gen_ai.system": system, "endpoint": url}
             ):
-                return
+                return False
         except Exception:  # noqa: BLE001 -- the path alone still decides
             system = None
         if system is None and path is None:
-            return
+            return False
         divergence = unrecorded_model_call_divergence(
             divergence_policy=self._live_policy, host=host or "an unreadable host",
             method=method, path=path,
@@ -1768,6 +1832,7 @@ class MockModelDispatcher:
             surface=UNRECORDED_MODEL_SURFACE if system else MODEL_API_SURFACE,
             system=system, host=host, unrecorded=True,
         )
+        return True
 
     def _wire_urllib3_url(self, pool: Any, url: Any) -> str | None:
         if not self._wire_active:
@@ -1840,6 +1905,9 @@ class MockModelDispatcher:
         return wire_served_response(record)
 
     def uninstall(self) -> None:
+        if self._late_imports in sys.meta_path:
+            sys.meta_path.remove(self._late_imports)
+        self._late_imports = None
         self._patcher.restore()
         self._seam_functions = ()
         self.installed_surfaces = []
@@ -2168,7 +2236,9 @@ class MockModelDispatcher:
         unservable: Callable[[dict[str, Any]], str | None] | None = None,
     ) -> tuple[dict[str, Any], BaseException | None]:
         """The next recorded response on ``queue``; ``{}`` once a divergence is
-        tolerated (``warn``). Raises under ``fail``.
+        tolerated (``warn``). Raises under ``fail``, and for a queue with nothing left
+        in any replay that sends no unanswered call: an empty reply made up for an
+        intervention would decide its outcome.
 
         When the recorded call at this position FAILED, this raises the
         recorded SDK exception instead of returning (see
@@ -2202,10 +2272,10 @@ class MockModelDispatcher:
                 f"{sorted(MODEL_SURFACES[q] for q in others)}"
                 if others else ""
             )
-            _report_divergence(self._events, self._policy, cls(
+            _report_divergence(self._events, self._live_policy, cls(
                 f"no recorded {provider} response left for call #{idx + 1} to "
                 f"{surface} (capsule recorded {len(records)}){detail}"
-                + ("; serving an empty response" if self._policy == "warn" else ""),
+                + ("" if self._refuses_live else "; serving an empty response"),
                 provider=provider,
                 call_index=idx,
                 recorded_queue_length=len(records),
@@ -2249,7 +2319,7 @@ class MockModelDispatcher:
         if reason is not None:
             _report_divergence(self._events, self._policy, ReplayRecordMalformedError(
                 f"recorded {surface} response #{idx + 1} cannot be served: {reason}; "
-                + ("running the call live" if self._policy == "warn" else "refusing to serve it"),
+                + ("refusing to serve it" if self._refuses_live else "running the call live"),
                 provider=provider,
                 call_index=idx,
                 model_call_id=record.get("model_call_id"),

@@ -18,12 +18,15 @@ unclaimed request to the workload's transport unchanged. Everything above the tr
 -- auth flows, redirects, event hooks, cookies, ``elapsed`` -- runs exactly as for a
 served ``HTTPTransport`` call.
 
-A request is handled once: when the wrapper passes a request on (not claimed, or a
-tolerated divergence that runs it live and has already been counted), it does so inside
-:func:`handled_upstream`, and the seam below -- the ``HTTPTransport`` a delegating
-transport calls, or a nested client -- passes it through untouched. An SDK call that
-replay refuses and lets run live (``--permissive``) is passed on the same way: it is
-counted at the SDK method, never a second time on the wire (ADR-0305).
+A request is counted once: when the wrapper passes on a request it has already counted
+live (or a claim it let through), it does so inside :func:`handled_upstream`, and the seam
+below -- the ``HTTPTransport`` a delegating transport calls, or a nested client -- passes
+it through untouched. A request it neither served nor counted carries no such mark: what
+the workload's transport really sends (an in-process app calling a provider, a rewritten
+URL) is judged again where it is sent. A replay that refuses unanswered calls counts
+none, so there every such send is judged. An SDK call that replay refuses and lets run
+live (``--permissive``) is marked too: it is counted at the SDK method, never a second
+time on the wire (ADR-0305).
 """
 
 from __future__ import annotations
@@ -44,6 +47,10 @@ SERVED_CLIENT_SURFACES: tuple[tuple[str, str, bool], ...] = (
 
 #: The ``Client`` / ``AsyncClient`` method that picks a request's transport.
 TRANSPORT_FOR_URL = "_transport_for_url"
+
+#: :meth:`Answerer.transport_target`'s answer for a request no record serves that it has
+#: counted live: pass it on, and count it nowhere else.
+COUNTED_LIVE = "counted-live"
 
 _handled: ContextVar[bool] = ContextVar("novafabric_replay_handled_upstream", default=False)
 
@@ -67,7 +74,8 @@ class Answerer(Protocol):
     """The serving side (``MockModelDispatcher``)."""
 
     def transport_target(self, request: Any) -> str | None:
-        """The replay queue that claims this request, or ``None`` (pass through)."""
+        """The replay queue that claims this request; :data:`COUNTED_LIVE` or ``None``
+        (pass through, counted or not)."""
 
     def transport_answer(
         self, module_name: str, target: str, request: Any, content: bytes,
@@ -89,7 +97,9 @@ class ServingTransport:
 
     def handle_request(self, request: Any) -> Any:
         target = self._answerer.transport_target(request)
-        if target is not None:
+        if target is None:  # the seams below judge whatever is really sent
+            return self._inner.handle_request(request)
+        if target != COUNTED_LIVE:
             response = self._answerer.transport_answer(
                 self._module_name, target, request, request.read(), asynchronous=False
             )
@@ -111,7 +121,9 @@ class AsyncServingTransport:
 
     async def handle_async_request(self, request: Any) -> Any:
         target = self._answerer.transport_target(request)
-        if target is not None:
+        if target is None:
+            return await self._inner.handle_async_request(request)
+        if target != COUNTED_LIVE:
             response = self._answerer.transport_answer(
                 self._module_name, target, request, await request.aread(), asynchronous=True
             )

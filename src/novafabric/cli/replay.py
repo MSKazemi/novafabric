@@ -744,7 +744,7 @@ def _print_model_calls(live: int, refused: int, messages: list[str]) -> None:
     if refused:
         console.print(
             f"  ✗ refused, not sent: {_plural(refused, 'model call')} with no recorded "
-            "answer (--permissive sends them)",
+            "answer (--permissive lets the workload go on)",
             style="red", markup=False, highlight=False,
         )
     for message in list(dict.fromkeys(messages))[:5]:

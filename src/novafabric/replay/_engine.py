@@ -62,6 +62,7 @@ from novafabric.replay._errors import (
     ReplayContentWithheldError,
     ReplayOverrideUnenforceableError,
     ReplayUndeclaredToolError,
+    ReplayUnhookedLibraryError,
     ToolSurfaceNotServedError,
     UnknownReplayModeError,
 )
@@ -179,17 +180,22 @@ def _account_live_calls(
     meta: dict[str, Any], events: list[dict[str, Any]]
 ) -> dict[str, Any] | None:
     """Record on an intervention what its re-run did about model calls, and return the
-    error of the first call it refused. ``replay_observed`` is true only for a complete
-    event log with the dispatcher installed: otherwise a zero count says nothing.
-    Under its ``warn`` policy only a refusal is reported with policy ``fail``."""
+    error of the first thing it refused. ``replay_observed`` is true only for a complete
+    event log with the dispatcher installed and every imported library hooked:
+    otherwise a zero count says nothing. Under its ``warn`` policy only a refusal is
+    reported with policy ``fail``."""
     refused = [
         e for e in events if e.get("event") == "divergence" and e.get("policy") == "fail"
     ]
+    unhooked = any(e.get("kind") == ReplayUnhookedLibraryError.kind for e in events)
     meta["model_calls_live"] = sum(e.get("event") == "model_live" for e in events)
-    meta["model_calls_refused"] = len(refused)
+    meta["model_calls_refused"] = sum(
+        e.get("kind") != ReplayUnhookedLibraryError.kind for e in refused
+    )
     meta["replay_observed"] = (
         any(e.get("event") == "installed" for e in events)
         and incomplete_divergence(events) is None
+        and not unhooked
     )
     reported = refused + [
         e for e in events

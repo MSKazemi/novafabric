@@ -1723,7 +1723,10 @@ without `--require-faithful`, `--refuse-undeclared` or `--allow-request-changes`
 divergence `unrecorded_model_call` (or `wire_request_mismatch`, `unsupported_surface`,
 `model_queue_exhausted`) is recorded, and the replay fails. `--permissive` sends it, prints it
 (`✗ sent live (--permissive): N model call(s)`), lists the divergence and counts it in
-`replay_contract.model_calls_live`, so the run is never `faithful`.
+`replay_contract.model_calls_live`, so the run is never `faithful`. One exception: a served SDK
+call with no recorded response left (`model_queue_exhausted`, `provider_mismatch`) is not sent
+under `--permissive` either; it gets an empty reply with a warning and is not counted live. An
+`intervention` without `--permissive` refuses that call too.
 
 Besides the served model surfaces, this covers a `POST` that replay does not serve, sent through
 `httpx`/`httpx2`, `aiohttp`, or `urllib3` (which carries `requests`), when:
@@ -1735,6 +1738,10 @@ Besides the served model surfaces, this covers a `POST` that replay does not ser
   classifies as a provider the capsule recorded calls for, on any path except metadata and
   control-plane requests (Ollama `/api/tags`, `/api/show`, `/api/version`, `/api/ps`; the Bedrock
   control plane).
+
+The path is read as a server would resolve it: percent-encoding and `.` / `..` segments do not
+hide it. A client's own transport is judged twice over: the request handed to it, and whatever it
+really sends underneath (an in-process app, a rewritten URL).
 
 The path alone decides the first rule, so a `POST` to such a path that runs no model (an
 application's own `/messages` endpoint, or a call into an `httpx.MockTransport` or a
@@ -1750,8 +1757,17 @@ application's own `/messages` endpoint, or a call into an `httpx.MockTransport` 
 - programs that are not Python, and child processes started without the replay's environment or
   with `python -S` / `-I`;
 - an `aiohttp` redirect (it is followed below the patched method);
+- a URL that `aiohttp` client middleware rewrites (it runs below the patched method);
+- `urllib3`, `requests` or another hooked library re-imported or reloaded after replay
+  installed its hooks;
 - an in-process stand-in that answers below the SDK method replay replaced: it reaches no
   transport at all.
+
+**A library that arrives late** (`openai`, `anthropic`, `httpx`, `httpx2`, `urllib3`, `aiohttp`)
+that could not be imported when the replay started has no hooks. If the workload imports it later,
+for example after adding a directory to `sys.path`, the import is refused with the divergence
+`unhooked_library` and the replay fails; `--permissive` allows it, says so, and does not count its
+calls. A module of your own with one of these names counts as that library.
 
 In a strict replay, one of these that reaches a destination past loopback is still seen as a
 network connection and fails the run afterwards (`unserved_network`); to loopback it is only

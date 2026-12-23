@@ -173,8 +173,8 @@ def _unfit_for_a_verdict(meta: dict[str, Any]) -> str | None:
         )
     if meta.get("replay_observed") is not True:
         return (
-            "the re-executed process was not observed by the replay dispatcher, so live "
-            "model calls cannot be ruled out"
+            "the re-executed process was not observed in full by the replay dispatcher, "
+            "so live model calls cannot be ruled out"
         )
     return None
 

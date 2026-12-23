@@ -487,10 +487,15 @@ when that transport is not a serving seam itself, so Ollama and generic-wire cal
 through it are served from the capsule, or refused under strict, **before the workload's
 transport runs**; auth flows, redirects, event hooks and cookies still run as for a
 served `HTTPTransport` call. A request the replay does not claim reaches the workload's
-transport unchanged. A call that runs live under `--permissive` is counted once in
+transport unchanged, and what that transport then sends is judged where it is sent: an
+in-process app behind `WSGITransport`, `ASGITransport` or a `TestClient`, a `MockTransport`
+handler or a transport that rewrites the URL sends nothing a strict replay would refuse
+directly. A call that runs live under `--permissive` is counted once in
 `model_calls_live` and named (surface and `gen_ai.system`) in the replay capsule's
 `model-calls.jsonl`, even when the custom transport hands it on to an `HTTPTransport`:
-a request is served or counted once, at the outermost seam. Likewise an SDK call that
+a request is served or counted once, at the outermost seam that serves or counts it (so
+under `--permissive`, what an in-process app sends while answering a request already counted
+is part of that one count). Likewise an SDK call that
 replay refuses and `--permissive` runs live (e.g. `openai.completions.create`) is counted
 at the SDK method and is never claimed again by the generic wire engine on its way out.
 Before this, such a call bypassed serving: its record stayed unconsumed (a strict replay
@@ -517,8 +522,10 @@ re-capture with it to replay them.
 **A model call with no recorded answer is not sent** (**experimental**). A strict `mocked`
 replay, with or without `--require-faithful`, `--refuse-undeclared` or
 `--allow-request-changes`, and an `intervention` replay refuse such a call before it leaves
-the process, and fail; `--permissive` sends it, prints it and records it. On the served
-surfaces that is the existing refusal (`model_queue_exhausted`, `wire_request_mismatch`,
+the process, and fail; `--permissive` sends it, prints it and records it, except a served SDK
+call with no recorded response left, which gets an empty reply with a warning and is neither
+sent nor counted live. On the served surfaces the refusal is the existing one
+(`model_queue_exhausted`, `provider_mismatch`, `wire_request_mismatch`,
 `unsupported_surface`). Below them, a request no seam claims is judged at the last Python
 method before the network — `httpx`/`httpx2` transports, `aiohttp`
 `ClientSession._request`, `urllib3` `HTTPConnectionPool.urlopen` (which `requests` sends
@@ -528,8 +535,8 @@ through). A `POST` there is the divergence `unrecorded_model_call`, is refused
 either holds:
 
 - its path ends in `/chat/completions`, `/completions`, `/responses`, `/embeddings`,
-  `/messages`, `:generateContent` or `:streamGenerateContent` (case, percent-encoding and a
-  trailing slash do not matter), on **any** host: loopback, a proxy, a base URL the URL
+  `/messages`, `:generateContent` or `:streamGenerateContent` (case, percent-encoding, `.` and
+  `..` segments and a trailing slash do not matter), on **any** host: loopback, a proxy, a base URL the URL
   registry does not list;
 - it goes to a `host:port` the capsule recorded a model call to (the records' `endpoint`),
   or to a host the URL registry classifies as a provider the capsule recorded calls for (the
@@ -559,8 +566,19 @@ only: a `substring` entry with a path (`proxy.example/openai`) or a leading dot
 - programs that are not Python, and child processes started without the replay's environment
   or with `python -S` / `-I`;
 - an `aiohttp` redirect, followed below the patched method;
+- a URL that `aiohttp` client middleware rewrites, below the patched method;
+- `urllib3`, `requests` or another hooked library re-imported or reloaded after replay
+  installed its hooks;
 - an in-process stand-in that answers below the SDK method replay replaced: it reaches no
   transport at all.
+
+**A library that arrives late.** A hooked library (`openai`, `anthropic`, `httpx`, `httpx2`,
+`urllib3`, `aiohttp`) that could not be imported when the replay installed its hooks carries
+none. Replay watches for it: once an import of it succeeds, the import is refused with the
+divergence `unhooked_library` and the replay fails (an intervention reads it as not observed,
+so inconclusive). `--permissive` allows the import, reports it, and counts none of its calls.
+An import that still fails is left alone. A module of your own with one of these names counts
+as that library.
 
 **An incomplete event log** (**experimental**). Replay scores a run from the event log the
 replayed process writes, and a write never raises into the workload. Each line carries its
@@ -831,6 +849,7 @@ that diverged, instead of fabricating a reply or reaching the network (except
 | `provider_mismatch` | the same, while another surface's recordings are unconsumed (e.g. a Chat Completions recording, replayed through the Responses API) |
 | `order_mismatch` | a call reaches a different API surface than the recording did at that position (`surface`, `expected_surface`) |
 | `unrecorded_model_call` | a model request the capsule holds no answer for ([which requests](#the-mocked-replay-contract-adr-0300-adr-0304)); strict replay refuses it and nothing reaches the network, `--permissive` sends it, prints it and counts it |
+| `unhooked_library` | a hooked library that could not be imported when the replay started was imported later ([a library that arrives late](#the-mocked-replay-contract-adr-0300-adr-0304)); the import is refused, `--permissive` allows it and reports it |
 | `wire_request_mismatch` | a request to a registry model host differs from the generic-wire record at the head of its queue: another method, `gen_ai.system`, path or canonical query/body (ADR-0324; names method, system and path, never the request text); strict replay refuses it and nothing reaches the network, `--permissive` runs it live and counts it |
 | `adapter_run_count_mismatch` | an adapter capsule's re-run made more or fewer adapter runs than the capsule recorded (`replay_contract.adapter_runs_expected` / `adapter_runs_observed`) |
 | `unsupported_surface` | `chat.completions.parse`, `responses.parse`, legacy completions, Anthropic `beta.messages`, `messages.stream()` when the capsule recorded no `messages.stream()` call, `with_raw_response` / `with_streaming_response` |
@@ -866,8 +885,8 @@ always `unknown`, so it needs `--allow-unknown-mutation`. The class a capsule
 records is never used to permit anything. *(Changed in v0.105.0, ADR-0306 Q3:
 before, `--permissive` alone ran every unmatched MCP call live.)* `intervention`
 always uses `warn` and installs no tool dispatcher, because a counterfactual is
-expected to diverge; a model call with no recorded answer is still refused there
-unless `--permissive`.
+expected to diverge; a model call with no recorded answer (an exhausted queue
+included) is still refused there unless `--permissive`.
 
 **Tool-result echo check** (ADR-0306 D10, slice 4 — **experimental**,
 since v0.106.0). A function the workload runs for the model without declaring it is

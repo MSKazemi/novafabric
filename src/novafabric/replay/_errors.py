@@ -78,6 +78,14 @@ class ReplayUnrecordedModelCallError(ReplayDivergenceError):
     kind = "unrecorded_model_call"
 
 
+class ReplayUnhookedLibraryError(ReplayDivergenceError):
+    """The workload imported an HTTP library that was not importable when the replay
+    installed its hooks, so nothing of it is intercepted. Its import is refused; under
+    ``--permissive`` it is reported and allowed. ``details`` carries ``library``."""
+
+    kind = "unhooked_library"
+
+
 class ReplayHubLookupUnservedError(ReplayDivergenceError):
     """A lookup of a model on the Hugging Face Hub (``GET https://huggingface.co/api/models/<id>``)
     in a replay of a capsule that recorded Hugging Face model calls. The capsule holds no
