@@ -69,7 +69,7 @@ def test_interrupted_proof_seal_write_keeps_the_stored_seal(
     from novafabric.cli import redact
     from novafabric.trust.novaseal import config, envelope
 
-    profile = types.SimpleNamespace(key_path=tmp_path, cert_path=tmp_path)
+    profile = types.SimpleNamespace(profile="local", key_path=tmp_path, cert_path=tmp_path)
     monkeypatch.setattr(config, "load_signing_profile", lambda: profile)
     monkeypatch.setattr(envelope, "create_envelope", lambda *a, **k: b"old-seal")
     report = tmp_path / "proof.json"
@@ -91,7 +91,7 @@ def test_a_report_that_is_not_sealed_keeps_no_earlier_seal(
     from novafabric.trust.novaseal import config, envelope
 
     monkeypatch.setenv("NOVA_PII_PEPPER", "pepper")
-    profile = types.SimpleNamespace(key_path=tmp_path, cert_path=tmp_path)
+    profile = types.SimpleNamespace(profile="local", key_path=tmp_path, cert_path=tmp_path)
     monkeypatch.setattr(config, "load_signing_profile", lambda: profile)
     monkeypatch.setattr(envelope, "create_envelope", lambda payload, *a, **k: payload)
     db = tmp_path / "idx.db"

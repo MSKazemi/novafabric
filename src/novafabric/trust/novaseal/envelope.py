@@ -330,6 +330,19 @@ def create_envelope(
             cert_der = backend.get_cert_der()
         except Exception as exc:
             raise EnvelopeError(f"Backend signing failed: {exc}") from exc
+        # The backend's key (a KMS key id) and its certificate (a local file) are
+        # configured separately, so the pair is checked on the signature itself.
+        try:
+            _verify_signature_entry(
+                {"sig": _b64_encode(signature), "cert": _b64_encode(cert_der)}, pae
+            )
+        except EnvelopeError as exc:
+            raise EnvelopeError(
+                "the signing backend's signature does not verify under the certificate "
+                f"it was paired with, so no envelope was written ({exc}). Check that "
+                "cert_path is the certificate of the configured KMS key (ECDSA, "
+                "DER-encoded signature)."
+            ) from exc
     else:
         # Local PEM key path (original behaviour — fully backward compatible).
         try:
