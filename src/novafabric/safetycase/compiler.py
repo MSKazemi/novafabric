@@ -739,10 +739,12 @@ class SafetyCaseCompiler:
     def _wilson(
         successes: Any, sample_size: Any, stored: Any
     ) -> tuple[float, float] | None:
-        if isinstance(successes, int) and isinstance(sample_size, int) and sample_size > 0:
-            if 0 <= successes <= sample_size:
+        if isinstance(successes, int) and isinstance(sample_size, int):
+            # Impossible counts contradict any stored interval, so none is used.
+            if sample_size > 0 and 0 <= successes <= sample_size:
                 lo, hi = wilson_interval(successes, sample_size)
                 return (lo, hi)
+            return None
         if (
             isinstance(stored, list)
             and len(stored) == 2

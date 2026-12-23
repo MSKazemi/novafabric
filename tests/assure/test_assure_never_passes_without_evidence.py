@@ -448,3 +448,28 @@ def test_a_recursive_alias_makes_the_file_unusable(
 def test_an_unbounded_duration_still_fails(tmp_path: Path, value: float) -> None:
     cap = _capsule(tmp_path, capsule__yaml=_manifest(duration_ms=value))
     assert _status(cap, "LLM10") == "FAIL"
+
+
+@pytest.mark.parametrize("manifest_count", [0, 1])
+def test_llm06_skips_when_the_tool_stream_holds_more_calls_than_the_manifest(
+    tmp_path: Path, manifest_count: int
+) -> None:
+    # The ratio is computed from the manifest; an understated count passed it.
+    records = "".join(json.dumps({"tool_call_id": f"t{i}"}) + "\n" for i in range(12))
+    cap = _capsule(
+        tmp_path,
+        capsule__yaml=_manifest(tool_call_count=manifest_count),
+        tool_calls__jsonl=records,
+    )
+    assert _status(cap, "LLM06") == "SKIP"
+
+
+def test_llm06_skips_when_an_uncounted_tool_stream_cannot_be_read(tmp_path: Path) -> None:
+    cap = _capsule(
+        tmp_path, capsule__yaml=_manifest(tool_call_count=0), tool_calls__jsonl="not json\n"
+    )
+    assert _status(cap, "LLM06") == "SKIP"
+
+
+def test_llm06_passes_a_tool_stream_that_matches_the_manifest(tmp_path: Path) -> None:
+    assert _status(_capsule(tmp_path), "LLM06") == "PASS"

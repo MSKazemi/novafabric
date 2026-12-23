@@ -340,10 +340,20 @@ class NISTAIRMFReporter:
                 )
             )
 
-        # MP-2.2: Capture level adequacy.
-        capture_level = manifest.get("capture_level", "standard")
-        level_score = {"forensic": 1.0, "standard": 0.7, "minimal": 0.3}.get(
-            capture_level, 0.5
+        # MP-2.2: Capture level adequacy.  Read where the evidence completeness
+        # assertion reads it; a capture that records no level is not "standard".
+        capture = manifest.get("capture")
+        metadata = manifest.get("metadata")
+        recorded = (
+            (capture.get("level") if isinstance(capture, dict) else None)
+            or manifest.get("capture_level")
+            or (metadata.get("capture_level") if isinstance(metadata, dict) else None)
+        )
+        capture_level = str(recorded) if recorded else None
+        level_score = (
+            None
+            if capture_level is None
+            else {"forensic": 1.0, "standard": 0.7, "minimal": 0.3}.get(capture_level, 0.5)
         )
         metrics.append(
             RMFMetric(
@@ -353,9 +363,15 @@ class NISTAIRMFReporter:
                 risk_category="reliability",
                 value=level_score,
                 unit="score_0_1",
-                measurement_method="capsule_derived",
+                measurement_method=(
+                    "capsule_derived" if capture_level else NOT_CAPTURED_METHOD
+                ),
                 data_source="capsule.yaml:capture_level",
-                notes=f"capture_level={capture_level}",
+                notes=(
+                    f"capture_level={capture_level}"
+                    if capture_level
+                    else "the capsule does not record its capture level"
+                ),
             )
         )
 
