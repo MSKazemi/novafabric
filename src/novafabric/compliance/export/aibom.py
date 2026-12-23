@@ -47,6 +47,7 @@ from novafabric._capsule_fs import (
 )
 from novafabric.capture.record_roles import logical_model_calls
 from novafabric.compliance.export._seal_guard import sealed_export
+from novafabric.cost.pricing_catalog import measured_tokens
 
 # ---------------------------------------------------------------------------
 # Models
@@ -201,6 +202,13 @@ class AIBOMExporter:
                 value = spec.get(manifest_key) or manifest.get(manifest_key)
                 if value:
                     model_props.append({"name": prop_key, "value": str(value)})
+            if spec.get("calls_without_tokens"):
+                model_props.append(
+                    {
+                        "name": "nova:model_calls_without_tokens",
+                        "value": str(spec["calls_without_tokens"]),
+                    }
+                )
             if spec.get("call_count"):
                 model_props.append(
                     {"name": "nova:model_call_count", "value": str(spec["call_count"])}
@@ -444,13 +452,14 @@ class AIBOMExporter:
                 },
             )
             entry["call_count"] += 1
-            for key, field in (
-                ("input_tokens", "gen_ai.usage.input_tokens"),
-                ("output_tokens", "gen_ai.usage.output_tokens"),
-            ):
-                value = call.get(field)
-                if isinstance(value, int):
+            counts = measured_tokens(call)
+            for key, value in zip(("input_tokens", "output_tokens"), counts):
+                if value is not None:
                     entry[key] += value
+            # Above zero makes both sums lower bounds.
+            entry["calls_without_tokens"] = entry.get("calls_without_tokens", 0) + (
+                None in counts
+            )
         if aggregated:
             return [aggregated[k] for k in sorted(aggregated)]
 

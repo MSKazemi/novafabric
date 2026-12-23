@@ -439,13 +439,56 @@ def usage_counts_from_block(block: Mapping[str, Any]) -> dict[str, int]:
     return counts
 
 
+def measured_tokens(record: Mapping[str, Any]) -> tuple[int | None, int | None]:
+    """A record's ``(input, output)`` token counts; ``None`` for one not reported.
+
+    ``gen_ai.usage.*`` is required by the schema, so the capture hooks write 0
+    when the provider sent nothing. A 0 is read as a measurement only when
+    ``nova.usage`` states it too, when the reply's total equals its input, or,
+    on a record with no ``nova.usage`` counts, for the output of a call that
+    reported input. Use this wherever a count is shown, sent on or summed.
+    """
+    block = record.get("nova.usage")
+    if not (isinstance(block, Mapping) and usage_counts_from_block(block)):
+        block = {}
+    extensions = record.get("extensions")
+    cut = isinstance(extensions, Mapping) and (
+        extensions.get("io.novafabric.stream_complete") is False
+    )
+
+    def count(name: str) -> int | None:
+        scalar = _as_count(record.get(f"gen_ai.usage.{name}"))
+        stated = _as_count(block.get(name))
+        if scalar:
+            return scalar
+        if scalar is None or stated is not None:
+            return stated
+        if name == "output_tokens" and not cut:
+            if block:
+                total = _as_count(block.get("total_tokens"))
+                return 0 if total == _as_count(block.get("input_tokens")) else None
+            return 0 if _as_count(record.get("gen_ai.usage.input_tokens")) else None
+        return None  # a model call has input: this 0 is the writer's filler
+
+    return count("input_tokens"), count("output_tokens")
+
+
+def _unreported_zero(record: Mapping[str, Any]) -> bool:
+    """Whether a ``gen_ai.usage.*`` 0 on the record stands for "not reported"."""
+    return any(
+        value is None and _as_count(record.get(f"gen_ai.usage.{name}")) == 0
+        for name, value in zip(("input_tokens", "output_tokens"), measured_tokens(record))
+    )
+
+
 def usage_incomplete(record: Mapping[str, Any]) -> bool:
     """Whether a record's token counts are not the whole of what the call used.
 
     True for a stream capture marked cut, whose counts stop where it did; for
     ``input_tokens`` with no output count at all (a cut wire stream; an embeddings
-    reply is complete, its ``total_tokens`` equals the input); and for the
-    ``0``/``0`` scalars the capture hooks write when the provider sent no usage.
+    reply is complete, its ``total_tokens`` equals the input); and for a 0 the
+    capture hooks wrote because the provider did not report that count
+    (:func:`measured_tokens`).
     """
     extensions = record.get("extensions")
     if isinstance(extensions, Mapping) and (
@@ -455,15 +498,12 @@ def usage_incomplete(record: Mapping[str, Any]) -> bool:
     block = record.get("nova.usage")
     if isinstance(block, Mapping) and usage_counts_from_block(block):
         input_tokens = _as_count(block.get("input_tokens"))
-        return (
+        return _unreported_zero(record) or (
             input_tokens is not None
             and _as_count(block.get("output_tokens")) is None
             and _as_count(block.get("total_tokens")) != input_tokens
         )
-    return all(
-        _as_count(record.get(f"gen_ai.usage.{name}")) == 0
-        for name in ("input_tokens", "output_tokens")
-    )
+    return _unreported_zero(record)
 
 
 def tokens_incomplete(record: Mapping[str, Any]) -> bool:

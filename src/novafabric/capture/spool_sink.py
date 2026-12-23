@@ -36,6 +36,7 @@ from novafabric.capture.event_recorder import get_current_recorder
 from novafabric.capture.hooks._fail_open import note_capture_failure
 from novafabric.capture.record_roles import read_logical_model_calls
 from novafabric.collector_cffi.spool import NovaPySpool
+from novafabric.cost.pricing_catalog import measured_tokens
 
 _log = logging.getLogger(__name__)
 
@@ -439,6 +440,7 @@ def emit_call_events_from_capsule(
             event_type = (
                 "ModelCallCompleted" if record.get("status") == "success" else "ModelCallFailed"
             )
+            input_tokens, output_tokens = measured_tokens(record)
             sink.emit_event(
                 event_type=event_type,
                 run_id=run_id,
@@ -450,8 +452,8 @@ def emit_call_events_from_capsule(
                     "provider": record.get("gen_ai.system"),
                     "status": record.get("status"),
                     "duration_ms": record.get("duration_ms"),
-                    "input_tokens": record.get("gen_ai.usage.input_tokens"),
-                    "output_tokens": record.get("gen_ai.usage.output_tokens"),
+                    "input_tokens": input_tokens,
+                    "output_tokens": output_tokens,
                 },
             )
     except OSError:

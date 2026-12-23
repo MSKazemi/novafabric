@@ -13070,7 +13070,11 @@ re-tokenized locally); an absent field means *not reported*, never zero. The
 older `gen_ai.usage.input_tokens` and `gen_ai.usage.output_tokens` fields differ:
 a captured call's record always holds them, so they read 0 when the provider sent
 nothing, while `nova.usage` omits the count. The Ollama and Bedrock hooks write no
-`nova.usage`, so on their records a 0 does not show whether a count was sent. At
+`nova.usage`, so on their records the record alone does not show whether a 0 was
+sent. Readers treat such a 0 as unknown (works today): the capsule viewer, the
+`nova query` index, the OTel GenAI and OTLP export, the spool events, the AIBOM,
+cost and budgets. A 0 counts as measured only when `nova.usage` states it, when the
+reply's total equals its input, or as the output of a call that reported input. At
 capsule finalize the per-type sums are rolled up into an optional `usage_totals`
 block in `capsule.yaml` — all offline, no server required. A `model-calls.jsonl`
 line that is not valid JSON, or a count that is negative, not an integer or past the

@@ -54,6 +54,7 @@ from novafabric._capsule_manifest import (
     read_capsule_manifest,
 )
 from novafabric.capture.record_roles import logical_model_calls
+from novafabric.cost.pricing_catalog import measured_tokens
 from novafabric.eval.score_store import capsule_scores
 from novafabric.eval.scores import (
     SCORES_FILENAME,
@@ -319,8 +320,10 @@ def _model_call_rows(capsule_dir: Path, dims: dict[str, Any]) -> list[CallRow]:
             model = _opt_str(record.get("gen_ai.response.model")) or _opt_str(
                 record.get("gen_ai.request.model")
             )
-            prompt = _opt_num(record.get("gen_ai.usage.input_tokens"))
-            completion = _opt_num(record.get("gen_ai.usage.output_tokens"))
+            # NULL, not 0, for a count the provider did not report.
+            prompt_count, completion_count = measured_tokens(record)
+            prompt = _opt_num(prompt_count)
+            completion = _opt_num(completion_count)
             total: float | None
             if prompt is None and completion is None:
                 total = None

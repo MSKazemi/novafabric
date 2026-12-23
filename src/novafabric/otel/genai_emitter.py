@@ -55,6 +55,7 @@ from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_capsule_member_or_none
 from novafabric.capture.log_level import InvalidLogLevelError, to_otel_severity
 from novafabric.capture.record_roles import logical_model_calls
+from novafabric.cost.pricing_catalog import measured_tokens
 from novafabric.otel.content_bridge import bridge_messages
 
 #: version of the capsule ↔ OTel GenAI mapping table (R3).
@@ -321,12 +322,14 @@ def emit_spans(
                 "gen_ai.operation.name",
                 "gen_ai.request.model",
                 "gen_ai.response.model",
-                "gen_ai.usage.input_tokens",
-                "gen_ai.usage.output_tokens",
                 "gen_ai.response.finish_reasons",
             )
             if key in rec
         }
+        # Omitted when unreported: a receiver would read 0 as a measurement.
+        for name, count in zip(("input_tokens", "output_tokens"), measured_tokens(rec)):
+            if count is not None:
+                attrs[f"gen_ai.usage.{name}"] = count
         attrs.setdefault("gen_ai.operation.name", "chat")
         attrs["novafabric.semconv_maturity"] = _MATURITY_STABLE
         attrs.update(_severity_attributes(rec))
