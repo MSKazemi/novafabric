@@ -37,7 +37,8 @@ IntegrityStatus = Literal["ok", "unverified", "mismatch", "missing", "error"]
 class WormReceipt(BaseModel):
     capsule_id: str
     backend_type: str          # "s3" | "azure" | "gcs" | "local"
-    locked_until: AwareDatetime
+    #: ``None`` when the backend reports no retention date: the object is not locked.
+    locked_until: AwareDatetime | None
     backend_confirmation_token: str   # S3 ETag, Azure versionId, GCS generation, or local row-id
 
 

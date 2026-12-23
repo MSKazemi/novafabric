@@ -111,5 +111,20 @@ def test_the_same_bytes_again_succeed_without_a_write_or_a_longer_date() -> None
     adapter = GCSWormAdapter(bucket=bucket)
     adapter.put("key", b"first", retention_days=1)
     receipt = adapter.put("key", b"first", retention_days=30)
-    assert receipt.locked_until == _CREATED + timedelta(days=30)
+    assert receipt.locked_until is None  # no retention policy, so no lock
     assert bucket.checksums == ["crc32c"]
+
+
+def test_a_repeated_put_reports_the_retention_date_the_bucket_holds() -> None:
+    until = _CREATED + timedelta(days=7)
+
+    class _Locked(_Bucket):
+        def get_blob(self, name: str) -> _Blob | None:
+            blob = super().get_blob(name)
+            if blob is not None:
+                blob.retention_expiration_time = until
+            return blob
+
+    adapter = GCSWormAdapter(bucket=_Locked())
+    adapter.put("key", b"first", retention_days=1)
+    assert adapter.put("key", b"first", retention_days=30).locked_until == until

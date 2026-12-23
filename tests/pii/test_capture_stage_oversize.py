@@ -17,6 +17,7 @@ from novafabric.capture import secrets
 from novafabric.capture.orchestrator import CaptureOrchestrator
 from novafabric.pii.capture_stage import SubjectEnvelopeStage
 from novafabric.pii.dek.store import DEKStore
+from novafabric.pii.envelope import decode_text
 from novafabric.trust.novaseal.capsule_verify import (
     capsule_digest_binding,
     capsule_seal_verifies,
@@ -100,3 +101,37 @@ def test_file_within_the_bound_has_no_oversize_entry(tmp_path: Path) -> None:
     errors = _run(capsule)
     assert [e["reason"] for e in errors] == ["raised"]  # the missing DEK store: masked
     assert SUBJECT not in (capsule / "outputs" / "stdout.txt").read_text()
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le", "utf-16-be"])
+def test_oversize_utf16_text_is_withheld(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, encoding: str
+) -> None:
+    monkeypatch.setattr(secrets, "MAX_ARTIFACT_SCAN_BYTES", 64)
+    capsule = _capsule(tmp_path)
+    target = capsule / "outputs" / "stdout.txt"
+    target.write_bytes(f"hello {SUBJECT} {'x' * 100}\n".encode(encoding))
+
+    errors = _run(capsule)
+
+    assert [(e["target_ref"], e["reason"]) for e in errors] == [("outputs/stdout.txt", "oversize")]
+    assert b"withheld" in target.read_bytes()
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le", "utf-16-be"])
+def test_small_utf16_text_is_protected_in_its_encoding(tmp_path: Path, encoding: str) -> None:
+    capsule = _capsule(tmp_path)
+    target = capsule / "outputs" / "stdout.txt"
+    original = f"hello {SUBJECT}\n".encode(encoding)
+    target.write_bytes(original)
+
+    _run(capsule)  # no DEK store, so the subject is masked
+
+    rewritten = target.read_bytes()
+    assert rewritten[:2] == original[:2]  # byte order mark and order are kept
+    text = rewritten.decode(encoding)
+    assert SUBJECT not in text and "[REDACTED:" in text
+
+
+def test_small_integer_arrays_stay_binary() -> None:
+    assert decode_text(b"".join(i.to_bytes(2, "little") for i in range(1, 32)) * 4) is None

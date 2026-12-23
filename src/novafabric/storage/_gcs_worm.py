@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .worm import (
@@ -28,7 +27,11 @@ class GCSWormAdapter:
         self._bucket = bucket
 
     def put(self, capsule_id: str, data: bytes, retention_days: int) -> WormReceipt:
-        locked_until = datetime.now(tz=timezone.utc) + timedelta(days=retention_days)
+        """Store *data* once. GCS retention is the bucket's policy, not *retention_days*.
+
+        The receipt's ``locked_until`` is the date the bucket reports for the object,
+        and ``None`` when it has no retention policy.
+        """
         blob = self._bucket.blob(capsule_id)
         # verify_integrity compares the content against this digest.
         blob.metadata = {SHA256_METADATA_KEY: hashlib.sha256(data).hexdigest()}
@@ -47,13 +50,10 @@ class GCSWormAdapter:
                 raise WormContentConflictError(capsule_id) from exc
             # Already stored: report its date, which this put did not extend.
             blob = existing
-            locked_until = existing.retention_expiration_time or (
-                existing.time_created + timedelta(days=retention_days)
-            )
         return WormReceipt(
             capsule_id=capsule_id,
             backend_type="gcs",
-            locked_until=locked_until,
+            locked_until=blob.retention_expiration_time,
             backend_confirmation_token=str(blob.generation or ""),
         )
 

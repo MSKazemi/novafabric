@@ -17,6 +17,7 @@ from typer.testing import CliRunner
 
 from novafabric.cli.capsule import _computed_age_days
 from novafabric.cli.main import app
+from novafabric.retention.holds import place_hold
 
 runner = CliRunner()
 RUN = "01M5JDD2Y0VKD0XK5YZ4CZNND8"
@@ -173,3 +174,13 @@ def test_age_days_help_names_the_audit_fields() -> None:
     res = runner.invoke(app, ["capsule", "delete", "--help"])
     assert res.exit_code == 0
     assert "age_source" in " ".join(res.output.split())
+
+
+def test_a_hold_refusal_prefixes_once(home: Path) -> None:
+    cap = _capsule(home, None)
+    place_hold("default", "litigation", actor="legal")
+    res = runner.invoke(app, ["capsule", "delete", RUN, "--registry", "default"])
+    assert res.exit_code == 1, res.output
+    assert res.output.count("Deletion blocked") == 1
+    assert "legal hold" in res.output
+    assert cap.is_dir()

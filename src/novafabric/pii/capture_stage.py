@@ -78,6 +78,7 @@ from novafabric.pii.envelope import (
     seal_value,
     subject_hash_prefix,
     subject_ref,
+    utf16_encoding,
 )
 
 logger = logging.getLogger(__name__)
@@ -511,11 +512,12 @@ class SubjectEnvelopeStage:
     ) -> None:
         """Fail closed: a text file too large to protect is replaced by a marker.
 
-        A binary one (a NUL byte in its first window) is left alone, as below the
-        bound: binary artifacts are documented as not covered.
+        A binary one (a NUL byte in its first window, and not UTF-16 text) is left
+        alone, as below the bound: binary artifacts are documented as not covered.
         """
         with open_capsule_file(root, filename, operation=_FILE_OPERATION) as handle:
-            if b"\x00" in handle.read(_secrets._STREAM_WINDOW_BYTES):
+            head = handle.read(_secrets._STREAM_WINDOW_BYTES)
+            if b"\x00" in head and utf16_encoding(head) is None:
                 return
             file_mode = os.fstat(handle.fileno()).st_mode & 0o7777
         # A file name may spell the subject id; it must not reach the content or a log.
