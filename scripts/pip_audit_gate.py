@@ -137,6 +137,12 @@ def load_findings(path: Path) -> list[Finding]:
     dependencies = report.get("dependencies")
     if not isinstance(dependencies, list):
         raise ReportError("pip-audit report has no 'dependencies' array")
+    # An audit that looked at nothing, or left a package out, is not a clean one.
+    if not dependencies:
+        raise ReportError("pip-audit report lists no dependency: nothing was audited")
+    if skipped := [d for d in dependencies if "skip_reason" in d]:
+        listed = "; ".join(f"{d.get('name', '<unknown>')}: {d['skip_reason']}" for d in skipped)
+        raise ReportError(f"pip-audit did not audit {len(skipped)} package(s): {listed}")
 
     findings: list[Finding] = []
     for dep in dependencies:

@@ -91,6 +91,9 @@ must update them without a window in which no job runs.
 `pip-audit (locked deps)` and `npm-audit-ok`. Neither is a required check yet: requiring them is
 **planned** ([RFC-0002](rfcs/RFC-0002-required-checks-and-review.md), a ruleset setting).
 
+A `pip-audit` report that lists no dependency, or that skipped one (`skip_reason`, for example a
+version that is not on PyPI), fails the gate *(works today)*. A waiver does not cover it.
+
 | Run | Audits? |
 |---|---|
 | Pull request that changes a dependency manifest or lockfile of that ecosystem, or the audit itself (waiver file, gate script, workflow, `scripts/audit_scope.py`) | Yes |

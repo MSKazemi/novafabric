@@ -398,6 +398,24 @@ def test_the_hook_refuses_a_commit_that_is_not_checked_out(repo_tree: pathlib.Pa
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_the_hook_refuses_an_untracked_file_the_tests_would_read(repo_tree: pathlib.Path) -> None:
+    (repo_tree / "scripts" / "forgotten.py").write_text("X = 1\n")
+    proc = _push(repo_tree, _git(repo_tree, "rev-parse", "HEAD"))
+    assert proc.returncode != 0
+    assert "untracked" in proc.stderr and "scripts/forgotten.py" in proc.stderr
+    assert not (repo_tree / "require.txt").exists()
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_the_hook_ignores_an_untracked_file_outside_the_tested_trees(
+    repo_tree: pathlib.Path,
+) -> None:
+    (repo_tree / "notes.txt").write_text("scratch\n")
+    proc = _push(repo_tree, _git(repo_tree, "rev-parse", "HEAD"))
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 def test_the_hook_refuses_uncommitted_changes(repo_tree: pathlib.Path) -> None:
     (repo_tree / "tool.sh").write_text("echo not committed\n")
     proc = _push(repo_tree, _git(repo_tree, "rev-parse", "HEAD"))

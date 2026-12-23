@@ -387,6 +387,21 @@ def latest_release_tag(repo: Path) -> str | None:
     return described.stdout.strip() or None
 
 
+def newest_release_tag(repo: Path) -> str | None:
+    """The highest ``vX.Y.Z`` tag that does not contain HEAD, reachable from it or not.
+
+    A train or release branch need not contain the latest release's merge commit, and
+    :func:`latest_release_tag` then names an older release. Tags that contain HEAD are left
+    out: HEAD is that release or part of it.
+    """
+    listed = _git(
+        repo, "tag", "--list", _RELEASE_TAG_MATCH, "--no-contains", "HEAD", "--sort=-v:refname"
+    )
+    if listed.returncode != 0:
+        raise ContractCheckError(f"cannot list the release tags: {listed.stderr.strip()}")
+    return next((tag for tag in listed.stdout.split() if "-" not in tag), None)
+
+
 def spec_at(repo: Path, ref: str) -> Mapping[str, Any] | None:
     """``api/openapi-dashboard.yaml`` at *ref*, or ``None`` when the ref has no such file."""
     shown = _git(repo, "show", f"{ref}:{SPEC_PATH}")
@@ -415,16 +430,31 @@ def _load_head(path: Path) -> Mapping[str, Any]:
 
 
 def run(repo: Path, baseline: str | None) -> tuple[int, list[str]]:
-    """Exit code and report lines for *repo* against *baseline* (default: latest tag)."""
+    """Exit code and report lines for *repo* against *baseline*.
+
+    With no *baseline*, HEAD must pass against both the latest reachable release tag and
+    the highest release tag (they differ on a branch that lacks the latest release).
+    """
     head_spec = _load_head(repo / SPEC_PATH)
     head = ContractVersion.parse(contract_version(head_spec), where=f"HEAD {SPEC_PATH}")
 
-    tag = baseline if baseline is not None else latest_release_tag(repo)
-    if tag is None:
+    if baseline is not None:
+        return _compare(repo, head_spec, head, baseline)
+    tags = dict.fromkeys(
+        tag for tag in (latest_release_tag(repo), newest_release_tag(repo)) if tag is not None
+    )
+    if not tags:
         return 0, [
             f"dashboard API contract: HEAD {head}; no earlier v* release tag is reachable.",
             "Notice: nothing to compare; the first release sets the baseline.",
         ]
+    results = [_compare(repo, head_spec, head, tag) for tag in tags]
+    return max(code for code, _ in results), [line for _, lines in results for line in lines]
+
+
+def _compare(
+    repo: Path, head_spec: Mapping[str, Any], head: ContractVersion, tag: str
+) -> tuple[int, list[str]]:
     base_spec = spec_at(repo, tag)
     raw_base = contract_version(base_spec) if base_spec is not None else None
     if base_spec is None or raw_base is None:
@@ -450,7 +480,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--baseline",
         default=None,
-        help="git ref to compare with (default: the latest v[0-9]* release tag not on HEAD)",
+        help="git ref to compare with (default: the latest reachable release tag not on HEAD "
+        "and the highest release tag that does not contain HEAD)",
     )
     args = parser.parse_args(argv)
     try:
