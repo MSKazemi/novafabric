@@ -44,11 +44,11 @@ import typer
 import yaml
 from pydantic import BaseModel, ValidationError
 from rich.console import Console
-from rich.markup import escape
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleRequiredFileError, read_required_capsule_member
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
+from novafabric.cli._markup import safe as escape
 from novafabric.preservation.anchor import PreservationError, PreservationFacet
 from novafabric.preservation.reseal import (
     BrokenLtvChainError,

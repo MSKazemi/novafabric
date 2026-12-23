@@ -8,8 +8,9 @@ from typing import TYPE_CHECKING, Annotated
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 from rich.table import Table
+
+from novafabric.cli._markup import safe as escape
 
 if TYPE_CHECKING:
     from novafabric.assure.models import AssuranceReport

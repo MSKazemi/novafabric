@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 from rich.table import Table
 
+from novafabric.cli._markup import safe as escape
 from novafabric.retention.holds import (
     HoldNotFoundError,
     InvalidRegistryNameError,

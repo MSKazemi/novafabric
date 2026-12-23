@@ -20,7 +20,8 @@ from typing import TYPE_CHECKING, Annotated
 
 import typer
 from rich.console import Console
-from rich.markup import escape
+
+from novafabric.cli._markup import safe as escape
 
 if TYPE_CHECKING:
     from novafabric.compliance.export.finance.model_independence import MakerCheckerRecord

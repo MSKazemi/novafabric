@@ -24,9 +24,9 @@ from typing import Annotated, Optional
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 
 from novafabric._capsule_fs import CapsuleRequiredFileError, read_required_capsule_member
+from novafabric.cli._markup import safe as escape
 
 console = Console()
 err_console = Console(stderr=True)

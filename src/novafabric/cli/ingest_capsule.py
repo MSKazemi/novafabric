@@ -13,9 +13,9 @@ from typing import Annotated, Optional
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 
 from novafabric._paths import default_capsule_dir, registry_db_path
+from novafabric.cli._markup import safe as escape
 
 console = Console()
 app = typer.Typer(add_completion=False, invoke_without_command=True)

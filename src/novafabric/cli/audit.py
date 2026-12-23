@@ -22,12 +22,12 @@ from typing import Annotated, Optional
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 from rich.table import Table
 
 from novafabric import _paths as _nf_paths
 from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError, safe_child
 from novafabric.cli._markup import safe
+from novafabric.cli._markup import safe as escape
 from novafabric.compliance.audit import (
     BUILT_IN_PROFILES,
     AuditEngine,

@@ -43,10 +43,10 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from pydantic import ValidationError
 from rich.console import Console
-from rich.markup import escape
 from rich.table import Table
 
 from novafabric.capsule._manifest_write import SealedCapsuleError, sealed_capsule_containing
+from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
 from novafabric.cli.score_config import config_app
 from novafabric.eval.card import (

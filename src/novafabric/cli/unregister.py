@@ -6,8 +6,8 @@ from typing import Optional
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 
+from novafabric.cli._markup import safe as escape
 from novafabric.registry.service import (
     AssetNotFoundError,
     UnregisterBlockedError,

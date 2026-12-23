@@ -9,11 +9,12 @@ from typing import Annotated, Any, Optional
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 from rich.tree import Tree
 
 from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.cli._capsule_check import require_readable_capsule
+from novafabric.cli._markup import safe
+from novafabric.cli._markup import safe as escape
 from novafabric.cli._sealed_output import refuse_default_in_sealed_capsule
 from novafabric.lineage._importer import (
     ImportResult,
@@ -96,12 +97,12 @@ def _render_column_facets(
         return
     console.print("[bold]Column facets:[/bold]")
     for edge, facets in faceted:
-        console.print(f"  edge [cyan]{edge['edge_type']}[/cyan] ({edge['edge_id']}):")
+        console.print(f"  edge [cyan]{safe(edge['edge_type'])}[/cyan] ({safe(edge['edge_id'])}):")
         for f in facets:
             cols = ", ".join(f.get("columns", [])) or "(row-level)"
             console.print(
-                f"    [yellow]{f.get('table')}[/yellow] "
-                f"{f.get('access')}/{f.get('confidence')}: {cols}"
+                f"    [yellow]{safe(f.get('table'))}[/yellow] "
+                f"{safe(f.get('access'))}/{safe(f.get('confidence'))}: {safe(cols)}"
             )
 
 
@@ -166,7 +167,7 @@ def _render_nodes_text(nodes: list[dict[str, Any]], title: str) -> None:
         return
     tree = Tree(f"[bold]{title}[/bold]")
     for n in nodes:
-        tree.add(f"[cyan]{n['kind']}[/cyan]:[yellow]{n['ref']}[/yellow]")
+        tree.add(f"[cyan]{safe(n['kind'])}[/cyan]:[yellow]{safe(n['ref'])}[/yellow]")
     console.print(tree)
 
 
@@ -301,8 +302,8 @@ def replay_chain_cmd(
             for n in results:
                 step = n.get("step", "?")
                 label = (
-                    f"[dim]step {step}[/dim] "
-                    f"[cyan]{n['kind']}[/cyan]:[yellow]{n['ref']}[/yellow]"
+                    f"[dim]step {safe(step)}[/dim] "
+                    f"[cyan]{safe(n['kind'])}[/cyan]:[yellow]{safe(n['ref'])}[/yellow]"
                 )
                 tree.add(label)
             console.print(tree)
@@ -350,10 +351,10 @@ def time_travel_cmd(
             console.print(f"[bold]Lineage snapshot for {ref} as of {asof}:[/bold]")
             for row in results:
                 console.print(
-                    f"  [cyan]{row['edge_type']}[/cyan]  "
-                    f"{row['source_kind']}:{row['source_ref']}  ->  "
-                    f"{row['target_kind']}:{row['target_ref']}"
-                    f"  [dim]{row['created_at']}[/dim]"
+                    f"  [cyan]{safe(row['edge_type'])}[/cyan]  "
+                    f"{safe(row['source_kind'])}:{safe(row['source_ref'])}  ->  "
+                    f"{safe(row['target_kind'])}:{safe(row['target_ref'])}"
+                    f"  [dim]{safe(row['created_at'])}[/dim]"
                 )
 
 

@@ -37,9 +37,9 @@ from typing import Annotated, Any, Optional
 import typer
 from pydantic import BaseModel
 from rich.console import Console
-from rich.markup import escape
 
 from novafabric._capsule_fs import CapsuleEntryError
+from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
 from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
 from novafabric.compliance.export.genai_csa_profile import build_genai_csa_profile

@@ -5,7 +5,6 @@ from typing import Annotated, Optional
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 from rich.table import Table
 
 from novafabric._paths import seal_data_dir, seal_fallback_data_dirs
@@ -16,6 +15,7 @@ from novafabric.cli._extras import (
     missing_requirements,
     rich_install_command,
 )
+from novafabric.cli._markup import safe as escape
 from novafabric.promote.state_migration import uncopied_capsules
 from novafabric.storage import StorageInfo, get_backend
 

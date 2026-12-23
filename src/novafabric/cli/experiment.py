@@ -29,10 +29,10 @@ from typing import TYPE_CHECKING, Annotated, NoReturn, Optional
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 from rich.table import Table
 
 from novafabric.cli._markup import safe
+from novafabric.cli._markup import safe as escape
 from novafabric.eval.experiment import TargetKind
 
 if TYPE_CHECKING:

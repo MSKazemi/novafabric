@@ -36,11 +36,11 @@ from typing import Any
 import typer
 import yaml
 from rich.console import Console
-from rich.markup import escape
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
+from novafabric.cli._markup import safe as escape
 from novafabric.hitl._records import RecordDefect, dangling_refs, duplicate_turn_ids
 from novafabric.hitl.acted_as import bindings_for_turn, delegation_from_capsule
 from novafabric.hitl.conversation import (

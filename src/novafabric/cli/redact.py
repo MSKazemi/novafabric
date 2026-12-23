@@ -15,7 +15,6 @@ from typing import Any, NoReturn
 import typer
 import yaml
 from rich.console import Console
-from rich.markup import escape
 
 from novafabric import _bounded_yaml
 from novafabric import _paths as _nf_paths
@@ -39,6 +38,7 @@ from novafabric.capture.secrets import (
     SecretScannerV0,
     recompute_chain_hash,
 )
+from novafabric.cli._markup import safe as escape
 
 console = Console()
 err_console = Console(stderr=True)

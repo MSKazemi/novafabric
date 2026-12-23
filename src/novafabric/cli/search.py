@@ -17,6 +17,7 @@ from typing import Annotated, Optional
 
 import typer
 
+from novafabric._oneline import printable
 from novafabric._paths import default_capsule_dir, registry_db_path
 from novafabric.query.content_index import (
     SNIPPET_MARKERS,
@@ -240,13 +241,13 @@ def search_cmd(
             meta = " ".join(
                 p for p in [h.created_at or "", h.status or ""] if p
             )
-            typer.echo(f"{h.run_id}  {meta}".rstrip())
+            typer.echo(printable(f"{h.run_id}  {meta}".rstrip()))
             for m in h.matches:
                 loc = f"{m.stream}:{m.ref}" + (
                     f":{m.line_no}" if m.line_no is not None else ""
                 )
-                typer.echo(f"  {loc}")
-                typer.echo(f"    {m.snippet}")
+                typer.echo(f"  {printable(loc)}")
+                typer.echo(f"    {printable(m.snippet)}")
             if h.matches_truncated:
                 typer.echo("  … more matches in this run (truncated)")
             typer.echo("")

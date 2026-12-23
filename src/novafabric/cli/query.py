@@ -14,6 +14,7 @@ from typing import Annotated, Any, Optional
 
 import typer
 
+from novafabric._oneline import printable
 from novafabric._paths import default_capsule_dir
 from novafabric.query import (
     QueryError,
@@ -34,7 +35,7 @@ def _format_table(columns: list[str], rows: list[dict[str, Any]]) -> str:
             return "-"
         if isinstance(value, float):
             return f"{value:.6g}"
-        return str(value)
+        return printable(value)
 
     widths = {c: len(c) for c in columns}
     rendered = [{c: cell(r.get(c)) for c in columns} for r in rows]

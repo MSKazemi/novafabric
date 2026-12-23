@@ -18,11 +18,11 @@ import typer
 import yaml
 from pydantic import ValidationError
 from rich.console import Console
-from rich.markup import escape
 
 from novafabric import _paths as _nf_paths
 from novafabric._capsule_fs import CapsuleEntryError
 from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
+from novafabric.cli._markup import safe as escape
 from novafabric.storage._retention import RetentionPolicy, RetentionPolicyEngine
 
 console = Console()

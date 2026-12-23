@@ -5,8 +5,8 @@ from typing import Annotated, Optional
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 
+from novafabric.cli._markup import safe as escape
 from novafabric.report.generator import generate_report, generate_report_pdf
 
 console = Console()

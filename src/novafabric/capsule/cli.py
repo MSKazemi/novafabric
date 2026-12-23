@@ -29,11 +29,12 @@ from typing import Annotated, Any, Optional
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 from rich.tree import Tree
 
 from novafabric._capsule_fs import read_capsule_member_or_none, read_required_capsule_member
 from novafabric.capsule.ulid_util import new_ulid
+from novafabric.cli._markup import safe
+from novafabric.cli._markup import safe as escape
 
 console = Console()
 
@@ -163,7 +164,7 @@ def validate_distributed_cmd(
     }.get(result.status, "white")
 
     console.print(
-        f"[{status_color}]{result.status}[/{status_color}] {result.message}"
+        f"[{status_color}]{result.status}[/{status_color}] {safe(result.message)}"
     )
     raise typer.Exit(code=result.exit_code)
 
@@ -253,8 +254,8 @@ def show_cmd(
                 shown.extend(node.children)
             sealed_tree = any(node.membership_verified is not None for node in shown)
             rich_tree = Tree(
-                f"[bold]{tree_result.root.run_id}[/bold] "
-                f"[dim]{tree_result.root.status}[/dim]"
+                f"[bold]{safe(tree_result.root.run_id)}[/bold] "
+                f"[dim]{safe(tree_result.root.status)}[/dim]"
                 + (" [yellow](synthetic)[/yellow]" if tree_result.root.is_synthetic else "")
                 + _trust_mark(
                     tree_result.root.membership_verified,
@@ -271,9 +272,9 @@ def show_cmd(
                 assert isinstance(t, RichTree)
                 for child in node.children:
                     label = (
-                        f"[cyan]{child.capsule_role}[/cyan] "
-                        f"{child.run_id} "
-                        f"[dim]{child.status}[/dim]"
+                        f"[cyan]{safe(child.capsule_role)}[/cyan] "
+                        f"{safe(child.run_id)} "
+                        f"[dim]{safe(child.status)}[/dim]"
                         + _trust_mark(
                             child.membership_verified,
                             sealed_tree=sealed_tree,
@@ -287,7 +288,7 @@ def show_cmd(
 
             for orphan in tree_result.orphan_children:
                 rich_tree.add(
-                    f"[yellow]orphan[/yellow] {orphan.run_id} "
+                    f"[yellow]orphan[/yellow] {safe(orphan.run_id)} "
                     f"[dim]parent: unknown[/dim]"
                     + _trust_mark(
                         orphan.membership_verified,
@@ -313,9 +314,9 @@ def show_cmd(
             )
             for c in children:
                 console.print(
-                    f"  [cyan]{c.get('capsule_role', '?')}[/cyan] "
-                    f"{c.get('run_id')} "
-                    f"[dim]{c.get('status')}[/dim]"
+                    f"  [cyan]{safe(c.get('capsule_role', '?'))}[/cyan] "
+                    f"{safe(c.get('run_id'))} "
+                    f"[dim]{safe(c.get('status'))}[/dim]"
                     + _trust_mark(c.get("membership_verified"), sealed_tree=sealed_tree)
                 )
 
@@ -425,5 +426,5 @@ def lineage_cmd(
             tgt = e.get("target_run_id", "?")
             et = e.get("edge_type", "?")
             console.print(
-                f"  [cyan]{et}[/cyan]  {src} → {tgt}"
+                f"  [cyan]{safe(et)}[/cyan]  {safe(src)} → {safe(tgt)}"
             )

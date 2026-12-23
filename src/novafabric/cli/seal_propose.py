@@ -15,9 +15,9 @@ from pathlib import Path
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 
 from novafabric import _paths as _nf_paths
+from novafabric.cli._markup import safe as escape
 from novafabric.promote.bundle_store import PromoteBundleStore
 from novafabric.promote.exceptions import (
     BundleNotFoundError,

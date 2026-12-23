@@ -24,7 +24,6 @@ from typing import Annotated, Any
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 
 from novafabric.assure._honesty import HONESTY_LINE
 from novafabric.assure.baseline import (
@@ -36,6 +35,7 @@ from novafabric.assure.baseline import (
     pin_baseline,
     verify_pin,
 )
+from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
 
 app = typer.Typer(

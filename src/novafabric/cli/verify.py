@@ -14,11 +14,11 @@ from typing import Annotated, Any, Optional
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 
 from novafabric import _paths as _nf_paths
 from novafabric._oneline import PATH_LIMIT, one_line, visible
 from novafabric.cli._markup import safe
+from novafabric.cli._markup import safe as escape
 
 console = Console()
 err_console = Console(stderr=True)

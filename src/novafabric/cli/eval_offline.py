@@ -38,9 +38,9 @@ import jsonschema  # type: ignore[import-untyped]
 import typer
 import yaml
 from rich.console import Console
-from rich.markup import escape
 
 from novafabric import _bounded_yaml
+from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
 from novafabric.eval.offline import (
     CapsuleRecordError,
