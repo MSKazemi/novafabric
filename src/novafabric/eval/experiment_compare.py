@@ -146,12 +146,16 @@ class ExperimentComparison(BaseModel):
     metric: str = Field(min_length=1)
     per_item: list[ComparisonItem]
     significance: dict[str, Any]
-    exit_code: Literal[0, 3]
+    #: 3 significant regression; 2 no regression found, but ``unscored_item_ids``
+    #: is not empty, so it is not a pass; 0 otherwise.
+    exit_code: Literal[0, 2, 3]
+    #: Items scored in the baseline that have no score in the candidate.
+    unscored_item_ids: list[str] = Field(default_factory=list)
     created_at: str
     score_config: ScoreConfigComparability | None = None
 
     def is_regression(self) -> bool:
-        """True iff the embedded ADR-0080 verdict is a significant regression."""
+        """True when the comparison is not a pass: a regression, or lost items."""
         return self.exit_code != 0
 
     def to_policy_regression_report(self) -> dict[str, Any]:
@@ -168,12 +172,14 @@ class ExperimentComparison(BaseModel):
             "regression_detected": self.is_regression(),
             "summary": (
                 f"experiment comparison on metric {self.metric!r}: "
-                f"SPRT verdict {verdict!r} "
+                f"SPRT verdict {verdict!r}, "
+                f"{len(self.unscored_item_ids)} baseline item(s) unscored in the candidate "
                 f"({self.comparison_of.baseline_experiment_id} -> "
                 f"{self.comparison_of.candidate_experiment_id})"
             ),
             "metric": self.metric,
             "verdict": verdict,
+            "unscored_item_ids": self.unscored_item_ids,
             "comparison_of": self.comparison_of.model_dump(),
             "significance": self.significance,
             "score_config": (
@@ -365,7 +371,10 @@ def compare_experiments(
             confidence=confidence,
         )
 
-    exit_code: Literal[0, 3] = 3 if diff.exit_code() == 3 else 0
+    # The SPRT sees paired items only, so a candidate that crashed on most items
+    # and passed the rest would otherwise read as "no regression".
+    unscored = [i.item_id for i in per_item if i.baseline is not None and i.candidate is None]
+    exit_code: Literal[0, 2, 3] = 3 if diff.exit_code() == 3 else (2 if unscored else 0)
     return ExperimentComparison(
         comparison_of=ComparisonOf(
             baseline_experiment_id=baseline.experiment_id,
@@ -376,6 +385,7 @@ def compare_experiments(
         per_item=per_item,
         significance=diff.model_dump(mode="json"),
         exit_code=exit_code,
+        unscored_item_ids=unscored,
         created_at=_now_iso(),
         score_config=score_config_comparability(baseline, candidate, metric=metric),
     )

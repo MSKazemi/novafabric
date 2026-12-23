@@ -116,17 +116,9 @@ def _print_comparison(comparison: ExperimentComparison, as_json: bool) -> None:
 
 
 def _enforce_scored(comparison: ExperimentComparison) -> None:
-    """A "no regression" that skips items the candidate lost exits 2 instead.
-
-    The SPRT sees paired items only, so a candidate that crashed on most items
-    and passed the rest would otherwise clear the gate.
-    """
-    lost = [
-        item.item_id
-        for item in comparison.per_item
-        if item.baseline is not None and item.candidate is None
-    ]
-    if comparison.exit_code == 0 and lost:
+    """Exit 2 with the reason when the record says items were lost."""
+    if comparison.exit_code == 2:
+        lost = comparison.unscored_item_ids
         _fail(
             f"{len(lost)} item(s) scored in the baseline have no score in the candidate "
             f"(first: {escape(lost[0])}), so this is not a pass"
@@ -215,6 +207,9 @@ def experiment_run_cmd(
     ] = False,
 ) -> None:
     """Run a command across every dataset item; record an immutable Experiment.
+
+    Exits 2 when no item was scored, and without ``--baseline`` also when any
+    item errored; the record is stored either way.
 
     One Run Capsule per item (existing capture path); items with an ``expected``
     value get a zero-token boolean exact-match score. With ``--baseline`` the
@@ -308,8 +303,16 @@ def experiment_run_cmd(
             typer.echo(f"Experiment error: item {item_id}: score not stored: {why}", err=True)
         raise typer.Exit(code=2)
 
-    if experiment.runs and all(r.status.value == "error" for r in experiment.runs):
-        _fail(f"all {len(experiment.runs)} item(s) errored, so nothing was evaluated")
+    counts = experiment.item_counts
+    assert counts is not None  # run_experiment always records them
+    if counts.scored == 0:
+        _fail(
+            f"no item was scored ({counts.errored} errored, {counts.not_evaluated} not "
+            "evaluated, for example without an expected value), so nothing was evaluated"
+        )
+    # With a baseline, the comparison judges which lost items matter.
+    if baseline_exp is None and counts.errored:
+        _fail(f"{counts.errored} of {counts.attempted} item(s) errored, so this is not a pass")
 
     if baseline_exp is not None:
         try:

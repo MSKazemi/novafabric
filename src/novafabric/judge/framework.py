@@ -35,8 +35,12 @@ def aggregate_judgments(
     pass_count = verdicts.count("pass")
     fail_count = verdicts.count("fail")
 
+    # A judge that failed (no score) might have said "fail": count it against a
+    # pass, so one surviving judge cannot decide for the ones that raised.
+    failed = sum(1 for r in results if r.verdict == "uncertain" and r.score is None)
+
     consensus: Literal["pass", "fail", "uncertain"]
-    if pass_count > fail_count:
+    if pass_count > fail_count + failed:
         consensus = "pass"
     elif fail_count > pass_count:
         consensus = "fail"

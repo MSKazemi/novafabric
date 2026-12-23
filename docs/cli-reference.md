@@ -8962,13 +8962,14 @@ side only, errored items, and items without the metric are reported unmatched an
 SPRT sequences. When **no** item carries the metric on both sides (a mistyped `--metric`, a metric
 only one experiment recorded) the comparison exits `2`: there is no evidence either way, and it is
 not reported as "no regression". It also exits `2` instead of `0` when an item scored in the baseline
-has no score in the candidate (it errored, for example). `run` exits `2` when every item errored.
-The comparison record's own `exit_code` covers the paired items only. The same exit `2` applies when an item the record says was scored
+has no score in the candidate (it errored, for example): the record then has `exit_code: 2`, lists the
+items in `unscored_item_ids`, and its policy input says `regression_detected: true`. `run` exits `2`
+when no item was scored, and without `--baseline` when any item errored. The same exit `2` applies when an item the record says was scored
 has no readable score record (its capsule was moved or deleted, or its `scores.jsonl` replaced): the
 item is not quietly dropped from the pairs. The SPRT runs on **boolean** metrics only; a numeric metric reports
 mean and drift in the `numeric`/`drift` blocks and never exits `3`. Exit codes: `0` = no significant
-regression, **`3` = significant regression** (`accept_h1`, boolean metrics), `2` = usage error or
-nothing to compare. The comparison record
+regression, **`3` = significant regression** (`accept_h1`, boolean metrics), `2` = usage error,
+nothing to compare or unscored items. The comparison record
 (`schemas/experiment-comparison.schema.json`) also renders a `regression_report`-shaped gate input
 for the existing Rego regression gate (ADR-0003/0019) — no new gate engine.
 
