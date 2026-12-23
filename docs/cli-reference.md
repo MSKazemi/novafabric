@@ -11624,7 +11624,12 @@ bindings:
     action: crypto-shred    # experimental — see below
 ```
 
-Durations count 1 year as 365 days and 1 month as 30 days. An item whose due date would fall
+Years and months are calendar years and months: the item is due at the same day and time
+that many months later, or once that month has ended when it has no such day (31 January
+plus `P1M` is due on 1 March). Weeks, days and times are added after them. Releases up to
+now counted 30 days a month and 365 a year, which could purge a few days early; a window
+spanning February can now fall due up to two days sooner than under that rule.
+An item whose due date would fall
 after year 9999 (a "keep forever" window such as `P10000Y`, or a manifest `created_at` far in
 the future) is never due. A duration longer than 999,999,999 days is refused as a malformed
 binding.
