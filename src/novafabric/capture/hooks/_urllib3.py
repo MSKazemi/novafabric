@@ -11,6 +11,12 @@ processes a call that internally goes through ``urllib3``, it claims
 the higher layer for the duration of the call, and this hook skips
 recording. Without that guard, the same call would be recorded twice.
 
+One record per call the workload makes, as in the httpx and aiohttp hooks: a
+retry or a redirect on the same pool is ``urlopen`` calling itself back, and that
+nested call passes through (:func:`_is_own_reentry`). The record holds the final
+status. ``PoolManager`` follows redirects above ``urlopen``, so there each hop is
+a call of its own, with its own status.
+
 This is RFC-0001 Option C, sub-track C-3.2.
 
 AWS Bedrock ``Converse`` / ``ConverseStream`` (``boto3`` -> botocore ->
@@ -31,6 +37,7 @@ import threading
 import time
 import weakref
 from collections.abc import Callable, Iterator
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
@@ -87,6 +94,21 @@ if TYPE_CHECKING:
 
 _LIBRARY = "urllib3"
 NETWORK_EVENTS_STREAM = "network_events.jsonl"
+
+#: The pool whose ``urlopen`` call this context is recording right now.
+_recording_pool: ContextVar[Any] = ContextVar("novafabric_urllib3_pool", default=None)
+
+
+def _is_own_reentry(pool_self: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> bool:
+    """urllib3 retrying or redirecting the call being recorded.
+
+    It calls ``self.urlopen`` again with a ``Retry`` whose history holds the
+    attempt just made. A request the workload makes in between (from its own
+    ``Retry`` subclass, say) has no such history, and is recorded."""
+    if _recording_pool.get() is not pool_self:
+        return False
+    retries = args[2] if len(args) > 2 else kwargs.get("retries")
+    return bool(getattr(retries, "history", None))
 
 
 def _now() -> str:
@@ -223,8 +245,8 @@ class Urllib3Hook:
         """Pass the call through unchanged — same positionals, same keywords — and
         record it when its URL is a known model endpoint."""
         # If a higher-layer hook (e.g. requests) is already recording
-        # this call, do not double-record.
-        if is_inside_higher_layer():
+        # this call, or this is urllib3 calling itself back, do not double-record.
+        if is_inside_higher_layer() or _is_own_reentry(pool_self, args, kwargs):
             if original is not None:
                 return original(method, url_path, *args, **kwargs)
             raise RuntimeError("original urlopen function required")
@@ -241,6 +263,7 @@ class Urllib3Hook:
         response: Any = None
         error_status: int | None = None
         raised: BaseException | None = None
+        recording = _recording_pool.set(pool_self)
         try:
             if original is not None:
                 response = original(method, url_path, *args, **kwargs)
@@ -251,6 +274,7 @@ class Urllib3Hook:
             raised = exc
             raise
         finally:
+            _recording_pool.reset(recording)
             self._record(method, full_url, _named_arguments(args, kwargs), response, started,
                          int((time.monotonic() - t0) * 1000), error_status, raised, t0)
             call_done()
