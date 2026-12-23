@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import stat
 from collections.abc import Callable, Iterator, Sequence
 from datetime import datetime, timezone
@@ -1173,6 +1174,25 @@ def mask_secret_flag_values(argv: Sequence[str]) -> list[str]:
     A value the pack masks whole is left as it is, for the pack to mask and name.
     """
     return _mask_flag_values(argv, "mask")[0]
+
+
+def mask_flag_values_in_text(text: str, argv: Sequence[str], values: Sequence[str] = ()) -> str:
+    """*text* with every secret-flag value of *argv*, and each of *values*, masked.
+
+    For text that may quote the command, such as a submit client's error: without
+    the flag beside it nothing says a value is a password. A value is matched as
+    is, shell-quoted, JSON-escaped and with Kubernetes' ``$$``.
+    """
+    found = _mask_flag_values(argv, "mask")[1]
+    found += [(v, _replacement(str(_FLAG_RULE["id"]), "mask", v)) for v in values if v]
+    forms: dict[str, str] = {}
+    for value, marker in found:
+        for plain in (value, value.replace("$", "$$")):
+            for form in (plain, shlex.quote(plain), json.dumps(plain)[1:-1]):
+                forms[form] = marker
+    for form in sorted(forms, key=len, reverse=True):
+        text = text.replace(form, forms[form])
+    return text
 
 
 def redact_record_line(line: str) -> str:

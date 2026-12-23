@@ -25,7 +25,9 @@ opt-in they can see and audit, rather than an inheritance they cannot.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
+
+from novafabric.capture.secrets import mask_flag_values_in_text
 
 #: Variables NovaFabric itself sets and every runner must carry: they are what
 #: makes capture fire inside the job (capsule dir, span id, emit mode).
@@ -58,6 +60,7 @@ __all__ = [
     "is_forwardable",
     "scheduler_submit_env",
     "shell_safe_env",
+    "scrub_client_output",
 ]
 
 #: Login variables a batch-scheduler client needs to submit as the user. None of
@@ -159,3 +162,24 @@ def shell_safe_env(extra_env: Mapping[str, str]) -> dict[str, str]:
     if bad:
         raise ValueError(f"extra_env names must be shell identifiers; refused: {bad}")
     return dict(extra_env)
+
+
+#: A shorter ``extra_env`` value under an ordinary name is a setting (``1``,
+#: ``debug``); masking it would garble the error message it appears in.
+_MIN_MASKED_VALUE = 8
+
+
+def scrub_client_output(
+    data: bytes, command: Sequence[str], extra_env: Mapping[str, str] | None = None
+) -> bytes:
+    """A submit client's stdout or stderr, safe to record in the capsule.
+
+    A client that rejects a job may quote the script or manifest it was given,
+    which holds the command's secret flag values and the ``extra_env`` values.
+    """
+    values = [
+        v for k, v in (extra_env or {}).items()
+        if len(v) >= _MIN_MASKED_VALUE or _SECRET_NAME.search(k)
+    ]
+    text = data.decode(errors="surrogateescape")
+    return mask_flag_values_in_text(text, command, values).encode(errors="surrogateescape")

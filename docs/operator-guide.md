@@ -737,7 +737,8 @@ Kubernetes' message (for example `secret "llm-creds" not found`, which names the
 Secret, never a value). `ImagePullBackOff` and `ErrImagePull` are often transient,
 so they never end the run early; if one was the last reason seen, the timeout
 error names it. A pod lookup that fails is logged and the runner keeps polling the
-Job. A
+Job. If a run times out and the Job cannot be deleted, the capsule records
+`cancelled: false` with the reason, and the error says the Job may still be running. A
 `SECRET:KEY` is a reference, not a value: anything typed there is written into the
 Job object as a Secret name and key.
 
@@ -784,10 +785,17 @@ job-script template that puts the hook loader on `PYTHONPATH`. `lsf` pipes its
 script to `bsub` on stdin and never writes it to disk, because it carries the
 `extra_env` values (as for `slurm`, above). With `lsf`, a `PYTHONPATH` in `extra_env`
 is kept behind the hook loader, and the runner's `NOVAFABRIC_CAPSULE_DIR` and
-`NOVAFABRIC_SPAN_ID` take precedence over `extra_env`. `pbs` takes no `extra_env` and writes
-its script, which holds no values from your environment, to
-`nova-<run>.pbs` in the capsule directory for `qsub`. Arguments are single-quoted in
-both scripts, so the job sees them verbatim.
+`NOVAFABRIC_SPAN_ID` take precedence over `extra_env`. `pbs` treats `extra_env` the same
+way and pipes its script to `qsub` on stdin (works today, unit-tested only). It also keeps
+`nova-<run>.pbs` in the capsule directory: a copy with the `extra_env` values and the values
+of `--password`/`--token`/`--api-key` style arguments masked, not the file that was submitted.
+
+If `sbatch`, `bsub`, `qsub` or `kubectl apply` rejects a job and its message quotes the
+script or manifest, those argument values are masked in the recorded stdout and stderr, as
+are `extra_env` values of 8 characters or more or under a credential-like name (works today).
+Arguments are single-quoted in both scripts, so the job
+sees them verbatim. For `slurm`, `pbs` and `lsf`, an `output_dir` that cannot be created
+is a setup failure and nothing is submitted.
 
 ```bash
 nova capture --runner lsf \
@@ -811,7 +819,7 @@ nova capture --runner pbs \
 | resources | `resource_requirement` → `-R` | — |
 | poll | `poll_interval_s`, default 30.0 | `poll_interval_s`, default 30.0 |
 | logs | `output_dir`, default capsule dir | `output_dir`, default capsule dir |
-| environment | `extra_env`, exported in the stdin script (ADR-0311) | — (`#PBS -v` names only) |
+| environment | `extra_env`, exported in the stdin script (ADR-0311) | `extra_env`, exported in the stdin script |
 
 **Preconditions — not verified by the runner; the job fails loudly if wrong:**
 
