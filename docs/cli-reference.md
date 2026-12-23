@@ -905,6 +905,7 @@ nova mcp-proxy --listen 127.0.0.1:8765 --upstream-url http://upstream-mcp.intern
 Options:
 - `--listen host:port` — HTTP mode: bind a TCP listener; requires `--upstream-url`, and a trailing command is refused
 - `--upstream-url URL` — HTTP mode: the upstream MCP server URL
+- `--allowed-host NAME` — HTTP mode: also answer requests addressed to this host name; repeatable. Other `Host` values and cross-origin requests get 403 (loopback names and the `--listen` host are answered; a network bind also answers IPv4 addresses)
 - `--capsule-dir PATH` — active capsule directory (see below)
 - `--span-id HEX` — parent OTel span id (16 hex chars); falls back to `$NOVAFABRIC_SPAN_ID`, then to sixteen zeros. Any other value is refused
 

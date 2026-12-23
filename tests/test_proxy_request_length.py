@@ -40,7 +40,7 @@ def _status(port: int, content_length: str) -> int:
     """Status answered to a request head that declares a body and sends none."""
     with socket.create_connection(("127.0.0.1", port), timeout=5) as conn:
         conn.sendall(
-            f"POST /v1/x HTTP/1.1\r\nHost: x\r\nContent-Length: {content_length}\r\n\r\n"
+            f"POST /v1/x HTTP/1.1\r\nHost: localhost\r\nContent-Length: {content_length}\r\n\r\n"
             .encode()
         )
         status_line = conn.makefile("rb").readline()

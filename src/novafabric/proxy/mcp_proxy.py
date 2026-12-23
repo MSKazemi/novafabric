@@ -30,18 +30,23 @@ Design constraints (apply to both modes):
   read whole first, and :meth:`MCPHttpProxy.serve_one_request_for_test` buffers.
 * **Stdlib + httpx only.** httpx is already a runtime dep; no new deps.
 
+The HTTP listener is for MCP clients, not web pages: a request whose ``Host`` or
+``Origin`` a browser page could have produced is refused with 403
+(:meth:`MCPHttpProxy._refusal`).
+
 Still out of scope: ``resources/read``, ``prompts/get``,
 ``sampling/createMessage``, ``elicitation/create``, multi-upstream
 routing, auth, message rewriting.
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import subprocess
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import IO, TYPE_CHECKING, Any, TypeGuard
@@ -53,6 +58,7 @@ from novafabric.mcp.exchanges import ExchangeTracker
 from novafabric.proxy._relay import HandlerSink, ResponseSink, read_request_body
 from novafabric.proxy._url import redacted_url, upstream_url_error
 from novafabric.proxy.api_proxy import _filter_forwarded_headers, _filter_response_headers
+from novafabric.serve.allowed_hosts import is_allowed_host, is_own_origin
 
 _log = logging.getLogger(__name__)
 
@@ -469,6 +475,18 @@ def _safe_parse(raw: bytes) -> Any:
 # v0.6.2 release notes).
 
 
+def _is_ip_host(value: str) -> bool:
+    """True when the ``Host`` value is an IPv4 address, with or without a port."""
+    name, _, port = value.partition(":")
+    if port and not port.isdigit():
+        return False
+    try:
+        ipaddress.IPv4Address(name)  # the listener is IPv4 only
+    except ValueError:
+        return False
+    return True
+
+
 def _parse_http_request(raw: bytes) -> Any:
     """:func:`_safe_parse` for the HTTP listener, where nothing else catches.
 
@@ -650,6 +668,7 @@ class MCPHttpProxy:
         writer: "CapsuleWriter",
         parent_span_id: str,
         upstream_timeout_s: float = 60.0,
+        allowed_hosts: frozenset[str] = frozenset(),
     ) -> None:
         if (problem := upstream_url_error(upstream_url)) is not None:
             raise ValueError(f"upstream_url {problem}")
@@ -659,8 +678,29 @@ class MCPHttpProxy:
         self._writer = writer
         self._parent_span_id = parent_span_id
         self._upstream_timeout_s = upstream_timeout_s
+        self._allowed_hosts = allowed_hosts
         self._state = _ProxyState()
         self._server: Any = None  # set in run()
+
+    def _refusal(self, hosts: Sequence[str], origins: Sequence[str]) -> str | None:
+        """Why a request with these ``Host`` and ``Origin`` headers is not forwarded.
+
+        Forwarding replaces ``Host`` and ``Content-Type`` and adds the upstream
+        URL's credentials, so a page in the user's browser must be stopped here:
+        by ``Host`` when it rebinds its own name to this listener, and by
+        ``Origin`` when it posts across sites. MCP clients send no ``Origin``.
+        """
+        listen = self._listen_host.lower()
+        named = self._allowed_hosts | ({listen} - {"", "0.0.0.0"})
+        if not is_allowed_host(hosts, named):
+            # On a network bind a client may use any address of this machine; an
+            # address, unlike a name, cannot be rebound.
+            network_bind = not (listen == "localhost" or listen.startswith("127."))
+            if not (network_bind and len(hosts) == 1 and _is_ip_host(hosts[0])):
+                return "Host not allowed (see --allowed-host)"
+        if not is_own_origin(origins, hosts[0], self._allowed_hosts):
+            return "cross-origin request refused"
+        return None
 
     def serve_one_request_for_test(self, request_body: bytes) -> tuple[int, bytes, str | None]:
         """Test seam: process a single client POST as if received over HTTP,
@@ -984,6 +1024,13 @@ class MCPHttpProxy:
 
         class _Handler(BaseHTTPRequestHandler):
             def do_POST(self) -> None:  # noqa: N802 — stdlib API
+                refusal = proxy_self._refusal(
+                    self.headers.get_all("Host", []), self.headers.get_all("Origin", [])
+                )
+                if refusal is not None:
+                    _log.warning("mcp-proxy: refused a request: %s", refusal)
+                    self.send_error(403, refusal)
+                    return
                 body = read_request_body(self)
                 if body is None:
                     return

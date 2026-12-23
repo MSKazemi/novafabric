@@ -10319,6 +10319,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "HTTP mode: upstream MCP server URL (e.g. http://localhost:9000/mcp). Required with --listen.",
         "flag": "--upstream-url"
+      },
+      {
+        "key": "allowed-host",
+        "label": "--allowed-host",
+        "type": "text",
+        "hint": "HTTP mode: also answer requests addressed to this host name (no port). Loopback names and the --listen host are always answered. Repeatable. (repeatable — add more in your terminal)",
+        "flag": "--allowed-host"
       }
     ],
     "docsPath": "/docs/cli-reference/",

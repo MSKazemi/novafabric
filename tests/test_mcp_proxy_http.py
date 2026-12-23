@@ -7,11 +7,17 @@ upstream MCP server. The end-to-end serving loop (BaseHTTPRequestHandler
 """
 from __future__ import annotations
 
+import contextlib
+import http.client
 import json
+import threading
+import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
 
 from novafabric.capture.capsule import CapsuleWriter
@@ -549,3 +555,91 @@ class TestHeaderPassthrough:
                 b'{"jsonrpc":"2.0","id":1,"method":"ping"}'
             )
         assert (status, body, ctype) == (200, b"{}", "application/json")
+
+
+def _post(port: int, headers: list[tuple[str, str]]) -> int:
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        connection.putrequest("POST", "/", skip_host=True)
+        for name, value in headers:
+            connection.putheader(name, value.format(port=port))
+        connection.putheader("Content-Length", "2")
+        connection.endheaders(b"{}")
+        return connection.getresponse().status
+    finally:
+        connection.close()
+
+
+@pytest.fixture
+def listener(tmp_path: Path) -> Iterator[Callable[..., tuple[int, list[bytes]]]]:
+    """A running proxy, and the bodies its upstream received."""
+    forwarded: list[bytes] = []
+    started: list[MCPHttpProxy] = []
+
+    def _upstream(method: str, url: str, **kwargs: Any) -> Any:
+        forwarded.append(kwargs["content"])
+        return contextlib.nullcontext(httpx.Response(200, json={}))
+
+    def _start(**options: Any) -> tuple[int, list[bytes]]:
+        options.setdefault("listen_host", "127.0.0.1")
+        writer = CapsuleWriter(run_id="01HXTEST000000000000000000", base_dir=tmp_path)
+        writer.open()
+        proxy = MCPHttpProxy(
+            listen_port=0, upstream_url="http://upstream.invalid/mcp", writer=writer,
+            parent_span_id="0" * 16, **options,
+        )
+        threading.Thread(target=proxy.run, daemon=True).start()
+        deadline = time.monotonic() + 10
+        while proxy._server is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert proxy._server is not None, "proxy did not start"
+        started.append(proxy)
+        return int(proxy._server.server_address[1]), forwarded
+
+    with patch("httpx.stream", _upstream):
+        yield _start
+    for proxy in started:
+        proxy._server.shutdown()
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        [("Host", "evil.example:{port}"), ("Origin", "http://evil.example:{port}")],
+        [("Host", "evil.example:{port}")],
+        [("Host", "10.0.0.5:{port}")],
+        [("Host", "127.0.0.1:{port}"), ("Origin", "https://evil.example")],
+        [("Host", "127.0.0.1:{port}"), ("Origin", "null")],
+        [("Host", "127.0.0.1:{port}"), ("Origin", "http://127.0.0.1:1")],
+        [("Host", "127.0.0.1:{port}"), ("Host", "evil.example")],
+        [],
+    ],
+    ids=["rebinding", "rebinding-no-origin", "address-on-loopback", "cross-site", "null-origin",
+         "other-port", "two-hosts", "no-host"],
+)
+def test_a_request_a_web_page_could_send_is_not_forwarded(
+    listener: Callable[..., tuple[int, list[bytes]]], headers: list[tuple[str, str]]
+) -> None:
+    port, forwarded = listener()
+    assert _post(port, headers) == 403
+    assert forwarded == []
+
+
+@pytest.mark.parametrize(
+    ("options", "headers"),
+    [
+        ({}, [("Host", "127.0.0.1:{port}")]),
+        ({}, [("Host", "localhost:{port}"), ("Origin", "http://localhost:{port}")]),
+        ({"allowed_hosts": frozenset({"proxy"})}, [("Host", "proxy:{port}")]),
+        ({"listen_host": "0.0.0.0"}, [("Host", "10.0.0.5:{port}")]),
+    ],
+    ids=["client", "own-origin", "allowed-host", "address-on-network-bind"],
+)
+def test_an_mcp_client_is_still_forwarded(
+    listener: Callable[..., tuple[int, list[bytes]]],
+    options: dict[str, Any],
+    headers: list[tuple[str, str]],
+) -> None:
+    port, forwarded = listener(**options)
+    assert _post(port, headers) == 200
+    assert forwarded == [b"{}"]
