@@ -2,54 +2,17 @@ import { Fragment, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   EARLIER_DIVERGENCE_NOTE,
   describeDivergence,
-  describeRow,
   isIncomplete,
   mayHaveDivergedEarlier,
   type AlignedComparison,
-  type AlignedRow,
   type StreamKey,
 } from './alignedComparison';
-import { VerdictBadge } from './AlignedDiffView';
 import { WINDOW_ROWS } from './collapseRows';
 import { alignRuns, rowDiffers, sharedIds, type MultiRow, type MultiStream } from './multiAlignment';
 import RecordLink, { type OpenInvestigation } from './RecordLink';
-
-export interface MultiRun {
-  runId: string;
-  /** Baseline → this run, as the server answered; null without an answer. */
-  comparison: AlignedComparison | null;
-  busy: boolean;
-}
+import { BUTTON, CELL, Cell, FirstMark, HEAD, MUTED, unanswered, type MultiRun } from './runCells';
 
 const STREAMS: ReadonlyArray<[StreamKey, string]> = [['model_calls', 'Model calls'], ['tool_calls', 'Tool calls']];
-const CELL = 'border-t border-[var(--color-border)] px-2 py-1.5 align-top';
-const HEAD = `${CELL} text-left font-medium`;
-const BUTTON = 'rounded border border-[var(--color-border-strong)] px-2 py-1 text-[11px] font-medium text-[var(--color-text)] hover:bg-[var(--color-bg-sunken)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-accent)]';
-const MUTED = 'text-[var(--color-text-muted)]';
-
-/** What a column says while it has no answer: never a verdict. */
-function unanswered(run: MultiRun): string {
-  return run.busy ? 'comparing…' : 'no comparison';
-}
-
-function FirstMark() {
-  return <span className="ml-1 text-[10px] font-semibold text-[var(--color-status-pending)]">First divergence</span>;
-}
-
-function Cell({ run, row }: { run: MultiRun; row: AlignedRow | null }) {
-  if (!run.comparison) return <span className={MUTED}>{unanswered(run)}</span>;
-  if (!row) return <span className={MUTED}>Not listed</span>;
-  return (
-    <>
-      <VerdictBadge verdict={row.verdict} label={row.verdict === 'removed' ? 'Not in this run' : undefined} />
-      {(row.verdict === 'changed' || row.verdict === 'not_compared') && (
-        <span className={`ml-1 ${MUTED}`}>{describeRow(row)}</span>
-      )}
-      {row.isFirstDivergence && <FirstMark />}
-    </>
-  );
-}
-
 /** A run's first divergence from the baseline, with links where an id names one call. */
 function Divergence({ run, baseline, column, onOpen }: {
   run: MultiRun;

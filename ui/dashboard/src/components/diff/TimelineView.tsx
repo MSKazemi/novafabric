@@ -1,0 +1,157 @@
+import { useId, useMemo, useState } from 'react';
+
+import { classifyRunLookupError } from '../../lib/investigationContext';
+import type { AlignedRow, StreamKey } from './alignedComparison';
+import { WINDOW_ROWS } from './collapseRows';
+import { alignRuns, rowDiffers } from './multiAlignment';
+import type { StreamRecords } from './PairDetail';
+import { BUTTON, CELL, Cell, FirstMark, HEAD, MUTED, unanswered, type MultiRun } from './runCells';
+import { orderByStart, type TimedRow } from './timelineOrder';
+
+const WORD: Record<StreamKey, string> = { model_calls: 'model call', tool_calls: 'tool call' };
+
+const after = (ms: number) => (ms < 1000 ? `+${Math.round(ms)} ms` : `+${(ms / 1000).toFixed(1)} s`);
+
+/** Where one run first diverges, said in terms of the rows of this order. */
+function divergenceLine(run: MultiRun, name: string, rows: TimedRow[], column: number): string {
+  const c = run.comparison;
+  if (!c) return `${name}: ${unanswered(run)}.`;
+  const fd = c.firstDivergence;
+  if (fd.kind === 'none') return `${name}: no divergence in model or tool calls.`;
+  if (fd.kind === 'not_derivable') return `${name}: first divergence not derivable.`;
+  const call = WORD[fd.detail.stream];
+  if (fd.detail.reason === 'added') return `${name}: first divergence is a ${call} only ${name} has, so it has no row.`;
+  const at = rows.findIndex(t => t.row.cells[column]?.isFirstDivergence);
+  return at < 0
+    ? `${name}: first divergence is a ${call} that is not in this order.`
+    : `${name}: first divergence at row ${at + 1}, a ${call} ${fd.detail.reason}.`;
+}
+
+function Order({ runs, names, records }: { runs: MultiRun[]; names: string[]; records: StreamRecords }) {
+  const [onlyDifferences, setOnlyDifferences] = useState(false);
+  const [shown, setShown] = useState(WINDOW_ROWS);
+  const { streams, rows } = useMemo(() => {
+    const comparisons = runs.map(r => r.comparison);
+    const streams = { model_calls: alignRuns('model_calls', comparisons), tool_calls: alignRuns('tool_calls', comparisons) };
+    return { streams, rows: orderByStart(streams, records) };
+  }, [runs, records]);
+
+  if (!rows) {
+    return <p className={`text-xs ${MUTED}`}>Some baseline call has no start time, so no order across model and tool calls is recorded.</p>;
+  }
+  const comparisons = runs.map(r => r.comparison);
+  const numbered = rows.map((t, i) => [t, i + 1] as const);
+  const wanted = onlyDifferences ? numbered.filter(([t]) => rowDiffers(t.row, comparisons)) : numbered;
+  const rest = wanted.length - Math.min(shown, wanted.length);
+  const added: AlignedRow[][] = runs.map((_, column) => [...streams.model_calls.added[column], ...streams.tool_calls.added[column]]);
+  const columns = runs.length + 2;
+
+  return (
+    <>
+      <ul className="space-y-0.5 text-xs text-[var(--color-text)]">
+        {runs.map((run, column) => <li key={run.runId}>{divergenceLine(run, names[column], rows, column)}</li>)}
+      </ul>
+      {runs.map((run, column) => {
+        const pairs = streams.model_calls.unplaced[column].pairs + streams.tool_calls.unplaced[column].pairs;
+        return pairs > 0 && (
+          <p key={run.runId} className={`text-xs ${MUTED}`}>
+            {`${names[column]}: ${pairs} pair${pairs !== 1 ? 's are' : ' is'} not in this order, because no record id names one baseline call.`}
+          </p>
+        );
+      })}
+      <label className={`flex items-center gap-1.5 text-xs ${MUTED}`}>
+        <input type="checkbox" checked={onlyDifferences} onChange={e => setOnlyDifferences(e.target.checked)} />
+        Only calls that differ
+      </label>
+      <div className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]" tabIndex={0} role="group" aria-label="Time order table">
+        <table className="w-full border-collapse text-xs text-[var(--color-text)]">
+          <thead>
+            <tr>
+              <th scope="col" className={HEAD}>After first</th>
+              <th scope="col" className={HEAD}>Baseline call</th>
+              {runs.map((run, column) => (
+                <th key={run.runId} scope="col" className={HEAD}>{names[column]}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {wanted.slice(0, shown).map(([{ stream, row, offset }, position]) => (
+              <tr key={`${stream} ${row.id}`} className={row.cells.some(c => c?.isFirstDivergence) ? 'bg-[color-mix(in_oklab,var(--color-status-pending)_8%,transparent)]' : undefined}>
+                <td className={`${CELL} font-mono whitespace-nowrap ${MUTED}`}>{after(offset)}</td>
+                <th scope="row" className={HEAD}>
+                  <span className={MUTED}>{WORD[stream]} #{position}</span>{' '}
+                  {row.toolName && <span className="font-mono">{row.toolName} </span>}
+                  <span className="font-mono break-all">{row.id}</span>
+                </th>
+                {runs.map((run, column) => <td key={run.runId} className={CELL}><Cell run={run} row={row.cells[column]} /></td>)}
+              </tr>
+            ))}
+            {rest > 0 && (
+              <tr>
+                <td colSpan={columns} className={`${CELL} ${MUTED}`}>
+                  <button type="button" onClick={() => setShown(n => n + WINDOW_ROWS)} className={BUTTON}>
+                    {`Show ${Math.min(WINDOW_ROWS, rest)} more rows`}
+                  </button>
+                  <span className="ml-2">{`${rest} row${rest !== 1 ? 's are' : ' is'} not drawn.`}</span>
+                </td>
+              </tr>
+            )}
+            <tr>
+              <th scope="row" colSpan={2} className={`${HEAD} ${MUTED}`}>Only in another run (not placed)</th>
+              {runs.map((run, column) => (
+                <td key={run.runId} className={CELL}>
+                  {!run.comparison ? <span className={MUTED}>{unanswered(run)}</span>
+                    : added[column].length === 0 ? <span className={MUTED}>none</span>
+                      : <>{added[column].length} call{added[column].length !== 1 ? 's' : ''}{added[column].some(r => r.isFirstDivergence) && <FirstMark />}</>}
+                </td>
+              ))}
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </>
+  );
+}
+
+/**
+ * Model and tool calls in one time order, which the per-stream tables cannot
+ * show. The baseline's records are loaded only when it is asked for.
+ */
+export default function TimelineView({ baseline, runs, names, load }: {
+  baseline: string;
+  runs: MultiRun[];
+  /** Column headings, in the order of `runs`. */
+  names: string[];
+  /** The baseline's records, with their start times. */
+  load: () => Promise<StreamRecords>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [records, setRecords] = useState<StreamRecords | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const id = useId();
+
+  const toggle = () => {
+    setOpen(o => !o);
+    if (open || records) return;
+    setError(null);
+    load().then(setRecords, (e: unknown) => setError(classifyRunLookupError(e).detail));
+  };
+
+  return (
+    <div className="space-y-2">
+      <button type="button" className={BUTTON} aria-expanded={open} aria-controls={open ? id : undefined} onClick={toggle}>
+        {open ? 'Hide calls in time order' : 'Show calls in time order'}
+      </button>
+      {open && (
+        <section id={id} aria-label="Calls in time order" className="space-y-2 rounded border border-[var(--color-border)] p-3">
+          <p className="text-[11px] text-[var(--color-text-faint)]">
+            Model and tool calls of the baseline <code className="font-mono break-all">{baseline}</code>, by when it started them. Calls only another run has are counted, not placed: the clocks of two runs are not compared.
+          </p>
+          {error !== null ? <p role="alert" className="text-xs text-[var(--color-status-failure)]">The baseline’s records could not be loaded: {error}</p>
+            : records ? <Order runs={runs} names={names} records={records} />
+              : <p role="status" className={`text-xs ${MUTED}`}>Loading the baseline’s records…</p>}
+        </section>
+      )}
+    </div>
+  );
+}

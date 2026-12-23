@@ -25,6 +25,7 @@ import { FIELD_EDGE } from '../../../lib/fieldClass';
 import { forgetDiffPair, recallDiffPair, rememberDiffPair, useDiffPairUrl, type DiffPair } from '../../../lib/diffUrlState';
 import { notifyUrlStateChanged } from '../../../lib/useUrlState';
 import MultiAlignedTable from '../../diff/MultiAlignedTable';
+import TimelineView from '../../diff/TimelineView';
 import { refusalText } from '../../../lib/freshness';
 import { classifyRunLookupError } from '../../../lib/investigationContext';
 
@@ -468,7 +469,16 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
             {multiResults.some(m => m.error) && ` ${multiResults.filter(m => m.error).length} could not be compared.`}
           </p>
           {multiResults.length >= 2 && multiResults.length <= MAX_TABLE_RUNS - 1 ? (
-            <MultiAlignedTable key={multiBaseline} baseline={multiBaseline} runs={multiRuns} onOpenPair={openPair} onOpenInvestigation={openFromDiff} />
+            <>
+              <MultiAlignedTable key={multiBaseline} baseline={multiBaseline} runs={multiRuns} onOpenPair={openPair} onOpenInvestigation={openFromDiff} />
+              <TimelineView
+                key={`time ${multiBaseline}`}
+                baseline={multiBaseline}
+                runs={multiRuns}
+                names={multiRuns.map((_, i) => `Run ${i + 2}`)}
+                load={() => api.getRun(multiBaseline)}
+              />
+            </>
           ) : multiResults.length >= MAX_TABLE_RUNS && (
             <p className="text-xs text-[var(--color-text-muted)]">
               {`The aligned table holds up to ${MAX_TABLE_RUNS} runs; all ${multiResults.length + 1} are compared in the cards below.`}
