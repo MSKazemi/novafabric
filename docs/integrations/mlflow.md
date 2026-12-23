@@ -225,6 +225,7 @@ for item in receipt.items:
 |---|---|---|
 | Reviewer (`source_id`) | keyed digest | text, secrets redacted |
 | Text value | keyed digest | text, secrets redacted |
+| Reviewer role, if the assessment states one | keyed digest | text, secrets redacted |
 | Rationale (in the receipt only) | keyed digest | text, secrets redacted |
 | Boolean or number value | as is | as is |
 | Feedback name | as is, secrets redacted | as is, secrets redacted |
@@ -244,8 +245,29 @@ key, which is created on first use. Redaction matches known secret formats, not 
 | `skipped_unsupported_value` | An error, an empty value, a list or a mapping. |
 | `skipped_overridden` | Overridden in MLflow by something that is not human feedback. |
 | `skipped_no_id` | No usable assessment id. |
+| `withdrawn` | Imported before, now deleted or invalid in MLflow. A withdrawal record was added. |
+| `reinstated` | Withdrawn or replaced before, valid in MLflow again. Recorded anew. |
 
 A human override of an imported feedback is recorded as a correction that supersedes it.
+
+### Reviewer role
+
+**Status: experimental.** MLflow has no role field for a reviewer. Put the role in the assessment's
+metadata under `reviewer_role`, or name your own entry with `import_feedback(..., role_key="job")`.
+Without it, no role is recorded. A role added or changed after the first import is a `conflict`.
+
+### Withdrawals
+
+**Status: experimental.** MLflow is read only when you import, so import the trace again to record a
+withdrawal. A feedback from an earlier import of this trace that is now deleted, or invalid with no
+human override in its place, gets a new line with `"withdrawn": true` that supersedes it. The
+earlier line is not changed. Neither line counts in aggregates, reports or gates; `nova score list`
+shows both. `nova experiment` comparisons refuse an item whose recorded score was withdrawn. The
+record's time is the import time: it does not say when, or by whom, it was withdrawn in MLflow.
+A correction you made yourself with `--supersedes` is not withdrawn.
+
+Older NovaFabric versions reject a `scores.jsonl` that holds `reviewer_role`, `external_ref` or
+`withdrawn`, which every MLflow import now writes.
 
 ### Limits
 

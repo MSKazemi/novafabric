@@ -528,7 +528,8 @@ def score_list(
     for col in ("score_id", "name", "value", "type", "source", "eval_card_digest"):
         table.add_column(col, overflow="fold")
     for s in scores:
+        value = f"{s.value} (withdrawal)" if s.withdrawn else str(s.value)
         table.add_row(
-            s.score_id, s.name, str(s.value), s.value_type.value, s.source.value, s.eval_card_digest
+            s.score_id, s.name, value, s.value_type.value, s.source.value, s.eval_card_digest
         )
     err_console.print(table)

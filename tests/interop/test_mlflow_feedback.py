@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 import yaml
 
-from novafabric.eval.scores import effective_scores, read_scores
+from novafabric.eval.scores import Score, effective_scores, read_scores
 from novafabric.interop.mlflow_feedback import import_feedback
 from novafabric.interop.mlflow_link import MlflowLinkError
 
@@ -163,3 +163,92 @@ def test_no_destination_raises(capsule: Path) -> None:
 def test_missing_capsule_raises(tmp_path: Path) -> None:
     with pytest.raises(MlflowLinkError):
         import_feedback(tmp_path / "nope", TRACE, client=FakeClient())
+
+
+def test_reviewer_role_is_digested_by_default(capsule: Path) -> None:
+    feedback = assessment()
+    feedback.metadata = {"reviewer_role": "clinician"}
+
+    import_feedback(capsule, TRACE, client=FakeClient(feedback))
+
+    [score] = read_scores(capsule / "scores.jsonl")
+    assert score.reviewer_role is not None
+    assert score.reviewer_role.startswith("hmac-sha256:")
+    assert "clinician" not in (capsule / "scores.jsonl").read_text()
+
+
+def test_reviewer_role_text_is_kept_at_a_payload_level(
+    capsule: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "forensic")
+    feedback = assessment()
+    feedback.metadata = {"job": "clinician"}
+
+    import_feedback(capsule, TRACE, client=FakeClient(feedback), role_key="job")
+
+    assert read_scores(capsule / "scores.jsonl")[0].reviewer_role == "clinician"
+
+
+def test_no_role_in_mlflow_records_none(capsule: Path) -> None:
+    import_feedback(capsule, TRACE, client=FakeClient(assessment()))
+
+    assert "reviewer_role" not in (capsule / "scores.jsonl").read_text()
+
+
+def test_deleted_feedback_is_withdrawn_once_and_history_kept(capsule: Path) -> None:
+    import_feedback(capsule, TRACE, client=FakeClient(assessment()))
+    before = (capsule / "scores.jsonl").read_text()
+
+    first = import_feedback(capsule, TRACE, client=FakeClient())
+    second = import_feedback(capsule, TRACE, client=FakeClient())
+
+    assert [i.status for i in first.items] == ["withdrawn"]
+    assert second.items == ()
+    assert (capsule / "scores.jsonl").read_text().startswith(before)
+    scores = read_scores(capsule / "scores.jsonl")
+    assert [s.withdrawn for s in scores] == [None, True]
+    assert effective_scores(scores) == []
+
+
+def test_invalidated_feedback_is_withdrawn(capsule: Path) -> None:
+    import_feedback(capsule, TRACE, client=FakeClient(assessment()))
+    receipt = import_feedback(capsule, TRACE, client=FakeClient(assessment(valid=False)))
+
+    assert [i.status for i in receipt.items] == ["skipped_overridden", "withdrawn"]
+    assert effective_scores(read_scores(capsule / "scores.jsonl")) == []
+
+
+def test_another_trace_is_not_withdrawn(capsule: Path) -> None:
+    import_feedback(capsule, TRACE, client=FakeClient(assessment()))
+    receipt = import_feedback(capsule, "tr-" + "b" * 32, client=FakeClient())
+
+    assert receipt.items == ()
+    assert len(effective_scores(read_scores(capsule / "scores.jsonl"))) == 1
+
+
+def test_deleting_an_override_reinstates_the_original(capsule: Path) -> None:
+    override = assessment("a-2", False, overrides="a-1", at=1_700_000_001_000)
+    import_feedback(
+        capsule, TRACE, client=FakeClient(assessment("a-1", True, valid=False), override)
+    )
+    client = FakeClient(assessment("a-1", True))
+
+    first = import_feedback(capsule, TRACE, client=client)
+    second = import_feedback(capsule, TRACE, client=client)
+
+    assert [i.status for i in first.items] == ["reinstated", "withdrawn"]
+    assert [i.status for i in second.items] == ["already_imported"]
+    scores = read_scores(capsule / "scores.jsonl")
+    assert len(scores) == 4
+    assert [s.value for s in effective_scores(scores)] == [True]
+
+    import_feedback(capsule, TRACE, client=FakeClient())
+    assert effective_scores(read_scores(capsule / "scores.jsonl")) == []
+
+
+def test_withdrawal_must_name_what_it_withdraws(capsule: Path) -> None:
+    import_feedback(capsule, TRACE, client=FakeClient(assessment()))
+    [score] = read_scores(capsule / "scores.jsonl")
+
+    with pytest.raises(ValueError, match="must name"):
+        Score.model_validate({**score.model_dump(), "withdrawn": True})

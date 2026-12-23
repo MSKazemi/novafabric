@@ -155,7 +155,8 @@ def _effective_score_records(records: list[dict[str, Any]]) -> list[dict[str, An
     return [
         r
         for r in records
-        if not (isinstance(score_id := r.get("score_id"), str) and score_id in superseded)
+        if r.get("withdrawn") is not True
+        and not (isinstance(score_id := r.get("score_id"), str) and score_id in superseded)
     ]
 
 

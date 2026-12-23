@@ -37,7 +37,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from novafabric.eval.scores import Score, ScoreSource, ScoreValueType
+from novafabric.eval.scores import Score, ScoreSource, ScoreValueType, effective_scores
 
 #: The evaluation-integrity honesty line the NF-221-230 spec makes normative. A model
 #: field, not a CLI-only print, so ``--json`` carries it too.
@@ -246,9 +246,8 @@ def build_inter_rater_report(
     *name* limits the report to one criterion; the counts at the top still cover
     every record.
     """
-    superseded_ids = {s.supersedes for s in scores if s.supersedes is not None}
     humans = [s for s in scores if s.source is ScoreSource.HUMAN]
-    effective = [s for s in humans if s.score_id not in superseded_ids]
+    effective = [s for s in effective_scores(scores) if s.source is ScoreSource.HUMAN]
 
     by_name: dict[str, list[Score]] = {}
     for score in effective:
