@@ -13059,7 +13059,8 @@ def create_app(
             require_durable_source(adapter)
             report = _rebuild(adapter=adapter, prefix=prefix, target_db=target_db)
             return {
-                "ok": True,
+                "ok": not report.failures,
+                "failures": report.failures,
                 "target_db": target_db,
                 "capsules_found": report.capsules_found,
                 "time_to_replay_seconds": report.time_to_replay_seconds,

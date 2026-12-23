@@ -423,3 +423,13 @@ def test_the_deepest_allowed_depth_is_accepted() -> None:
     app = create_coordinator_app(site_id="c", sites=["http://site-a:8000"])
     with patch.object(httpx.AsyncClient, "post", new=_ok):
         assert _post(app, max_depth=20).status_code == 200
+
+
+@pytest.mark.parametrize("node_id", [None, "", 7])
+def test_row_without_a_node_id_marks_the_answer_partial(node_id: object) -> None:
+    """Rows are merged on ``node_id``: without one, different nodes merged into one."""
+    bad = {"kind": "run", "ref": "r1"}
+    if node_id is not None:
+        bad["node_id"] = node_id
+    body = _two_site_query(httpx.Response(200, json={"rows": [bad], "partial": False}))
+    assert body["partial"] is True

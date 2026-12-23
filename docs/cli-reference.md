@@ -3899,8 +3899,12 @@ nova lineage-store migrate edges.parquet --db lineage.db --commit
 anything; it now refuses. To rebuild lineage from capsule directories use
 [`nova lineage import`](#nova-lineage-import).
 
-Exit codes: 0 = success, 1 = argument error or `--from-ocs` (not implemented),
-2 = divergence detected, or `--ocs-tenant` / `--ocs-run-ids` passed (not implemented).
+A file with a row that lacks `edge_id`, `edge_type`, `source_run_id` or `target_run_id` is
+refused and nothing is written.
+
+Exit codes: 0 = success, 1 = argument error, an unreadable or refused source file, or
+`--from-ocs` (not implemented), 2 = divergence detected, or `--ocs-tenant` / `--ocs-run-ids`
+passed (not implemented).
 
 ### nova lineage-store profile
 
@@ -3966,7 +3970,10 @@ NOVA_OCS_BACKEND=s3 nova rebuild-metadata-db \
 ```
 
 Prints per-step progress, total capsules found, elapsed time, and any integrity
-warnings.  The output SQLite file is ready for use as a replacement metadata DB.
+warnings.  The output SQLite file is ready for use as a replacement metadata DB when the
+command exits 0. If a chain cannot be replayed or a commit cannot be written, it prints
+`Incomplete` and exits 1: the file is missing capsules, and the API route answers `ok: false`
+with a `failures` count.
 A commit is rebuilt only when its own record names the tenant and run of the key path it
 is stored under. A chain written before tenant and run ids had to be single key segments
 (a `/` in either, e.g. tenant `acme/x`) is listed under another tenant's run and is skipped,

@@ -128,4 +128,12 @@ def rebuild_metadata_db(
             console.print(f"    … and {len(report.integrity_warnings) - 20} more")
     else:
         console.print("  [green]no integrity warnings[/green]")
+    if report.failures:
+        console.print(
+            f"[red]Incomplete:[/red] {report.failures} chain(s) or commit(s) could not "
+            f"be rebuilt; {target_path} is missing capsules (see the warnings).",
+            highlight=False,
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=1)
     console.print(f"[green]Done.[/green] Database written to {target_path}")

@@ -143,6 +143,9 @@ class RebuildReport(BaseModel):
     capsules_found: int = 0
     time_to_replay_seconds: float = 0.0
     integrity_warnings: list[str] = Field(default_factory=list)
+    #: Chains that could not be replayed plus commits that could not be written:
+    #: each one is capsules missing from the rebuilt database.
+    failures: int = 0
 
 
 # ---------------------------------------------------------------------------

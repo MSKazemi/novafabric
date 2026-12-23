@@ -175,7 +175,8 @@ async def _fan_out(
 def _shard_answer(site_url: str, data: Any) -> tuple[list[dict[str, Any]], bool]:
     """``(rows, partial)`` from a shard's 2xx body; anything malformed is partial.
 
-    A body with no ``rows`` list, a row that is not an object, or no boolean
+    A body with no ``rows`` list, a row that is not an object with a ``node_id``
+    (the key rows are merged on), or no boolean
     ``partial`` is not a shard answer, so the site's rows are unknown. Reading it
     as an empty answer would report "no impact" for a site never heard from.
     """
@@ -186,7 +187,12 @@ def _shard_answer(site_url: str, data: Any) -> tuple[list[dict[str, Any]], bool]
     site_partial = data.get("partial")
     if (
         not isinstance(rows, list)
-        or not all(isinstance(row, dict) for row in rows)
+        or not all(
+            isinstance(row, dict)
+            and isinstance(row.get("node_id"), str)
+            and row["node_id"]
+            for row in rows
+        )
         or not isinstance(site_partial, bool)
     ):
         log.warning("Site %s answered without a well-formed rows/partial body", site_url)

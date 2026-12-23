@@ -532,3 +532,29 @@ def test_refused_capsules_within_the_totals_are_reported_with_their_skipped_line
     result = migrate_from_ocs(ocs, "t", dest, run_ids=["r"], validate=False, commit=True)
     assert result["capsules_unreadable"] == ["r:u1", "r:u2"]
     assert (result["capsules_scanned"], result["loaded"], result["skipped_lines"]) == (2, 0, 2)
+
+
+@pytest.mark.parametrize(
+    "columns",
+    [
+        {"name": ["a", "b"]},  # not an edge file at all
+        {  # edge columns, but one row names no edge
+            "edge_id": ["e1", None],
+            "edge_type": ["contains", "contains"],
+            "source_run_id": ["a", "a"],
+            "target_run_id": ["b", "c"],
+        },
+    ],
+)
+def test_migrate_refuses_parquet_that_holds_no_edge_records(
+    tmp_path: Path, columns: dict
+) -> None:
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    source = tmp_path / "wrong.parquet"
+    pq.write_table(pa.table(columns), source)
+    target = _make_target(tmp_path)
+    with pytest.raises(ValueError, match="edge_id"):
+        _call_migrate(source, target, commit=True)
+    assert not (tmp_path / "target.db").exists()

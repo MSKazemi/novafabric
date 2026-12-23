@@ -22,6 +22,7 @@ def _make_report(
     report.capsules_found = capsules_found
     report.time_to_replay_seconds = elapsed
     report.integrity_warnings = warnings or []
+    report.failures = 0
     return report
 
 
@@ -91,3 +92,31 @@ def test_rebuild_with_prefix(tmp_path: Path) -> None:
     # --data-dir is no longer forwarded (no adapter takes it): see test_rebuild_no_local_store.
     assert mock_adapter.call_args[1] == {"backend": "s3"}
     assert rebuild.call_args[1]["prefix"] == "tenant-a/"
+
+
+def test_rebuild_that_lost_a_chain_is_not_done(tmp_path: Path) -> None:
+    report = _make_report(warnings=["Replay error for acme/r1: unreadable"])
+    report.failures = 1
+    with (
+        patch(_MAKE_ADAPTER, return_value=MagicMock()),
+        patch(_REBUILD_FN, return_value=report),
+    ):
+        result = runner.invoke(
+            app, ["rebuild-metadata-db", "--target-db", str(tmp_path / "out.db")]
+        )
+    assert result.exit_code == 1
+    assert "Incomplete" in result.output
+    assert "Done." not in result.output
+
+
+def test_rebuild_counts_an_unreadable_chain_as_a_failure(tmp_path: Path) -> None:
+    from novafabric.object_capsule_store.rebuild import rebuild_metadata_db
+
+    adapter = MagicMock()
+    adapter.iter_objects.return_value = ["_capsule_log/acme/r1/00000001.json"]
+    with patch(
+        "novafabric.object_capsule_store.checkpoint.CheckpointCompactor.replay_checked",
+        side_effect=OSError("unreadable"),
+    ):
+        report = rebuild_metadata_db(adapter, "", str(tmp_path / "out.db"))
+    assert report.failures == 1
