@@ -7363,7 +7363,8 @@ Options:
 - `--capsule, -c ID|PATH` — explicit member (repeatable); records `query: null`.
 - `--capsule-dir PATH` — scan root (default: where `nova capture` writes — `$NOVAFABRIC_CAPSULE_DIR`, else `$NOVAFABRIC_HOME/capsules`).
 - `--since / --until RFC3339` — inclusive `created_at` window for the scan;
-  recorded as the manifest `query` for reproducibility.
+  recorded as the manifest `query` for reproducibility. An `--until` given as a
+  date includes that whole day (UTC); before this fix it stopped at its midnight.
 - `--query EXPR` — select members with an [ADR-0129](./decisions.md)
   `where` filter, e.g. `"model = 'gpt-4o'"` or `"status = 'error'"`. **Composes
   with** `--since`/`--until` (both must hold), and is mutually exclusive with

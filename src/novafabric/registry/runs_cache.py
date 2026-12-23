@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from novafabric._time_bounds import lower_bound, upper_bound
+
 logger = logging.getLogger(__name__)
 
 _DDL = """
@@ -349,10 +351,10 @@ def query_runs(
             params.extend([after[0], after[1]])
     if since:
         where_parts.append("created_at >= ?")
-        params.append(since)
+        params.append(lower_bound(since))
     if until:
         where_parts.append("created_at <= ?")
-        params.append(until)
+        params.append(upper_bound(until))
     if status and status != "all":
         where_parts.append("status = ?")
         params.append(status)
@@ -391,17 +393,22 @@ def _window_where(
 ) -> tuple[str, list[Any]]:
     """Build the shared created_at window predicate.
 
-    ``until`` compares on the date prefix so a bare date covers its whole day
-    (same convention as the analytics summary endpoint).
+    A bare ``until`` date covers its whole day; a time, with or without an
+    offset, is an inclusive UTC instant. The date prefix is compared first so the
+    day index still serves the query.
     """
     where = ["created_at IS NOT NULL"]
     params: list[Any] = []
     if since:
         where.append("created_at >= ?")
-        params.append(since)
+        params.append(lower_bound(since))
     if until:
+        last = upper_bound(until)
         where.append("substr(created_at, 1, 10) <= ?")
-        params.append(until[:10])
+        params.append(last[:10])
+        if "T" in last:
+            where.append("created_at <= ?")
+            params.append(last)
     return " AND ".join(where), params
 
 

@@ -16,6 +16,7 @@ from fastapi import HTTPException
 
 from novafabric._safe_path import is_safe_path_segment
 from novafabric._sqlite_util import read_database
+from novafabric._time_bounds import lower_bound, upper_bound
 from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.serve.aggregates import AggregateCondition, AggregateVerdict, refuse
 from novafabric.serve.capsule_loader import (
@@ -162,9 +163,11 @@ def _filter_by_date(
     ts_field: str = "created_at",
 ) -> list[dict[str, Any]]:
     if from_ts:
-        rows = [r for r in rows if _ts_str(r.get(ts_field)) >= from_ts]
+        since = lower_bound(from_ts)
+        rows = [r for r in rows if _ts_str(r.get(ts_field)) >= since]
     if to_ts:
-        rows = [r for r in rows if _ts_str(r.get(ts_field)) <= to_ts]
+        until = upper_bound(to_ts)
+        rows = [r for r in rows if _ts_str(r.get(ts_field)) <= until]
     return rows
 
 
@@ -609,10 +612,10 @@ def report_eval_regression(
         params: list[Any] = []
         if from_ts:
             sql += " AND run_at >= ?"
-            params.append(from_ts)
+            params.append(lower_bound(from_ts))
         if to_ts:
             sql += " AND run_at <= ?"
-            params.append(to_ts)
+            params.append(upper_bound(to_ts))
         if suite:
             sql += " AND suite_name = ?"
             params.append(suite)
@@ -653,10 +656,10 @@ def report_policy_audit(
         params: list[Any] = []
         if from_ts:
             sql += " AND checked_at >= ?"
-            params.append(from_ts)
+            params.append(lower_bound(from_ts))
         if to_ts:
             sql += " AND checked_at <= ?"
-            params.append(to_ts)
+            params.append(upper_bound(to_ts))
         if policy_id:
             sql += " AND policy_id = ?"
             params.append(policy_id)
@@ -684,10 +687,10 @@ def report_seal_verification(
         params: list[Any] = []
         if from_ts:
             sql += " AND proposed_at >= ?"
-            params.append(from_ts)
+            params.append(lower_bound(from_ts))
         if to_ts:
             sql += " AND proposed_at <= ?"
-            params.append(to_ts)
+            params.append(upper_bound(to_ts))
         sql += " ORDER BY proposed_at DESC LIMIT 500"
         rows = _read_rows(db_path, sql, params)
         return SEAL_VERIFICATION_COLS, [dict(r) for r in rows]
