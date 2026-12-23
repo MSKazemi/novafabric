@@ -55,6 +55,70 @@ def test_export_validates_against_the_cyclonedx_1_7_schema(tmp_path: Path) -> No
     assert card["considerations"]["technicalLimitations"] == ["English only"]
 
 
+def _cited_payload(tmp_path: Path, **extra: Any) -> dict[str, Any]:
+    capsule = tmp_path / "cited"
+    capsule.mkdir()
+    manifest = {
+        "run_id": "run 1",
+        "model": "example-model",
+        "inclusion_proof": {"log": "nf-tlog", "tree_size": 42, "proof": ["ab", "cd"]},
+        "lineage_datasets": [{"name": "my data", "hash": "sha256:" + "A1" * 32}, "plain"],
+        **extra,
+    }
+    (capsule / "capsule.yaml").write_text(json.dumps(manifest), encoding="utf-8")
+    exporter = AIBOMExporter()
+    return exporter.to_payload(
+        exporter.build_aibom(capsule, citations=True, model_card_ref="auto")
+    )
+
+
+def _evidence(component: dict[str, Any]) -> dict[str, Any]:
+    [found] = [r for r in component["externalReferences"] if r["type"] == "evidence"]
+    return found
+
+
+def test_cited_export_validates_against_the_cyclonedx_1_7_schema(tmp_path: Path) -> None:
+    payload = _cited_payload(tmp_path, model_digest="sha256:" + "b2" * 32)
+    assert [e.message for e in _validator().iter_errors(payload)] == []
+    assert AIBOMExporter.validate(payload) == []
+    model, dataset, plain = payload["components"]
+    assert model["hashes"] == [{"alg": "SHA-256", "content": "b2" * 32}]
+    assert _evidence(model)["url"] == "capsule://run%201/outputs/model"
+    assert _evidence(model)["properties"] == [
+        {"name": "nova:log", "value": "nf-tlog"},
+        {"name": "nova:log_tree_size", "value": "42"},
+        {"name": "nova:log_proof", "value": '["ab", "cd"]'},
+    ]
+    assert _evidence(dataset)["url"] == "capsule://run%201/datasets/my%20data"
+    assert _evidence(dataset)["hashes"] == [{"alg": "SHA-256", "content": "a1" * 32}]
+    # No digest of its own: bound to the capsule's.
+    assert _evidence(plain)["hashes"] == _evidence(model)["hashes"]
+
+
+def test_cited_export_with_a_malformed_digest_stays_schema_valid(tmp_path: Path) -> None:
+    payload = _cited_payload(
+        tmp_path,
+        model_digest="sha256:short",
+        lineage_datasets=[{"name": "d", "hash": "md5:aa11"}],
+    )
+    assert [e.message for e in _validator().iter_errors(payload)] == []
+    model, dataset = payload["components"]
+    assert "hashes" not in model and "hashes" not in dataset
+    # What was recorded is kept, but never presented as a SHA-256.
+    assert {"name": "nova:recorded_model_digest", "value": "sha256:short"} in model["properties"]
+    assert {"name": "nova:recorded_digest", "value": "md5:aa11"} in dataset["properties"]
+    assert _evidence(dataset)["hashes"] == _evidence(model)["hashes"]
+
+
+def test_validate_rejects_a_capsule_evidence_reference_without_a_digest(
+    tmp_path: Path,
+) -> None:
+    payload = _cited_payload(tmp_path)
+    del _evidence(payload["components"][0])["hashes"]
+    errors = AIBOMExporter.validate(payload)
+    assert any("evidence reference has no digest" in e for e in errors)
+
+
 def test_schema_rejects_a_key_outside_the_model_card(tmp_path: Path) -> None:
     payload = _payload(tmp_path)
     payload["components"][0]["modelCard"]["limitations"] = ["English only"]

@@ -404,17 +404,23 @@ def _dsse_signatures(document: object) -> list[str]:
 
 
 def _cyclonedx_digests(document: object) -> list[str]:
-    """``components[].hashes[].content`` of *document* (JSON objects read as their pairs)
-    when it is a CycloneDX BOM, for each entry that is a SHA-256 hash object and nothing
-    more, else nothing.
+    """``components[].hashes[].content`` and
+    ``components[].externalReferences[].hashes[].content`` of *document* (JSON objects read
+    as their pairs) when it is a CycloneDX BOM, for each entry that is a SHA-256 hash
+    object and nothing more, else nothing.
     """
     bom = _fields(document)
     if bom is None or bom.get("bomFormat") != "CycloneDX":
         return []
-    digests: list[str] = []
+    holders: list[object] = []
     components = bom.get("components")
     for component in components if isinstance(components, list) else []:
-        hashes = (_fields(component) or {}).get("hashes")
+        holders.append(component)
+        references = (_fields(component) or {}).get("externalReferences")
+        holders.extend(references if isinstance(references, list) else [])
+    digests: list[str] = []
+    for holder in holders:
+        hashes = (_fields(holder) or {}).get("hashes")
         for entry in hashes if isinstance(hashes, list) else []:
             found = _fields(entry, "alg", "content") or {}
             digest = found.get("content")

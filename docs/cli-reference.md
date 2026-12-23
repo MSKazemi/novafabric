@@ -7016,9 +7016,8 @@ nova aibom generate <cap> --no-include-datasets --force # suppress type:data com
 nova aibom validate <cap>/aibom.json                   # structural + binding check (exit 1 on error)
 ```
 
-Schema conformance: without `--citations`, the BOM follows the official CycloneDX 1.7 JSON
-schema (works today). `--citations` adds a per-component `citations` key that the 1.7 schema does
-not allow. `nova aibom validate` checks required fields and NovaFabric bindings, not the full
+Schema conformance: the BOM follows the official CycloneDX 1.7 JSON schema, with or without
+`--citations` (works today). `nova aibom validate` checks required fields and NovaFabric bindings, not the full
 upstream schema.
 
 A sealed capsule takes no new file (works today). `nova aibom generate <capsule_dir>` exits `2`
@@ -7045,7 +7044,7 @@ Options (`nova aibom generate`) — **per-deployment automation (CRA)**:
 - `--all` — batch-generate across `--capsules-dir`, skipping capsules that already have an `aibom.json`
 - `--capsules-dir PATH` — capsule store for `--all` (default: `$NOVAFABRIC_CAPSULE_DIR` or `$NOVAFABRIC_HOME/capsules`)
 - `--force` — regenerate even when an `aibom.json` already exists
-- `--citations` — **(NF-056, [ADR-0105](./decisions.md))** bind each model/dataset component to its source capsule/evidence digest (+ ADR-0097 inclusion proof when the manifest records one). Default off (byte-stable output).
+- `--citations` — **(NF-056, [ADR-0105](./decisions.md))** bind each model/dataset component to its source capsule/evidence digest (+ ADR-0097 inclusion proof when the manifest records one). Each binding is an `externalReferences` entry of type `evidence`: `url` is `capsule://<run_id>/...`, `hashes` holds the dataset's recorded SHA-256 or else the capsule digest, and `properties` holds `nova:log`, `nova:log_tree_size` and `nova:log_proof`. A recorded digest that is not a SHA-256 is kept in the component property `nova:recorded_model_digest` or `nova:recorded_digest`. Default off (byte-stable output).
 - `--tlp TLP:CLEAR|GREEN|AMBER|AMBER+STRICT|RED` — TLP 2.0 distribution marker in `metadata.properties` (`novafabric:tlp`). Default: none.
 - `--model-card auto|<path>` — add a `model-card` externalReference to each model component (`auto` derives a `registry://` URI). Default: none.
 - `--include-datasets / --no-include-datasets` — emit `type:data` dataset components from lineage (default on).
@@ -7054,7 +7053,7 @@ A damaged line in `model-calls.jsonl` or `tool-calls.jsonl` (not JSON, an intege
 parse, nesting deeper than the parser follows) is skipped and the rest of the BOM is built; a
 stream that is present but not a readable regular file fails the generation.
 
-Options (`nova aibom validate <bom.json>`) — **NF-056**: structural CycloneDX 1.7 + NovaFabric-binding check (specVersion/bomFormat/serialNumber, TLP marker validity, per-component name/bom-ref/hash-alg/citation digest). Exit `0` valid, `1` on validation errors, `2` on a missing/malformed file. `--json` emits `{valid, errors}`.
+Options (`nova aibom validate <bom.json>`) — **NF-056**: structural CycloneDX 1.7 + NovaFabric-binding check (specVersion/bomFormat/serialNumber, TLP marker validity, per-component name/bom-ref/hash-alg, and a digest on every `capsule://` evidence reference). Exit `0` valid, `1` on validation errors, `2` on a missing/malformed file. `--json` emits `{valid, errors}`.
 
 #### nova dataset provenance-card \<asset\> (experimental)
 

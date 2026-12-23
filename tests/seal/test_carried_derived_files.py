@@ -627,6 +627,10 @@ _HASH = {"alg": "SHA-256", "content": _DIGEST}
             id="not-a-component-hash",
         ),
         pytest.param(
+            json.dumps({"bomFormat": "CycloneDX", "externalReferences": [{"hashes": [_HASH]}]}),
+            "together-api-key", id="not-a-component-reference",
+        ),
+        pytest.param(
             json.dumps({"k": _bom(_HASH)}), "together-api-key", id="document-inside-a-string"
         ),
     ],
