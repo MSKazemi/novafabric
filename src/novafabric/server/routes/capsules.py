@@ -705,8 +705,10 @@ async def delete_capsule(
     ``sealed_capsule`` (unless ``NOVAFABRIC_ALLOW_SEALED_DELETE=1``). Capsule
     and index rows are removed in a recoverable order (see
     ``capsule_delete.execute_delete``); a failure midway restores the capsule
-    (500). Deleting an already-deleted id is a 404 (delete is evidenced,
-    not idempotent-silent).
+    (500). A delete whose process was killed is finished by calling this again,
+    after the same checks and under the same lock as ``nova capsule delete``.
+    Deleting an already-deleted id is a 404 (delete is evidenced, not
+    idempotent-silent).
     """
     if not capsule_delete.is_valid_run_id(run_id):
         raise BadRequestError("invalid run_id")
@@ -721,28 +723,32 @@ async def delete_capsule(
                 code="delete_inconsistent_pending",
                 details={"tombstone": stranded[0].name},
             )
-        raise NotFoundError(f"Capsule '{run_id}' not found.")
-    try:
-        capsule_delete.check_deletable(capsule_dir, run_id)
-    except capsule_delete.DeleteBlockedError as exc:
-        _audit_append(
-            action="capsule_delete_refused",
-            args={"run_id": run_id, "code": exc.code, **exc.details},
-            cli_equivalent=f"nova capsule delete {run_id}",
-            actor_token_fp=auth.subject,
-            result="refused",
-            error=str(exc),
-        )
-        capsule_delete.audit_index_event(
-            True,
-            auth.subject,
-            run_id,
-            {"requested": [run_id], "refusals": [
-                {"run_id": run_id, "code": exc.code, "details": exc.details}
-            ]},
-        )
-        message, details = delete_refusal(exc, run_id=run_id)
-        raise ConflictError(message, code=exc.code, details=details)
+    # A delete that was killed left the capsule aside: it is put back so that the
+    # checks below apply to it, and moved aside again if one refuses.
+    with capsule_delete.interrupted_delete_restored(capsule_dir, run_id):
+        if not capsule_delete.capsule_exists(capsule_dir, run_id):
+            raise NotFoundError(f"Capsule '{run_id}' not found.")
+        try:
+            capsule_delete.check_deletable(capsule_dir, run_id)
+        except capsule_delete.DeleteBlockedError as exc:
+            _audit_append(
+                action="capsule_delete_refused",
+                args={"run_id": run_id, "code": exc.code, **exc.details},
+                cli_equivalent=f"nova capsule delete {run_id}",
+                actor_token_fp=auth.subject,
+                result="refused",
+                error=str(exc),
+            )
+            capsule_delete.audit_index_event(
+                True,
+                auth.subject,
+                run_id,
+                {"requested": [run_id], "refusals": [
+                    {"run_id": run_id, "code": exc.code, "details": exc.details}
+                ]},
+            )
+            message, details = delete_refusal(exc, run_id=run_id)
+            raise ConflictError(message, code=exc.code, details=details)
 
     store, tenant_id = _index_store(auth)
     conn = capsule_index.open_index(db_path)

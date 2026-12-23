@@ -1183,3 +1183,68 @@ def test_cli_delete_cannot_sidestep_a_prohibition_by_naming_another_registry(
     assert res.exit_code == 1, res.output
     assert "prohibited" in res.output
     assert (capsules / "cli-2").is_dir()
+
+
+# ------------------------------------------------------------ finishing a killed delete
+
+
+def _kill_delete(capsule_dir: Path, rid: str) -> tuple[Path, Path]:
+    """What a process killed mid-delete leaves: the tombstone and its unlocked marker."""
+    tomb_dir = capsule_dir.parent / capsule_delete.TOMBSTONE_DIRNAME
+    tomb_dir.mkdir(exist_ok=True)
+    tomb = tomb_dir / f"{rid}.{int(time.time()) - 7200}.deadbeef"
+    marker = tomb.with_name(tomb.name + capsule_delete.UNFINISHED_SUFFIX)
+    marker.touch()
+    os.rename(capsule_dir / rid, tomb)
+    return tomb, marker
+
+
+def test_delete_finishes_a_killed_delete(
+    client: TestClient, store: SQLiteMetadataStore, capsule_dir: Path
+) -> None:
+    rid = _seed(client, store, capsule_dir)
+    tomb, marker = _kill_delete(capsule_dir, rid)
+
+    resp = client.delete(f"/v0/capsules/{rid}")
+
+    assert resp.status_code == 200, resp.text
+    assert not tomb.exists() and not marker.exists()
+    assert not (capsule_dir / rid).exists()
+    assert _store_rows(store) == 0
+
+
+@pytest.mark.parametrize("code", ["legal_hold_active", "sealed_capsule"])
+def test_a_refused_retry_of_a_killed_delete_changes_nothing(
+    client: TestClient, store: SQLiteMetadataStore, capsule_dir: Path, code: str
+) -> None:
+    rid = _seed(client, store, capsule_dir)
+    if code == "sealed_capsule":
+        (capsule_dir / rid / ".seal").mkdir()
+    else:
+        _add_hold(capsule_dir)
+    tomb, marker = _kill_delete(capsule_dir, rid)
+
+    resp = client.delete(f"/v0/capsules/{rid}")
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["error"]["code"] == code
+    assert (tomb / "capsule.yaml").exists() and marker.exists()
+    assert not (capsule_dir / rid).exists()
+    assert _store_rows(store) == 1
+
+
+def test_delete_leaves_a_running_delete_alone(
+    client: TestClient, store: SQLiteMetadataStore, capsule_dir: Path
+) -> None:
+    fcntl = pytest.importorskip("fcntl")
+    rid = _seed(client, store, capsule_dir)
+    tomb, marker = _kill_delete(capsule_dir, rid)
+    fd = os.open(marker, os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)  # the deleting process is still alive
+        resp = client.delete(f"/v0/capsules/{rid}")
+    finally:
+        os.close(fd)
+
+    assert resp.status_code == 404, resp.text
+    assert tomb.is_dir() and marker.exists()
