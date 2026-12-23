@@ -296,6 +296,7 @@ class WatchdogBackend:
 
         from novafabric.registry.runs_cache import (  # noqa: PLC0415
             _warn_conflict,
+            drop_if_capsule_gone,
             rival_holder,
             upsert_run,
         )
@@ -353,6 +354,8 @@ class WatchdogBackend:
                 _warn_conflict(run_id, holder.name, p.name)
                 continue
             upsert_run(conn, _manifest_to_summary(p, m))
+            if drop_if_capsule_gone(conn, run_id, p):
+                continue
             # ADR-0204 (experimental): fail-open content indexing on ingest.
             from novafabric.query.content_index import maybe_index_capsule  # noqa: PLC0415
             maybe_index_capsule(conn, p, str(m.get("run_id", p.name)))
@@ -497,6 +500,7 @@ class CapsuleWatcher:
 
         from novafabric.registry.runs_cache import (  # noqa: PLC0415
             RunIdConflictError,
+            drop_if_capsule_gone,
             rival_holder,
             upsert_run,
         )
@@ -523,6 +527,9 @@ class CapsuleWatcher:
                 ).fetchone()
             )
             upsert_run(conn, _manifest_to_summary(p, m))
+            if drop_if_capsule_gone(conn, str(run_id), p):
+                conn.commit()
+                return False, False
             # ADR-0204 (experimental): fail-open content indexing on ingest.
             from novafabric.query.content_index import maybe_index_capsule  # noqa: PLC0415
             maybe_index_capsule(conn, p, str(run_id))

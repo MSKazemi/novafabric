@@ -89,6 +89,18 @@ def upsert_run(conn: sqlite3.Connection, summary: dict[str, Any]) -> None:
     )
 
 
+def drop_if_capsule_gone(conn: sqlite3.Connection, run_id: str, capsule_dir: Path) -> bool:
+    """Undo a row just upserted for a capsule that was deleted meanwhile.
+
+    A delete moves the capsule away before it removes the rows. Call this after
+    the upsert, while its transaction still holds the write lock.
+    """
+    if capsule_dir.is_dir():
+        return False
+    conn.execute("DELETE FROM runs_cache WHERE run_id = ?", (run_id,))
+    return True
+
+
 class RunIdConflictError(ValueError):
     """Another capsule still on disk holds the index row of this run_id."""
 
@@ -307,6 +319,8 @@ def index_runs(
             # A field SQLite cannot store (a mapping where a status belongs, an
             # integer past 64 bits, a command json cannot encode).
             logger.warning("runs index: skipped capsule %s: %s", d.name, exc)
+            continue
+        if drop_if_capsule_gone(conn, run_id, d):
             continue
         owners[run_id] = str(here)
         inserted += 1
