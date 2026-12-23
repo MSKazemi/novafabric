@@ -16,12 +16,17 @@ Install the [server] extra to use: pip install novafabric[server]
 
 from __future__ import annotations
 
+import contextlib
+import stat
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated, Optional
 
 import typer
 
 from novafabric import _paths as _nf_paths
+from novafabric._safe_path import atomic_write_bytes
 
 server_app = typer.Typer(
     name="server",
@@ -927,26 +932,50 @@ def scim_map_group_cmd(
             raise typer.Exit(code=1)
 
     path = config or default_config_path()
-    raw = (_bounded_yaml.safe_load(path.read_text()) or {}) if path.exists() else {}
-    scim = raw.get("scim") or {}
-    raw["scim"] = scim
-    mapping = scim.get("group_role_map") or {}
-    scim["group_role_map"] = mapping
-
-    if remove:
-        existed = mapping.pop(group, None) is not None
-        msg = (
-            f"Removed group→role mapping for '{group}'."
-            if existed
-            else f"No mapping existed for group '{group}'."
-        )
-    else:
-        mapping[group] = role
-        msg = f"Mapped group '{group}' → role '{role}'."
-
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(yaml.safe_dump(raw, sort_keys=False))
+    with _config_edit_lock(path):
+        raw = (_bounded_yaml.safe_load(path.read_text()) or {}) if path.exists() else {}
+        scim = raw.get("scim") or {}
+        raw["scim"] = scim
+        mapping = scim.get("group_role_map") or {}
+        scim["group_role_map"] = mapping
+
+        if remove:
+            existed = mapping.pop(group, None) is not None
+            msg = (
+                f"Removed group→role mapping for '{group}'."
+                if existed
+                else f"No mapping existed for group '{group}'."
+            )
+        else:
+            mapping[group] = role
+            msg = f"Mapped group '{group}' → role '{role}'."
+
+        # Resolved, so a linked config keeps its link and the target is replaced.
+        target = path.resolve()
+        atomic_write_bytes(
+            target,
+            yaml.safe_dump(raw, sort_keys=False).encode("utf-8"),
+            mode=stat.S_IMODE(target.stat().st_mode) if target.exists() else None,
+        )
     typer.echo(msg)
+
+
+@contextmanager
+def _config_edit_lock(path: Path) -> Iterator[None]:
+    """One editor of the server config at a time (``<config>.lock``).
+
+    Where ``flock`` is unavailable or refused, the edit runs unlocked.
+    """
+    try:
+        import fcntl  # noqa: PLC0415
+    except ImportError:  # pragma: no cover - POSIX only
+        yield
+        return
+    with open(path.with_name(path.name + ".lock"), "ab") as lock:
+        with contextlib.suppress(OSError):
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        yield
 
 
 # ---------------------------------------------------------------------------
