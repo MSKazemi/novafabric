@@ -155,6 +155,20 @@ def test_computed_age_is_none_for_a_linked_manifest(tmp_path: Path) -> None:
     assert _computed_age_days(d) is None
 
 
+def test_a_retention_refusal_explains_the_age_and_prefixes_once(home: Path) -> None:
+    cap = _capsule(home, (datetime.now(timezone.utc) - timedelta(days=4000)).isoformat())
+    policy = home / "home" / "registries" / "default" / "retention-policy.yaml"
+    policy.parent.mkdir(parents=True)
+    policy.write_text("registry: default\nretention_days: 3650\n")
+    res = runner.invoke(app, ["capsule", "delete", RUN, "--registry", "default"])
+    assert res.exit_code == 1, res.output
+    out = " ".join(res.output.split())
+    assert out.count("Deletion blocked:") == 1
+    assert "0 days elapsed" in out
+    assert "smaller of --age-days (not given = 0) and the manifest age" in out
+    assert cap.is_dir()
+
+
 def test_age_days_help_names_the_audit_fields() -> None:
     res = runner.invoke(app, ["capsule", "delete", "--help"])
     assert res.exit_code == 0
