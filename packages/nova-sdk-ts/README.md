@@ -39,6 +39,9 @@ design and asserted by test.
   `422` such as `limit` above 500, or an unknown route) has code `unknown_error`,
   with the reason in `message` and `details.detail`
 - Retry of a request the server turned away before running it (see *Retries*)
+- A redirect is never followed: it throws `NovaFabricApiError` (in a browser with
+  `status` 0, which hides the real one)
+- `iterateCapsules` throws code `pagination_loop` if the server repeats a cursor
 - Optional deadline and `AbortSignal` (see *Timeouts and abort*)
 - RFC 9745 `Deprecation` / RFC 8594 `Sunset` header surfacing (ADR-0188):
   exposed on every result's `meta` and warned via `console.warn` once per

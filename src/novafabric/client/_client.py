@@ -370,7 +370,8 @@ class NovaFabricClient:
         """``POST /capsules/{run_id}/scores`` — submit an external score.
 
         ``201`` ⇒ ``data`` is the stored record; a ``200`` idempotent replay
-        carries no body ⇒ ``data is None`` (inspect ``meta.status``).
+        ⇒ ``data is None`` (inspect ``meta.status``). A ``200`` whose body is
+        neither empty nor a score record raises ``code="invalid_response"``.
         Retried only when the server had no room and says no handler saw the
         request (see :meth:`upload_capsule`).
         """
@@ -385,9 +386,12 @@ class NovaFabricClient:
             "POST /capsules/{run_id}/scores",
             json_body=body,
         )
-        if meta.status == 200:
+        if meta.status == 200 and not response.content:
             return ApiResult(None, meta)
-        return ApiResult(_decode(ScoreSubmissionResult, response, meta), meta)
+        # A replay is still checked: a sign-in page answers 200 too, and
+        # nothing was stored then.
+        result = _decode(ScoreSubmissionResult, response, meta)
+        return ApiResult(None if meta.status == 200 else result, meta)
 
     # ----------------------------- lifecycle ------------------------------
 
