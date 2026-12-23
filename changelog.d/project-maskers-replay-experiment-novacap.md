@@ -12,11 +12,12 @@ section: Security
   stream a masker changed is no longer compared by replay (`not_compared`), and an experiment item
   whose output a masker changed is not scored (`not_scored: masked_output`, in no pass rate). A server
   replay uses the server's own config, never one from a capsule or a request. Framework adapters, the `@agent` decorator and OTLP ingest still run no maskers.
-- **Replay loads nothing from the capsule it replays.** A masking config or masker module inside
-  the capsule, or a capsule on the import path, refuses the replay. A module a masker imports is not
-  taken from the capsule either; a masker that tries inside `mask()` fails and its values are
-  withheld. After such a refusal no masker is loaded or called again in that process (restart a
-  long-running server). The server refuses an uploaded capsule whose `run_id` is `.novafabric`. This protects
+- **Loading and running maskers takes no code from the capsule being replayed.** A masking config or
+  masker module inside the capsule, or a capsule on the import path, refuses the replay. A module a
+  masker imports is not taken from the capsule either while the maskers load or `mask()` runs; a
+  masker that tries inside `mask()` fails and its values are withheld. After such a refusal no masker
+  is loaded or called again in that process (restart a long-running server). The server refuses an
+  uploaded capsule whose `run_id` is `.novafabric`. This protects
   the maskers from the capsule, not from the replayed command: without `--hermetic` that command can
   change the project's masking files.
 - **`nova diagnose --intervene` no longer refutes a hypothesis because masking failed.** A re-run
