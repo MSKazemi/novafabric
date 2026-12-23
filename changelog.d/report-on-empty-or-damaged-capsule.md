@@ -12,3 +12,5 @@ section: Fixed
   `pii status`, which reports that it found no manifest. The exit code is each command's
   existing failure code: 2 for `memory`, `media`, `energy` and `eval export-inspect`, 1 for the
   others. `evidence completeness --coverage` still reports on a damaged capsule.
+  Upgrade step: this changes CLI behaviour, so a script that ran one of these on such a directory
+  and relied on exit 0 now gets a non-zero exit.
