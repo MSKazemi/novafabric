@@ -888,7 +888,7 @@ three questions without leaving the page:
   anything. For a seal alert: `nova verify <failed-capsule-dir> --json` — the capsule that
   failed, never the claimed run — and `nova audit-log export --since <time>`. For an incident:
   `nova incident status <id>`, `nova verify <capsule-dir> --json` and
-  `nova export-evidence <capsule-dir> --output <run>-evidence.zip` per linked run,
+  `nova export-evidence <capsule-dir> --output <run>-evidence.zip --key ~/.novafabric/keys/signing_key.pem` per linked run,
   `nova diff <run-a> <run-b> --json` (two linked runs) and
   `nova incident export <id> --format aim`. That export is the one that changes the record: if
   the incident is open, it also moves it to `reported`, which cannot be undone. A run's capsule directory is filled in once the run
@@ -1366,7 +1366,7 @@ registry, which a server-side test keeps in sync with `nova --help`).
 **Actions, not only views** *(experimental — issue #283, third slice)*: **Export evidence** (Runs row and
 run summary, capability `evidence`), **Export cart** (`evidence_cart`) and saving or deleting a server
 saved view (`saved_views`) are disabled when the capability is absent, with the reason and the CLI
-equivalent (`nova export-evidence CAPSULE_DIR --output BUNDLE_ZIP`, one bundle per capsule;
+equivalent (`nova export-evidence CAPSULE_DIR --output BUNDLE_ZIP --key ~/.novafabric/keys/signing_key.pem`, one bundle per capsule;
 `nova view save NAME`) — saved views fall back to browser-local views. A 401/403 from an export reads
 "refused by the server", never "not found", and leaves the button enabled: the server decides each
 request.

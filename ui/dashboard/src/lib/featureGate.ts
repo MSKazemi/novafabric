@@ -376,14 +376,14 @@ export const FEATURE_CAPABILITY = {
   runEvidenceExport: {
     capability: 'evidence',
     feature: 'Exporting an Evidence Bundle',
-    cli: 'nova export-evidence CAPSULE_DIR --output BUNDLE_ZIP',
+    cli: 'nova export-evidence CAPSULE_DIR --output BUNDLE_ZIP --key ~/.novafabric/keys/signing_key.pem',
   },
   // "Export cart" (POST /api/evidence/cart/export is itself the capability's route).
   // No CLI command exports a cart; the alternative is one bundle per capsule.
   evidenceCartExport: {
     capability: 'evidence_cart',
     feature: 'Exporting the evidence cart',
-    cli: 'nova export-evidence CAPSULE_DIR --output BUNDLE_ZIP',
+    cli: 'nova export-evidence CAPSULE_DIR --output BUNDLE_ZIP --key ~/.novafabric/keys/signing_key.pem',
   },
   // Saving / deleting a server saved view in the Runs tab (POST /api/views, DELETE /api/views/{id}).
   savedViews: { capability: 'saved_views', feature: 'Saving a server view', cli: 'nova view save NAME' },
