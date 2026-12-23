@@ -332,8 +332,9 @@ holds events that were **not** sent (see §2e): do not clear it with the directo
 - The spool is bounded: for `nova capture --emit-spool`, `NOVAFABRIC_SPOOL_MAX_MB` (256 MiB)
   and, with the pure-Python writer, 10 000 undrained events. When it is full during a long
   outage, **new events are dropped**, with a logged warning; the spooled ones are kept.
-- An event near 1 MiB exceeds the NATS payload limit once headers are added. It is never
-  acknowledged, so the forwarder stops at it and keeps the spool.
+- The spool writers refuse an event over 1 MiB less 4 KiB, which leaves room for the publish
+  headers under the default NATS payload limit. A larger event spooled by an earlier version
+  is never acknowledged, so the forwarder stops at it and keeps the spool.
 - Each publish waits on a reply subject of its own, with 128 random bits, and counts only the
   acknowledgement that arrives there: an acknowledgement another node has the hub send to this
   node's inbox does not delete an event (§1).

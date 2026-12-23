@@ -390,8 +390,10 @@ is not shipped in any package; build it yourself (see [Building](#building)).
 | `int SpoolDrain(const char *spool_dir)` | `0` | No-op: each `SpoolWrite` is already durable when it returns |
 | `char *SpoolLastError(void)` | string | The last error message, in a newly allocated C string the caller must `free()`. Safe to call from several threads, but the message is process-wide: with concurrent writers it may belong to another call |
 
-Both writers refuse an event over 1 MiB (`SpoolWrite` returns `-1`, `NovaPySpool`
-raises `EventTooLargeError`), because the forwarder cannot read it. Both also refuse an
+Both writers refuse an event over 1,044,480 bytes (1 MiB less 4 KiB; `SpoolWrite`
+returns `-1`, `NovaPySpool` raises `EventTooLargeError`), because with the publish headers
+it would not fit NATS' default 1 MiB payload limit. `SpoolWrite` also returns `-1` for a
+negative length. Both also refuse an
 event with an embedded newline (`SpoolWrite` returns `-1`, `NovaPySpool` raises
 `ValueError`), because a segment holds one event per line; one trailing newline is
 accepted. `SpoolWrite`

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
@@ -91,4 +92,14 @@ func TestEnvelopeVersionLabel(t *testing.T) {
 	} {
 		assert.Equal(t, want, envelopeVersionLabel(ver), "version %q", ver)
 	}
+}
+
+func TestALongRejectedVersionIsCutInTheLog(t *testing.T) {
+	assert.Equal(t, "2", envelopeVersionForLog("2"))
+
+	got := envelopeVersionForLog(`{"prompt":"` + strings.Repeat("é", 1000) + `"}`)
+
+	assert.LessOrEqual(t, len(got), maxLoggedVersionBytes+len("...(truncated)"))
+	assert.True(t, strings.HasSuffix(got, "...(truncated)"))
+	assert.True(t, utf8.ValidString(got))
 }
