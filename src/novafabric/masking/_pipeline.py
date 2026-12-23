@@ -119,6 +119,10 @@ class MaskingPipeline:
         """The same maskers for another capsule, with its own ``match_hash`` key."""
         return MaskingPipeline(self._maskers, self._tenant)
 
+    def masker_modules(self) -> list[str]:
+        """The module each masker's class was imported from."""
+        return [type(loaded.masker).__module__ for loaded in self._maskers]
+
     # -- public entry point -------------------------------------------------
 
     def run(
@@ -166,14 +170,7 @@ class MaskingPipeline:
                     action = self._fail_closed_file(
                         capsule_dir, filename, kind, run_id, findings, errors
                     )
-                    errors.append({
-                        "masker_id": _PIPELINE_ID,
-                        "masker_version": _PIPELINE_VERSION,
-                        "target_ref": filename,
-                        "reason": "raised",
-                        "action_taken": action,
-                        "detail_hash": None,
-                    })
+                    errors.append(_pipeline_error(filename, action))
         finally:
             self._close()
         return findings, errors
@@ -199,7 +196,7 @@ class MaskingPipeline:
                 return "redact"
         except Exception:  # noqa: BLE001 — fall through to withholding the file
             logger.exception("novafabric.masking: text fallback failed on %s", filename)
-        _rewrite(root, filename, f"[novafabric: {filename} withheld — masking failed]\n")
+        _rewrite(root, filename, _withheld(filename))
         return "drop"
 
     # -- per-file walkers ---------------------------------------------------
@@ -363,14 +360,7 @@ class MaskingPipeline:
         def failed(target_ref: str, action: str) -> None:
             # No traceback: an exception message can quote the value.
             logger.warning("novafabric.masking: pipeline failed on %s; value withheld", target_ref)
-            errors.append({
-                "masker_id": _PIPELINE_ID,
-                "masker_version": _PIPELINE_VERSION,
-                "target_ref": target_ref,
-                "reason": "raised",
-                "action_taken": action,
-                "detail_hash": None,
-            })
+            errors.append(_pipeline_error(target_ref, action))
 
         def apply(path: str, value: str) -> str:
             if keep is not None and keep(path, value):
@@ -540,6 +530,73 @@ _TEXT_DIRS: frozenset[str] = frozenset(name for name, _ in ARTIFACT_SCAN_DIRS)
 
 #: The ``operation`` named in a ``_capsule_fs`` refusal.
 _FILE_OPERATION = "the masking pipeline"
+
+
+def _pipeline_error(target_ref: str, action: str) -> dict[str, Any]:
+    """The ``masker_errors`` entry for a failure of the pipeline itself."""
+    return {
+        "masker_id": _PIPELINE_ID,
+        "masker_version": _PIPELINE_VERSION,
+        "target_ref": target_ref,
+        "reason": "raised",
+        "action_taken": action,
+        "detail_hash": None,
+    }
+
+
+def _withheld(filename: str) -> str:
+    return f"[novafabric: {filename} withheld — masking failed]\n"
+
+
+def withhold_streams(
+    capsule_dir: Path, targets: list[tuple[str, str]] | None = None
+) -> list[dict[str, Any]]:
+    """Replace every file the maskers were to walk with a marker; one error entry each.
+
+    For a masking step that raised: which files it had finished is not known, so
+    all of *targets* go. A file that cannot be rewritten is removed; one that can
+    be neither raises, and the capsule stays unfinished.
+    """
+    errors: list[dict[str, Any]] = []
+    for filename, _kind in default_targets(capsule_dir) if targets is None else targets:
+        path = capsule_dir / filename
+        if not path.is_file() or path.is_symlink():
+            continue
+        try:
+            _rewrite(capsule_dir, filename, _withheld(filename))
+        except OSError:
+            path.unlink()
+        errors.append(_pipeline_error(filename, "drop"))
+    return errors
+
+
+def run_or_withhold(
+    pipeline: Any,
+    capsule_dir: Path,
+    run_id: str,
+    targets: list[tuple[str, str]] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """``pipeline.run``; when it raises, withhold every file it was to mask.
+
+    An interrupt or exit is raised again, after the files are withheld.
+    """
+    try:
+        findings, errors = (
+            pipeline.run(capsule_dir, run_id=run_id)
+            if targets is None
+            else pipeline.run(capsule_dir, run_id, targets=targets)
+        )
+    except BaseException as exc:
+        # No traceback: an exception message can quote a value.
+        logger.error(
+            "novafabric.masking: the masking step failed (%s); the files it was to "
+            "mask are withheld", type(exc).__name__,
+        )
+        errors = withhold_streams(capsule_dir, targets)
+        if not isinstance(exc, Exception):
+            raise
+        return [], errors
+    return findings, errors
 
 
 def _rewrite(root: Path, filename: str, text: str) -> None:

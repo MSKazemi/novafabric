@@ -403,8 +403,10 @@ def _finalize_capsule(
     )
     proof = merge_scan_results(proof, late_targets, late_findings, late_removed)
     if masking_pipeline is not None:
-        lf, le = masking_pipeline.run(
-            capsule_dir, run_id, targets=[("lineage.jsonl", "lineage")]
+        from novafabric.masking._pipeline import run_or_withhold  # noqa: PLC0415
+
+        lf, le = run_or_withhold(
+            masking_pipeline, capsule_dir, run_id, targets=[("lineage.jsonl", "lineage")]
         )
         proof = extend_masker_results(proof, lf, le)
 

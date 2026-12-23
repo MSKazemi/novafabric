@@ -16,3 +16,15 @@ section: Security
   the capsule, or a capsule on the import path, refuses the replay. Under bubblewrap,
   `nova replay --hermetic` keeps the working directory's `.novafabric/` read-only (Landlock
   cannot). The server refuses an uploaded capsule whose `run_id` is `.novafabric`.
+- **A failed masking step no longer leaves unmasked files.** When the masking step itself failed,
+  `nova capture` and `nova experiment run` logged it and kept the files with only the built-in
+  secret rules applied (releases v0.59.0 to v0.121.0). Those files are now replaced by a
+  `withheld — masking failed` line and listed in `redaction-proof.json` (`masker_errors`); the
+  workload keeps its exit code. In releases v0.59.0 to v0.107.0 a failure on a single file also
+  left that file as it was. Upgrade step: in capsules from those releases, a `masker_errors`
+  entry with `masker_id: novafabric.masking.pipeline` marks a file to inspect; a failure of the
+  whole step left no entry, only a `masking pipeline failed` line in the capture log.
+- **A sandboxed replay that changes the project's masking files fails.** `nova replay --hermetic`
+  compares `.novafabric/` and the configured masker modules in the working directory before and
+  after the command; a change ends the replay with `error.type: ProjectFilesChanged` (exit 1)
+  and names the files.
