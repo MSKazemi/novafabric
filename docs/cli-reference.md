@@ -11825,7 +11825,7 @@ Options:
 - `--action NAME` — only consider bindings with this action
 - `--limit N` — bound the number of applied actions per pass (the rest carries over)
 - `--principal TEXT` — acting identity recorded in evidence entries (default: `cli-user`)
-- `--retention-months N` — Art.17(3)(b) minimum window for crypto-shred (default: `NOVA_AI_ACT_RETENTION_MONTHS`, else 6; an unreadable value stops a run that would shred)
+- `--retention-months N` — Art.17(3)(b) minimum window for crypto-shred (default: `NOVA_AI_ACT_RETENTION_MONTHS`, else 6; an unreadable value stops a run that would shred). The shred applies to PII captured with `--pii-subject`
 - `--include-sealed` — let a `purge` delete NovaSeal-sealed capsules (default: skipped,
   `sealed_capsule`); each record then carries `seal_root_digest`
 - `--json` — machine-readable output
