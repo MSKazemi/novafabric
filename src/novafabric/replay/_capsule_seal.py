@@ -3,8 +3,8 @@
 The verification is the one ``nova verify`` applies to a seal -- signature,
 content binding, capsule id -- against the configured NovaSeal profile, so a
 ``ca_bundle`` there pins the signer; without one the signer is self-asserted.
-An unsealed capsule is replayed and labelled; a seal that is present and does
-not verify refuses a serving replay before its command runs.
+An unsealed capsule is replayed and labelled; a seal that does not verify, or was
+removed with no record explaining it, refuses a serving replay before its command runs.
 """
 
 from __future__ import annotations
@@ -12,8 +12,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-
-from novafabric.trust.novaseal.capsule_verify import capsule_seal_verdict
 
 #: The modes that serve recorded responses to a re-run command.
 SERVING_MODES = frozenset({"mocked", "intervention"})
@@ -53,6 +51,9 @@ def _load_profile() -> Any:
 
 def read_capsule_seal(capsule_dir: Path) -> CapsuleSeal:
     """Verify the seal of *capsule_dir*. Never raises."""
+    # Lazy: the export package is large, and a replay needs only its seal gate.
+    from novafabric.compliance.export._seal_guard import seal_verdict  # noqa: PLC0415
+
     failed: list[str] = []
 
     def load() -> Any:
@@ -62,9 +63,7 @@ def read_capsule_seal(capsule_dir: Path) -> CapsuleSeal:
             failed.append(_CONFIG_DETAIL)
             raise
 
-    verdict = capsule_seal_verdict(
-        capsule_dir, must_cover=_FILES_REPLAY_READS, profile_loader=load
-    )
+    verdict = seal_verdict(capsule_dir, _FILES_REPLAY_READS, profile_loader=load)
     if verdict.coverage == "absent":
         return CapsuleSeal("unsealed")
     if verdict.coverage == "invalid":

@@ -1,0 +1,14 @@
+{
+ "producer": {
+  "license": "Apache-2.0",
+  "name": "nvidia-nat-opentelemetry",
+  "version": "1.10.0",
+  "wheel_sha256": {
+   "nvidia-nat-core": "sha256:2194f2e116b484b48c1c25681cd1fbaf8276882fbf17da14ff9e9037a8a1c90b",
+   "nvidia-nat-opentelemetry": "sha256:639a477a5e59a6dc2d5a9ecff4caf4c93a638f6006adf3b8330c0617df95d328"
+  }
+ },
+ "sha256": {
+  "workflow.pb": "sha256:5a65f78708af37347fb59ed529ef21bd818944e6cb913c4f500d7d9e2cc45d09"
+ }
+}

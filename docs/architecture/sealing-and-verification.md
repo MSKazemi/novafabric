@@ -260,11 +260,18 @@ hardening flags are experimental:
 with no `.seal/` and no record explaining the removal is reported as `TAMPERED`, exit `1`,
 when the configured NovaSeal log holds a seal for its `run_id`. `--json` gives
 `"valid": false, "sealed": false, "tampered": true`, and `POST /api/runs/{run_id}/verify`
-answers `"sealed": false, "tampered": true`. The match is on `run_id` alone, so a copy of a
+answers `"sealed": false, "tampered": true`. `nova assure` reports the integrity state
+`seal_invalid`, an export refuses with reason `seal_removed`, and a regulatory report is written
+with `seal_status: invalid`. The match is on `run_id` alone, so a copy of a
 sealed capsule made without its `.seal/` reads the same way. A removal recorded by
 `nova redact --force-unseal` still reads as `UNSEALED`. The check needs the log on this host
 and an entry that records `run_id`: a capsule sealed by an earlier release, or verified where
 no log is configured, still reads as not sealed.
+
+A seal **renamed** away (a `.seal.unsealed-*` directory that no unseal record names, or a record
+that cannot be used) needs no log. `nova verify` reports `UNSEALED` and exits `1`; `nova assure`,
+the exports and the regulatory reports treat it as a removed seal (`seal_invalid`,
+`seal_removed`, `seal_status: invalid`).
 
 **What the sealer's log check can and cannot decide (`sealer_log`).** The record's
 `root_version` lives in `log-entry.json`, which whoever wrote the capsule controls,

@@ -50,7 +50,7 @@ Evidence Bundle / trust layer, not a sixth primitive.
 | # | Primitive | What it is | Since |
 |---|---|---|---|
 | 1 | **Asset Registry** | Local SQLite registry of versioned AI assets (`name@version`), pinned to a git SHA, with a six-state lifecycle | v0.1 |
-| 2 | **Run Capsule** | The fundamental unit of capture: a ULID-named directory holding every observable fact of one execution | v0.2 |
+| 2 | **Run Capsule** | The fundamental unit of capture: a ULID-named directory holding what NovaFabric recorded about one execution | v0.2 |
 | 3 | **Replay** | Re-execute a capsule with external calls controlled (two replay modes), or check it without executing (three capsule checks) | v0.3 |
 | 4 | **Lineage** | A directed provenance graph (SQLite cache) with mechanical edge types and OpenLineage emission | v0.4 |
 | 5 | **Evidence Bundle** | A signed, self-contained ZIP an auditor can verify offline with only `sha256sum` + an ed25519 verifier | v0.4 |
@@ -613,9 +613,10 @@ determination starts.
 Before a capsule is finalized, `SecretScannerV0` scans every capsule file against the
 `gitleaks-core-v0` rule pack — LLM provider keys (Anthropic, OpenAI, HuggingFace,
 Replicate, Langfuse, and others), since v0.105.0 AWS and GitHub credentials, and since
-v0.111.0 the password in a `user:password@` URL (19 rules in pack 0.8.1). Detected
-values are redacted in-place as `[REDACTED:rule-id]`. The scan is pattern-based: formats it does not detect (PEM keys,
-JWTs, passwords outside a URL, …) are listed in
+v0.111.0 the password in a `user:password@` URL, and private keys, JWTs, bearer tokens and
+more vendor tokens (27 rules in pack 0.9.0). Detected
+values are redacted in-place as `[REDACTED:rule-id]`. The scan is pattern-based: formats it does not detect (passwords
+outside a URL, keys without a known shape, …) are listed in
 [the Run Capsule reference](architecture/run-capsule.md). In one field, the `signature` of an
 Anthropic `thinking` block, the rules for keys without a known prefix (Cohere, Together,
 Mistral) are not applied, so such a key placed there is not detected (**experimental**).

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +10,8 @@ from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_required_capsule_member, replace_capsule_file
 from novafabric.lineage._facets import attach_column_facets, facets_from_tool_calls
 from novafabric.lineage._types import LineageEdge, default_emitter
+
+logger = logging.getLogger(__name__)
 
 #: Optional Artifact fields carried into ``artifact_ref`` (identity stays ``path``).
 _ARTIFACT_HINTS = ("name", "content_hash", "media_type")
@@ -54,6 +57,29 @@ def _json_object(line: str) -> dict[str, Any] | None:
     except (ValueError, RecursionError):  # torn, or nested past the parser's stack
         return None
     return record if isinstance(record, dict) else None
+
+
+def _source_records(text: str, name: str, run_id: str) -> list[dict[str, Any]]:
+    """The JSON objects of *text*, warning once with the count of lines that are not."""
+    records: list[dict[str, Any]] = []
+    unusable = 0
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        record = _json_object(line)
+        if record is None:
+            unusable += 1
+        else:
+            records.append(record)
+    if unusable:
+        logger.warning(
+            "lineage of run %s: %d line(s) of %s are torn or not JSON objects; "
+            "their edges are missing",
+            run_id,
+            unusable,
+            name,
+        )
+    return records
 
 
 class LineageWriter:
@@ -111,13 +137,7 @@ class LineageWriter:
         if capsule_text is None:
             return []
         edges: list[LineageEdge] = []
-        for line in capsule_text.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            record = _json_object(line)
-            if record is None:
-                continue
+        for record in _source_records(capsule_text, "assets.jsonl", self._run_id):
             asset_ref = record.get("asset_ref", "")
             registry = record.get("registry", "local")
             # A non-string ref or registry would be stringified into the node
@@ -194,13 +214,7 @@ class LineageWriter:
         if capsule_text is None:
             return []
         edges: list[LineageEdge] = []
-        for line in capsule_text.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            record = _json_object(line)
-            if record is None:
-                continue
+        for record in _source_records(capsule_text, "produced.jsonl", self._run_id):
             path = record.get("path", "")
             if not isinstance(path, str) or not path:
                 continue

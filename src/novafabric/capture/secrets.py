@@ -12,7 +12,7 @@ import logging
 import os
 import re
 import stat
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -42,7 +42,9 @@ PACK_NAME = "gitleaks-core-v0"
 # 0.7.1: no new rule; matching in serialized streams and in structures.
 # 0.8.0: `url-password`, the password of a ``scheme://user:password@host`` URL.
 # 0.8.1: no new rule; matching across terminal control sequences.
-PACK_VERSION = "0.8.1"
+# 0.9.0: `private-key` (PEM body), `jwt`, `bearer-token`, `slack-token`,
+#        `google-api-key`, `gitlab-token`, `stripe-live-key`, `url-access-token`.
+PACK_VERSION = "0.9.0"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
 # A rule that must not start inside a longer token is bounded on the left. In a
@@ -62,6 +64,15 @@ _AFTER_ESCAPE = "|".join(
 
 def _not_inside(token_class: str) -> str:
     return f"(?:(?<!{token_class})|{_AFTER_ESCAPE})"
+
+
+def _token(first: str, token_class: str, body: str) -> re.Pattern[str]:
+    """*body* bounded on the left, for a body that starts with one of *first*.
+
+    The look-ahead comes first so that the look-behinds are tried only where a token
+    could start, not at every position of a capsule.
+    """
+    return re.compile(f"(?=[{first}])" + _not_inside(token_class) + body)
 
 
 # Where control sequences were removed, a word may have been joined to the token,
@@ -117,9 +128,63 @@ _GITHUB_PAT = r"github_pat_[A-Za-z0-9_]{22,}"
 _COHERE = r"(?![0-9a-f]{40}(?![A-Za-z0-9]))[A-Za-z0-9]{40}"
 _TOGETHER = r"(?<!sha256:)(?<!outputs/)[0-9a-f]{64}"
 _MISTRAL = r"(?![0-9a-f]{32}(?![A-Za-z0-9]))[A-Za-z0-9]{32}"
+# A PEM private-key body. The BEGIN line must be followed by a header line or 16 base64
+# characters, so prose that only names the BEGIN line is not a key. The body takes
+# base64 and line breaks, raw or written, so it cannot leave the string that holds it.
+_PEM_BREAK = r"(?:\s|\\++[rnt])"
+_PEM_CHAR = r"(?:[A-Za-z0-9+/=]|\\++/)"
+# A key printed with a short prefix on every line: a timestamp, a file name (``grep -H``,
+# ``grep -Hn``), a line number (``cat -n``, ``grep -n``), a ``git diff`` ``-``, ``>``
+# quoting, a ``#``, ``//``, ``*`` or ``;`` comment or a ``|`` gutter. Each is bounded. A
+# number must be followed by a separator, so a body line is never taken for one; a file
+# name's ``:`` must not be followed by a space, so a ``Proc-Type: 4`` header is not one.
+_PEM_CLOCK = r"\d{2}:\d{2}:\d{2}(?:[.,]\d{1,9}+)?+(?:Z|[+\-]\d{2}:?+\d{2})?+"
+_PEM_STAMP = rf"\[?+(?:\d{{4}}-\d{{2}}-\d{{2}}(?:[T ]{_PEM_CLOCK})?+|{_PEM_CLOCK})\]?+"
+_PEM_PREFIX = (
+    rf"(?:{_PEM_STAMP}"
+    r"|[^\s:\"\\]{1,128}+:(?![ \t])(?:\d{1,7}+:)?+"
+    r"|\d{1,7}+(?:[:|]|-(?!-)|(?=[ \t]|\\++t))"
+    r"|//(?=[ \t]|\\++t)"
+    r"|-(?!-)|[>|#*;])"
+)
+_PEM_GAP = r"(?:" + _PEM_BREAK + r"|" + _PEM_PREFIX + r")*+"
+_PRIVATE_KEY = (
+    r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----" + _PEM_GAP +
+    r"((?:[A-Za-z][A-Za-z\-]{0,30}:[^\\\r\n\"]{0,200}+" + _PEM_BREAK + _PEM_GAP + r"){0,8}+"
+    r"[A-Za-z0-9+/]{16}+" + _PEM_CHAR + r"*+"
+    # A further line of the body; or, for a key joined onto one line, a long run or the
+    # last one before the END line -- so words after a cut-off key are not taken.
+    r"(?:(?:[ \t]|\\++t)*+(?:\r?\n|\\++[rn])" + _PEM_GAP + _PEM_CHAR + r"++"
+    r"|(?:[ \t]|\\++t)++"
+    r"(?:" + _PEM_CHAR + r"{16,}+|" + _PEM_CHAR + r"++(?=(?:[ \t]|\\++t)*+-----END ))"
+    r")*+)"
+)
+_JWT = r"eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"
+_SLACK = r"(?:xox[abeoprs]|xapp)-(?=[A-Za-z\-]{0,64}+[0-9])[A-Za-z0-9\-]{10,}"
+_GOOGLE = r"AIza[A-Za-z0-9_\-]{35}(?![A-Za-z0-9_\-])"
+_GITLAB = (
+    r"gl(?:pat|dt|rt|ptt|ft|soat|cbt|imt|oas|agent)-[A-Za-z0-9_\-]{20,}"
+    r"(?:\.[0-9a-z]{2}\.[0-9a-z]{9})?"
+)
+_STRIPE = r"(?:sk|rk)_live_[A-Za-z0-9]{16,}"
+# An opaque bearer token has no shape of its own. After an `Authorization` name any run
+# of 8 is one; anywhere else it needs 16 characters and a digit, which prose such as
+# "bearer authentication" has not.
+_TOKEN68 = r"[A-Za-z0-9._~+/\-]"
+_BEARER = (
+    r"(?=[aAbB])(?:(?i:authorization)\\{0,8}[\"']?\s{0,8}[:=,]?\s{0,8}(?:\\{0,8}[\"'])?"
+    r"(?i:bearer)[ \t]{1,8}(?=" + _TOKEN68 + r"{8})"
+    r"|" + _not_inside("[A-Za-z0-9_]") + r"(?i:bearer)[ \t]{1,8}"
+    r"(?=" + _TOKEN68 + r"{16})(?=[A-Za-z._~+/\-]{0,256}+[0-9]))"
+    r"(" + _TOKEN68 + r"{8,}+={0,2})"
+)
+_URL_ACCESS_TOKEN = (
+    r"(?:[?&#]|\\u0026)(?i:access_token)="
+    r"([^&#\s\"'\\<>\[\]{}$*][^&#\s\"'\\<>]{7,})"
+)
 
 
-# 18 key patterns — ordered from most to least specific to avoid false positives.
+# Key patterns — ordered from most to least specific to avoid false positives.
 # A rule may set ``secret_group``: only that capture group is the secret -- it is
 # what ``match_hash`` hashes and what is replaced; the rest of the match is the
 # context that anchors it and stays in the capsule. Absent means the whole match.
@@ -178,6 +243,25 @@ _RULES: list[dict[str, Any]] = [
     {"id": "github-fine-grained-pat", "severity": "critical",
      "body": re.compile(_GITHUB_PAT),
      "pattern": re.compile(_not_inside("[A-Za-z0-9_]") + _GITHUB_PAT)},
+    # Pack 0.9.0. All of these stand before the shape-only rules below: a 32-, 40- or
+    # 64-character run inside a key body or a token would be masked first, and the
+    # rule for the whole value would then no longer match what is left.
+    {"id": "private-key", "severity": "critical", "secret_group": 1,
+     "pattern": re.compile(_PRIVATE_KEY)},
+    {"id": "jwt", "severity": "high",
+     "pattern": _token("e", "[A-Za-z0-9_-]", _JWT)},
+    {"id": "slack-token", "severity": "high",
+     "pattern": _token("x", "[A-Za-z0-9]", _SLACK)},
+    {"id": "google-api-key", "severity": "high",
+     "pattern": _token("A", "[A-Za-z0-9_-]", _GOOGLE)},
+    {"id": "gitlab-token", "severity": "critical",
+     "pattern": _token("g", "[A-Za-z0-9]", _GITLAB)},
+    {"id": "stripe-live-key", "severity": "critical",
+     "pattern": _token("sr", "[A-Za-z0-9_]", _STRIPE)},
+    {"id": "bearer-token", "severity": "high", "secret_group": 1,
+     "pattern": re.compile(_BEARER)},
+    {"id": "url-access-token", "severity": "high", "secret_group": 1,
+     "pattern": re.compile(_URL_ACCESS_TOKEN)},
     # False-positive guard (pack 0.5.0, ADR-0261): a bare 40-character token that
     # is entirely lowercase hex is a SHA-1 -- a git commit id, a blob digest --
     # not a Cohere key. `git rev-parse HEAD` is an ordinary coding-agent tool
@@ -331,7 +415,7 @@ def _sha256(data: bytes) -> str:
 
 #: Rules whose match a person chose, so it can be guessed: a plain digest of it,
 #: kept in the proof or in a ``hash`` replacement, would let a reader try candidates.
-_GUESSABLE_RULES = frozenset({"url-password"})
+_GUESSABLE_RULES = frozenset({"url-password", "secret-flag-value"})
 
 
 @functools.cache
@@ -491,7 +575,8 @@ def _replacement(rule_id: str, strategy: str, matched: str) -> str:
     raise ValueError(f"unknown strategy: {strategy!r}")
 
 
-_ESCAPE_RE = re.compile(r"\\(?:u[0-9a-fA-F]{4}|[bfnrt])")
+# ``\a`` is how YAML writes the BEL that ends a terminal title sequence.
+_ESCAPE_RE = re.compile(r"\\(?:u[0-9a-fA-F]{4}|[abfnrt])")
 _LONGEST_ESCAPE = len("\\u0000")
 
 
@@ -659,7 +744,8 @@ def _sequence_matches(text: str, rules: list[dict[str, Any]]) -> list[_Match]:
         # key that took the start of ``https`` leaves ``]://``, which is no URL).
         if not any(span[2] < len(rules) for span in cluster):
             continue
-        start = cluster[0][0]
+        # A shape rule can take the letter of the escape before it (``\n``, ``\a``).
+        start = _after_escape(text, cluster[0][0])
         end = max(span[1] for span in cluster)
         # Raw matches carry len(rules): they widen a match but never name it.
         label = min((s for s in cluster if s[2] < len(rules)), key=lambda s: (s[0] - s[1], s[2]))[2]
@@ -877,6 +963,207 @@ def _redact_named(name: str, value: str, strategy_for: Callable[[str], str]) -> 
                     + value[end - offset :]
                 )
     return value
+
+
+#: Not a pack rule: it reads an argument vector, where the flag before a value says what
+#: the value is. In free text the same words are usually help output or prose.
+_FLAG_RULE: dict[str, Any] = {"id": "secret-flag-value", "severity": "high"}
+_SECRET_FLAG_RE = re.compile(
+    r"--?[A-Za-z0-9_.\-]*?(?:password|passwd|passphrase|secret|token|secret[_-]?key"
+    r"|api[_-]?key|secret[_-]?access[_-]?key)",
+    re.IGNORECASE,
+)
+#: Names that end like a secret's and are not one: switches, counts, tokenizer markers.
+_PLAIN_FLAG_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:no|max|min|num|eos|bos|pad|unk|sep|cls|mask|stop|start|end)"
+    r"(?:[_.\-]|(?=token))",
+    re.IGNORECASE,
+)
+#: ``--show-token``, ``--ask-password``: switches, so the next argument is not
+#: their value. Only names that are clearly switches: a missed secret is worse
+#: than a masked file name.
+_SWITCH_FLAG_RE = re.compile(r"--?(?:show|print|ask|prompt)[_-].*", re.IGNORECASE)
+_NEXT_FLAG_RE = re.compile(r"--.*|-[A-Za-z]?", re.DOTALL)
+#: ``sh -c``, ``bash -lc``: the next argument is a command line of its own.
+_SHELL_C_RE = re.compile(r"-[A-Za-z]{0,4}c")
+#: A flag and the gap before its value, inside a shell command line. The flag may carry
+#: quoting (``"--password"``, ``--pass"word"``), which the shell removes before the
+#: program reads it.
+_SHELL_FLAG_RE = re.compile(
+    r"(?<![^\s;&|(`])"
+    r"((?:[A-Za-z0-9_.\-]++|\$(?=[\"'])|\\?[\"']|\\(?=[A-Za-z0-9_.\-]))++)"
+    r"(=|(?:[ \t]|\\\r?\n)++)"
+)
+_FLAG_QUOTING_RE = re.compile(r"\$(?=[\"'])|[\\\"']")
+_FLAG_QUOTE_MARK_RE = re.compile(r"\\?[\"']")
+# One shell word: quoted, escaped, substituted and bare parts with nothing between them.
+# An open quote or bracket takes the rest. Every repeat is possessive, so a long line
+# cannot backtrack.
+_BACKTICKS = r"`(?:\\.|[^`\\])*+(?:`|\\?\Z)"
+_NESTED = r"\"(?:\\.|[^\"\\])*+\"|'[^']*+'|`(?:\\.|[^`\\])*+`|\\.|[^()\"'\\`]"
+_PARENS_0 = rf"(?:{_NESTED})*+"
+_PARENS_1 = rf"(?:{_NESTED}|\({_PARENS_0}\))*+"
+_PARENS_2 = rf"(?:{_NESTED}|\({_PARENS_1}\))*+"
+# ``$(...)``; nested deeper than this, or never closed, it takes the rest of the line.
+_SUBSTITUTION = rf"\$\({_PARENS_2}(?:\)|.*+)"
+_BRACED = (
+    r"\$\{(?:\"(?:\\.|[^\"\\])*+\"|'[^']*+'|\\.|\$\{[^{}]*+\}|"
+    + _SUBSTITUTION
+    + r"|[^{}\"'\\])*+(?:\}|.*+)"
+)
+_SHELL_WORD_RE = re.compile(
+    rf"(?:\"(?:{_SUBSTITUTION}|{_BRACED}|{_BACKTICKS}|\\.|[^\"\\`$]++|\$)*+(?:\"|\\?\Z)"
+    r"|'[^']*+(?:'|\Z)"
+    r"|\\\"(?:\\[^\"]|[^\"\\])*+\\\""  # \"a b\", inside a double-quoted command
+    r"|\\(?:.|\Z)"
+    rf"|{_SUBSTITUTION}|{_BRACED}|{_BACKTICKS}|\$"
+    r"|[^\s;&|()<>\"'\\`$]++)++",
+    re.DOTALL,
+)
+#: A word made of plain ``$VAR`` / ``${VAR}`` references only: the line holds no secret.
+#: A default (``${VAR:-x}``) or a command substitution can spell one out, ``'$x'`` and
+#: ``$'x'`` are literal text, and so is whatever follows a reference in the same word.
+_VARIABLE = r"\$(?:[A-Za-z_][A-Za-z0-9_]*+|\{[A-Za-z_][A-Za-z0-9_]*+\}|[0-9@*#?!$\-])"
+_SHELL_REFERENCE_RE = re.compile(rf"(?:\\?\"(?:{_VARIABLE})++\\?\"|{_VARIABLE})++")
+#: What the shell removes from a word before the program sees it.
+_SHELL_QUOTING_CHARS_RE = re.compile(r"\\?[\"']|\\\r?\n")
+#: Where a quoted stretch may open: an escape or a comment hides a quote character.
+_SHELL_OPENING_RE = re.compile(r"(?<![^\s;&|(])#[^\n]*+|\\.|[\"'`]", re.DOTALL)
+_DOUBLE_QUOTED_BODY_RE = re.compile(r"(?:\\.|[^\"\\])*+", re.DOTALL)
+_WHOLE_MARKER_RE = re.compile(r"\[REDACTED:[A-Za-z0-9:\-]+\]")
+#: Manifest keys whose list of strings is an argument vector.
+_ARGV_KEYS = frozenset({"command", "argv"})
+
+
+def _is_secret_flag(name: str) -> bool:
+    return bool(_SECRET_FLAG_RE.fullmatch(name)) and not _PLAIN_FLAG_RE.search(name)
+
+
+def _takes_the_next_word(name: str) -> bool:
+    return _is_secret_flag(name) and not _SWITCH_FLAG_RE.fullmatch(name)
+
+
+def _left_to_the_pack(flag: str, value: str) -> bool:
+    """A value already masked, or one a pack rule masks whole and so names better."""
+    if value.startswith("[REDACTED"):
+        return True
+    masked = _redact_named(flag, redact_secrets_in_text(value), lambda _id: "mask")
+    return bool(_WHOLE_MARKER_RE.fullmatch(masked))
+
+
+def _quoted_stretches(line: str) -> list[tuple[int, int]]:
+    """``(opening quote, closing quote)`` of each quoted or backtick stretch of a line."""
+    out: list[tuple[int, int]] = []
+    pos = 0
+    while (m := _SHELL_OPENING_RE.search(line, pos)) is not None:
+        pos = m.end()
+        if m.group() in ("'", "`"):
+            close = line.find(m.group(), pos)
+        elif m.group() == '"':
+            body = _DOUBLE_QUOTED_BODY_RE.match(line, pos)
+            close = body.end() if body else pos
+        else:
+            continue
+        close = len(line) if close < 0 else close
+        out.append((m.start(), close))
+        pos = close + 1
+    return out
+
+
+def _open_quote(flag: str) -> str:
+    """The quote *flag* opens and does not close, as in ``"--password=a b"``."""
+    marks = _FLAG_QUOTE_MARK_RE.findall(flag)
+    return str(marks[0]) if marks and marks.count(marks[0]) % 2 else ""
+
+
+def _mask_shell_flags(line: str, replace: Callable[[str], str]) -> str:
+    """:func:`_mask_flag_values` inside one command line, a whole shell word at a time."""
+    quoted = _quoted_stretches(line)
+    pieces: list[str] = []
+    done = 0
+    for m in _SHELL_FLAG_RE.finditer(line):
+        written, gap = m.groups()
+        flag = _FLAG_QUOTING_RE.sub("", written)
+        takes = _is_secret_flag if gap == "=" else _takes_the_next_word
+        if m.start() < done or not takes(flag):
+            continue
+        # ``"--flag=value"`` is one word that starts at the flag; its quote is kept.
+        opened = _open_quote(written) if gap == "=" else ""
+        start = m.start() if opened else m.end()
+        # Inside a quoted command the word ends where that string does.
+        at = bisect.bisect_right(quoted, (start - 1, len(line))) - 1
+        stop = quoted[at][1] if at >= 0 and start <= quoted[at][1] else len(line)
+        word = _SHELL_WORD_RE.match(line, start, stop) or _SHELL_WORD_RE.match(line, start)
+        if word is None:
+            continue
+        value = line[m.end() : word.end()].removesuffix(opened)
+        bare = _SHELL_QUOTING_CHARS_RE.sub("", value)
+        if not bare or _SHELL_REFERENCE_RE.fullmatch(value):
+            continue
+        # A marker or a next flag that holds an expansion may still spell the secret out.
+        if "$" not in bare and "`" not in bare and (
+            _WHOLE_MARKER_RE.fullmatch(bare)
+            or (gap != "=" and _NEXT_FLAG_RE.fullmatch(bare))
+            or _left_to_the_pack(flag, value)
+        ):
+            continue
+        pieces += (line[done : m.end()], replace(value), opened)
+        done = word.end()
+    return "".join(pieces) + line[done:]
+
+
+def _mask_flag_values(
+    argv: Sequence[str], strategy: str
+) -> tuple[list[str], list[tuple[str, str]]]:
+    """``(masked argv, [(secret, replacement)])`` for :func:`mask_secret_flag_values`."""
+    found: list[tuple[str, str]] = []
+
+    def replace(value: str) -> str:
+        marker = _replacement(str(_FLAG_RULE["id"]), strategy, value)
+        found.append((value, marker))
+        return marker
+
+    out: list[str] = []
+    previous = ""
+    for arg in argv:
+        name, separator, inline = arg.partition("=")
+        if (
+            _takes_the_next_word(previous)
+            and arg
+            and not _NEXT_FLAG_RE.fullmatch(arg)
+            and not _left_to_the_pack(previous, arg)
+        ):
+            out.append(replace(arg))
+        elif separator and inline and _is_secret_flag(name):
+            keep = _left_to_the_pack(name, inline)
+            out.append(arg if keep else f"{name}={replace(inline)}")
+        elif _SHELL_C_RE.fullmatch(previous):
+            out.append(_mask_shell_flags(arg, replace))
+        else:
+            out.append(arg)
+        previous = arg
+    return out, found
+
+
+def mask_secret_flag_values(argv: Sequence[str]) -> list[str]:
+    """*argv* with the value of every ``--password``/``--token``/``--api-key`` style
+    flag masked, for a copy that is recorded -- never for the command that is run.
+
+    A value the pack masks whole is left as it is, for the pack to mask and name.
+    """
+    return _mask_flag_values(argv, "mask")[0]
+
+
+def redact_record_line(line: str) -> str:
+    """One serialized capsule record with every rule match masked, as finalisation does.
+
+    For a writer whose capsule nothing scans afterwards (the standalone proxies).
+    """
+    originals: dict[str, str] = {}
+    line = redact_secrets_in_text(_shield_line(line, originals))
+    for mark, signature in originals.items():
+        line = line.replace(mark, signature)
+    return line
 
 
 def redact_secrets_in_text(text: str, strategy: str = "mask") -> str:
@@ -1625,8 +1912,32 @@ class SecretScannerV0:
         """
         import yaml
 
+        flagged: list[tuple[str, str]] = []
+        strategy = self._strategy_for(str(_FLAG_RULE["id"]))
+
+        def _mask_argv(value: Any, key: Any = None) -> Any:
+            if isinstance(value, dict):
+                return {k: _mask_argv(v, k) for k, v in value.items()}
+            if not isinstance(value, list):
+                return value
+            if key in _ARGV_KEYS and all(isinstance(v, str) for v in value):
+                masked, found = _mask_flag_values(value, strategy)
+                flagged.extend(found)
+                return masked
+            return [_mask_argv(v) for v in value]
+
+        # Before anything is hashed: a password is guessable, so a digest of the
+        # manifest that still held it would let a reader test candidates.
+        manifest = _mask_argv(manifest)
         before = yaml.dump(manifest, allow_unicode=True)
         findings = self._text_findings(before, "capsule-yaml", "capsule.yaml")
+        at = 0
+        for secret, marker in flagged:
+            at = max(before.find(marker, at), 0)
+            findings.append(self._finding(
+                _FLAG_RULE, "capsule-yaml", "capsule.yaml", at, secret, strategy
+            ))
+            at += len(marker)
 
         def _walk(value: Any, name: Any = None) -> Any:
             if isinstance(value, str):

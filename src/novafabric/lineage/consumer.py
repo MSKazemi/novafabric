@@ -14,11 +14,14 @@ and flushes accumulated edges into it via ``bulk_insert_edges`` on a
 size-or-time trigger (``flush_batch_size`` / ``flush_interval_s``) — the
 maintainers' lineage benchmark found the
 10K-edges/second write-throughput gate needs batches of ≥ ~2,000 edges, well
-above a single small NATS fetch. A flush failure is logged and the buffered
-edges for that flush are dropped (not redelivered — the NATS messages that
-produced them are already acked, matching this module's existing "extraction
-is best-effort" resilience style; lineage is derived, non-authoritative data,
-not the evidence chain itself).
+above a single small NATS fetch.
+
+A message whose event yields an edge is acked only after the flush that writes
+that edge. After a failed flush each message is written alone; one that fails for any
+reason but its own data is left unacked and JetStream redelivers it after
+``ack_wait``; a stopped consumer's unflushed messages are redelivered too.
+Delivery is at-least-once: a crash between the write and the ack writes an edge
+twice.
 
 SCALE-ADR-001 dedup: at-least-once JetStream delivery is compensated for on
 two levels — server-side, the stream this consumer creates carries an
@@ -69,8 +72,17 @@ _NODE_KINDS_BY_EDGE_TYPE: dict[str, tuple[str, str]] = {
 }
 
 
+#: JetStream's own ``max_ack_pending`` default: assumed when the server will not say.
+_DEFAULT_MAX_ACK_PENDING = 1000
+#: Shortest ``ack_wait`` given to a consumer this class creates.
+_MIN_ACK_WAIT_S = 60.0
+
 #: Pause after a failed NATS fetch, so a down broker is not a busy loop.
 _FETCH_ERROR_BACKOFF_S = 1.0
+
+
+class EdgeDataError(ValueError):
+    """The rows cannot be built from these edges, so no retry will ever write them."""
 
 
 class LineageConsumer:
@@ -102,6 +114,8 @@ class LineageConsumer:
         self._edge_handlers: dict[str, Callable[..., Any]] = {}
         #: Events skipped because they were not objects or lacked a required id.
         self.malformed_events = 0
+        #: Messages acked without being written because their rows cannot be built.
+        self.poison_messages = 0
         # Persists across run_once() calls (i.e. across NATS fetch batches)
         # for the consumer's lifetime — see SCALE-ADR-001 dedup note above.
         self._dedup_cache_size = dedup_cache_size
@@ -158,12 +172,24 @@ class LineageConsumer:
 
         # The flush writes these into string columns: one non-string endpoint
         # fails the whole COPY and drops every buffered edge. Refuse the event.
+        # A string that cannot be encoded as UTF-8 (a lone surrogate such as "\ud800"
+        # passes json.loads) fails the Parquet build the same way, and the whole batch
+        # would be redelivered for ever.
         for edge in edges:
-            for key in ("src", "dst"):
-                if not isinstance(edge[key], str):
+            for key in ("src", "dst", "source_event_id"):
+                value = edge[key]
+                if key == "source_event_id" and value is None:
+                    continue
+                if not isinstance(value, str):
                     raise ValueError(
-                        f"{event_type} {key} is {type(edge[key]).__name__}, not a string"
+                        f"{event_type} {key} is {type(value).__name__}, not a string"
                     )
+                try:
+                    value.encode("utf-8")
+                except UnicodeEncodeError:
+                    raise ValueError(
+                        f"{event_type} {key} is not text that can be stored (UTF-8)"
+                    ) from None
         return edges
 
     async def run_once(
@@ -243,9 +269,12 @@ class LineageConsumer:
         ``bulk_insert_edges`` when either ``flush_batch_size`` edges have
         accumulated or ``flush_interval_s`` seconds have elapsed since the
         last flush — see the module docstring for why this is a
-        size-or-time trigger rather than one-flush-per-NATS-fetch, and why a
-        flush failure drops that flush's edges rather than blocking or
-        crashing the loop.
+        size-or-time trigger rather than one-flush-per-NATS-fetch. A message is
+        acked after the flush that writes its edges; a flush failure is logged,
+        leaves what still cannot be written unacked for redelivery (see
+        :class:`EdgeDataError`) and never crashes the loop.
+        A flush also happens when the unacked messages reach the consumer's
+        ``max_ack_pending``, past which the server delivers nothing more.
 
         Args:
             subject:          NATS subject pattern to subscribe to.
@@ -306,7 +335,27 @@ class LineageConsumer:
                 duplicate_window=timedelta(seconds=self.duplicate_window_s),
             )
 
-        sub = await js.pull_subscribe(subject, "novafabric-lineage-consumer")
+        # Acks are held until the flush, so a new consumer is allowed a whole
+        # batch unacked. An existing consumer keeps the limits it was made with.
+        options: dict[str, Any] = {}
+        try:
+            from nats.js.api import ConsumerConfig
+        except ImportError:
+            pass
+        else:
+            options["config"] = ConsumerConfig(
+                ack_wait=max(_MIN_ACK_WAIT_S, 4 * flush_interval_s),
+                max_ack_pending=max(_DEFAULT_MAX_ACK_PENDING, 2 * flush_batch_size),
+            )
+        sub = await js.pull_subscribe(subject, "novafabric-lineage-consumer", **options)
+        max_unacked = _DEFAULT_MAX_ACK_PENDING
+        try:
+            limit = (await sub.consumer_info()).config.max_ack_pending
+        except Exception as exc:  # noqa: BLE001 — the server's default is assumed
+            logger.debug("consumer info unavailable: %s", exc)
+        else:
+            if isinstance(limit, int) and limit > 0:
+                max_unacked = limit
         logger.info(
             "NATS JetStream pull consumer started: subject=%s batch=%d "
             "flush_batch_size=%d flush_interval_s=%.0f",
@@ -317,22 +366,77 @@ class LineageConsumer:
         )
 
         pending_edges: list[dict[str, Any]] = []
+        #: Messages waiting for the flush, the edges each one carries, and its event id.
+        unacked: list[Any] = []
+        unacked_edges: list[list[dict[str, Any]]] = []
+        unacked_ids: list[str | None] = []
+        unflushed_ids: set[str] = set()
         last_flush = time.monotonic()
 
-        def _flush() -> None:
-            nonlocal pending_edges, last_flush
+        def _isolate() -> tuple[list[Any], list[str]]:
+            """After a failed flush: write each message alone. ``(messages to ack, written ids)``.
+
+            A message that writes is acked. One whose rows cannot be built
+            (:class:`EdgeDataError`) would fail for ever: it is acked and counted. Any
+            other failure leaves its message for redelivery, because the store may have
+            come back or gone away between two writes. A message with no edges is a second
+            delivery of one waiting here: it is left too, and handled when it comes again.
+            """
+            acks: list[Any] = []
+            written_ids: list[str] = []
+            for msg, edges, event_id in zip(unacked, unacked_edges, unacked_ids):
+                if not edges:
+                    continue
+                try:
+                    self.bulk_insert_edges(edges, kuzu_conn)
+                except EdgeDataError as exc:
+                    self.poison_messages += 1
+                    logger.error(
+                        "lineage event %r cannot be written: acked without its edges "
+                        "(poison message): %s",
+                        event_id,
+                        exc,
+                    )
+                except Exception as exc:  # noqa: BLE001 — never crash the loop
+                    logger.warning("lineage message failed alone: %s", exc)
+                    continue
+                else:
+                    if event_id is not None:
+                        written_ids.append(event_id)
+                acks.append(msg)
+            return acks, written_ids
+
+        async def _flush() -> None:
+            nonlocal pending_edges, unacked, unacked_edges, unacked_ids, last_flush
+            written = True
+            isolated: list[Any] = []
             if pending_edges:
                 try:
                     self.bulk_insert_edges(pending_edges, kuzu_conn)
-                except Exception as exc:  # noqa: BLE001 — lineage is derived, non-authoritative
+                except Exception as exc:  # noqa: BLE001 — never crash the loop
+                    written = False
                     logger.error(
-                        "bulk_insert_edges flush failed; dropping %d buffered edges "
-                        "(source NATS messages already acked): %s",
+                        "bulk_insert_edges flush failed; %d edges not written, their "
+                        "%d NATS messages left unacked for redelivery: %s",
                         len(pending_edges),
+                        len(unacked),
                         exc,
                     )
+                    isolated, ok_ids = _isolate()
+                    # Or the redelivery would be dropped as a duplicate.
+                    for event_id in unflushed_ids:
+                        self._seen_event_ids.pop(event_id, None)
+                    for event_id in ok_ids:  # written alone: a redelivery is a duplicate
+                        self._seen_event_ids[event_id] = None
+            acks = unacked if written else isolated
             pending_edges = []
+            unacked = []
+            unacked_edges = []
+            unacked_ids = []
+            unflushed_ids.clear()
             last_flush = time.monotonic()
+            for msg in acks:
+                await msg.ack()
 
         while True:
             try:
@@ -342,7 +446,7 @@ class LineageConsumer:
                 # the time-based flush trigger so edges don't sit unflushed
                 # indefinitely during a quiet period.
                 if time.monotonic() - last_flush >= flush_interval_s:
-                    _flush()
+                    await _flush()
                 continue
             except Exception as exc:
                 logger.warning(
@@ -352,35 +456,42 @@ class LineageConsumer:
                 await asyncio.sleep(_FETCH_ERROR_BACKOFF_S)
                 continue
 
-            events: list[dict[str, Any]] = []
-            raw_msgs = []
+            found = 0
             for msg in msgs:
                 try:
                     event = json.loads(msg.data)
-                    events.append(event)
-                    raw_msgs.append(msg)
-                except (json.JSONDecodeError, ValueError) as exc:
+                except (ValueError, RecursionError) as exc:  # too deeply nested to parse
                     logger.warning("Skipping malformed NATS message: %s", exc)
                     await msg.ack()
-
-            if events:
-                edges = await self.run_once(events)
-                pending_edges.extend(edges)
-                logger.debug(
-                    "NATS batch: %d events → %d edges (%d pending flush)",
-                    len(events),
-                    len(edges),
-                    len(pending_edges),
-                )
-
-            for msg in raw_msgs:
-                await msg.ack()
+                    continue
+                event_id = event.get("event_id") if isinstance(event, dict) else None
+                if not isinstance(event_id, str):
+                    event_id = None
+                edges = await self.run_once([event])
+                if edges:
+                    pending_edges.extend(edges)
+                    found += len(edges)
+                    if event_id is not None:
+                        unflushed_ids.add(event_id)
+                elif event_id not in unflushed_ids:
+                    await msg.ack()  # nothing of it is waiting to be written
+                    continue
+                unacked.append(msg)
+                unacked_edges.append(edges)
+                unacked_ids.append(event_id)
+            logger.debug(
+                "NATS batch: %d messages → %d edges (%d pending flush)",
+                len(msgs),
+                found,
+                len(pending_edges),
+            )
 
             if (
                 len(pending_edges) >= flush_batch_size
+                or len(unacked) >= max_unacked
                 or time.monotonic() - last_flush >= flush_interval_s
             ):
-                _flush()
+                await _flush()
 
     def bulk_insert_edges(
         self,
@@ -418,6 +529,7 @@ class LineageConsumer:
 
         Raises:
             ImportError: if pyarrow is not installed.
+            EdgeDataError: if the rows cannot be built from *edges*.
         """
         if not edges:
             return 0
@@ -440,30 +552,34 @@ class LineageConsumer:
             "FROM LineageNode TO LineageNode, edge_type STRING, event_id STRING)"
         )
 
-        node_kinds: dict[str, str] = {}
-        for e in edges:
-            src_kind, dst_kind = _NODE_KINDS_BY_EDGE_TYPE.get(
-                e["edge_type"], ("unknown", "unknown")
-            )
-            node_kinds.setdefault(e["src"], src_kind)
-            node_kinds.setdefault(e["dst"], dst_kind)
+        # Only here: the same exception types from the store say nothing about the data.
+        try:
+            node_kinds: dict[str, str] = {}
+            for e in edges:
+                src_kind, dst_kind = _NODE_KINDS_BY_EDGE_TYPE.get(
+                    e["edge_type"], ("unknown", "unknown")
+                )
+                node_kinds.setdefault(e["src"], src_kind)
+                node_kinds.setdefault(e["dst"], dst_kind)
 
-        node_table = pa.table(
-            {
-                "id": pa.array(list(node_kinds.keys()), type=pa.string()),
-                "kind": pa.array(list(node_kinds.values()), type=pa.string()),
-            }
-        )
-        edge_table = pa.table(
-            {
-                "src_run_id": pa.array([e["src"] for e in edges], type=pa.string()),
-                "dst_run_id": pa.array([e["dst"] for e in edges], type=pa.string()),
-                "edge_type": pa.array([e["edge_type"] for e in edges], type=pa.string()),
-                "event_id": pa.array(
-                    [e.get("source_event_id") or "" for e in edges], type=pa.string()
-                ),
-            }
-        )
+            node_table = pa.table(
+                {
+                    "id": pa.array(list(node_kinds.keys()), type=pa.string()),
+                    "kind": pa.array(list(node_kinds.values()), type=pa.string()),
+                }
+            )
+            edge_table = pa.table(
+                {
+                    "src_run_id": pa.array([e["src"] for e in edges], type=pa.string()),
+                    "dst_run_id": pa.array([e["dst"] for e in edges], type=pa.string()),
+                    "edge_type": pa.array([e["edge_type"] for e in edges], type=pa.string()),
+                    "event_id": pa.array(
+                        [e.get("source_event_id") or "" for e in edges], type=pa.string()
+                    ),
+                }
+            )
+        except (ValueError, TypeError) as exc:  # UnicodeError and Arrow's included
+            raise EdgeDataError(f"edge rows cannot be built: {exc}") from exc
 
         node_parquet_path: str | None = None
         edge_parquet_path: str | None = None

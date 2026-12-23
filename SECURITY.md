@@ -451,9 +451,10 @@ the seal like every other capture file (its message content is exported only
 with `--capture-content`, through that path's own redaction first). Files that
 other commands add to a capsule after capture are not covered by its seal; see
 [docs/architecture/run-capsule.md](docs/architecture/run-capsule.md). It does **not**
-prove that a capsule holds no secret: formats with no rule (PEM private keys,
-JWTs, passwords outside a `user:password@` URL, Slack/Stripe/Google/Azure keys,
-an AWS secret key with no key name next to it, personal data) pass through. The
+prove that a capsule holds no secret: formats with no rule (`password=…`
+assignments and other passwords outside a `user:password@` URL or a recorded
+command's secret flag, Azure keys, an AWS secret key with no key name next to it,
+personal data) pass through. The
 full list is in
 [docs/architecture/run-capsule.md](docs/architecture/run-capsule.md#what-the-scanner-detects-and-what-it-does-not).
 A secret in a format the pack *claims* to detect that survives into a finished

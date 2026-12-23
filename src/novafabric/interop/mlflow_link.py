@@ -117,15 +117,14 @@ class LinkCheck(BaseModel):
 
 def _capsule_identity(capsule_dir: Path) -> tuple[str, str, Literal["absent", "valid"]]:
     """``(capsule run id, digest, seal status)``; refuses a broken or unreadable capsule."""
-    from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
-        capsule_seal_status,
-    )
+    from novafabric.compliance.export._seal_guard import seal_verdict  # noqa: PLC0415
+    from novafabric.trust.novaseal.capsule_verify import seal_status_of  # noqa: PLC0415
 
     try:
         manifest = read_capsule_manifest(capsule_dir, operation="mlflow-link")
         if manifest is None:
             raise MlflowLinkError(f"{capsule_dir} is not a capsule: no manifest")
-        seal = capsule_seal_status(capsule_dir)
+        seal = seal_status_of(seal_verdict(capsule_dir))
         if seal == "invalid":
             raise MlflowLinkError("the capsule seal does not verify; not linking it")
         digest = capsule_root(capsule_dir, exclude=lambda p: p.name in _ANNOTATION_FILES)

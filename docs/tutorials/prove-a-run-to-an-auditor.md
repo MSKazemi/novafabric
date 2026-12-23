@@ -230,7 +230,7 @@ socket) in the replayed Python process or a Python child is seen only as a netwo
 connection: past loopback it fails a strict replay (`unserved_network`), to loopback it is
 only counted. Only IPv4/IPv6
 `connect` calls on Python sockets are seen: connections native code opens itself (`grpcio`),
-Unix sockets, UDP sent without `connect` and DNS lookups are not, so a zero count does not
+Unix sockets (named as a gap) and DNS lookups are not, so a zero count does not
 show that nothing reached the network. `--hermetic` (experimental, Linux) runs the replay
 without network access. A non-Python child process is not observed: the replay reports it in
 `child_processes_unobserved`, and `--hermetic` contains it.

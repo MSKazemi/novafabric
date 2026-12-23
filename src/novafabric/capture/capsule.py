@@ -187,8 +187,12 @@ class CapsuleWriter:
             raise RuntimeError("CapsuleWriter not opened; call open() first")
         return self._dir
 
+    def _serialize(self, record: dict) -> str:  # type: ignore[type-arg]
+        """The JSONL line stored for *record*; a subclass may rewrite it."""
+        return _dumps(record)
+
     def _append(self, filename: str, record: dict) -> None:  # type: ignore[type-arg]
-        line = _dumps(record)
+        line = self._serialize(record)
         with self._lock as held:
             if not held:
                 raise CaptureBusy("the capsule was busy; the record was not written")

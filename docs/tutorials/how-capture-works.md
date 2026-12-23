@@ -93,8 +93,8 @@ multiple agents, streaming — and can't afford to freeze at each one.
 | Used by | older SDKs, simple tools | async agents and tools (the OpenAI and Anthropic SDKs use `httpx`, covered below) |
 
 Both do the same job. NovaFabric captures both — and, because it also hooks the
-lower-level libraries described below, it captures calls that never touch either of
-these two by name.
+lower-level libraries described below, it can also capture calls made through other
+client libraries built on them.
 
 ---
 
@@ -133,7 +133,7 @@ requests.Session.send = _nova_send
 ```
 
 The agent calls `requests.post(...)` as usual. It gets back a normal response.
-It has no idea its call was intercepted. Everything is captured automatically, and
+It has no idea its call was intercepted. The call is recorded automatically, and
 the patches are removed once the run finishes.
 
 The same pattern applies across the wire-level surface NovaFabric ships hooks for:

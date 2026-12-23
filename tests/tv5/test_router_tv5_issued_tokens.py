@@ -9,6 +9,7 @@ tokens (ADR-0252) and lets the scope table decide (ADR-0228).
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -120,5 +121,5 @@ def test_standalone_router_refuses_a_scopeless_record(tmp_path: Path, home: Path
     for rec in records:
         if rec.get("label") == "weird":
             rec["scope"] = "nonsense"
-    token_store.__dict__["_write_all"](token_store.tokens_path(), records)
+    token_store.__dict__["_write_lines"](token_store.tokens_path(), [json.dumps(r) for r in records])
     assert c.get("/api/tv5/live", headers={"authorization": f"Bearer {secret}"}).status_code == 403

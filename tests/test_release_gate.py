@@ -23,6 +23,9 @@ from __future__ import annotations
 
 import base64
 import importlib.util
+import os
+import shutil
+import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -706,3 +709,148 @@ def test_a_publisher_cannot_ask_for_less_than_the_full_gate(name: str) -> None:
 def test_only_the_image_scan_from_a_branch_publishes_nothing() -> None:
     gate_job = _workflow("release-image.yml")["jobs"]["ci-green"]
     assert gate_job["with"] == {"publishes": "${{ startsWith(github.ref, 'refs/tags/v') }}"}
+
+
+# ============================ jobs of a run ==========================================
+
+
+def test_a_failed_job_is_not_hidden_by_a_green_job_of_the_same_name() -> None:
+    api = Api()
+    rid = 100 + ENFORCED.index("ci")
+    first = api.jobs[rid][0]
+    api.jobs[rid].insert(0, {**first, "conclusion": "failure"})
+    result = gate_on(api)
+    assert result.state == "fail" and f"{first['name']!r} concluded 'failure'" in result.message
+
+
+def test_a_job_that_has_not_completed_does_not_pass_on_its_conclusion() -> None:
+    api = Api()
+    api.jobs[100 + ENFORCED.index("ci")][0]["status"] = "in_progress"
+    result = gate_on(api)
+    assert result.state == "fail" and "is 'in_progress'" in result.message
+
+
+# ============================ publish deadline =======================================
+# "Re-run failed jobs" keeps the passed gate job, so the gate's freshness rule is not asked
+# again. The gate records until when its pass may be published from, and every publishing
+# job refuses after that.
+
+ALLOWANCE = timedelta(hours=3)
+DEADLINE_ENV = "${{ needs.ci-green.outputs.publish-before }}"
+
+
+def test_a_pass_may_be_published_from_while_its_oldest_evidence_is_fresh() -> None:
+    api = Api()
+    oldest = NOW - timedelta(hours=10)
+    api.runs["pip-audit"] = [run("pip-audit", created=oldest)]
+    result = gate_on(api)
+    assert result.state == "pass"
+    assert result.publish_before == oldest + timedelta(hours=24)
+
+
+def test_a_pass_on_nearly_stale_evidence_still_leaves_the_pipeline_time_to_finish() -> None:
+    api = Api()
+    api.runs["pip-audit"] = [run("pip-audit", created=NOW - timedelta(hours=23, minutes=59))]
+    result = gate_on(api)
+    assert result.state == "pass"
+    assert result.publish_before == NOW + ALLOWANCE
+
+
+def test_a_failed_gate_records_no_deadline() -> None:
+    api = Api()
+    api.runs["npm-audit"] = []
+    assert gate_on(api, grace=0).publish_before is None
+
+
+def test_the_cli_writes_the_deadline_only_when_the_gate_passes(
+    cli: Api, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    output = tmp_path / "github_output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    args = _dispatch(monkeypatch, f"refs/tags/{TAG}")
+    cli.runs["pip-audit"] = [run("pip-audit", created=NOW - timedelta(hours=10))]
+    assert gate.main(args) == 0
+    expected = int((NOW + timedelta(hours=14)).timestamp())
+    assert output.read_text(encoding="utf-8") == f"publish-before={expected}\n"
+    output.unlink()
+    cli.runs["npm-audit"] = []
+    assert gate.main(args) == 1
+    assert not output.exists()
+
+
+def test_the_reusable_gate_hands_the_deadline_to_its_caller() -> None:
+    called = _triggers("require-green-ci.yml")["workflow_call"]
+    assert called["outputs"]["publish-before"]["value"] == (
+        "${{ jobs.ci-green.outputs.publish-before }}"
+    )
+    (job,) = _workflow("require-green-ci.yml")["jobs"].values()
+    assert job["outputs"] == {"publish-before": "${{ steps.gate.outputs.publish-before }}"}
+    assert job["steps"][-1]["id"] == "gate"
+
+
+#: (workflow, job, what in a step's `uses` or `run` publishes)
+PUBLISHERS = (
+    ("release.yml", "github-release", ("gh release create", "gh release upload")),
+    ("publish-pypi.yml", "publish", ("pypa/gh-action-pypi-publish",)),
+    ("publish-chart.yml", "chart", ("helm registry login", "helm push", "cosign sign")),
+    (
+        "release-image.yml",
+        "image",
+        ("docker/login-action", "release_image.py promote", "release_image.py tag"),
+    ),
+)
+
+
+def _deadline_step(workflow: str, job: str) -> tuple[int, dict[str, Any]]:
+    steps = _workflow(workflow)["jobs"][job]["steps"]
+    found = [(i, s) for i, s in enumerate(steps) if "PUBLISH_BEFORE" in (s.get("env") or {})]
+    assert len(found) == 1, f"{workflow}::{job} needs exactly one publish deadline step"
+    return found[0]
+
+
+@pytest.mark.parametrize(("workflow", "job", "markers"), PUBLISHERS)
+def test_every_publishing_job_checks_the_deadline_before_it_publishes(
+    workflow: str, job: str, markers: tuple[str, ...]
+) -> None:
+    definition = _workflow(workflow)["jobs"][job]
+    needs = definition["needs"]
+    assert "ci-green" in ([needs] if isinstance(needs, str) else needs)
+    index, step = _deadline_step(workflow, job)
+    assert step["env"]["PUBLISH_BEFORE"] == DEADLINE_ENV
+    assert "continue-on-error" not in step
+    # Only the image job has a publish-nothing mode, which has no deadline to check.
+    tag_only = "startsWith(github.ref, 'refs/tags/v')"
+    assert step.get("if") == (tag_only if workflow == "release-image.yml" else None)
+    publishing = [
+        i
+        for i, s in enumerate(definition["steps"])
+        if any(m in f"{s.get('uses', '')}\n{s.get('run', '')}" for m in markers)
+    ]
+    assert publishing and index < min(publishing)
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize(("workflow", "job", "markers"), PUBLISHERS)
+@pytest.mark.parametrize(
+    ("deadline", "allowed"),
+    [
+        ("4102444800", True),  # 2100
+        ("1000000000", False),  # 2001
+        ("", False),
+        ("soon", False),
+        ("4102444800 -o 1", False),
+    ],
+)
+def test_the_deadline_step_publishes_only_before_a_recorded_deadline(
+    workflow: str, job: str, markers: tuple[str, ...], deadline: str, allowed: bool
+) -> None:
+    _, step = _deadline_step(workflow, job)
+    done = subprocess.run(  # noqa: S603 - the committed workflow step, fixed shell
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],  # noqa: S607
+        env={"PATH": os.environ["PATH"], "PUBLISH_BEFORE": deadline},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert (done.returncode == 0) is allowed, done.stdout + done.stderr

@@ -246,3 +246,19 @@ class TestEvalCompareEndpoint:
             json={"baseline_json": baseline, "candidate_json": candidate},
         )
         assert r.status_code == 401
+
+
+def test_lineage_import_of_invalid_lineage_is_not_ok(
+    client: TestClient, capsule_dir: Path
+) -> None:
+    """Invalid input was answered ``ok: true`` with the capsule counted as skipped."""
+    cap = _make_capsule(capsule_dir, "01BADLINEAGE")
+    (cap / "lineage.jsonl").write_text("not-json\n")
+
+    r = client.post("/api/lineage/import", headers=AUTH_HEADERS, json={"capsule_path": str(cap)})
+
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is False
+    assert body["invalid_runs"] == ["01BADLINEAGE"]
+    assert (body["imported"], body["skipped"]) == (0, 1)

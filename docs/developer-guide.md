@@ -1072,8 +1072,8 @@ profile loads, with a `ProfileValidationError` that lists the known ones, so a t
 a control silently uncovered. A control must list at least one requirement, and at least one
 must be required (the default): a control with no requirements, or whose requirements are all
 `required: false`, is refused. (A control built that way in Python is scored `missing` when
-none of its evidence is found.) `weight` must be a finite number greater than 0. `tool_calls` needs a non-empty `tool-calls.jsonl`: every capture creates
-that file, empty, so its existence alone is not evidence. Note that `tool_permissions` and
+none of its evidence is found.) `weight` must be a finite number greater than 0. A stream-backed type needs at least one record (a non-empty JSON object
+line) in its file: size alone is not evidence, and every capture creates `tool-calls.jsonl` empty. Note that `tool_permissions` and
 `policy_events` read `tool-permission-events.jsonl`, which `nova capture` does not write
 today. Which files count also depends on the capsule's seal (see
 [`nova audit map`](cli-reference.md#nova-audit-map)). When no scanned capsule carries that file, those requirements are listed under

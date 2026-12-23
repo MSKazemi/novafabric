@@ -22,10 +22,11 @@ from datetime import date
 from pathlib import Path
 from typing import IO, Any
 
+from novafabric.compliance.export._seal_guard import seal_verdict
 from novafabric.kg.capsule_ingest import capsule_event_files, ingest_capsule_dir
 from novafabric.kg.pipeline import KGIngestionPipeline
 from novafabric.kg.store import LOCKED_MESSAGE, KGStore
-from novafabric.trust.novaseal.capsule_verify import capsule_seal_verdict, seal_status_of
+from novafabric.trust.novaseal.capsule_verify import seal_status_of
 
 #: How long a worker whose parent closed stdin may take to finish before it exits
 #: on its own, so a server that died abruptly leaves no process behind.
@@ -40,7 +41,7 @@ def _ingest_dir(pipeline: KGIngestionPipeline, target: Path) -> dict[str, Any]:
     # The seal, not a flag — and a seal that does not name the streams about to be
     # read cannot vouch for them (a stream added after sealing, or a seal made
     # before evidence digests), so it is not "valid" for this ingest.
-    verdict = capsule_seal_verdict(target, must_cover=capsule_event_files(target))
+    verdict = seal_verdict(target, capsule_event_files(target))
     seal = seal_status_of(verdict)
     result = ingest_capsule_dir(
         pipeline, target,

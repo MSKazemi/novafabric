@@ -230,6 +230,22 @@ jobs:
       # Every step below that can write to a production registry runs only on a v*
       # tag ref; any other run (a manual dispatch from a branch) ends here, scan-only.
 
+      - name: Refuse to publish on an expired gate pass
+        # "Re-run failed jobs" keeps the passed gate job and asks nothing again, so the
+        # publishing job checks the deadline the gate recorded (docs/release-process.md).
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          PUBLISH_BEFORE: ${{ needs.ci-green.outputs.publish-before }}
+        run: |
+          if ! [[ "$PUBLISH_BEFORE" =~ ^[0-9]{1,12}$ ]]; then
+            echo "::error::the release gate recorded no publish deadline" >&2
+            exit 1
+          fi
+          if (( $(date +%s) > PUBLISH_BEFORE )); then
+            echo "::error::the release gate's pass has expired: its checks are stale. See 'If the gate refuses' in docs/release-process.md" >&2
+            exit 1
+          fi
+
       - name: Log in to GHCR
         if: startsWith(github.ref, 'refs/tags/v')
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0

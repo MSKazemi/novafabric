@@ -16,6 +16,10 @@ on:
         description: "false only for a run that publishes nothing: then only ci.yml is required"
         type: boolean
         default: true
+    outputs:
+      publish-before:
+        description: "Unix time after which no job may publish on this pass (empty when nothing is published)"
+        value: ${{ jobs.ci-green.outputs.publish-before }}
 
 permissions:
   contents: read
@@ -29,6 +33,8 @@ jobs:
     # this cap only bounds a hung runner. A check whose run on main is still
     # going when the tag is pushed is waited for.
     timeout-minutes: 110
+    outputs:
+      publish-before: ${{ steps.gate.outputs.publish-before }}
     permissions:
       actions: read
       contents: read
@@ -42,6 +48,7 @@ jobs:
           persist-credentials: false
 
       - name: Require every mandatory release check on this commit
+        id: gate
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PUBLISHES: ${{ inputs.publishes }}

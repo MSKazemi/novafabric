@@ -158,7 +158,7 @@ describe('the command palette search', () => {
 
   it('is rebuilt by the app each time the palette opens', () => {
     expect(src('components/dashboard/DashboardApp.tsx')).toMatch(
-      /createPaletteSearch\(handleOpenRun, handleTabChange\),\s*\[showPalette,/,
+      /createPaletteSearch\(handleOpenRun, handleOpenEntity\),\s*\[showPalette,/,
     );
   });
 });

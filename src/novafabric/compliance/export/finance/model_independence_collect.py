@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
 
@@ -185,7 +186,12 @@ def _envelope_subject(envelope: bytes, payload_type: str) -> tuple[str | None, s
 
 
 def collect_seal_record(
-    capsule_id: str, *, data_dir: Path, policy_db: Path, capsule_dir: Path | None = None
+    capsule_id: str,
+    *,
+    data_dir: Path,
+    policy_db: Path,
+    capsule_dir: Path | None = None,
+    fallback_dirs: Sequence[Path] = (),
 ) -> MakerCheckerRecord | None:
     """Read the DSSE maker-checker bundle for ``capsule_id`` and its ``verify_sod`` outcome.
 
@@ -208,7 +214,7 @@ def collect_seal_record(
     from novafabric.promote.predicates import APPROVAL_PAYLOAD_TYPE, PROPOSAL_PAYLOAD_TYPE
     from novafabric.promote.verifier import governing_proposal, verify_sod
 
-    bundle_store = PromoteBundleStore(data_dir)
+    bundle_store = PromoteBundleStore(data_dir, fallback_dirs=fallback_dirs)
     proposals = bundle_store.list_proposals(capsule_id)
     has_bypass = bool(bundle_store.list_bypasses(capsule_id))
     if not proposals and not has_bypass:

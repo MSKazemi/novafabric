@@ -309,12 +309,14 @@ def replay_cmd(
     servers, are observed too); a child that is not Python is counted
     unobserved (replay_contract.child_processes_unobserved) and the network
     count is then a lower bound (network_observation_coverage: partial).
-    Counted: only IPv4/IPv6 connect() calls on Python sockets.
+    Counted: IPv4/IPv6 connect() calls on Python sockets, and IPv4/IPv6
+    datagrams sent with sendto/sendmsg (also on a direct _socket; once per
+    socket and destination).
     Not counted: connections native code opens itself (grpcio, uvloop TCP),
-    Unix sockets, UDP sent without connect, direct _socket use and DNS
-    lookups. A command that is not Python is not observed itself (only the
-    Python processes it starts with the replay's environment report in). A
-    zero count never shows that nothing reached the network.
+    Unix sockets (named as a gap, coverage partial) and DNS lookups. A
+    command that is not Python is not observed itself (only the Python
+    processes it starts with the replay's environment report in). A zero
+    count never shows that nothing reached the network.
     --hermetic blocks the network instead (experimental, Linux).
     A mocked replay also reports a fidelity verdict (experimental, ADR-0321):
     faithful, diverged, failed or not_compared, against the recorded exit
@@ -659,8 +661,7 @@ def replay_cmd(
         if contract.get("network_observation_coverage") == "partial":
             gaps = contract.get("network_observation_gaps") or []
             why = (
-                f"native transport {', '.join(str(g) for g in gaps)} was loaded and its "
-                "connections are not observed"
+                f"{_gap_words(gaps)} and its connections are not observed"
                 if gaps
                 else "live calls cannot be ruled out"
             )
@@ -740,8 +741,8 @@ def _print_network(contract: dict[str, Any]) -> None:
                if observed else "")
             + (f" ({where})" if where else "")
             + " — observed, not blocked; counted: IPv4/IPv6 connect() on Python sockets "
-            "only, not native code (grpcio, uvloop), Unix sockets, unconnected UDP, "
-            "direct _socket use or DNS lookups"
+            "and datagrams sent with sendto/sendmsg (also on a direct _socket), not native "
+            "code (grpcio, uvloop), Unix sockets or DNS lookups"
         )
         if (
             unobserved
@@ -777,6 +778,18 @@ def _print_network(contract: dict[str, Any]) -> None:
         )
 
 
+def _gap_words(gaps: list[Any]) -> str:
+    """Name the gaps: a native transport that was loaded, a path that was used."""
+    names = [str(g) for g in gaps]
+    native = [g for g in names if g != "unix_socket"]
+    parts = []
+    if native:
+        parts.append(f"native transport {', '.join(native)} loaded")
+    if "unix_socket" in names:
+        parts.append("a unix_socket connection made")
+    return " and ".join(parts)
+
+
 def _print_native_gaps(contract: dict[str, Any] | None) -> None:
     """Next to the verdict: a native transport was loaded, so zero counted live calls is not
     evidence that none were made. Reported only; the verdict is not changed by it."""
@@ -784,7 +797,7 @@ def _print_native_gaps(contract: dict[str, Any] | None) -> None:
     if not gaps:
         return
     console.print(
-        f"    ⚠ native transport {', '.join(str(g) for g in gaps)} loaded in an observed process: "
+        f"    ⚠ {_gap_words(gaps)} in an observed process: "
         "its connections are not seen by the network observer, so the live-call count is a "
         "lower bound (network_observation_coverage: partial)",
         style="yellow", markup=False, highlight=False,

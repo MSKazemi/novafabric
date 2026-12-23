@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import _cli_command_cache
+import _data_roots
 import _live_audit_guard
 import _logger_registry  # noqa: F401 -- patches pytest's log capture on import
 import pytest
@@ -90,8 +91,38 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     )
 
 
+#: ``NOVA_*`` names with one of these endings say where the product writes, or what it runs.
+_NOVA_SINK_SUFFIXES = ("_PATH", "_DIR", "_DB", "_LOG", "_FILE", "_COMMAND", "_INVENTORY")
+#: ...except this one, which CI sets to collect a test's own transcript.
+_NOVA_TEST_OPT_INS = frozenset({"NOVA_MCP_INSPECTOR_LOG"})
+
+
+def _redirect_the_home(home: Path) -> None:
+    """Point ``HOME``, the base of every default data location, at *home*.
+
+    Never undone, like the rest of the process isolation. Tool caches and tool settings
+    that live under the real home stay where they are.
+    """
+    real = Path.home()
+    os.environ.setdefault("XDG_CACHE_HOME", str(real / ".cache"))
+    for name, sub in (
+        ("DOCKER_CONFIG", ".docker"),
+        ("GOPATH", "go"),
+        ("CARGO_HOME", ".cargo"),
+        ("RUSTUP_HOME", ".rustup"),
+    ):
+        if (real / sub).is_dir():
+            os.environ.setdefault(name, str(real / sub))
+    home.mkdir()
+    os.environ["HOME"] = str(home)
+    # Unset, both fall back to ``HOME``. A test that moves ``HOME`` then moves them too.
+    os.environ.pop("XDG_CONFIG_HOME", None)
+    os.environ.pop("XDG_STATE_HOME", None)
+    _data_roots.PROCESS_HOME = home.resolve()
+
+
 def _isolate_the_process(config: pytest.Config) -> None:
-    """Point the data variables of the whole test process at a throwaway directory.
+    """Point ``HOME`` and the data variables of the whole test process at a throwaway directory.
 
     The fixtures below cover fixtures and tests, not test-module import, nor a thread or
     exit handler that outlives the session: there their undo restores what was here before,
@@ -104,6 +135,7 @@ def _isolate_the_process(config: pytest.Config) -> None:
     home = tempfile.mkdtemp(prefix="nova-test-process-")
     # Registered before any test module is imported, so it runs after their exit handlers.
     atexit.register(shutil.rmtree, home, ignore_errors=True)
+    _redirect_the_home(Path(home) / "user-home")
     # These configure live-service tests and are read at module level; no product code
     # reads the ``SLURM`` ones, which the Slurm test bed sets for the live tests.
     _apply_hermetic_env(
@@ -208,13 +240,16 @@ def pytest_collection_modifyitems(
 def _apply_hermetic_env(
     monkeypatch: pytest.MonkeyPatch, home: Path, *, keep: tuple[str, ...] = ()
 ) -> None:
-    """Strip every ``NOVAFABRIC_*`` var and point data home + audit log under *home*.
+    """Strip every ``NOVAFABRIC_*`` var and ``NOVA_*`` write target; point data under *home*.
 
     Names starting with one of *keep* are left in place.
     """
     for key in list(os.environ):
         if key.startswith("NOVAFABRIC_") and not key.startswith(keep):
             monkeypatch.delenv(key, raising=False)
+        if key.startswith("NOVA_") and key.endswith(_NOVA_SINK_SUFFIXES):
+            if key not in _NOVA_TEST_OPT_INS:
+                monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("NOVAFABRIC_HOME", str(home / ".nova-home-hermetic"))
     # Not a NOVAFABRIC_* name, so the loop above misses it: the compose bundle's data root
     # (``kg/`` resolves from it) would otherwise be whatever the developer's shell exports.
@@ -374,9 +409,10 @@ _REAL_STATE_BEFORE = state_files(_REAL_STATE_DIRS)
 
 @pytest.fixture(scope="session", autouse=True)
 def _real_state_gains_no_files() -> Iterator[None]:
-    """The account's own ``~/.local/share/novafabric`` gains or changes no file during the session.
+    """The account's own NovaFabric directories gain or change no file during the session.
 
-    A command whose default store is fixed at import cannot see the per-test environment;
+    This also covers a child process started without ``HOME``, which falls back to the
+    account's home. A command whose default store is fixed at import cannot see the per-test environment;
     this names every file such a test leaves behind. Guarded by
     ``tests/test_data_roots_stay_under_tmp.py``.
     """

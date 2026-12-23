@@ -57,11 +57,17 @@ def _refuse_broken_seal(exc: BaseException, *, where: str) -> None:
         return
     from fastapi import HTTPException  # noqa: PLC0415 — serve only
 
+    problem = (
+        "had its .seal removed and no record explains it"
+        if exc.reason == "seal_removed"
+        else "carries a .seal that does not verify"
+    )
+
     raise HTTPException(
         status_code=409,
         detail=(
-            f"{where} refused: capsule {exc.capsule_dir.name} carries a .seal that "
-            f"does not verify (reason: {exc.reason}). Run `nova verify` on the capsule to "
+            f"{where} refused: capsule {exc.capsule_dir.name} {problem} "
+            f"(reason: {exc.reason}). Run `nova verify` on the capsule to "
             "list the problem; its files stay readable in the capsule directory."
         ),
     ) from exc

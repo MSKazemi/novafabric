@@ -17,6 +17,9 @@ Resolution, in order:
 4. neither — a fresh ULID capsule under ``$PWD/.novafabric/runs/``.
 
 A sealed capsule takes no more records, so naming one (rules 1 and 2) is refused.
+
+Only ``nova capture`` scans a capsule for secrets when it finishes it, so a proxy that
+records into any other capsule redacts each record before appending it.
 """
 from __future__ import annotations
 
@@ -27,6 +30,26 @@ import typer
 
 from novafabric.capsule._manifest_write import is_sealed
 from novafabric.capture._ulid import new_ulid
+from novafabric.capture.capsule import CapsuleWriter
+from novafabric.capture.secrets import redact_record_line
+
+
+class _RedactingWriter(CapsuleWriter):
+    def _serialize(self, record: dict) -> str:  # type: ignore[type-arg]
+        # A failure raises before anything is written: the record is lost, not leaked.
+        return redact_record_line(super()._serialize(record))
+
+
+def proxy_writer(capsule_dir: Path) -> CapsuleWriter:
+    """The writer a proxy appends to *capsule_dir* with."""
+    env_dir = os.environ.get("NOVAFABRIC_CAPSULE_DIR")
+    scanned_later = bool(
+        env_dir
+        and os.environ.get("NOVAFABRIC_SPAN_ID")
+        and Path(env_dir).resolve() == capsule_dir.resolve()
+    )
+    writer = CapsuleWriter if scanned_later else _RedactingWriter
+    return writer(run_id=capsule_dir.name, base_dir=capsule_dir.parent)
 
 
 def _unsealed(capsule_dir: Path, source: str) -> Path:

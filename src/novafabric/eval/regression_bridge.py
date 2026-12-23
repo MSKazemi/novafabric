@@ -117,9 +117,9 @@ def _normalise(text: str) -> str:
 
 def _source(capsule_dir: Path) -> tuple[dict[str, object], list[ExclusionReason]]:
     """Identity of the source capsule, or the reason it cannot be used."""
-    from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
-        capsule_seal_status,
-    )
+    # Lazy: the export package is large, and only promotion needs its seal gate.
+    from novafabric.compliance.export._seal_guard import seal_verdict  # noqa: PLC0415
+    from novafabric.trust.novaseal.capsule_verify import seal_status_of  # noqa: PLC0415
 
     try:
         manifest = read_capsule_manifest(capsule_dir, operation="regression-bridge")
@@ -127,7 +127,7 @@ def _source(capsule_dir: Path) -> tuple[dict[str, object], list[ExclusionReason]
             return {}, ["capsule_unreadable"]
         if incomplete_capsule_kind(capsule_dir) is not None:
             return {}, ["capsule_incomplete"]
-        seal = capsule_seal_status(capsule_dir)
+        seal = seal_status_of(seal_verdict(capsule_dir))
         if seal == "invalid":
             return {}, ["seal_invalid"]
         digest = capsule_root(capsule_dir, exclude=lambda p: p.name in _ANNOTATION_FILES)

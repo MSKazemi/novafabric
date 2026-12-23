@@ -4,8 +4,8 @@
 
 > Verified against code on 2026-11-27.
 
-A Run Capsule is a plain directory named by a ULID. It holds every observable
-fact about one execution. You can copy it, archive it, attach it to a ticket or
+A Run Capsule is a plain directory named by a ULID. It holds what NovaFabric
+recorded about one execution. You can copy it, archive it, attach it to a ticket or
 verify it without a server, an account or a database.
 
 **Maturity:** works today. `nova validate` checks `capsule.yaml` against the
@@ -398,7 +398,7 @@ call and event streams (`capture/secrets.py:SCAN_TARGETS`), `env.lock`,
 that carries a key-shaped match is dropped. A final residual pass rescans every
 file in the finished capsule before `evidence_digests` is computed, and the final
 manifest is checked again before it is sealed. The rule pack is `gitleaks-core-v0`
-0.8.1, which matches known key formats only. Its proof file records:
+0.9.0, which matches known key formats only. Its proof file records:
 
 - the SHA-256 of each scanned file before redaction and as finally written;
 - for each finding: the rule ID, byte offset, length, redaction strategy, and the
@@ -420,11 +420,13 @@ along with everything else.
 
 ### What the scanner detects, and what it does not
 
-The proof records what was scanned and what was redacted. It is **not** proof that
-a capsule contains no secret: detection is by pattern, so a secret in a format no
-rule knows passes through unchanged and the proof shows zero findings for it.
+Redaction is **best effort**. The proof records what was scanned and what was redacted.
+It is **not** proof that
+a capsule contains no secret: detection is by pattern, so a secret in a format or position no
+rule knows passes through unchanged and the proof shows zero findings for it. The known
+limits are listed below.
 
-**Detected** by `gitleaks-core-v0` 0.8.1 (19 rules, `capture/secrets.py:_RULES`):
+**Detected** by `gitleaks-core-v0` 0.9.0 (27 rules, `capture/secrets.py:_RULES`):
 API keys with a known prefix for OpenAI, Anthropic, Hugging Face, Replicate,
 LangFuse, LangSmith, Weaviate, Qdrant and Pinecone (`pckey_`/`pcsk_`); Cohere,
 Together and Mistral keys by shape alone (a bare 40-character alphanumeric, 64-hex
@@ -434,25 +436,38 @@ key *when its key name is next to it* (`AWS_SECRET_ACCESS_KEY=…`,
 `"SecretAccessKey": "…"`); GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`,
 `github_pat_`); NovaFabric's own API keys and webhook secrets; the password in a
 `scheme://user:password@host` URL (only the password is replaced, and the proof's
-`match_hash` for it is keyed, so it is not a plain SHA-256 of the password). Colour,
+`match_hash` for it is keyed, so it is not a plain SHA-256 of the password); from
+pack 0.9.0 the body of a PEM private key (also when each line carries a short prefix: a line
+number as `cat -n` or `grep -n` print it, a file name as `grep -H` prints it, the `-` or `+`
+of a diff, `>` quoting, a `#`, `//`, `*` or `;` comment mark, a `|`, or a numeric date or time
+such as `2026-01-31T10:11:12Z`), JSON Web Tokens, `Bearer` tokens (any run of
+8 or more after an `Authorization` name; elsewhere 16 or more with a digit), Slack
+tokens, Google API keys (`AIza…`), GitLab tokens (`glpat-` and the other `gl…-`
+prefixes), Stripe live keys (`sk_live_`, `rk_live_`) and the value of an
+`access_token` URL query or fragment parameter. Colour,
 cursor and title sequences next to or inside a token are read through, except in the forms
 listed under "Not detected".
 
-**Not detected** by the default pack (checked against pack 0.8.1):
+**Not detected** by the default pack (checked against pack 0.9.0):
 
 - a bare 40-character AWS secret access key with no key name next to it (one
   made only of letters and digits may still be caught, by accident, by the
   Cohere shape rule; one containing `/` or `+` is not);
 - a legacy Pinecone key that is a bare UUID (indistinguishable from a run ID);
-- private keys in PEM form (`-----BEGIN … PRIVATE KEY-----`);
-- JWTs and generic `Authorization: Bearer …` tokens;
+- a `Bearer` token without a digit, or shorter than 16 characters, with no
+  `Authorization` name before it;
+- a PEM private key inside a file that is scanned as binary (binaries are read one
+  printable run at a time, so the key's lines are not seen together);
+- a PEM private key whose lines carry any other prefix, such as a log level, a host or
+  process name, a month name, a context line of `grep -C` (`key.pem-3-…`) or a file name
+  with spaces;
 - passwords outside a URL, such as `password=…` assignments, keyword connection
   strings (`host=… password=…`) and a user name given as the only credential
   (`https://token@host`);
 - a URL password that contains an unencoded `/`, `?`, `#`, space, quote `"`,
   backslash, `<` or `>`;
-- Slack, Stripe, Google Cloud / Google API, and Azure keys, and any other
-  provider whose prefix is not in the list above;
+- Stripe test keys, Google Cloud keys that are not `AIza…` API keys, Azure keys, and
+  any other provider whose prefix is not in the list above;
 - a credential that a terminal control sequence splits, in a form the scanner does not
   read (the forms it does read are listed in the module docstring of
   `capture/_control_sequences.py`): `\33[` and `^[[` (as `cat -v` writes it), `\b` and
@@ -474,6 +489,32 @@ listed under "Not detected".
 Treat a capsule as **secret-scanned**, not as secret-free. If your workload can
 print credentials in a format above, add a masker for it or keep it out of the
 captured output.
+
+**Argument vectors.** The `command` (and any `argv`) recorded in `capsule.yaml`,
+the capture span in `trace.jsonl` and the OpenLineage events has the value after a
+`--password`, `--passwd`, `--passphrase`, `--token`, `--secret` or `--api-key` style
+flag (also `--flag=value`, and inside the string of `sh -c`) recorded as
+`[REDACTED:secret-flag-value]`. The workload still receives the real value; a replay
+that would re-run a recorded command holding the marker is refused
+(`error.guard: argv_redacted`). Short flags such as `-p`, and a secret passed as a bare
+positional argument, are not recognised.
+
+Inside an `sh -c` string the value is the whole shell word, quoted, escaped and substituted
+parts included (`--password=abc'def'`, `` --password `cmd` ``), and the flag is read without
+its quoting (`"--password" X`, `"--password=a b"`). A value made only of plain `$VAR` or
+`${VAR}` references is kept, since the line holds no secret. A default (`${VAR:-x}`), a
+command substitution (`$(cat file)`) and literal text (`'$abc'`) are masked.
+
+This masking is best effort: it is not a shell parser. A command line nested inside further
+quoting (a second level of `sh -c`, a here-document) may be masked more or less than the
+shell would read it. A flag name built by a variable or ANSI-C escapes, split by a line
+continuation, or a value given as `<(…)` or through `eval`, is not recognised.
+
+Whether a flag takes a value cannot be read from an argument vector. A flag that starts
+`--show-`, `--print-`, `--ask-` or `--prompt-` is taken as a switch, so the next argument
+is kept (`--show-token script.py`; `--show-token=value` is still masked). After any other
+switch with a secret-like name, the next argument is masked although it is not a secret,
+and the capsule then cannot be re-run.
 
 ### Size limits
 

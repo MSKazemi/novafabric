@@ -116,6 +116,22 @@ def seal_data_dir() -> Path:
     return Path.home() / ".local" / "share" / "novafabric"
 
 
+def seal_fallback_data_dirs(data_dir: Path) -> tuple[Path, ...]:
+    """The older directories the promote bundle store reads alongside *data_dir*.
+
+    Earlier releases kept bundles in two other places: ``~/.novafabric`` (the server and
+    the dashboard) and ``~/.local/share/novafabric`` (the command line, which ignored
+    ``XDG_DATA_HOME``). Both are read and never written; ``nova seal migrate-bundles``
+    copies what they hold into *data_dir*. Empty when ``NOVAFABRIC_HOME`` is set (that
+    home is the whole state) and when *data_dir* is not :func:`seal_data_dir`, so a
+    directory the caller named is read on its own.
+    """
+    if os.environ.get("NOVAFABRIC_HOME") or data_dir != seal_data_dir():
+        return ()
+    older = (nova_home(), Path.home() / ".local" / "share" / "novafabric")
+    return tuple(dict.fromkeys(path for path in older if path != data_dir))
+
+
 def user_config_dir() -> Path:
     """``~/.config/novafabric``, resolved when asked (server config, stored credentials)."""
     return Path.home() / ".config" / "novafabric"

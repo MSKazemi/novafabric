@@ -4,7 +4,9 @@ A bundle that verifies must be the bytes that were signed. This flips single byt
 small bundle and asks the shared verifier (the one behind ``nova verify`` and the
 evidence routes) for its verdict. A flip that still verifies is named by the ZIP field it
 sits in, and must either be impossible to see through any reader or be written down here
-with the reason it cannot matter (``IGNORABLE``).
+with the reason it cannot matter (``IGNORABLE``). The signatures cover what each member
+unpacks to, not its compressed bytes, so a data flip may verify only when every member,
+the run and the signers are unchanged.
 
 Coverage: every header, directory and end-record offset with three patterns (all bits,
 lowest bit, highest bit); all eight single-bit flips of the directory fields most likely
@@ -73,9 +75,11 @@ IGNORABLE = {
         "who may read or run a file an extraction tool writes, not the member's content; "
         "the file type, setuid, setgid and sticky bits are refused"
     ),
-    "data.padding": (
-        "the unused bits after the last code of a deflate stream; no inflater decodes them, "
-        "so the member's bytes, CRC and every signed digest are unchanged"
+    "data": (
+        "deflate has many encodings of the same bytes: the unused bits after a stream's last "
+        "code, or a back-reference distance that now points at another copy of the same text "
+        "(seen in manifest.json, which repeats itself); the member's bytes, CRC and every "
+        "signed digest are unchanged"
     ),
 }
 
@@ -276,10 +280,12 @@ def test_a_changed_header_directory_or_end_record_byte_never_verifies_unless_ign
     assert not summary, "\n".join(sorted(map(str, summary)))
 
 
-def test_a_changed_data_byte_never_verifies_unless_it_is_deflate_padding(sweep: Sweep) -> None:
+def test_a_changed_data_byte_never_verifies_unless_every_member_is_unchanged(sweep: Sweep) -> None:
     data = [i for i, (label, _) in enumerate(sweep.labels) if label.endswith("|data")]
     # each member's last byte (the only one holding padding bits) with every single bit,
-    # and every Nth byte of the rest
+    # and every Nth byte of the rest. Which bytes have a second encoding depends on the
+    # bytes of each build (keys, times), so a survivor is judged by what it unpacks to,
+    # never by its offset.
     last = {max(i for i in data if sweep.labels[i][0] == name) for name in
             {label for label, _ in sweep.labels if label.endswith("|data")}}
     probes = sorted(set(data[::DATA_STRIDE]) | last)
@@ -289,7 +295,7 @@ def test_a_changed_data_byte_never_verifies_unless_it_is_deflate_padding(sweep: 
     unexplained = []
     for offset, pattern in survivors:
         label, _ = sweep.labels[offset]
-        if offset not in last or not sweep.same_meaning(offset, pattern):
+        if not sweep.same_meaning(offset, pattern):
             unexplained.append((label, offset, pattern))
     summary = _summary(sweep, unexplained)
     assert not summary, "\n".join(sorted(map(str, summary)))

@@ -98,6 +98,13 @@ def _data_dir() -> Path:
     return service_seal_data_dir()
 
 
+def _fallback_dirs(data_dir: Path) -> tuple[Path, ...]:
+    """The older locations read alongside the default store."""
+    from novafabric._paths import seal_fallback_data_dirs
+
+    return seal_fallback_data_dirs(data_dir)
+
+
 def _merkle_db_path() -> Path:
     """Return the NovaSeal Merkle log DB path (used by PolicyStore)."""
     from novafabric.trust.novaseal.config import resolve_merkle_db_path
@@ -166,7 +173,7 @@ async def list_seal_proposals(
     except UnsafePathSegmentError as exc:
         raise BadRequestError(str(exc)) from exc
     data_dir = _data_dir()
-    bundle_store = PromoteBundleStore(data_dir)
+    bundle_store = PromoteBundleStore(data_dir, fallback_dirs=_fallback_dirs(data_dir))
 
     proposal_uuids = bundle_store.list_proposals(capsule_id)
     summaries: list[ProposalSummary] = []
@@ -278,7 +285,7 @@ def _verify_chain(capsule_id: str, capsule_path: Path, *, held: bool = True) -> 
     data_dir = _data_dir()
     db_path = _merkle_db_path()
 
-    bundle_store = PromoteBundleStore(data_dir)
+    bundle_store = PromoteBundleStore(data_dir, fallback_dirs=_fallback_dirs(data_dir))
     policy_store = PolicyStore(db_path, read_only=True)
 
     try:

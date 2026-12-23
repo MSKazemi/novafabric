@@ -85,8 +85,13 @@ class CapsuleSealInvalidError(ValueError):
         self.capsule_dir = capsule_dir
         #: A :data:`~novafabric.trust.novaseal.capsule_verify.SEAL_REASONS` code.
         self.reason = reason
+        problem = (
+            "the capsule's .seal was removed and no record explains it"
+            if reason == "seal_removed"
+            else "the capsule carries a .seal that failed seal verification"
+        )
         super().__init__(
-            f"{capsule_dir}: the capsule carries a .seal that failed seal verification "
+            f"{capsule_dir}: {problem} "
             f"(reason: {reason}); refusing to export evidence from it — "
             f"run `nova verify {capsule_dir}` to list the problem. The capsule's files "
             "stay readable in that directory."
@@ -159,8 +164,34 @@ def _load_profile() -> Any:
     return load_signing_profile()
 
 
-def _verdict(capsule_dir: Path, must_cover: Sequence[str] = ()) -> SealVerdict:
-    return capsule_seal_verdict(capsule_dir, must_cover=must_cover, profile_loader=_load_profile)
+def _verdict(
+    capsule_dir: Path,
+    must_cover: Sequence[str] = (),
+    profile_loader: Callable[[], Any] | None = None,
+) -> SealVerdict:
+    verdict = capsule_seal_verdict(
+        capsule_dir, must_cover=must_cover, profile_loader=profile_loader or _load_profile
+    )
+    if verdict.coverage != "absent":
+        return verdict
+    # As `nova verify`: a seal kept or logged that no record explains was not "never there".
+    from novafabric.trust.novaseal.removed_seal import (  # noqa: PLC0415
+        removed_seal_finding_here,
+        unexplained_seal_finding,
+    )
+
+    finding = unexplained_seal_finding(capsule_dir) or removed_seal_finding_here(capsule_dir)
+    return verdict if finding is None else SealVerdict("invalid", "seal_removed", finding)
+
+
+def seal_verdict(
+    capsule_dir: Path,
+    must_cover: Sequence[str] = (),
+    *,
+    profile_loader: Callable[[], Any] | None = None,
+) -> SealVerdict:
+    """The verdict every export acts on, for a caller that words its own refusal."""
+    return _verdict(capsule_dir, must_cover, profile_loader)
 
 
 def broken_seal(capsule_dir: Path) -> ReportSeal:

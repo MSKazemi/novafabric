@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from typing import Any, Final
 
 from novafabric.capture._ulid import new_ulid
+from novafabric.capture.secrets import redact_json_strings
 
 #: Newest MCP revision this build understands (spec §1).
 SUPPORTED_PROTOCOL_VERSION: Final[str] = "2026-07-28"
@@ -161,7 +162,9 @@ class ExchangeTracker:
             "mcp_exchange_id": exchange.exchange_id,
             "round": exchange.round,
             "direction": direction,
-            "payload_digest": payload_digest(message.get("params", {})),
+            # Over the redacted payload, so a detected secret leaves no digest to
+            # test guesses against (as ADR-0306 does for `record.tool`).
+            "payload_digest": payload_digest(redact_json_strings(message.get("params", {}))),
             # An elicitation exchange asks a human for input; it does not act
             # on the world. Marking it mutating would inflate the
             # mutating-tool count the replay-safety gate reads.

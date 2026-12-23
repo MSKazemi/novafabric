@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 import os
+import pwd
 import shutil
 import sqlite3
 from pathlib import Path
@@ -555,5 +556,7 @@ def test_keyring_dir_is_resolved_when_called_never_at_import(
 def test_hermetic_tests_never_reach_the_real_keyring() -> None:
     from novafabric.trust import keyring as kr
 
-    real = Path(os.path.expanduser("~")).resolve() / ".config" / "novafabric" / "keyring"
+    # From ``pwd``: the test process has a throwaway ``HOME``.
+    account_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    real = account_home.resolve() / ".config" / "novafabric" / "keyring"
     assert kr.keyring_dir().resolve() != real

@@ -73,6 +73,8 @@ export default defineConfig({
     // #261: the dashboard makes no request outside its own origin, on boot, on every tab
     // and while paging a 100,000-run list; request counts are reported, not budgeted.
     'network-requests.spec.ts',
+    // The Knowledge-graph tab: store status and each unavailable state.
+    'dashboard-kg.spec.ts',
   ],
   timeout: 60_000,
   expect: { timeout: 10_000 },

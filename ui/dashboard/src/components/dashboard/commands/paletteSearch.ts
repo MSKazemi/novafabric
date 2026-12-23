@@ -22,7 +22,7 @@ function once<T>(load: () => Promise<T[]>): () => Promise<T[]> {
 
 export function createPaletteSearch(
   openRun: (runId: string) => void,
-  openTab: (tab: 'registry' | 'incidents') => void,
+  openEntity: (tab: 'registry' | 'incidents', id: string) => void,
 ): (query: string) => Promise<Command[]> {
   const listAssets = once(() => api.listAssets({ limit: 100 }).then(r => r.assets));
   const listIncidents = once(() => api.incidentList().then(r => r.incidents));
@@ -47,7 +47,7 @@ export function createPaletteSearch(
         id: `ent:asset:${a.id}`,
         label: `${a.name} @ ${a.version}`,
         group: 'asset',
-        run: () => openTab('registry'),
+        run: () => openEntity('registry', a.id),
       });
     }
     for (const i of incidents.filter(i => i.title.toLowerCase().includes(ql)).slice(0, 6)) {
@@ -55,7 +55,7 @@ export function createPaletteSearch(
         id: `ent:incident:${i.id}`,
         label: `Incident: ${i.title}`,
         group: 'incident',
-        run: () => openTab('incidents'),
+        run: () => openEntity('incidents', i.id),
       });
     }
     return out;

@@ -4,7 +4,7 @@
  *   nova daemon status   → warm capture daemon liveness (read-only)
  *   nova server flush-jwks-cache → OIDC cache flush
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../../../lib/api';
 import { useMutation } from '../../../lib/useMutation';
 import TabShell from './TabShell';
@@ -27,7 +27,11 @@ export default function OpsTab() {
   // null: not answered yet. 'unknown': the request failed, which is not "not running".
   const [daemon, setDaemon] = useState<{ alive: boolean; socket_path?: string } | 'unknown' | null>(null);
 
+  // A Refresh starts a new round: an older round's late answer is dropped.
+  const round = useRef(0);
   const load = () => {
+    const mine = ++round.current;
+    const current = () => mine === round.current;
     setDoctorLoading(true);
     setChecks([]);
     setDoctorOk(null);
@@ -35,12 +39,17 @@ export default function OpsTab() {
     setMissingExtras([]);
     setDaemon(null);
     api.doctor({ deadline: true })
-      .then((r) => { setChecks(r.checks ?? []); setDoctorOk(r.ok ?? null); setMissingExtras(missingOptionalExtras(r.extras)); })
-      .catch((e: Error) => setDoctorError({ message: e.message, kind: classifySupportFailure(e) }))
-      .finally(() => setDoctorLoading(false));
+      .then((r) => {
+        if (!current()) return;
+        setChecks(r.checks ?? []);
+        setDoctorOk(r.ok ?? null);
+        setMissingExtras(missingOptionalExtras(r.extras));
+      })
+      .catch((e: Error) => { if (current()) setDoctorError({ message: e.message, kind: classifySupportFailure(e) }); })
+      .finally(() => { if (current()) setDoctorLoading(false); });
     api.daemonStatus()
-      .then((r) => setDaemon({ alive: r.alive, socket_path: r.socket_path }))
-      .catch(() => setDaemon('unknown'));
+      .then((r) => { if (current()) setDaemon({ alive: r.alive, socket_path: r.socket_path }); })
+      .catch(() => { if (current()) setDaemon('unknown'); });
   };
   useEffect(load, []);
 
@@ -85,7 +94,8 @@ export default function OpsTab() {
         </h3>
         {doctorOk === false && (
           <p role="alert" className="text-xs text-[var(--color-status-failure)]">
-            The overall diagnostic check reported a failure, even if no individual check is listed as failed.
+            The overall diagnostic check reported a failure
+            {checks.every((c) => c.ok) ? ', even if no individual check is listed as failed.' : '.'}
           </p>
         )}
         {doctorLoading ? (

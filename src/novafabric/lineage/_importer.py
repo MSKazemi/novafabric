@@ -110,6 +110,11 @@ class ImportResult:
     skipped: bool
     warning: str | None = None
 
+    @property
+    def invalid(self) -> bool:
+        """Skipped because the lineage could not be imported, not because there is none."""
+        return self.skipped and self.warning is not None
+
 
 def index_capsule_lineage(
     capsule_dir: Path,

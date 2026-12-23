@@ -7,8 +7,8 @@ Starts a real ``nova serve`` on the loopback interface with a fresh
 authority is a local one built on ``openssl ts``, so the numbers hold no network
 round trip to a real TSA. Nothing leaves the machine.
 
-    python benchmarks/otlp_split_latency.py            # 10 samples per case
-    python benchmarks/otlp_split_latency.py --n 30
+    python benchmarks/otlp_split_latency.py            # 30 samples per case
+    python benchmarks/otlp_split_latency.py --n 100
 
 Needs the ``novafabric[serve]`` install of this checkout and ``openssl``.
 """
@@ -145,6 +145,25 @@ def _post(port: int, token: str, body: bytes) -> tuple[float, dict[str, Any]]:
     return time.perf_counter() - started, answer
 
 
+def p95(samples: list[float]) -> float:
+    """95th percentile with linear interpolation; with few samples it sits near the maximum."""
+    return statistics.quantiles(samples, n=20, method="inclusive")[-1]
+
+
+def hardware(work: Path) -> str:
+    """CPU model, memory and the filesystem the capsules are written to (Linux only)."""
+    cpu = next(
+        line.split(":", 1)[1].strip()
+        for line in Path("/proc/cpuinfo").read_text().splitlines()
+        if line.startswith("model name")
+    )
+    ram = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 2**30
+    disk = subprocess.run(["df", "-T", str(work)], check=True, capture_output=True, text=True)
+    return f"{cpu} · {ram:.0f} GiB · {disk.stdout.splitlines()[-1].split()[1]} · Python " + (
+        platform.python_version()
+    )
+
+
 def run_case(work: Path, *, split: bool, tsa: bool, n: int) -> list[dict[str, Any]]:
     """One server with a fresh home; *n* timed requests per trace count."""
     home = work / f"home-split{int(split)}-tsa{int(tsa)}"
@@ -200,7 +219,8 @@ def run_case(work: Path, *, split: bool, tsa: bool, n: int) -> list[dict[str, An
                 samples.append(elapsed)
             rows.append({
                 "split": split, "tsa": tsa, "traces": traces, "capsules": expected,
-                "n": n, "median_s": statistics.median(samples),
+                "n": n, "median_s": statistics.median(samples), "p95_s": p95(samples),
+                "samples_s": [round(x, 4) for x in samples],
                 "min_s": min(samples), "max_s": max(samples),
             })
             print(json.dumps(rows[-1]), flush=True)
@@ -215,21 +235,22 @@ def run_case(work: Path, *, split: bool, tsa: bool, n: int) -> list[dict[str, An
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="OTLP split-trace ingest latency")
-    parser.add_argument("--n", type=int, default=10, help="timed requests per case")
+    parser.add_argument("--n", type=int, default=30, help="timed requests per case (at least 2)")
     args = parser.parse_args()
     print(f"{platform.platform()} · {os.cpu_count()} CPUs · load {os.getloadavg()}")
     rows = []
     with tempfile.TemporaryDirectory(prefix="nova-otlp-bench-") as tmp:
+        print(hardware(Path(tmp)))
         for tsa, split in itertools.product((False, True), (True, False)):
             rows += run_case(Path(tmp), split=split, tsa=tsa, n=args.n)
     print(f"load at end {os.getloadavg()}\n")
-    print("| seal | split | traces | capsules | median s | min s | max s |")
-    print("|---|---|---|---|---|---|---|")
+    print("| seal | split | traces | capsules | median s | p95 s | min s | max s |")
+    print("|---|---|---|---|---|---|---|---|")
     for row in rows:
         print(
             f"| {'local + TSA' if row['tsa'] else 'local'} | {'on' if row['split'] else 'off'} "
             f"| {row['traces']} | {row['capsules']} | {row['median_s']:.3f} "
-            f"| {row['min_s']:.3f} | {row['max_s']:.3f} |"
+            f"| {row['p95_s']:.3f} | {row['min_s']:.3f} | {row['max_s']:.3f} |"
         )
 
 

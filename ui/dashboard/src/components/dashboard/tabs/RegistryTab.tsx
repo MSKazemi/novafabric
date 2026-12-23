@@ -14,6 +14,7 @@ import type { AssetRecord, EvalResult } from '../../../lib/fixtures';
 import RegistryBrowser from '../../registry/RegistryBrowser';
 import { ErrorBox, Loading } from '../helpers';
 import type { Tab } from '../Sidebar';
+import { useUrlState } from '../../../lib/useUrlState';
 import { useAssetsPage } from './registry/useAssetsPage';
 import { useAssetDetail } from './registry/useAssetDetail';
 import { useSparklineHistory } from './registry/useSparklineHistory';
@@ -68,6 +69,27 @@ export default function RegistryTab({
   const inspect = useCallback((name: string, version: string) => setInspected({ name, version }), []);
   const inspectedId = assets?.find(a => a.name === inspected?.name && a.version === inspected?.version)?.id ?? null;
   const { detail, error: detailError } = useAssetDetail(inspectedId, revision);
+
+  // `?asset=<id>` (the command palette) selects that asset once, loading pages until it is listed.
+  const [assetParam, setAssetParam] = useUrlState('asset', '');
+  const asked = assetParam ? assets?.find(a => a.id === assetParam) : undefined;
+  useEffect(() => {
+    if (!assetParam) return;
+    // A search or status filter left applied must not hide it.
+    setSearch('');
+    setStatusFilter('all');
+  }, [assetParam]);
+  useEffect(() => {
+    if (!assetParam || !assets || error) return;
+    if (asked) {
+      if (inspected?.name === asked.name && inspected.version === asked.version) setAssetParam('');
+    } else if (hasMore) {
+      if (!loadingMore) void loadMore();
+    } else {
+      onFlash('error', `Asset ${assetParam} is not in the loaded registry list.`);
+      setAssetParam('');
+    }
+  }, [assetParam, assets, asked, inspected, error, hasMore, loadingMore, loadMore, onFlash, setAssetParam]);
 
   // Lazy sparkline history via IntersectionObserver.
   const { sparklineHistory, rowRefCallback, refetch: refetchSparkline } = useSparklineHistory();
@@ -237,6 +259,7 @@ export default function RegistryTab({
             evalResults={evalResults}
             detailStatus={detailStatus}
             onSelectionChange={inspect}
+            requested={asked}
           />
           {suggestions !== null && suggestions.length > 0 && (
             <SuggestionsBanner

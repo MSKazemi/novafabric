@@ -1,10 +1,10 @@
-"""Regenerate the NeMo Relay 0.11.3 interop fixture (synthetic data only).
+"""Regenerate the NeMo Relay 0.11.3 and 1.0.1 interop fixtures (synthetic data only).
 
 ``nemo-relay`` is NOT a NovaFabric dependency and nothing in the test suite
 imports it: the tests read the committed files. Regenerate in a throwaway
 environment, with no network::
 
-    uv venv /tmp/relay && uv pip install --python /tmp/relay/bin/python nemo-relay==0.11.3
+    uv venv /tmp/relay && uv pip install --python /tmp/relay/bin/python nemo-relay==0.11.3   # or 1.0.1
     /tmp/relay/bin/python generate.py <this directory>
 
 The script drives one scenario with no model, network or credential, keeps every
@@ -28,9 +28,11 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
-PINNED = "0.11.3"
-#: sha256 of the manylinux x86_64 wheel the committed files were generated with.
-WHEEL_SHA256 = "sha256:b7e2cf923606ea8ffd8f40b9022da196ad4d7ceb02249e35174276ae3e25df68"
+#: Release -> sha256 of the manylinux x86_64 wheel its committed files were generated with.
+PINNED = {
+    "0.11.3": "sha256:b7e2cf923606ea8ffd8f40b9022da196ad4d7ceb02249e35174276ae3e25df68",
+    "1.0.1": "sha256:04eb3661df7ccf6e438a2d7b014fa2896bdf872262f77394cec5df1a0420ece8",
+}
 OTLP_KINDS = ("gen_ai", "openinference", "full")
 
 # ── scenario ─────────────────────────────────────────────────────────────────
@@ -238,8 +240,8 @@ def write_fixture(raw: Path, dest: Path) -> dict[str, str]:
 
 def main() -> None:
     installed = version("nemo-relay")
-    if installed != PINNED:
-        raise SystemExit(f"this fixture is pinned to nemo-relay {PINNED}, found {installed}")
+    if installed not in PINNED:
+        raise SystemExit(f"fixtures are pinned to nemo-relay {sorted(PINNED)}, found {installed}")
     dest = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory() as tmp:
         raw = Path(tmp)
@@ -252,7 +254,7 @@ def main() -> None:
             "name": "nemo-relay",
             "version": installed,
             "license": "Apache-2.0",
-            "wheel_sha256": WHEEL_SHA256,
+            "wheel_sha256": PINNED[installed],
         },
         "formats": {"atof_version": "0.1", "atif_schema_version": "ATIF-v1.7"},
         "tool_bodies_that_ran": body_ran,

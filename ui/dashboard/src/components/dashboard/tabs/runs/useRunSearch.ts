@@ -255,7 +255,7 @@ export function useRunSearch({
         if (mine !== generation.current || refusedRef.current) return;
         const listed = new Set((runsRef.current ?? []).map(x => x.run_id));
         // A full page with nothing already listed: more matched than it holds.
-        if (r.next_cursor !== null && listed.size > 0 && !r.items.some(x => listed.has(x.run_id))) {
+        if (r.next_cursor !== null && !r.items.some(x => listed.has(x.run_id))) {
           void refreshRef.current();
           return;
         }

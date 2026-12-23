@@ -43,7 +43,7 @@ controls:
     description: Each run keeps a record of its model calls.
     evidence_requirements:
       - evidence_type: model_calls
-        description: model-calls.jsonl is present and non-empty
+        description: model-calls.jsonl holds at least one record
   - id: EX-TOOL-1
     title: Tool use is logged
     description: Each run keeps a record of the tools the agent called.
@@ -69,11 +69,11 @@ A requirement is met by what is actually in the capsule, not by what the YAML sa
 
 | `evidence_type` | Met when the capsule has… |
 |---|---|
-| `model_calls` | a non-empty `model-calls.jsonl` |
-| `tool_calls` | a non-empty `tool-calls.jsonl` (every capture creates it, empty, so an empty file does not count) |
+| `model_calls` | at least one record (a non-empty JSON object line) in `model-calls.jsonl` |
+| `tool_calls` | at least one record in `tool-calls.jsonl` (every capture creates the file empty) |
 | `seal_signature` | a NovaSeal seal that **verifies** against the capsule's files |
 | `pii_scan` | a `redaction_manifest.json` that parses — written by `nova capture --pii-subject` |
-| `lineage` | a non-empty `lineage.jsonl` |
+| `lineage` | at least one record in `lineage.jsonl` |
 | `tool_permissions`, `policy_events` | a `tool-permission-events.jsonl` (`policy_events` also needs a deny or policy-decision record). `nova capture` does not write this file today, so these requirements are reported "not captured by this version" rather than failed |
 
 A misspelt `evidence_type` is refused when the file loads, with the list of valid ones, so a typo

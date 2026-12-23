@@ -2868,7 +2868,9 @@ export const api = {
 
   // nova daemon status (ADR-0092)
   daemonStatus: () =>
-    request<{ ok: boolean; alive: boolean; socket_path?: string; error?: string }>('/api/ops/daemon-status'),
+    withDeadline((signal) => request<{ ok: boolean; alive: boolean; socket_path?: string; error?: string }>(
+      '/api/ops/daemon-status', {}, signal,
+    )),
 
   // nova export-system-card (ADR-0085)
   exportSystemCard: (run_id: string) =>

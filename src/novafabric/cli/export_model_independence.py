@@ -89,7 +89,7 @@ def export_model_independence_cmd(
       nova export-model-independence --model credit-scorer --json
       nova export-model-independence --model credit-scorer --capsule-id <capsule-id>
     """
-    from novafabric._paths import registry_db_path, seal_data_dir
+    from novafabric._paths import registry_db_path, seal_data_dir, seal_fallback_data_dirs
     from novafabric.compliance.export.finance.model_independence import (
         build_model_independence_file,
     )
@@ -111,6 +111,9 @@ def export_model_independence_cmd(
             err_console.print(f"[red]Error:[/red] {escape(str(exc))} (--policy-db)")
             raise typer.Exit(2) from exc
 
+    seal_dir = data_dir or seal_data_dir()
+    # A named --data-dir is read on its own.
+    older_dirs = seal_fallback_data_dirs(seal_dir) if data_dir is None else ()
     records: list[MakerCheckerRecord] = []
     try:
         records.extend(collect_registry_records(db or registry_db_path(), model))
@@ -118,7 +121,8 @@ def export_model_independence_cmd(
             assert resolved_policy_db is not None  # resolved above whenever capsule_ids
             rec = collect_seal_record(
                 _run_id_or_exit(capsule_ref),
-                data_dir=data_dir or seal_data_dir(),
+                data_dir=seal_dir,
+                fallback_dirs=older_dirs,
                 policy_db=resolved_policy_db,
                 capsule_dir=_capsule_dir_or_absent(capsule_ref),
             )

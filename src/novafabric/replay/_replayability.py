@@ -100,6 +100,9 @@ class ReexecutionPlan:
 class _GuardFailure:
     guard: str
     detail: str
+    #: ``False``: the guard is on ``capsule.yaml:command``, not on an adapter's
+    #: process invocation.
+    adapter: bool = True
 
 
 def _command(manifest: dict[str, Any]) -> list[str]:
@@ -239,10 +242,21 @@ def _assess(manifest: dict[str, Any]) -> ReexecutionPlan | _GuardFailure | str:
         return "this capsule records no command to re-run (capsule.yaml command is empty)"
     if command[0].startswith(PLACEHOLDER_COMMAND_PREFIX):
         return f"this capsule records no command to re-run{label}"
+    if any(_REDACTION_MARKER in part for part in command):
+        # The recorded copy is masked (`--password X`): running it would pass
+        # the marker as the value.
+        return _GuardFailure(
+            "argv_redacted",
+            "an argument of the recorded command was redacted as a secret at capture, "
+            "so the command cannot be reconstructed",
+            adapter=False,
+        )
     return ReexecutionPlan(command=command)
 
 
 def _guard_reason(manifest: dict[str, Any], failure: _GuardFailure) -> str:
+    if not failure.adapter:
+        return f"{failure.detail} (guard: {failure.guard})"
     command = _command(manifest)
     label = f" ({command[0]!r} is a label, not a program)" if command else ""
     how = NON_REEXECUTABLE_CAPTURE_MODES[ADAPTER_CAPTURE_MODE]
@@ -271,10 +285,15 @@ def _message(
         "recorded responses); --mode exact reports it not eligible."
     )
     if isinstance(assessed, _GuardFailure):
+        rule = (
+            " An adapter capsule is re-run only when its recorded process invocation "
+            "passes every guard (ADR-0306 Q7)."
+            if assessed.adapter
+            else ""
+        )
         return (
-            f"--mode {mode} cannot replay it: {_guard_reason(manifest, assessed)}. {modes} "
-            "An adapter capsule is re-run only when its recorded process invocation "
-            "passes every guard (ADR-0306 Q7).",
+            f"--mode {mode} cannot replay it: {_guard_reason(manifest, assessed)}. "
+            f"{modes}{rule}",
             assessed.guard,
         )
     return (

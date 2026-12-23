@@ -123,6 +123,32 @@ def test_env_lock_runtime_env_structure() -> None:
     assert isinstance(rt["dropped_count"], int)
 
 
+def test_allow_listed_names_match_exactly(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("HOMEBREW_GITHUB", "USERDATA_X", "PATHFINDER_X", "SHELLCHECK_OPTS",
+                 "TZDIR_X", "LANGUAGE_MODEL_URL", "PYTHONPATHX", "VIRTUAL_ENV_PROMPT_X"):
+        monkeypatch.setenv(name, "synthetic")
+    monkeypatch.setenv("HOME", "/home/someone")
+    monkeypatch.setenv("LC_TIME", "C")
+    recorded = capture_environment(created_at=NOW, run_id=RUN_ID)["runtime_env"]["recorded"]
+    assert recorded["HOME"] == "/home/someone" and recorded["LC_TIME"] == "C"
+    assert not {n for n in recorded if n.endswith(("_X", "_OPTS", "_URL", "_GITHUB"))}
+    assert "PYTHONPATHX" not in recorded
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["LC_PASSWD", "LC_PASSPHRASE", "LC_PRIVATE_KEY", "LC_ACCESS_KEY", "LC_COOKIE",
+     "LC_API_KEY", "LC_TOKEN"],
+)
+def test_a_secret_looking_name_is_never_recorded(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(name, "synthetic-NOT-REAL")
+    assert name not in capture_environment(
+        created_at=NOW, run_id=RUN_ID
+    )["runtime_env"]["recorded"]
+
+
 # gap-007 (SOTA sweep src-402/403/416): LLM inference numerical-determinism facet.
 # Captures the signal that separates environmental drift from genuine regression
 # during replay/diff. Populated best-effort from the NOVAFABRIC_INFERENCE_* contract.

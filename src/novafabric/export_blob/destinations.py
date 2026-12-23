@@ -168,7 +168,13 @@ class S3Destination:
                     'pip install "novafabric[worm-s3]"'
                 ) from exc
             endpoint = endpoint_url or os.environ.get("NOVA_S3_ENDPOINT_URL")
-            client = boto3.client("s3", endpoint_url=endpoint)
+            try:
+                client = boto3.client("s3", endpoint_url=endpoint)
+            except Exception as exc:
+                # boto3 raises a plain ValueError for an endpoint URL without a scheme.
+                if not (isinstance(exc, ValueError) or _is_botocore_error(exc)):
+                    raise
+                raise DestinationError(f"cannot open an S3 client: {exc}") from exc
         self._client: Any = client
         # Reuse the shipped WORM adapter for retention writes (ADR-0031/0062).
         from novafabric.storage._s3_worm import S3WormAdapter
@@ -188,6 +194,7 @@ class S3Destination:
         except Exception as exc:
             if _is_not_found(exc):
                 return False
+            _raise_if_store_refused(exc, "check", self._bucket, key)
             raise
 
     def put_blob(self, content_hash: str, data: bytes, *, worm: bool = False) -> None:
@@ -198,11 +205,14 @@ class S3Destination:
             resp = self._client.get_object(
                 Bucket=self._bucket, Key=self._key(blob_key(content_hash))
             )
+            return bytes(resp["Body"].read())
         except Exception as exc:
             if _is_not_found(exc):
                 return None
+            _raise_if_store_refused(
+                exc, "read", self._bucket, self._key(blob_key(content_hash))
+            )
             raise
-        return bytes(resp["Body"].read())
 
     def lock_blob(self, content_hash: str) -> str | None:
         target = {"Bucket": self._bucket, "Key": self._key(blob_key(content_hash))}
@@ -262,10 +272,45 @@ class S3Destination:
         self._put(self._key(name), data, worm=worm)
 
     def _put(self, key: str, data: bytes, *, worm: bool) -> None:
-        if worm:
-            self._worm_adapter.put(key, data, retention_days=self._retention_days)
-        else:
-            self._client.put_object(Bucket=self._bucket, Key=key, Body=data)
+        try:
+            if worm:
+                self._worm_adapter.put(key, data, retention_days=self._retention_days)
+            else:
+                self._client.put_object(Bucket=self._bucket, Key=key, Body=data)
+        except Exception as exc:
+            _raise_if_store_refused(exc, "write", self._bucket, key)
+            raise
+
+
+def _is_botocore_error(exc: Exception) -> bool:
+    """True for a failure botocore raised itself: no endpoint, no credentials, a timeout."""
+    try:
+        from botocore.exceptions import BotoCoreError
+    except ImportError:  # an injected client without boto3
+        return False
+    return isinstance(exc, BotoCoreError)
+
+
+def _raise_if_store_refused(exc: Exception, action: str, bucket: str, key: str) -> None:
+    """Turn a store request that failed into :class:`DestinationError`.
+
+    Neither a refusal (``ClientError``) nor a request that got no answer
+    (``BotoCoreError``) is an ``OSError``, so left alone both escape the export as a
+    traceback; as a ``DestinationError`` the command says the export is resumable. Any
+    other exception (a lock that could not be verified, a bug) passes through unchanged.
+    """
+    if _is_botocore_error(exc):
+        raise DestinationError(f"cannot {action} s3://{bucket}/{key}: {exc}") from exc
+    response = getattr(exc, "response", None)
+    if not isinstance(response, dict) or not isinstance(response.get("Error"), dict):
+        return
+    error = response["Error"]
+    code = str(error.get("Code", "")) or "error"
+    detail = str(error.get("Message", "")).strip()
+    raise DestinationError(
+        f"the store refused to {action} s3://{bucket}/{key}: {code}"
+        + (f" ({detail})" if detail else "")
+    ) from exc
 
 
 def _is_not_found(exc: Exception) -> bool:

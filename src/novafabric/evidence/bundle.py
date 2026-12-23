@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import tempfile
 import zipfile
 from collections.abc import Mapping, Sequence
@@ -103,6 +104,26 @@ VERIFIER_INSTRUCTIONS = (
 )
 
 
+#: Post-seal files an opt-in export may carry under ``derived/`` (#677), by exact capsule-relative
+#: name. Everything else added after sealing stays out and listed, as before.
+CARRIED_ALLOWLIST: frozenset[str] = frozenset({
+    "c2pa-manifest.json",
+    "aibom.json",
+    "system-card.intoto.json",
+})
+#: Why a carried file is listed: it is in the bundle but the seal does not cover it.
+CARRIED_REASON = "added after sealing; carried, not covered by the seal"
+#: The most a carried file may hold; a larger one cannot be scanned, so it is refused.
+_CARRIED_SCAN_LIMIT = 16 * 1024 * 1024
+#: How many layers of JSON held in a string (or a DSSE payload) are opened.
+_CARRIED_JSON_DEPTH = 4
+#: The start of an in-toto digest: a bare 64-hex content address, which the shape-only key
+#: rules would read as a key. Written with its algorithm it is not one.
+_INTOTO_DIGEST = re.compile(r'("sha256"\s*:\s*")(?=[0-9a-f]{64}")')
+#: What may stand before, between and after the JSON documents held in one string.
+_BETWEEN_DOCUMENTS = re.compile("[ \t\r\n\ufeff]*")
+
+
 def seal_notes_of(run_predicate: Mapping[str, Any]) -> list[str]:
     """What a run statement records its capsule's seal not to cover, one line each."""
     notes: list[str] = []
@@ -116,10 +137,17 @@ def seal_notes_of(run_predicate: Mapping[str, Any]) -> list[str]:
     if isinstance(excluded, list) and excluded:
         from novafabric.trust.novaseal.capsule_verify import named_files  # noqa: PLC0415
 
-        paths = [str(item.get("path")) for item in excluded if isinstance(item, dict)]
-        notes.append(
-            f"run {run_id}: not exported, not covered by the seal {named_files(paths)}"
-        )
+        items = [item for item in excluded if isinstance(item, dict)]
+        carried = [str(i.get("path")) for i in items if "bundle_path" in i]
+        left_out = [str(i.get("path")) for i in items if "bundle_path" not in i]
+        if carried:
+            notes.append(
+                f"run {run_id}: carried, not covered by the seal {named_files(carried)}"
+            )
+        if left_out:
+            notes.append(
+                f"run {run_id}: not exported, not covered by the seal {named_files(left_out)}"
+            )
     coverage = run_predicate.get("seal_coverage")
     if isinstance(coverage, str):
         notes.append(f"run {run_id}: {coverage}")
@@ -186,6 +214,10 @@ class UnsafeSkipsError(Exception):
     pass
 
 
+class CarriedFileRefusedError(CapsuleValidationError):
+    """A file the export was asked to carry was not clean, or could not be scanned."""
+
+
 class CapsuleSymlinkError(CapsuleValidationError, CapsuleLinkError):
     """The capsule holds a symbolic link; an evidence export never follows one.
 
@@ -232,6 +264,113 @@ def _capsule_hash(capsule_dir: Path) -> str:
         raise CapsuleSymlinkError(str(exc), links=exc.links) from exc
     except CapsuleSpecialFileError as exc:
         raise CapsuleValidationError(f"capsule {capsule_dir.name}: {exc}") from exc
+
+
+def _unscannable(name: str, why: str) -> CarriedFileRefusedError:
+    return CarriedFileRefusedError(f"{name} {why}, so it cannot be scanned and is not exported")
+
+
+def _envelope_payloads(obj: list[object], name: str) -> list[str]:
+    """The decoded ``payload`` of *obj* (a JSON object's pairs) when it is a DSSE envelope."""
+    pairs = [item for item in obj if isinstance(item, tuple)]
+    enveloped = name.endswith(".intoto.json") or any(key == "payloadType" for key, _ in pairs)
+    try:
+        return [
+            _INTOTO_DIGEST.sub(r"\1sha256:", base64.b64decode(value, validate=True).decode("utf-8"))
+            for key, value in pairs
+            if enveloped and key == "payload" and isinstance(value, str)
+        ]
+    except ValueError as exc:
+        raise _unscannable(name, "has a payload that is not base64 of UTF-8 text") from exc
+
+
+def _held_documents(held: str) -> list[object] | None:
+    """The JSON documents *held* is made of, end to end, or None when it is anything else.
+
+    The first must be an object, an array or a string; a byte-order mark is passed over.
+    """
+    decoder = json.JSONDecoder(object_pairs_hook=list)
+    documents: list[object] = []
+    at = 0
+    while True:
+        gap = _BETWEEN_DOCUMENTS.match(held, at)
+        at = gap.end() if gap else at
+        if at == len(held):
+            return documents
+        if not documents and held[at] not in '{["':
+            return None
+        try:
+            document, at = decoder.raw_decode(held, at)
+        except ValueError:
+            return None
+        documents.append(document)
+
+
+def _decoded_texts(data: bytes, name: str) -> list[str]:
+    """*data* as text, then every key and string value of it, decoded.
+
+    Another encoding, a ``\\uXXXX`` escape, the base64 payload of a DSSE envelope or JSON
+    held in a string would hide a secret from a scan of the bytes. So only strict UTF-8
+    JSON is scanned, and each of those is opened. A string that names ``payloadType`` or
+    holds ``\\u`` escapes must be JSON from end to end, or the file is refused. Objects are
+    read as their pairs, so a repeated key hides nothing.
+    """
+    try:
+        text = data.decode("utf-8")
+        document = json.loads(text, object_pairs_hook=list)
+    except (ValueError, RecursionError) as exc:
+        raise _unscannable(name, "is not UTF-8 JSON") from exc
+    texts = [text]
+    pending: list[tuple[object, int]] = [(document, 0)]
+    while pending:
+        item, depth = pending.pop()
+        if isinstance(item, str):
+            texts.append(item)
+            try:
+                held = _held_documents(item)
+            except RecursionError as exc:
+                raise _unscannable(name, "nests JSON too deeply") from exc
+            if held is None:
+                # The key name alone is in every envelope and holds nothing.
+                if item != "payloadType" and ("payloadType" in item or "\\u" in item):
+                    raise _unscannable(name, "holds a string that is only partly JSON")
+                continue  # plain text; scanned above as it is
+            if not held:
+                continue
+            if depth >= _CARRIED_JSON_DEPTH:
+                raise _unscannable(name, "nests JSON too deeply")
+            pending.extend((document, depth + 1) for document in held)
+        elif isinstance(item, (list, tuple)):
+            # A pair also reads as one assignment, for the rules that need the name.
+            if isinstance(item, tuple) and isinstance(item[1], str):
+                texts.append(f'"{item[0]}": "{item[1]}"')
+            elif isinstance(item, list):
+                pending.extend((p, depth) for p in _envelope_payloads(item, name))
+            pending.extend((child, depth) for child in item)
+    return texts
+
+
+def _carry_bytes(path: Path, name: str) -> bytes:
+    """The bytes of a derived file, once the capture rule pack finds nothing in them.
+
+    Refused, not rewritten, when it has a finding, is too large to scan, cannot be read,
+    or is not UTF-8 JSON. No flag waives this.
+    """
+    from novafabric.capture.secrets import scan_text_rule_ids  # noqa: PLC0415
+
+    try:
+        if path.stat().st_size > _CARRIED_SCAN_LIMIT:
+            raise CarriedFileRefusedError(f"{name} is too large to scan, so it is not exported")
+        data = path.read_bytes()
+    except OSError as exc:
+        raise CarriedFileRefusedError(f"{name} cannot be read, so it is not exported") from exc
+    rules = scan_text_rule_ids("\n".join(_decoded_texts(data, name)))
+    if rules:
+        raise CarriedFileRefusedError(
+            f"{name} has a secret-scan finding ({', '.join(sorted(set(rules)))}); "
+            "it is not exported. Remove the secret and export again."
+        )
+    return data
 
 
 def _read_regular_file(path: Path) -> bytes:
@@ -452,8 +591,11 @@ class EvidenceBundleBuilder:
         custodian: Custodian | None = None,
         audit_log_path: Path | None = None,
         require_seal: bool = False,
+        include_derived: bool = False,
     ) -> None:
         self._capsule_dir = capsule_dir
+        #: Carry the allowlisted post-seal files under ``derived/`` (#677). Off by default.
+        self._include_derived = include_derived
         #: Refuse a capsule that carries no ``.seal`` (default: it exports, visibly unsealed).
         self._require_seal = require_seal
         self._signer = signer
@@ -682,14 +824,38 @@ class EvidenceBundleBuilder:
         if source in self._sealed and not sealed:
             # The seal was removed after validation: not the same as never sealed.
             raise CapsuleSealInvalidError(capsule_dir or self._capsule_dir)
-        self._exclude_uncovered(dest, run=(capsule_dir or self._capsule_dir).resolve().name)
+        # A set bundle stages each capsule at run-capsule/<run_id>: its carried files go
+        # under derived/<run_id>/. A single capsule stages at run-capsule: under derived/.
+        suffix = dest_rel.removeprefix("run-capsule").strip("/")
+        prefix = f"derived/{suffix}/" if suffix else "derived/"
+        self._exclude_uncovered(
+            dest,
+            run=(capsule_dir or self._capsule_dir).resolve().name,
+            carry_root=staging / prefix if self._include_derived else None,
+            bundle_prefix=prefix,
+        )
+        if self._include_derived:
+            # A derived file still in the copy ships too (an unsealed capsule, a seal
+            # without file digests, or a file the seal covers): scan it as well.
+            for name in sorted(CARRIED_ALLOWLIST):
+                if (dest / name).exists():
+                    _carry_bytes(dest / name, name)
         return dest
 
-    def _exclude_uncovered(self, copy: Path, *, run: str) -> None:
+    def _exclude_uncovered(
+        self,
+        copy: Path,
+        *,
+        run: str,
+        carry_root: Path | None = None,
+        bundle_prefix: str = "derived/",
+    ) -> None:
         """Drop from the capsule copy what the seal does not cover, and remember it.
 
         The run statement signs the capsule copy, so these files are not in the
-        bundle at all; it lists each with its digest instead.
+        bundle at all; it lists each with its digest instead. With *carry_root* (#677),
+        an allowlisted file is scanned and written there instead, and its entry names
+        the ``bundle_path`` it is carried at.
         """
         from novafabric.compliance.export._seal_guard import (  # noqa: PLC0415
             files_outside_seal,
@@ -697,10 +863,29 @@ class EvidenceBundleBuilder:
         )
 
         excluded = files_outside_seal(copy)
-        note_seal_limits(copy, excluded, run=run)
+        records: list[dict[str, str]] = []
+        carried: list[tuple[Path, bytes]] = []
+        left_out = []
+        for item in excluded:
+            if carry_root is None or item.path not in CARRIED_ALLOWLIST:
+                records.append(item.as_record())
+                left_out.append(item)
+                continue
+            data = _carry_bytes(copy / item.path, item.path)
+            carried.append((carry_root / item.path, data))
+            records.append({
+                "path": item.path,
+                "sha256": item.sha256,
+                "reason": CARRIED_REASON,
+                "bundle_path": bundle_prefix + item.path,
+            })
+        note_seal_limits(copy, left_out, run=run)
+        for target, data in carried:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
         for item in excluded:
             (copy / item.path).unlink()
-        self._excluded[copy] = [item.as_record() for item in excluded]
+        self._excluded[copy] = records
 
     def _stage_lineage_subgraph(
         self,

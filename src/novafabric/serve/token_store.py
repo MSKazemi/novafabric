@@ -41,11 +41,15 @@ would silently revoke access an operator was granted.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import hmac
 import json
 import os
 import stat
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -72,21 +76,6 @@ def digest(token: str) -> str:
     return "sha256:" + hashlib.sha256(token.encode()).hexdigest()
 
 
-def _write_all(path: Path, records: list[dict[str, Any]]) -> None:
-    """Replace *path* with *records*: mode 0600, durably, never through a link.
-
-    :func:`~novafabric._safe_path.write_private_file` creates a fresh
-    ``O_EXCL | O_NOFOLLOW`` temp file at 0600, fsyncs it, renames it and fsyncs
-    the directory. The previous rewrite opened a fixed ``tokens.tmp`` with
-    ``O_TRUNC``, so a link planted at that name was written through (and then
-    renamed into place), and a crash could leave an empty store.
-    """
-    from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
-
-    check_export_directory(path.parent)
-    write_private_file(path, "".join(json.dumps(r) + "\n" for r in records).encode("utf-8"))
-
-
 def load() -> list[dict[str, Any]]:
     """Every record in the store, oldest first. Malformed lines are skipped."""
     path = tokens_path()
@@ -105,8 +94,94 @@ def load() -> list[dict[str, Any]]:
     return records
 
 
+def _write_lines(path: Path, lines: list[str]) -> None:
+    """Replace *path* with *lines* (one record each): mode 0600, durably, never through a link.
+
+    :func:`~novafabric._safe_path.write_private_file` creates a fresh
+    ``O_EXCL | O_NOFOLLOW`` temp file at 0600, fsyncs it, renames it and fsyncs
+    the directory. The previous rewrite opened a fixed ``tokens.tmp`` with
+    ``O_TRUNC``, so a link planted at that name was written through (and then
+    renamed into place), and a crash could leave an empty store.
+    """
+    from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+    check_export_directory(path.parent)
+    write_private_file(path, "".join(line + "\n" for line in lines).encode("utf-8"))
+
+
+def _split_ended(path: Path) -> tuple[list[str], int]:
+    """The store's lines to keep, and how many ended records were left out.
+
+    A line that is blank is dropped; one that cannot be read as a record is kept as it is.
+    """
+    if not path.exists():
+        return [], 0
+    kept: list[str] = []
+    dropped = 0
+    for line in path.read_text().splitlines():
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            kept.append(line)
+            continue
+        if isinstance(record, dict) and _ended(record):
+            dropped += 1
+        else:
+            kept.append(line)
+    return kept, dropped
+
+
 def _now() -> datetime:
     return datetime.now(tz=timezone.utc)
+
+
+_THREAD_LOCK = threading.Lock()
+#: What ``flock`` answers on a filesystem that does not provide it.
+_NO_FLOCK_ERRNOS = frozenset(
+    {errno.ENOSYS, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", errno.EOPNOTSUPP), errno.ENOLCK}
+)
+
+
+@contextmanager
+def locked() -> Iterator[None]:
+    """Hold the store exclusively: one writer at a time, across threads and processes.
+
+    Issuing appends, revoking and pruning rewrite the whole file, so without this a token
+    issued while another writer rewrites the store could be lost. The lock is a ``flock`` on
+    a file beside the store (the store itself is replaced by rename, so it cannot carry the
+    lock); where ``fcntl`` does not exist (Windows), or the filesystem refuses ``flock``,
+    only the in-process lock applies.
+    """
+    with _THREAD_LOCK:
+        try:
+            import fcntl  # noqa: PLC0415
+        except ImportError:  # pragma: no cover - POSIX only
+            yield
+            return
+        from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+        path = tokens_path()
+        check_export_directory(path.parent)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = path.with_name(path.name + ".lock")
+        fd = os.open(
+            lock_path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), _SECRET_MODE
+        )
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            except OSError as exc:
+                # A filesystem with no flock (Lustre mounted without it answers ENOSYS):
+                # the in-process lock still holds. Raising here would make revoke() fail
+                # and leave the token active, so it is the lesser evil; the capture line
+                # writer degrades the same way. Any other failure is not "no flock here".
+                if exc.errno not in _NO_FLOCK_ERRNOS:
+                    raise
+            yield
+        finally:
+            os.close(fd)  # closing releases the flock
 
 
 def _expired(record: dict[str, Any]) -> bool:
@@ -124,6 +199,22 @@ def _expired(record: dict[str, Any]) -> bool:
     if end.tzinfo is None:
         return True
     return _now() >= end
+
+
+def _ended(record: dict[str, Any]) -> bool:
+    """Whether *record* has a readable lifetime that is over: what pruning may remove.
+
+    Unlike :func:`_expired`, a record with no ``expires_at`` or a damaged one is NOT
+    ended here: it is refused by :func:`_expired` already, and removing what cannot be
+    read would throw away evidence of what was written.
+    """
+    if "expires_at" not in record:
+        return False
+    try:
+        end = datetime.fromisoformat(str(record["expires_at"]))
+    except ValueError:
+        return False
+    return end.tzinfo is not None and _now() >= end
 
 
 def issue(
@@ -144,6 +235,11 @@ def issue(
     *ttl_s*, when given, is how many seconds the token lives: the record carries
     ``expires_at`` and the store stops finding the token once that time has come.
     Without it the token lives until revoked, as before.
+
+    Issuing also removes the records whose lifetime is over, so a viewer that mints a
+    short-lived token every few minutes does not grow the store for ever. Nothing else
+    is removed: records without an end, revoked ones still running, and unreadable ones
+    stay.
     """
     if ttl_s is not None and (
         isinstance(ttl_s, bool) or not isinstance(ttl_s, int | float) or not 0 < ttl_s < 1e9
@@ -179,14 +275,23 @@ def issue(
 
     check_export_directory(path.parent)
     path.parent.mkdir(parents=True, exist_ok=True)
-    # O_APPEND with an explicit mode: a write-then-chmod leaves a window where
-    # the file is readable at the umask default (auth.py makes the same point).
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, _SECRET_MODE)
-    with os.fdopen(fd, "a") as fh:
-        fh.write(json.dumps(record) + "\n")
-        fh.flush()
-        os.fsync(fh.fileno())  # an issued token must survive a crash
-    harden(path)
+    with locked():
+        kept, dropped = _split_ended(path)
+        if dropped:
+            # Something ended: write what is left plus the new record in one atomic replace.
+            # Lines that cannot be read as a record are kept byte for byte: they are not
+            # provably over, and may be evidence of what was written.
+            _write_lines(path, [*kept, json.dumps(record)])
+            harden(path)
+            return record
+        # O_APPEND with an explicit mode: a write-then-chmod leaves a window where
+        # the file is readable at the umask default (auth.py makes the same point).
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, _SECRET_MODE)
+        with os.fdopen(fd, "a") as fh:
+            fh.write(json.dumps(record) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())  # an issued token must survive a crash
+        harden(path)
     return record
 
 
@@ -264,28 +369,41 @@ def find_by_digest(token_digest: str) -> dict[str, Any] | None:
     return None
 
 
+def _revoke_where(matches: Callable[[dict[str, Any]], bool]) -> int:
+    """Mark the records *matches* accepts as revoked; returns how many.
+
+    Every other line is written back byte for byte: one that cannot be read as a record
+    may be evidence of what was written.
+    """
+    path = tokens_path()
+    with locked():
+        if not path.exists():
+            return 0
+        lines: list[str] = []
+        count = 0
+        for line in path.read_text().splitlines():
+            try:
+                record = json.loads(line)
+            except ValueError:
+                record = None
+            if isinstance(record, dict) and matches(record):
+                record["revoked"] = True
+                line = json.dumps(record)
+                count += 1
+            lines.append(line)
+        if count:
+            _write_lines(path, lines)
+    return count
+
+
 def revoke(fp: str) -> bool:
     """Mark the record with fingerprint *fp* revoked. False if not found."""
-    records = load()
-    found = False
-    for record in records:
-        if record.get("fingerprint") == fp:
-            record["revoked"] = True
-            found = True
-    if found:
-        _write_all(tokens_path(), records)
-    return found
+    return _revoke_where(lambda r: r.get("fingerprint") == fp) > 0
 
 
 def revoke_label(label: str) -> int:
     """Revoke every active record issued under *label*; returns how many."""
-    records = load()
-    active = [r for r in records if r.get("label") == label and not r.get("revoked")]
-    for record in active:
-        record["revoked"] = True
-    if active:
-        _write_all(tokens_path(), records)
-    return len(active)
+    return _revoke_where(lambda r: r.get("label") == label and not r.get("revoked"))
 
 
 def legacy_plaintext_count() -> int:

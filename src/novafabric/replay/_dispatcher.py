@@ -85,6 +85,7 @@ from novafabric.replay._bedrock_serve import request_queue as bedrock_request_qu
 from novafabric.replay._child_observer import (
     ConnectCounter,
     NativeTransportObserver,
+    SocketPathObserver,
     observe_connect,
     start_tree_observation,
 )
@@ -2980,14 +2981,19 @@ class NetworkObserver:
     def __init__(self, events: ReplayEventLog, *, cap: int = NETWORK_EVENT_CAP) -> None:
         self._counter = ConnectCounter(events, cap=cap)
         self._patcher = _Patcher()
+        self._paths = SocketPathObserver(self._counter)
 
     def install(self) -> bool:
         installed = self._patcher.patch("socket", "socket", "connect", self._wrap)
         installed = self._patcher.patch("socket", "socket", "connect_ex", self._wrap) and installed
+        if installed:
+            # UDP sent without connect, a direct _socket.socket, an AF_UNIX connect.
+            self._paths.install()
         return installed
 
     def uninstall(self) -> None:
         self._patcher.restore()
+        self._paths.uninstall()
 
     def _wrap(self, original: Any) -> Any:
         # Each logged attempt also gets a `network_connect_outcome` event.

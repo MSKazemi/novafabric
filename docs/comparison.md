@@ -77,8 +77,7 @@ Use something else if:
   Python process or a Python child is seen only as a network connection: past loopback it
   fails a strict replay (`unserved_network`), to loopback it is only counted. Only IPv4/IPv6
   `connect` calls on Python sockets are seen: a connection native code opens itself
-  (`grpcio`; `httpx.AsyncClient` on a `uvloop` event loop), a Unix socket, UDP sent without
-  `connect` or a DNS lookup is not counted and can leave the verdict `faithful`. `--hermetic`
+  (`grpcio`; `httpx.AsyncClient` on a `uvloop` event loop), a Unix socket (named as a gap, coverage `partial`) or a DNS lookup is not counted and can leave the verdict `faithful`; a datagram sent with `sendto` is counted. `--hermetic`
   (experimental, Linux) runs the replay without network access. A non-Python child process is not observed: the replay
   reports it in `child_processes_unobserved`, and `--hermetic` contains it. A capsule whose command is not a
   Python interpreter or script (a shell, `uv run`) gets no `faithful` verdict, and neither does one

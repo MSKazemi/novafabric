@@ -75,7 +75,12 @@ def test_capsule_case(
     product = spec.get("product")
     if product is None:
         return
-    monkeypatch.setenv("NOVAFABRIC_HOME", str(kit.signer))
+    # The shared signer home's NovaSeal log holds the seal of every case that ran before
+    # (they all use one run id). A capsule that was never sealed must be judged where its
+    # run was never sealed, or it reads as a seal removed without a record.
+    home = tmp_path / "home-that-never-sealed-it" if cid == "U01" else kit.signer
+    home.mkdir(exist_ok=True)
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(home))
     capsule = str(case / "capsule")
     verify = CliRunner().invoke(app, ["verify", capsule])
     assert verify.exit_code == product["verify_exit"], verify.output
@@ -130,7 +135,7 @@ def test_a_planted_link_or_special_file_is_invalid(
 
 def test_every_registered_case_is_still_here() -> None:
     """An emptied or shortened list would otherwise pass by running nothing."""
-    assert (len(CAPSULE_CASES), len(BUNDLE_CASES)) == (33, 7)
+    assert (len(CAPSULE_CASES), len(BUNDLE_CASES)) == (38, 8)
 
 
 def test_the_readme_names_what_the_product_does_not_cover() -> None:

@@ -28,7 +28,7 @@ surfaces built on top of them, each with a real command and real output:
 | 3 | [Replay a past run](#3-replay-a-past-run) | Replay | works today |
 | 4 | [Trace data dependencies with lineage](#4-trace-data-dependencies-with-lineage) | Lineage | works today |
 | 5 | [Capture without changing your agent code](#5-capture-without-changing-your-agent-code) | Run Capsule (wire-level) | works today |
-| 6 | [Capture any LLM provider](#6-capture-any-llm-provider) | Run Capsule (wire-level) | works today |
+| 6 | [Capture across LLM providers](#6-capture-across-llm-providers) | Run Capsule (wire-level) | works today |
 | 7 | [Capture a LangChain / LangGraph agent](#7-capture-a-langchain--langgraph-agent) | Run Capsule (framework-neutral) | works today |
 | 8 | [Build a signed evidence bundle](#8-build-a-signed-evidence-bundle) | Evidence Bundle | works today (DSSE/SLSA wrap: experimental) |
 | 9 | [Cryptographically seal a capsule (NovaSeal)](#9-cryptographically-seal-a-capsule-novaseal) | Trust layer | see maturity note |
@@ -98,7 +98,7 @@ capsule sealing stays off until you run it (see the sealing section below).
 **Primitive:** Run Capsule · **Maturity:** works today (v0.2)
 
 The **Run Capsule** is NovaFabric's fundamental unit: a directory, named by a
-time-sortable ULID, that holds every observable fact of one execution. It is written
+time-sortable ULID, that holds what NovaFabric recorded about one execution. It is written
 on **both success and failure**, and it is the unit every other command in this tour
 operates on.
 
@@ -388,13 +388,14 @@ not ship a hook for, see [Writing a hook plugin](../integrations/writing-a-hook-
 
 ---
 
-## 6. Capture any LLM provider
+## 6. Capture across LLM providers
 
-**Primitive:** Run Capsule (wire-level capture) · **Maturity:** works today (v0.6)
+**Primitive:** Run Capsule (SDK and wire-level capture) · **Maturity:** works today (v0.6)
 
-Because the hook lives at the HTTP layer, not inside any provider SDK, NovaFabric is
-provider-agnostic. Ollama, OpenAI, Azure OpenAI, and Amazon Bedrock are all captured
-identically.
+Capture does not depend on one provider's SDK. NovaFabric hooks the OpenAI and
+Anthropic SDKs and, below them, the common Python HTTP libraries (`httpx`, `requests`,
+`aiohttp`, `urllib3`), so OpenAI, Azure OpenAI, Ollama and Amazon Bedrock calls land in
+the same capsule file. How much of each request and reply is parsed differs by surface.
 
 **Azure OpenAI:**
 
@@ -409,9 +410,12 @@ nova capture python examples/azure-openai/agent.py
 The capsule records `gen_ai.system = "openai"` (the SDK identifier) regardless of
 whether the backend is Azure, a private proxy, or an on-prem gateway. A vendored URL
 registry classifies known providers (OpenAI, Anthropic, Cohere, Together, Mistral,
-Replicate, Bedrock, Ollama), and every model call is recorded as JSONL in OTel GenAI
-semconv — including `temperature`, `top_p`, and `seed`, which is what makes `exact`
-replay determinism possible on local models.
+Replicate, Bedrock, Ollama). Model calls seen by the hooks are recorded as JSONL using
+OTel GenAI attribute names, with `temperature`, `top_p` and `seed` when the request
+sets them. A call no hook sees — for example from a non-Python program or through
+`urllib.request` — is not recorded. A seed on every model call is one requirement of
+the `exact` mode, which checks eligibility and does not re-execute
+([replay modes](../architecture/replay-modes.md#the-modes)).
 
 ---
 

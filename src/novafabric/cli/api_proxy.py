@@ -32,7 +32,7 @@ from typing import Annotated
 import typer
 from rich.console import Console
 
-from novafabric.capture.capsule import CapsuleWriter
+from novafabric.proxy._url import redacted_url, upstream_url_error
 from novafabric.proxy.api_proxy import ApiProxy
 
 _console = Console()
@@ -132,12 +132,14 @@ def api_proxy_cmd(
             "--upstream-url is required (e.g. https://api.openai.com).",
             param_hint="'--upstream-url'",
         )
+    if (problem := upstream_url_error(upstream_url)) is not None:
+        raise typer.BadParameter(f"--upstream-url {problem}", param_hint="'--upstream-url'")
 
     # Capsule resolution (cli/_proxy_capsule.py): --capsule-dir, else the active
     # capsule of an enclosing capture, else a fresh capsule under the store root
     # NOVAFABRIC_CAPSULE_DIR names, else under $PWD/.novafabric/runs/ — a fresh
     # one is announced.
-    from novafabric.cli._proxy_capsule import resolve_proxy_capsule
+    from novafabric.cli._proxy_capsule import proxy_writer, resolve_proxy_capsule
 
     cap_dir, auto_allocated = resolve_proxy_capsule(capsule_dir)
 
@@ -145,7 +147,7 @@ def api_proxy_cmd(
     resolved_span = span_id or os.environ.get("NOVAFABRIC_SPAN_ID") or ("0" * 16)
 
     # CapsuleWriter.open() handles mkdir + touch idempotently.
-    writer = CapsuleWriter(run_id=cap_dir.name, base_dir=cap_dir.parent)
+    writer = proxy_writer(cap_dir)
     writer.open()
 
     if auto_allocated:
@@ -154,7 +156,7 @@ def api_proxy_cmd(
         )
     _console.print(
         f"[green]nova api-proxy[/green] listening on "
-        f"[bold]http://{host}:{port}[/bold] → {upstream_url}"
+        f"[bold]http://{host}:{port}[/bold] → {redacted_url(upstream_url)}"
     )
     _console.print(f"[dim]Recording to: {cap_dir}[/dim]")
 

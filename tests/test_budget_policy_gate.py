@@ -124,7 +124,6 @@ def test_rollup_fully_measured_capsule(tmp_path: Path) -> None:
             _model_call(
                 cost={"currency": "USD", "amount": 2.5}, input_tokens=200, output_tokens=100
             ),
-            _model_call(),  # a call with no cost block and no usage contributes nothing
         ],
     )
     _write_jsonl(
@@ -200,15 +199,33 @@ def test_rollup_all_null_joules_is_unmeasured(tmp_path: Path) -> None:
     assert block["measured"]["energy"] is False
 
 
-def test_rollup_partial_energy_sums_only_measured_receipts(tmp_path: Path) -> None:
-    """Null receipts contribute nothing; measured receipts still roll up."""
+def test_rollup_partly_measured_energy_is_unmeasured(tmp_path: Path) -> None:
+    """One receipt without a figure makes the sum a lower bound, not the energy."""
     _write_jsonl(
         tmp_path / "energy-receipts.jsonl",
         [_energy_receipt(None), _energy_receipt(7200.0)],
     )
     block = budget_block_from_capsule(tmp_path)
-    assert block["energy_kwh"] == pytest.approx(7200.0 / 3.6e6)
-    assert block["measured"]["energy"] is True
+    assert block["energy_kwh"] is None
+    assert block["measured"]["energy"] is False
+
+
+@pytest.mark.parametrize(
+    "second",
+    [{}, {"input_tokens": 7}, {"output_tokens": 7}],
+    ids=["neither", "no-output", "no-input"],
+)
+def test_rollup_partly_counted_tokens_are_unmeasured(
+    tmp_path: Path, second: dict[str, int]
+) -> None:
+    """One logical call without both counts makes the sum a lower bound."""
+    _write_jsonl(
+        tmp_path / "model-calls.jsonl",
+        [_model_call(input_tokens=10, output_tokens=5), _model_call(**second)],
+    )
+    block = budget_block_from_capsule(tmp_path)
+    assert block["tokens"] is None
+    assert block["measured"]["tokens"] is False
 
 
 def test_rollup_skips_blank_lines(tmp_path: Path) -> None:
@@ -336,7 +353,9 @@ def test_rollup_negative_token_count_is_unmeasured(tmp_path: Path) -> None:
         tmp_path / "model-calls.jsonl",
         [
             _model_call(cost={"currency": "USD", "amount": 1.0}, input_tokens=500, output_tokens=10),
-            _model_call(input_tokens=-400, output_tokens=0),
+            _model_call(
+                cost={"currency": "USD", "amount": 0.0}, input_tokens=-400, output_tokens=0
+            ),
         ],
     )
     block = budget_block_from_capsule(tmp_path)
@@ -413,3 +432,53 @@ def test_budget_gate_rego_unit_suite_passes() -> None:
         timeout=60,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    "unpriced",
+    [
+        pytest.param({"currency": "USD", "amount": None}, id="null-amount"),
+        pytest.param({"amount": 1.0}, id="no-currency"),
+        pytest.param(None, id="no-cost-block"),
+    ],
+)
+def test_rollup_partly_priced_cost_is_unmeasured(
+    tmp_path: Path, unpriced: dict[str, Any] | None
+) -> None:
+    """A sum over only the priced calls is a lower bound, not the run's cost."""
+    second = _model_call(cost=unpriced, input_tokens=1, output_tokens=1)
+    second["model_call_id"] = "01J8AY7M7QM4YZ2K7N9DPBYK2Z"
+    _write_jsonl(
+        tmp_path / "model-calls.jsonl",
+        [
+            _model_call(
+                cost={"currency": "USD", "amount": 2.0}, input_tokens=1, output_tokens=1
+            ),
+            second,
+        ],
+    )
+
+    block = budget_block_from_capsule(tmp_path)
+
+    assert block["total_cost"] is None
+    assert block["cost_per_run"] is None
+    assert block["measured"]["cost"] is False
+    assert block["measured"]["tokens"] is True
+
+
+def test_rollup_unpriced_transport_copy_does_not_unmeasure_cost(tmp_path: Path) -> None:
+    """A wire record of a priced SDK call is not a second, unpriced call (ADR-0305)."""
+    wire = _model_call()
+    wire["model_call_id"] = "01J8AY7M7QM4YZ2K7N9DPBYK2Z"
+    wire["extensions"] = {
+        "io.novafabric.record_role": "transport",
+        "io.novafabric.logical_call_id": "01J8AY7M7QM4YZ2K7N9DPBYK2W",  # the priced record
+    }
+    _write_jsonl(
+        tmp_path / "model-calls.jsonl",
+        [wire, _model_call(cost={"currency": "USD", "amount": 2.0})],
+    )
+
+    block = budget_block_from_capsule(tmp_path)
+
+    assert block["total_cost"] == {"currency": "USD", "amount": 2.0}

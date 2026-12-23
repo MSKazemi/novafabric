@@ -43,6 +43,7 @@ COMMANDS: dict[str, tuple[str, list[str]]] = {
     "seal init": ("NOVAFABRIC_HOME", ["seal", "init"]),
     "session new (home)": ("NOVAFABRIC_HOME", ["session", "new"]),
     "ratchet init (home)": ("NOVAFABRIC_HOME", ["seal", "ratchet", "init", "--node-id", "n1"]),
+    "view save": ("NOVAFABRIC_VIEWS_DIR", ["view", "save", "v", "--select", "count()"]),
 }
 
 
@@ -60,6 +61,27 @@ def test_a_command_is_refused_without_a_traceback(
     assert isinstance(result.exception, SystemExit)
     assert "Nothing was written" in " ".join(result.output.split())
     assert tree(capsule) == before
+
+
+def test_experiment_run_keeps_its_record_out_of_a_sealed_capsule(
+    capsule: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset = tmp_path / "data.jsonl"
+    dataset.write_text('{"item_id": "item-1", "input": "hello"}\n')
+    monkeypatch.setenv("NOVAFABRIC_EXPERIMENTS_DIR", str(capsule / "below"))
+    before = tree(capsule)
+
+    result = CliRunner().invoke(
+        app,
+        [
+            "experiment", "run", "--dataset", str(dataset), "--target", "stub-agent@1.0.0",
+            "--runs-dir", str(tmp_path / "items"), sys.executable, "-c", "pass",
+        ],
+    )  # fmt: skip
+
+    assert result.exit_code == 2, result.output
+    assert "Nothing was written" in " ".join(result.output.split())
+    assert tree(capsule) == before and verifies(capsule)
 
 
 def _session() -> None:

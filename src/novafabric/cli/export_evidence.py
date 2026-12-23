@@ -345,14 +345,25 @@ def export_evidence_cmd(
             "it, added files are left out and listed, and the older seal is recorded."
         ),
     ),
+    include_derived: bool = typer.Option(
+        False,
+        "--include-derived",
+        help=(
+            "Carry the post-seal files c2pa-manifest.json, aibom.json and "
+            "system-card.intoto.json under derived/ in the bundle. They are listed as not "
+            "covered by the seal. Each is secret-scanned first; a finding refuses the export. "
+            "Without this flag they are left out, as before."
+        ),
+    ),
     require_seal: bool = typer.Option(
         False,
         "--require-seal",
         help=(
             "There must be a seal. "
             "Refuse (exit 2, no file written) a capsule that carries no .seal. By default "
-            "an unsealed capsule, or one whose .seal was deleted, still exports. A seal that "
-            "fails verification is always refused. This does not make `nova verify` check "
+            "an unsealed capsule still exports, and so does one whose .seal was deleted unless "
+            "the NovaSeal log records its run. A seal that fails verification or was removed "
+            "that way is always refused. This does not make `nova verify` check "
             "the seal inside the bundle."
         ),
     ),
@@ -489,6 +500,7 @@ def export_evidence_cmd(
         require_seal=require_seal,
         with_custody=with_custody,
         custodian=custody_arg,
+        include_derived=include_derived,
     )
     from novafabric.compliance.export._seal_guard import (
         CapsuleSealInvalidError,

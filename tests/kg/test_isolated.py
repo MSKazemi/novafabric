@@ -30,6 +30,14 @@ def _fake(tmp_path: Path, body: str, **kwargs: Any) -> tuple[IsolatedKG, Path]:
     return IsolatedKG(command=(sys.executable, "-I", str(script)), **kwargs), spawned
 
 
+def _wait_until_retry(kg: IsolatedKG) -> None:
+    """Wait for a pause to end. Fails, rather than hangs, when it never does."""
+    deadline = time.monotonic() + 30
+    while kg.disabled_reason is not None:
+        assert time.monotonic() < deadline, f"still disabled: {kg.disabled_reason}"
+        time.sleep(0.005)
+
+
 def _reply(message: dict[str, Any]) -> str:
     return f"print({json.dumps(message)!r}, flush=True)\n"
 
@@ -43,14 +51,15 @@ def _reply(message: dict[str, Any]) -> str:
         ("", "status 0"),  # exits cleanly without an answer
     ],
 )
-def test_a_child_that_dies_disables_and_is_not_restarted(
+def test_a_child_that_dies_pauses_and_is_not_restarted_inside_the_pause(
     tmp_path: Path, body: str, expected: str
 ) -> None:
     kg, spawned = _fake(tmp_path, body)
-    with pytest.raises(KGUnavailableError, match=expected):
+    with pytest.raises(KGUnavailableError, match=expected) as raised:
         kg.call(tmp_path / "g.kuzu", "status")
+    assert "tried again" in str(raised.value)
     with pytest.raises(KGUnavailableError, match=expected):
-        kg.call(tmp_path / "g.kuzu", "status")
+        kg.call(tmp_path / "g.kuzu", "status")  # inside the pause: no new worker
     assert spawned.read_text() == "x"
 
 
@@ -141,18 +150,97 @@ def test_repeated_close_crashes_back_off_up_to_a_limit_and_a_success_resets_it(
     assert "in 0.5s" in seen[3]
 
 
-def test_a_crash_outside_closing_still_disables_until_restart(tmp_path: Path) -> None:
-    body = _reply({"type": "progress", "item": "01CAPSULE"}) + (
-        "os.kill(os.getpid(), signal.SIGSEGV)\n"
+def test_a_crash_outside_closing_pauses_and_comes_back_by_itself(tmp_path: Path) -> None:
+    spawned = tmp_path / "spawned"
+    body = (
+        f"first = not os.path.exists({str(spawned) + '.done'!r})\n"
+        f"open({str(spawned) + '.done'!r}, 'w').write('1')\n"
+        "if first:\n"
+        + "".join(
+            f"    {line}\n"
+            for line in (
+                _reply({"type": "progress", "item": "01CAPSULE"}).rstrip("\n"),
+                "os.kill(os.getpid(), signal.SIGSEGV)",
+            )
+        )
+        + _reply({"type": "result", "value": "ok"})
     )
-    kg, spawned = _fake(tmp_path, body, close_crash_retry_s=0.05)
+    kg, _ = _fake(tmp_path, body, close_crash_retry_s=0.05)
     with pytest.raises(KGUnavailableError, match="01CAPSULE"):
         kg.call(tmp_path / "g.kuzu", "ingest", {"dirs": []})
-    time.sleep(0.3)  # far longer than the close-crash pause
+    assert kg.disabled_reason is not None
+    _wait_until_retry(kg)
+    assert kg.call(tmp_path / "g.kuzu", "status") == "ok"  # no server restart needed
+
+
+def test_a_hung_worker_pauses_and_comes_back_by_itself(tmp_path: Path) -> None:
+    spawned = tmp_path / "spawned"
+    body = (
+        f"first = not os.path.exists({str(spawned) + '.done'!r})\n"
+        f"open({str(spawned) + '.done'!r}, 'w').write('1')\n"
+        "if first:\n    time.sleep(120)\n"
+        + _reply({"type": "result", "value": "ok"})
+    )
+    kg, _ = _fake(tmp_path, body, idle_timeout=1.0, close_crash_retry_s=0.05)
+    with pytest.raises(KGUnavailableError, match="did not respond"):
+        kg.call(tmp_path / "g.kuzu", "status")
+    _wait_until_retry(kg)
+    assert kg.call(tmp_path / "g.kuzu", "status") == "ok"
+
+
+def test_an_unopenable_store_pauses_and_the_detail_stays_in_the_log(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    body = _reply({"type": "error", "kind": "open", "message": "corrupt checkpoint"})
+    kg, _ = _fake(tmp_path, body, close_crash_retry_s=60.0)
+    with caplog.at_level("ERROR"):
+        with pytest.raises(KGUnavailableError, match="could not be opened") as raised:
+            kg.call(tmp_path / "g.kuzu", "status")
+    assert "tried again" in str(raised.value)
+    # The exception text reaches HTTP responses, so the store's detail is logged only.
+    assert "corrupt checkpoint" not in str(raised.value)
+    assert "corrupt checkpoint" in caplog.text
+
+
+def test_consecutive_failures_past_the_limit_latch_until_restart(tmp_path: Path) -> None:
+    kg, spawned = _fake(
+        tmp_path,
+        "os.kill(os.getpid(), signal.SIGSEGV)\n",
+        close_crash_retry_s=0.01,
+        close_crash_retry_max_s=0.02,
+        crash_loop_limit=3,
+    )
+    path = tmp_path / "g.kuzu"
+    for _ in range(2):
+        with pytest.raises(KGUnavailableError, match="tried again"):
+            kg.call(path, "status")
+        _wait_until_retry(kg)
+    with pytest.raises(KGUnavailableError, match="until the server restarts") as raised:
+        kg.call(path, "status")  # the third failure in a row
+    assert "3 failures in a row" in str(raised.value)
+    time.sleep(0.1)  # far past every pause: a latch does not come back by itself
     assert kg.disabled_reason is not None
     with pytest.raises(KGUnavailableError, match="until the server restarts"):
-        kg.call(tmp_path / "g.kuzu", "status")
-    assert spawned.read_text() == "x"
+        kg.call(path, "status")
+    assert spawned.read_text() == "xxx"
+
+
+def test_a_success_resets_the_failure_count(tmp_path: Path) -> None:
+    spawned = tmp_path / "spawned"
+    body = (
+        f"n = len(open({str(spawned)!r}).read())\n"
+        "if n % 2 == 1:\n    os.kill(os.getpid(), signal.SIGSEGV)\n"
+        + _reply({"type": "result", "value": "ok"})
+    )
+    kg, _ = _fake(tmp_path, body, close_crash_retry_s=0.01, crash_loop_limit=2)
+    path = tmp_path / "g.kuzu"
+    for _ in range(3):  # crash, success, crash: never two in a row
+        _wait_until_retry(kg)
+        try:
+            kg.call(path, "status")
+        except KGUnavailableError as exc:
+            assert "tried again" in str(exc)
+    assert "until the server restarts" not in str(kg.disabled_reason or "")
 
 
 def test_a_silent_child_is_stopped_after_the_idle_timeout(tmp_path: Path) -> None:

@@ -1,0 +1,75 @@
+{
+ "matrix_version": 1,
+ "recorded": "2026-12-22",
+ "target": "OTLP trace ingest (POST /api/otlp/v1/traces)",
+ "meaning": "RUN: output of that release is committed here and a test feeds it to the ingest. It is not a statement of support, and nothing outside `exercised` was tried.",
+ "entries": [
+  {
+   "source": "NeMo Relay",
+   "package": "nemo-relay",
+   "version": "0.11.3",
+   "status": "RUN",
+   "exercised": "Python API, OpenTelemetry file sink (gen_ai, openinference, full projections); one synthetic scenario without a model",
+   "fixture": "nemo-relay-0.11.3",
+   "test": "tests/otel/test_nemo_relay_interop.py",
+   "gaps": ["unfinished tool call absent", "refusal and approval marks not read", "full projection imports nothing", "producer version not exported"]
+  },
+  {
+   "source": "NeMo Relay",
+   "package": "nemo-relay",
+   "version": "1.0.1",
+   "status": "RUN",
+   "exercised": "as for 0.11.3",
+   "fixture": "nemo-relay-1.0.1",
+   "test": "tests/otel/test_nemo_relay_interop.py",
+   "gaps": ["same as 0.11.3"]
+  },
+  {
+   "source": "NeMo Guardrails (LLMRails engine)",
+   "package": "nemoguardrails",
+   "version": "0.25.0",
+   "status": "RUN",
+   "exercised": "OpenTelemetry tracing adapter with the library's fake model: allowed, refused and content-capture requests; OTLP/protobuf serialisation, not sent over HTTP by the producer",
+   "fixture": "nemoguardrails-0.25.0",
+   "test": "tests/otel/test_nvidia_interop.py",
+   "gaps": ["a refused request imports as a successful model call", "rail and action spans not recorded", "content on span events not imported at any capture level"]
+  },
+  {
+   "source": "NeMo Guardrails (IORails engine)",
+   "package": "nemoguardrails",
+   "version": "0.25.0",
+   "status": "RUN",
+   "exercised": "one allowed request with generate_async against a stub OpenAI-compatible server on loopback; the synchronous generate call emits no spans",
+   "fixture": "nemoguardrails-0.25.0",
+   "test": "tests/otel/test_nvidia_interop.py",
+   "gaps": ["rail and action spans not recorded", "refusal and content capture not exercised on this engine"]
+  },
+  {
+   "source": "NeMo Agent Toolkit",
+   "package": "nvidia-nat-opentelemetry",
+   "version": "1.10.0",
+   "status": "RUN",
+   "exercised": "otelcollector exporter over OTLP/HTTP on loopback; a workflow of plain Python functions, one of which raises",
+   "fixture": "nvidia-nat-1.10.0",
+   "test": "tests/otel/test_nvidia_interop.py",
+   "gaps": ["function calls import as agent spans, so no tool call is recorded", "the agent name is taken from the first function", "LLM and framework tool spans not exercised"]
+  },
+  {
+   "source": "NIM inference microservices",
+   "status": "NOT_RUN",
+   "reason": "Ships as a large container image that needs a GPU and an NGC credential; none was downloaded or used."
+  },
+  {
+   "source": "Dynamo",
+   "package": "ai-dynamo",
+   "version": "1.8.0",
+   "status": "NOT_RUN",
+   "reason": "Needs a running serving stack with a worker; not set up."
+  },
+  {
+   "source": "OpenShell",
+   "status": "NOT_RUN",
+   "reason": "Whether it exports OTLP traces was not checked."
+  }
+ ]
+}

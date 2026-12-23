@@ -205,7 +205,7 @@ class AliasTableResolver:
                     (stripped, entity_type),
                 ).fetchone()
                 if row2 is not None:
-                    canonical = row2["canonical"]
+                    canonical = str(row2["canonical"])
                     self._cache_set(alias, entity_type, canonical)
                     return canonical
 
