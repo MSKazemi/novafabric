@@ -403,11 +403,13 @@ def summarize_manifest(capsule_dir: Path, m: dict[str, Any]) -> dict[str, Any]:
 
 def _summary_fields(capsule_dir: Path, m: dict[str, Any]) -> dict[str, Any]:
     run_id = m.get("run_id", capsule_dir.name)
+    created_at = stored_time(m.get("created_at"))
     return {
         # Text, as the index stores it: a bare number here broke the text search.
         "run_id": None if run_id is None else str(run_id),
         "status": m.get("status"),
-        "created_at": stored_time(m.get("created_at")),
+        # A list or mapping is no time: one such capsule broke the sort of every list.
+        "created_at": created_at if isinstance(created_at, str) else None,
         "finished_at": stored_time(m.get("finished_at")),
         "duration_ms": m.get("duration_ms"),
         "exit_code": m.get("exit_code"),

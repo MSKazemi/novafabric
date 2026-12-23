@@ -296,3 +296,27 @@ def test_scan_searches_a_numeric_run_id(tmp_path: Path, path: str, field: str) -
 
     assert [r["run_id"] for r in _page(client, path, q="7")[field]] == ["7"]
     assert _page(client, path, q="zzz")[field] == []
+
+
+@pytest.mark.parametrize("value", ["[1, 2]", "{a: 1}"], ids=["list", "mapping"])
+def test_scan_lists_a_created_at_that_is_no_time_as_undated(tmp_path: Path, value: str) -> None:
+    base = tmp_path / "capsules"
+    for name, created_at in (("odd", value), ("ok", f'"{_NOON}"')):
+        (base / name).mkdir(parents=True)
+        (base / name / "capsule.yaml").write_text(
+            f"run_id: {name}\ncreated_at: {created_at}\ncommand: [{name}]\n", encoding="utf-8"
+        )
+    client = TestClient(
+        create_app(token=TOKEN, capsule_dir=base, db_path=tmp_path / "r.db", static_dir=None)
+    )
+
+    for path, field in _PATHS:
+        rows = _page(client, path, since="2026-01-01")[field]
+        assert [r["run_id"] for r in rows] == ["ok"]
+        assert [(r["run_id"], r["created_at"]) for r in _page(client, path)[field]] == [
+            ("ok", _NOON),
+            ("odd", None),
+        ]
+        assert _walk(client, path, 1) == ["ok", "odd"]
+    for route in ("stats", "reports/run-history", "reports/throughput", "reports/cost-burn"):
+        _page(client, f"/api/{route}")
