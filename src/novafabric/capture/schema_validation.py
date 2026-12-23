@@ -155,6 +155,24 @@ def _load_schema(ref: str, base_dir: Path, *, trusted: bool = True) -> tuple[Any
     return schema, None
 
 
+def _has_regex_keyword(schema: Any) -> bool:
+    """Whether ``pattern`` or ``patternProperties`` is a key anywhere in *schema*.
+
+    Every object and array is walked, since a ``$ref`` can point at any of them.
+    A property that merely has one of these names counts too.
+    """
+    pending = [schema]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, dict):
+            if "pattern" in node or "patternProperties" in node:
+                return True
+            pending.extend(node.values())
+        elif isinstance(node, list):
+            pending.extend(node)
+    return False
+
+
 def _check_target(
     payload: Any,
     ref: str,
@@ -164,11 +182,14 @@ def _check_target(
     *,
     trusted: bool = True,
     redact_instance: bool = False,
+    skipped_regex: list[str] | None = None,
 ) -> bool | None:
     """Validate *payload* against the schema at *ref*, appending SchemaErrors.
 
     Returns True (conforms), False (violations recorded), or None
     (schema unresolved — recorded with keyword ``schema-unresolved``).
+    Given a *skipped_regex* list, a schema with a regex keyword is not
+    evaluated: its ref is added to the list and the result is None.
     Never raises.
     """
     schema, problem = _load_schema(ref, base_dir, trusted=trusted)
@@ -179,6 +200,9 @@ def _check_target(
             "message": _sanitize(problem or "schema unresolved"),
             "keyword": _UNRESOLVED_KEYWORD,
         })
+        return None
+    if skipped_regex is not None and _has_regex_keyword(schema):
+        skipped_regex.append(ref)
         return None
     # Collected locally and merged only on a completed pass: a pass aborted by
     # an unresolved $ref is a ``null`` verdict and must not carry the half-set
@@ -237,7 +261,7 @@ def _check_target(
 
 def compute_verdict(
     record: dict[str, Any], schema_base_dir: Path, *, trusted: bool = True,
-    redact_instance: bool = False,
+    redact_instance: bool = False, skipped_regex: list[str] | None = None,
 ) -> dict[str, Any] | None:
     """Compute the ``schema_validation`` verdict block for a tool-call record.
 
@@ -267,11 +291,13 @@ def compute_verdict(
         arguments_valid = _check_target(
             record.get("arguments"), args_ref, "arguments", schema_base_dir, errors,
             trusted=trusted, redact_instance=redact_instance,
+            skipped_regex=skipped_regex,
         )
     if result_ref is not None and record.get("status", "success") == "success":
         result_valid = _check_target(
             record.get("result"), result_ref, "result", schema_base_dir, errors,
             trusted=trusted, redact_instance=redact_instance,
+            skipped_regex=skipped_regex,
         )
     return {
         "arguments_valid": arguments_valid,
@@ -461,19 +487,22 @@ def write_back_verdicts(capsule_dir: Path) -> int:
 
 
 def revalidate_tool_calls(
-    tool_calls: list[dict[str, Any]], capsule_dir: Path
+    tool_calls: list[dict[str, Any]], capsule_dir: Path,
+    *, skipped_regex: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Replay-time re-validation: return drift findings (ADR-0128 D2/P4).
 
     A drift finding is a stored tool call whose ``arguments``/``result`` no
     longer conform to its *current* referenced schema. Unresolved schemas are
-    ``null`` verdicts, not drift. Never raises.
+    ``null`` verdicts, not drift. *skipped_regex* is as in :func:`_check_target`.
+    Never raises.
     """
     drift: list[dict[str, Any]] = []
     for record in tool_calls:
         try:
             verdict = compute_verdict(
-                record, capsule_dir, trusted=False, redact_instance=True
+                record, capsule_dir, trusted=False, redact_instance=True,
+                skipped_regex=skipped_regex,
             )
         except Exception:  # noqa: BLE001 — replay surfacing must not crash replay
             continue

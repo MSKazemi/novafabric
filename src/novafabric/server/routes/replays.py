@@ -369,6 +369,7 @@ def _run_replay_job(
                 # Resolved: the sandbox's root holds real paths, not the links to them.
                 work_dir=Path(work).resolve(),
                 protected_paths=protected,
+                evaluate_regex_schemas=False,  # never match a capsule's regex in-process
             )
             # The caller learns nothing about server files from the capsule's claims.
             with entry_files_unread():

@@ -464,6 +464,8 @@ def exact_findings(
     model_calls: list[dict[str, Any]],
     schema_drift: list[dict[str, Any]] | None,
     manifest: dict[str, Any] | None,
+    *,
+    drift_unchecked: bool = False,
 ) -> list[tuple[str, str]]:
     """Why a capsule is not eligible for ``--mode exact``, as ``(code, message)``.
 
@@ -504,6 +506,12 @@ def exact_findings(
             f"tool_call {tool_call_id[:10]} does not conform to its declared "
             "schema_ref — schema drift blocks exact replay (ADR-0128)",
         ))
+    # Fail closed: a declared schema nobody evaluated is not "no drift".
+    if drift_unchecked:
+        findings.append((
+            "schema_drift_not_checked",
+            "tool schema drift was not checked here — run `nova replay --mode exact`",
+        ))
     return findings
 
 
@@ -523,10 +531,17 @@ class ReplayEngine:
             replay, so that nothing else it holds is writable; the command then gets
             that directory as ``HOME`` and a fixed list of this process's variables,
             not its whole environment.
+        evaluate_regex_schemas: Whether drift re-validation (ADR-0128) evaluates
+            schemas with a regex keyword. A server passes ``False``: the capsule
+            supplies the expression, and matching it in the server process has no
+            time limit. The result then says ``schema_drift_check: not_checked``.
     """
 
     #: Set by ``work_dir``; a class default for callers that bypass ``__init__``.
     _work_dir: Path | None = None
+    _evaluate_regex_schemas: bool = True
+    #: ``"not_checked"`` when a tool schema was left unevaluated.
+    _schema_drift_check: str | None = None
 
     def __init__(
         self,
@@ -536,7 +551,9 @@ class ReplayEngine:
         actor: str = "cli",
         work_dir: Path | None = None,
         protected_paths: Sequence[Path] = (),
+        evaluate_regex_schemas: bool = True,
     ) -> None:
+        self._evaluate_regex_schemas = evaluate_regex_schemas
         self._work_dir = work_dir
         #: Files of the caller's own that a confined replay must not be able to read.
         self._protected_paths = tuple(protected_paths)
@@ -582,6 +599,7 @@ class ReplayEngine:
         self._source_seal = seal.as_dict()
         result = self._run_mode(manifest)
         result.capsule_seal = seal.as_dict()
+        result.schema_drift_check = self._schema_drift_check
         # A replay capsule's result is written once, before its seal: writing it
         # again here would change a sealed file.
         if result.replay_capsule_ref is None:
@@ -652,9 +670,11 @@ class ReplayEngine:
         # The result states the values it compared only where the capture level
         # stores payloads; fixed once, before anything runs.
         self._content = resolve_result_content()
+        skipped: list[str] | None = None if self._evaluate_regex_schemas else []
         schema_drift = self._content.schema_drift(
-            revalidate_tool_calls(tool_calls, self._capsule_dir)
+            revalidate_tool_calls(tool_calls, self._capsule_dir, skipped_regex=skipped)
         )
+        self._schema_drift_check = "not_checked" if skipped else None
 
         # Policy gate — for every replay a write-permitting ladder flag is set on
         # (--allow-mutating, --allow-external-side-effects, --allow-unknown-mutation;
@@ -1213,7 +1233,10 @@ class ReplayEngine:
 
         reasons = [
             message
-            for _code, message in exact_findings(env_lock, model_calls, schema_drift, manifest)
+            for _code, message in exact_findings(
+                env_lock, model_calls, schema_drift, manifest,
+                drift_unchecked=self._schema_drift_check is not None,
+            )
         ]
         # Requests that carry inputs to hash, counted up to the first call with no seed.
         hash_count = 0
@@ -1608,6 +1631,7 @@ class ReplayEngine:
                 env_warnings=[w.as_dict() for w in env_warnings],
                 exit_code=exit_code,
                 schema_drift=schema_drift or None,
+                schema_drift_check=self._schema_drift_check,
                 fidelity=fidelity.as_dict(self._content),
                 replay_capsule_ref=REPLAY_CAPSULE_FILE,
                 hermetic=self._hermetic_block(sandbox, writable, workspace),

@@ -5483,7 +5483,9 @@ def create_app(
             )
 
         flags = ReplayFlags(mode="forensic")
-        engine = ReplayEngine(capsule_dir=cdir, flags=flags, base_dir=cdir.parent)
+        engine = ReplayEngine(
+            capsule_dir=cdir, flags=flags, base_dir=cdir.parent, evaluate_regex_schemas=False
+        )
         try:
             with entry_files_unread():
                 result = engine.run()
@@ -5538,7 +5540,9 @@ def create_app(
             )
 
         flags = ReplayFlags(mode="forensic", dry_run=True)
-        engine = ReplayEngine(capsule_dir=cdir, flags=flags, base_dir=cdir.parent)
+        engine = ReplayEngine(
+            capsule_dir=cdir, flags=flags, base_dir=cdir.parent, evaluate_regex_schemas=False
+        )
         try:
             with entry_files_unread():
                 result = engine.run()
@@ -5604,7 +5608,9 @@ def create_app(
             )
 
         flags = ReplayFlags(mode="semantic")
-        engine = ReplayEngine(capsule_dir=cdir, flags=flags, base_dir=cdir.parent)
+        engine = ReplayEngine(
+            capsule_dir=cdir, flags=flags, base_dir=cdir.parent, evaluate_regex_schemas=False
+        )
         try:
             with entry_files_unread():
                 result = engine.run()
@@ -5662,7 +5668,9 @@ def create_app(
             )
 
         flags = ReplayFlags(mode="exact")
-        engine = ReplayEngine(capsule_dir=cdir, flags=flags, base_dir=cdir.parent)
+        engine = ReplayEngine(
+            capsule_dir=cdir, flags=flags, base_dir=cdir.parent, evaluate_regex_schemas=False
+        )
         try:
             with entry_files_unread():
                 result = engine.run()
