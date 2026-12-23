@@ -61,6 +61,21 @@ class TestArt12Exporter:
         per = next(e for e in report.completeness_summary if e.field_name == "period_of_use")
         assert per.status == "complete"
 
+    @pytest.mark.parametrize("finished_at", ["unknown", "yesterday", "0", True])
+    def test_period_of_use_needs_readable_timestamps(
+        self, minimal_capsule_dir: Path, finished_at: object
+    ) -> None:
+        import yaml
+
+        manifest_path = minimal_capsule_dir / "capsule.yaml"
+        manifest = yaml.safe_load(manifest_path.read_text())
+        manifest["finished_at"] = finished_at
+        manifest_path.write_text(yaml.safe_dump(manifest))
+
+        report = build_art12_report(minimal_capsule_dir, deployment_id="dep-1")
+        per = next(e for e in report.completeness_summary if e.field_name == "period_of_use")
+        assert per.status != "complete"
+
     def test_retention_without_operator_input_is_missing(self, minimal_capsule_dir: Path) -> None:
         report = build_art12_report(minimal_capsule_dir, deployment_id="dep-1")
         ret = next(e for e in report.completeness_summary if e.field_name == "retention")

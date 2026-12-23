@@ -42,6 +42,7 @@ mode, no network (ADR-0107 R-5).
 
 from __future__ import annotations
 
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
@@ -201,8 +202,6 @@ class Art12ConformanceReport(BaseModel):
 
 
 def _now() -> str:
-    from datetime import datetime, timezone
-
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
@@ -230,6 +229,19 @@ def _entry(
         evidence_source=src,
         evidence_ref=marked_ref,
     )
+
+
+def _is_timestamp(value: object) -> bool:
+    """True for an ISO 8601 string, or a date/datetime YAML already parsed."""
+    if isinstance(value, date):  # datetime is a date subclass
+        return True
+    if not isinstance(value, str):
+        return False
+    try:
+        datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return True
 
 
 def _one_line(text: str, limit: int = _REFERENCE_MAX_CHARS) -> str:
@@ -420,11 +432,12 @@ def _render_art12(
         ))
 
     # Period of use — start/end timestamps from the manifest.
-    has_period = bool(manifest.get("created_at")) and bool(manifest.get("finished_at"))
+    has_period = all(_is_timestamp(manifest.get(k)) for k in ("created_at", "finished_at"))
     entries.append(_entry(
         "period_of_use",
         "capsule manifest records created_at and finished_at (start/end of use)"
-        if has_period else "capsule manifest is missing created_at/finished_at",
+        if has_period
+        else "capsule manifest has no readable created_at/finished_at timestamps",
         complete=has_period,
         source=_cv_or_unv(has_period, capsule_ref),
         ref=capsule_ref,
