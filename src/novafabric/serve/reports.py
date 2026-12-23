@@ -199,7 +199,8 @@ def _filter_by_date(
         rows = [r for r in rows if _ts_str(r.get(ts_field)) >= since]
     if to_ts:
         until = upper_bound(to_ts)
-        rows = [r for r in rows if _ts_str(r.get(ts_field)) <= until]
+        # A row with no date is not known to be inside the bound.
+        rows = [r for r in rows if "" < _ts_str(r.get(ts_field)) <= until]
     return rows
 
 

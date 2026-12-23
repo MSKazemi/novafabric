@@ -2235,7 +2235,11 @@ def create_app(
                         summaries = [s for s in summaries if (s.get("created_at") or "") >= first]
                     if until:
                         last = upper_bound(until)
-                        summaries = [s for s in summaries if (s.get("created_at") or "") <= last]
+                        # A run with no date is not known to be inside the bound.
+                        summaries = [
+                            s for s in summaries
+                            if s.get("created_at") and s["created_at"] <= last
+                        ]
                     if status and status != "all":
                         summaries = [s for s in summaries if s.get("status") == status]
                     if q:
@@ -2704,7 +2708,10 @@ def create_app(
                 summaries = [s for s in summaries if (s.get("created_at") or "") >= since_text]
             if until:
                 until_text = upper_bound(until)
-                summaries = [s for s in summaries if (s.get("created_at") or "") <= until_text]
+                summaries = [
+                    s for s in summaries
+                    if s.get("created_at") and s["created_at"] <= until_text
+                ]
             if status and status != "all":
                 summaries = [s for s in summaries if s.get("status") == status]
             if q:
