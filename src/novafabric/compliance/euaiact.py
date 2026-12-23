@@ -41,15 +41,24 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
+from collections.abc import Callable
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 import yaml
 
 from novafabric import _bounded_yaml
-from novafabric._capsule_fs import read_capsule_member_or_none, read_required_capsule_member
+from novafabric._capsule_fs import (
+    CapsuleEntryError,
+    CapsuleRequiredFileError,
+    open_capsule_file,
+    open_capsule_member_or_none,
+    read_required_capsule_member,
+)
 from novafabric.compliance.export._seal_guard import ReportSeal, report_view
+from novafabric.diff._engine import ComparisonTooLargeError, ReadLimits, _ReadBudget
 
 #: Log-retention floor: Art. 19(1) (providers) and Art. 26(6) (deployers) — logs
 #: under the party's control are kept "of at least six months".
@@ -58,6 +67,16 @@ LOG_RETENTION_FLOOR_MONTHS: int = 6
 #: QMS records, notified-body decisions, EU declaration of conformity) for 10 years.
 #: This is not a log obligation; provider mode applies it as an optional policy.
 DOCUMENTATION_RETENTION_MONTHS: int = 120
+
+_OPERATION = "compliance export"
+_CHUNK = 1 << 20
+
+#: Words what is over a limit, from the measure, the limit and the file.
+OverLimit = Callable[[str, int, str], str]
+
+
+def _say_over(measure: str, limit: int, name: str) -> str:
+    return f"{name} is over the {measure} limit of {limit:,}"
 
 
 class EuAiActConfig:
@@ -113,12 +132,122 @@ def _names_human_oversight(tool_name: object) -> bool:
     return words == ["human"] or ("human" in words and not _OVERSIGHT_WORDS.isdisjoint(words))
 
 
-def infer_logging_event_types(meta: dict[str, Any], capsule_dir: Path) -> list[str]:
+def _open_required(capsule_dir: Path, name: str) -> BinaryIO | None:
+    """Capsule file *name*, open; ``None`` only when it is absent.
+
+    As :func:`~novafabric._capsule_fs.read_required_capsule_file` refuses, for a
+    file read a piece at a time.
+    """
+    try:
+        return open_capsule_file(capsule_dir, name, operation=_OPERATION)
+    except FileNotFoundError:
+        return None
+    except (CapsuleEntryError, OSError, ValueError) as exc:
+        raise CapsuleRequiredFileError(
+            f"{name} in capsule {capsule_dir} is present but cannot be used ({exc}); "
+            f"{_OPERATION} refuses to produce a result without it. Replace it with "
+            "a regular file or remove it, then try again.",
+            rel=name,
+            reason=str(exc),
+        ) from exc
+
+
+def _holds_a_line(capsule_dir: Path, name: str) -> bool:
+    """Whether *name* holds anything but white space, however large it is."""
+    handle = _open_required(capsule_dir, name)
+    if handle is None:
+        return False
+    with handle:
+        return any(chunk.strip() for chunk in iter(lambda: handle.read(_CHUNK), b""))
+
+
+def _names_a_review(line: bytes) -> bool:
+    text = line.decode("utf-8", errors="replace").strip()
+    if not text:
+        return False
+    try:
+        call = json.loads(text)
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(call, dict) and _names_human_oversight(call.get("tool_name"))
+
+
+def _human_review(
+    capsule_dir: Path, limits: ReadLimits | None, say: OverLimit
+) -> tuple[bool, str | None]:
+    """Whether a tool call names a human-oversight step, and what was not examined.
+
+    The file is read a line at a time. A line over *limits* is passed over; if no
+    other line names a review, the second value says which limit left it out.
+    """
+    handle = _open_required(capsule_dir, "tool-calls.jsonl")
+    if handle is None:
+        return False, None
+    most = sys.maxsize if limits is None else limits.max_bytes
+    size = -1 if most == sys.maxsize else most + 1
+    skipped: str | None = None
+    with handle:
+        while line := handle.readline(size):
+            if len(line) > most and not line.endswith(b"\n"):
+                while line and not line.endswith(b"\n"):  # the rest of it, unkept
+                    line = handle.readline(_CHUNK if most > _CHUNK else size)
+                skipped = say("bytes", most, "a line of tool-calls.jsonl")
+                continue
+            if limits is not None:
+                try:
+                    _ReadBudget(limits).check_dropped_line(line)
+                except ComparisonTooLargeError as exc:
+                    skipped = say(exc.measure, exc.limit, "a line of tool-calls.jsonl")
+                    continue
+            # A lone carriage return ends a line too.
+            if any(_names_a_review(part) for part in line.splitlines()):
+                return True, None
+    return False, skipped
+
+
+def _input_classification(
+    capsule_dir: Path, limits: ReadLimits | None, say: OverLimit
+) -> tuple[bool, str | None]:
+    """Whether ``evidence.json`` records an input classification, within *limits*."""
+    path = capsule_dir / "evidence.json"
+    handle = open_capsule_member_or_none(path, operation=_OPERATION)
+    if handle is None:
+        return False, None
+    try:
+        with handle:
+            if limits is None:
+                data = handle.read()
+            else:
+                size = os.fstat(handle.fileno()).st_size
+                if size > limits.max_bytes:
+                    return False, say("bytes", limits.max_bytes, path.name)
+                data = handle.read(size)
+                _ReadBudget(limits).check_line(data)
+        evidence = json.loads(data.decode("utf-8", errors="replace"))
+    except ComparisonTooLargeError as exc:
+        return False, say(exc.measure, exc.limit, path.name)
+    except (OSError, ValueError, RecursionError):
+        return False, None
+    return isinstance(evidence, dict) and bool(evidence.get("input_classification")), None
+
+
+def infer_logging_event_types(
+    meta: dict[str, Any],
+    capsule_dir: Path,
+    *,
+    limits: ReadLimits | None = None,
+    not_examined: list[str] | None = None,
+    say: OverLimit = _say_over,
+) -> list[str]:
     """Map capsule content to Art.12 logging event type taxonomy.
 
     Args:
         meta: Parsed ``capsule.yaml`` dict.
         capsule_dir: Path to the capsule directory (for presence checks).
+        limits: The most one line, or ``evidence.json``, may hold; ``None`` for no limit.
+        not_examined: Filled with what *limits* left out, so that a missing event
+            type is not read as absent.
+        say: Words one entry of *not_examined*.
 
     Returns:
         List of logging event type strings, empty when the capsule records none of them.
@@ -132,43 +261,21 @@ def infer_logging_event_types(meta: dict[str, Any], capsule_dir: Path) -> list[s
     # model-calls.jsonl present → output_record. A stream that is present but
     # unusable (a link, FIFO, directory) raises CapsuleRequiredFileError: the
     # record would otherwise claim fewer event types than the run produced.
-    model_calls_text = read_required_capsule_member(
-        capsule_dir / "model-calls.jsonl", operation="compliance export"
-    )
-    if model_calls_text is not None and any(
-        line.strip() for line in model_calls_text.splitlines()
-    ):
+    if _holds_a_line(capsule_dir, "model-calls.jsonl"):
         types.append("output_record")
 
     # tool-calls.jsonl with a human-oversight tool present → human_review_event
-    tool_calls_text = read_required_capsule_member(
-        capsule_dir / "tool-calls.jsonl", operation="compliance export"
-    )
-    for raw in (tool_calls_text or "").splitlines():
-        raw = raw.strip()
-        if not raw:
-            continue
-        try:
-            call = json.loads(raw)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(call, dict) and _names_human_oversight(call.get("tool_name")):
-            types.append("human_review_event")
-            break
+    reviewed, skipped_call = _human_review(capsule_dir, limits, say)
+    if reviewed:
+        types.append("human_review_event")
 
     # evidence.json with input classification present → input_classification
-    evidence_path = capsule_dir / "evidence.json"
-    if evidence_path.exists():
-        try:
-            capsule_text = (
-                read_capsule_member_or_none(evidence_path, operation="compliance export") or ""
-            )
-            evidence = json.loads(capsule_text)
-            if isinstance(evidence, dict) and evidence.get("input_classification"):
-                types.append("input_classification")
-        except (OSError, json.JSONDecodeError):
-            pass
+    classified, skipped_evidence = _input_classification(capsule_dir, limits, say)
+    if classified:
+        types.append("input_classification")
 
+    if not_examined is not None:
+        not_examined.extend(note for note in (skipped_call, skipped_evidence) if note)
     return types
 
 
@@ -217,8 +324,34 @@ class EuAiActExporter:
         capsules_dir: Directory containing one subdirectory per capsule.
     """
 
-    def __init__(self, capsules_dir: Path) -> None:
+    def __init__(
+        self,
+        capsules_dir: Path,
+        *,
+        limits: ReadLimits | None = None,
+        say: OverLimit = _say_over,
+    ) -> None:
         self._capsules_dir = capsules_dir
+        self._limits = limits
+        self._say = say
+
+    def _manifest_text(self, manifest_path: Path) -> str | None:
+        """The manifest, held to the manifest limit.
+
+        Raises:
+            ComparisonTooLargeError: it is over the limit; it was not read whole.
+        """
+        most = sys.maxsize if self._limits is None else self._limits.max_manifest_bytes
+        if most == sys.maxsize:
+            return read_required_capsule_member(manifest_path, operation=_OPERATION)
+        handle = _open_required(manifest_path.parent, manifest_path.name)
+        if handle is None:
+            return None
+        with handle:
+            data = handle.read(most + 1)
+        if len(data) > most:
+            raise ComparisonTooLargeError("manifest_bytes", most)
+        return data.decode("utf-8", errors="replace")
 
     def export(
         self,
@@ -251,9 +384,17 @@ class EuAiActExporter:
                 continue
             # Present but unusable (a link, FIFO, directory) raises
             # CapsuleRequiredFileError: the Art.12 log never silently omits a run.
-            manifest_text = read_required_capsule_member(
-                manifest_path, operation="compliance export"
-            )
+            try:
+                manifest_text = self._manifest_text(manifest_path)
+            except ComparisonTooLargeError as exc:
+                records.append({
+                    "run_id": capsule_dir.name,
+                    "manifest_error": (
+                        f"{self._say(exc.measure, exc.limit, 'capsule.yaml')} So this run "
+                        "was not examined and its seal was not checked."
+                    ),
+                })
+                continue
             try:
                 meta: dict[str, Any] = _bounded_yaml.safe_load(manifest_text or "") or {}
             except yaml.YAMLError:
@@ -278,12 +419,20 @@ class EuAiActExporter:
 
             # What the seal does not cover is not evidence of what was logged; a
             # broken seal is said on the record, which is still listed (ADR-0197 I-2).
+            not_examined: list[str] = []
             with report_view(capsule_dir) as (view, seal):
-                logging_event_types = infer_logging_event_types(meta, view)
+                logging_event_types = infer_logging_event_types(
+                    meta,
+                    view,
+                    limits=self._limits,
+                    not_examined=not_examined,
+                    say=self._say,
+                )
                 pii_manifest = _presence(view, "redaction_manifest.json")
 
             records.append({
                 **_seal_labels(seal),
+                **({"not_examined": not_examined} if not_examined else {}),
                 "run_id": meta.get("run_id", capsule_dir.name),
                 "created_at": meta.get("created_at"),
                 "status": meta.get("status"),

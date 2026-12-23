@@ -17,17 +17,24 @@ The rules every tool follows:
   must resolve directly inside the scope directory
   (:func:`novafabric._safe_path.safe_child`). Files inside the capsule are read
   only through :mod:`novafabric._capsule_fs`, which never follows a link.
-* **Read only.** Nothing here opens a file for writing, runs a subprocess,
-  opens a Merkle log, a database or the network. Verification is
-  :func:`novafabric.trust.novaseal.capsule_verify.verify_capsule` with no
-  NovaSeal profile: the capsule alone, the same check ``nova verify`` runs on a
-  machine without ``novaseal.yaml``.
+* **Read only.** Nothing here opens a file for writing or runs a subprocess.
+  Verification is :func:`novafabric.trust.novaseal.capsule_verify.verify_capsule`
+  with no NovaSeal profile: the capsule alone, the same check ``nova verify`` runs
+  on a machine without ``novaseal.yaml``. The one read outside the scope is the
+  host's configured NovaSeal log, opened read-only and only for a capsule with no
+  ``.seal``: without it a deleted seal would read as never made. No other database
+  is opened, and the network is used only if that log is configured as Postgres.
 * **No content.** No tool returns prompt, response, tool-argument or tool-result
   content. The summary returns an allowlist of manifest fields
   (:data:`SUMMARY_FIELDS`) and names the fields it withheld. Every returned
   string passes the ADR-0009 secret-redaction rule pack and has the scope
   directories' absolute paths replaced by ``<scope N>`` *before* it is
   length-capped, so a cap never cuts a secret or a path in two.
+* **Never better than it is.** Every tool that describes a capsule says when its
+  capture stopped part way or recorded tampering, and when its seal was removed
+  (:func:`_removed_seal`) or holds no signed manifest (:func:`_unsigned_seal`). A
+  sealed manifest whose DSSE signature does not verify is refused, and lineage bytes
+  that are not the ones the seal signed are not returned (:data:`SEAL_CHECKS`).
 * **Bounded.** Pages, lists, strings and nesting depth have fixed caps, and so
   has the total size of each returned manifest value (:data:`MAX_NODES`,
   :data:`MAX_TEXT_CHARS`): YAML anchors let a few kilobytes on disk alias one
@@ -60,10 +67,20 @@ from novafabric._capsule_fs import (
     iter_capsule_dirs,
     read_capsule_file,
 )
+from novafabric._capsule_incomplete import (
+    IncompleteKind,
+    capture_incomplete_note,
+    incomplete_capsule_kind,
+    incomplete_capsule_message,
+    manifest_marks_incomplete,
+)
 from novafabric._capsule_manifest import (
+    SEALED_ENVELOPE,
     CapsuleManifest,
     CapsuleManifestError,
+    manifest_view,
     read_capsule_manifest,
+    signed_payload,
 )
 from novafabric._safe_path import (
     PathEscapeError,
@@ -105,6 +122,8 @@ MAX_DIGEST_ENTRIES: Final[int] = 10_000
 MAX_COMPARE_DEPTH: Final[int] = 32
 #: Largest ``lineage.jsonl`` ``get_capsule_lineage`` reads; a larger one is ``unusable``.
 MAX_LINEAGE_BYTES: Final[int] = 16 * 1024 * 1024
+#: Largest sealed envelope read to check its signature (the manifest reader's bound).
+MAX_ENVELOPE_BYTES: Final[int] = 16 * 1024 * 1024
 #: ``get_capsule_lineage`` page size when the client gives none, and the largest allowed.
 DEFAULT_LINEAGE_PAGE: Final[int] = 50
 MAX_LINEAGE_PAGE: Final[int] = 200
@@ -147,7 +166,9 @@ VERIFICATION_LEVEL: Final[str] = (
     "offline, from the capsule alone: DSSE signature, seal-to-directory binding and "
     "evidence digests, a carried Merkle inclusion proof and RFC 3161 token if present; "
     "no CA bundle, TSA anchor or sealer Merkle log is consulted, so signer identity "
-    "and timestamp are at most self-asserted (see unanchored_claims)"
+    "and timestamp are at most self-asserted (see unanchored_claims); only for a "
+    "capsule with no .seal is this host's NovaSeal log read, to tell a removed seal "
+    "from one never made"
 )
 
 #: What ``diff_capsules`` compares, stated in every diff result.
@@ -161,9 +182,22 @@ DIFF_BASIS: Final[str] = (
 LINEAGE_BASIS: Final[str] = (
     "this capsule's own lineage.jsonl and the run links in its manifest; the registry "
     "lineage store outside the scope is not read, so cross-run lineage recorded only "
-    "there is not shown; the file is not checked against the seal, so run "
-    "verify_capsule before relying on it"
+    "there is not shown; seal_check compares only this file with the signed manifest, "
+    "so run verify_capsule before relying on it"
 )
+#: ``seal_check`` values of ``get_capsule_lineage``: the lineage bytes read, against
+#: what the seal signed. Edges are returned only for :data:`SHOWN_SEAL_CHECKS`.
+SEAL_CHECKS: Final[dict[str, str]] = {
+    "unsealed": "the capsule has no seal",
+    "match": "the bytes are the ones the signed manifest records",
+    "no_digests": "the seal predates per-file digests and covers no lineage file",
+    "modified": "the file differs from what was sealed",
+    "missing": "the seal records the file, and it is gone or unusable",
+    "not_covered": "the file was added after sealing",
+    "seal_invalid": "there is a .seal without a signed manifest",
+    "seal_removed": "the seal was removed and no record explains it (tampering)",
+}
+SHOWN_SEAL_CHECKS: Final[frozenset[str]] = frozenset({"unsealed", "match", "no_digests"})
 #: Manifest fields that link this run to others, returned by ``get_capsule_lineage``.
 RUN_LINK_FIELDS: Final[tuple[str, ...]] = (
     "parent_run_id",
@@ -561,6 +595,82 @@ def _lineage_page(
     return records, skipped, None
 
 
+def _removed_seal(directory: Path) -> str | None:
+    """Why this capsule, with no ``.seal``, is tampered with; None when it is not.
+
+    The export guard's verdict, so the tools and the exports agree: a seal that was
+    renamed away with no record naming it, or one the host's NovaSeal log holds for
+    this run, was removed, not "never made". The log is only read.
+    """
+    if os.path.lexists(directory / ".seal"):
+        return None
+    from novafabric.compliance.export._seal_guard import seal_verdict  # noqa: PLC0415
+
+    verdict = seal_verdict(directory)
+    return verdict.detail if verdict.reason == "seal_removed" else None
+
+
+def _unsigned_seal(directory: Path) -> bool:
+    """True for a ``.seal`` that holds no signed manifest: emptied, linked or special.
+
+    Both members are read with ``lstat``, so no link is followed.
+    """
+    seal_dir = directory / ".seal"
+    if not os.path.lexists(seal_dir):
+        return False
+    try:
+        return not (
+            stat.S_ISDIR(seal_dir.lstat().st_mode)
+            and stat.S_ISREG((directory / SEALED_ENVELOPE).lstat().st_mode)
+        )
+    except OSError:
+        return True
+
+
+def _tampered_flag(directory: Path) -> dict[str, bool]:
+    """``tampered: true`` for a removed seal or one with no signed manifest; else absent."""
+    tampered = _unsigned_seal(directory) or _removed_seal(directory) is not None
+    return {"tampered": True} if tampered else {}
+
+
+def _capture_flags(manifest: dict[str, Any]) -> dict[str, bool]:
+    """Whether capture stopped part way, or recorded tampering by the workload.
+
+    Both live in ``metadata``, which the summary withholds: without these flags a
+    capture killed half way reads as ``status: success``. The recorded notes are
+    free text and are not returned.
+    """
+    metadata = manifest.get("metadata")
+    return {
+        "capture_incomplete": capture_incomplete_note(manifest) is not None,
+        "capture_tampered": bool(
+            isinstance(metadata, dict) and metadata.get("capture_tampered")
+        ),
+    }
+
+
+def _lineage_seal_check(
+    directory: Path, manifest: CapsuleManifest, state: str, data: bytes
+) -> str:
+    """The :data:`SEAL_CHECKS` key for the lineage bytes *data*.
+
+    *manifest* comes from :meth:`EvidenceScope._read_manifest`, which refuses a
+    signed payload whose signature does not verify.
+    """
+    if not manifest.sealed:
+        return "seal_invalid" if os.path.lexists(directory / ".seal") else "unsealed"
+    digests = manifest.data.get("evidence_digests")
+    if not isinstance(digests, dict):
+        return "no_digests"
+    if "lineage.jsonl" not in digests:
+        return "match" if state == "absent" else "not_covered"
+    if state != "present":
+        return "missing"
+    entry = digests["lineage.jsonl"]
+    actual = "sha256:" + hashlib.sha256(data).hexdigest()
+    return "match" if isinstance(entry, dict) and entry.get("sha256") == actual else "modified"
+
+
 def _int_arg(name: str, value: object, *, default: int, low: int, high: int) -> int:
     if value is None:
         return default
@@ -778,6 +888,8 @@ class EvidenceScope:
                 "manifest_source": manifest.source,
                 "sealed": manifest.sealed,
                 "signature_checked": False,
+                **_capture_flags(data),
+                **_tampered_flag(directory),
                 "fields": fields,
                 "withheld_fields": _bounded(withheld),
                 "evidence_files": _bounded(evidence_files),
@@ -786,9 +898,15 @@ class EvidenceScope:
 
     @staticmethod
     def _read_manifest(directory: Path) -> CapsuleManifest:
-        """The capsule's manifest (the signed payload when sealed), or a tool error."""
+        """The capsule's manifest (the signed payload when sealed), or a tool error.
+
+        A sealed manifest is returned only when the envelope's DSSE signature
+        verifies: an edited payload is not what was signed.
+        """
         try:
             manifest = read_capsule_manifest(directory, operation=_OPERATION)
+            if manifest is not None and manifest.sealed:
+                manifest = EvidenceScope._signed_manifest(directory)
         except CapsuleManifestError as exc:
             reason = "a link, special file, over-size or not a mapping"
             if isinstance(exc.__cause__, YamlLimitError):
@@ -800,6 +918,28 @@ class EvidenceScope:
         if manifest is None:
             raise EvidenceToolError(CAPSULE_UNREADABLE, "the capsule has no manifest")
         return manifest
+
+    @staticmethod
+    def _signed_manifest(directory: Path) -> CapsuleManifest:
+        """The payload of one read of the envelope, after its signature verified."""
+        from novafabric.trust.novaseal.envelope import (  # noqa: PLC0415
+            verify_envelope_encoding,
+        )
+
+        try:
+            raw = read_capsule_file(
+                directory,
+                SEALED_ENVELOPE,
+                max_bytes=MAX_ENVELOPE_BYTES,
+                operation=_OPERATION,
+            )
+            verify_envelope_encoding(raw)
+        except Exception:  # noqa: BLE001 - whatever stops the check, nothing is shown
+            raise EvidenceToolError(
+                CAPSULE_UNREADABLE,
+                "the sealed manifest's signature does not verify; run verify_capsule",
+            ) from None
+        return CapsuleManifest(manifest_view(signed_payload(raw)), SEALED_ENVELOPE)
 
     def diff_capsules(
         self,
@@ -855,6 +995,8 @@ class EvidenceScope:
                 "capsule": directory.name,
                 "manifest_source": manifest.source,
                 "sealed": manifest.sealed,
+                **_capture_flags(manifest.data),
+                **_tampered_flag(directory),
             }
 
         result = self._clean(
@@ -936,6 +1078,14 @@ class EvidenceScope:
             state = "absent"
         except (CapsuleEntryError, OSError, ValueError):
             state = "unusable"
+        seal_check = _lineage_seal_check(directory, manifest, state, data)
+        removed = _removed_seal(directory)
+        if removed is not None:
+            seal_check = "seal_removed"
+        if seal_check not in SHOWN_SEAL_CHECKS:
+            data, start = b"", 0
+            if seal_check in ("seal_invalid", "seal_removed"):
+                run_links, withheld_links = {}, []
         if start and (start > len(data) or data[start - 1 : start] != b"\n"):
             raise EvidenceToolError(INVALID_ARGUMENT, "cursor is not one this server returned")
         records, skipped, next_offset = _lineage_page(data, start, page)
@@ -950,6 +1100,9 @@ class EvidenceScope:
                 "manifest_source": manifest.source,
                 "sealed": manifest.sealed,
                 "signature_checked": False,
+                **_capture_flags(manifest.data),
+                **_tampered_flag(directory),
+                "seal_check": seal_check,
                 "basis": LINEAGE_BASIS,
                 "run_links": run_links,
                 "withheld_run_links": withheld_links,
@@ -974,10 +1127,18 @@ class EvidenceScope:
     def verify_capsule(self, capsule: object, root: object = None) -> dict[str, Any]:
         """Verify one capsule offline, from the capsule alone. Fails closed."""
         index, directory = self.resolve(capsule, root)
+        try:
+            manifest_data = self._read_manifest(directory).data
+        except EvidenceToolError:
+            manifest_data = {}  # the verifier below says why the capsule fails
+        flags = _capture_flags(manifest_data)
         base: dict[str, Any] = {
             "root": index,
             "capsule": directory.name,
             "verification_level": VERIFICATION_LEVEL,
+            # A seal shows that files are as sealed, never that every event was written.
+            "completeness": "not_checked",
+            "not_covered_by_seal": None,
         }
         try:
             seal_mode: int | None = (directory / ".seal").lstat().st_mode
@@ -985,13 +1146,27 @@ class EvidenceScope:
             seal_mode = None
         except OSError:
             seal_mode = 0  # present but unreadable: refused below, never "unsealed"
+
+        kind: IncompleteKind | None = "marker" if flags["capture_incomplete"] else None
+        if kind is None and seal_mode is None:
+            kind = incomplete_capsule_kind(directory)
+        elif kind is None and manifest_marks_incomplete(directory):
+            kind = "marker"
+        flags["capture_incomplete"] = kind is not None
+        incomplete = [] if kind is None else [incomplete_capsule_message(kind)]
+
         if seal_mode is None:
+            removed = _removed_seal(directory)
+            why = "capsule is not sealed (no .seal/ directory)" if removed is None else removed
             return self._clean(
                 {
                     **base,
+                    **flags,
+                    **_tampered_flag(directory),
                     "sealed": False,
                     "valid": False,
-                    "errors": ["capsule is not sealed (no .seal/ directory)"],
+                    # First line only, as below: a finding can quote a record's parser error.
+                    "errors": [why.split("\n", 1)[0], *incomplete],
                 }
             )
         if not stat.S_ISDIR(seal_mode):
@@ -1000,6 +1175,8 @@ class EvidenceScope:
             return self._clean(
                 {
                     **base,
+                    **flags,
+                    **_tampered_flag(directory),
                     "sealed": True,
                     "valid": False,
                     "errors": [".seal is a link or not a directory; it is not followed"],
@@ -1009,12 +1186,20 @@ class EvidenceScope:
 
         report = verify_capsule(directory, None)
         result = report.result
-        errors = report.all_errors()
+        errors = list(report.all_errors())
+        errors.extend(line for line in incomplete if line not in errors)
+        flags["capture_tampered"] = report.capture_tampered is not None
+        uncovered = (
+            _name_list(list(report.binding.unlisted)) if report.binding.digests_present else None
+        )
         return self._clean(
             {
                 **base,
+                **flags,
+                **_tampered_flag(directory),
+                "not_covered_by_seal": uncovered,
                 "sealed": True,
-                "valid": bool(report.valid),
+                "valid": bool(report.valid) and not incomplete,
                 "signature_ok": bool(result.signature_ok),
                 "capsule_binding_ok": bool(report.binding.ok),
                 "capsule_id_ok": bool(report.capsule_id_ok),
@@ -1023,7 +1208,9 @@ class EvidenceScope:
                 "log_inclusion": _bounded(result.log_inclusion),
                 "identity_trust": _bounded(result.identity_trust),
                 "unanchored_claims": _bounded(report.strict_claims()),
-                "errors": [str(e) for e in errors[:MAX_ERRORS]],
+                # First line only: a parser error goes on to quote the file it
+                # could not parse, which can hold the command line or the host.
+                "errors": [str(e).split("\n", 1)[0] for e in errors[:MAX_ERRORS]],
                 "errors_truncated": len(errors) > MAX_ERRORS,
             }
         )

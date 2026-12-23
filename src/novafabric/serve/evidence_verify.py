@@ -30,6 +30,7 @@ from typing import Any, BinaryIO, Final
 
 from novafabric import _paths as _nf_paths
 from novafabric._capsule_fs import open_capsule_file
+from novafabric.diff._engine import ComparisonTooLargeError, ReadLimits, _ReadBudget
 from novafabric.evidence.bundle_verify import (
     DEFAULT_MAX_MEMBERS,
     DEFAULT_MAX_UNCOMPRESSED_BYTES,
@@ -45,6 +46,7 @@ __all__ = [
     "MAX_VERIFY_MEMBERS",
     "MAX_VERIFY_UNCOMPRESSED_BYTES",
     "BundleCheck",
+    "BundleProofTooLargeError",
     "BundleVerdict",
     "BundleVerdictCache",
     "MAX_SNAPSHOT_BYTES",
@@ -58,8 +60,9 @@ __all__ = [
 
 _log = logging.getLogger(__name__)
 
-#: ``nova serve`` holds a bundle's capsule copy in memory to recompute its root, so
-#: a request is bounded, by the same defaults ``nova verify`` applies.
+#: What one request may inflate, the same defaults ``nova verify`` applies. The
+#: capsule copy is hashed in pieces; the redaction proof is parsed whole and has its
+#: own limit (:class:`BundleProofTooLargeError`).
 MAX_VERIFY_UNCOMPRESSED_BYTES: Final[int] = DEFAULT_MAX_UNCOMPRESSED_BYTES
 MAX_VERIFY_MEMBERS: Final[int] = DEFAULT_MAX_MEMBERS
 
@@ -229,6 +232,7 @@ def verify_bundle_file(
     *,
     trusted_public_pems: list[bytes],
     tsa_chain_check: TsaChainCheck,
+    proof_limits: ReadLimits | None = None,
 ) -> BundleCheck:
     """Verify ``<evidence_dir>/<bundle_id>.zip``; blocking, run it off the event loop.
 
@@ -244,10 +248,14 @@ def verify_bundle_file(
         BundleArchiveError: no usable ``manifest.json``.
         BundleTooLargeError: above :data:`MAX_VERIFY_UNCOMPRESSED_BYTES` or
             :data:`MAX_VERIFY_MEMBERS`.
+        BundleProofTooLargeError: a file it would load whole is over *proof_limits*.
     """
     with open_bundle(evidence_dir, bundle_id, operation="nova serve evidence verify") as handle:
         check = verify_bundle_handle(
-            handle, trusted_public_pems=trusted_public_pems, tsa_chain_check=tsa_chain_check
+            handle,
+            trusted_public_pems=trusted_public_pems,
+            tsa_chain_check=tsa_chain_check,
+            proof_limits=proof_limits,
         )
     _log.info(
         "evidence_bundle_verified",
@@ -261,14 +269,81 @@ def verify_bundle_file(
     return check
 
 
+class BundleProofTooLargeError(BundleTooLargeError):
+    """A file of the capsule copy that is parsed whole is over a read limit of this server."""
+
+    def __init__(self, measure: str, limit: int, name: str = "redaction-proof.json") -> None:
+        super().__init__(f"{name} is over the {measure} limit of {limit}")
+        self.measure = measure
+        self.limit = limit
+        self.name = name
+
+
+def _check_capture_record_members(zf: zipfile.ZipFile, limits: ReadLimits) -> None:
+    """Hold each capture record in the capsule copy to *limits* before it is loaded.
+
+    Verification loads ``capsule.yaml`` and ``.seal/manifest.dsse`` whole, to see
+    whether the capture finished. The envelope holds the manifest base64-encoded, so
+    it is held to the byte limit and not to the smaller manifest one.
+
+    Raises:
+        BundleProofTooLargeError: one is over its limit.
+    """
+    for info in zf.infolist():
+        parts = info.filename.split("/")
+        if parts[0] != "run-capsule":
+            continue
+        # ``run-capsule/…`` or, for a capsule set, ``run-capsule/<run_id>/…``.
+        rest = "/".join(parts[1:])
+        inner = "/".join(parts[2:])
+        if "capsule.yaml" in (rest, inner):
+            if info.file_size > limits.max_manifest_bytes:
+                raise BundleProofTooLargeError(
+                    "manifest_bytes", limits.max_manifest_bytes, "capsule.yaml"
+                )
+        elif ".seal/manifest.dsse" in (rest, inner) and info.file_size > limits.max_bytes:
+            raise BundleProofTooLargeError("bytes", limits.max_bytes, ".seal/manifest.dsse")
+
+
+def _check_proof_members(zf: zipfile.ZipFile, limits: ReadLimits) -> None:
+    """Hold each redaction proof in the capsule copy to *limits* before it is parsed.
+
+    Verification parses the proof whole; everything else in the copy it reads in
+    pieces. A member that cannot be read is left to the verifier to report.
+
+    Raises:
+        BundleProofTooLargeError: a proof is over the byte, value or depth limit.
+    """
+    for info in zf.infolist():
+        parts = info.filename.split("/")
+        if parts[0] != "run-capsule" or parts[-1] != "redaction-proof.json" or len(parts) > 3:
+            continue
+        if info.file_size > limits.max_bytes:  # zipfile never inflates past this
+            raise BundleProofTooLargeError("bytes", limits.max_bytes)
+        try:
+            _ReadBudget(limits).check_line(zf.read(info))
+        except ComparisonTooLargeError as exc:
+            raise BundleProofTooLargeError(exc.measure, exc.limit) from exc
+        except MEMBER_READ_ERRORS:
+            continue
+
+
 def verify_bundle_handle(
     handle: BinaryIO,
     *,
     trusted_public_pems: Sequence[bytes],
     tsa_chain_check: TsaChainCheck,
+    proof_limits: ReadLimits | None = None,
 ) -> BundleCheck:
-    """Verify an already-opened bundle file (see :func:`verify_bundle_file` for errors)."""
+    """Verify an already-opened bundle file (see :func:`verify_bundle_file` for errors).
+
+    With *proof_limits*, a bundle holding a file over them that would be loaded whole
+    is refused.
+    """
     with zipfile.ZipFile(handle) as zf:
+        if proof_limits is not None:
+            _check_capture_record_members(zf, proof_limits)
+            _check_proof_members(zf, proof_limits)
         outcome = verify_bundle_archive(
             zf,
             trusted_public_pems=trusted_public_pems,
@@ -380,10 +455,14 @@ class BundleVerdictCache:
     archive is first copied into a private snapshot (hashed while copying) and the
     verifier reads only that copy, so the key always names the verified bytes.
     Bounded (LRU) and thread-safe; one per app, never module-global. ``POST
-    …/verify`` never uses it.
+    …/verify`` never uses it. With *proof_limits*, a bundle whose redaction proof is
+    over them is listed as not verified.
     """
 
-    def __init__(self, max_entries: int = 2048) -> None:
+    def __init__(
+        self, max_entries: int = 2048, *, proof_limits: ReadLimits | None = None
+    ) -> None:
+        self._proof_limits = proof_limits
         self._max = max_entries
         self._entries: OrderedDict[_VerdictKey, BundleVerdict] = OrderedDict()
         self._lock = threading.Lock()
@@ -462,7 +541,9 @@ class BundleVerdictCache:
         trusted_public_pems: Sequence[bytes],
         tsa_chain_check: TsaChainCheck,
     ) -> BundleVerdict:
-        verdict = _compute_verdict(snapshot, trusted_public_pems, tsa_chain_check)
+        verdict = _compute_verdict(
+            snapshot, trusted_public_pems, tsa_chain_check, self._proof_limits
+        )
         self._store(key, verdict)
         return verdict
 
@@ -480,12 +561,18 @@ _VERDICT_ERRORS: Final[tuple[type[BaseException], ...]] = (
 
 
 def _compute_verdict(
-    handle: BinaryIO, trusted_public_pems: Sequence[bytes], tsa_chain_check: TsaChainCheck
+    handle: BinaryIO,
+    trusted_public_pems: Sequence[bytes],
+    tsa_chain_check: TsaChainCheck,
+    proof_limits: ReadLimits | None,
 ) -> BundleVerdict:
     handle.seek(0)
     try:
         check = verify_bundle_handle(
-            handle, trusted_public_pems=trusted_public_pems, tsa_chain_check=tsa_chain_check
+            handle,
+            trusted_public_pems=trusted_public_pems,
+            tsa_chain_check=tsa_chain_check,
+            proof_limits=proof_limits,
         )
     except _VERDICT_ERRORS as exc:
         # An encrypted or unsupported-compression member still raises out of the

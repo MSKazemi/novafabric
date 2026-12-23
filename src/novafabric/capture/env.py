@@ -56,7 +56,53 @@ def _detect_package_manager(cwd: Path) -> tuple[str, str]:
     return "pip", "none"
 
 
+def _path_fingerprint() -> tuple[tuple[str, int, int], ...]:
+    """Name, modification time and inode of every ``sys.path`` entry.
+
+    An install, removal or upgrade adds or removes entries in a ``sys.path`` directory
+    and so moves its modification time; a new entry changes the tuple itself.
+    """
+    out: list[tuple[str, int, int]] = []
+    for entry in sys.path:
+        try:
+            st = os.stat(entry or ".")
+        except OSError:
+            out.append((entry, -1, -1))
+        else:
+            out.append((entry, st.st_mtime_ns, st.st_ino))
+    return tuple(out)
+
+
+# One assignment replaces the pair, so a reader sees a whole entry (no lock: capture takes
+# only bounded CaptureLocks, tests/capture/test_capture_locks.py).
+_PACKAGES_CACHE: tuple[tuple[tuple[str, int, int], ...], list[dict[str, Any]]] | None = None
+
+
 def _installed_packages() -> list[dict[str, Any]]:
+    """Every installed distribution, sorted; a fresh list each call.
+
+    Reading the metadata of every distribution costs about half of writing a one-trace
+    capsule in a long-lived process, so the result is reused while no ``sys.path``
+    directory has changed (:func:`_path_fingerprint`). Callers get copies.
+    """
+    global _PACKAGES_CACHE
+    key = _path_fingerprint()
+    cached = _PACKAGES_CACHE
+    if cached is None or cached[0] != key:
+        cached = (key, _read_installed_packages())
+        _PACKAGES_CACHE = cached
+    return [dict(pkg) for pkg in cached[1]]
+
+
+def _clear_packages_cache() -> None:
+    global _PACKAGES_CACHE
+    _PACKAGES_CACHE = None
+
+
+_installed_packages.cache_clear = _clear_packages_cache  # type: ignore[attr-defined]
+
+
+def _read_installed_packages() -> list[dict[str, Any]]:
     pkgs: list[dict[str, Any]] = []
     try:
         for dist in importlib.metadata.distributions():

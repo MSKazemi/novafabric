@@ -10,8 +10,12 @@ import {
   describeRow,
   describeTimeline,
   diffCliCommand,
+  EARLIER_DIVERGENCE_NOTE,
   differenceKeys,
   isIncomplete,
+  mayHaveDivergedEarlier,
+  notComparedNotice,
+  notComparedRows,
   verdictLabel,
   type AlignedComparison,
   type AlignedRow,
@@ -19,7 +23,9 @@ import {
   type Verdict,
 } from './alignedComparison';
 import { REVEAL_CHUNK, WINDOW_ROWS, collapseUnchanged, tallyItems, windowStartFor, type WindowItem } from './collapseRows';
+import InvestigationLinks from '../dashboard/InvestigationLinks';
 import PairDetail, { type StreamRecords } from './PairDetail';
+import RecordLink, { type OpenInvestigation } from './RecordLink';
 
 /**
  * Aligned A/B comparison (issue #270, first slice): the server's model-call and
@@ -40,16 +46,22 @@ import PairDetail, { type StreamRecords } from './PairDetail';
  *
  * Read-only. The table is content-free: record ids, the engine's verdict flags
  * and tool names. Record content appears only in a pair's detail, and only
- * after the user opens a record there.
+ * after the user opens a record there. A pair whose content the server could not
+ * compare is listed as such (never folded or called unchanged) and has its own
+ * step button.
+ *
+ * A record id links to that run's event, and each run to its own views. Only the
+ * selected row's links are in the Tab order, so a long table stays passable.
  */
 
-const VERDICT_MARK: Record<Verdict, string> = { changed: '~', added: '+', removed: '−', unchanged: '=' };
+const VERDICT_MARK: Record<Verdict, string> = { changed: '~', added: '+', removed: '−', unchanged: '=', not_compared: '?' };
 
 const VERDICT_TONE: Record<Verdict, string> = {
   changed: 'border-[color-mix(in_oklab,var(--color-status-pending)_40%,transparent)] text-[var(--color-status-pending)]',
   added: 'border-[color-mix(in_oklab,var(--color-status-success)_40%,transparent)] text-[var(--color-status-success)]',
   removed: 'border-[color-mix(in_oklab,var(--color-status-failure)_40%,transparent)] text-[var(--color-status-failure)]',
   unchanged: 'border-[var(--color-border)] text-[var(--color-text-faint)]',
+  not_compared: 'border-dashed border-[var(--color-status-pending)] text-[var(--color-status-pending)]',
 };
 
 const STREAM_TITLE: Record<StreamKey, string> = { model_calls: 'Model calls', tool_calls: 'Tool calls' };
@@ -75,7 +87,7 @@ function BoundaryRow({ side, items, columns, rowIndex, onShow }: {
   rowIndex: number;
   onShow: () => void;
 }) {
-  const { pairs, differing } = tallyItems(items);
+  const { pairs, differing, notCompared } = tallyItems(items);
   return (
     <tr data-boundary={side} aria-rowindex={rowIndex}>
       <td colSpan={columns} className="border-t border-[var(--color-border)] py-1.5 text-[var(--color-text-muted)]">
@@ -83,7 +95,7 @@ function BoundaryRow({ side, items, columns, rowIndex, onShow }: {
           {`Show ${Math.min(WINDOW_ROWS, items.length)} ${side} rows`}
         </button>
         <span className="ml-2 text-[11px]">
-          {`${pairs} ${side} row${pairs !== 1 ? 's are' : ' is'} not drawn here (${differing} of them differ${differing === 1 ? 's' : ''}).`}
+          {`${pairs} ${side} row${pairs !== 1 ? 's are' : ' is'} not drawn here (${differing} of them differ${differing === 1 ? 's' : ''}${notCompared > 0 ? `, ${notCompared} not compared` : ''}).`}
         </span>
       </td>
     </tr>
@@ -99,7 +111,10 @@ function VerdictBadge({ verdict }: { verdict: Verdict }) {
   );
 }
 
-function RecordCell({ id, placeholder, status }: { id: string | null; placeholder: string | null; status?: string | null }) {
+/** One side's record id of a row, as a link where one can be offered; null without an id. */
+type RenderId = (row: AlignedRow, side: 'A' | 'B', tabIndex?: number) => ReactNode;
+
+function RecordCell({ id, placeholder, status }: { id: ReactNode; placeholder: string | null; status?: string | null }) {
   if (id === null && placeholder === null) return <span className="text-[var(--color-text-faint)]">—</span>;
   return (
     <span className="font-mono break-all">
@@ -111,8 +126,11 @@ function RecordCell({ id, placeholder, status }: { id: string | null; placeholde
 }
 
 function StreamTable({
-  stream, rows, items, start, onPage, tableRef, onlyDifferences, rowRef, domId, onRowKeyDown, currentKey, onRowClick, canExpand, expandedKey, renderDetail, onReveal, inconclusive, runsDiffer,
+  stream, rows, items, start, onPage, tableRef, onlyDifferences, rowRef, domId, onRowKeyDown, currentKey, onRowClick, canExpand, expandedKey, renderDetail, onReveal, inconclusive, runsDiffer, activeKey, renderId,
 }: {
+  /** The row whose links are in the Tab order. */
+  activeKey: string | null;
+  renderId: RenderId;
   /** True when "no difference listed" does not mean this stream has none. */
   inconclusive: boolean;
   /** True when the runs differ somewhere, in this stream or not. */
@@ -139,7 +157,7 @@ function StreamTable({
   onReveal: (gapId: string) => void;
 }) {
   const counts = useMemo(() => {
-    const c = { changed: 0, added: 0, removed: 0, unchanged: 0 } as Record<Verdict, number>;
+    const c: Record<Verdict, number> = { changed: 0, added: 0, removed: 0, unchanged: 0, not_compared: 0 };
     for (const r of rows) c[r.verdict] += 1;
     return c;
   }, [rows]);
@@ -163,6 +181,7 @@ function StreamTable({
           {STREAM_TITLE[stream]}
           <span className="ml-2 text-[11px] font-normal text-[var(--color-text-muted)]">
             {rows.length} aligned pair{rows.length !== 1 ? 's' : ''}: {counts.changed} changed, {counts.added} added, {counts.removed} removed, {counts.unchanged} unchanged
+            {counts.not_compared > 0 ? `, ${counts.not_compared} content not compared` : ''}
             {onlyDifferences && counts.unchanged > 0 ? ` (unchanged pairs hidden)` : ''}
           </span>
         </caption>
@@ -208,8 +227,9 @@ function StreamTable({
               );
             }
             const row = item.row;
-            const differs = row.verdict !== 'unchanged';
-            const expanded = differs && canExpand && expandedKey === row.key;
+            // Everything but an unchanged pair can be focused and opened.
+            const selectable = row.verdict !== 'unchanged';
+            const expanded = selectable && canExpand && expandedKey === row.key;
             const detail = expanded ? renderDetail(row) : null;
             return (
             <Fragment key={row.key}>
@@ -217,20 +237,20 @@ function StreamTable({
               id={domId(row.key)}
               aria-rowindex={rowIndex}
               ref={el => rowRef(row.key, el)}
-              // Differing rows take programmatic focus (Previous/Next, ↓/↑, j/k);
+              // Selectable rows take programmatic focus (the step buttons, ↓/↑, j/k);
               // they stay out of the Tab order so a long diff is not a Tab trap.
-              tabIndex={differs ? -1 : undefined}
-              onKeyDown={differs ? e => onRowKeyDown(e, row.key) : undefined}
+              tabIndex={selectable ? -1 : undefined}
+              onKeyDown={selectable ? e => onRowKeyDown(e, row.key) : undefined}
               // A click that ends a text selection (e.g. a record id to copy) is
               // not a toggle; Enter is unaffected.
-              onClick={differs ? () => { if (!window.getSelection()?.toString()) onRowClick(row.key); } : undefined}
-              aria-expanded={differs && canExpand ? expanded : undefined}
+              onClick={selectable ? () => { if (!window.getSelection()?.toString()) onRowClick(row.key); } : undefined}
+              aria-expanded={selectable && canExpand ? expanded : undefined}
               aria-current={row.isFirstDivergence ? 'step' : undefined}
               data-verdict={row.verdict}
               data-current-difference={currentKey === row.key ? 'true' : undefined}
               className={clsx(
                 'border-t border-[var(--color-border)] align-top focus:outline-2 focus:outline-offset-[-2px] focus:outline-[var(--color-accent)]',
-                differs && 'cursor-pointer',
+                selectable && 'cursor-pointer',
                 row.isFirstDivergence && 'bg-[color-mix(in_oklab,var(--color-accent)_12%,transparent)]',
               )}
             >
@@ -247,8 +267,8 @@ function StreamTable({
               </td>
               {stream === 'tool_calls' && <td className="py-1.5 pr-2 font-mono">{row.toolName ?? '—'}</td>}
               <td className="py-1.5 pr-2 text-[var(--color-text)]">{describeRow(row)}</td>
-              <td className="py-1.5 pr-2"><RecordCell id={row.idA} placeholder={row.placeholderA} status={stream === 'tool_calls' ? row.statusA : null} /></td>
-              <td className="py-1.5"><RecordCell id={row.idB} placeholder={row.placeholderB} status={stream === 'tool_calls' ? row.statusB : null} /></td>
+              <td className="py-1.5 pr-2"><RecordCell id={renderId(row, 'A', row.key === activeKey ? 0 : -1)} placeholder={row.placeholderA} status={stream === 'tool_calls' ? row.statusA : null} /></td>
+              <td className="py-1.5"><RecordCell id={renderId(row, 'B', row.key === activeKey ? 0 : -1)} placeholder={row.placeholderB} status={stream === 'tool_calls' ? row.statusB : null} /></td>
             </tr>
             {detail !== null && (
               <tr data-detail-for={row.key}>
@@ -327,12 +347,27 @@ function OverallVerdict({ c }: { c: AlignedComparison }) {
     : <p className="text-sm text-[var(--color-text)]">No differences: the server found no changed, added or removed entry in any section. Trace spans are not part of this comparison.</p>;
 }
 
+/** The record ids a stream's records carry exactly once. */
+function uniqueIds(records: readonly unknown[] | undefined, stream: StreamKey): Set<string> {
+  const field = stream === 'model_calls' ? 'model_call_id' : 'tool_call_id';
+  const seen = new Set<string>();
+  const shared = new Set<string>();
+  for (const record of records ?? []) {
+    const id = (record as Record<string, unknown> | null)?.[field];
+    if (typeof id !== 'string') continue;
+    if (seen.has(id)) shared.add(id);
+    seen.add(id);
+  }
+  for (const id of shared) seen.delete(id);
+  return seen;
+}
+
 function pairName(row: AlignedRow): string {
   return `${STREAM_TITLE[row.stream]} pair #${row.position}`;
 }
 
 export default function AlignedDiffView({
-  raw, runA, runB, recordsA, recordsB,
+  raw, runA, runB, recordsA, recordsB, onOpenInvestigation,
 }: {
   raw: unknown;
   runA?: string;
@@ -344,6 +379,8 @@ export default function AlignedDiffView({
    */
   recordsA?: StreamRecords | null;
   recordsB?: StreamRecords | null;
+  /** In-app navigation for the run and event links; without it they load the page. */
+  onOpenInvestigation?: OpenInvestigation;
 }) {
   const comparison = useMemo(() => buildAlignedComparison(raw, { runA, runB }), [raw, runA, runB]);
   const [onlyDifferences, setOnlyDifferences] = useState(false);
@@ -366,6 +403,10 @@ export default function AlignedDiffView({
     [comparison],
   );
   const [cursor, setCursor] = useState(-1);
+  // Pairs whose content was not compared are stepped through apart from the differences.
+  const uncompared = useMemo(() => notComparedRows(comparison), [comparison]);
+  const unknownKeys = useMemo(() => uncompared.filter(r => r.verdict === 'not_compared').map(r => r.key), [uncompared]);
+  const [unknownCursor, setUnknownCursor] = useState(-1);
   // Opened parts of long unchanged runs, per stream-scoped gap id; a new comparison starts closed.
   const [revealed, setRevealed] = useState<Record<string, number>>({});
   const items = useMemo(() => ({
@@ -452,6 +493,7 @@ export default function AlignedDiffView({
   const detailEnabled = recordsA !== undefined || recordsB !== undefined;
   useEffect(() => {
     setCursor(-1);
+    setUnknownCursor(-1);
     setRevealed({});
     setMoved(null);
     setExpandedKey(targetKey);
@@ -493,17 +535,34 @@ export default function AlignedDiffView({
     showRow(key);
   }, [diffKeys, rowsByKey, showRow]);
 
+  const goToNotCompared = useCallback((index: number) => {
+    if (unknownKeys.length === 0) return;
+    const i = Math.max(0, Math.min(unknownKeys.length - 1, index));
+    const key = unknownKeys[i];
+    const row = rowsByKey.get(key);
+    setUnknownCursor(i);
+    setExpandedKey(key);
+    if (row) {
+      setAnnouncement(`Not compared ${i + 1} of ${unknownKeys.length}: ${pairName(row)} — ${row.notCompared}.`);
+    }
+    showRow(key);
+  }, [unknownKeys, rowsByKey, showRow]);
+
   const onRowKeyDown = useCallback((e: ReactKeyboardEvent<HTMLTableRowElement>, key: string) => {
     if (e.target !== e.currentTarget) return;
     const modifier = e.metaKey || e.ctrlKey || e.altKey;
     if (modifier) return;
     const letter = singleKeyShortcutsEnabled() && (e.key === 'j' || e.key === 'k');
-    const at = diffKeys.indexOf(key);
+    // A row moves within its own list: differences, or pairs not compared.
+    const unknown = unknownKeys.includes(key);
+    const list = unknown ? unknownKeys : diffKeys;
+    const go = unknown ? goToNotCompared : goToDifference;
+    const at = list.indexOf(key);
     let handled = true;
-    if (e.key === 'ArrowDown' || (letter && e.key === 'j')) goToDifference(at + 1);
-    else if (e.key === 'ArrowUp' || (letter && e.key === 'k')) goToDifference(at - 1);
-    else if (e.key === 'Home') goToDifference(0);
-    else if (e.key === 'End') goToDifference(diffKeys.length - 1);
+    if (e.key === 'ArrowDown' || (letter && e.key === 'j')) go(at + 1);
+    else if (e.key === 'ArrowUp' || (letter && e.key === 'k')) go(at - 1);
+    else if (e.key === 'Home') go(0);
+    else if (e.key === 'End') go(list.length - 1);
     else if (e.key === 'Enter' && detailEnabled) setExpandedKey(k => (k === key ? null : key));
     else handled = false;
     if (handled) {
@@ -511,7 +570,7 @@ export default function AlignedDiffView({
       // Keep j/k here: the dashboard binds single keys elsewhere too.
       e.stopPropagation();
     }
-  }, [diffKeys, goToDifference, detailEnabled]);
+  }, [diffKeys, unknownKeys, goToDifference, goToNotCompared, detailEnabled]);
 
   // A click on a differing row selects it (and opens its detail); a click on the
   // row whose detail is open closes it. Clicks inside the detail do not reach here.
@@ -520,8 +579,9 @@ export default function AlignedDiffView({
       setExpandedKey(null);
       return;
     }
-    goToDifference(diffKeys.indexOf(key));
-  }, [expandedKey, detailEnabled, goToDifference, diffKeys]);
+    if (unknownKeys.includes(key)) goToNotCompared(unknownKeys.indexOf(key));
+    else goToDifference(diffKeys.indexOf(key));
+  }, [expandedKey, detailEnabled, goToDifference, goToNotCompared, diffKeys, unknownKeys]);
 
   const closeDetail = useCallback((key: string) => {
     setExpandedKey(null);
@@ -542,6 +602,38 @@ export default function AlignedDiffView({
   ), [detailEnabled, recordsA, recordsB, closeDetail]);
 
   const currentKey = cursor >= 0 ? diffKeys[cursor] ?? null : null;
+
+  // Ids several pairs of a stream carry on one side: a link could not say which.
+  const sharedIds = useMemo(() => {
+    const seen = new Set<string>();
+    const shared = new Set<string>();
+    for (const r of rowsByKey.values()) {
+      for (const key of [`A ${r.stream} ${r.idA}`, `B ${r.stream} ${r.idB}`]) {
+        if (seen.has(key)) shared.add(key);
+        seen.add(key);
+      }
+    }
+    return shared;
+  }, [rowsByKey]);
+  // The records of each side that a loaded capsule holds exactly once.
+  const held = useMemo(() => {
+    const of = (records: StreamRecords | null | undefined) => records ? {
+      model_calls: uniqueIds(records.model_calls, 'model_calls'),
+      tool_calls: uniqueIds(records.tool_calls, 'tool_calls'),
+    } : null;
+    return { A: of(recordsA), B: of(recordsB) };
+  }, [recordsA, recordsB]);
+  const renderId = useCallback<RenderId>((row, side, tabIndex) => {
+    const id = side === 'A' ? row.idA : row.idB;
+    if (id === null) return null;
+    if (sharedIds.has(`${side} ${row.stream} ${id}`) || held[side]?.[row.stream].has(id) === false) return id;
+    return (
+      <RecordLink side={side} runId={side === 'A' ? comparison.runA : comparison.runB}
+        stream={row.stream} recordId={id} tabIndex={tabIndex} onOpen={onOpenInvestigation} />
+    );
+  }, [sharedIds, held, comparison.runA, comparison.runB, onOpenInvestigation]);
+  const activeKey = expandedKey ?? currentKey ?? targetKey;
+  const divergedRow = targetKey ? rowsByKey.get(targetKey) : undefined;
   // `aria-controls` may only name a row that is on the page.
   const targetDrawn = STREAMS.some(s => items[s].slice(starts[s], starts[s] + WINDOW_ROWS).some(i => i.kind === 'row' && i.row.key === targetKey));
   const navButton = 'rounded border border-[var(--color-border-strong)] px-2.5 py-1 text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-bg-raised)] disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-accent)]';
@@ -573,6 +665,11 @@ export default function AlignedDiffView({
             >
               Next difference
             </button>
+            {unknownKeys.length > 0 && (
+              <button type="button" className={navButton} onClick={() => goToNotCompared((unknownCursor + 1) % unknownKeys.length)}>
+                Next pair not compared
+              </button>
+            )}
           </div>
           <label className="flex items-center gap-1.5 text-xs text-[var(--color-text-muted)]">
             <input type="checkbox" checked={onlyDifferences} onChange={e => { setOnlyDifferences(e.target.checked); setMoved(null); }} />
@@ -580,6 +677,11 @@ export default function AlignedDiffView({
           </label>
         </div>
       </header>
+      <div className="flex flex-wrap gap-x-4 gap-y-1">
+        {([['Run A', comparison.runA], ['Run B', comparison.runB]] as const).map(([name, runId]) => (
+          <InvestigationLinks key={name} name={name} runId={runId} targets={['run', 'evidence']} onOpen={onOpenInvestigation} />
+        ))}
+      </div>
       <p id={`${prefix}-nav-help`} className="text-[11px] text-[var(--color-text-faint)]">
         {diffKeys.length === 0
           ? 'No changed, added or removed call to step through.'
@@ -589,6 +691,11 @@ export default function AlignedDiffView({
 
       <div role="status">
         <OverallVerdict c={comparison} />
+        {uncompared.length > 0 && (
+          <p className="text-sm text-[var(--color-status-pending)]" data-testid="content-not-compared">
+            {notComparedNotice(uncompared.map(r => r.notCompared ?? ''))}
+          </p>
+        )}
         {comparison.approximateStreams.length > 0 && (
           <p className="text-sm text-[var(--color-status-pending)]" data-testid="approximate-alignment">
             {approximateNotice(comparison.approximateStreams)}
@@ -602,11 +709,14 @@ export default function AlignedDiffView({
           <div className="mt-1 space-y-1">
             <p className="text-sm text-[var(--color-text)]">{describeDivergence(fd.detail)}</p>
             <p className="text-xs font-mono text-[var(--color-text-muted)]">
-              Run A: {fd.detail.indexA !== null ? `step ${fd.detail.indexA}${fd.detail.recordIdA ? ` · ${fd.detail.recordIdA}` : ''}` : 'no call (added in B)'}
+              Run A: {fd.detail.indexA !== null ? <>step {fd.detail.indexA}{fd.detail.recordIdA ? <> · {divergedRow ? renderId(divergedRow, 'A') : fd.detail.recordIdA}</> : null}</> : 'no call (added in B)'}
               {' · '}
-              Run B: {fd.detail.indexB !== null ? `step ${fd.detail.indexB}${fd.detail.recordIdB ? ` · ${fd.detail.recordIdB}` : ''}` : 'no call (removed in B)'}
+              Run B: {fd.detail.indexB !== null ? <>step {fd.detail.indexB}{fd.detail.recordIdB ? <> · {divergedRow ? renderId(divergedRow, 'B') : fd.detail.recordIdB}</> : null}</> : 'no call (removed in B)'}
             </p>
             <p className="text-[11px] text-[var(--color-text-faint)]">{describeTimeline(fd.detail)}</p>
+            {mayHaveDivergedEarlier(comparison) && (
+              <p className="text-[11px] text-[var(--color-status-pending)]">{EARLIER_DIVERGENCE_NOTE}</p>
+            )}
             {fd.rowKey ? (
               <button
                 type="button"
@@ -640,7 +750,7 @@ export default function AlignedDiffView({
       </div>
 
       {STREAMS.map(stream => (
-        <StreamTable key={stream} stream={stream} rows={comparison.rows[stream]} items={items[stream]} start={starts[stream]} onPage={onPage} tableRef={tableRef} onlyDifferences={onlyDifferences} rowRef={rowRef} domId={domId} onRowKeyDown={onRowKeyDown} currentKey={currentKey} onRowClick={onRowClick} canExpand={detailEnabled} expandedKey={expandedKey} renderDetail={renderDetail} onReveal={onReveal} inconclusive={comparison.serverIncomplete || comparison.skippedLines > 0 || comparison.approximateStreams.includes(stream)} runsDiffer={comparison.hasChanges} />
+        <StreamTable key={stream} stream={stream} rows={comparison.rows[stream]} items={items[stream]} start={starts[stream]} onPage={onPage} tableRef={tableRef} onlyDifferences={onlyDifferences} rowRef={rowRef} domId={domId} onRowKeyDown={onRowKeyDown} currentKey={currentKey} onRowClick={onRowClick} canExpand={detailEnabled} expandedKey={expandedKey} renderDetail={renderDetail} onReveal={onReveal} inconclusive={comparison.serverIncomplete || comparison.skippedLines > 0 || comparison.approximateStreams.includes(stream)} runsDiffer={comparison.hasChanges} activeKey={activeKey} renderId={renderId} />
       ))}
 
       <CopyCliCommand runA={comparison.runA} runB={comparison.runB} />

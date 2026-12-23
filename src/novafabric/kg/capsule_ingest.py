@@ -33,6 +33,7 @@ from novafabric._capsule_fs import (
     read_capsule_member_or_none,
     read_capsule_text_or_none,
 )
+from novafabric._capsule_incomplete import UnredactedCapsuleError, is_unfinished_capture
 from novafabric.capture.record_roles import non_counting_model_call_ids
 
 logger = logging.getLogger(__name__)
@@ -123,6 +124,8 @@ def ingest_capsule_dir(
     ``"invalid"``) and a broken seal never counts as verified, whatever *novaseal_valid*
     says. Omitted, behaviour is exactly as before.
     """
+    if is_unfinished_capture(capsule_dir):
+        raise UnredactedCapsuleError("nova kg ingest")
     if seal_status == "invalid":
         novaseal_valid = False
     pipeline.flush_to_store()

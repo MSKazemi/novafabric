@@ -63,6 +63,8 @@ from novafabric.replay._event_log_integrity import (
     WRITER_KEY,
     incomplete_divergence,
     read_ledgers,
+    read_replay_file,
+    unreadable_log_entry,
 )
 from novafabric.replay._hub_lookup import MAX_LISTED_SIDE_REQUESTS
 from novafabric.replay._launched_program import LaunchedProgram
@@ -1125,15 +1127,26 @@ class ReplayEventLog(_ChildEventLog):
 def read_events(path: Path) -> list[dict[str, Any]]:
     """The event log's lines, then one ``event_log_ledger`` event per writer ledger beside
     it (``_event_log_integrity``): the ledgers show lines the log lost, its last ones too."""
+    from novafabric._capsule_fs import CapsuleEntryError
+
     events: list[dict[str, Any]] = []
-    if path.exists():
-        for line in path.read_text(encoding="utf-8").splitlines():
-            try:
-                item = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(item, dict):
-                events.append(item)
+    try:
+        raw = read_replay_file(path)
+    except FileNotFoundError:
+        raw = b""
+    except (CapsuleEntryError, OSError):  # a link stands where the log was
+        raw = b""
+        events.append(unreadable_log_entry())
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        except RecursionError:  # nested past the parser: nothing here is to be trusted
+            events.append(unreadable_log_entry())
+            continue
+        if isinstance(item, dict):
+            events.append(item)
     return events + read_ledgers(path)
 
 

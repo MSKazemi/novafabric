@@ -381,24 +381,44 @@ Off by default. When on, a request authenticated by an API key **with** a
 workspace binding gets `403`:
 
 - `workspace_binding_invalid` — the bound workspace does not exist (or the
-  workspace store cannot be read: fail closed);
+  workspace store cannot be read: fail closed), or the key manages keys,
+  webhooks or usage and its slug names a workspace in more than one
+  organization;
 - `workspace_binding_mismatch` — the request declares another workspace via
   the `X-NovaFabric-Workspace` header, the `workspace` query parameter or a
   `/v0/workspaces/{ws_id}` path, or asks for a credential not bound to the key's
-  own workspace (`details: {binding, requested, source}`).
+  own workspace (`details: {binding, requested, source}`);
+- `workspace_binding_org_scope` — the route is not open to bound keys. It is
+  refused, never given a filtered answer.
 
-A bound key can create or rotate only API keys bound to the same workspace, and
-cannot create service accounts (their tokens carry no binding). It can list and
-revoke only those keys, and can create, read, change, ping or delete only webhooks
-scoped to its workspace (not unscoped ones). Slugs are unique
-only within an organization: a binding that names two workspaces reaches neither
-by id.
+A bound key may call only these routes, where its role allows:
+
+| Route | What the key gets |
+|---|---|
+| `POST /v0/capsules` | Uploads a new capsule, metered to its workspace. |
+| `GET /v0/usage`, `GET /v0/usage/export` | Its own workspace only, with no organization-wide figures. |
+| `/v0/api-keys` | Creates, lists, rotates and revokes keys bound to the same workspace. |
+| `/v0/webhooks` | Manages webhooks scoped to its workspace (not unscoped ones). |
+| `GET /v0/workspaces/{ws_id}` | Reads its own workspace and its memberships. |
+| `DELETE /v0/workspaces/{ws_id}/memberships/{principal}/{role}` | Removes a membership of its own workspace. |
+| `GET /v0/version` | The server's build and feature flags. |
+
+Everything else is refused: capsule list, read, score and delete; assets;
+lineage; evidence; seal; replays; registration suggestions; `/metrics`;
+organizations, roles and service accounts; workspace list, create and delete;
+membership grants; JWKS flush and offline-token revocation. Capsules and the
+other stored data record no workspace, so no part of them can be shown as the
+key's own. A route added without a binding decision is refused too.
 
 Unbound keys and non-key credentials are unaffected. Each refusal is written
 to the audit log as `api_key.binding_refused` (refs only, never the key),
-at most once per (subject, reason, requested workspace) per 60 s. Other list
-results (usage, capsules) are **not** narrowed to the bound workspace — the capsule store is
-not partitioned (ADR-0178).
+at most once per (subject, reason, requested workspace, operation) per 60 s.
+
+Before turning it on, check what your bound keys are used for. A bound key that
+reads capsules back after an upload, exports evidence, runs replays, registers
+assets or scrapes `/metrics` stops working: give that job an unbound key with
+the narrowest role it needs. A webhook scoped to a workspace still receives no
+`capsule.created` events (they are not attributed to a workspace).
 
 Env overrides: `NOVAFABRIC_SERVER_USAGE_{METERING_ENABLED,FLUSH_INTERVAL_S,`
 `ACCUMULATOR_MAX_ENTRIES,ROLLUP_RETENTION_MONTHS,LEDGER_RETENTION_MONTHS}`.

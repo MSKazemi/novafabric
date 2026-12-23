@@ -212,7 +212,7 @@ def test_the_gate_workflow_runs_the_script_with_read_only_actions_access() -> No
     doc = yaml.safe_load((WORKFLOWS / "require-green-ci.yml").read_text(encoding="utf-8"))
     on = doc.get("on", doc.get(True))
     assert "workflow_call" in on
-    (job,) = doc["jobs"].values()
-    assert job["permissions"] == {"actions": "read", "contents": "read"}
-    runs = " ".join(str(s.get("run", "")) for s in job["steps"])
-    assert "scripts/require_green_ci.py" in runs
+    for job in doc["jobs"].values():
+        assert job["permissions"] == {"actions": "read", "contents": "read"}
+        runs = " ".join(str(s.get("run", "")) for s in job["steps"])
+        assert "scripts/require_green_ci.py" in runs

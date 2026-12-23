@@ -24,11 +24,11 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_text
 
@@ -38,16 +38,18 @@ def build_trust_surfaces_router(
     *,
     capsule_dir: Path,
     resolve_capsule: Callable[[str, Path], Path],
+    hold_proof: Callable[[Path, Request], Awaitable[None]] | None = None,
 ) -> APIRouter:
     """Router for ``/api/runs/{run_id}/trust-radar`` and ``…/redaction-xray``.
 
     *resolve_capsule* is injected rather than imported so this module does not
-    depend on ``serve.app`` — which imports this one.
+    depend on ``serve.app`` — which imports this one. *hold_proof* refuses a
+    redaction proof over the server's read limits before it is parsed.
     """
     router = APIRouter(dependencies=[Depends(verify_token)])
 
     @router.get("/api/runs/{run_id}/trust-radar")
-    async def get_trust_radar(run_id: str) -> dict[str, Any]:
+    async def get_trust_radar(run_id: str, request: Request) -> dict[str, Any]:
         """Trust guarantees for one capsule (ADR-0173).
 
         A guarantee the capsule cannot evidence is reported ``n/a``, never
@@ -59,11 +61,13 @@ def build_trust_surfaces_router(
         from novafabric.trust.radar import build_trust_radar
 
         cdir = resolve_capsule(run_id, capsule_dir)
+        if hold_proof is not None:
+            await hold_proof(cdir, request)
         radar = build_trust_radar(flags_from_capsule(cdir), capsule_id=run_id)
         return radar.model_dump(mode="json")
 
     @router.get("/api/runs/{run_id}/redaction-xray")
-    async def get_redaction_xray(run_id: str) -> dict[str, Any]:
+    async def get_redaction_xray(run_id: str, request: Request) -> dict[str, Any]:
         """Field-protection overlay for one capsule (ADR-0174).
 
         Paths and states only — a field **value** is never returned
@@ -83,6 +87,8 @@ def build_trust_surfaces_router(
         from novafabric.trust.novaseal.capsule_verify import redaction_proof_not_covered
 
         cdir = resolve_capsule(run_id, capsule_dir)
+        if hold_proof is not None:
+            await hold_proof(cdir, request)
         seal = await asyncio.to_thread(broken_seal, cdir)
 
         def answer(report: XRayReport) -> dict[str, Any]:

@@ -71,6 +71,7 @@ from pathlib import Path
 from typing import Any
 
 from novafabric._capsule_fs import (
+    CapsuleEntryError,
     CapsuleRequiredFileError,
     read_required_capsule_file,
 )
@@ -108,6 +109,7 @@ from novafabric.replay._contract import (
     tool_surface,
 )
 from novafabric.replay._normalize import NORMALIZER_ID, normalize_volatile
+from novafabric.replay._reach import Reach
 from novafabric.replay._request_compare import (
     REQUEST_CHECK_REWRITTEN,
     TIME_ONLY_NOTE,
@@ -592,18 +594,26 @@ def _named(label: str, paths: list[str]) -> str:
     )
 
 
-def _signature(path: Path) -> tuple[int, int, int, int] | None:
+def _signature(path: Path, reach: Reach | None) -> tuple[int, int, int, int] | None:
     """Identity, modification time and size: what a write changes. Not the change
     time, which ``chmod`` alone moves."""
     try:
-        st = os.stat(path)
-    except OSError:
+        if reach is None:
+            st = os.stat(path)
+        else:
+            fd = reach.open(path)
+            try:
+                st = os.fstat(fd)
+            finally:
+                os.close(fd)
+    except (OSError, CapsuleEntryError):
         return None
     return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size
 
 
 def recorded_file_signatures(
-    capsule_dir: Path, manifest: dict[str, Any], *, cwd: Path, home: Path
+    capsule_dir: Path, manifest: dict[str, Any], *, cwd: Path, home: Path,
+    reach: Reach | None = None,
 ) -> dict[str, tuple[int, int, int, int]]:
     """Each recorded file as it is **before** the replayed command starts.
 
@@ -614,7 +624,7 @@ def recorded_file_signatures(
     out: dict[str, tuple[int, int, int, int]] = {}
     for rec in record.files if record is not None else []:
         target = resolve_recorded_path(rec.path, cwd=cwd, home=home)
-        signature = _signature(target)
+        signature = _signature(target, reach)
         if signature is not None:
             out[os.path.abspath(target)] = signature
     return out
@@ -632,6 +642,7 @@ def file_effects_check(
     replay_truncations: set[str] | None = None,
     served_tools: bool = False,
     files_before: Mapping[str, tuple[int, int, int, int]] | None = None,
+    reach: Reach | None = None,
 ) -> FidelityCheck:
     """Every recorded file effect, compared with what the replay did to that path.
 
@@ -652,6 +663,9 @@ def file_effects_check(
     the recorded run wrote and discarded, or one absent with neither a removal nor
     a rename observed. What the record excludes is listed with its rule; nothing
     is excluded for its name or for having been deleted.
+
+    *reach*: set for a confined replay. A path outside it is not read or looked
+    up, and is not compared.
     """
     record, problem = _recorded_file_effects(capsule_dir, manifest, proof)
     if record is None:
@@ -675,6 +689,9 @@ def file_effects_check(
     uncomparable: list[str] = []
     discarded: list[str] = []
     unchanged: list[str] = []
+    outside: list[str] = []
+    unread_moves: list[str] = []
+    opener = None if reach is None else reach.open
     matched: set[str] = set()
     compared = content_compared = 0
     for rec in record.files:
@@ -684,15 +701,18 @@ def file_effects_check(
             missing.append(rec.path)
             continue
         matched.add(key)
+        if reach is not None and not reach.contains(target):
+            outside.append(rec.path)
+            continue
         if (
             files_before is not None and key in written and rec.state == STATE_FILE
             and key not in (replay_removals or set())
             and key not in (replay_truncations or set())
-            and files_before.get(key) is not None and files_before[key] == _signature(target)
+            and files_before.get(key) is not None and files_before[key] == _signature(target, reach)
         ):
             unchanged.append(rec.path)
             continue
-        now = file_state(target, rec.path, database=rec.database)
+        now = file_state(target, rec.path, database=rec.database, opener=opener)
         if rec.state in UNCOMPARABLE_STATES or now.state in UNCOMPARABLE_STATES:
             uncomparable.append(rec.path)
             continue
@@ -717,13 +737,18 @@ def file_effects_check(
         # Only a moved file says anything about what should be there afterwards.
         if entry["rule"] != RULE_MOVED or key not in written:
             continue
-        now = file_state(target, entry["path"])
+        if reach is not None and not reach.contains(target):
+            unread_moves.append(entry["path"])
+            continue
+        now = file_state(target, entry["path"], opener=opener)
         if now.state != STATE_ABSENT:  # the recorded run did not leave it behind
             differences.append({
                 "path": entry["path"], "recorded": "absent (moved away)",
                 "replayed": now.describe(),
             })
-    uncompared = sum(map(len, (missing, unexplained, uncomparable, discarded, unchanged)))
+    uncompared = sum(map(len, (
+        missing, unexplained, uncomparable, discarded, unchanged, outside
+    )))
     rules = ", ".join(sorted({e["rule"] for e in excluded}))
     summary = (
         f"{compared} of {total} recorded file effect(s) compared; {len(excluded)} "
@@ -755,6 +780,11 @@ def file_effects_check(
             "too large, unreadable, not a regular file, or a database with a pending journal",
             uncomparable
         ))
+    if outside or unread_moves:
+        reasons.append(_named(
+            "outside the directory this replay may read, so not compared",
+            outside + unread_moves,
+        ))
     if differences:
         listed = differences[:MAX_LISTED_FILE_DIFFERENCES]
         more = len(differences) - len(listed)
@@ -769,7 +799,7 @@ def file_effects_check(
             finding=FINDING_DIFFERS, excluded=excluded, uncompared_files=uncompared,
             content_compared=content_compared,
         )
-    if uncompared:
+    if uncompared or unread_moves:
         note = (
             f"{uncompared} of {total} recorded file effect(s) not compared -- "
             + "; ".join([*reasons, summary])
@@ -799,6 +829,7 @@ def replay_only_writes_check(
     home: Path,
     replay_writes: tuple[set[str] | None, str | None],
     replay_removed: set[str] | None = None,
+    reach: Reach | None = None,
 ) -> FidelityCheck:
     """Advisory: files the replayed process wrote or removed that the recording never did
     (fidelity control S6b -- a report named after the run, say). Listed with their
@@ -818,13 +849,28 @@ def replay_only_writes_check(
         os.path.abspath(resolve_recorded_path(r, cwd=cwd, home=home))
         for r in [*(f.path for f in record.files), *(e["path"] for e in record.excluded)]
     }
-    gone = {p for p in (replay_removed or set()) - written if not os.path.lexists(p)}
+    def outside(path: str) -> bool:
+        return reach is not None and not reach.contains(Path(path))
+
+    def gone_now(path: str) -> bool:
+        if reach is None:
+            return not os.path.lexists(path)
+        if outside(path):
+            return True  # not looked up: listed, as not compared
+        return file_state(Path(path), path, opener=reach.open).state == STATE_ABSENT
+
+    def state_now(path: str, shown: str) -> str:
+        if outside(path):
+            return "not compared"
+        opener = None if reach is None else reach.open
+        return file_state(Path(path), shown, opener=opener).describe()
+
+    gone = {p for p in (replay_removed or set()) - written if gone_now(p)}
     new = sorted(p for p in (written | gone) - known if not scope_rule(p))
     if not new:
         return FidelityCheck(name, True, 0, 0)
     listed = [
-        {"path": shown, "recorded": "not written",
-         "replayed": file_state(Path(p), shown).describe()}
+        {"path": shown, "recorded": "not written", "replayed": state_now(p, shown)}
         for p in new[:MAX_LISTED_FILE_DIFFERENCES]
         for shown in (display_path(p, cwd=cwd, home=home),)
     ]
@@ -1321,6 +1367,7 @@ def compute_fidelity(
     home: Path | None = None,
     files_before: Mapping[str, tuple[int, int, int, int]] | None = None,
     enforce_requests: bool = False,
+    reach: Reach | None = None,
 ) -> Fidelity:
     """The fidelity verdict of one mocked replay (ADR-0321).
 
@@ -1334,7 +1381,8 @@ def compute_fidelity(
     compared, never merely that no live call was counted.
 
     *cwd* / *home*: the directories the replayed process ran in, against which
-    recorded file paths resolve (default: this process's).
+    recorded file paths resolve (default: this process's). *reach*: the only
+    directory the file checks of a confined replay may read.
     """
     completed = run_error is None or run_error.get("type") not in _NOT_COMPLETED_ERRORS
     recorded_exit = manifest.get("exit_code")
@@ -1383,11 +1431,12 @@ def compute_fidelity(
             served_tools=any(
                 ev.get("event") in ("tool_mocked", "tool_covered") for ev in events
             ),
-            files_before=files_before,
+            files_before=files_before, reach=reach,
         ))
         checks.append(replay_only_writes_check(
             capsule_dir, manifest, recorded_proof,
             cwd=run_cwd, home=run_home, replay_writes=writes, replay_removed=removed,
+            reach=reach,
         ))
     else:
         checks.append(_uncompared_files("the replayed command did not run to completion"))

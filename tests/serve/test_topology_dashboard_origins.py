@@ -25,7 +25,10 @@ _VIEWER = (
 )
 
 
-def test_the_viewer_lists_the_origins_cors_allows(tmp_path: Path) -> None:
+def test_the_viewer_lists_the_origins_cors_allows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVAFABRIC_SERVE_DEV_CORS", "1")
     app = create_app(capsule_dir=tmp_path, token="t")
     (cors,) = [m for m in app.user_middleware if m.cls is CORSMiddleware]
     declared = re.search(

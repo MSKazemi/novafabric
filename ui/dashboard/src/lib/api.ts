@@ -2632,7 +2632,15 @@ export const api = {
   euaiactExport: (from_date?: string, to_date?: string) =>
     postJson<{
       ok: boolean;
-      records: Array<{ run_id: string; created_at: string; status: string; logging_event_type: string[] }>;
+      records: Array<{
+        run_id: string;
+        created_at?: string;
+        status?: string;
+        logging_event_type?: string[];
+        not_examined?: string[];
+        manifest_error?: string;
+      }>;
+      incomplete_records?: number;
       count: number;
       retention_months: number;
       log_retention_floor_months?: number;

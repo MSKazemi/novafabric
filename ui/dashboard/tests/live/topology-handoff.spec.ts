@@ -8,7 +8,8 @@
  * memory only, and a page that is not a dashboard cannot give the viewer a token
  * of its own.
  *
- * A must listen where B's CORS list lets a dashboard be (127.0.0.1:4321 or :4322).
+ * B is started with development CORS on (it is off by default), and A must listen where
+ * that list lets a dashboard be (127.0.0.1:4321 or :4322).
  * `PW_PORT` picks one of them (default 4322); a port already in use fails the run
  * instead of testing whatever is listening there.
  *
@@ -67,11 +68,15 @@ test.describe('topology viewer token hand-off across origins', () => {
 
   test.beforeAll(async ({}, testInfo) => {
     if (DASHBOARD_PORT !== 4321 && DASHBOARD_PORT !== 4322) {
-      throw new Error(`PW_PORT must be 4321 or 4322 (nova serve's CORS list), not ${DASHBOARD_PORT}`);
+      throw new Error(`PW_PORT must be 4321 or 4322 (nova serve's development CORS list), not ${DASHBOARD_PORT}`);
     }
     const log = (name: string) => join(testInfo.project.outputDir, `nova-serve-${name}.log`);
     dashboard = await startServer(0, { port: DASHBOARD_PORT, logFile: log('dashboard') });
-    viewerServer = await startServer(1, { serveArgs: ['--topology'], logFile: log('viewer') });
+    viewerServer = await startServer(1, {
+      serveArgs: ['--topology'],
+      env: { NOVAFABRIC_SERVE_DEV_CORS: '1' },
+      logFile: log('viewer'),
+    });
   });
   test.afterAll(async () => {
     await viewerServer?.stop();

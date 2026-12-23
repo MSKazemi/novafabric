@@ -72,7 +72,10 @@ def test_a_clean_run_is_a_success(tmp_path: Path) -> None:
     "message",
     ["Max turns exceeded", "Guardrail tripwire triggered", "Error in agent run"],
 )
-def test_an_error_on_the_agent_span_fails_the_run(tmp_path: Path, message: str) -> None:
+def test_an_error_on_the_agent_span_fails_the_run(
+    tmp_path: Path, message: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "forensic")  # the message is payload text
     manifest = _run(tmp_path, [(_agent(), SpanError(message=message, data={"x": 1}))])
     assert (manifest["status"], manifest["exit_code"]) == ("failure", 1)
     assert manifest["error"]["type"] == "AgentRunError"

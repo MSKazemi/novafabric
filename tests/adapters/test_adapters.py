@@ -745,7 +745,9 @@ class TestA2AInterceptor:
         assert manifest["capture_mode"] == "sdk-decorator"
         assert manifest["metadata"]["framework"] == "a2a"
 
-    def test_concurrent_calls_do_not_cross_pair(self, tmp_path: Path) -> None:
+    def test_concurrent_calls_do_not_cross_pair(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """A response must land in the capsule of *its own* request.
 
         Two calls are interleaved so that they complete in the reverse of the
@@ -757,6 +759,7 @@ class TestA2AInterceptor:
         Both capsules still get written either way, so the assertion has to be
         on the request/response *pairing* inside each capsule, not on the count.
         """
+        monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "forensic")  # pairing is read from payloads
         import asyncio
 
         from a2a.client.interceptors import AfterArgs, BeforeArgs

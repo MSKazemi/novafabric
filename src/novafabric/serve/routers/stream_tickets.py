@@ -13,11 +13,12 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from novafabric.serve.auth import extract_bearer
+from novafabric.serve.browser_session import SESSION_SCOPE_KEY
 from novafabric.serve.stream_auth import (
     ScopeRequiredError,
     StreamAuth,
@@ -55,6 +56,7 @@ def build_stream_tickets_router(
     )
     async def mint_stream_ticket(
         body: StreamTicketRequest,
+        request: Request,
         authorization: str | None = Header(default=None),
     ) -> JSONResponse:
         """Mint a single-use ticket for one live stream.
@@ -65,7 +67,11 @@ def build_stream_tickets_router(
         server token or an issued token that holds ``read`` (403 otherwise).
         """
         try:
-            ticket = stream_auth.mint_ticket(body.stream, extract_bearer(authorization) or "")
+            ticket = stream_auth.mint_ticket(
+                body.stream,
+                extract_bearer(authorization) or "",
+                session=request.scope.get(SESSION_SCOPE_KEY),
+            )
         except ScopeRequiredError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from None
         except StreamRefusedError as exc:

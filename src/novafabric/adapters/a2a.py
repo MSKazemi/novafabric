@@ -3,7 +3,9 @@
 Implements ``ClientCallInterceptor`` to capture every ``send_message`` /
 ``send_message_streaming`` call as a nova capsule.  The A2A task envelope
 (task id, sessionId, input message parts, status) is written to
-``a2a-tasks.jsonl`` inside the capsule.
+``a2a-tasks.jsonl`` inside the capsule.  The input and the result are stored
+only at a payload capture level (``forensic``/``air_gapped``); below it the
+stream holds their digests and the task state (ADR-0066 Amendment 1).
 
 Per RFC-0002 §Q4, full A2A protocol-aware capture was deferred until the
 spec stabilised.  This adapter is the implementation of that deferred work
@@ -28,10 +30,12 @@ import yaml
 
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
 from novafabric._paths import current_dir, recorded_working_directory
+from novafabric.capture import _tool_codec as codec
 from novafabric.capture.env import capture_environment, host_info
 from novafabric.capture.finalize import finalize_in_process_capsule
 from novafabric.capture.hooks._lifecycle import finaliser_safe
 from novafabric.capture.process_invocation import attach_facet, begin_adapter_run
+from novafabric.capture.record import _payloads_enabled
 from novafabric.capture.record_roles import count_logical_model_calls_in_file
 from novafabric.capture.teardown import TeardownSteps, novafabric_version, open_capsule_writer
 
@@ -90,6 +94,20 @@ def _jsonable(value: Any) -> Any:
     if callable(dump):
         return dump(mode="json")
     return json.loads(json.dumps(value, default=str))
+
+
+def _content(writer: Any, key: str, value: Any) -> dict[str, Any]:
+    """The part of a task-stream entry that holds *value*, at the run's capture level.
+
+    At a payload level ``{key: value}``. Below it ``{key}_digest``, taken as the tool
+    records take theirs (over the secret-redacted value; none over the size cap).
+    ``key`` itself is then absent, so a digest cannot be read as the content.
+    """
+    plain = _jsonable(value)
+    if _payloads_enabled(writer):
+        return {key: plain}
+    digest = codec.encode_result(plain, keep_value=False).digest
+    return {f"{key}_digest": digest} if digest else {}
 
 
 def _now() -> str:
@@ -230,7 +248,7 @@ class NovaA2AInterceptor:
         try:
             writer.append_jsonl(_TASKS_FILE, {
                 "direction": "request", "method": args.method,
-                "agent": agent_name, "input": _jsonable(args.input),
+                "agent": agent_name, **_content(writer, "input", args.input),
             })
         except Exception as exc:  # noqa: BLE001 — fail-open (I-3)
             from novafabric.capture.hooks import uninstall_all
@@ -293,10 +311,16 @@ class NovaA2AInterceptor:
 
         # Write A2A task output
         def _append_task_response() -> None:
-            call.writer.append_jsonl(_TASKS_FILE, {
+            entry = {
                 "direction": "response", "method": args.method,
-                "agent": call.agent_name, "result": _jsonable(args.result),
-            })
+                "agent": call.agent_name,
+                **_content(call.writer, "result", args.result),
+            }
+            # Without the result a reader could not tell how the task stood.
+            state = _task_state(args.result)
+            if state and "result" not in entry:
+                entry["state"] = state
+            call.writer.append_jsonl(_TASKS_FILE, entry)
 
         call.steps.do("a2a-tasks", _append_task_response)
         if not _is_final(args.method, args.result):

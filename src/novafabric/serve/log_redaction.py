@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Iterable, Mapping
+from urllib.parse import unquote
 
 #: What a redacted value is replaced with.
 REDACTED = "[REDACTED]"
@@ -23,19 +24,69 @@ REDACTED = "[REDACTED]"
 #: The loggers uvicorn writes request lines and handshake results to.
 UVICORN_LOGGERS: tuple[str, ...] = ("uvicorn", "uvicorn.error", "uvicorn.access", "uvicorn.asgi")
 
-# Any query/form parameter whose name ends in "token" (token, access_token,
-# id_token, …), or the evidence-download ``ticket``, at the start of the text, after
-# ?, &, ; or whitespace, or after a quote. The value runs to the next &, #,
-# whitespace or quote.
-_TOKEN_PARAM_RE = re.compile(
-    r"((?:^|[?&;\s\"'])(?:[A-Za-z0-9_.-]*token|ticket)=)[^&#\s\"']+",
+# A query/form parameter is named like a credential when its name, percent-decoded, ends
+# in "token" (token, access_token, id_token, …), "secret" or "password", or is an API key,
+# the page key or a ``ticket``. The server accepts none of the added names as a URL
+# credential; a client that sends one anyway must not have its value logged.
+_CREDENTIAL_NAME_RE = re.compile(
+    r"[A-Za-z0-9_.-]*(?:token|secret|password|api[_-]?key)|page_key|ticket",
     re.IGNORECASE,
 )
+# A value runs to the next &, #, whitespace or quote; a parameter starts after one of
+# those, at the start of the text, or after ? or ;.
+_CHUNK_RE = re.compile(r"[^&#\s\"']+")
+_INNER_START_RE = re.compile(r"[?;]")
+#: A URL in a URL is encoded once per level; decoding stops here.
+_MAX_DECODE_ROUNDS = 3
+
+
+def _decoded(text: str) -> str:
+    for _ in range(_MAX_DECODE_ROUNDS):
+        once = unquote(text)
+        if once == text:
+            break
+        text = once
+    return text
+
+
+def _redact_named(chunk: str) -> str:
+    """*chunk* with all that follows its first credential-named ``name=`` redacted."""
+    start = 0
+    while True:
+        inner = _INNER_START_RE.search(chunk, start)
+        end = inner.start() if inner else len(chunk)
+        equals = chunk.find("=", start, end)
+        if 0 <= equals < len(chunk) - 1 and _CREDENTIAL_NAME_RE.fullmatch(
+            _decoded(chunk[start:equals])
+        ):
+            return chunk[: equals + 1] + REDACTED
+        if inner is None:
+            return chunk
+        start = inner.end()
+
+
+def _holds_credential(text: str) -> bool:
+    return any(_redact_named(chunk) != chunk for chunk in _CHUNK_RE.findall(text))
+
+
+def _redact_chunk(match: re.Match[str]) -> str:
+    chunk = _redact_named(match.group())
+    if "%" not in chunk:
+        return chunk
+    # A parameter encoded inside a value (a URL in a URL), or behind an encoded "=".
+    head, equals, value = chunk.partition("=")
+    if _holds_credential(_decoded(chunk)) or _holds_credential(_decoded(value)):
+        return head + equals + REDACTED if equals else REDACTED
+    return chunk
 
 
 def redact_token_query(text: str) -> str:
-    """*text* with the value of every ``…token=`` and ``ticket=`` parameter redacted."""
-    return _TOKEN_PARAM_RE.sub(lambda m: m.group(1) + REDACTED, text)
+    """*text* with the value of every credential-named parameter redacted.
+
+    Percent-encoding does not hide one: names are decoded before they are compared, and
+    a value that decodes to such a parameter is redacted whole.
+    """
+    return _CHUNK_RE.sub(_redact_chunk, text)
 
 
 def _redact(value: object) -> object:

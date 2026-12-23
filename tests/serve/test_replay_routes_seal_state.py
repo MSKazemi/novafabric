@@ -13,6 +13,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import _standin_sandbox
 import jsonschema
 import pytest
 import yaml
@@ -39,7 +40,9 @@ RUN_ID = "01JZZZZZZZZZZZZZZZZZZZZZZZ"
 STATES = ["verified", "unsealed", "invalid"]
 
 
-def _capsule(store: Path, marker: Path, work: Path, state: str) -> Path:
+def _capsule(
+    store: Path, marker: Path, work: Path, state: str, *, program: str | None = None
+) -> Path:
     cap = store / RUN_ID
     cap.mkdir(parents=True)
     manifest = {
@@ -49,7 +52,9 @@ def _capsule(store: Path, marker: Path, work: Path, state: str) -> Path:
         "exit_code": 0,
         "created_at": "2026-01-01T00:00:00Z",
         "finished_at": "2026-01-01T00:00:01Z",
-        "command": [sys.executable, "-c", f"open({str(marker)!r}, 'w').write('ran')"],
+        "command": [
+            sys.executable, "-c", program or f"open({str(marker)!r}, 'w').write('ran')"
+        ],
         "capture_mode": "cli-wrapper",
     }
     (cap / "capsule.yaml").write_text(yaml.safe_dump(manifest))
@@ -162,14 +167,20 @@ def test_a_v0_dry_run_runs_nothing(
 
 
 def test_a_v0_mocked_replay_of_a_sound_capsule_still_runs(
-    server: TestClient, store: Path, marker: Path, tmp_path: Path
+    server: TestClient,
+    store: Path,
+    marker: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _capsule(store, marker, tmp_path / "keys", "verified")
+    # The server runs only under bubblewrap; a stand-in shows the wiring.
+    _standin_sandbox.install(monkeypatch)
+    _capsule(store, marker, tmp_path / "keys", "verified", program="print('ran')")
 
     report = _run_job(server, tmp_path / "jobs.db", "mocked")
 
     _assert_state(report["capsule_seal"], "verified")
-    assert marker.exists()
+    assert (store / report["replay_id"] / "outputs" / "stdout.txt").read_text() == "ran\n"
 
 
 def test_a_v0_forensic_replay_reports_the_seal(

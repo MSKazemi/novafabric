@@ -28,6 +28,9 @@ jobs:
     # commit (ADR-0316) — v0.106.0 shipped while it was red.
     if: github.repository == 'MSKazemi/novafabric'
     uses: ./.github/workflows/require-green-ci.yml
+    # The other channels wait for the smoke below; this workflow runs it, so it must not.
+    with:
+      wheel-smoke: false
     permissions:
       actions: read
       contents: read
@@ -125,9 +128,62 @@ jobs:
           name: dist
           path: dist/
 
+  smoke:
+    name: Smoke the built wheel
+    # The files built above are the ones uploaded; CI's wheel jobs build their own. So the
+    # uploaded wheel is installed and run here, and nothing is published if it does not work.
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    if: github.repository == 'MSKazemi/novafabric' && startsWith(github.ref, 'refs/tags/v')
+    # Its own job because it runs the package and its dependencies: no OIDC token, so
+    # nothing here can attest or publish.
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"  # keep equal to the uv stage in deploy/docker/Dockerfile
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Download distribution artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+
+      - name: Install the built wheel into a clean venv (dependencies from uv.lock)
+        # No extras, as a plain `pip install novafabric`. `uv pip check` then fails when the
+        # wheel requires something the lock does not provide.
+        run: |
+          set -euo pipefail
+          uv export --frozen --no-dev --no-emit-project -o "$RUNNER_TEMP/requirements.txt"
+          uv venv --python 3.12 "$RUNNER_TEMP/smoke-venv"
+          py="$RUNNER_TEMP/smoke-venv/bin/python"
+          # --no-config: the project's unpinned uv constraints would break hash checking.
+          uv pip install --no-config --python "$py" --require-hashes -r "$RUNNER_TEMP/requirements.txt"
+          uv pip install --no-config --python "$py" --no-deps dist/novafabric-*.whl
+          uv pip check --no-config --python "$py"
+
+      - name: Run the installed wheel (version, build commit, packaged files, capture, validate)
+        run: |
+          "$RUNNER_TEMP/smoke-venv/bin/python" -I scripts/smoke_built_wheel.py \
+            --version "${GITHUB_REF_NAME#v}" --sha "$GITHUB_SHA" --pyproject pyproject.toml
+
   publish:
     name: Publish to PyPI
-    needs: [ci-green, build]
+    needs: [ci-green, build, smoke]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # Publish only from the public repo. PyPI's Trusted Publisher trusts

@@ -56,6 +56,9 @@ in the `tool-calls.jsonl` of an unsealed capsule, which changes the evidence.
 
 | Recorded evidence | Inference you may draw | Still unknown |
 |---|---|---|
+| `capture_incomplete: true` | the capture stopped part way; other fields, `fields.status` included, may be wrong | what was not recorded |
+| `capture_tampered: true` | the workload tampered with the capsule while it was recorded | which records to believe |
+| `tampered: true` | the seal was removed with no record of why; this is not an unsealed run | who removed it, and what was changed |
 | `fields.status` is not `success` | the captured command did not end cleanly | why; the error text is withheld |
 | `fields.model_call_count: 0` | no model call was recorded | whether the agent made none, or the client was not hooked |
 | `sealed: false`, `valid: false`, error says no seal | the capture was not sealed | nothing here is tamper-evident |
@@ -74,7 +77,7 @@ zero recorded calls a replay compares nothing.
 - `verify_capsule` is offline and self-contained: signer identity is `self-asserted` and time is
   untrusted unless the user runs `nova verify --ca-bundle … --tsa-ca-bundle …`.
 - `diff_capsules` compares two manifests' claims (summary fields, evidence file names and
-  digest changes), not content, and checks no seal.
+  digest changes), not content, and verifies no seal.
 - `get_capsule_lineage` shows the capsule's own lineage edges and run links, structure only.
 - No cross-run lineage, replay, export or content-level diff tool exists in the server; say "unsupported
   here" and offer the CLI only as something the user may choose to run.

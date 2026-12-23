@@ -44,6 +44,7 @@ The dashboard's Connect panel shows `Could not connect: …`, or `curl` reports
 | **The `serve` extra is not installed.** | `nova doctor --check-extras` shows `✗ serve` | `pip install 'novafabric[serve]'` (adds FastAPI and uvicorn) |
 | `Refusing to bind to <host> without --insecure.` (exit 2) | `--host` is not a loopback address | Keep the default `127.0.0.1`. Pass `--insecure` only when you really need another interface, and put TLS in front of it |
 | `Connection refused` on `127.0.0.1:4321` | Is the process running? Does its `Listening:` line show the URL you typed? | Start it, or pass the URL it printed. If the port is taken, start it with `--port <n>` and use that port in the Connect panel |
+| The connect screen says it could not connect, but `curl` reaches the server | Is the **Server URL** the address the page itself was opened on? `localhost` and `127.0.0.1` count as two addresses | Use the page's own address. For a development dashboard on another port, start the server with [`NOVAFABRIC_SERVE_DEV_CORS=1`](../api-reference.md#cross-origin-dashboards-development-cors) |
 | HTTP 403 `{"error": "host_not_localhost", …}` | You reached the server under a name other than `127.0.0.1`, `localhost`, `[::1]` or a [listed host](../cli-reference.md#allowed-hosts). Every request with another `Host` header is refused as a DNS-rebinding defence | Open it as `http://127.0.0.1:<port>`. For an SSH tunnel, forward to a local port and browse to `localhost`. Behind a reverse proxy that keeps the public name, list that name: `--allowed-host nova.example.org` or `NOVAFABRIC_SERVE_ALLOWED_HOSTS` |
 
 `/api/health` (which then says only `ok` and `version`), `/livez` and `/readyz` need no token. If `curl` gets JSON from one of
@@ -106,7 +107,8 @@ have not installed says so and names the install command, for example
 
 | Symptom | Check | Fix |
 |---|---|---|
-| A command names an extra, or fails on import | `nova doctor --check-extras` lists each extra as `✓` (fully installed) or `✗` with the missing distributions | `pip install 'novafabric[<extra>]'`. Keep the quotes: zsh and some other shells treat `[` `]` as a glob |
+| A command names an extra, or fails on import | `nova doctor --check-extras` lists each extra as `✓` (fully installed) or `✗` with the missing distributions | Run the command it prints. For a `uv tool` or pipx install it is the tool's own command, not `pip` ([adding an extra later](../getting-started.md#adding-an-extra-later)). Keep the quotes: zsh and some other shells treat `[` `]` as a glob |
+| `pip install 'novafabric[<extra>]'` stops with `externally-managed-environment`, or succeeds and `nova` still reports the extra missing | `pip` is not installing into the environment `nova` runs from | Run `nova doctor --check-extras` and use the command it prints |
 | `No extras declared in the installed metadata.` | You are running from a source checkout, not an installed distribution | `uv sync --all-extras` in the checkout |
 | `nova db upgrade needs alembic and sqlalchemy, which ship in the server extra …` (exit 2) | `nova db upgrade` runs Alembic migrations, which come with the `server` extra | `pip install 'novafabric[server]'`. A local-only install does not need the command: the local SQLite stores create their own tables on first use |
 

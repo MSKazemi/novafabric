@@ -38,21 +38,28 @@ runs after the key is resolved and refuses with **403**:
 
 | Code | When |
 |---|---|
-| `workspace_binding_invalid` | The bound workspace does not exist, or the workspace store cannot be read (fails closed). |
+| `workspace_binding_invalid` | The bound workspace does not exist, or the workspace store cannot be read (fails closed); or a key, webhook or usage route is called and the slug names workspaces in more than one organization. |
 | `workspace_binding_mismatch` | The request names a different workspace, in the `X-NovaFabric-Workspace` header, the `workspace` query parameter or a `/v0/workspaces/{ws_id}` path; or it asks for a credential not bound to the key's workspace (API-key create or rotate, service-account token); or it manages an API key or webhook outside the key's workspace. `details` carries `binding`, `requested` and `source`. |
+| `workspace_binding_org_scope` | The route is not open to bound keys. It is refused, never filtered. |
+
+Every route that takes an API key has an entry in
+`server/key_binding.py:ROUTE_BINDING`, checked before the route runs. A bound key
+may upload a capsule, read its own usage, manage the API keys and webhooks of its
+workspace, read its own workspace, remove a membership from it and read
+`/v0/version`. It is refused all stored data (capsules, assets, lineage,
+evidence, seals, replays, suggestions), `/metrics` and organization-wide
+administration. A route with no entry is refused, and a test fails until the
+route gets one. The full table is in
+[quotas and rate limits](../ops/quotas-and-rate-limits.md).
 
 Unbound keys and non-key credentials are untouched. Each refusal is written to the
 audit log as `api_key.binding_refused`, with references only and never the key,
-at most once per (subject, reason, requested workspace) per 60 seconds, so a
-misconfigured client cannot flood the log.
+at most once per (subject, reason, requested workspace, operation) per 60 seconds,
+so a misconfigured client cannot flood the log.
 
-**What this is not.** The binding limits which workspace a key may *name*, which
-credentials it may obtain, and which API keys and webhooks it may see or change. It does
-not limit other server-wide `admin` routes (roles, organizations, service-account list and
-disable, workspace list and create), and it does not narrow other list results (usage
-without a `workspace` parameter still covers every workspace): the capsule store is not partitioned by workspace
-(ADR-0178), so a bound key listing capsules still sees every capsule its role
-allows.
+**What this is not.** It is not data-level scoping or tenant isolation: capsules
+and the other stored data record no workspace (ADR-0178), so a bound key is kept
+away from them rather than shown its own part.
 
 Code: `server/key_binding.py:enforce_key_binding`, called from `server/auth.py`.
 

@@ -88,6 +88,7 @@ from typing import Any, Final
 
 from novafabric._capsule_fs import (
     CapsuleEntryError,
+    CapsuleSpecialFileError,
     capsule_root_pin_scope,
     open_capsule_file_for_write,
     pin_capsule_root,
@@ -1013,36 +1014,61 @@ class FileState:
         return self.state
 
 
-def _pending_journal(path: Path) -> bool:
+def _pending_journal(path: Path, opener: Callable[[Path], int] | None) -> bool:
     for suffix in ("-wal", "-journal"):
         try:
-            if os.stat(f"{path}{suffix}").st_size:
-                return True
+            if opener is None:
+                size = os.stat(f"{path}{suffix}").st_size
+            else:
+                fd = opener(Path(f"{path}{suffix}"))
+                try:
+                    size = os.fstat(fd).st_size
+                finally:
+                    os.close(fd)
+        except CapsuleEntryError:
+            return True  # something is there that is not read: unknown is pending
         except OSError:
             continue
+        if size:
+            return True
     return False
 
 
 def file_state(
-    path: Path, display: str, *, max_bytes: int = MAX_DIGEST_BYTES, database: bool = False
+    path: Path,
+    display: str,
+    *,
+    max_bytes: int = MAX_DIGEST_BYTES,
+    database: bool = False,
+    opener: Callable[[Path], int] | None = None,
 ) -> FileState:
     """The state of *path* now. A database with rows still in its write-ahead log
-    or journal is ``unreadable``: the file alone does not say what it holds."""
+    or journal is ``unreadable``: the file alone does not say what it holds.
+
+    *opener*, when given, is the only way *path* is looked at
+    (``replay/_reach.py``): it returns a read descriptor or raises."""
     if not database:
-        return _content_state(path, display, max_bytes)
-    if _pending_journal(path):
+        return _content_state(path, display, max_bytes, opener)
+    if _pending_journal(path, opener):
         return FileState(display, STATE_UNREADABLE, database=True)
-    return replace(_content_state(path, display, max_bytes), database=True)
+    return replace(_content_state(path, display, max_bytes, opener), database=True)
 
 
-def _content_state(path: Path, display: str, max_bytes: int) -> FileState:
+def _content_state(
+    path: Path, display: str, max_bytes: int, opener: Callable[[Path], int] | None
+) -> FileState:
     """Opened non-blocking (a FIFO is never waited on)."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
+        fd = (
+            os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
+            if opener is None else opener(path)
+        )
     except FileNotFoundError:
         return FileState(display, STATE_ABSENT)
-    except IsADirectoryError:
+    except (IsADirectoryError, CapsuleSpecialFileError):
         return FileState(display, STATE_NOT_REGULAR)
+    except CapsuleEntryError:
+        return FileState(display, STATE_UNREADABLE)
     except OSError:
         try:
             exists = os.path.lexists(path)

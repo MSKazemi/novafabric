@@ -9,6 +9,10 @@ The match is on ``run_id``. The digest set only words the finding: matching on i
 condition would let whoever removes the seal also rewrite ``capsule.yaml``'s digests
 and clear the finding. Matching a single digest is wrong too: identical or empty files
 are shared across runs.
+
+For the same reason a ``capsule.yaml`` that cannot be parsed is a finding where the log
+names runs: nothing then tells which run the capsule was, so a removed seal cannot be
+ruled out.
 """
 
 from __future__ import annotations
@@ -16,11 +20,21 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Protocol
 
+import yaml
+
 from novafabric._bounded_yaml import safe_load
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file
 from novafabric._oneline import visible
 
 _OPERATION = "removed seal check"
+
+#: What parsing a document raises. PyYAML lets the last three out of its tag
+#: constructors (``!!bool x``, ``!!int ''``, ``!!timestamp x``).
+_PARSE_ERRORS = (yaml.YAMLError, ValueError, KeyError, IndexError, AttributeError)
+
+
+class _UnparsableManifest(Exception):
+    """``capsule.yaml`` was read and is not a YAML mapping."""
 
 
 class RunLog(Protocol):
@@ -28,14 +42,67 @@ class RunLog(Protocol):
 
     def run_entries(self, run_id: str) -> list[dict[str, Any]]: ...
 
+    def names_a_run(self) -> bool: ...
+
+
+class ConfiguredLog:
+    """This host's configured log, read once for all the capsules of one answer.
+
+    Make one per answer and drop it: a seal appended later is not seen. A read that
+    fails is not kept, so the next capsule tries again, as it would on its own.
+    A Postgres log is not opened here, as before.
+    """
+
+    def __init__(self) -> None:
+        self._by_run: dict[str, list[dict[str, Any]]] | None = None
+
+    def run_entries(self, run_id: str) -> list[dict[str, Any]]:
+        """As :meth:`RunLog.run_entries`."""
+        return self._read().get(run_id, [])
+
+    def names_a_run(self) -> bool:
+        """False when there is no log, or it names no run: no manifest need be read."""
+        return bool(self._read())
+
+    def _read(self) -> dict[str, list[dict[str, Any]]]:
+        """Raises what opening or reading the log raises."""
+        if self._by_run is None:
+            from novafabric.trust.novaseal.config import (  # noqa: PLC0415
+                resolve_merkle_db_uri,
+            )
+            from novafabric.trust.novaseal.merkle import (  # noqa: PLC0415
+                MerkleLog,
+                open_existing_merkle_log,
+            )
+
+            log = open_existing_merkle_log(resolve_merkle_db_uri(), read_only=True)
+            if not isinstance(log, MerkleLog):  # no log (read_only refuses Postgres)
+                self._by_run = {}
+            else:
+                try:
+                    self._by_run = log.entries_by_run()
+                finally:
+                    log.close()
+        return self._by_run
+
 
 def capsule_manifest(capsule_dir: Path) -> dict[str, Any] | None:
-    """The capsule's ``capsule.yaml`` as a mapping, or None when it cannot be read."""
+    """The capsule's ``capsule.yaml`` as a mapping, or None when there is none to read.
+
+    Raises:
+        _UnparsableManifest: the file was read and is not a YAML mapping.
+    """
     try:
-        manifest = safe_load(read_capsule_file(capsule_dir, "capsule.yaml", operation=_OPERATION))
+        raw = read_capsule_file(capsule_dir, "capsule.yaml", operation=_OPERATION)
     except (OSError, ValueError, CapsuleEntryError):
         return None
-    return manifest if isinstance(manifest, dict) else None
+    try:
+        manifest = safe_load(raw)
+    except _PARSE_ERRORS as exc:
+        raise _UnparsableManifest from exc
+    if not isinstance(manifest, dict):
+        raise _UnparsableManifest
+    return manifest
 
 
 def removed_seal_finding(capsule_dir: Path, log: RunLog) -> str | None:
@@ -45,7 +112,16 @@ def removed_seal_finding(capsule_dir: Path, log: RunLog) -> str | None:
     """
     from novafabric.trust.novaseal import _run_identity  # noqa: PLC0415
 
-    manifest = capsule_manifest(capsule_dir)
+    try:
+        manifest = capsule_manifest(capsule_dir)
+    except _UnparsableManifest:
+        if not log.names_a_run():
+            return None
+        return (
+            "capsule.yaml cannot be parsed, so it cannot be told whether this run was "
+            "sealed: the NovaSeal log holds seals, .seal/ is not here and no unseal record "
+            "explains it. This capsule is damaged or tampered with, not merely unsealed."
+        )
     if manifest is None:
         return None
     run_id = manifest.get("run_id")
@@ -92,12 +168,15 @@ def unexplained_seal_finding(capsule_dir: Path) -> str | None:
     return state.unexplained_message
 
 
-def removed_seal_finding_here(capsule_dir: Path) -> str | None:
+def removed_seal_finding_here(
+    capsule_dir: Path, shared: ConfiguredLog | None = None
+) -> str | None:
     """The tampering finding against this host's configured log, or None.
 
     None when a recorded removal (or a kept seal nothing names) explains the missing
     seal, when no log is configured or readable, or when the log names no run. Read-only:
-    it never creates a log.
+    it never creates a log. To check many capsules with one read of the log, pass them
+    all the same *shared*.
     """
     import sqlite3  # noqa: PLC0415
 
@@ -118,14 +197,14 @@ def removed_seal_finding_here(capsule_dir: Path) -> str | None:
     if state is not None and (state.event is not None or state.unexplained):
         return None
     try:
+        if shared is not None:
+            return removed_seal_finding(capsule_dir, shared) if shared.names_a_run() else None
         log = open_existing_merkle_log(resolve_merkle_db_uri(), read_only=True)
+        if log is None:
+            return None
+        try:
+            return removed_seal_finding(capsule_dir, log)
+        finally:
+            log.close()
     except (SealConfigError, MerkleError, sqlite3.DatabaseError, OSError, ValueError):
         return None
-    if log is None:
-        return None
-    try:
-        return removed_seal_finding(capsule_dir, log)
-    except (MerkleError, sqlite3.DatabaseError, OSError, ValueError):
-        return None
-    finally:
-        log.close()

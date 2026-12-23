@@ -25,6 +25,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Any
 
+from novafabric.capture._run_lock import record_group
 from novafabric.runners._sitecustomize import HOOK_LOADER as _HOOK_LOADER
 from novafabric.runners._types import (
     RunnerJobResult,
@@ -369,6 +370,8 @@ class LocalRunner:
     """
 
     name: str = "local"
+    #: The workload runs as this user, so an unfinished capsule may be owner-only.
+    same_user: bool = True
     description: str = "Run the captured workload as a local subprocess (default)."
 
     def supports(self) -> tuple[bool, str]:
@@ -455,8 +458,11 @@ class LocalRunner:
                         stdout=subprocess.PIPE,
                         stderr=subprocess.PIPE,
                         start_new_session=True,
+                        pass_fds=spec.inherit_fds,
                     )
                     pgid = proc.pid  # start_new_session: the child leads its own group
+                    for fd in spec.inherit_fds:  # the run's lock
+                        record_group(fd, pgid)
                     return self._supervise(proc, pgid, target, timeout)
             except FileNotFoundError as exc:
                 # The commonest first-run mistake is a mistyped command name.

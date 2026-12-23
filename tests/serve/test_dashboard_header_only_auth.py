@@ -94,6 +94,12 @@ def test_wrong_header_is_refused_even_with_no_query(client: TestClient) -> None:
     assert response.status_code == 401
 
 
+@pytest.fixture()
+def dev_cors(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cross-origin dashboards are opt-in (``test_dev_cors.py``); read at app creation."""
+    monkeypatch.setenv("NOVAFABRIC_SERVE_DEV_CORS", "1")
+
+
 @pytest.mark.parametrize(
     ("origin", "method", "path", "requested"),
     [
@@ -105,7 +111,7 @@ def test_wrong_header_is_refused_even_with_no_query(client: TestClient) -> None:
     ],
 )
 def test_cors_preflight_allows_the_authorization_header(
-    client: TestClient, origin: str, method: str, path: str, requested: str
+    dev_cors: None, client: TestClient, origin: str, method: str, path: str, requested: str
 ) -> None:
     response = client.options(
         path,

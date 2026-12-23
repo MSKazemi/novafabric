@@ -57,11 +57,16 @@ No network, service or database is used. `openssl` must be on `PATH`.
 - **Zero false acceptance is a statement about this verifier, not about `nova assure`.**
   `nova assure` is not run on: A01, A02, A03, A04, R01, R02, R03, X01.
   Those cases test the kit's own builder and verifier.
-- `nova assure` exits 0 on these unaccepted cases: P02, T01, U01, C01, C03, C04, O02, O03, O04, R04, I05, C06, W01.
-  It verifies a seal but pins no signer (it reports `signer_trust`), reads no ledger (it
-  reports `completeness` as `unknown`, never complete) and requires no seal. Run
-  `nova verify --ca-bundle` to require a signer; only an external ledger sees an event that
-  was never written.
+- `nova assure` exits 0 on these unaccepted cases: P02, T01, U01, C01, C03, C04, O02, O03, O04, R04, I05, W01.
+  By default it pins no signer (it reports `signer_trust`) and requires no seal (P02, T01, U01),
+  reads no ledger and takes no expected run id (it reports `completeness` as `unknown`, never
+  complete: C01, C03, C04, W01), does not assess prompt injection without an allowed attempt and
+  only warns on a suspected one (O02, O03, O04), judges no replay (R04), and lists a file added
+  after sealing without failing (I05). Only an external ledger sees an event that was never
+  written.
+- Of these, `nova assure --strict` refuses: I05.
+- Of these, a `ca_bundle` in `novaseal.yaml` makes it refuse: T01. An unsealed capsule still
+  exits 0; `nova verify --ca-bundle` refuses it.
 - The verifier shares two design assumptions with the product, so agreement on them is
   not independent confirmation: a capsule's files are what its digest table names, and
   only a recorded disposition of `allow` is an allowed attempt.
@@ -87,3 +92,7 @@ recorded to do (`product`) changes when the product does, and each change is dat
   committed before the verifier was changed and before the product was run on them. The
   ledger now names the run it describes; no earlier verdict changes. The first L01 builder
   added a field instead of changing the logged ID; the builder was corrected, not the expectation.
+- 2026-12-23: **product** observations changed, registered before the code: `nova assure` is
+  to exit 1 on C06 (LLM05 fails on a repeated `tool_call_id`). Two existing refusals are now
+  run: `--strict` on P01 (accepts) and I05 (refuses), and a `ca_bundle` in `novaseal.yaml` on
+  P01 (accepts) and T01 (refuses). No independent verdict changes.

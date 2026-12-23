@@ -12,7 +12,7 @@
    "exercised": "Python API, OpenTelemetry file sink (gen_ai, openinference, full projections); one synthetic scenario without a model",
    "fixture": "nemo-relay-0.11.3",
    "test": "tests/otel/test_nemo_relay_interop.py",
-   "gaps": ["unfinished tool call absent", "refusal and approval marks not read", "full projection imports nothing", "producer version not exported"]
+   "gaps": ["unfinished tool call absent", "approval marks not read", "gen_ai projection does not mark guardrail spans, so a refusal is not seen there", "full projection imports nothing", "producer version not exported"]
   },
   {
    "source": "NeMo Relay",
@@ -32,7 +32,7 @@
    "exercised": "OpenTelemetry tracing adapter with the library's fake model: allowed, refused and content-capture requests; OTLP/protobuf serialisation, not sent over HTTP by the producer",
    "fixture": "nemoguardrails-0.25.0",
    "test": "tests/otel/test_nvidia_interop.py",
-   "gaps": ["a refused request imports as a successful model call", "rail and action spans not recorded", "content on span events not imported at any capture level"]
+   "gaps": ["only rails that blocked or failed are recorded; passing rails and action spans are only counted", "content on span events not imported at any capture level"]
   },
   {
    "source": "NeMo Guardrails (IORails engine)",
@@ -42,17 +42,17 @@
    "exercised": "one allowed request with generate_async against a stub OpenAI-compatible server on loopback; the synchronous generate call emits no spans",
    "fixture": "nemoguardrails-0.25.0",
    "test": "tests/otel/test_nvidia_interop.py",
-   "gaps": ["rail and action spans not recorded", "refusal and content capture not exercised on this engine"]
+   "gaps": ["passing rails and action spans are only counted", "refusal and content capture not exercised on this engine"]
   },
   {
    "source": "NeMo Agent Toolkit",
    "package": "nvidia-nat-opentelemetry",
    "version": "1.10.0",
    "status": "RUN",
-   "exercised": "otelcollector exporter over OTLP/HTTP on loopback; a workflow of plain Python functions, one of which raises",
+   "exercised": "otelcollector exporter over OTLP/HTTP on loopback; a workflow of plain Python functions, one of which raises; three guardrail steps (passed, blocked, raised) emitted with the toolkit's tracing helper, with no real rail",
    "fixture": "nvidia-nat-1.10.0",
    "test": "tests/otel/test_nvidia_interop.py",
-   "gaps": ["function calls import as agent spans, so no tool call is recorded", "the agent name is taken from the first function", "LLM and framework tool spans not exercised"]
+   "gaps": ["function arguments and results are not recorded", "LLM and framework tool spans not exercised"]
   },
   {
    "source": "NIM inference microservices",

@@ -7,11 +7,15 @@ import type { DiffReport } from '../../../lib/fixtures';
 import { DiffSection } from '../../replay/ReplayViewer';
 import TraceDiffGraph from '../../diff/TraceDiffGraph';
 import AlignedDiffView from '../../diff/AlignedDiffView';
+import { focusEventsViewWhenShown } from '../../replay/ReplayProvenance';
+import type { OpenInvestigation } from '../../diff/RecordLink';
 import {
   approximateStreamsOf,
   buildAlignedComparison,
   comparisonVerdict,
   describeDivergence,
+  EARLIER_DIVERGENCE_NOTE,
+  mayHaveDivergedEarlier,
   type ComparisonVerdictKind,
 } from '../../diff/alignedComparison';
 import { ErrorBox } from '../helpers';
@@ -77,6 +81,7 @@ type RawModelPair = {
   changed?: boolean; added?: boolean; removed?: boolean;
   request_changed?: boolean; response_changed?: boolean; provider_changed?: boolean;
   params_changed?: boolean; changed_params?: string[];
+  content_changed?: boolean; content_not_comparable?: string;
   model_call_id_a?: string; model_call_id_b?: string;
 };
 type ModelChange = { field: string; before: string; after: string; severity: string };
@@ -92,6 +97,7 @@ function modelPairChanges(p: RawModelPair): ModelChange[] {
   if (p.request_changed && !p.provider_changed && !p.params_changed) out.push(mark('request'));
   for (const name of p.changed_params ?? []) out.push(mark(`param ${name}`, 'minor'));
   if (p.response_changed) out.push(mark('response'));
+  if (p.content_changed) out.push(mark('content'));
   if (out.length === 0 && p.changed) out.push(mark('call'));
   return out;
 }
@@ -150,6 +156,7 @@ export function adaptDiffReport(raw: unknown): DiffReport {
           a_call_id: p.model_call_id_a ?? '',
           b_call_id: p.model_call_id_b ?? '',
           changes: modelPairChanges(p),
+          ...(p.content_not_comparable ? { not_compared: p.content_not_comparable } : {}),
         })),
       },
       tool_calls: {
@@ -176,7 +183,15 @@ interface MultiDiffResult {
 
 // ---- component ----
 
-export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) {
+export default function DiffTab({ initialIds, onOpenInvestigation }: {
+  initialIds?: string[];
+  /** Opens a run or event as a new history entry, so Back returns to the comparison. */
+  onOpenInvestigation?: OpenInvestigation;
+} = {}) {
+  const openFromDiff = useMemo<OpenInvestigation | undefined>(() => onOpenInvestigation && ((target, ctx) => {
+    onOpenInvestigation(target, ctx);
+    if (target === 'events') focusEventsViewWhenShown(document.activeElement);
+  }), [onOpenInvestigation]);
   // A/B live in the URL (?run_a=&run_b=, ids only) so the pair is linkable and Back/Forward work.
   const [pair, setPair] = useDiffPairUrl();
   const a = pair.a;
@@ -226,8 +241,11 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
   // so what is shown is what the server answers now.
   useEffect(() => {
     const stored = recallDiffPair();
-    // A pair already in the URL wins over the last session's pair.
-    if (!stored || initialIds?.length || pairRef.current.a || pairRef.current.b) return;
+    if (initialIds?.length) return;
+    // Without ids handed in, a pair in the URL is a view being returned to (Back
+    // from a run): ask for it again. It wins over the last session's pair.
+    if (pairRef.current.a && pairRef.current.b) { setAutoRun(true); return; }
+    if (!stored || pairRef.current.a || pairRef.current.b) return;
     setA(stored.a);
     setB(stored.b);
     setAutoRun(true);
@@ -523,7 +541,7 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
       {report && rawDiff != null && (
         <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-5">
           {/* The capsules feed the selected pair's field detail (#270, third slice). */}
-          <AlignedDiffView raw={rawDiff} recordsA={capsuleA} recordsB={capsuleB} />
+          <AlignedDiffView raw={rawDiff} recordsA={capsuleA} recordsB={capsuleB} onOpenInvestigation={openFromDiff} />
         </div>
       )}
       {report && (
@@ -632,6 +650,7 @@ function MultiDiffCard({
               {fd.kind === 'found' && describeDivergence(fd.detail)}
               {fd.kind === 'none' && 'none in model or tool calls'}
               {fd.kind === 'not_derivable' && `not derivable. ${fd.why}`}
+              {comparison && mayHaveDivergedEarlier(comparison) && ` ${EARLIER_DIVERGENCE_NOTE}`}
             </p>
           )}
           {result.report && <DiffSection report={result.report} />}

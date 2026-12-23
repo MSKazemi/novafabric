@@ -2,7 +2,8 @@
 
 ``mark_sealed`` says a ``.seal`` exists. A list route then calls
 :meth:`SealListing.flag` on the rows it returns: a capsule whose seal does not
-verify loses ``sealed`` and gains ``seal_invalid: true``. An answer that sums
+verify loses ``sealed`` and gains ``seal_invalid: true``; so does a capsule whose
+seal was removed with nothing explaining it (``unsealed`` goes too). An answer that sums
 runs calls :meth:`SealListing.count` instead and states how many of them do not
 verify, and how many sealed runs it did not check.
 
@@ -28,10 +29,11 @@ from pathlib import Path
 from typing import Any
 
 from novafabric.capsule._manifest_write import is_sealed
-from novafabric.serve.capsule_loader import SEALED_FIELD
-from novafabric.trust.novaseal.capsule_verify import capsule_seal_verdict
+from novafabric.compliance.export._seal_guard import seal_verdict
+from novafabric.serve.capsule_loader import SEALED_FIELD, UNSEALED_FIELD
 from novafabric.trust.novaseal.config import load_signing_profile
 from novafabric.trust.novaseal.log_location import normalize_location
+from novafabric.trust.novaseal.removed_seal import ConfiguredLog
 
 #: The capsule file a run tree reads a node's parent and role from.
 MEMBERSHIP_FILE = "capsule.json"
@@ -92,6 +94,19 @@ def _trust_state(profile: Any) -> str | None:
     return repr((profile, logs))
 
 
+def _removed(capsule_dir: Path, log: ConfiguredLog) -> bool:
+    """A capsule with no ``.seal`` whose seal was removed. Hashes nothing, so no cap."""
+    if is_sealed(capsule_dir):
+        return False
+    return seal_verdict(capsule_dir, run_log=log).coverage == "invalid"
+
+
+def _mark_invalid(row: dict[str, Any]) -> None:
+    row.pop(SEALED_FIELD, None)
+    row.pop(UNSEALED_FIELD, None)
+    row[SEAL_INVALID_FIELD] = True
+
+
 @dataclass(frozen=True)
 class SealCounts:
     """What the seals of the runs behind a summed answer say."""
@@ -118,18 +133,21 @@ class SealListing:
 
     def flag(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Replace ``sealed`` with ``seal_invalid`` on each row whose seal is invalid."""
-        sealed = [
-            (row, Path(path))
-            for row in rows
-            if isinstance(path := row.get("capsule_path"), str) and path and is_sealed(Path(path))
-        ]
+        sealed = []
+        log = ConfiguredLog()
+        for row in rows:
+            if not isinstance(path := row.get("capsule_path"), str) or not path:
+                continue
+            if is_sealed(Path(path)):
+                sealed.append((row, Path(path)))
+            elif _removed(Path(path), log):
+                _mark_invalid(row)
         if not sealed:
             return rows
         loader, trust = self._profile()
         for row, capsule_dir in sealed:
             if self._coverage(capsule_dir, loader, trust) == "invalid":
-                row.pop(SEALED_FIELD, None)
-                row[SEAL_INVALID_FIELD] = True
+                _mark_invalid(row)
         return rows
 
     def membership(self, capsule_paths: Iterable[object]) -> dict[str, bool]:
@@ -137,17 +155,16 @@ class SealListing:
 
         ``{path: True}`` when the seal verifies and names ``capsule.json`` (a valid
         seal that leaves it out, an edit since sealing, a broken seal: ``False``).
-        A capsule with no seal is not in the answer: there is nothing to check.
+        A capsule that was never sealed is not in the answer: there is nothing to check.
         """
-        sealed = [
-            Path(path)
-            for path in dict.fromkeys(capsule_paths)
-            if isinstance(path, str) and path and is_sealed(Path(path))
-        ]
+        paths = [Path(p) for p in dict.fromkeys(capsule_paths) if isinstance(p, str) and p]
+        log = ConfiguredLog()
+        removed = {str(path): False for path in paths if _removed(path, log)}
+        sealed = [path for path in paths if is_sealed(path)]
         if not sealed:
-            return {}
+            return removed
         loader, trust = self._profile()
-        return {
+        return removed | {
             str(capsule_dir): self._coverage(capsule_dir, loader, trust) == "bound"
             for capsule_dir in sealed
         }
@@ -177,22 +194,20 @@ class SealListing:
 
     def check_among(self, capsule_paths: Iterable[object]) -> tuple[list[str], list[str]]:
         """:meth:`invalid_among`, naming the unchecked paths instead of counting them."""
-        sealed = [
-            path
-            for path in dict.fromkeys(capsule_paths)
-            if isinstance(path, str) and path and is_sealed(Path(path))
-        ]
-        rows: list[dict[str, Any]] = [
-            {"capsule_path": path} for path in sealed[:MAX_AGGREGATE_SEAL_CHECKS]
-        ]
+        paths = [p for p in dict.fromkeys(capsule_paths) if isinstance(p, str) and p]
+        sealed = [path for path in paths if is_sealed(Path(path))]
+        unchecked = sealed[MAX_AGGREGATE_SEAL_CHECKS:]
+        # flag() checks every unsealed path; only the sealed ones are capped.
+        skipped = set(unchecked)
+        rows: list[dict[str, Any]] = [{"capsule_path": p} for p in paths if p not in skipped]
         self.flag(rows)
         invalid = [row["capsule_path"] for row in rows if row.get(SEAL_INVALID_FIELD)]
-        return invalid, sealed[len(rows):]
+        return invalid, unchecked
 
     def _coverage(
         self, capsule_dir: Path, loader: Callable[[], Any], trust: str | None
     ) -> str:
-        """``capsule_seal_verdict(...).coverage``, with ``capsule.json`` to be covered.
+        """``seal_verdict(...).coverage``, with ``capsule.json`` to be covered.
 
         Only ``"invalid"`` is a broken seal; a valid seal that leaves ``capsule.json``
         out is ``"unbound"``, which the run lists do not flag.
@@ -212,7 +227,7 @@ class SealListing:
                     kept = self._kept.get(key)
                 if kept is not None and kept[0] == digest and self._clock() < kept[1]:
                     return kept[2]
-        coverage: str = capsule_seal_verdict(
+        coverage: str = seal_verdict(
             capsule_dir, must_cover=(MEMBERSHIP_FILE,), profile_loader=loader
         ).coverage
         with self._lock:

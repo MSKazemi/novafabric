@@ -106,7 +106,7 @@ printed it. The page removes it from the address bar and exchanges it:
 | Method | Path | What it does |
 |---|---|---|
 | `POST` | `/api/session` | Takes `{"ticket": "…"}`, or an `Authorization: Bearer` token, and sets the session cookie. Answers `{"expires_in": 28800, "page_key": "…"}`; **401** for a used, expired or unknown ticket or token. A page that already holds a page key sends it as `X-Nova-Session`, and that session is replaced. |
-| `DELETE` | `/api/session` | Ends the session and clears the cookie (the dashboard's Disconnect). **403** without the session's page key. |
+| `DELETE` | `/api/session` | Ends the session and clears the cookie (the dashboard's Disconnect), and with it the session's unused [stream tickets](#live-streams-tickets-and-token-re-checks). **403** without the session's page key. |
 
 The cookie `nova_session_<port>` is `HttpOnly`, `SameSite=Strict` and `Path=/`. It is a session
 cookie (no `Max-Age`). The server ends the session after 30 minutes without a request, and after
@@ -177,6 +177,9 @@ Then connect with `?ticket=<ticket>` (`/api/runs/stream?ticket=…`). A ticket w
 stream it names, within 30 seconds, on the server process that issued it (tickets are held in
 memory, and `nova serve` runs one process); a used, expired or unknown ticket is **401** (WebSocket close
 `4401`). Ask for a new one before every reconnect. `runs` and `metrics` need a `read` token.
+A ticket asked for with a [session cookie](#browser-sessions-the-dashboard-link-and-its-cookie) is
+also refused once that session has ended: by sign-out, `nova serve --end-sessions`, a sign-in with
+another token, or its time limits. A stream that is already open is not closed by this.
 `topology` and `tv5` take the server token or an issued token that holds `read` or more (*experimental*,
 since v0.121.0; before it they took the server token only and an issued token got
 **403**). A script that can set headers can still open the two event streams with `Authorization: Bearer`.
@@ -204,8 +207,26 @@ A dashboard connected to a server without `POST /api/stream-ticket` (older than 
 event streams, close code `4401` on the WebSockets. Use a stream ticket, or send
 `Authorization: Bearer` from a client that can set headers (for a WebSocket, the server token).
 
-The server redacts `token` and `ticket` values in uvicorn's log lines, also when the app runs
-under your own uvicorn with its access log on. A reverse proxy in front keeps its own logs.
+The server redacts `token` and `ticket` values, and those of parameters named like a secret,
+a password, an API key or the session page key, in uvicorn's log lines, also when the app runs
+under your own uvicorn with its access log on. A percent-encoded name, or such a parameter encoded
+inside another value, is redacted too. A reverse proxy in front keeps its own logs.
+
+### Cross-origin dashboards (development CORS)
+
+`nova serve` answers no other origin by default: the dashboard it serves needs none. A dashboard
+on another loopback port (`npm run dev` in `ui/dashboard`, or the dashboard of a second
+`nova serve`) is refused by the browser until the server it talks to is started with development
+CORS on *(experimental; releases up to v0.122.0 allow these origins without the variable)*:
+
+```bash
+NOVAFABRIC_SERVE_DEV_CORS=1 nova serve --experimental
+```
+
+`1`, `true`, `yes` or `on` allow `http://localhost:4321`, `http://127.0.0.1:4321`,
+`http://localhost:4322` and `http://127.0.0.1:4322` (methods `GET`, `POST`, `DELETE`), and no other
+origin; anything else leaves it off. Every route still needs its token. `nova server` sends no CORS
+headers at all.
 
 The `nova serve` API is outside the `/v0` [Deprecation register](#deprecation-register-adr-0188),
 so this deprecation has no register row or `Sunset` date.
@@ -603,7 +624,7 @@ and counts the records as rejected (`partialSuccess`).
 | `POST` | `/api/stream-ticket` | Mint a single-use ticket for one live stream (`read` scope). See [Live streams](#live-streams-tickets-and-token-re-checks). |
 | `GET` | `/api/stats` | Aggregate counts for the HomeTab. `incomplete_run_count` (additive, experimental, #273): runs whose capsule still carries `metadata.capture_incomplete` (the run list's `capture_incomplete`), also counted by recorded status. It is `null` when the run counts are refused (the runs index is behind the disk, or there is no index and the store is over the [no-index limit](#reads-with-no-runs-index)), and while a large store is being checked: each refresh reads at most 2,000 manifests or 64 MiB, so a store of N capsules reaches a number after about N / 2,000 refreshes (the stats refresh every few seconds). Absent on older servers. |
 | `POST` | `/api/validate-spec` | Validate an asset YAML spec without registering — mirrors `nova validate <spec>`. |
-| `GET` | `/api/version` | Server `version`, `build_sha` and `build_sha_source` (`stamp`: the commit a release build was stamped with, or `NOVA_BUILD_SHA`; `git`: a source checkout's commit, not a release build; `unknown`: an installed wheel without a stamp), dashboard API contract (`api_contract`, `MAJOR.MINOR`) and the `capabilities` it serves, read off the mounted routes (flag-dependent ones listed in `flag_dependent`). `read` scope. Experimental (#263); see "Version diagnostics" in [dashboard.md](dashboard.md). |
+| `GET` | `/api/version` | Server `version`, `build_sha` and `build_sha_source` (`stamp`: the commit a release build was stamped with, or `NOVA_BUILD_SHA`; `git`: a source checkout's commit, not a release build; `unknown`: an installed wheel without a stamp), dashboard API contract (`api_contract`, `MAJOR.MINOR`) and the `capabilities` it serves, read off the mounted routes (flag-dependent ones listed in `flag_dependent`), and an optional `identity` block ([what it carries](#the-identity-block-of-get-apiversion)). `read` scope. Experimental (#263); see "Version diagnostics" in [dashboard.md](dashboard.md). |
 
 ## Runs & capsules  (34)
 
@@ -642,7 +663,7 @@ and counts the records as rejected (`partialSuccess`).
 | `GET` | `/api/runs/{run_id}/trust-radar` | Trust guarantees for one capsule (ADR-0173). |
 | `POST` | `/api/runs/{run_id}/validate` | Validate a capsule's schema and required files. 413 when `lineage.jsonl` is over 16,000,000 bytes (`nova validate` has no such limit). |
 | `POST` | `/api/runs/{run_id}/validate-distributed` | Check a distributed parent capsule's own child counts; worker capsules are not opened (nova run validate-distributed). |
-| `POST` | `/api/runs/{run_id}/verify` | Verify DSSE signature + RFC 3161 timestamp + Merkle log inclusion + the ADR-0251 capsule binding with the same function as `nova verify <capsule-dir>`. A [seal removed without a record](architecture/sealing-and-verification.md#a-removed-seal) answers `sealed: false, tampered: true`. Without a `novaseal.yaml` on the host it verifies from the capsule alone, as `nova verify` does, and returns every check with `configured: false` (up to v0.106.0 it returned only `configured: false` and verified nothing). An unusable `novaseal.yaml` is `valid: false`. Opens configured logs read-only; creates nothing. Additive per-check fields (#271), named as in `nova verify --json` where it has them: `capsule_id_ok`, `manifest_file`, `manifest_present`, `manifest_ok`, `unsealed_manifests`, `unsealed_refs`, `evidence_digests_present`, `evidence_digests_ok`, `binding_errors`, `ca_chain_checked`, `ca_chain_ok`, `ca_chain_reason`, `ca_chain_validated_at` (ADR-0327: the trusted timestamp the chain was validated at, `null` = now), `tsa_chain_checked`, `tsa_chain_ok`, `tsa_chain_reason`, `identity_statement`, `pae_encoding`, `signing_intent`, `signing_intent_status`, `timestamp_present`, `timestamp_strict`, `log_notes`, `capture_tampered`, `special_entries`, `not_covered_by_seal` (the capsule-relative paths of files added that the seal does not cover; they never fail `valid`; `[]` when every file is covered, `null` when that was not checked), `redaction_proof` (`present`, `usable`, `sha256`, `findings_total`, `unsafe_skips`), `recorded_inputs` (`input_files`, `asset_records`) and `capture_incomplete` (why the capture did not finish, or `null`): counts and one digest, never content. `*_present: false` means that half of the binding did not run (not a pass); `*_chain_ok` is `null` when no anchor was configured. Omitted for an unsealed capsule (except `not_covered_by_seal`, which is `null`), for an unusable `novaseal.yaml`, and when `verify_capsule` raises (the route then returns `valid: false`, and `errors` names the failure and a server-log reference, see [Error text in responses](#error-text-in-responses-works-today)). A capsule whose seal was removed with `nova redact --force-unseal` returns `sealed: false`, `unsealed: true` and `unseal` (the latest record entry); where no record explains a kept seal it returns `inconsistent: true`, `kept_seals` and `unseal: null`. |
+| `POST` | `/api/runs/{run_id}/verify` | Verify DSSE signature + RFC 3161 timestamp + Merkle log inclusion + the ADR-0251 capsule binding with the same function as `nova verify <capsule-dir>`. A [seal removed without a record](architecture/sealing-and-verification.md#a-removed-seal) answers `sealed: false, tampered: true`. Without a `novaseal.yaml` on the host it verifies from the capsule alone, as `nova verify` does, and returns every check with `configured: false` (up to v0.106.0 it returned only `configured: false` and verified nothing). An unusable `novaseal.yaml` is `valid: false`. Opens configured logs read-only; creates nothing. Additive per-check fields (#271), named as in `nova verify --json` where it has them: `capsule_id_ok`, `manifest_file`, `manifest_present`, `manifest_ok`, `unsealed_manifests`, `unsealed_refs`, `evidence_digests_present`, `evidence_digests_ok`, `binding_errors`, `ca_chain_checked`, `ca_chain_ok`, `ca_chain_reason`, `ca_chain_validated_at` (ADR-0327: the trusted timestamp the chain was validated at, `null` = now), `tsa_chain_checked`, `tsa_chain_ok`, `tsa_chain_reason`, `identity_statement`, `pae_encoding`, `signing_intent`, `signing_intent_status`, `timestamp_present`, `timestamp_strict`, `log_notes`, `capture_tampered`, `special_entries`, `not_covered_by_seal` (the capsule-relative paths of files added that the seal does not cover; they never fail `valid`; `[]` when every file is covered, `null` when that was not checked), `redaction_proof` (`present`, `usable`, `sha256`, `findings_total`, `unsafe_skips`), `recorded_inputs` (`input_files`, `asset_records`) and `capture_incomplete` (why the capture did not finish, or `null`; a capsule that did not finish is never `valid`, sealed or not): counts and one digest, never content. `*_present: false` means that half of the binding did not run (not a pass); `*_chain_ok` is `null` when no anchor was configured. Omitted for an unsealed capsule (except `not_covered_by_seal`, which is `null`), for an unusable `novaseal.yaml`, and when `verify_capsule` raises (the route then returns `valid: false`, and `errors` names the failure and a server-log reference, see [Error text in responses](#error-text-in-responses-works-today)). A capsule whose seal was removed with `nova redact --force-unseal` returns `sealed: false`, `unsealed: true` and `unseal` (the latest record entry); where no record explains a kept seal it returns `inconsistent: true`, `kept_seals` and `unseal: null`. |
 
 ### Runs whose capture stopped part way (works today)
 
@@ -752,20 +773,42 @@ with the same defaults and settings, before they load it:
 - `GET /api/assure/{run_id}`, `GET /api/evidence/completeness/{run_id}`, `POST /api/evidence/{run_id}`
 - `POST /api/lineage/export-prov`, `POST /api/compliance/export/{aibom,rocrate,c2pa}`,
   `POST /api/aibom/generate`
+- `GET /api/runs/{run_id}/forensics-timeline`
 
 A run over a limit is answered **413**, naming the limit. These routes take no pages: raise the limit,
 or use the `nova` command line, which has none. With `"all": true`, `POST /api/aibom/generate` counts
 such a run as failed and goes on. The check reads the files as they stand, so records that a running
 capture appends afterwards are not counted. It does not bound the size of `outputs/` or `inputs/`,
-and other routes are not covered by it.
+and other routes are not covered by it. `POST /api/compliance/export/rocrate` also answers **413**
+when the top-level and seal files its crate would pack are over the byte limit: the crate is built
+and sent from memory.
 
 **A redaction proof and model calls** *(works today)*. On a shared server, or a local one with any
-`--max-diff-*` limit set, `GET /api/runs/{run_id}/redaction-proof` and `/scan-secrets` answer **413**
-for a `redaction-proof.json` over the byte or value limit (422 when it is nested too deeply), and `POST /api/runs/{run_id}/verify`
-reports that proof as unusable. `GET /api/cost/report` and `POST /api/topology/seed` hold each run's
-`model-calls.jsonl` to the record limits: when it reads the capsule files, the cost report then
-computes no total and says which limit, and the seed leaves out that run's model calls and names it
-in `errors`.
+`--max-diff-*` limit set, a `redaction-proof.json` over the byte or value limit is answered **413**
+(422 when it is nested too deeply) by the routes that parse it: `GET /api/runs/{run_id}/redaction-proof`,
+`/scan-secrets`, `/redaction-xray` and `/trust-radar`, `POST /api/runs/{run_id}/validate`,
+`GET /api/assure/{run_id}`, `POST /api/evidence/{run_id}` and `POST /api/compliance/export/rocrate`.
+`POST /api/runs/{run_id}/verify` reports that proof as unusable. `GET /api/cost/report` and
+`POST /api/topology/seed` hold each run's `model-calls.jsonl` to the record limits: when it reads the
+capsule files, the cost report then computes no total and says which limit, and the seed leaves out
+that run's model calls and names it in `errors`.
+
+**EU AI Act export** *(works today)*. `POST /api/compliance/euaiact/export` reads each run's record
+files a piece or a line at a time, so large files are examined completely. A server with read limits
+(see above) passes over a line of `tool-calls.jsonl`, or an `evidence.json`, that is over them: the
+run's record then carries `not_examined`, naming the file and the limit, and its
+`logging_event_type` may lack an event type. A run whose `capsule.yaml` is over the manifest limit is
+listed with `manifest_error` and is neither filtered by date nor seal-checked. When any record is
+incomplete for either reason the answer carries `incomplete_records`, their number. `nova euaiact
+export` has no such limit.
+
+**Evidence bundles** *(works today)*. A bundle is verified by hashing its capsule copy a piece at a
+time, so the size of the run's `outputs/` does not add to the server's memory. The redaction proof in
+the copy is parsed whole, and `capsule.yaml` and `.seal/manifest.dsse` are loaded whole: over the
+limits above (for `capsule.yaml` the manifest limit, for the envelope the byte limit),
+`POST /api/evidence/{bundle_id}/verify` answers **413**, and `GET /api/evidence`, `/api/evidence/{bundle_id}` and the evidence inventory report show
+the bundle as not verified. The list and detail verdicts use the server's own limits, not those a
+proxied request gets. `nova verify` has no such limit.
 
 **Routes that look through every run** *(works today)*. `GET /api/runs/{run_id}/children` and
 `/run-lineage` read the `lineage.jsonl` of each run a line at a time. A line that is not a JSON object
@@ -919,7 +962,7 @@ always reported as a gap, never fabricated. Each source is capped
 | `GET` | `/api/evidence/{bundle_id}` | Bundle detail: manifest, decoded run statement, member list — the bundle's own content, shown as data — plus `verified`, `run_ids`, `run_id`, `signer_trust`, `members_signed` and `unsigned_members` from the shared verifier (as in the list). The archive is copied once into a private snapshot and the verdict and everything shown come from that copy, so a bundle rewritten in place during the request never shows forged content beside `verified: true` (review r8). `signing_key_fingerprint` is the `sha256:` fingerprint (SHA-256 of the SubjectPublicKeyInfo DER, as in `…/verify`'s `signer_fingerprints`) of the key whose signatures verified, `null` when none did or several keys signed; `signer_fingerprints` lists them. Before review r8 it hashed a `signatures/run.intoto.json.cert` member no bundle has, so it was always `null`. `run_id` is never the manifest's unsigned label. The ZIP is opened without following a link; a symlink, FIFO or other non-regular file returns 422, a missing bundle 404, a `manifest.json` over 64 MiB (or a run envelope over 16 MiB, or an archive over 1 GiB) 413. A run envelope that is not a JSON object gives `verified: false` with an empty `dsse_envelope`; a damaged archive member returns 422. |
 | `GET` | `/api/evidence/{bundle_id}/download` | Stream the bundle ZIP (`Content-Length` set, `Cache-Control: private, no-store`). Authenticated by the token (`Authorization: Bearer`; `?token=` is refused since v0.111.0) **or** by `?ticket=` from `POST …/download-ticket`: a used, expired or evicted ticket returns 401, as does one whose minting issued token was revoked; a ticket minted for another bundle returns 403 (and is spent). Read from a descriptor opened without following a link; a symlink, FIFO or other non-regular file returns 422 and no bytes, a missing bundle 404. |
 | `POST` | `/api/evidence/{bundle_id}/download-ticket` | Mint a single-use download ticket (`read` scope; send the token as `Authorization: Bearer`). Returns `ticket`, `bundle_id`, `expires_in` (60) and `download_url` (server-relative, ticket included). The ticket is random (`secrets.token_urlsafe(32)`), bound to this bundle, accepted once within 60 s, stored and looked up only by its SHA-256 digest in memory, and lost on restart. Each minting credential holds at most 16 tickets (a 17th drops that credential's own oldest ticket), with a global cap of 256 as the backstop. Revoking the issued token that minted a ticket voids it; the server token has no record and cannot be revoked. A missing bundle returns 404 and an unsafe id 400, as on the download route; the response is `Cache-Control: private, no-store`. A `ticket=` value is redacted from `nova serve`'s logs and from support bundles like a `token=` value. |
-| `POST` | `/api/evidence/{bundle_id}/verify` | Verify an evidence bundle with the same verifier as `nova verify <bundle>.zip`: every artifact digest, no missing, extra or duplicate member, `manifest_hash`, every attestation's DSSE signature, and each signed subject recomputed from the bundle's own content, plus the RFC 3161 token and the local NovaSeal log. The verifying key ships inside the bundle, so `valid: true` proves consistency, not origin. `signer_trust` is `anchored` only when every signer is in the operator's trust list (`NOVAFABRIC_EVIDENCE_TRUSTED_KEYS`, default `$NOVAFABRIC_HOME/evidence-trusted-keys.pem`); `unanchored` means no trust list is configured; `untrusted` (with `valid: false`) means a signer is not in it. A key in the request is never used. `run_ids` lists every run a verified run statement signs and `run_id` is that run when exactly one verified, else `null`; a manifest `subject`, label or top-level `run_id` that no verified statement signs fails the bundle. `members_signed` is true when the bundle's members statement (`attestations/bundle.intoto.json`) covers every member and the manifest's fields; then a rewritten, added or removed member fails `valid`. A bundle exported before that statement existed can be `valid` with `members_signed: false`, and `unsigned_members` names what no signature covers (always `README.md`, `schemas/` and `manifest.json`) — signed content only, never fully verified ([details](architecture/sealing-and-verification.md#every-member-is-signed-works-today-review-r8)). The local NovaSeal log is checked only for signed runs; if `novaseal.yaml` cannot be loaded, or a signed run's local capsule is refused (403) or its check raises, then `log_integrity_ok` and `valid` are `false` and `errors` names the exception type. With no NovaSeal configuration, or no local sealed capsule, `log_integrity_ok` stays `null`. A token or run envelope that cannot be read (a corrupt compressed stream, say) gives `timestamp_ok: false` and `valid: false`, never an error status. An unusable configured trust list returns 500, a link or non-ZIP 422, a bundle over 1 GiB uncompressed (or a `manifest.json` over 64 MiB) 413. |
+| `POST` | `/api/evidence/{bundle_id}/verify` | Verify an evidence bundle with the same verifier as `nova verify <bundle>.zip`: every artifact digest, no missing, extra or duplicate member, `manifest_hash`, every attestation's DSSE signature, and each signed subject recomputed from the bundle's own content, plus the RFC 3161 token and the local NovaSeal log. The verifying key ships inside the bundle, so `valid: true` proves consistency, not origin. `signer_trust` is `anchored` only when every signer is in the operator's trust list (`NOVAFABRIC_EVIDENCE_TRUSTED_KEYS`, default `$NOVAFABRIC_HOME/evidence-trusted-keys.pem`); `unanchored` means no trust list is configured; `untrusted` (with `valid: false`) means a signer is not in it. A key in the request is never used. `run_ids` lists every run a verified run statement signs and `run_id` is that run when exactly one verified, else `null`; a manifest `subject`, label or top-level `run_id` that no verified statement signs fails the bundle. A bundle holding a capsule whose capture stopped part way (`metadata.capture_incomplete`) is `valid: false`, and `errors` names each such capsule copy, though its files and signatures check out (on `main`; v0.122.0 and earlier releases pass it). `members_signed` is true when the bundle's members statement (`attestations/bundle.intoto.json`) covers every member and the manifest's fields; then a rewritten, added or removed member fails `valid`. A bundle exported before that statement existed can be `valid` with `members_signed: false`, and `unsigned_members` names what no signature covers (always `README.md`, `schemas/` and `manifest.json`) — signed content only, never fully verified ([details](architecture/sealing-and-verification.md#every-member-is-signed-works-today-review-r8)). The local NovaSeal log is checked only for signed runs; if `novaseal.yaml` cannot be loaded, or a signed run's local capsule is refused (403) or its check raises, then `log_integrity_ok` and `valid` are `false` and `errors` names the exception type. With no NovaSeal configuration, or no local sealed capsule, `log_integrity_ok` stays `null`. A token or run envelope that cannot be read (a corrupt compressed stream, say) gives `timestamp_ok: false` and `valid: false`, never an error status. An unusable configured trust list returns 500, a link or non-ZIP 422, a bundle over 1 GiB uncompressed (or a `manifest.json` over 64 MiB) 413. |
 | `POST` | `/api/evidence/{run_id}` | export evidence endpoint; 409, and no bundle, when the capsule's `.seal/` fails verification or was [removed](architecture/sealing-and-verification.md#a-removed-seal) from a run the log records, or, with `"require_seal": true` in the body (off by default), when the capsule has no `.seal` |
 | `POST` | `/api/evidence/{run_id}/bind` | Build criterion-evidence bindings for a capsule against a profile. |
 
@@ -1148,7 +1191,7 @@ Mounted only when `nova serve` is started with `--topology`.
 
 | Method | Path | Summary |
 |---|---|---|
-| `GET` | `/api/incidents` | List the newest incidents with their nearest Art. 73 deadline. `open_access` (`required_scope`, `held_scope`, `permitted`) says whether this credential may open one; served with `Cache-Control: private, max-age=0` and `Vary: Authorization` (the ETag still gives a 304). |
+| `GET` | `/api/incidents` | List the newest incidents with their nearest Art. 73 deadline. `open_access` (`required_scope`, `held_scope`, `permitted`) says whether this credential may open one; served with `Cache-Control: private, max-age=0` and a `Vary` that names the credential headers (the ETag still gives a 304). |
 | `POST` | `/api/incidents` | Open a new incident (forward-only lifecycle; never deleted). Writes one dashboard audit record (`incident_open`: incident id, severity, run-id count, `current` status; never the title or classification), also for a body the handler refuses (a body FastAPI rejects before the handler, such as a non-object, writes none). |
 | `GET` | `/api/incidents/{incident_id}` | Get one incident with computed Art. 73 deadlines. |
 | `GET` | `/api/incidents/{incident_id}/export` | Export an incident as an OECD-AIM or NIS2 structured report. |
@@ -1261,7 +1304,7 @@ API. It is not a lifecycle promise: the deprecation windows above still apply on
 `nova server` API.
 
 `API_CONTRACT_VERSION` in `src/novafabric/serve/routers/version_contract.py` is a
-`MAJOR.MINOR` string (`1.2` today). `GET /api/version` reports it as `api_contract`, and the
+`MAJOR.MINOR` string (`1.8` today). `GET /api/version` reports it as `api_contract`, and the
 generator writes it into `api/openapi-dashboard.yaml` as `info.x-nova-api-contract`, next to
 the capability-to-route map (`info.x-nova-capabilities`). The dashboard compares it with the
 contract it was built for (`DASHBOARD_API_CONTRACT` in
@@ -1279,6 +1322,28 @@ contract it was built for (`DASHBOARD_API_CONTRACT` in
 
 `/api/version` keeps the `read` scope and keeps reporting `build_sha`; the capability list is
 not added to the public `/api/health`.
+
+### The identity block of `GET /api/version`
+
+*(experimental; contract `1.8`)*
+
+`identity` names the versions that move independently of the release and of `api_contract`. It is
+optional: an older server does not send it, and a reader treats its absence as "not reported".
+
+| Field | Meaning | Present |
+|---|---|---|
+| `identity.format_version` | Shape of this block, `1`. A reader that meets another number ignores `identity` and reads the rest. | always |
+| `identity.artifact_schemas.run_capsule` | The Run Capsule `schema_version` the server's writers stamp. It says nothing about which older capsules can be read. | always |
+| `identity.topology_protocols.tdp` | WebSocket subprotocols of the live topology stream (`nova-tdp-v1`). | only when `/topology/stream` is mounted (`--topology`) |
+| `identity.topology_protocols.ads_schema_ids` | The Arrow schema IDs that stream and the topology views use. | with `tdp` |
+
+The TV-5 messages carry no version, so none is reported for them. The block does not identify the
+dashboard files the server serves and does not verify them. It grants nothing: the server authorizes
+every request whatever a client reads here.
+
+The whole response is described by
+[`schemas/dashboard-version.schema.json`](../schemas/dashboard-version.schema.json). A later server
+may add fields and capability names; ignore the ones you do not know.
 
 **The guard** *(works today)*. `scripts/check_api_contract.py` runs in the `lint` job of
 `ci.yml`. It compares `api/openapi-dashboard.yaml` with the copy at the previous release tag

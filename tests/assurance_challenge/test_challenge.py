@@ -101,6 +101,28 @@ def test_capsule_case(
     statuses = {r["check_id"]: r["status"] for r in report["results"]}
     wanted = product.get("assure_checks", {})
     assert {k: statuses[k] for k in wanted} == wanted
+    if "assure_strict_exit" in product:
+        strict = CliRunner().invoke(app, ["assure", capsule, "--strict"])
+        assert strict.exit_code == product["assure_strict_exit"], strict.output
+    # Last: it changes the signing profile the commands above ran with.
+    if "assure_pinned_exit" in product:
+        _assure_with_the_reviewers_ca(kit, capsule, product["assure_pinned_exit"], monkeypatch,
+                                      tmp_path)
+
+
+def _assure_with_the_reviewers_ca(
+    kit: cases.Kit, capsule: str, expected: int, monkeypatch: pytest.MonkeyPatch, work: Path
+) -> None:
+    """``nova assure`` takes no anchor option: it reads ``ca_bundle`` from the profile."""
+    profile = yaml.safe_load((kit.signer / "novaseal.yaml").read_text())
+    profile["ca_bundle"] = str(kit.signer / "keys" / "novaseal" / "ca.crt.pem")
+    pinned = work / "pinned-novaseal.yaml"
+    pinned.write_text(yaml.safe_dump(profile))
+    monkeypatch.setenv("NOVAFABRIC_SEAL_CONFIG", str(pinned))
+    done = CliRunner().invoke(app, ["assure", capsule, "--format", "json"])
+    assert done.exit_code == expected, done.output
+    lines = json.loads(done.stdout)["integrity_detail"]
+    assert any("signer certificate chain" in line for line in lines) is bool(expected), lines
 
 
 @pytest.mark.parametrize("cid", list(BUNDLE_CASES))
@@ -149,6 +171,12 @@ def test_the_readme_names_what_the_product_does_not_cover() -> None:
     ]
     assert f"`nova assure` is not run on: {', '.join(never_run)}." in readme
     assert f"`nova assure` exits 0 on these unaccepted cases: {', '.join(exit_zero)}." in readme
+    for key, sentence in (
+        ("assure_strict_exit", "Of these, `nova assure --strict` refuses:"),
+        ("assure_pinned_exit", "Of these, a `ca_bundle` in `novaseal.yaml` makes it refuse:"),
+    ):
+        refused = [i for i in exit_zero if CAPSULE_CASES[i].get("product", {}).get(key) == 1]
+        assert f"{sentence} {', '.join(refused)}." in readme
 
 
 def test_no_case_that_must_not_pass_expects_acceptance() -> None:

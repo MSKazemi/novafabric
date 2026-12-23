@@ -17,7 +17,16 @@ explain a version mismatch instead of failing on it:
 
 The capability list is the primary signal (prefer documented capabilities over
 string version comparisons); the contract version exists so a breaking change
-can be named as one. Read-only, no request parameters, no filesystem paths, no
+can be named as one.
+
+The ``identity`` block (contract 1.8, :func:`version_identity`) names the
+versions that move independently of the release: the Run Capsule schema the
+writers stamp and, when the topology stream is mounted, its wire protocols. It
+reports only what the server has from an authoritative constant; anything else
+is left out, not guessed. The whole body is described by
+``schemas/dashboard-version.schema.json``.
+
+Read-only, no request parameters, no filesystem paths, no
 secrets — the payload is the same for every caller holding ``read``.
 
 Built by a factory so the caller injects its own auth dependency (ADR-0183 §3).
@@ -30,8 +39,11 @@ from typing import Any, Final, Literal
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
+from pydantic.json_schema import SkipJsonSchema
 
+from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
 from novafabric.serve.introspect import iter_routes
+from novafabric.serve.topology import TDP_STREAM_PATH, TDP_SUBPROTOCOL
 
 #: The dashboard API contract this server speaks, ``MAJOR.MINOR``.
 #: MINOR grows when routes, response fields or capabilities are added, and when
@@ -43,7 +55,7 @@ from novafabric.serve.introspect import iter_routes
 #: The dashboard's copy (``DASHBOARD_API_CONTRACT`` in
 #: ``ui/dashboard/src/lib/versionContract.ts``) is checked against the value
 #: written into ``api/openapi-dashboard.yaml`` (``info.x-nova-api-contract``).
-API_CONTRACT_VERSION: Final[str] = "1.7"
+API_CONTRACT_VERSION: Final[str] = "1.8"
 
 #: Capability name -> the ``(METHOD, path template)`` whose presence on the
 #: running app means the capability is served. One representative route per
@@ -78,6 +90,33 @@ CAPABILITY_ROUTES: Final[Mapping[str, tuple[str, str]]] = {
 FLAG_DEPENDENT_CAPABILITIES: Final[frozenset[str]] = frozenset({"topology", "topology_live"})
 
 
+#: The shape of the ``identity`` block. It grows only by optional fields; a change
+#: a reader could misread needs a new number.
+IDENTITY_FORMAT_VERSION: Final = 1
+
+
+class VersionArtifactSchemas(BaseModel):
+    """The schema version each of the server's writers stamps."""
+
+    run_capsule: str
+
+
+class VersionTopologyProtocols(BaseModel):
+    """The wire protocols of the mounted topology stream."""
+
+    tdp: list[str]
+    ads_schema_ids: list[str]
+
+
+class VersionIdentity(BaseModel):
+    """Versions that move independently of the release and of the API contract."""
+
+    format_version: Literal[1]
+    artifact_schemas: VersionArtifactSchemas
+    #: Absent (never ``null``) when the topology stream is not mounted.
+    topology_protocols: VersionTopologyProtocols | SkipJsonSchema[None] = None
+
+
 class VersionContractResponse(BaseModel):
     """``GET /api/version`` — what this server is and what it serves."""
 
@@ -90,12 +129,32 @@ class VersionContractResponse(BaseModel):
     api_contract: str
     capabilities: list[str]
     flag_dependent: list[str]
+    #: Optional: a server older than contract 1.8 does not send it.
+    identity: VersionIdentity | SkipJsonSchema[None] = None
 
 
 def served_capabilities(app: Any) -> list[str]:
     """Names from :data:`CAPABILITY_ROUTES` whose route is mounted on *app*, sorted."""
     mounted = {(method, info.path) for info in iter_routes(app) for method in info.methods}
     return sorted(name for name, pair in CAPABILITY_ROUTES.items() if pair in mounted)
+
+
+def version_identity(app: Any) -> dict[str, Any]:
+    """The ``identity`` block for *app*: constants only, no I/O and no database."""
+    identity: dict[str, Any] = {
+        "format_version": IDENTITY_FORMAT_VERSION,
+        "artifact_schemas": {"run_capsule": CAPSULE_SCHEMA_VERSION},
+    }
+    # A WebSocket route, so iter_routes (HTTP only) does not list it.
+    if any(getattr(route, "path", None) == TDP_STREAM_PATH for route in app.routes):
+        # Imported here: it needs pyarrow, which a mounted stream already loaded.
+        from novafabric.serve.topology.ads_encoder import SCHEMA_IDS  # noqa: PLC0415
+
+        identity["topology_protocols"] = {
+            "tdp": [TDP_SUBPROTOCOL],
+            "ads_schema_ids": sorted(SCHEMA_IDS.values()),
+        }
+    return identity
 
 
 def version_payload(
@@ -110,6 +169,7 @@ def version_payload(
         "api_contract": API_CONTRACT_VERSION,
         "capabilities": served_capabilities(app),
         "flag_dependent": sorted(FLAG_DEPENDENT_CAPABILITIES),
+        "identity": version_identity(app),
     }
 
 

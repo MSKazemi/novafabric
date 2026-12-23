@@ -103,6 +103,11 @@ as a finished run:
 | Rows 5–9 | `capsule.yaml` with `metadata.capture_incomplete` | exit 1: `the capture did not finish writing this capsule` | exit 1: `incomplete capsule` (`--json`: `"capture_incomplete": true`) |
 | Row 10 (sealing configured) | the final manifest, a partial `.seal/` | passes: the evidence is complete | exit 1: a partial seal does not verify |
 | After row 10 | a finished capsule | passes | passes when sealed |
+| Not by `nova capture`: the marked manifest sealed some other way | the marker and a sound `.seal/` | exit 1 | exit 1: `incomplete capsule`, on `main` (v0.122.0 and earlier pass it) |
+
+An Evidence Bundle exported from a capsule that carries the marker fails `nova verify
+<bundle>.zip` and `POST /api/evidence/{bundle_id}/verify` with the same `incomplete capsule`
+line, on `main` (v0.122.0 and earlier pass it).
 
 - **Where it shows.** `nova serve` adds `"capture_incomplete": true` to such a run in
   `GET /api/runs`, `GET /api/runs/search` and `GET /api/runs/{run_id}` (the `status` is
@@ -110,6 +115,18 @@ as a finished run:
   `nova diff` still run on an incomplete capsule, but first print one
   `warning: <capsule>: incomplete capsule: ...` line on stderr. One module, `novafabric/_capsule_incomplete.py`, is
   the definition every one of these readers uses.
+- **A capture killed before row 5 holds raw content, until you recover it.** The streams
+  are redacted just before `capsule.yaml` is first written, so a capsule that holds data
+  and no `capsule.yaml` was never scanned. While it is unfinished its directory is `0700`
+  and its four first streams `0600`, when the workload runs as the same user (the local
+  runner); a finished capsule has the usual modes. `nova doctor --recover` redacts it, and
+  leaves alone a run that may still be alive (see
+  the [CLI reference](../cli-reference.md#nova-doctor---recover)). Until then the
+  evidence, RO-Crate, C2PA and compliance exports refuse it, and so do `nova graph agent`,
+  `nova kg ingest`, `nova cost estimate` and `nova eval offline` when the run's lock file is
+  beside it (a capsule killed by an older version has none). `nova replay`, `nova diff` and
+  `nova serve` do not open a capsule without a manifest. Other tools that read the files
+  directly are not stopped.
 - **A stream append never leaves half a record.** The JSONL streams are appended
   to, not replaced, by more than one process (the capture orchestrator, the workload's
   own hooks, the API and MCP proxies). Each capture writer holds an advisory exclusive
@@ -590,7 +607,10 @@ Python process:
   finds a secret, or if a configured seal fails, the capsule is left unsealed (any
   partial `.seal/` is removed), the reason is written to
   `metadata.finalization_error` (redacted), and a warning is logged; the call's
-  own result or exception is unchanged.
+  own result or exception is unchanged. One case writes no `capsule.yaml` at all:
+  when the main secret scan itself does not complete (on `main`; v0.122.0 and
+  earlier releases wrote one). The streams may then be raw, so the capsule reads as
+  unfinished, commands refuse it, and `nova doctor --recover` redacts it.
 - The steps *before* finalization are fail-open too (`capture/teardown.py`). If writing the root span, `env.lock` or `replay.yaml`, counting
   the streams, or reading host or package metadata fails, that step is logged and
   counted as a capture failure, the capsule is still finalized (so the secret scan

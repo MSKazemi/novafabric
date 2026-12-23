@@ -33,6 +33,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import stat
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
@@ -55,6 +56,9 @@ CAPSULE_STREAM_FILES: tuple[str, ...] = (
     "tool-calls.jsonl",
     "assets.jsonl",
 )
+
+#: Written by ``nova doctor --recover`` beside the streams it redacted.
+RECOVERED_NAME = "recovered.json"
 
 #: Why a capsule is incomplete: ``"no-manifest"`` (streams but no ``capsule.yaml``)
 #: or ``"marker"`` (``capsule.yaml`` still carries the key).
@@ -121,8 +125,14 @@ def manifest_marks_incomplete(capsule_dir: Path, *, prefilter: bool = False) -> 
         return False
     if prefilter and _MARKER_BYTES not in raw:
         return False
-    try:
+    return manifest_bytes_mark_incomplete(raw)
 
+
+def manifest_bytes_mark_incomplete(raw: bytes) -> bool:
+    """:func:`manifest_marks_incomplete` for ``capsule.yaml`` bytes already in hand."""
+    if len(raw) > _MAX_MANIFEST_BYTES:
+        return False
+    try:
         from novafabric import _bounded_yaml  # noqa: PLC0415
 
         manifest = _bounded_yaml.safe_load(raw.decode("utf-8", "replace"))
@@ -139,6 +149,67 @@ def incomplete_capsule_kind(capsule_dir: Path) -> IncompleteKind | None:
     except (OSError, ValueError):
         return None
     return "marker" if manifest_marks_incomplete(capsule_dir) else None
+
+
+def holds_unredacted_streams(capsule_dir: Path) -> bool:
+    """True for a capsule whose capture was killed before its files were scanned.
+
+    ``nova capture`` and the in-process capsules write ``capsule.yaml`` (with the
+    in-progress marker) only after the main secret scan has redacted every stream, so a
+    capsule that holds bytes but no manifest was stopped before that, and what it holds is
+    raw. ``nova doctor --recover`` redacts it and writes ``recovered.json``.
+    A command that would print, export, bundle or serve such a capsule's content refuses it.
+    A directory is a capsule here if it has one of :data:`CAPSULE_STREAM_FILES`; a capsule
+    whose files are all empty holds nothing to leak and does not count.
+    """
+    for done in (RECOVERED_NAME, "capsule.yaml"):
+        if os.path.lexists(capsule_dir / done):
+            return False
+    return capsule_streams_present(capsule_dir) and _holds_bytes(capsule_dir)
+
+
+def _holds_bytes(capsule_dir: Path) -> bool:
+    """True when any regular file under *capsule_dir* is not empty (links are not followed)."""
+    for dirpath, _dirnames, filenames in os.walk(capsule_dir, followlinks=False):
+        for name in filenames:
+            try:
+                st = os.lstat(os.path.join(dirpath, name))
+            except OSError:
+                continue
+            if stat.S_ISREG(st.st_mode) and st.st_size > 0:
+                return True
+    return False
+
+
+def is_unfinished_capture(capsule_dir: Path) -> bool:
+    """:func:`holds_unredacted_streams`, for a capsule a capture made (its lock is beside it).
+
+    For the readers that also accept a directory with records and no manifest that no
+    capture wrote: ``nova graph agent``, ``nova kg ingest``, ``nova cost estimate``,
+    ``nova eval offline``. A capture killed by a version that took no lock is not told apart
+    from such a directory.
+    """
+    if not holds_unredacted_streams(capsule_dir):
+        return False
+    from novafabric.capture._run_lock import lock_path  # noqa: PLC0415
+
+    real = capsule_dir.resolve()
+    return os.path.lexists(lock_path(real.parent, real.name))
+
+
+class UnredactedCapsuleError(ValueError):
+    """A reader was handed a capsule :func:`is_unfinished_capture` is true for."""
+
+    def __init__(self, command: str) -> None:
+        super().__init__(unredacted_capsule_message(command))
+
+
+def unredacted_capsule_message(command: str) -> str:
+    """The one line a command prints when it refuses an unredacted capsule."""
+    return (
+        f"this capsule's capture stopped before it was finished and its streams are not "
+        f"redacted, so `{command}` will not read it. Run `nova doctor --recover`, then try again."
+    )
 
 
 def incomplete_capsule_message(kind: IncompleteKind) -> str:

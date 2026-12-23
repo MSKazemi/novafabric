@@ -3222,6 +3222,27 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "flag": "--check-cves"
       },
       {
+        "key": "recover",
+        "label": "--recover",
+        "type": "toggle",
+        "hint": "Redact the streams of a capture that was killed before it finished. A run that is still alive is never touched; a raw file is replaced only by a redacted one already written to disk, and any failure keeps the raw file and is reported. Exits 1 if any capsule could not be recovered.",
+        "flag": "--recover"
+      },
+      {
+        "key": "capsules",
+        "label": "--capsules",
+        "type": "text",
+        "hint": "Capsule store for --recover (default: the configured capsule directory).",
+        "flag": "--capsules"
+      },
+      {
+        "key": "legacy",
+        "label": "--legacy",
+        "type": "toggle",
+        "hint": "With --recover: also recover a capsule whose run cannot be proved dead (no lock file, as an older nova left it; or a workload that ran in a container, pod or batch job). Only when you know nothing is still writing.",
+        "flag": "--legacy"
+      },
+      {
         "key": "advisory-snapshot",
         "label": "--advisory-snapshot",
         "type": "text",
@@ -12244,7 +12265,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "hermetic",
         "label": "--hermetic",
         "type": "toggle",
-        "hint": "mocked mode only, experimental, Linux (ADR-0322): run the replayed process tree in a sandbox -- no network beyond its own loopback (host services included), host filesystem read-only except the working directory and the replay result directory; served model/tool calls still work. Uses bubblewrap (host socket dirs masked) or, where user namespaces are restricted (stock Ubuntu 24.04), Landlock + seccomp (no TCP at all, loopback included; no UDP or Unix sockets); the result names the mechanism and what it enforces. Refused with exit 5 (error.type HermeticUnavailable), before anything runs, if no backend can be set up here; never run un-isolated.",
+        "hint": "mocked mode only, experimental, Linux (ADR-0322): run the replayed process tree in a sandbox -- no network beyond its own loopback (host services included), host filesystem read-only except the working directory and a temporary directory of the replay; served model/tool calls still work. Uses bubblewrap (host socket dirs masked) or, where user namespaces are restricted (stock Ubuntu 24.04), Landlock + seccomp (no TCP at all, loopback included; no UDP or Unix sockets; permissions and timestamps can still be changed there); the result names the mechanism and what it enforces. Refused with exit 5 (error.type HermeticUnavailable), before anything runs, if no backend can be set up here; never run un-isolated.",
         "flag": "--hermetic"
       },
       {

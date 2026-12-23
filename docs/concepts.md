@@ -513,8 +513,8 @@ SDK run). Code that records outside any run reads them when it records.
 | Level | What it changes today | Not implemented |
 |---|---|---|
 | `minimal` | Nothing: same behaviour as `standard` | a metadata-only capture |
-| `standard` (default) | Adapter, tool-hook and `record` façade paths keep digests, not payloads | redacted model-call content |
-| `forensic` | Those paths also keep payloads (tool arguments and results, state, documents) — which mocked replay needs to serve `record.tool` and framework tools. Anthropic SDK capture also stores `thinking` and other non-text, non-tool reply blocks; also `aiohttp` model-call response bodies (experimental) | — |
+| `standard` (default) | Adapter, tool-hook and `record` façade paths keep digests, not payloads. An adapter or `@agent` run that fails records the error type, not the exception message | redacted model-call content |
+| `forensic` | Those paths also keep payloads (tool arguments and results, state, documents, A2A task input and result, the exception message of a failed adapter or `@agent` run) — which mocked replay needs to serve `record.tool` and framework tools. Anthropic SDK capture also stores `thinking` and other non-text, non-tool reply blocks; also `aiohttp` model-call response bodies (experimental) | — |
 | `air_gapped` | Same as `forensic`, without the Anthropic reply blocks and `aiohttp` response bodies | blocking external network calls |
 
 **No level keeps prompts out of a capsule.** Model-call capture writes the full

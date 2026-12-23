@@ -164,8 +164,16 @@ class StreamCredential:
 class StreamAuth:
     """Tickets and re-checks for one app's streams."""
 
-    def __init__(self, server_token: str, *, recheck_s: float) -> None:
+    def __init__(
+        self,
+        server_token: str,
+        *,
+        recheck_s: float,
+        session_live: Callable[[str], bool] | None = None,
+    ) -> None:
         self._server_token = server_token
+        # Whether a browser session still exists; without it a session's ticket opens nothing.
+        self._session_live = session_live
         self.recheck_s = recheck_s
         # The store's "bundle id" slot holds the stream's route path.
         self.tickets = DownloadTicketStore(ttl_s=STREAM_TICKET_TTL_S)
@@ -189,8 +197,10 @@ class StreamAuth:
             raise StreamRefusedError("invalid or missing token")
         return StreamCredential(token_store.digest(token), str(record.get("fingerprint", "")))
 
-    def mint_ticket(self, stream: str, token: str) -> str:
+    def mint_ticket(self, stream: str, token: str, *, session: str | None = None) -> str:
         """A single-use ticket for *stream*, on behalf of *token*.
+
+        *session* names the browser session that asked, if one did; the ticket ends with it.
 
         Raises:
             StreamRefusedError: the token does not open this stream.
@@ -200,20 +210,25 @@ class StreamAuth:
         if path in WEBSOCKET_PATHS and not credential.holds_read():
             raise ScopeRequiredError("this token holds no scope that opens this stream")
         return self.tickets.mint(
-            path, credential.subject, credential_digest=credential.token_digest
+            path, credential.subject, credential_digest=credential.token_digest, session=session
         )
 
     def redeem_ticket(self, ticket: str, path: str) -> StreamCredential:
         """Consume *ticket* for the stream at *path*.
 
         Raises:
-            StreamRefusedError: unknown, used, expired, for another stream, or
-                minted by a token that has since been revoked.
+            StreamRefusedError: unknown, used, expired, for another stream, minted
+                by a token that has since been revoked, or by a browser session
+                that has since ended.
         """
         try:
             redeemed = self.tickets.redeem(ticket, path)
         except DownloadTicketError:
             raise StreamRefusedError("invalid or expired stream ticket") from None
+        if redeemed.session is not None and not (
+            self._session_live is not None and self._session_live(redeemed.session)
+        ):
+            raise StreamRefusedError("the browser session that minted this ticket has ended")
         credential = StreamCredential(redeemed.credential_digest, redeemed.subject)
         if not credential.is_active():
             raise StreamRefusedError("the token that minted this ticket has been revoked")

@@ -22,6 +22,7 @@ from novafabric.capture.event_recorder import entered_scope
 from novafabric.capture.hooks._fail_open import note_capture_failure
 from novafabric.capture.hooks._lifecycle import finaliser_safe, guarded
 from novafabric.capture.process_invocation import attach_facet, begin_adapter_run
+from novafabric.capture.record import _error_message
 from novafabric.capture.record_roles import count_logical_model_calls_in_file
 from novafabric.capture.teardown import TeardownSteps, novafabric_version
 
@@ -396,6 +397,7 @@ class _SdkCapture:
             **self.manifest_tags,
         }
         if error:
+            error["message"] = _error_message(error["message"], self.writer)
             manifest["error"] = error
         attach_facet(manifest, self.invocation)
         if wire_state != "installed":  # otherwise there is nothing to report

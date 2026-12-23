@@ -123,3 +123,41 @@
     state: present
   notify:
     - Restart NovaFabric
+
+# --- Kept data and no earlier backup: a reinstall, or a re-run after a failed one ----------
+# uninstall.yml removes the virtualenv and keeps the data, and a broken pip run leaves no
+# readable release, so the backup above has nothing to run with. The record of the last
+# migration still names the release the data belongs to: back up with the release just
+# installed, before service.yml migrates.
+
+- name: Read which release last migrated the data
+  ansible.builtin.slurp:
+    src: "{{ novafabric_migration_record_path }}"
+  register: novafabric_recorded_release_file
+  failed_when: false
+
+- name: Note the release the data belongs to
+  ansible.builtin.set_fact:
+    novafabric_recorded_release: >-
+      {{ (novafabric_recorded_release_file.content | default('') | b64decode).split(' ') | first | trim }}
+
+- name: Back up data of another release before it is migrated
+  ansible.builtin.command:
+    argv: >-
+      {{ novafabric_systemd_run
+         + ['--property=ReadWritePaths=' ~ novafabric_backup_dir,
+            '--unit=' ~ novafabric_service_name ~ '-pre-upgrade-backup', '--']
+         + novafabric_nova_argv }}
+  vars:
+    novafabric_nova_argv: >-
+      {{ [novafabric_nova_bin, 'backup', 'create', '--home', novafabric_home,
+          '--profile', novafabric_backup_profile, '-o', novafabric_backup_dir ~ '/']
+         + (['--include-keys'] if novafabric_backup_include_keys | bool else []) }}
+  register: novafabric_recorded_release_backup
+  changed_when: true
+  no_log: "{{ novafabric_no_log | bool }}"
+  when:
+    - novafabric_backup_before_upgrade | bool
+    - not (novafabric_upgrading | bool)
+    - novafabric_recorded_release | length > 0
+    - novafabric_recorded_release != novafabric_version

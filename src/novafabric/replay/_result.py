@@ -131,6 +131,7 @@ class ReplayResult:
 
 
 def write_replay_result(result: ReplayResult, output_dir: Path) -> Path:
+    from novafabric._capsule_fs import replace_capsule_file  # noqa: PLC0415
     from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
     from novafabric.capture.secrets import redact_identifiers  # noqa: PLC0415
 
@@ -139,7 +140,11 @@ def write_replay_result(result: ReplayResult, output_dir: Path) -> Path:
     path = output_dir / "replay_result.yaml"
     # File and tool names and error text come from the run, not from a scanned
     # capsule. Not the bare-hex rules: they would mask the file's own digests.
-    path.write_text(yaml.dump(redact_identifiers(result.as_dict()), allow_unicode=True))
+    text = yaml.dump(redact_identifiers(result.as_dict()), allow_unicode=True)
+    # Replaced, never written through: a replayed command may have left a link here.
+    replace_capsule_file(
+        output_dir, path.name, text.encode("utf-8"), operation="nova replay"
+    )
     return path
 
 

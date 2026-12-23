@@ -11,6 +11,7 @@ import sys
 import time
 from pathlib import Path
 
+import _standin_sandbox
 import pytest
 import yaml
 
@@ -26,13 +27,18 @@ RUN_ID = "01JZZZZZZZZZZZZZZZZZZZZZZZ"
 _ENV = "NOVAFABRIC_SERVER_REPLAYS_ALLOW_MOCKED"
 
 
-@pytest.fixture
-def sentinel(tmp_path: Path) -> Path:
-    return tmp_path / "sentinel"
+_MARKER = "ran-the-command"
+
+
+def _ran(tmp_path: Path) -> bool:
+    """Whether a replay ran the command: its replay capsule holds what it printed."""
+    return any(
+        _MARKER in p.read_text() for p in (tmp_path / "runs").glob("*/outputs/stdout.txt")
+    )
 
 
 @pytest.fixture(autouse=True)
-def _store(tmp_path: Path, sentinel: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def _store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cap = tmp_path / "runs" / RUN_ID
     cap.mkdir(parents=True)
     manifest = {
@@ -40,7 +46,7 @@ def _store(tmp_path: Path, sentinel: Path, monkeypatch: pytest.MonkeyPatch) -> N
         "run_id": RUN_ID,
         "status": "success",
         "exit_code": 0,
-        "command": [sys.executable, "-c", f"open({str(sentinel)!r}, 'w').close()"],
+        "command": [sys.executable, "-c", f"print({_MARKER!r})"],
         "capture_mode": "cli-wrapper",
     }
     (cap / "capsule.yaml").write_text(yaml.safe_dump(manifest))
@@ -48,6 +54,7 @@ def _store(tmp_path: Path, sentinel: Path, monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setenv("NOVAFABRIC_CAPSULE_DIR", str(cap.parent))
     monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
     monkeypatch.delenv(_ENV, raising=False)
+    _standin_sandbox.install(monkeypatch)  # wiring only: nothing is confined
 
 
 def _post(tmp_path: Path, role: str, mode: str, *, allow: bool):  # type: ignore[no-untyped-def]
@@ -78,7 +85,7 @@ def test_server_execution_is_off_by_default() -> None:
 
 @pytest.mark.parametrize("role", ["writer", "admin"])
 def test_mocked_is_refused_for_every_role_while_off(
-    tmp_path: Path, sentinel: Path, role: str
+    tmp_path: Path, role: str
 ) -> None:
     response = _post(tmp_path, role, "mocked", allow=False)
 
@@ -87,37 +94,35 @@ def test_mocked_is_refused_for_every_role_while_off(
     assert error["code"] == "server_execution_disabled"
     assert "replays.allow_mocked" in error["message"]
     assert not (tmp_path / "jobs.db").exists()  # nothing was queued
-    assert not sentinel.exists()
+    assert not _ran(tmp_path)
 
 
-def test_a_writer_cannot_run_the_command_when_it_is_on(
-    tmp_path: Path, sentinel: Path
-) -> None:
+def test_a_writer_cannot_run_the_command_when_it_is_on(tmp_path: Path) -> None:
     response = _post(tmp_path, "writer", "mocked", allow=True)
 
     assert response.status_code == 403, response.text
     assert response.json()["error"]["code"] == "forbidden"
     assert not (tmp_path / "jobs.db").exists()
-    assert not sentinel.exists()
+    assert not _ran(tmp_path)
 
 
-def test_an_admin_runs_the_command_when_it_is_on(tmp_path: Path, sentinel: Path) -> None:
+def test_an_admin_runs_the_command_when_it_is_on(tmp_path: Path) -> None:
     response = _post(tmp_path, "admin", "mocked", allow=True)
 
     assert response.status_code == 202, response.text
     _finish(tmp_path, response.json()["replay_id"])
-    assert sentinel.exists()
+    assert _ran(tmp_path)
 
 
 @pytest.mark.parametrize("mode", ["forensic", "dry_run"])
 def test_a_writer_keeps_the_modes_that_run_nothing(
-    tmp_path: Path, sentinel: Path, mode: str
+    tmp_path: Path, mode: str
 ) -> None:
     response = _post(tmp_path, "writer", mode, allow=False)
 
     assert response.status_code == 202, response.text
     assert _finish(tmp_path, response.json()["replay_id"]) is JobState.SUCCEEDED
-    assert not sentinel.exists()
+    assert not _ran(tmp_path)
 
 
 def test_the_environment_variable_turns_it_on(monkeypatch: pytest.MonkeyPatch) -> None:

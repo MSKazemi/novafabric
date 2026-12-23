@@ -86,7 +86,7 @@ server ...` and exits 1, and `NATSJetStreamConsumer.start()` raises
 
 ## Building
 
-You need Go 1.26.5 or newer (see `collector/go.mod`).
+You need Go 1.27.0 or newer (see `collector/go.mod`).
 
 ```bash
 cd collector

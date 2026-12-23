@@ -174,6 +174,41 @@ export function pairFieldRows(stream: StreamKey, a: Obj | null, b: Obj | null): 
   return rows;
 }
 
+/** Extension of a natively captured record whose content was projected (`capture/_content_projection.py`). */
+const NATIVE_CONTENT_EXT = 'io.novafabric.content';
+
+const isEmptyList = (v: unknown) => Array.isArray(v) && v.length === 0;
+
+/**
+ * What a record says it did not store, as the object of "did not store …", or
+ * null. Read from the record's own markers, under the engine's rule: a record
+ * labelled "not stored" that still holds the content is believed for the content.
+ */
+export function contentNotStored(stream: StreamKey, record: Obj): string | null {
+  // OTLP ingest names every field it withheld.
+  const withheld = record['otlp.content_withheld'];
+  if (isObj(withheld) && Object.keys(withheld).length > 0) {
+    return `the content of ${truncateText(Object.keys(withheld).sort().join(', '), FIELD_VALUE_MAX)}`;
+  }
+  if (stream === 'model_calls') {
+    const block = isObj(record.extensions) ? record.extensions[NATIVE_CONTENT_EXT] : undefined;
+    if (isObj(block) && block.content_stored === false
+      && isEmptyList(record['gen_ai.request.messages']) && isEmptyList(record['gen_ai.response.choices'])) {
+      // `omitted`: the run had no usable key, so there is no digest either.
+      return typeof block.omitted === 'string'
+        ? `its message content or digests of it (${truncateText(block.omitted, FIELD_VALUE_MAX)})`
+        : 'its message content';
+    }
+    return null;
+  }
+  // A tool record captured with payloads off holds the argument digest instead.
+  const args = record.arguments;
+  const noArguments = args === undefined || args === null || (isObj(args) && Object.keys(args).length === 0);
+  return noArguments && ext('io.novafabric.arguments_digest')(record) !== undefined
+    ? 'the arguments, only their digest'
+    : null;
+}
+
 /** Content the server compares but the field table never shows, per stream. */
 export const CONTENT_ASPECTS: Record<StreamKey, string[]> = {
   model_calls: ['request', 'response'],

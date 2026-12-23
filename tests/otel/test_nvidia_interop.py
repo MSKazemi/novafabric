@@ -40,6 +40,7 @@ EXPORTS = [
     f"{GUARDRAILS}/llmrails-content.pb",
     f"{GUARDRAILS}/iorails-allowed.pb",
     f"{NAT}/workflow.pb",
+    f"{NAT}/guardrails.pb",
 ]
 CANARIES = (b"CANARY-PROMPT", b"CANARY-RESPONSE", b"CANARY-RESULT", b"CANARY-ERRORTEXT")
 TOKEN = "loopback-test-token"
@@ -85,16 +86,16 @@ def test_fixture_is_unchanged(fixture: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("export", "operations", "model", "system"),
+    ("export", "operations", "model", "system", "reasons"),
     [
-        ("llmrails-allowed.pb", ["self_check_input", "general"], "fake", "test"),
-        ("llmrails-content.pb", ["self_check_input", "general"], "fake", "test"),
-        ("llmrails-refused.pb", ["self_check_input"], "fake", "test"),
-        ("iorails-allowed.pb", ["chat", "chat"], "synthetic-model", "nim"),
+        ("llmrails-allowed.pb", ["self_check_input", "general"], "fake", "test", []),
+        ("llmrails-content.pb", ["self_check_input", "general"], "fake", "test", []),
+        ("llmrails-refused.pb", ["self_check_input"], "fake", "test", ["guardrail_blocked"]),
+        ("iorails-allowed.pb", ["chat", "chat"], "synthetic-model", "nim", []),
     ],
 )
 def test_guardrails_model_calls_are_recorded(
-    export: str, operations: list[str], model: str, system: str
+    export: str, operations: list[str], model: str, system: str, reasons: list[str]
 ) -> None:
     result = ingest_otlp_protobuf(_bytes(f"{GUARDRAILS}/{export}"))
     calls = result.model_calls
@@ -105,10 +106,10 @@ def test_guardrails_model_calls_are_recorded(
         assert call["gen_ai.usage.input_tokens"] == 12
         assert call["gen_ai.usage.output_tokens"] == 7
     assert result.tool_calls == []
-    assert result.status_reasons == []
+    assert result.status_reasons == reasons
 
 
-def test_a_guardrails_refusal_is_not_visible_after_import(tmp_path: Path) -> None:
+def test_a_guardrails_refusal_is_visible_after_import(tmp_path: Path) -> None:
     name = f"{GUARDRAILS}/llmrails-refused.pb"
     stops = [s["attributes"].get("rail.stop") for s in _source_spans(name)]
     assert True in stops  # the export does say the input rail stopped the request
@@ -117,26 +118,57 @@ def test_a_guardrails_refusal_is_not_visible_after_import(tmp_path: Path) -> Non
     capsule, _ = write_ingest_capsule_finalized(result, tmp_path)
 
     manifest = yaml.safe_load((capsule / "capsule.yaml").read_text())
-    assert manifest["status"] == "success"
-    assert "rail." not in (capsule / "model-calls.jsonl").read_text()
+    assert manifest["status"] == "partial"
+    assert manifest["metadata"]["otlp.status_reasons"] == "guardrail_blocked"
+    [record] = map(
+        json.loads, (capsule / "guardrail_events.jsonl").read_text().splitlines()
+    )
+    assert record["event_type"] == "GuardrailEvaluated"
+    assert record["run_id"] == record["capsule_id"] == manifest["run_id"]
+    assert (record["guardrail_name"], record["category"], record["outcome"]) == (
+        "self check input",
+        "input",
+        "blocked",
+    )
+    assert "guardrail_events.jsonl" in manifest["evidence_digests"]
+    # What the rail decided is not copied, and the import says so.
+    assert "rail.decisions" in result.dropped_keys
+
+
+@pytest.mark.parametrize("export", ["llmrails-allowed.pb", "iorails-allowed.pb"])
+def test_rails_that_let_a_request_through_record_no_guardrail_event(
+    export: str, tmp_path: Path
+) -> None:
+    result = ingest_otlp_protobuf(_bytes(f"{GUARDRAILS}/{export}"))
+    capsule, _ = write_ingest_capsule_finalized(result, tmp_path)
+
+    assert not (capsule / "guardrail_events.jsonl").exists()
+    assert yaml.safe_load((capsule / "capsule.yaml").read_text())["status"] == "success"
 
 
 # ── NeMo Agent Toolkit ───────────────────────────────────────────────────────
 
 
-def test_agent_toolkit_function_calls_are_not_recorded_as_tool_calls(tmp_path: Path) -> None:
+def test_agent_toolkit_function_calls_are_recorded_as_tool_calls(tmp_path: Path) -> None:
     name = f"{NAT}/workflow.pb"
     spans = _source_spans(name)
     assert [s["name"] for s in spans][:2] == ["read_metrics", "search_logs"]
     assert {s["attributes"]["openinference.span.kind"] for s in spans} == {"CHAIN"}
+    assert [s["attributes"]["nat.span.kind"] for s in spans] == ["FUNCTION"] * 3 + ["WORKFLOW"]
 
     result = ingest_otlp_protobuf(_bytes(name))
-    assert (result.model_calls, result.tool_calls) == ([], [])
-    # The first function span is taken for the agent; the workflow is the agent.
-    assert result.agent == {"agent_name": "read_metrics", "provider": None}
+    assert result.model_calls == []
+    assert [(c["tool_name"], c["status"]) for c in result.tool_calls] == [
+        ("read_metrics", "success"),
+        ("search_logs", "error"),
+    ]
+    # The workflow names the agent, not the first function that finished.
+    assert result.agent == {"agent_name": "synthetic_agent", "provider": None}
 
     capsule, _ = write_ingest_capsule_finalized(result, tmp_path)
     manifest = yaml.safe_load((capsule / "capsule.yaml").read_text())
+    assert manifest["tool_call_count"] == 2
+    assert manifest["metadata"]["otlp.agent_name"] == "synthetic_agent"
     # The failed function still keeps the run from reading as a success.
     assert manifest["status"] == "partial"
     assert manifest["metadata"]["otlp.status_reasons"] == "span_error"
@@ -147,7 +179,8 @@ def test_agent_toolkit_function_calls_are_not_recorded_as_tool_calls(tmp_path: P
 
 @pytest.mark.parametrize("level", [None, "forensic"])
 @pytest.mark.parametrize(
-    "name", [f"{GUARDRAILS}/llmrails-content.pb", f"{NAT}/workflow.pb"]
+    "name",
+    [f"{GUARDRAILS}/llmrails-content.pb", f"{NAT}/workflow.pb", f"{NAT}/guardrails.pb"],
 )
 def test_prompt_and_result_text_is_not_stored(
     name: str, level: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

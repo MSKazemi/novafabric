@@ -11,12 +11,13 @@ The replayed command -- and every process it starts -- runs under bubblewrap
   and ``$XDG_RUNTIME_DIR`` masked with empty tmpfs (host Unix sockets such as the
   Docker and D-Bus sockets live there); writable -- bound read-write after the
   masks -- are exactly the replayed process's working directory (a workload writes
-  its outputs there) and the replay result directory, which also holds the
-  replay's temp dir (dispatcher queues and event log) during the run. A writable
+  its outputs there) and a temporary directory holding the replay's dispatcher
+  queues and event log (never the result directory). A writable
   directory that would undo the read-only host or a mask (``/``, a masked
   directory or one of its ancestors, or anything under ``/run`` /
-  ``$XDG_RUNTIME_DIR``) is refused (``check: writable-path``). There is no flag
-  to add more;
+  ``$XDG_RUNTIME_DIR``) is refused (``check: writable-path``), and so is a
+  working directory a capsule records unless the replay is run from it. There is
+  no flag to add more;
 * **processes**: new pid/ipc/uts/user namespaces, ``--disable-userns`` (no nested
   namespace from inside), ``--new-session``, ``--die-with-parent``;
 * **environment**: variables naming host sockets (``SSH_AUTH_SOCK``,
@@ -38,11 +39,13 @@ from reads), so the choice is reported, never silent. ``--hermetic-backend
 bwrap|landlock`` names one; it alone is tried. Neither available: refused
 (``check: no-backend``, with every attempt).
 
-Not implemented (ADR-0322 slices to come): counting blocked attempts from outside
-the process with strace (``counting: "none"``; the counts are ``null``, never 0) and
-a copy-on-write overlay of the working directory (writes there reach the host).
-Under bwrap a Unix socket under a path that stays visible (for example in ``$HOME``
-or the working directory) remains connectable.
+Under bwrap, ``strace`` outside the sandbox counts the refused ``connect()`` calls
+(ADR-0367; a blocked UDP ``sendto`` is not counted). Without it, and under Landlock,
+``counting`` is ``"none"`` and the count ``null``, never 0.
+
+Not implemented (ADR-0322 slices to come): a copy-on-write overlay of the working
+directory (writes there reach the host). Under bwrap a Unix socket under a path that
+stays visible (for example in ``$HOME`` or the working directory) remains connectable.
 """
 
 from __future__ import annotations
@@ -173,6 +176,46 @@ def check_writable(
             )
 
 
+#: Why bubblewrap is unusable, by the preflight's failed ``check``.
+_BWRAP_UNUSABLE: Mapping[str, str] = {
+    "platform": "this host is not Linux",
+    "bwrap-missing": "it is not installed (not on PATH)",
+    "preflight": "it cannot start on this host (see stderr; usually unprivileged "
+    "user namespaces are denied)",
+}
+
+
+def read_only_host_required(cause: HermeticUnavailableError) -> HermeticUnavailableError:
+    """The refusal of a server replay where bubblewrap cannot be used."""
+    reason = _BWRAP_UNUSABLE.get(cause.check, "it cannot be used here")
+    return HermeticUnavailableError(
+        cause.check,
+        "a server replay runs only under bubblewrap (`bwrap`), which keeps the host "
+        f"file system read-only, and {reason}. Landlock is not used for it: it does not "
+        "block changes to permissions, ownership or timestamps. Nothing was run. Give "
+        "the server host bubblewrap with unprivileged user namespaces, or run `nova "
+        "replay` where the command may run.",
+        cause.stderr,
+        mechanism=MECHANISM,
+    )
+
+
+def check_recorded_directory(recorded: Path, *, invoking: Path) -> None:
+    """Refuse a capsule's recorded working directory unless the replay is run from it.
+
+    The value comes from the capsule, so it never chooses by itself what the
+    replayed command may write. Raised before anything runs.
+    """
+    if recorded.resolve() != invoking.resolve():
+        raise HermeticUnavailableError(
+            "writable-path",
+            f"--hermetic cannot isolate this replay: the capsule records the working "
+            f"directory {recorded}, which would become writable, and it is accepted only "
+            "when the replay is run from it. Nothing was run. Run the replay from that "
+            "directory if the command may write there, or without --hermetic.",
+        )
+
+
 def build_argv(
     bwrap: str,
     command: Sequence[str],
@@ -191,6 +234,17 @@ def build_argv(
         argv += ["--bind", str(path), str(path)]
     argv += ["--chdir", str(cwd), "--", *command]
     return argv
+
+
+def _log_root(writable: Sequence[Path]) -> str | None:
+    """A temp directory no writable bind covers, so the workload cannot reach strace's
+    log there (``--ro-bind`` or masked inside the sandbox); None if there is none."""
+    roots = [os.path.realpath(path) for path in writable]
+    for candidate in (tempfile.gettempdir(), "/tmp", "/var/tmp", "/dev/shm"):
+        real = os.path.realpath(candidate)
+        if os.access(real, os.W_OK) and not any(_under(real, root) for root in roots):
+            return real
+    return None
 
 
 def sandbox_env(env: Mapping[str, str]) -> dict[str, str]:
@@ -220,16 +274,55 @@ class HermeticSandbox:
         del tmp_dir
         return sandbox_env(env)
 
+    def trace_connects(
+        self,
+        command: list[str],
+        *,
+        writable: Sequence[Path],
+        which: Callable[[str], str | None] = shutil.which,
+        run: Callable[..., Any] = subprocess.run,
+    ) -> ConnectTrace:
+        """*command* (wrapped with these *writable* dirs) under strace (ADR-0367) -- or
+        unchanged, with nothing counted, when strace is missing or cannot trace this
+        sandbox (ptrace denied: it would exit 1 and run nothing), or when every temp
+        directory is writable inside it. The log is kept outside all of them."""
+        strace = which("strace")
+        root = _log_root(writable)
+        if strace is None or root is None:
+            return ConnectTrace(command)
+        log_dir = tempfile.TemporaryDirectory(prefix="nf_strace_", dir=root)
+        log = Path(log_dir.name) / "connects.strace"
+        prefix = [
+            *die_with_parent_prefix(os.getpid()),  # strace is bwrap's parent
+            *strace_prefix(strace, log),
+        ]
+        probe = [*prefix, *self.wrap(["true"], writable=[], cwd=Path("/"))]
+        try:
+            proc = run(probe, capture_output=True, text=True, timeout=PREFLIGHT_TIMEOUT_S)
+        except (OSError, subprocess.SubprocessError):
+            return ConnectTrace(command)
+        if proc.returncode != 0:
+            return ConnectTrace(command)
+        log.unlink(missing_ok=True)  # no log after the run means not measured
+        return ConnectTrace([*prefix, *command], log_dir)
+
     def label(self) -> str:
         return f"bwrap {self.version or '(version unknown)'}"
 
-    def describe(self, writable: Sequence[tuple[str, Path]] = ()) -> dict[str, Any]:
+    def describe(
+        self,
+        writable: Sequence[tuple[str, Path]] = (),
+        *,
+        connections_blocked: int | None = None,
+    ) -> dict[str, Any]:
         """The result's ``hermetic`` block (ADR-0322 D8, slice 1); *writable* is
-        ``(role, path)`` for each directory bound read-write."""
+        ``(role, path)`` for each directory bound read-write. *connections_blocked* is
+        the count strace logged (ADR-0367); None when strace did not run."""
         return _block(
             MECHANISM, {"bwrap_version": self.version}, writable,
             enforced=[(control, MECHANISM) for control in BWRAP_ENFORCED],
             not_enforced=list(BWRAP_NOT_ENFORCED),
+            connections_blocked=connections_blocked,
         )
 
 
@@ -253,8 +346,72 @@ LANDLOCK_ENFORCED: tuple[tuple[str, str], ...] = (
     ("processes.ptrace", LANDLOCK),
 )
 #: Host /tmp, /run, /var/tmp stay readable (Landlock only allows; it cannot mask);
-#: an orphaned grandchild may outlive the replay (no pid namespace) -- still confined.
-LANDLOCK_NOT_ENFORCED: tuple[str, ...] = ("filesystem.read_hidden_dirs", "processes.lifetime")
+#: permissions, ownership, timestamps and extended attributes of any file the user
+#: owns can still be changed (Landlock has no right for them and the filter allows the
+#: calls); an orphaned grandchild may outlive the replay (no pid namespace).
+LANDLOCK_NOT_ENFORCED: tuple[str, ...] = (
+    "filesystem.read_hidden_dirs", "filesystem.metadata", "processes.lifetime",
+)
+
+
+#: An IPv4/IPv6 connect() line the sandbox refused, as strace prints it with
+#: ``-e status=failed`` (an optional pid prefix is allowed). Only these errnos:
+#: EINPROGRESS is an attempt still under way, ECONNREFUSED an empty port. Anchored, so
+#: a unix socket path cannot spell a counted line.
+_REFUSED_CONNECT = re.compile(
+    r"^(?:\d+\s+)?connect\(\d+, \{sa_family=AF_INET6?[,}].*\) = -1 "
+    r"(?:ENETUNREACH|EHOSTUNREACH|EACCES|EPERM)\b"
+)
+
+
+def strace_prefix(strace: str, log: Path) -> list[str]:
+    """The strace command that runs *outside* the sandbox and logs failed connects (ADR-0367)."""
+    return [
+        strace, "-f", "-qq", "--seccomp-bpf",
+        "-e", "trace=connect", "-e", "status=failed",
+        "-o", str(log), "--",
+    ]
+
+
+#: PR_SET_PDEATHSIG (1) = SIGKILL, then exec. The setting survives the exec, so the
+#: program -- strace, bwrap's parent -- dies with the nova process that started it, as
+#: bwrap alone did (``--die-with-parent``). Exits at once if nova is already gone.
+_DIE_WITH_PARENT = (
+    "import ctypes, os, signal, sys\n"
+    "libc = ctypes.CDLL(None, use_errno=True)\n"
+    "if libc.prctl(1, signal.SIGKILL, 0, 0, 0) or os.getppid() != int(sys.argv[1]):\n"
+    "    sys.exit(126)\n"
+    "os.execv(sys.argv[2], sys.argv[2:])\n"
+)
+
+
+def die_with_parent_prefix(parent: int) -> list[str]:
+    """Run what follows so that it is killed when process *parent* dies (Linux)."""
+    return [sys.executable, "-I", "-S", "-c", _DIE_WITH_PARENT, str(parent)]
+
+
+def count_refused_connects(log_text: str) -> int:
+    """How many refused IPv4/IPv6 connect() attempts a strace log records (ADR-0367)."""
+    return sum(1 for line in log_text.splitlines() if _REFUSED_CONNECT.search(line))
+
+
+@dataclass(frozen=True)
+class ConnectTrace:
+    """The command to run and, when strace wraps it, the log it is counted from."""
+
+    command: list[str]
+    log_dir: tempfile.TemporaryDirectory[str] | None = None
+
+    def blocked(self) -> int | None:
+        """The refused connects logged, then the log is removed; None (not measured,
+        never 0) without a log."""
+        if self.log_dir is None:
+            return None
+        with self.log_dir as directory:
+            log = Path(directory) / "connects.strace"
+            if not log.is_file():
+                return None
+            return count_refused_connects(log.read_text(errors="replace"))
 
 
 def _block(
@@ -264,6 +421,7 @@ def _block(
     *,
     enforced: Sequence[tuple[str, str]],
     not_enforced: Sequence[str],
+    connections_blocked: int | None = None,
 ) -> dict[str, Any]:
     return {
         "enabled": True,
@@ -274,10 +432,10 @@ def _block(
         "writable_paths": [{"role": role, "path": str(path)} for role, path in writable],
         "enforced": [{"control": control, "by": by} for control, by in enforced],
         "not_enforced": list(not_enforced),
-        # Counting from outside the process (strace) is not implemented:
+        # Counted from outside the process only when strace ran (ADR-0367); otherwise
         # not measured is null, never 0.
-        "counting": "none",
-        "connections_blocked": None,
+        "counting": "none" if connections_blocked is None else "strace",
+        "connections_blocked": connections_blocked,
         "unix_connects_outside": None,
         "writes_blocked": None,
     }

@@ -89,7 +89,10 @@ class CapsuleStore(Protocol):
         ...
 
     def has_capsule(self, run_id: str, *, field: str = "run_id") -> bool:
-        """True when a capsule is stored under *run_id*. *field* names the id in errors."""
+        """True when a capsule is stored under *run_id* and is not known to be incomplete.
+
+        *field* names the id in errors.
+        """
         ...
 
     def publish(self, staged: Path, run_id: str) -> Path | None:

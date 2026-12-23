@@ -1139,7 +1139,7 @@ Disabled by default. This is the only path that leaves the trust boundary.
 | Variable | Default | Effect |
 |---|---|---|
 | `NOVAFABRIC_SERVER_USAGE_METERING_ENABLED` | `true` | Master switch |
-| `NOVAFABRIC_SERVER_API_KEYS_ENFORCE_WORKSPACE_BINDING` | `false` | Experimental (ADR-0294): refuse (403) a workspace-bound API key whose workspace does not exist or whose request names another workspace ([quotas §per-workspace](ops/quotas-and-rate-limits.md)) |
+| `NOVAFABRIC_SERVER_API_KEYS_ENFORCE_WORKSPACE_BINDING` | `false` | Experimental (ADR-0294): refuse (403) a workspace-bound API key whose workspace does not exist, whose request names another workspace, or that calls a route not limited to one workspace, which includes reading capsules and other stored data ([quotas §per-workspace](ops/quotas-and-rate-limits.md)) |
 | `NOVAFABRIC_SERVER_USAGE_FLUSH_INTERVAL_S` | `60.0` | How often the in-memory accumulator is flushed |
 | `NOVAFABRIC_SERVER_USAGE_ACCUMULATOR_MAX_ENTRIES` | `10000` | Bound on the accumulator between flushes |
 | `NOVAFABRIC_SERVER_USAGE_ROLLUP_RETENTION_MONTHS` | `24` | Aggregated rollups |
@@ -1230,6 +1230,7 @@ a field of the wrong type, a token count out of range) refuses the whole batch w
 | `NOVAFABRIC_SERVER_INGEST_MAX_INFLIGHT_UPLOAD_BYTES` | `1073741824` (1 GiB) | The same for `POST /v0/capsules` (`server.ingest.max_inflight_upload_bytes`) |
 | `NOVAFABRIC_ALLOW_SEALED_DELETE` | off | Experimental (ADR-0206 P2): exactly `1` lets `DELETE /v0/capsules/{id}`, bulk delete and `nova serve`'s `DELETE /api/runs/{id}` remove a NovaSeal-sealed capsule (any `.seal` entry, a file or broken symlink included) instead of refusing with 409 `sealed_capsule`; never overrides a legal hold or WORM lock. Refusals and removals are audited (`run.index_delete_refused`, `run.index_delete`) |
 | `NOVAFABRIC_SERVE_ALLOWED_HOSTS` | unset (loopback names only) | Comma-separated host names or IP addresses `nova serve` also answers under, for a reverse proxy that keeps the public `Host` (also `--allowed-host`). Exact match, no wildcards. [Allowed hosts](cli-reference.md#allowed-hosts) (**experimental**) |
+| `NOVAFABRIC_SERVE_DEV_CORS` | off | `1`, `true`, `yes` or `on` let a development dashboard on `localhost` or `127.0.0.1`, port 4321 or 4322, call `nova serve` cross-origin. [Development CORS](api-reference.md#cross-origin-dashboards-development-cors) (**experimental**) |
 | `NOVA_SERVE_MAX_FILE_BYTES` | `5000000` | `nova serve` per-file read cap |
 | `NOVA_SERVE_MAX_DIFF_CALLS` | none (local), `100000` (shared) | Largest comparison `nova serve`'s `GET /api/diff` answers, in model-call and tool-call records of both runs together (also `--max-diff-calls`); a larger one is a 413. `GET /api/runs/{id}` holds one run to it and to the limits below. `nova diff` has no limit |
 | `NOVA_SERVE_MAX_DIFF_BYTES` | none (local), `60000000` (shared) | The same, in bytes of both runs' model-call and tool-call files, or of all of one run's record files for `GET /api/runs/{id}` (also `--max-diff-bytes`; a paged run read is refused above ten times this); either limit refuses. To compare long agent runs on a shared server, raise it and [size memory from the measurements](ops/dashboard-scale.md#diff-of-two-long-runs-measured-not-a-latency-gate). [Local or shared](api-reference.md#long-runs-paging-and-the-comparison-limits) |

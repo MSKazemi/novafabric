@@ -1,0 +1,41 @@
+{
+  "service": "nova-serve",
+  "version": "0.0.0",
+  "build_sha": "unknown",
+  "build_sha_source": "unknown",
+  "api_contract": "1.99",
+  "capabilities": [
+    "a_later_capability",
+    "alerts",
+    "analytics",
+    "backup_status",
+    "dashboards",
+    "doctor_extras",
+    "evidence",
+    "evidence_cart",
+    "forensics_timeline",
+    "holds",
+    "incidents",
+    "knowledge_graph",
+    "lineage",
+    "query",
+    "registry",
+    "replay_workspace",
+    "reports",
+    "runs",
+    "saved_views",
+    "trust_surfaces"
+  ],
+  "flag_dependent": [
+    "topology",
+    "topology_live"
+  ],
+  "identity": {
+    "format_version": 1,
+    "artifact_schemas": {
+      "run_capsule": "0.1.0"
+    },
+    "a_later_field": true
+  },
+  "a_later_field": "ignored"
+}

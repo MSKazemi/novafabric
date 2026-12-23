@@ -157,6 +157,36 @@ def test_a_changed_object_is_refused(
         store.materialize(run_id)
 
 
+def test_a_lost_object_is_not_listed_as_a_whole_capsule(
+    store: S3CapsuleStore, seaweedfs_s3_endpoint: str, tmp_path: Path
+) -> None:
+    """The list and the parent check rely on the sizes and ETags the server lists."""
+    staged, run_id = _staged(tmp_path, "a", "one")
+    store.publish(staged, run_id)
+    client = _client(seaweedfs_s3_endpoint)
+    listing = client.list_objects_v2(Bucket=_BUCKET, Prefix=store._prefix + "blobs/")
+    key = listing["Contents"][0]["Key"]
+    held = client.get_object(Bucket=_BUCKET, Key=key)["Body"].read()
+
+    def _statuses() -> list[object]:
+        conn = store.open_index(tmp_path / "index.db")
+        try:
+            store.sync_index(conn)
+            return [r[0] for r in conn.execute("SELECT status FROM runs_cache")]
+        finally:
+            conn.close()
+
+    whole = _statuses()
+    assert store.has_capsule(run_id) and whole != ["unreadable"]
+
+    client.delete_object(Bucket=_BUCKET, Key=key)
+    assert not store.has_capsule(run_id)
+    assert _statuses() == ["unreadable"]
+
+    client.put_object(Bucket=_BUCKET, Key=key, Body=held)
+    assert _statuses() == whole
+
+
 def test_rejected_credentials_are_unavailable_not_absent(
     store: S3CapsuleStore, tmp_path: Path
 ) -> None:

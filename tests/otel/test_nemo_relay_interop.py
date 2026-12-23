@@ -264,8 +264,10 @@ def test_gen_ai_import_matches_the_ledger_for_what_the_export_carries() -> None:
     # still keeps the original key as unmapped.
     assert call["gen_ai.system"] == "openai"
     assert call["otlp.unmapped"]["gen_ai.provider.name"] == "openai"
-    # The guardrail spans, including the refusal, are counted and nothing more.
+    # This projection does not mark its guardrail spans as guardrails, so the
+    # refusal cannot be read: they are counted and nothing more.
     assert result.unclassified_spans == 3
+    assert result.guardrail_events == []
 
 
 def test_openinference_import_matches_the_ledger_for_tools() -> None:
@@ -280,7 +282,13 @@ def test_openinference_import_matches_the_ledger_for_tools() -> None:
 def test_openinference_import_records_only_the_model_calls_that_happened() -> None:
     result = ingest_otlp_json(_export("openinference"))
     assert len(result.model_calls) == len(LEDGER["model_calls"])
-    assert result.unclassified_spans == 3  # the guardrail spans, counted and not recorded
+    # Two guardrails passed and are only counted; the refusal is recorded.
+    assert result.unclassified_spans == 2
+    assert [(e["guardrail_name"], e["outcome"]) for e in result.guardrail_events] == [
+        ("deny-delete", "blocked")
+    ]
+    assert "guardrail_blocked" in result.status_reasons
+    assert "CANARY-DENYREASON" not in json.dumps(result.guardrail_events)
 
 
 def test_a_span_without_an_end_time_is_not_recorded_as_success() -> None:
@@ -340,7 +348,9 @@ def test_a_dropped_failure_span_does_not_read_as_success(
     # The model's output still asks for the call, and no span reports its outcome.
     manifest = yaml.safe_load((capsule / "capsule.yaml").read_text())
     assert manifest["status"] == "partial"
-    assert manifest["metadata"]["otlp.status_reasons"] == "tool_outcome_missing"
+    # Only the OpenInference projection marks the refusing guardrail.
+    refusal = "guardrail_blocked," if kind == "openinference" else ""
+    assert manifest["metadata"]["otlp.status_reasons"] == f"{refusal}tool_outcome_missing"
 
 
 def test_a_missing_parent_span_is_reported() -> None:

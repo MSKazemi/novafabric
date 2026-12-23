@@ -30,6 +30,10 @@ class RunnerJobSpec:
         runner_options: runner-specific extras (image name, k8s
             namespace, slurm partition, etc.). Schema is per-runner;
             the orchestrator does not interpret.
+        inherit_fds: descriptors the workload must keep open (the run's lock, see
+            ``capture/_run_lock.py``). Only a runner that starts the workload as its own
+            child can honour this, and it records the workload's process group in the
+            lock; the others ignore it.
     """
 
     run_id: str
@@ -38,6 +42,7 @@ class RunnerJobSpec:
     env: dict[str, str]
     timeout_s: float | None = None
     runner_options: dict[str, Any] | None = None
+    inherit_fds: tuple[int, ...] = ()
 
 
 @dataclass

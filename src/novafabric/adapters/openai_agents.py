@@ -24,6 +24,7 @@ from novafabric.capture.env import capture_environment, host_info
 from novafabric.capture.finalize import finalize_in_process_capsule
 from novafabric.capture.hooks._lifecycle import finaliser_safe
 from novafabric.capture.process_invocation import attach_facet, begin_adapter_run
+from novafabric.capture.record import _error_message
 from novafabric.capture.record_roles import count_logical_model_calls_in_file
 from novafabric.capture.teardown import TeardownSteps, novafabric_version, open_capsule_writer
 
@@ -177,7 +178,7 @@ class NovaCapsuleTracingProcessor(_TracingProcessor):
         if run_error is not None:
             manifest["error"] = {
                 "type": "AgentRunError",
-                "message": run_error,
+                "message": _error_message(run_error, writer),
                 "traceback_ref": None,
             }
         attach_facet(manifest, self._invocations.pop(run_id, None))

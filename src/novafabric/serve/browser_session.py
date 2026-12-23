@@ -55,6 +55,9 @@ from novafabric.serve.link_files import (
 SESSION_HEADER: Final = "x-nova-session"
 #: The route that opens and ends a session; it reads the cookie itself.
 SESSION_PATH: Final = "/api/session"
+#: ASGI scope key naming the session whose cookie authorised a request
+#: (:func:`session_ref`); only :class:`SessionCookieMiddleware` sets it.
+SESSION_SCOPE_KEY: Final = "novafabric.browser_session"
 #: The session route is public, so its body (one ticket) is held small.
 SESSION_BODY_LIMIT: Final = 4096
 #: Absolute life of a session; it is not extended by use.
@@ -84,6 +87,15 @@ class _Session:
 
 def _digest(session_id: str) -> bytes:
     return hashlib.sha256(session_id.encode("utf-8")).digest()
+
+
+def session_ref(page_key: str) -> str:
+    """A name for the session holding *page_key*, safe to keep beside what it made.
+
+    The key, not the cookie value: signing in again from the same browser replaces the
+    cookie and keeps the key, so what its other tabs hold stays good.
+    """
+    return hashlib.sha256(page_key.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def cookie_name(headers: Mapping[str, str]) -> str:
@@ -270,6 +282,14 @@ class BrowserSessions:
             self._sessions[digest] = replace(session, used_at=now)
         return session.token
 
+    def is_live(self, ref: str) -> bool:
+        """True while the session *ref* names has not ended. Not a use of it."""
+        with self._lock:
+            if not self._follow_end():
+                return False
+            self._sweep(self.clock())
+            return any(session_ref(s.page_key) == ref for s in self._sessions.values())
+
     def end(self, session_id: str, page_key: str) -> bool:
         """Forget a session. False, and nothing ends, when the key is not its own."""
         with self._lock:
@@ -317,6 +337,7 @@ class SessionCookieMiddleware:
                 page_key = headers[SESSION_HEADER]
                 token = self.sessions.token_for(session_id, page_key) if session_id else None
                 if token is not None:
+                    scope[SESSION_SCOPE_KEY] = session_ref(page_key)
                     # In place: outer middleware reads what routing adds to this scope.
                     scope["headers"] = [
                         *scope["headers"],

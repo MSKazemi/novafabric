@@ -52,6 +52,8 @@ __all__ = [
     "incomplete_divergence",
     "missing_events",
     "read_ledgers",
+    "read_replay_file",
+    "unreadable_log_entry",
     "UNREADABLE_KEY",
 ]
 
@@ -77,7 +79,10 @@ def _ledger_key(ledger: Path, log_name: str) -> tuple[Any, str]:
     """``(pid, writer)`` from ``<log>.<pid>.<writer>.ledger``; the pid an int if it is one."""
     middle = ledger.name[len(log_name) + 1 : -len(LOG_LEDGER_SUFFIX)]
     raw_pid, _, writer = middle.partition(".")
-    return (int(raw_pid) if raw_pid.isdigit() else raw_pid), writer
+    # ASCII only: "\u00b2".isdigit() is true and int() refuses it. The name is the replayed
+    # command's to choose; an odd one keys no line, so the ledger reads as unreadable.
+    numeric = raw_pid.isascii() and raw_pid.isdigit()
+    return (int(raw_pid) if numeric else raw_pid), writer
 
 
 def _parse_ledger(raw: bytes, key: tuple[Any, str]) -> tuple[int, int] | None:
@@ -94,6 +99,27 @@ def _parse_ledger(raw: bytes, key: tuple[Any, str]) -> tuple[int, int] | None:
     return first, last
 
 
+def read_replay_file(path: Path, *, limit: int | None = None) -> bytes:
+    """Read a file of the replay's temp dir, which the replayed command can write:
+    a link at the file, or in place of that directory, is never followed.
+
+    Raises:
+        FileNotFoundError: there is no such file.
+        CapsuleEntryError: it is a link or not a regular file.
+    """
+    from novafabric._capsule_fs import read_capsule_file
+
+    return read_capsule_file(
+        path.parent.parent, f"{path.parent.name}/{path.name}", limit=limit,
+        operation="nova replay",
+    )
+
+
+def unreadable_log_entry() -> dict[str, Any]:
+    """The event standing for a log that is there but is not read: lines are lost."""
+    return {"event": LEDGER_EVENT, "pid": None, WRITER_KEY: None, UNREADABLE_KEY: True}
+
+
 def read_ledgers(events_path: str | os.PathLike[str]) -> list[dict[str, Any]]:
     """One :data:`LEDGER_EVENT` per ledger beside *events_path*, in name order. A ledger
     that exists but does not read -- empty (its first write failed), torn, malformed --
@@ -101,17 +127,18 @@ def read_ledgers(events_path: str | os.PathLike[str]) -> list[dict[str, Any]]:
     path = Path(events_path)
     out: list[dict[str, Any]] = []
     try:
-        names = sorted(
-            p for p in path.parent.glob(f"{path.name}.*{LOG_LEDGER_SUFFIX}") if p.is_file()
-        )
+        names = sorted(path.parent.glob(f"{path.name}.*{LOG_LEDGER_SUFFIX}"))
     except OSError:
         return out
     for ledger in names:
         key = _ledger_key(ledger, path.name)
         entry: dict[str, Any] = {"event": LEDGER_EVENT, "pid": key[0], WRITER_KEY: key[1]}
+        from novafabric._capsule_fs import CapsuleEntryError
+
         try:
-            span = _parse_ledger(ledger.read_bytes()[: _LEDGER_MAX_BYTES + 1], key)
-        except OSError:
+            raw = read_replay_file(ledger, limit=_LEDGER_MAX_BYTES + 1)
+            span = _parse_ledger(raw, key)
+        except (CapsuleEntryError, OSError):
             span = None
         if span is None:
             entry[UNREADABLE_KEY] = True

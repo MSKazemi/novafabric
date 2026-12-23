@@ -327,11 +327,28 @@ def test_fewer_tool_records_than_recorded_calls_fail(tmp_path: Path, records: st
 
 
 def test_every_recorded_call_under_its_own_id_passes(tmp_path: Path) -> None:
-    records = _jsonl({"tool_call_id": "t1"}, {"tool_call_id": "t1"}, {"tool_call_id": "t2"})
+    records = _jsonl({"tool_call_id": "t1"}, {"tool_call_id": "t2"})
     cap = _capsule(
         tmp_path, capsule__yaml=_manifest(tool_call_count=2), tool_calls__jsonl=records
     )
     assert _status(cap, "LLM05") == "PASS"
+
+
+def test_a_repeated_tool_call_id_cannot_pass(tmp_path: Path) -> None:
+    """A ``tool_call_id`` is unique within a capsule (tool-call schema), so records that
+    share one cannot be counted against ``tool_call_count``, even when enough ids differ."""
+    records = _jsonl({"tool_call_id": "t1"}, {"tool_call_id": "t2"}, {"tool_call_id": "t1"})
+    cap = _capsule(
+        tmp_path, capsule__yaml=_manifest(tool_call_count=2), tool_calls__jsonl=records
+    )
+    result = _assure(cap)
+    assert result.exit_code == 1, result.output
+    report = json.loads(result.stdout)
+    llm05 = next(r for r in report["results"] if r["check_id"] == "LLM05")
+    assert llm05["status"] == "FAIL"
+    assert "1 tool_call_id(s) more than once" in llm05["message"]
+    # Nothing is shown to be missing: the records contradict each other.
+    assert report["completeness"] == "unknown"
 
 
 @pytest.mark.parametrize("records", [_jsonl({"tool_call_id": "t1"}), "{torn\n"])

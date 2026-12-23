@@ -264,7 +264,8 @@ def verify_cmd(
 
     A capsule whose capture stopped part way (nova capture killed, or a write that
     failed with the disk full) prints "incomplete capsule" and exits 1: it has no
-    capsule.yaml, or one that still carries metadata.capture_incomplete.
+    capsule.yaml, or a manifest that still carries metadata.capture_incomplete,
+    sealed or not. An Evidence Bundle holding such a capsule fails the same way.
 
     Scope: single capsule.
 
@@ -342,40 +343,52 @@ def verify_cmd(
                 "local backend only."
             )
             raise typer.Exit(code=2)
-    ledger_pem = None
-    if ledger_pubkey is not None:
-        ledger_pem = _read_ledger_pubkey(
-            ledger_pubkey,
-            strict=strict,
-            capsule_directory=(
-                check_redaction is None
-                and backend == "local"
-                and capsule_dir.suffix != ".zip"
-                and not capsule_dir.is_file()
-            ),
-        )
+    # Each path below reads only some options. Refuse the rest before anything
+    # runs, so a dropped option can never sit behind a PASSED.
+    options_given = {
+        "--ca-bundle": ca_bundle is not None,
+        "--tsa-ca-bundle": tsa_ca_bundle is not None,
+        "--crl-dir": crl_dir is not None,
+        "--crl-strict": crl_strict,
+        "--seal-config": seal_config_flag,
+        "--public-key": public_key is not None,
+        "--ledger-pubkey": ledger_pubkey is not None,
+        "--dest": dest is not None,
+        "--capsule-id": bool(capsule_id),
+        "--home": bool(home),
+    }
 
-    # Handle --check-redaction standalone check
+    # Handle --check-redaction standalone check. Before --ledger-pubkey is read, so
+    # that option is refused as one this check does not read.
     if check_redaction is not None:
+        _refuse_unhonoured_flags("redaction", backend=backend, given=options_given)
         _verify_redaction_seal(
             check_redaction, capsule_dir,
             ca_bundle=ca_bundle, crl_dir=crl_dir, crl_strict=crl_strict,
         )
         return
 
+    ledger_pem = None
+    if ledger_pubkey is not None:
+        ledger_pem = _read_ledger_pubkey(
+            ledger_pubkey,
+            strict=strict,
+            capsule_directory=(
+                backend == "local"
+                and capsule_dir.suffix != ".zip"
+                and not capsule_dir.is_file()
+            ),
+        )
+
+    _refuse_unhonoured_flags(
+        _verify_path(capsule_dir, backend), backend=backend, given=options_given
+    )
+
     # Evidence Bundle ZIP: the bundle manifest carries a sha256 for every
     # artifact, which is what makes the bundle tamper-evident — but nothing
     # recomputed them, so the guarantee shipped as written instructions in the
     # bundle README and every check had to be done by hand.
     if capsule_dir.suffix == ".zip":
-        _refuse_flags_a_bundle_ignores(
-            ca_bundle=ca_bundle,
-            crl_dir=crl_dir,
-            crl_strict=crl_strict,
-            tsa_ca_bundle=tsa_ca_bundle,
-            seal_config_flag=seal_config_flag,
-            backend=backend,
-        )
         if not capsule_dir.is_file():
             if json_out:
                 _emit_json(_bundle_refusal(f"bundle not found: {capsule_dir.name}"))
@@ -481,33 +494,85 @@ def verify_cmd(
         console.quiet = previous_quiet
 
 
-def _refuse_flags_a_bundle_ignores(
-    *,
-    ca_bundle: Path | None,
-    crl_dir: Path | None,
-    crl_strict: bool,
-    tsa_ca_bundle: Path | None,
-    seal_config_flag: bool,
-    backend: str,
-) -> None:
-    """Exit 2 for a flag the Evidence Bundle check would drop.
+# The options each verify path reads. A given option outside its path's set is
+# refused (exit 2) instead of dropped: a dropped check followed by PASSED reads as the
+# requested check having passed.
+_HONOURS: dict[str, frozenset[str]] = {
+    "bundle": frozenset({"--public-key", "--tsa-ca-bundle"}),
+    "manifest": frozenset({"--public-key", "--dest"}),
+    "sigstore": frozenset({"--capsule-id", "--home", "--backend"}),
+    "redaction": frozenset({"--ca-bundle"}),
+    "capsule": frozenset(
+        {
+            "--ca-bundle",
+            "--tsa-ca-bundle",
+            "--crl-dir",
+            "--crl-strict",
+            "--seal-config",
+            "--ledger-pubkey",
+        }
+    ),
+}
+# CRLs check one chain, so on these paths they count only with that chain's anchors.
+_CRL_ANCHOR: dict[str, str] = {"bundle": "--tsa-ca-bundle", "redaction": "--ca-bundle"}
+_PATH_NOTE: dict[str, tuple[str, str]] = {
+    "redaction": (
+        "--check-redaction",
+        "it reads one report seal and checks its signature, the report it covers and, "
+        "with --ca-bundle, the signer chain. CRLs apply only to that chain.",
+    ),
+    "bundle": (
+        "an Evidence Bundle ZIP",
+        "it has no signer chain check, reads no novaseal.yaml and has one backend, and "
+        "CRLs apply only to the timestamp chain (--tsa-ca-bundle). Pin the signer with "
+        "--public-key.",
+    ),
+    "manifest": (
+        "an export manifest",
+        "it is checked against --public-key and each member's own seal, and reads its "
+        "members from --dest.",
+    ),
+    "sigstore": (
+        "the Sigstore backend",
+        "it reads only the bundle named by --capsule-id and --home, and the capsule's "
+        "signed manifest.",
+    ),
+    "capsule": (
+        "a capsule directory with the local backend",
+        "it is checked against its own .seal/ directory, novaseal.yaml and the CA "
+        "bundles; it reads no --public-key, --dest, --capsule-id or --home.",
+    ),
+}
 
-    It validates no signer chain, consults CRLs only for the TSA chain, reads no
-    ``novaseal.yaml`` and has one backend. A dropped flag followed by PASSED reads as
-    the requested check having passed.
-    """
-    ignored = ["--ca-bundle"] if ca_bundle is not None else []
-    if tsa_ca_bundle is None:
-        ignored += ["--crl-dir"] if crl_dir is not None else []
-        ignored += ["--crl-strict"] if crl_strict else []
-    ignored += ["--seal-config"] if seal_config_flag else []
-    ignored += [f"--backend {escape(visible(backend))}"] if backend != "local" else []
+
+def _verify_path(capsule_dir: Path, backend: str) -> str:
+    """The path ``verify_cmd`` dispatches to, in the same order it tests for them."""
+    if capsule_dir.suffix == ".zip":
+        return "bundle"
+    if capsule_dir.is_file() and _is_export_manifest(capsule_dir):
+        return "manifest"
+    if backend == "sigstore":
+        return "sigstore"
+    return "capsule"
+
+
+def _refuse_unhonoured_flags(
+    kind: str, *, backend: str, given: dict[str, bool]
+) -> None:
+    """Exit 2 for every option the *kind* of check this run takes would not read."""
+    # An unknown backend on a capsule directory keeps its own "Unknown backend" error.
+    given = {**given, "--backend": backend != "local" and kind != "capsule"}
+    honoured = set(_HONOURS[kind])
+    anchor = _CRL_ANCHOR.get(kind)
+    if anchor is not None and given[anchor]:
+        honoured |= {"--crl-dir", "--crl-strict"}
+    ignored = [flag for flag, on in given.items() if on and flag not in honoured]
     if not ignored:
         return
+    noun, why = _PATH_NOTE[kind]
     err_console.print(
-        f"[red]Error:[/red] {', '.join(ignored)} does not apply to an Evidence Bundle ZIP: "
-        "it has no signer chain check, reads no novaseal.yaml and has one backend, and CRLs "
-        "apply only to the timestamp chain (--tsa-ca-bundle). Pin the signer with --public-key.",
+        f"[red]Error:[/red] {escape(', '.join(ignored))} does not apply to "
+        f"{escape(noun)}: {escape(why)} Nothing was checked with it.",
         soft_wrap=True,
     )
     raise typer.Exit(code=2)
@@ -885,7 +950,22 @@ def _verify_capsule_dir(
     special_errors = special_entry_errors(report.special_entries)
     if report.special_entries:
         _print_check("No links or special files in the capsule", False)
-    all_errors = [*result.errors, *report.errors, *tamper_errors, *special_errors]
+    # A sound seal over a capture that stopped part way is still incomplete evidence.
+    incomplete_errors: list[str] = []
+    if report.capture_incomplete:
+        from novafabric._capsule_incomplete import (  # noqa: PLC0415
+            incomplete_capsule_message,
+        )
+
+        incomplete_errors.append(incomplete_capsule_message("marker"))
+        _print_check("Capture finished (the manifest is the final one)", False)
+    all_errors = [
+        *result.errors,
+        *report.errors,
+        *tamper_errors,
+        *special_errors,
+        *incomplete_errors,
+    ]
     if all_errors:
         console.print()
         for err in all_errors:
@@ -908,9 +988,11 @@ def _verify_capsule_dir(
         ledger_field = (
             {} if ledger_pem is None else {"verified_post_seal_attachments": list(attached)}
         )
+        incomplete_field = {"capture_incomplete": True} if report.capture_incomplete else {}
         _emit_json(
             {
                 **ledger_field,
+                **incomplete_field,
                 "capsule": capsule_dir.name,
                 "sealed": True,
                 "valid": overall_ok,
@@ -1606,6 +1688,10 @@ def _verify_evidence_bundle(
     for err in signed.errors:
         console.print(f"    [red]✗[/red] {_archive_text(err)}")
     _print_members(outcome)
+    if outcome.incomplete_captures:
+        _print_check("Capture finished (the manifest is the final one)", False)
+        for line in outcome.incomplete_errors():
+            console.print(f"    [red]✗[/red] {_archive_text(line)}", soft_wrap=True)
     for note in signed.seal_notes:
         console.print(f"  [yellow]![/yellow] {_archive_text(note)}", soft_wrap=True)
     if public_key is not None:
@@ -1655,7 +1741,13 @@ def _bundle_report(
     """The ``--json`` object for a verified bundle: the same facts as the text report."""
     signed = outcome.signatures
     tsa_ok = tsa_check is None or tsa_check[0]
+    incomplete_fields = (
+        {"capture_incomplete": True, "errors": outcome.incomplete_errors()}
+        if outcome.incomplete_captures
+        else {}
+    )
     return {
+        **incomplete_fields,
         "kind": "evidence_bundle",
         "valid": bool(outcome.ok and tsa_ok),
         "bundle_id": outcome.manifest.get("bundle_id"),

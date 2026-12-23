@@ -12,7 +12,15 @@ export default function EuAiActExportPanel() {
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<{
     ok: boolean;
-    records: Array<{ run_id: string; created_at: string; status: string; logging_event_type: string[] }>;
+    records: Array<{
+      run_id: string;
+      created_at?: string;
+      status?: string;
+      logging_event_type?: string[];
+      not_examined?: string[];
+      manifest_error?: string;
+    }>;
+    incomplete_records?: number;
     count: number;
     retention_months: number;
     log_retention_floor_months?: number;
@@ -92,6 +100,16 @@ export default function EuAiActExportPanel() {
             <CopyButton text={JSON.stringify(result, null, 2)} />
           </div>
 
+          {result.incomplete_records != null && result.incomplete_records > 0 && (
+            <div
+              role="alert"
+              className="text-xs text-[var(--color-status-failure)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2"
+            >
+              {result.incomplete_records} record{result.incomplete_records !== 1 ? 's are' : ' is'} incomplete:
+              an event type that is not listed may still have been recorded.
+            </div>
+          )}
+
           {result.records.length > 0 && (
             <div className="overflow-x-auto">
               <table className="w-full text-[10px] font-mono border-collapse">
@@ -109,7 +127,12 @@ export default function EuAiActExportPanel() {
                       <td className="py-1 pr-3 text-[var(--color-text)]">{rec.run_id.slice(0, 24)}</td>
                       <td className="py-1 pr-3 text-[var(--color-text-faint)]">{rec.created_at}</td>
                       <td className="py-1 pr-3 text-[var(--color-text)]">{rec.status}</td>
-                      <td className="py-1 text-[var(--color-text-faint)]">{rec.logging_event_type.join(', ')}</td>
+                      <td className="py-1 text-[var(--color-text-faint)]">
+                        {rec.logging_event_type?.join(', ')}
+                        {[rec.manifest_error, ...(rec.not_examined ?? [])].filter(Boolean).map(note => (
+                          <div key={note} className="text-[var(--color-status-failure)]">{note}</div>
+                        ))}
+                      </td>
                     </tr>
                   ))}
                 </tbody>

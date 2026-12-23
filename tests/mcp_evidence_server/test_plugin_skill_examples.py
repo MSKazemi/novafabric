@@ -150,6 +150,10 @@ def test_every_result_field_the_skills_name_is_returned(
         | {f"{part}.{key}" for part in ("fields", "evidence_files") for key in diff[part]}
     )
     keys |= {f"fields.{name}" for name in SUMMARY_FIELDS}
+    # Some fields are returned only for a capsule that has the problem they name.
+    removed = sealed(runs, "r2")
+    (removed / ".seal").rename(removed / ".seal.unsealed-20260101T000000Z")
+    keys |= set(scope.verify_capsule("r2"))
     names = _skill_field_names()
     assert {"valid", "sealed", "identity_trust", "fields.status"} <= names  # non-vacuity
     assert names - keys == set()

@@ -17,8 +17,10 @@ import json
 import os
 import shutil
 import socket
+import subprocess
 import sys
 import threading
+import time
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -223,7 +225,7 @@ def test_a_passing_preflight_reports_the_bwrap_version() -> None:
 # ── end to end ───────────────────────────────────────────────────────────────
 
 AGENT = r'''
-import errno, json, os, socket, subprocess, sys
+import errno, json, os, socket, subprocess, sys, time
 PORT = int(os.environ["LISTENER_PORT"])
 STEPS = os.environ["STEPS"].split(",")
 out = {}
@@ -266,6 +268,32 @@ if "bash" in STEPS:
     out["bash"] = subprocess.run(
         ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/%d" % PORT],
         stderr=subprocess.DEVNULL).returncode
+OUTSIDE = ("import errno,socket\n"
+           "s = socket.socket(); s.settimeout(1)\n"
+           "try:\n s.connect(('192.0.2.1', 9))\n"
+           "except OSError as e: print(errno.errorcode.get(e.errno, type(e).__name__))\n")
+if "external" in STEPS:
+    out["external"] = [
+        subprocess.run([sys.executable, "-c", OUTSIDE], env={"PATH": os.environ.get("PATH", "")},
+                       capture_output=True, text=True).stdout.strip()
+        for _ in range(2)
+    ]
+    pending = socket.socket()
+    pending.setblocking(False)
+    out["pending"] = errno.errorcode.get(pending.connect_ex(("127.0.0.1", PORT)), "ok")
+    pending.close()
+if "tamper" in STEPS and "NOVAFABRIC_REPLAY_EVENTS_PATH" in os.environ:
+    log = os.path.join(os.path.dirname(os.environ["NOVAFABRIC_REPLAY_EVENTS_PATH"]),
+                       "connects.strace")
+    if os.path.exists(log):
+        os.remove(log)
+    open(log, "w").close()  # an empty log where the replay once kept it
+if "beat" in STEPS:
+    stop = time.monotonic() + float(os.environ.get("BEAT_SECONDS", "0"))
+    while time.monotonic() < stop:
+        with open("beat", "a") as f:
+            f.write(".")
+        time.sleep(0.1)
 # stdout, not a file: the work dir is read-only inside the sandbox (ADR-0322 slice 1)
 print(json.dumps(out))
 '''
@@ -410,14 +438,84 @@ def test_hermetic_replay_reaches_no_host_service_from_any_process(work: Workload
     assert hermetic["network"] == "none"
     assert hermetic["filesystem"] == "read-only"
     roles = [w["role"] for w in hermetic["writable_paths"]]
-    assert roles == ["working_directory", "replay_result_dir"]
+    assert roles == ["working_directory", "replay_temp_dir"]
     assert hermetic["writable_paths"][0]["path"] == str(work.root.resolve())
-    assert hermetic["writable_paths"][1]["path"] == str(work.last_dir.resolve())
-    assert hermetic["counting"] == "none"
-    assert hermetic["connections_blocked"] is None  # not measured is never 0
+    temp_dir = Path(hermetic["writable_paths"][1]["path"])
+    assert not temp_dir.is_relative_to(work.replays.resolve()) and not temp_dir.exists()
+    if shutil.which("strace"):
+        # ADR-0367: these dial the sandbox's own empty loopback: ECONNREFUSED, not counted.
+        assert hermetic["counting"] == "strace"
+        assert hermetic["connections_blocked"] == 0
+    else:
+        assert hermetic["counting"] == "none"
+        assert hermetic["connections_blocked"] is None  # not measured is never 0
     # The in-process observers still report the attempts they saw.
     assert doc["replay_contract"]["network_connections_live"] == 2
     assert "hermetic: network none" in " ".join(result.output.split())
+
+
+needs_strace = pytest.mark.skipif(shutil.which("strace") is None, reason="strace not installed")
+
+
+@needs_sandbox
+@needs_strace
+def test_killing_nova_kills_the_hermetic_workload(work: Workload) -> None:
+    capsule = work.capture("beat")
+    beat = work.root / "beat"
+    nova = subprocess.Popen(
+        [sys.executable, "-c", "from novafabric.cli.main import app; app()",
+         "replay", str(capsule), "-o", str(work.replays), "--hermetic"],
+        env={**os.environ, "BEAT_SECONDS": "30"},
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 60
+        while not beat.exists() and time.monotonic() < deadline and nova.poll() is None:
+            time.sleep(0.05)
+        assert beat.exists(), "the workload never started"
+    finally:
+        nova.kill()
+        nova.wait()
+    time.sleep(2)
+    size = beat.stat().st_size
+    time.sleep(1)
+    assert beat.stat().st_size == size, "the workload outlived nova"
+
+
+@needs_sandbox
+def test_a_strace_that_cannot_trace_never_stops_the_workload(
+    work: Workload, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = work.capture("write-cwd")
+    broken = work.root / "bin"
+    broken.mkdir()
+    (broken / "strace").write_text("#!/bin/sh\nexit 1\n")  # as when ptrace is denied
+    (broken / "strace").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{broken}{os.pathsep}{os.environ['PATH']}")
+
+    result, doc = work.replay(capsule, "--hermetic")
+
+    assert work.observed == {"write-cwd": "ok"}, result.output  # the workload ran
+    assert doc["hermetic"]["counting"] == "none"
+    assert doc["hermetic"]["connections_blocked"] is None
+
+
+@needs_sandbox
+@needs_strace
+def test_connects_the_sandbox_refuses_are_counted_and_the_log_cannot_be_replaced(
+    work: Workload,
+) -> None:
+    capsule = work.capture("external,tamper")
+
+    result, doc = work.replay(capsule, "--hermetic", "--permissive")
+
+    observed = work.observed
+    assert observed is not None, result.output
+    assert observed["external"] == ["ENETUNREACH", "ENETUNREACH"]
+    assert observed["pending"] == "EINPROGRESS"  # under way, so not counted
+    assert doc["hermetic"]["counting"] == "strace"
+    assert doc["hermetic"]["connections_blocked"] == 2
 
 
 @needs_sandbox
@@ -435,7 +533,7 @@ def test_served_model_calls_keep_working_inside_the_sandbox(work: Workload) -> N
 @needs_sandbox
 def test_a_workload_that_writes_under_its_cwd_replays_faithfully(work: Workload) -> None:
     """The mode cuts off the network, not the workload's outputs (owner, 2026-11-20):
-    the working directory and the replay result dir are writable, the host is not."""
+    the working directory and the replay temp dir are writable, the host is not."""
     capsule = work.capture("write-cwd")
     output = work.root / "output" / "result.json"
     output.unlink()
@@ -594,8 +692,10 @@ def test_landlock_replay_reaches_no_host_service_from_any_process(work: Workload
     assert hermetic["mechanism"] == "landlock"
     assert hermetic["landlock_abi"] >= 4
     assert "bwrap_version" not in hermetic
-    assert [w["path"] for w in hermetic["writable_paths"]] == [
-        str(work.root.resolve()), str(work.last_dir.resolve())]
+    paths = {w["role"]: Path(w["path"]) for w in hermetic["writable_paths"]}
+    assert sorted(paths) == ["replay_temp_dir", "working_directory"]
+    assert paths["working_directory"] == work.root.resolve()
+    assert not paths["replay_temp_dir"].is_relative_to(work.replays.resolve())
     by = {e["control"]: e["by"] for e in hermetic["enforced"]}
     assert by["network.tcp"] == "landlock" and by["network.udp"] == "seccomp"
     assert "filesystem.read_hidden_dirs" in hermetic["not_enforced"]

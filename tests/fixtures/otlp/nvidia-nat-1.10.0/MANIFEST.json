@@ -9,6 +9,7 @@
   }
  },
  "sha256": {
+  "guardrails.pb": "sha256:978161a033420c870dbf15597a280c3b939fee09030ec41a92fd11399e34dc1e",
   "workflow.pb": "sha256:5a65f78708af37347fb59ed529ef21bd818944e6cb913c4f500d7d9e2cc45d09"
  }
 }

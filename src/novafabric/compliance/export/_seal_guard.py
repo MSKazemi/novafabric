@@ -58,9 +58,10 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
-from novafabric._capsule_fs import CapsuleEntryError, copy_capsule_tree, read_capsule_file
+from novafabric._capsule_fs import CapsuleEntryError, copy_capsule_tree, open_capsule_file
+from novafabric._capsule_incomplete import holds_unredacted_streams, unredacted_capsule_message
 from novafabric.trust.ledger._anchor import anchor_outputs_outside_seal
 from novafabric.trust.novaseal.capsule_verify import (
     FILES_NOT_COVERED,
@@ -76,6 +77,9 @@ from novafabric.trust.novaseal.capsule_verify import (
 
 from .models import CompletenessSummaryEntry
 from .provenance import CAPSULE_REF_FILES, EvidenceSource
+
+if TYPE_CHECKING:
+    from novafabric.trust.novaseal.removed_seal import ConfiguredLog
 
 
 class CapsuleSealInvalidError(ValueError):
@@ -95,6 +99,30 @@ class CapsuleSealInvalidError(ValueError):
             f"(reason: {reason}); refusing to export evidence from it — "
             f"run `nova verify {capsule_dir}` to list the problem. The capsule's files "
             "stay readable in that directory."
+        )
+
+
+class CapsuleUnredactedError(CapsuleSealInvalidError):
+    """The capture stopped before finalize redacted the streams: nothing is exported from it.
+
+    A subclass, so every route that turns :class:`CapsuleSealInvalidError` into a refusal
+    does the same here. ``nova doctor --recover`` redacts the streams; then the capsule can
+    be read (it stays incomplete and unsealed).
+    """
+
+    def __init__(self, capsule_dir: Path) -> None:
+        ValueError.__init__(
+            self,
+            f"{capsule_dir}: {unredacted_capsule_message('this export')} "
+            "The capsule's files stay readable in that directory, to their owner.",
+        )
+        self.capsule_dir = capsule_dir
+        self.reason = "unredacted"
+
+    def client_text(self, *, tail: str) -> str:
+        """The one-line refusal an HTTP route returns: names the capsule, never its path."""
+        return (
+            f"capsule {self.capsule_dir.name}: its capture stopped before it was redacted; {tail}"
         )
 
 
@@ -168,6 +196,7 @@ def _verdict(
     capsule_dir: Path,
     must_cover: Sequence[str] = (),
     profile_loader: Callable[[], Any] | None = None,
+    run_log: ConfiguredLog | None = None,
 ) -> SealVerdict:
     verdict = capsule_seal_verdict(
         capsule_dir, must_cover=must_cover, profile_loader=profile_loader or _load_profile
@@ -180,7 +209,9 @@ def _verdict(
         unexplained_seal_finding,
     )
 
-    finding = unexplained_seal_finding(capsule_dir) or removed_seal_finding_here(capsule_dir)
+    finding = unexplained_seal_finding(capsule_dir) or removed_seal_finding_here(
+        capsule_dir, run_log
+    )
     return verdict if finding is None else SealVerdict("invalid", "seal_removed", finding)
 
 
@@ -189,9 +220,10 @@ def seal_verdict(
     must_cover: Sequence[str] = (),
     *,
     profile_loader: Callable[[], Any] | None = None,
+    run_log: ConfiguredLog | None = None,
 ) -> SealVerdict:
     """The verdict every export acts on, for a caller that words its own refusal."""
-    return _verdict(capsule_dir, must_cover, profile_loader)
+    return _verdict(capsule_dir, must_cover, profile_loader, run_log)
 
 
 def broken_seal(capsule_dir: Path) -> ReportSeal:
@@ -215,6 +247,8 @@ def seal_is_valid_or_refuse(
     instead of answering ``False``. A seal that verifies but does not name every *must_cover*
     file answers ``False``: it exists, so it is not refused.
     """
+    if holds_unredacted_streams(capsule_dir):
+        raise CapsuleUnredactedError(capsule_dir)
     verdict = _verdict(capsule_dir, must_cover)
     if verdict.coverage == "invalid":
         raise CapsuleSealInvalidError(capsule_dir, verdict.reason)
@@ -266,16 +300,19 @@ def files_outside_seal(capsule_dir: Path) -> tuple[ExcludedFile, ...]:
     file is not among the exports' concern here: the gate has refused it already.
     """
     return tuple(
-        ExcludedFile(
-            name,
-            "sha256:"
-            + hashlib.sha256(
-                read_capsule_file(capsule_dir, name, operation=_OPERATION)
-            ).hexdigest(),
-        )
+        ExcludedFile(name, _streamed_digest(capsule_dir, name))
         for name in uncovered_files(capsule_dir)
         if (capsule_dir / name).is_file()
     )
+
+
+def _streamed_digest(capsule_dir: Path, name: str) -> str:
+    """``sha256:<hex>`` of capsule file *name*, never held whole: it may be any size."""
+    digest = hashlib.sha256()
+    with open_capsule_file(capsule_dir, name, operation=_OPERATION) as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return "sha256:" + digest.hexdigest()
 
 
 def note_seal_limits(capsule_dir: Path, excluded: Sequence[ExcludedFile], *, run: str) -> None:

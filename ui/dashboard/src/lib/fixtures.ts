@@ -72,9 +72,9 @@ export interface DiffReport {
       changed: number;
       added: number;
       removed: number;
-      pairs: Array<{ index: number; a_call_id: string; b_call_id: string; changes: Array<{ field: string; before: string; after: string; severity: string }> }>;
+      pairs: Array<{ index: number; a_call_id: string; b_call_id: string; changes: Array<{ field: string; before: string; after: string; severity: string }>; not_compared?: string }>;
     };
-    tool_calls: { aligned: number; changed?: number; added?: number; removed?: number; pairs: Array<{ tool_name?: string; tool_call_id_a?: string; tool_call_id_b?: string; changed?: boolean; added?: boolean; removed?: boolean; result_changed?: boolean; mutation_class?: string }> };
+    tool_calls: { aligned: number; changed?: number; added?: number; removed?: number; pairs: Array<{ tool_name?: string; tool_call_id_a?: string; tool_call_id_b?: string; changed?: boolean; added?: boolean; removed?: boolean; result_changed?: boolean; mutation_class?: string; content_not_comparable?: string }> };
     outputs: { changes: Array<{ path: string; before_hash: string | null; after_hash: string | null; severity?: string }> };
   };
 }

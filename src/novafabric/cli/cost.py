@@ -165,6 +165,10 @@ def cost_estimate_cmd(
       nova cost estimate ~/.novafabric/capsules/<run_id>
       nova cost estimate ./capsule --pricing-catalog ./pricing.yaml --format json
     """
+    from novafabric._capsule_incomplete import (  # noqa: PLC0415
+        is_unfinished_capture,
+        unredacted_capsule_message,
+    )
     from novafabric.cost.pricing_catalog import (  # noqa: PLC0415 — keep CLI import light
         PricingCatalogError,
         charge_gaps,
@@ -187,6 +191,9 @@ def cost_estimate_cmd(
             raise SystemExit(1) from None
     if not capsule_dir.is_dir():
         typer.echo(f"Error: capsule directory not found: {capsule_dir}", err=True)
+        raise SystemExit(1)
+    if is_unfinished_capture(capsule_dir):
+        typer.echo(f"Error: {unredacted_capsule_message('nova cost estimate')}", err=True)
         raise SystemExit(1)
     if pricing_catalog is not None:
         try:

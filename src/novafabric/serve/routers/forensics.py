@@ -33,7 +33,7 @@ silent drop.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -164,18 +164,22 @@ def build_forensics_router(
     *,
     capsule_dir: Path,
     resolve_capsule: Callable[[str, Path], Path],
+    hold_run: Callable[[Path, Request], Awaitable[None]] | None = None,
 ) -> APIRouter:
     """Router for ``GET /api/runs/{run_id}/forensics-timeline``.
 
     *resolve_capsule* is injected rather than imported so this module does
     not depend on ``serve.app`` (which imports this one) — the same pattern
-    ``trust_surfaces.py`` uses.
+    ``trust_surfaces.py`` uses. *hold_run* refuses a run over the server's read
+    limits before its record files are loaded.
     """
     router = APIRouter(dependencies=[Depends(verify_token)], tags=["forensics"])
 
     @router.get("/api/runs/{run_id}/forensics-timeline")
     async def get_forensics_timeline(run_id: str, request: Request) -> Response:
         cdir = resolve_capsule(run_id, capsule_dir)
+        if hold_run is not None:
+            await hold_run(cdir, request)
         manifest = load_capsule_manifest(cdir)
         records, gaps = _collect_evidence(run_id, cdir, manifest)
         timeline = merge_timeline(run_id, records, gaps=gaps)

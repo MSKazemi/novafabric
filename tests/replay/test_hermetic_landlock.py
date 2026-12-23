@@ -217,6 +217,7 @@ def test_the_result_block_names_what_landlock_enforces_and_what_it_does_not() ->
     assert enforced["filesystem.write"] == "landlock"
     assert enforced["processes.signal"] == "landlock"
     assert set(block["not_enforced"]) == {"filesystem.read_hidden_dirs",
+                                          "filesystem.metadata",
                                           "processes.lifetime"}
     assert block["counting"] == "none"
     assert block["connections_blocked"] is None  # not measured is never 0
@@ -581,3 +582,23 @@ def test_the_self_test_reports_not_enforced_when_nothing_is_confined(tmp_path: P
     assert results["network.tcp"].startswith("NOT ENFORCED")  # refused, not EACCES
     assert results["dev.null"] == "enforced"
     assert (tmp_path / "probe").read_text() == "x"
+
+
+@needs_landlock
+def test_landlock_does_not_stop_metadata_changes_outside_the_writable_set(
+    tmp_path: Path,
+) -> None:
+    """Why ``filesystem.metadata`` is in ``not_enforced``, and why the server needs bwrap."""
+    writable = tmp_path / "writable"
+    writable.mkdir()
+    outside = tmp_path / "outside"
+    outside.write_text("x")
+    outside.chmod(0o600)
+    sandbox = landlock_preflight()
+    cmd = sandbox.wrap(
+        [sys.executable, "-I", "-c", f"import os; os.chmod({str(outside)!r}, 0o640)"],
+        writable=[writable], cwd=writable,
+    )
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
+    assert proc.returncode == 0, proc.stderr
+    assert outside.stat().st_mode & 0o777 == 0o640

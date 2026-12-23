@@ -12,7 +12,7 @@
 ## Why
 
 A release is published by four tag-triggered workflows (GitHub Release, PyPI, container
-image, Helm chart). Each sits behind one reusable job, `require-green-ci.yml`. It used to ask a
+image, Helm chart). Each sits behind one reusable workflow, `require-green-ci.yml`. It used to ask a
 single question: *did `ci.yml` succeed on this exact commit?* That closed the v0.106.0 hole
 (a release published over a red CI), but it answered only that question.
 

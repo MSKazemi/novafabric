@@ -35,6 +35,8 @@ def make_test_capsule(tmp_path: Path) -> Path:
     """
     capsule_dir = tmp_path / "capsules" / "test-run-001"
     capsule_dir.mkdir(parents=True)
+    # A manifest: a capsule with records and none was stopped before its streams were redacted.
+    (capsule_dir / "capsule.yaml").write_text("run_id: test-run-001\n", encoding="utf-8")
     (capsule_dir / "model-calls.jsonl").write_text(
         json.dumps({"model": "gpt-4", "run_id": "test-run-001"}) + "\n",
         encoding="utf-8",

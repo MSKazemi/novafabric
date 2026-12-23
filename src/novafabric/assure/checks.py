@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from abc import ABC, abstractmethod
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -424,19 +425,28 @@ class LLM05Check(BaseCheck):
             )
         if unreadable:
             return self._skip_unreadable("tool-calls.jsonl", unreadable)
+        ids = [
+            r["tool_call_id"]
+            for r in records
+            if isinstance(r.get("tool_call_id"), str) and r["tool_call_id"]
+        ]
         # A tool_call_id is unique within a capsule, so a repeated one is one call.
-        captured = len(
-            {
-                r["tool_call_id"]
-                for r in records
-                if isinstance(r.get("tool_call_id"), str) and r["tool_call_id"]
-            }
-        )
+        captured = len(set(ids))
         if captured < tool_count:
             return self._fail(
                 f"tool-calls.jsonl holds records for {captured} distinct tool call id(s) but"
                 f" the manifest records tool_call_count={tool_count}",
                 {"tool_call_count": tool_count, "missing": "tool-calls.jsonl"},
+            )
+        # Enough distinct ids is not enough: two records under one id contradict
+        # the uniqueness the count relies on, and no writer here produces them.
+        repeated = sum(1 for n in Counter(ids).values() if n > 1)
+        if repeated:
+            return self._fail(
+                f"tool-calls.jsonl records {repeated} tool_call_id(s) more than once; an id"
+                " is unique within a capsule, so the records cannot be matched to"
+                " tool_call_count",
+                {"tool_call_count": tool_count, "repeated_tool_call_ids": repeated},
             )
         return self._pass(
             f"Tool call outputs captured in tool-calls.jsonl ({tool_count} calls)",

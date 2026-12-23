@@ -64,7 +64,7 @@ SPAN_KIND_TO_OPERATION: Final[dict[str, str]] = {
     "RETRIEVER": "embeddings",
     "EMBEDDING": "embeddings",
     "RERANKER": "embeddings",
-    # Not a model call: the ingest counts the span and records nothing for it.
+    # Not a model call: the ingest records it only when it does not show a pass.
     "GUARDRAIL": "guardrail",
     "EVALUATOR": "chat",
 }
@@ -112,6 +112,18 @@ _INVOCATION_PARAM_MAP: Final[dict[str, str]] = {
 
 _INVOCATION_PARAMS_KEY: Final[str] = "llm.invocation_parameters"
 
+#: NeMo Agent Toolkit's own span kind (``nvidia-nat-core`` 1.10.0,
+#: ``nat/observability/exporter/span_exporter.py``). It exports functions,
+#: workflows and tasks all as OpenInference ``CHAIN``
+#: (``nat/plugins/opentelemetry/span_converter.py``), so only this tells them
+#: apart. A deployment that renames the ``nat.`` prefix (``NAT_SPAN_PREFIX``) is
+#: not recognised and keeps the plain ``CHAIN`` mapping.
+AGENT_TOOLKIT_KIND_KEY: Final[str] = "nat.span.kind"
+
+#: The function name the toolkit gives the workflow's entry function
+#: (``nat/builder/component_utils.py:WORKFLOW_COMPONENT_NAME``).
+_WORKFLOW_FUNCTION: Final[str] = "<workflow>"
+
 
 def is_openinference_span(attrs: dict[str, Any]) -> bool:
     """True if *attrs* looks like an OpenInference span.
@@ -152,6 +164,40 @@ def _lift_invocation_parameters(
             out[target] = params[source]
 
 
+def is_workflow_function(attrs: dict[str, Any]) -> bool:
+    """True for the toolkit's span of the workflow entry function.
+
+    It is the workflow itself, not a tool, and its name is a placeholder, so it
+    does not name the agent.
+    """
+    return (
+        attrs.get(AGENT_TOOLKIT_KIND_KEY) == "FUNCTION"
+        and attrs.get("nat.function.name") == _WORKFLOW_FUNCTION
+    )
+
+
+def _translate_agent_toolkit(attrs: dict[str, Any], out: dict[str, Any]) -> None:
+    """Express the toolkit's function and workflow ``CHAIN`` spans.
+
+    A function is what a toolkit agent calls as a tool, and the toolkit's own
+    trajectory export records each one, the workflow function aside, as a tool
+    call (``nat/utils/atif_converter.py:_record_observed_invocation``). Task and
+    custom spans keep the ``CHAIN`` mapping.
+    """
+    kind = attrs.get(AGENT_TOOLKIT_KIND_KEY)
+    if kind == "FUNCTION" and not is_workflow_function(attrs):
+        out["gen_ai.operation.name"] = "execute_tool"
+        name = attrs.get("nat.function.name")
+        # "unknown" is what the toolkit writes when it has no function: the
+        # span name then names the call.
+        if isinstance(name, str) and name and name != "unknown":
+            out.setdefault("gen_ai.tool.name", name)
+    elif kind == "WORKFLOW":
+        name = attrs.get("nat.subspan.name")
+        if isinstance(name, str) and name:
+            out.setdefault("gen_ai.agent.name", name)
+
+
 def translate_attributes(attrs: dict[str, Any]) -> dict[str, Any]:
     """Return *attrs* with OpenInference keys expressed as ``gen_ai.*``.
 
@@ -167,7 +213,10 @@ def translate_attributes(attrs: dict[str, Any]) -> dict[str, Any]:
 
     kind = attrs.get(SPAN_KIND_KEY)
     if isinstance(kind, str):
-        operation = SPAN_KIND_TO_OPERATION.get(kind.strip().upper())
+        kind = kind.strip().upper()
+        if kind == "CHAIN" and "gen_ai.operation.name" not in attrs:
+            _translate_agent_toolkit(attrs, out)
+        operation = SPAN_KIND_TO_OPERATION.get(kind)
         if operation and "gen_ai.operation.name" not in out:
             out["gen_ai.operation.name"] = operation
 

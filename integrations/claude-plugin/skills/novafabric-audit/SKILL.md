@@ -23,9 +23,9 @@ Claude Code names them `mcp__<server name>__<tool>`, for example
 | Tool | Arguments | Use it to |
 |---|---|---|
 | `list_capsules` | `root`, `cursor`, `limit` | find capsules; `sealed` only means a seal is present |
-| `get_capsule_summary` | `capsule`, `root` | read allowlisted manifest fields; it does **not** check the seal |
-| `diff_capsules` | `capsule_a`, `capsule_b`, `root_a`, `root_b` | compare two manifests' claims (fields, evidence file names, digest changes); checks no seal |
-| `get_capsule_lineage` | `capsule`, `root`, `cursor`, `limit` | read the capsule's own lineage edges and run links (structure only); checks no seal |
+| `get_capsule_summary` | `capsule`, `root` | read allowlisted manifest fields; it does **not** verify the seal |
+| `diff_capsules` | `capsule_a`, `capsule_b`, `root_a`, `root_b` | compare two manifests' claims (fields, evidence file names, digest changes); verifies no seal |
+| `get_capsule_lineage` | `capsule`, `root`, `cursor`, `limit` | read the capsule's own lineage edges and run links (structure only); verifies no seal |
 | `verify_capsule` | `capsule`, `root` | check the seal offline; only `valid: true` means it checked out |
 
 `capsule` is the directory name exactly as `list_capsules` returned it. Without the MCP
@@ -48,13 +48,27 @@ check tell the user it may notify whatever their event or alert settings point a
   line, host names or absolute paths. The server withholds them (`withheld_fields`); do not
   look for them in the capsule files either.
 - `diff_capsules` compares what two manifests claim: summary fields, and which evidence files
-  are on one side only or have a different digest. It opens no evidence file and checks no seal,
+  are on one side only or have a different digest. It opens no evidence file and verifies no seal,
   so call `verify_capsule` on both sides before relying on a difference or a match.
 - `get_capsule_lineage` shows only the lineage recorded inside the capsule, never the registry's
   cross-run lineage, and leaves out free-form blocks and any value not of its field's form,
   naming each in `withheld_edge_fields`.
 - There is no MCP tool for cross-run lineage, replay, export or a content-level diff. Say "unsupported
   here" instead of approximating one with another tool.
+
+## Flags that lower what you may say
+
+A newer server returns these; an older one omits them, which says nothing either way.
+
+- `capture_incomplete: true` or `capture_tampered: true`: the record is not complete or not
+  trustworthy. Say so first. Do not report a `fields.status: success` as the run having succeeded.
+- `tampered: true`: the seal was removed and no record explains it. Say that first; do not
+  describe the capsule as merely unsealed.
+- `seal_check` from `get_capsule_lineage`: only `seal_check: match` says the edges are the sealed
+  ones. With modified, missing, not_covered, seal_invalid or seal_removed no edges come back: report that, not
+  "no lineage".
+- `not_covered_by_seal` from `verify_capsule`: files it names were added after sealing, even
+  when `valid: true`.
 
 ## Procedure
 

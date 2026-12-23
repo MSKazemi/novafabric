@@ -24,12 +24,17 @@ from pathlib import Path
 from typing import Any
 
 from novafabric._capsule_fs import CapsuleRequiredFileError, read_required_capsule_member
+from novafabric._capsule_incomplete import is_unfinished_capture, unredacted_capsule_message
 from novafabric._capsule_manifest import (
     MANIFEST_NAMES,
     CapsuleManifestError,
     read_capsule_manifest,
 )
-from novafabric.agent_graph.errors import CapsuleNotFoundError, GraphSourceUnreadableError
+from novafabric.agent_graph.errors import (
+    AgentGraphError,
+    CapsuleNotFoundError,
+    GraphSourceUnreadableError,
+)
 from novafabric.agent_graph.model import (
     NODE_STATUS_VALUES,
     ROOT_NODE_ID,
@@ -192,6 +197,9 @@ def build_agent_graph(capsule_dir: Path) -> AgentExecutionGraph:
         raise CapsuleNotFoundError(
             f"not a Run Capsule directory (no manifest or record files): {capsule_dir}"
         )
+
+    if is_unfinished_capture(capsule_dir):
+        raise AgentGraphError(unredacted_capsule_message("nova graph agent"))
 
     nodes: dict[str, GraphNode] = {}
     raw_parent: dict[str, str | None] = {}

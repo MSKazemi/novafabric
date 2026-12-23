@@ -4155,7 +4155,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     "color": "ver",
     "d": "M486 180 V198 H891 V182",
     "id": "ea4",
-    "label": "unbound key, or declared workspace matches",
+    "label": "unbound key, or an open route",
     "lx": 600,
     "ly": 213,
     "style": "wire"
@@ -4265,9 +4265,9 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     "h": 104,
     "id": "a2",
     "lines": [
-     "opt-in; bound keys only",
      "bound workspace exists?",
-     "declared = binding?"
+     "declared = binding?",
+     "route open to bound keys?"
     ],
     "mono": false,
     "style": "card",
@@ -4283,7 +4283,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     "lines": [
      "workspace_binding_invalid",
      "workspace_binding_mismatch",
-     "audit ≤ 1 per 60 s per key"
+     "workspace_binding_org_scope"
     ],
     "mono": false,
     "style": "warn",
@@ -4474,9 +4474,9 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
      390,
      78
     ],
-    "caption": "With enforcement on, a bound key whose workspace does not exist, or that names another workspace, gets 403 and an audit entry.",
+    "caption": "With enforcement on, a bound key is refused (403, audited) for a missing or other workspace, or a closed route.",
     "color": "warn",
-    "detail": "<p>The declared workspace comes from the <code>X-NovaFabric-Workspace</code> header or the <code>workspace</code> query parameter. An unreadable workspace store fails closed. Refusals are audited as <code>api_key.binding_refused</code>, at most once per (subject, reason, requested) per 60 s.</p>",
+    "detail": "<p>The declared workspace comes from the <code>X-NovaFabric-Workspace</code> header or the <code>workspace</code> query parameter. An unreadable workspace store fails closed. Refusals are audited as <code>api_key.binding_refused</code>, at most once per (subject, reason, requested, operation) per 60 s.</p>",
     "edges": [
      "ea2",
      "ea3"
@@ -4486,17 +4486,17 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
      "a2",
      "a3"
     ],
-    "ref": "server/key_binding.py:enforce_key_binding · _audit_refusal",
-    "unreleased": false
+    "ref": "server/key_binding.py:enforce_key_binding · ROUTE_BINDING",
+    "unreleased": true
    },
    {
     "badge": [
      826,
      78
     ],
-    "caption": "Unbound keys, non-key credentials and matching requests go on to the route's role check.",
+    "caption": "Unbound keys, non-key credentials and requests a bound key may make go on to the role check.",
     "color": "ver",
-    "detail": "<p>Binding scopes what a key may <em>name</em>; it does not narrow list results. The capsule store is not partitioned by workspace (ADR-0178).</p>",
+    "detail": "<p>Capsules, assets, lineage, evidence, seals and replays record no workspace (ADR-0178), so a bound key is refused those routes; it can still upload a capsule. A route with no decision is refused.</p>",
     "edges": [
      "ea4"
     ],
@@ -4504,8 +4504,8 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     "nodes": [
      "a4"
     ],
-    "ref": "server/routes/capsules.py:require_role",
-    "unreleased": false
+    "ref": "server/key_binding.py:ROUTE_BINDING",
+    "unreleased": true
    },
    {
     "badge": [

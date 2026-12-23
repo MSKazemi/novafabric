@@ -791,7 +791,14 @@ class SafetyCaseCompiler:
 
         path = capsule_dir / ".seal" / "manifest.dsse"
         if not path.is_file():
-            return None
+            if not self._seal_broken:
+                return None
+            # A removed seal is contested, not a claim nobody has evidence for yet.
+            return _Resolved(
+                None,
+                BackingState.CONTESTED,
+                contest_reason="The capsule's seal does not verify.",
+            )
         ev = Evidence(
             id=self._next_evidence_id("seal"),
             evidence_kind=EvidenceKind.SEAL,

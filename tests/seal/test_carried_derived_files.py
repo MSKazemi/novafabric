@@ -19,6 +19,7 @@ from _sealed_capsule import seal_home, sealed_capsule
 from assurance_challenge import corpus
 from typer.testing import CliRunner
 
+from novafabric.capture.secrets import scan_text_rule_ids
 from novafabric.cli.main import app
 from novafabric.evidence.bundle_verify import verify_bundle_archive
 from novafabric.evidence.signing import generate_keypair
@@ -374,3 +375,97 @@ def test_a_generated_system_card_is_carried(tmp_path: Path) -> None:
     assert done.exit_code == 0, done.output
     with zipfile.ZipFile(out) as zf:
         assert zf.read(f"derived/{CARD}") == (capsule / CARD).read_bytes()
+
+
+# A signature is random base64, so now and then a stretch of it between ``+`` and ``/`` has
+# the length and alphabet of a key that no prefix marks. These are built to hold one.
+_KEY_SHAPED = {
+    "mistral-api-key": "Ab3dEf" + "5hIj7lMn9pQr2tUv4xYz6BcD8f",
+    "cohere-api-key": "Ab3dEf" + "5hIj7lMn9pQr2tUv4xYz6BcD8fGh1jKl0n",
+    "together-api-key": "0a1b2c3d4e5f6789" * 4,
+}
+_RUN = _KEY_SHAPED["mistral-api-key"]
+
+
+def _signature(holding: str) -> str:
+    """64 bytes, the length of an ed25519 signature, as base64 with *holding* between + and /."""
+    signature = f"+{holding}/".ljust(85, "x") + "A=="
+    assert base64.b64encode(base64.b64decode(signature, validate=True)).decode() == signature
+    return signature
+
+
+def _signed(sig: str, *, statement: object = None, keyid: str = "sha256:k", **more: object) -> str:
+    """A DSSE envelope written as ``nova export-system-card`` writes one."""
+    payload = _b64(json.dumps(statement or {"_type": "Statement"}).encode())
+    envelope = {
+        "payloadType": "application/vnd.in-toto+json",
+        "payload": payload,
+        "signatures": [{"keyid": keyid, "sig": sig}],
+        **more,
+    }
+    return json.dumps(envelope, indent=2, sort_keys=True)
+
+
+@pytest.mark.parametrize("rule", _KEY_SHAPED)
+def test_a_signature_holding_a_key_shaped_run_is_carried(tmp_path: Path, rule: str) -> None:
+    signature = _signature(_KEY_SHAPED[rule])
+    assert scan_text_rule_ids(signature) == [rule], "the case no longer holds what it is for"
+    capsule, key = _capsule(tmp_path, {CARD: _signed(signature)})
+    out = tmp_path / "bundle.zip"
+
+    done = _invoke_export(capsule, key, out, "--include-derived")
+
+    assert done.exit_code == 0, done.output
+    with zipfile.ZipFile(out) as zf:
+        assert zf.read(f"derived/{CARD}") == (capsule / CARD).read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("content", "rule"),
+    [
+        pytest.param(
+            _signed(_signature("AKIAIOSFODNN7EXAMPLE")), "aws-access-key-id",
+            id="prefixed-key-shaped-like-a-signature",
+        ),
+        pytest.param(
+            _signed(_signature(f"{_RUN}/AKIAIOSFODNN7EXAMPLE")), "aws-access-key-id",
+            id="prefixed-key-beside-a-key-shaped-run",
+        ),
+        pytest.param(_signed(f"+{_RUN}/"), "mistral-api-key", id="not-a-signature-length"),
+        pytest.param(
+            _signed(_signature(_RUN), keyid=_RUN), "mistral-api-key", id="another-field"
+        ),
+        pytest.param(
+            _signed(_signature(_RUN), note=_signature(_RUN)), "mistral-api-key",
+            id="the-signature-copied-elsewhere",
+        ),
+        pytest.param(
+            _signed(_signature("x"), note=_signature(_RUN)), "mistral-api-key",
+            id="signature-shaped-value-in-another-field",
+        ),
+        pytest.param(
+            _signed(_signature(_RUN), statement={"k": _RUN}), "mistral-api-key",
+            id="decoded-payload",
+        ),
+        pytest.param(
+            json.dumps({"signatures": [{"sig": _signature(_RUN)}]}), "mistral-api-key",
+            id="no-envelope",
+        ),
+        pytest.param(
+            json.dumps({"k": _signed(_signature(_RUN))}), "mistral-api-key",
+            id="envelope-inside-a-string",
+        ),
+    ],
+)
+def test_the_signature_exemption_reaches_nothing_else(
+    tmp_path: Path, content: str, rule: str
+) -> None:
+    capsule, key = _capsule(tmp_path, {CARD: content})
+    out = tmp_path / "bundle.zip"
+
+    done = _invoke_export(capsule, key, out, "--include-derived")
+
+    assert done.exit_code == 1, done.output
+    said_on_one_line = " ".join(done.output.split())  # the refusal wraps at the console width
+    assert CARD in said_on_one_line and rule in said_on_one_line, done.output
+    assert not out.exists()

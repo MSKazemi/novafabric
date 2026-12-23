@@ -171,13 +171,13 @@ def test_content_search_hits_are_flagged(
 def checks(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
     """Every capsule whose seal was really verified, with no racy window."""
     seen: list[Path] = []
-    real = seal_listing.capsule_seal_verdict
+    real = seal_listing.seal_verdict
 
     def counting(capsule_dir: Path, **kwargs: Any) -> Any:
         seen.append(capsule_dir)
         return real(capsule_dir, **kwargs)
 
-    monkeypatch.setattr(seal_listing, "capsule_seal_verdict", counting)
+    monkeypatch.setattr(seal_listing, "seal_verdict", counting)
     monkeypatch.setattr(seal_listing, "RACY_WINDOW_NS", -(10**12))
     return seen
 

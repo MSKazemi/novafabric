@@ -185,6 +185,28 @@ def root_over_files(files: Iterable[tuple[str, bytes]], *, version: int = 2) -> 
     return "sha256:" + _merkle_root(leaves).hex()
 
 
+def roots_over_streams(files: Iterable[tuple[str, Iterable[bytes]]]) -> set[str]:
+    """:func:`root_over_files` under every known version, from each content in pieces.
+
+    *files* yields ``(capsule-relative POSIX path, chunks)`` and each file's chunks are
+    read once, when it is reached, so no content is held: a caller that has to accept
+    any version (a verifier) needs one pass and one chunk of memory.
+    """
+    leaves: list[tuple[list[str], bytes, bytes]] = []
+    for rel, chunks in files:
+        content = hashlib.sha256()
+        v1_leaf = hashlib.sha256(b"\x00")
+        for chunk in chunks:
+            content.update(chunk)
+            v1_leaf.update(chunk)
+        leaves.append(
+            (rel.split("/"), v1_leaf.digest(), _leaf_v2_from_digest(rel, content.digest()))
+        )
+    leaves.sort(key=lambda leaf: leaf[0])
+    by_version = {1: [leaf[1] for leaf in leaves], 2: [leaf[2] for leaf in leaves]}
+    return {"sha256:" + _merkle_root(by_version[v]).hex() for v in ROOT_VERSIONS}
+
+
 def capsule_merkle_root(capsule_dir: Path, *, version: int = 2) -> str:
     """The capsule's Merkle root (:func:`capsule_root`; v2 unless *version* says otherwise)."""
     return capsule_root(capsule_dir, version=version)

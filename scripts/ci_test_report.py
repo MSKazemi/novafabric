@@ -28,6 +28,10 @@ ci_test_report.py durations --out tests/.test-durations.json junit-*.xml
 ci_test_report.py summary junit-*.xml
     Markdown for ``$GITHUB_STEP_SUMMARY``: totals, failures, slowest files and
     per-shard wall time, so a red or slow run is readable without the logs.
+
+ci_test_report.py require-ran junit.xml
+    Fail unless at least one test ran and none was skipped or failed: for a step
+    whose whole point is that its tests really execute.
 """
 
 from __future__ import annotations
@@ -158,6 +162,9 @@ def main(argv: list[str] | None = None) -> int:
     summ = sub.add_parser("summary", help="markdown summary of JUnit XML")
     summ.add_argument("reports", type=Path, nargs="+")
 
+    ran = sub.add_parser("require-ran", help="fail on a skipped or failed test, or none")
+    ran.add_argument("reports", type=Path, nargs="+")
+
     args = parser.parse_args(argv)
 
     if args.command == "check-manifests":
@@ -170,6 +177,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     totals = read_junit(args.reports)
+    if args.command == "require-ran":
+        counts = f"{totals.tests} test(s), {totals.skipped} skipped, {len(totals.failures)} failed"
+        bad = not totals.tests or totals.skipped or totals.failures
+        print(f"require-ran: {counts}", file=sys.stderr if bad else sys.stdout)
+        return 1 if bad else 0
     if args.command == "durations":
         if not totals.seconds_by_file:
             print(

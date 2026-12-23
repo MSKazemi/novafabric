@@ -103,8 +103,8 @@ class TestEnforced:
     def test_matching_binding_passes(self, db_path: Path, audit_file: Path) -> None:
         client = _client(db_path, enforce=True)
         key = _key(db_path, "ml")
-        assert _get(client, key).status_code == 200
-        assert _get(client, key, **{HEADER: "ml"}).status_code == 200
+        assert _get(client, key, path="/v0/version").status_code == 200
+        assert _get(client, key, path="/v0/version", **{HEADER: "ml"}).status_code == 200
         assert _audit_rows(audit_file) == []
 
     def test_header_mismatch_refused_and_audited(self, db_path: Path, audit_file: Path) -> None:

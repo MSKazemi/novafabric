@@ -20,6 +20,7 @@ from typer.testing import CliRunner
 
 import novafabric.trust.keyring as kr
 from novafabric.cli.main import app
+from novafabric.compliance.export import _seal_guard
 from novafabric.eval.score_store import ScoreStoreError, append_capsule_score
 from novafabric.eval.score_submission import CapsuleSealBrokenError, submit
 from novafabric.eval.scores import SCORES_FILENAME, Score, ScoreSource, ScoreValueType
@@ -273,7 +274,7 @@ def test_experiment_run_prints_its_result_and_loses_only_the_store_entry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
-        capsule_verify,
+        _seal_guard,
         "capsule_seal_verdict",
         lambda *a, **k: capsule_verify.SealVerdict("invalid", "signature_invalid"),
     )

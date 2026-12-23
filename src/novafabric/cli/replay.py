@@ -203,11 +203,12 @@ def replay_cmd(
                 "mocked mode only, experimental, Linux (ADR-0322): run the replayed "
                 "process tree in a sandbox -- no network beyond its own "
                 "loopback (host services included), host filesystem read-only except "
-                "the working directory and the replay result directory; served "
+                "the working directory and a temporary directory of the replay; served "
                 "model/tool calls still work. Uses bubblewrap (host socket dirs "
                 "masked) or, where user namespaces are restricted (stock Ubuntu "
                 "24.04), Landlock + seccomp (no TCP at all, loopback included; no "
-                "UDP or Unix sockets); the result names the mechanism and what it "
+                "UDP or Unix sockets; permissions and timestamps can still be "
+                "changed there); the result names the mechanism and what it "
                 "enforces. Refused with exit 5 (error.type HermeticUnavailable), "
                 "before anything runs, if no backend can be set up here; never run "
                 "un-isolated."
@@ -838,11 +839,16 @@ def _print_hermetic(hermetic: dict[str, Any]) -> None:
         version = hermetic.get("bwrap_version")
         detail = f"{mechanism}" + (f" {version}" if version else "")
     gaps = ", ".join(hermetic.get("not_enforced") or []) or "none"
+    blocked = hermetic.get("connections_blocked")
+    counted = (
+        "blocked attempts are not counted from outside the process"
+        if blocked is None
+        else f"blocked connect() calls counted from outside the process: {blocked}"
+    )
     console.print(
         f"  hermetic: network {hermetic.get('network')} {where}, "
         f"filesystem {hermetic.get('filesystem')} ({detail}); not enforced: {gaps}; "
-        "blocked attempts are not counted from outside the process "
-        f"(counting: {hermetic.get('counting')})",
+        f"{counted} (counting: {hermetic.get('counting')})",
         markup=False, highlight=False,
     )
 

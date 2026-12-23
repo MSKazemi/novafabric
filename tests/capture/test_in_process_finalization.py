@@ -309,6 +309,83 @@ def test_finalization_failure_leaves_sdk_capsule_unsealed_and_result_unchanged(
     assert "RuntimeError" in reason and "disk on fire" in reason
 
 
+def _finalize_with_a_failing_scan(store: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """An in-process capsule with a token in a stream, finalized while the scan fails."""
+    from novafabric.capture.capsule import CapsuleWriter
+    from novafabric.capture.finalize import finalize_in_process_capsule
+    from novafabric.capture.secrets import SecretScannerV0
+
+    def _no_scan(self: Any) -> dict[str, Any]:
+        raise OSError("disk full")
+
+    writer = CapsuleWriter("01RUN", store)
+    writer.open()
+    writer.append_tool_call({"tool": "t", "args": {"api_key": GITHUB_TOKEN}})
+    with monkeypatch.context() as patched:
+        patched.setattr(SecretScannerV0, "scan_and_redact", _no_scan)
+        result = finalize_in_process_capsule(
+            writer.capsule_dir, {"run_id": "01RUN"}, run_id="01RUN", writer=writer
+        )
+    return writer, result
+
+
+def test_a_failed_main_scan_writes_no_manifest_so_the_capsule_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric._capsule_incomplete import holds_unredacted_streams
+
+    writer, result = _finalize_with_a_failing_scan(tmp_path, monkeypatch)
+
+    assert not result.sealed and "disk full" in result.unsealed_reason
+    assert "disk full" in result.manifest["metadata"][FINALIZATION_KEY]
+    assert not (writer.capsule_dir / "capsule.yaml").exists()
+    assert holds_unredacted_streams(writer.capsule_dir)
+
+
+def test_a_failed_main_scan_lets_go_of_the_lock_so_recovery_takes_the_capsule(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.capture import _run_lock
+    from novafabric.capture.recover import recover_capsules
+
+    writer, _ = _finalize_with_a_failing_scan(tmp_path, monkeypatch)
+
+    lock = _run_lock.lock_path(tmp_path, "01RUN")
+    assert writer.lock_fd is None
+    assert not _run_lock.supported() or (lock.exists() and not _run_lock.is_held(lock))
+    if _run_lock.supported():
+        assert [o.status for o in recover_capsules(tmp_path)] == ["recovered"]
+        _assert_absent(writer.capsule_dir, GITHUB_TOKEN)
+        assert not lock.exists()
+
+
+def test_a_finalization_failure_after_the_scan_removes_the_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.capture import _run_lock
+    from novafabric.capture import finalize as finalize_mod
+    from novafabric.capture.capsule import CapsuleWriter
+
+    monkeypatch.setattr(finalize_mod, "evidence_digests", _broken_digests)
+    writer = CapsuleWriter("01RUN", tmp_path)
+    writer.open()
+
+    finalize_mod.finalize_in_process_capsule(
+        writer.capsule_dir, {"run_id": "01RUN"}, run_id="01RUN", writer=writer
+    )
+
+    assert writer.lock_fd is None
+    assert not _run_lock.lock_path(tmp_path, "01RUN").exists()
+
+
+def test_a_finished_capsule_without_a_redaction_proof_is_not_refused(tmp_path: Path) -> None:
+    from novafabric._capsule_incomplete import holds_unredacted_streams
+
+    (tmp_path / "capsule.yaml").write_text("run_id: old\n")
+    (tmp_path / "tool-calls.jsonl").write_text("{}\n")
+    assert not holds_unredacted_streams(tmp_path)
+
+
 def test_finalization_failure_never_replaces_the_callers_exception(
     tmp_path: Path, seal_config: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -326,6 +326,49 @@ timestamp the ingest time is only the importing machine's clock.
 | tool | `gen_ai.tool.name`, `.call.id`, `.description`, `.type` | `tool.name`, `tool.description`, `tool_call.id` |
 | agent name | `gen_ai.agent.name` | `graph.node.name` |
 
+An OpenInference `CHAIN` span is an agent span: it names the agent if it is the first one, and
+records no call.
+
+**NeMo Agent Toolkit** *(experimental; recorded from `nvidia-nat-opentelemetry` 1.10.0)*. The
+toolkit exports functions, workflows and tasks all as `CHAIN`, so ingest also reads its
+`nat.span.kind`:
+
+- A `FUNCTION` span is a tool call named by `nat.function.name`. Its arguments and result are
+  not recorded.
+- The `WORKFLOW` span names the agent, from `nat.subspan.name`. The span of the workflow's own
+  entry function (`<workflow>`) is not a tool call and does not name the agent.
+- Where a framework plugin also reports the call as a `TOOL` span with the function span
+  directly under it, one tool call is recorded. A function span that failed under a `TOOL`
+  span that reads as a success is recorded as well. This shape follows the plugin's source
+  (`nvidia-nat-langchain` 1.10.0); no export of it was recorded.
+- `TASK` and `CUSTOM` spans stay agent spans. A deployment that renames the `nat.` prefix
+  (`NAT_SPAN_PREFIX`) is not recognised.
+
+**NeMo Guardrails** *(experimental; recorded from `nemoguardrails` 0.25.0)*. A rail span
+(`guardrails.rail`) that blocked is recorded with its `rail.name`, `rail.type` and outcome, and
+the run is `partial`; the table below has the reason codes. The model call a self-check rail made
+stays `success`, because the call itself worked. Not recorded: rails that let the request through
+and action spans (only counted), a rail's decisions, reason and input, and span event content.
+A refusal that no rail marks with `rail.stop`, such as a dialog flow that only answers with a
+refusal, is not noticed.
+
+**OpenInference `GUARDRAIL` spans** *(experimental)*. The conventions define no attribute for the
+verdict, and a span status of `OK` is not one. So a `GUARDRAIL` span leaves the run alone only
+when its producer reports a pass in one of these two ways:
+
+- NeMo Agent Toolkit 1.10.0: `status` is `ok` in `nat.metadata`. It is `blocked` when the
+  guardrails middleware stopped the step, and the exception's class name when the rail raised.
+- NeMo Relay 0.11.3 and 1.0.1: `nemo_relay.end.output.allowed` is `true` and `.rejected` is
+  `false`.
+
+Any other `GUARDRAIL` span is recorded and the run is `partial`. The outcome is `blocked` only
+when the producer reports a block, and `error` otherwise. Where nothing reports that the check
+failed either, the record carries `"details": {"reason": "no_verdict_reported"}`: the check may
+well have passed.
+**That includes every check from a producer that reports no verdict**, even one that passed: the
+OpenAI Agents and Guardrails AI OpenInference instrumentations are two, so their runs read
+`partial` with `guardrail_outcome_unknown`. Only the span name and the outcome are recorded.
+
 **Not kept — keep the original export if you need any of this.**
 
 - The export file itself is neither stored nor hashed, so the capsule cannot show which
@@ -421,7 +464,11 @@ lists the codes, comma separated; the codes hold no value from the export.
 | More than one trace id, or more than one `gen_ai.conversation.id` or `session.id` | **One** capsule holding all of them (by default; see "One capsule per trace" below). Run: `multiple_traces`, `multiple_sessions`. A collector that batches unrelated traces gives this |
 | A span with an end time and no status | `success`: OpenTelemetry leaves the status unset on a normal end. It does **not** show the operation did what it was meant to |
 | A span that is left out and that nothing else points at | Its call is absent. Nothing reports the gap |
-| An OpenInference `GUARDRAIL` span | Counted as not ingested; no model call is recorded for it |
+| A NeMo Guardrails rail span with `rail.stop` true: the rail blocked the request | A `GuardrailEvaluated` record in `guardrail_events.jsonl`, outcome `blocked`. Run: `guardrail_blocked` |
+| A NeMo Guardrails rail span that failed, has no usable end time, or whose `rail.stop` is not `true` or `false` | The same record, outcome `error`. Run: `guardrail_outcome_unknown` |
+| An OpenInference `GUARDRAIL` span whose producer reports that it stopped the request | The same record, outcome `blocked`. Run: `guardrail_blocked` |
+| An OpenInference `GUARDRAIL` span that failed, or reports neither a pass nor a block | The same record, outcome `error`; `details.reason` is `no_verdict_reported` if nothing reports a failure. Run: `guardrail_outcome_unknown` |
+| An OpenInference `GUARDRAIL` span whose producer reports a pass | Counted as not ingested; no model call is recorded for it |
 | Spans out of order | The same calls, written in export order |
 | A token count that is text, negative or fractional | Not recorded as usage; kept under `otlp.unmapped` |
 | `NaN` or `Infinity` | The string `"NaN"`, `"Infinity"` or `"-Infinity"` |
@@ -468,19 +515,23 @@ the exporter's retry then makes the capsules a second time. Lower the exporter's
 raise its timeout.
 
 Measured on an AWS c7i.8xlarge (32 vCPU), one request at a time, four spans per trace, sealed
-with a local `nova seal init` key; median of 10 requests. The timestamp authority (TSA) was a
-local `openssl ts` one on the same machine, so a real authority adds a network round trip per
-capsule.
+with a local `nova seal init` key; median of 30 requests, one run. The timestamp authority (TSA)
+was a local `openssl ts` one on the same machine, so a real authority adds a network round trip
+per capsule.
 
 | Traces in the request | 1 | 8 | 32 |
 |---|---|---|---|
-| Split on, no TSA | 0.35 s | 2.8 s | 11.6 s |
-| Split on, local TSA | 0.37 s | 3.0 s | 12.3 s |
-| Split off (one capsule), no TSA | 0.35 s | 0.43 s | 0.66 s |
-| Split off (one capsule), local TSA | 0.38 s | 0.45 s | 0.69 s |
+| Split on, no TSA | 0.27 s | 2.3 s | 8.9 s |
+| Split on, local TSA | 0.31 s | 2.5 s | 9.9 s |
+| Split off (one capsule), no TSA | 0.27 s | 0.35 s | 0.59 s |
+| Split off (one capsule), local TSA | 0.30 s | 0.38 s | 0.61 s |
 
-So a split request of 32 traces is already **over an OTLP exporter's default 10 s timeout**.
-A real remote TSA, concurrent requests, larger spans and slower hardware were not measured.
+Each capsule costs about 0.27 s (0.3 s with a TSA), so a split request takes about that long
+per trace. **In practice, send at most about 30 split traces per request** if the exporter keeps
+its default 10 s timeout, with a TSA as in the table (32 traces took 9.9 s there, and the
+slowest 5% over 10 s). Past that, or on slower hardware, raise the exporter's timeout above the
+time the request needs. A real remote TSA, concurrent requests, larger spans and slower hardware
+were not measured.
 Reproduce with `uv run python benchmarks/otlp_split_latency.py`.
 
 **Size and time.** Both OTLP routes refuse a body over 16 MiB. Measured on one 12-thread
@@ -1658,7 +1709,9 @@ nova export-evidence <capsule> \
   covered by the seal. Off by default; any other added file is still left out. With the flag,
   each of the three that ships is secret-scanned, also one that stays in `run-capsule/`
   (an unsealed capsule, a seal made before per-file digests, or a file the seal covers). A
-  finding, or a file that is not UTF-8 JSON, refuses the export (exit 1).
+  finding, or a file that is not UTF-8 JSON, refuses the export (exit 1). One exception: a
+  DSSE envelope's `signatures[].sig` is random base64, so when it has the form of an ed25519
+  signature the rules for keys known only by length and alphabet do not read it.
 - `--timestamp` / `--timestamp-url URL` / `--timestamp-optional` — opt-in RFC 3161
   timestamp of the bundle (off by default; see `nova export-evidence --help`)
 - `--sigstore` — publish the run attestation's DSSE envelope to a Rekor transparency
@@ -2395,7 +2448,8 @@ unchanged.)
   header (`?token=` is refused; live streams take a ticket), or the
   session cookie and page key the dashboard link is exchanged for
 - DNS-rebinding defence (`Host` header validated)
-- CORS restricted to `localhost` and `127.0.0.1` origins
+- No cross-origin access; a development dashboard on another loopback port is
+  [opted in](api-reference.md#cross-origin-dashboards-development-cors) with `NOVAFABRIC_SERVE_DEV_CORS=1`
 - Every write action is confirm-gated and audit-logged
 
 Stop the server with `Ctrl+C`. The session token is invalidated on stop.
