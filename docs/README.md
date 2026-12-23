@@ -147,6 +147,7 @@ implemented versus design intent.
 | [Server admin guide](ops/server-admin-guide.md) | Operating `nova server` in production — auth, tokens, RBAC, quotas, observability endpoints |
 | [Backup & restore runbook](ops/backup-restore.md) | `nova backup` / `nova restore`, verification, DR procedure (works today + planned sections) |
 | [Sizing guide](ops/sizing-guide.md) | Capacity planning — storage growth drivers, SQLite vs Postgres, rough sizing tables (estimates), single-writer limits |
+| [Update pre-check evidence](ops/upgrade-precheck-evidence.md) | Python API (experimental) that records pre-check advice, the human decision and the observed cluster outcome as separate facts |
 | [Upgrade guide](ops/upgrade-guide.md) | Version-to-version upgrades — expand-contract N/N+1 rule, Alembic dual-track, migrations, downgrade honesty |
 | [Incident runbook](ops/incident-runbook.md) | On-call symptom → diagnosis → action tables — probes, auth lockout, 429s, WORM/disk, index drift, seal failures |
 | [Troubleshooting](ops/troubleshooting.md) | Local install and `nova serve`: symptom → `nova doctor` / check → fix for an unreachable server, a rejected token, Postgres DSN errors, missing extras and a missing NovaSeal key; what a support bundle holds and what to review before sharing it |
