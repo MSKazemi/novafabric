@@ -161,8 +161,10 @@ from novafabric.serve.pagination import (
     MAX_PAGE_ITEMS,
     clamp_limit,
     decode_keyset,
+    decode_run_cursor,
     encode_keyset,
     page_items,
+    page_runs,
 )
 from novafabric.serve.refusal_text import delete_refusal, score_refusal
 from novafabric.serve.response_headers import (
@@ -2199,11 +2201,11 @@ def create_app(
         ),
     ) -> Response:
         from novafabric.registry.store import get_connection, init_schema  # noqa: PLC0415
-        after = _decode_cursor(cursor)
+        after = decode_run_cursor(cursor)
 
         cut: Truncation | None = None
 
-        def _read_page() -> tuple[list[dict[str, Any]], int, str | None]:
+        def _read_page() -> tuple[list[dict[str, Any]], int, str | None, bool]:
             # Whole sqlite lifecycle inside the worker thread — connections
             # are thread-bound (B4).
             nonlocal cut
@@ -2215,12 +2217,13 @@ def create_app(
                     page, total = _query_runs_cache(
                         _conn, limit=limit, offset=offset,
                         since=since, until=until, status=status, q=q,
-                        after=after,
+                        after=after[:2] if after else None,
                     )
-                    if len(page) == limit and page[-1].get("created_at"):
+                    if len(page) == limit:
                         next_cursor = _encode_cursor(
                             page[-1]["created_at"], page[-1]["run_id"]
                         )
+                    has_more = (len(page) == limit) if after else (offset + limit < total)
                     # The cache holds no metadata: flag a capture that stopped part
                     # way from its capsule (additive capture_incomplete field).
                     mark_capture_incomplete(page)
@@ -2243,17 +2246,18 @@ def create_app(
                             or q_lower in (s.get("run_id") or "").lower()
                         ]
                     total = len(summaries)
-                    page = summaries[offset : offset + limit]
+                    page, next_cursor = page_runs(summaries, cursor, limit=limit, offset=offset)
+                    has_more = next_cursor is not None
             finally:
                 _conn.close()
-            return _seal_listing.flag(page), total, next_cursor
+            return _seal_listing.flag(page), total, next_cursor, has_more
 
-        page, total, next_cursor = await asyncio.to_thread(_read_page)
+        page, total, next_cursor, has_more = await asyncio.to_thread(_read_page)
         payload = {
             "capsule_dir": shown_path(capsule_dir.resolve(), full=full_paths(request)),
             "count": total,
             "total": total,
-            "has_more": (len(page) == limit) if after else (offset + limit < total),
+            "has_more": has_more,
             "limit": limit,
             "offset": offset,
             "next_cursor": next_cursor,
@@ -2668,15 +2672,14 @@ def create_app(
                     # Fast path: true keyset — the decoded (created_at, run_id)
                     # cursor seeks directly in the index (O(page)); no
                     # cursor→OFFSET COUNT(*) conversion (ADR-0199).
+                    after = decode_run_cursor(cursor)
                     page, total_approx = _query_runs_cache(
                         _conn, limit=limit, offset=0,
                         since=since, until=until, status=status, q=q,
-                        after=_decode_cursor(cursor),
+                        after=after[:2] if after else None,
                     )
                     next_cursor: str | None = None
-                    if len(page) == limit and page[-1].get("created_at"):
-                        # Only rows with a real created_at make a valid keyset
-                        # position (the NULL tail is not cursor-resumable).
+                    if len(page) == limit:
                         next_cursor = _encode_cursor(
                             page[-1]["created_at"], page[-1]["run_id"]
                         )
@@ -2711,33 +2714,8 @@ def create_app(
                     if q_lower in " ".join(s.get("command") or []).lower()
                     or q_lower in (s.get("run_id") or "").lower()
                 ]
-            summaries.sort(
-                key=lambda s: (s.get("created_at") or "", s.get("run_id") or ""),
-                reverse=True,
-            )
             total_approx = len(summaries)
-            decoded = _decode_cursor(cursor)
-            if decoded is not None:
-                cursor_ts, cursor_id = decoded
-                start = 0
-                for i, s in enumerate(summaries):
-                    ts = s.get("created_at") or ""
-                    rid = s.get("run_id") or ""
-                    if ts == cursor_ts and rid == cursor_id:
-                        start = i + 1
-                        break
-                    if ts < cursor_ts or (ts == cursor_ts and rid < cursor_id):
-                        start = i
-                        break
-                summaries = summaries[start:]
-            page = summaries[:limit]
-            remaining = summaries[limit:]
-            next_cursor = None
-            if remaining and page:
-                last = page[-1]
-                next_cursor = _encode_cursor(
-                    last.get("created_at") or "", last.get("run_id") or ""
-                )
+            page, next_cursor = page_runs(summaries, cursor, limit=limit)
             found: dict[str, Any] = {
                 "items": _seal_listing.flag(page),
                 "next_cursor": next_cursor,
