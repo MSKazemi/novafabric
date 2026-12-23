@@ -1,0 +1,43 @@
+{
+  "resourceSpans": [
+    {
+      "scopeSpans": [
+        {
+          "spans": [
+            {
+              "traceId": "5b8efff798038103d269b633813fc60c",
+              "spanId": "eee19b7ec3c1b174",
+              "name": "generate_content gemini-2.5-flash",
+              "startTimeUnixNano": "1783420800000000000",
+              "endTimeUnixNano": "1783420801000000000",
+              "attributes": [
+                {"key": "gen_ai.operation.name", "value": {"stringValue": "generate_content"}},
+                {"key": "gen_ai.provider.name", "value": {"stringValue": "gcp.gemini"}},
+                {"key": "gen_ai.request.model", "value": {"stringValue": "gemini-2.5-flash"}},
+                {"key": "gen_ai.response.model", "value": {"stringValue": "gemini-2.5-flash"}},
+                {"key": "gen_ai.usage.input_tokens", "value": {"intValue": "4"}},
+                {"key": "gen_ai.usage.output_tokens", "value": {"intValue": "2"}},
+                {"key": "gen_ai.request.messages", "value": {"arrayValue": {"values": [
+                  {"kvlistValue": {"values": [
+                    {"key": "role", "value": {"stringValue": "user"}},
+                    {"key": "content", "value": {"stringValue": "Name a colour."}}
+                  ]}}
+                ]}}},
+                {"key": "gen_ai.response.choices", "value": {"arrayValue": {"values": [
+                  {"kvlistValue": {"values": [
+                    {"key": "index", "value": {"intValue": "0"}},
+                    {"key": "finish_reason", "value": {"stringValue": "stop"}},
+                    {"key": "message", "value": {"kvlistValue": {"values": [
+                      {"key": "role", "value": {"stringValue": "assistant"}},
+                      {"key": "content", "value": {"stringValue": "Blue."}}
+                    ]}}}
+                  ]}}
+                ]}}}
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

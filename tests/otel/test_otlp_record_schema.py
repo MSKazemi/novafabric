@@ -23,6 +23,7 @@ from novafabric.otel.genai_ingest import (
 
 FIXTURES = Path(__file__).parents[1] / "fixtures" / "otlp"
 SCHEMAS = Path(novafabric.__file__).parent / "schemas"
+CANONICAL_SCHEMAS = Path(__file__).parents[2] / "schemas"
 
 #: Required fields a span may not report. Writing a value would be a guess.
 CANNOT_KNOW = {
@@ -50,12 +51,12 @@ CANNOT_KNOW = {
 }
 
 #: Operations a span can name that the model-call enum does not have. Kept as sent.
-OPERATIONS_OUTSIDE_THE_ENUM = {"generate_content", "general", "self_check_input"}
+OPERATIONS_OUTSIDE_THE_ENUM = {"general", "self_check_input"}
 
 
-def _errors(record: dict[str, Any], kind: str) -> list[str]:
-    """Every error of *record* against the packaged schema, one line each."""
-    schema = json.loads((SCHEMAS / f"{kind}-call.schema.json").read_text())
+def _errors(record: dict[str, Any], kind: str, schemas: Path = SCHEMAS) -> list[str]:
+    """Every error of *record* against a full schema, one line each."""
+    schema = json.loads((schemas / f"{kind}-call.schema.json").read_text())
     validator = jsonschema.Draft202012Validator(
         schema, format_checker=jsonschema.FormatChecker()
     )
@@ -196,6 +197,24 @@ def test_fixture_records_have_no_error_but_an_absent_field(
             if operation in OPERATIONS_OUTSIDE_THE_ENUM:
                 allowed |= {e for e in _errors(record, kind) if e.startswith("gen_ai.operation")}
             assert set(_errors(record, kind)) - allowed == set()
+
+
+def test_a_generate_content_call_passes_the_full_schema(tmp_path: Path) -> None:
+    export = json.loads((FIXTURES / "generate-content" / "export.json").read_text())
+    result = ingest_otlp_json(export, content="full")
+    (record,) = _written(write_ingest_capsule(result, tmp_path), "model-calls.jsonl")
+    assert record["gen_ai.operation.name"] == "generate_content"
+    assert _errors(record, "model") == []
+    # The v1 target in schemas/ is not in force: it wants a 1.x record version.
+    (only,) = _errors(record, "model", CANONICAL_SCHEMAS)
+    assert only.startswith("schema_version:")
+
+
+def test_an_operation_the_enum_does_not_have_is_kept_and_still_reported() -> None:
+    span = _model_span(**{"gen_ai.operation.name": "general"})
+    (record,) = ingest_otlp_json(_export(span), content="full").model_calls
+    assert record["gen_ai.operation.name"] == "general"
+    assert any(e.startswith("gen_ai.operation.name:") for e in _errors(record, "model"))
 
 
 @pytest.mark.parametrize(

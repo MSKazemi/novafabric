@@ -96,7 +96,8 @@
         "embeddings",
         "image_generation",
         "audio_transcription",
-        "tool_use"
+        "tool_use",
+        "generate_content"
       ],
       "description": "OTel gen_ai.operation.name: the operation kind."
     },
