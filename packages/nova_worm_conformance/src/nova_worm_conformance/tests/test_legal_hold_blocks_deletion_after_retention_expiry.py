@@ -15,7 +15,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any
 
 from nova_worm_conformance.report import TestRecord
@@ -32,46 +32,41 @@ def run(client: Any, bucket: str, framework: str, backend: str, backend_version:
     error: str | None = None
     passed = False
 
-    # Use a retention that has already expired (1 second in the past)
-    # Note: S3 requires at minimum 1 day in some regions; use minimal future time
-    now = datetime.now(tz=timezone.utc)
-    past_retain = now + timedelta(days=1)  # minimal; in practice test with past date
-
     try:
-        client.put_object(
-            Bucket=bucket,
-            Key=key,
-            Body=data,
-            ObjectLockMode="COMPLIANCE",
-            ObjectLockRetainUntilDate=past_retain,
-        )
-        # Apply legal hold
+        # No retention on purpose: an unexpired retention would block the delete
+        # by itself, and a backend that ignores legal hold would still pass.
+        put_resp = client.put_object(Bucket=bucket, Key=key, Body=data)
+        version = put_resp.get("VersionId")
+        target = {"VersionId": version} if version else {}
         client.put_object_legal_hold(
-            Bucket=bucket, Key=key, LegalHold={"Status": "ON"}
+            Bucket=bucket, Key=key, LegalHold={"Status": "ON"}, **target
         )
         request_sample = {"operation": "put_object+legal_hold", "key": key}
 
-        # Attempt deletion (legal hold should block it)
+        # Delete the version itself; a delete marker is allowed under a hold.
         try:
-            client.delete_object(Bucket=bucket, Key=key)
+            client.delete_object(Bucket=bucket, Key=key, **target)
             error = "Deletion succeeded despite legal hold (expected blocked)"
-            passed = False
         except Exception as del_exc:
             exc_str = str(del_exc)
             blocked_codes = ["AccessDenied", "403", "ObjectLocked", "InvalidObjectState"]
-            if any(code in exc_str for code in blocked_codes):
-                passed = True
-                response_sample["delete_error"] = exc_str[:200]
-            else:
+            if not any(code in exc_str for code in blocked_codes):
                 error = f"Unexpected deletion error: {exc_str[:200]}"
-
-        # Cleanup: release legal hold
-        try:
-            client.put_object_legal_hold(
-                Bucket=bucket, Key=key, LegalHold={"Status": "OFF"}
-            )
-        except Exception:
-            pass
+            else:
+                response_sample["delete_error"] = exc_str[:200]
+                # Only a delete that works once the hold is off shows that the
+                # hold, not something else, refused it.
+                client.put_object_legal_hold(
+                    Bucket=bucket, Key=key, LegalHold={"Status": "OFF"}, **target
+                )
+                try:
+                    client.delete_object(Bucket=bucket, Key=key, **target)
+                    passed = True
+                except Exception as exc2:
+                    error = (
+                        "Cannot attribute the refusal to the legal hold: deletion still "
+                        f"blocked after release (default bucket retention?): {exc2}"
+                    )
     except Exception as exc:
         error = f"Setup failed: {exc}"
 
