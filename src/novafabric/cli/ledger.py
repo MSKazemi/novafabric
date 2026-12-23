@@ -80,7 +80,7 @@ def _load_signer(path: Path, what: str) -> LocalSigner:
     try:
         return LocalSigner(path)
     except (OSError, ValueError) as exc:
-        console.print(f"[red]Failed to load {what}:[/red] {safe(exc)}")
+        console.print(f"[red]Failed to load {safe(what)}:[/red] {safe(exc)}")
         raise typer.Exit(code=1) from exc
 
 
@@ -89,7 +89,7 @@ def _read_public_key(path: Path, what: str) -> bytes:
         pem = path.read_bytes()
         require_public_key(pem, what)
     except (OSError, ValueError) as exc:
-        console.print(f"[red]Failed to read {what}:[/red] {safe(exc)}", soft_wrap=True)
+        console.print(f"[red]Failed to read {safe(what)}:[/red] {safe(exc)}", soft_wrap=True)
         raise typer.Exit(code=1) from exc
     return pem
 
@@ -378,7 +378,7 @@ def ledger_verify_cmd(
         console.print("[green]✓ ledger OK[/green]")
         console.print(
             f"  checkpoint signature verified with the current key (keyid "
-            f"{safe(verdict.current_keyid)}) after {verdict.rotations} rotation(s) from "
+            f"{safe(verdict.current_keyid)}) after {safe(verdict.rotations)} rotation(s) from "
             "--root-pubkey",
             soft_wrap=True,
         )
@@ -389,7 +389,7 @@ def ledger_verify_cmd(
             "newest public key as --pubkey to require it",
             soft_wrap=True,
         )
-        console.print(f"  {_MERKLE_INCLUSION_LINES[verdict.merkle_inclusion]}")
+        console.print(f"  {safe(_MERKLE_INCLUSION_LINES[verdict.merkle_inclusion])}")
     elif verdict.ok and verify_fn is not None:
         console.print("[green]✓ ledger OK[/green]")
         console.print("  checkpoint signature verified (--pubkey)")
