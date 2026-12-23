@@ -5041,6 +5041,42 @@ Notes:
 - `attestation_ref` can reference an ADR-0087 re-performance attestation (post-incident replay evidence).
 - The export computes deadlines against the current UTC time. From Python, `build_aim_report`, `build_dora_report` and `build_nis2_report_from_incident` refuse a naive `now` with `ValueError`, like `DeadlineClock.compute`: a naive value is never read as the host's local time.
 
+#### nova incident handover (experimental)
+
+Sign which Evidence Bundles belong to an incident, so the person taking over a postmortem
+can check that the record and the evidence reached them unchanged.
+
+```bash
+nova export-evidence path/to/capsule --key signing_key.pem --output evidence.zip
+nova incident handover inc-0123abcd4567 --bundle evidence.zip \
+  --key signing_key.pem --output handover.json
+```
+
+The output is a DSSE envelope holding an in-toto Statement
+(`https://novafabric.io/incident-handover/v0`): the record's id, classification, severity,
+status, times and run ids, marked `operator_asserted`; each bundle's file name, SHA-256 and
+run ids; `runs_without_evidence`; `cause: not_stated`; and `does_not_prove`. The title and
+history of the record are left out, and nothing is copied out of a bundle. The classification
+and run ids are signed as typed, and are not scanned for secrets.
+
+`--bundle` can be repeated. A bundle that does not verify, or holds no run the incident
+names, is refused (exit 1, nothing written), as are an unknown incident, an unusable key and
+an `--output` that is one of the inputs. The incident's status is not changed.
+
+The recipient needs no incident database and no network:
+
+```bash
+nova verify-envelope handover.json --key signer.pub.pem --expected-key-id sha256:<id>
+sha256sum evidence.zip          # compare with the digest inside the handover
+nova verify evidence.zip --public-key signer.pub.pem
+```
+
+The signature does **not** show why the incident happened, that the record is true or
+complete, that no other evidence exists, or when it was signed. Without
+`--expected-key-id`, obtained from the signer separately, it does not show who signed.
+`verify-envelope` checks the signature only; comparing the digests is the recipient's step.
+The `--public-key` line applies when one key signed both the bundle and the handover.
+
 ---
 
 ## Trust visualization and assurance commands (experimental, v0.59–v0.61)

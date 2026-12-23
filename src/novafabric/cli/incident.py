@@ -19,6 +19,7 @@ in ``$NOVAFABRIC_HOME/incidents.db``.
 
 from __future__ import annotations
 
+import base64
 import enum
 import json
 from datetime import datetime, timezone
@@ -32,6 +33,7 @@ from novafabric.compliance.incident.aim_export import (
 )
 from novafabric.compliance.incident.clock import DeadlineClock
 from novafabric.compliance.incident.dora_export import build_dora_report
+from novafabric.compliance.incident.handover import build_handover
 from novafabric.compliance.incident.models import (
     Incident,
     IncidentNotFoundError,
@@ -40,6 +42,7 @@ from novafabric.compliance.incident.models import (
     IncidentTransitionError,
 )
 from novafabric.compliance.incident.store import IncidentStore
+from novafabric.evidence.signing import LocalSigner
 
 incident_app = typer.Typer(
     help=(
@@ -262,3 +265,71 @@ def incident_export_cmd(
                 typer.echo(f"Incident {incident.id}: open -> reported")
     typer.echo(f"Wrote {format_.value} report to {path}")
     typer.echo(_DISCLAIMER)
+
+
+@incident_app.command("handover")
+def incident_handover_cmd(
+    incident_id: str = typer.Argument(..., help="Incident identifier"),
+    bundles: list[Path] = typer.Option(
+        ...,
+        "--bundle",
+        exists=True,
+        dir_okay=False,
+        help="Evidence Bundle ZIP of a linked run (repeatable)",
+    ),
+    key: Path = typer.Option(
+        ...,
+        "--key",
+        exists=True,
+        dir_okay=False,
+        help="PEM-encoded Ed25519 private key that signs the handover",
+    ),
+    output: Path = typer.Option(
+        ..., "--output", "-o", help="Path of the signed handover (DSSE JSON) to write"
+    ),
+) -> None:
+    """Sign which Evidence Bundles belong to an incident, for a postmortem handover.
+
+    Writes a DSSE envelope holding the incident record (without its title or history),
+    each bundle's SHA-256 and run ids, and the linked runs no bundle covers. It states
+    no cause and copies nothing out of a bundle. Every bundle must verify and hold a
+    linked run. The incident's status is not changed.
+
+    The recipient checks it with `nova verify-envelope`, compares each bundle's
+    SHA-256 and runs `nova verify` on the bundle.
+
+    Scope: local incident store under NOVAFABRIC_HOME; writes one JSON file.
+
+    \b
+    Examples:
+      nova incident handover inc-0123abcd4567 --bundle evidence.zip \\
+        --key ~/.novafabric/keys/signing_key.pem --output handover.json
+    """
+    with IncidentStore() as store:
+        try:
+            incident = store.get(incident_id)
+        except IncidentNotFoundError as exc:
+            typer.echo(f"Error: incident not found: {incident_id}", err=True)
+            raise typer.Exit(1) from exc
+    if output.exists() and any(output.samefile(p) for p in (key, *bundles)):
+        typer.echo("Error: --output is one of the input files", err=True)
+        raise typer.Exit(1)
+    try:
+        signer = LocalSigner(key)
+        envelope = build_handover(incident, bundles, signer, now=datetime.now(timezone.utc))
+    except (OSError, ValueError) as exc:  # HandoverError is a ValueError
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    try:
+        output.write_text(json.dumps(envelope, indent=2) + "\n", encoding="utf-8")
+    except OSError as exc:
+        reason = exc.strerror or type(exc).__name__
+        typer.echo(f"Error: cannot write {output}: {reason}", err=True)
+        raise typer.Exit(1) from exc
+    typer.echo(f"Wrote signed handover to {output} (signer {signer.keyid})")
+    missing = json.loads(base64.b64decode(envelope["payload"]))["predicate"][
+        "runs_without_evidence"
+    ]
+    if missing:
+        typer.echo(f"Linked runs with no bundle here: {', '.join(missing)}")
+    typer.echo("The signature does not show a cause, or that the record is true or complete.")
