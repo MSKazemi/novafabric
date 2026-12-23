@@ -144,7 +144,7 @@ src/novafabric/cli/export_retention.py:export_retention_cmd:3
 src/novafabric/cli/export_rocrate_science.py:export_rocrate_science_cmd:3
 src/novafabric/cli/export_transparency_register.py:export_transparency_register_cmd:11
 src/novafabric/cli/export_whistleblower.py:export_whistleblower_cmd:7
-src/novafabric/cli/forensics.py:timeline_cmd:13
+src/novafabric/cli/forensics.py:timeline_cmd:8
 src/novafabric/cli/frontier_safety.py:control_show:1
 src/novafabric/cli/frontier_safety.py:signal_list:4
 src/novafabric/cli/frontier_safety.py:tripwire_list:1
@@ -193,13 +193,12 @@ src/novafabric/cli/ledger.py:ledger_verify_cmd:4
 src/novafabric/cli/lineage.py:_exit_unknown_ref:2
 src/novafabric/cli/lineage.py:_parse_edge_types:2
 src/novafabric/cli/lineage.py:_print_import_result:4
-src/novafabric/cli/lineage.py:_render_column_facets:6
 src/novafabric/cli/lineage.py:_render_nodes_text:1
 src/novafabric/cli/lineage.py:emit_openlineage_cmd:4
 src/novafabric/cli/lineage.py:export_prov_cmd:4
 src/novafabric/cli/lineage.py:import_cmd:1
 src/novafabric/cli/lineage.py:replay_chain_cmd:1
-src/novafabric/cli/lineage.py:time_travel_cmd:10
+src/novafabric/cli/lineage.py:time_travel_cmd:4
 src/novafabric/cli/lineage_export_graph.py:export_graph_cmd:1
 src/novafabric/cli/lineage_migrate.py:migrate_cmd:2
 src/novafabric/cli/list_.py:list_cmd:1

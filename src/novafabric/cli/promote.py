@@ -8,9 +8,9 @@ from typing import Any, Optional
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 
 from novafabric._paths import promote_signers_path
+from novafabric.cli._markup import safe as escape
 from novafabric.registry.service import (
     AssetNotFoundError,
     InvalidLifecycleTransitionError,

@@ -8,10 +8,10 @@ from typing import Annotated, Optional
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 from rich.table import Table
 
 from novafabric._paths import default_capsule_dir
+from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
 from novafabric.diagnose import CapsuleNotFoundError, attribute_failure
 from novafabric.diagnose.verify import HypothesisVerification, RootCauseSearch

@@ -12,7 +12,6 @@ if TYPE_CHECKING:
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 
 from novafabric._capsule_fs import CapsuleRootChangedError
 from novafabric._paths import default_capsule_dir
@@ -32,6 +31,7 @@ from novafabric.cli._community import (
     hint_enabled,
     is_first_capsule,
 )
+from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import non_empty_path
 from novafabric.runners import (
     UnknownRunnerError,

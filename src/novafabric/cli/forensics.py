@@ -18,6 +18,9 @@ from typing import Annotated
 import typer
 from rich.console import Console
 
+from novafabric._oneline import printable
+from novafabric.cli._markup import safe
+
 forensics_app = typer.Typer(help="Read-only incident forensics over sealed evidence (ADR-0155).")
 console = Console()
 err_console = Console(stderr=True)
@@ -117,15 +120,16 @@ def timeline_cmd(
     # Normative per NF-231-240: every exported artifact carries the line.
     console.print(f"[dim]{timeline.honesty_line}[/dim]")
     console.print(
-        f"Forensic timeline: incident {timeline.incident_id}  "
+        f"Forensic timeline: incident {safe(timeline.incident_id)}  "
         f"({len(timeline.events)} event(s), {len(timeline.gaps)} gap(s))"
     )
     for ev in timeline.events:
-        detail = f"  {ev.detail}" if ev.detail else ""
+        detail = f"  {safe(ev.detail)}" if ev.detail else ""
         # kind rendered in parens, not "[...]", which rich would parse as markup and strip.
-        console.print(f"  {ev.ts}  {ev.source_capsule}#{ev.seq}  ({ev.kind}){detail}")
+        source = f"{safe(ev.source_capsule)}#{ev.seq}"
+        console.print(f"  {safe(ev.ts)}  {source}  ({safe(ev.kind)}){detail}")
     for gap in timeline.gaps:
-        console.print(f"  [yellow]gap:[/yellow] {gap} (evidence not reconstructable)")
+        console.print(f"  [yellow]gap:[/yellow] {safe(gap)} (evidence not reconstructable)")
     if timeline.source_checks is None:
         console.print(
             "Source capsules: not checked (pass --capsule-root to verify each cited capsule)."
@@ -137,6 +141,6 @@ def timeline_cmd(
         )
         for check in timeline.source_checks:
             detail = f"  {check.detail}" if check.detail else ""
-            console.print(f"  {check.capsule}: {check.status}{detail}", markup=False)
+            console.print(printable(f"  {check.capsule}: {check.status}{detail}"), markup=False)
 
     raise typer.Exit(exit_code)

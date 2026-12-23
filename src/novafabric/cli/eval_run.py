@@ -7,9 +7,9 @@ from typing import Annotated, Optional
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 from rich.table import Table
 
+from novafabric.cli._markup import safe as escape
 from novafabric.cli.eval_compare import eval_compare_cmd
 from novafabric.eval.runner import run_evals
 from novafabric.evals import EvalSuiteError, load_eval_suite

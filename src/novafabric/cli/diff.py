@@ -9,6 +9,7 @@ import typer
 from rich.console import Console
 
 from novafabric._capsule_fs import read_capsule_member_or_none
+from novafabric._oneline import printable
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
 from novafabric.cli._output import emit_json
 from novafabric.eval.regression_diff import (
@@ -45,7 +46,7 @@ def _plain(text: str) -> None:
     sequences at every bracket and digit, so ``(no variant)`` was not the text
     the terminal received.
     """
-    console.print(text, markup=False, highlight=False)
+    console.print(printable(text), markup=False, highlight=False)
 
 
 def _flatten(d: dict[str, Any], prefix: str = "") -> dict[str, Any]:
@@ -308,12 +309,12 @@ def _capsule_diff(
             console.print("")
         # markup=False: output paths are workload-chosen file names, and Rich read
         # ``outputs/[bold]x.txt`` as markup and printed ``outputs/x.txt``.
-        console.print(format_text(report), markup=False, highlight=False)
+        _plain(format_text(report))
         if shape is not None:
             from novafabric.diff.graph_shape import format_graph_shape_text
 
             console.print("")
-            console.print(format_graph_shape_text(shape), markup=False, highlight=False)
+            _plain(format_graph_shape_text(shape))
 
     if assert_no_regressions:
         # Checked before has_changes: over an incomplete read neither "the runs

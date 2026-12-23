@@ -34,11 +34,11 @@ from typing import Annotated, Any
 import typer
 import yaml
 from rich.console import Console
-from rich.markup import escape
 
 from novafabric import _bounded_yaml
 from novafabric.capsule._manifest_write import FORCE_UNSEAL_FLAG, FORCE_UNSEAL_HELP
 from novafabric.cli._markup import safe
+from novafabric.cli._markup import safe as escape
 from novafabric.trust.provenance._honesty import HONESTY_LINE
 
 app = typer.Typer(

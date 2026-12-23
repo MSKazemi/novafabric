@@ -32,9 +32,9 @@ from typing import Any, NoReturn, Optional
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 from rich.table import Table
 
+from novafabric.cli._markup import safe as escape
 from novafabric.jobs.models import Job, JobState
 from novafabric.jobs.readonly import MAX_LIST_LIMIT, JobsDbUnreadable, read_job, read_jobs
 from novafabric.jobs.store import JobStore, JobStoreError, default_jobs_db_path

@@ -23,6 +23,7 @@ from pathlib import Path
 import typer
 
 from novafabric._capsule_fs import CapsuleEntryError
+from novafabric._oneline import printable
 from novafabric.capsule._manifest_write import (
     SealedCapsuleError,
     sealed_capsule_containing,
@@ -309,7 +310,8 @@ def _format_comment(c: Comment, *, indent: int = 0) -> str:
         marks += " [redacted]"
     reply = f" ↩ {c.in_reply_to}" if c.in_reply_to else ""
     prefix = "  " * indent
-    return f"{prefix}{c.comment_id}  {c.created_at}  {c.author}{reply}{marks}: {c.body}"
+    author, body = printable(c.author), printable(c.body)
+    return f"{prefix}{c.comment_id}  {c.created_at}  {author}{reply}{marks}: {body}"
 
 
 @app.command("thread")

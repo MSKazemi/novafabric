@@ -6,9 +6,9 @@ from typing import Optional
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 from rich.table import Table
 
+from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
 from novafabric.policy._opa_engine import _get_bundle_default
 

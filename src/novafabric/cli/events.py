@@ -15,6 +15,7 @@ from typing import Any
 
 import typer
 
+from novafabric._oneline import printable
 from novafabric.events.emitter import ENV_LOG, build_emitter_from_env
 from novafabric.events.model import EventType, LifecycleEvent, Subject, SubjectKind
 
@@ -85,7 +86,7 @@ def _summary(record: dict[str, Any]) -> str:
         f"{subject.get('kind', '?')}:{subject.get('ref', '?')}"
     )
     # A JSON string may hold a lone surrogate, which cannot be encoded.
-    return text.encode("utf-8", "backslashreplace").decode("utf-8")
+    return printable(text)
 
 
 @events_app.command("tail")

@@ -10,6 +10,7 @@ from typing import Any, Optional
 
 import typer
 
+from novafabric._oneline import printable
 from novafabric.cli._capsule_check import require_readable_capsule
 
 app = typer.Typer(
@@ -355,7 +356,7 @@ def cost_estimate_cmd(
             ("double_charged_usage_types", "charged twice"),
         ):
             if name in row:
-                typer.echo(f"{row['model_id']}: {label}: {', '.join(row[name])}")
+                typer.echo(printable(f"{row['model_id']}: {label}: {', '.join(row[name])}"))
     typer.echo(
         "estimated amounts are derived from the local pricing catalog "
         f"({catalog.digest}) — estimates, not billing records"

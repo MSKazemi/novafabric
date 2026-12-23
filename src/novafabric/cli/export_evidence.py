@@ -11,13 +11,13 @@ from typing import Any, Optional  # noqa: UP007
 import typer
 import yaml
 from rich.console import Console
-from rich.markup import escape
 
 from novafabric import _bounded_yaml
 from novafabric import _paths as _nf_paths
 from novafabric._safe_path import fsync_dir, fsync_file
 from novafabric.cli._capsule_check import require_readable_capsule
 from novafabric.cli._markup import safe
+from novafabric.cli._markup import safe as escape
 from novafabric.cli._sealed_output import refuse_default_in_sealed_capsule
 from novafabric.evidence.bundle import (
     CapsuleValidationError,

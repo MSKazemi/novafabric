@@ -8,7 +8,6 @@ from pathlib import Path
 import jsonschema  # type: ignore[import-untyped]
 import typer
 from rich.console import Console
-from rich.markup import escape
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import (
@@ -36,6 +35,7 @@ from novafabric.cli._capsule_ref import (
     resolve_capsule_ref,
 )
 from novafabric.cli._markup import safe
+from novafabric.cli._markup import safe as escape
 from novafabric.spec.validator import (
     SpecValidationError,
     print_spec_error,

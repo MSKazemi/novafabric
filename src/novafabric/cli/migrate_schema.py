@@ -29,13 +29,13 @@ from typing import Annotated, List, Optional
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 from rich.table import Table
 
 from novafabric import _paths as _nf_paths
 from novafabric._capsule_fs import find_capsule_links
 from novafabric._safe_path import atomic_write_bytes, fsync_dir
 from novafabric.capsule._manifest_write import is_sealed
+from novafabric.cli._markup import safe as escape
 
 console = Console()
 

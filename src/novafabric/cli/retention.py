@@ -33,11 +33,11 @@ import typer
 import yaml
 from pydantic import ValidationError
 from rich.console import Console
-from rich.markup import escape
 from rich.table import Table
 
 from novafabric import _paths as _nf_paths
 from novafabric.audit import AuditLog, resolve_audit_log_path
+from novafabric.cli._markup import safe as escape
 from novafabric.pii.dek import DEKStore, open_dek_store
 from novafabric.retention.actions import SweepExecutor, bounded_names
 from novafabric.retention.holds import (

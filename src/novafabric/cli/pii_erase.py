@@ -31,10 +31,10 @@ from typing import Optional
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 
 from novafabric import _paths as _nf_paths
 from novafabric.cli._capsule_check import require_readable_capsule
+from novafabric.cli._markup import safe as escape
 from novafabric.cli.pii_erasure_queue import app as erasure_queue_app
 from novafabric.pii.dek import (
     ErasureDeferredReceipt,

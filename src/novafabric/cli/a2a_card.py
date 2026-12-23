@@ -19,7 +19,6 @@ from typing import Annotated, Any
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 
 from novafabric._json_depth import NestingTooDeepError, check_nesting, loads_bounded
 from novafabric.a2a.card import (
@@ -29,6 +28,7 @@ from novafabric.a2a.card import (
     verify_facet,
     write_portable_export,
 )
+from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
 
 app = typer.Typer(

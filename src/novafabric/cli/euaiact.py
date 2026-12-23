@@ -7,10 +7,10 @@ from typing import TYPE_CHECKING, Annotated, Optional
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 from rich.table import Table
 
 from novafabric._paths import default_capsule_dir
+from novafabric.cli._markup import safe as escape
 
 if TYPE_CHECKING:
     from novafabric.compliance.euaiact import EuAiActConfig

@@ -12,9 +12,9 @@ from typing import Annotated
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 
 from novafabric.capsule_migration._converter import CapsuleMigrationError, CapsuleMigrator
+from novafabric.cli._markup import safe as escape
 
 console = Console()
 

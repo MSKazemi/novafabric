@@ -18,12 +18,12 @@ from typing import Annotated, Any
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 from rich.panel import Panel
 
 from novafabric._paths import default_capsule_dir
 from novafabric.cli._extras import rich_install_command
 from novafabric.cli._markup import safe
+from novafabric.cli._markup import safe as escape
 
 console = Console()
 

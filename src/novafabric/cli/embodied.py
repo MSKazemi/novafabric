@@ -52,9 +52,9 @@ import typer
 import yaml
 from pydantic import ValidationError
 from rich.console import Console
-from rich.markup import escape
 
 from novafabric import _bounded_yaml
+from novafabric.cli._markup import safe as escape
 
 embodied_app = typer.Typer(
     name="embodied",

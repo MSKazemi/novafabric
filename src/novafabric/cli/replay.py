@@ -7,11 +7,12 @@ from typing import Annotated, Any
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 
 from novafabric._capsule_manifest import CapsuleManifestError
+from novafabric._oneline import printable
 from novafabric._paths import default_replays_dir
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
+from novafabric.cli._markup import safe as escape
 from novafabric.replay._engine import MASKING_ERROR_TYPE, ReplayEngine
 from novafabric.replay._errors import ReplayOverrideUnenforceableError, ReplayUndeclaredToolError
 from novafabric.replay._fidelity import REQUIRED_CHECKS, REQUIRED_WHEN_PRESENT
@@ -487,7 +488,7 @@ def replay_cmd(
     try:
         result = masked_for_display(engine.run())
     except ReplayEnvironmentMismatchError as exc:
-        typer.echo(str(exc), err=True)
+        typer.echo(printable(exc), err=True)
         raise typer.Exit(code=EXIT_ENVIRONMENT_MISMATCH) from exc
     except CapsuleManifestError as exc:
         typer.echo(f"cannot replay: {exc}. Repair or re-capture the capsule (exit 2).", err=True)
@@ -768,7 +769,7 @@ def _print_model_calls(
             style="red", markup=False, highlight=False,
         )
     for message in list(dict.fromkeys(messages))[:5]:
-        console.print(f"    {message}", markup=False, highlight=False)
+        console.print(f"    {printable(message)}", markup=False, highlight=False)
 
 
 def _print_network(contract: dict[str, Any], *, blocked: bool = False) -> None:
@@ -813,11 +814,11 @@ def _print_network(contract: dict[str, Any], *, blocked: bool = False) -> None:
             or contract.get("launched_process_observed") is False  # a wrapper ran unseen
         ):
             line += "; a lower bound (network_observation_coverage: partial)"
-        console.print(line, markup=False, highlight=False)
+        console.print(printable(line), markup=False, highlight=False)
         _print_unserved_network(contract)
     if not children:
         return
-    names = ", ".join(contract.get("child_processes_argv0") or []) or "unnamed"
+    names = printable(", ".join(contract.get("child_processes_argv0") or []) or "unnamed")
     started = (
         f"{children}{'+' if contract.get('child_processes_capped') else ''} child "
         f"process{'es' if children != 1 else ''} started during the replay ({names})"
@@ -872,7 +873,7 @@ def _print_unserved_network(contract: dict[str, Any]) -> None:
     unserved = int(contract.get("network_connections_unserved") or 0)
     if not unserved:
         return
-    where = ", ".join(contract.get("network_destinations_unserved") or [])
+    where = printable(", ".join(contract.get("network_destinations_unserved") or []))
     line = (
         f"  ✗ unserved network: {_plural(unserved, 'non-loopback connection attempt')}"
         f" no served surface answered ({where})"
@@ -928,7 +929,7 @@ def _print_capsule_seal(seal: dict[str, str] | None) -> None:
         line, colour = "verified", "green"
     else:
         line, colour = f"invalid ({reason})", "red"
-    console.print(f"  capsule seal: {line}", style=colour, markup=False, highlight=False,
+    console.print(f"  capsule seal: {printable(line)}", style=colour, markup=False, highlight=False,
                   soft_wrap=True)
 
 
@@ -967,7 +968,7 @@ def _print_fidelity(fidelity: dict[str, Any]) -> None:
     if verdict == FIDELITY_FAILED and fidelity.get("reason"):
         line += f" — {fidelity['reason']}"
     colour = "green" if verdict == FIDELITY_FAITHFUL else "yellow"
-    console.print(line, style=colour, markup=False, highlight=False)
+    console.print(printable(line), style=colour, markup=False, highlight=False)
     if verdict == FIDELITY_FAITHFUL:  # a verdict never without its scope
         console.print(f"    scope: {FIDELITY_SCOPE}", markup=False, highlight=False)
     if fidelity.get("recorded_call_substitution_exercised") is False:  # absent: unknown
@@ -979,19 +980,19 @@ def _print_fidelity(fidelity: dict[str, Any]) -> None:
     for check in checks:  # work that may have run live, said even beside `faithful`
         if check.get("name") == "undeclared_tool_calls":
             console.print(
-                f"    warning: {check.get('note')}",
+                f"    warning: {printable(check.get('note'))}",
                 style="yellow", markup=False, highlight=False,
             )
     for check in checks:  # why a required check could not be computed
         if check.get("name") in uncompared and check.get("note"):
             console.print(
-                f"    {check.get('name')}: {check.get('note')}",
+                f"    {printable(check.get('name'))}: {printable(check.get('note'))}",
                 style="yellow", markup=False, highlight=False,
             )
     for check in checks:  # told apart from a change, and said
         note = str(check.get("note") or "")
         if check.get("equal") is True and TIME_ONLY_NOTE in note:
-            console.print(f"    note: {note}", markup=False, highlight=False)
+            console.print(f"    note: {printable(note)}", markup=False, highlight=False)
     for check in checks:  # which calls sent something else
         if check.get("name") == "model_request_content" and check.get("equal") is False:
             how = (
@@ -1001,7 +1002,7 @@ def _print_fidelity(fidelity: dict[str, Any]) -> None:
             )
             console.print(
                 "    warning: model requests differ from the recording "
-                f"({how}): {check.get('note')}",
+                f"({how}): {printable(check.get('note'))}",
                 style="yellow", markup=False, highlight=False,
             )
     files = next((c for c in checks if c.get("name") == "file_effects"), {})
@@ -1019,7 +1020,7 @@ def _print_fidelity(fidelity: dict[str, Any]) -> None:
             named = ", ".join(str(e.get("rule")) for e in excluded[:5])
             named = f"{len(excluded)} path(s), names withheld: {named}"
         console.print(
-            f"    excluded from the file comparison: {named}{more}",
+            f"    excluded from the file comparison: {printable(named)}{more}",
             markup=False, highlight=False,
         )
     for check in checks:  # a file the replay changed: name it (first 5)
@@ -1040,7 +1041,8 @@ def _print_fidelity(fidelity: dict[str, Any]) -> None:
                 else f"{check.get('name')}: {', '.join(paths)}"
                 + " differ from the recording"
             )
-            console.print(f"    {text}{more}", style=colour, markup=False, highlight=False)
+            line = printable(text) + more
+            console.print(f"    {line}", style=colour, markup=False, highlight=False)
 
 
 #: A replay that stopped for one of these exits with a code the replayed command could
