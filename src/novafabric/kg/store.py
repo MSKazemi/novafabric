@@ -221,6 +221,30 @@ SCHEMA_DDL: list[str] = [
         "representative_capsule_ids STRING"
         ")"
     ),
+    # USES_SERVER: the MCP servers this agent's own calls named. A Tool is keyed by
+    # its bare name, so the path through SERVED_BY also reaches other agents' servers.
+    (
+        "CREATE REL TABLE IF NOT EXISTS USES_SERVER ("
+        "FROM Agent TO MCPServer, "
+        "call_count INT64, "
+        "verified_count INT64, "
+        "confidence DOUBLE, "
+        "last_seen TIMESTAMP, "
+        "representative_capsule_ids STRING"
+        ")"
+    ),
+    # ATTRIBUTED_TOOL: how many of an agent's USES_TOOL calls were ingested with
+    # USES_SERVER recorded. The rest predate it, and their server can only be guessed.
+    (
+        "CREATE REL TABLE IF NOT EXISTS ATTRIBUTED_TOOL ("
+        "FROM Agent TO Tool, "
+        "call_count INT64, "
+        "verified_count INT64, "
+        "confidence DOUBLE, "
+        "last_seen TIMESTAMP, "
+        "representative_capsule_ids STRING"
+        ")"
+    ),
 ]
 
 
@@ -637,6 +661,56 @@ class KGStore:
                 contribution_key=contribution_key,
             )
 
+    def upsert_uses_server_edge(
+        self,
+        agent_id: str,
+        server_id: str,
+        call_count: int,
+        verified_count: int,
+        capsule_id: str,
+        contribution_key: str | None = None,
+    ) -> None:
+        """Upsert a USES_SERVER edge (Agent → MCPServer).  Thread-safe."""
+        with self._write_lock:
+            self._merge_agent(agent_id)
+            self._merge_mcp_server(server_id)
+            self._upsert_edge_generic(
+                src_id=agent_id,
+                dst_id=server_id,
+                rel_table="USES_SERVER",
+                src_label="Agent",
+                dst_label="MCPServer",
+                delta_cc=call_count,
+                delta_vc=verified_count,
+                capsule_id=capsule_id,
+                contribution_key=contribution_key,
+            )
+
+    def upsert_attributed_tool_edge(
+        self,
+        agent_id: str,
+        tool_id: str,
+        call_count: int,
+        verified_count: int,
+        capsule_id: str,
+        contribution_key: str | None = None,
+    ) -> None:
+        """Upsert an ATTRIBUTED_TOOL edge (Agent → Tool).  Thread-safe."""
+        with self._write_lock:
+            self._merge_agent(agent_id)
+            self._merge_tool(tool_id)
+            self._upsert_edge_generic(
+                src_id=agent_id,
+                dst_id=tool_id,
+                rel_table="ATTRIBUTED_TOOL",
+                src_label="Agent",
+                dst_label="Tool",
+                delta_cc=call_count,
+                delta_vc=verified_count,
+                capsule_id=capsule_id,
+                contribution_key=contribution_key,
+            )
+
     # ------------------------------------------------------------------
     # Query helpers (no lock required for reads)
     # ------------------------------------------------------------------
@@ -700,27 +774,63 @@ class KGStore:
         return rows
 
     def query_agent_mcp_servers(self, agent_id: str) -> list[dict[str, Any]]:
-        """Return MCPServer nodes reachable from *agent_id* via Agent→Tool→MCPServer.
+        """Return the MCPServer nodes *agent_id* called, by call_count desc.
 
-        Two-hop path: (Agent)-[:USES_TOOL]->(Tool)-[:SERVED_BY]->(MCPServer).
-        Aggregates call_count over all Tool intermediaries for the same server.
+        ``call_count`` includes ``inferred_call_count``: calls ingested before the
+        server was recorded per agent, for which every server of that tool name is
+        listed. Such a row is a possibility, not evidence that the agent used it.
+        Re-ingesting the capsule replaces the guess with what it recorded.
         """
-        result: Any = self._conn.execute(
-            "MATCH (a:Agent {id: $id})-[ut:USES_TOOL]->(t:Tool)-[sb:SERVED_BY]->(s:MCPServer) "
-            "RETURN s.id, s.name, sum(ut.call_count) AS call_count "
-            "ORDER BY call_count DESC",
-            {"id": agent_id},
-        )
-        rows: list[dict[str, Any]] = []
+        tables = {row[0] for row in self._rows("CALL show_tables() RETURN name")}
+        params = {"id": agent_id}
+        names: dict[str, str] = {}
+        recorded: dict[str, int] = {}
+        inferred: dict[str, int] = {}
+        if "USES_SERVER" in tables:  # absent in an older store opened read-only
+            for server_id, name, count in self._rows(
+                "MATCH (a:Agent {id: $id})-[e:USES_SERVER]->(s:MCPServer) "
+                "RETURN s.id, s.name, e.call_count",
+                params,
+            ):
+                names[server_id] = name
+                recorded[server_id] = int(count)
+        covered: dict[str, int] = {}
+        if "ATTRIBUTED_TOOL" in tables:
+            covered = {
+                tool_id: int(count)
+                for tool_id, count in self._rows(
+                    "MATCH (a:Agent {id: $id})-[e:ATTRIBUTED_TOOL]->(t:Tool) "
+                    "RETURN t.id, e.call_count",
+                    params,
+                )
+            }
+        for tool_id, count, server_id, name in self._rows(
+            "MATCH (a:Agent {id: $id})-[ut:USES_TOOL]->(t:Tool)-[:SERVED_BY]->(s:MCPServer) "
+            "RETURN t.id, ut.call_count, s.id, s.name",
+            params,
+        ):
+            unattributed = int(count) - covered.get(tool_id, 0)
+            if unattributed > 0:
+                names[server_id] = name
+                inferred[server_id] = inferred.get(server_id, 0) + unattributed
+        rows = [
+            {
+                "server_id": server_id,
+                "server_name": name,
+                "call_count": recorded.get(server_id, 0) + inferred.get(server_id, 0),
+                "inferred_call_count": inferred.get(server_id, 0),
+            }
+            for server_id, name in names.items()
+        ]
+        return sorted(rows, key=lambda r: (-r["call_count"], r["server_id"]))
+
+    def _rows(
+        self, cypher: str, params: dict[str, Any] | None = None
+    ) -> list[list[Any]]:
+        result: Any = self._conn.execute(cypher, params or {})
+        rows: list[list[Any]] = []
         while result.has_next():
-            r: Any = result.get_next()
-            rows.append(
-                {
-                    "server_id": r[0],
-                    "server_name": r[1],
-                    "call_count": int(r[2]) if r[2] is not None else 0,
-                }
-            )
+            rows.append(result.get_next())
         return rows
 
     def get_node_counts(self) -> dict[str, int]:

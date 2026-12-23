@@ -13840,13 +13840,20 @@ nova kg query my-agent --output json
 #     {"tool_id": "read_file", "tool_name": "read_file", "call_count": 18, "confidence": 0.0}
 #   ],
 #   "mcp_servers": [
-#     {"server_id": "filesystem", "server_name": "filesystem", "call_count": 18}
+#     {"server_id": "filesystem", "server_name": "filesystem", "call_count": 18,
+#      "inferred_call_count": 0}
 #   ]
 # }
 ```
 
-The `mcp_servers` key lists MCPServer nodes reachable via the 2-hop path
-`Agent → Tool → MCPServer`.  Empty when no MCP-namespaced tool calls were recorded.
+The `mcp_servers` key lists the MCP servers the agent's own tool calls named. Empty when
+it made no MCP-namespaced call.
+
+*Works today.* A graph written by an earlier version did not record the server per agent. For
+those calls every server that offers a tool of that name is listed, and `inferred_call_count`
+(included in `call_count`) says how many of the calls are such guesses: the agent may not have
+used that server at all. Run `nova kg ingest` on the capsules again to replace the guesses with
+what they recorded.
 
 **Reference:** `src/novafabric/kg/`, ADR-0067 ([index](./decisions.md)).
 

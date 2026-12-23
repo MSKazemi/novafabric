@@ -553,6 +553,11 @@ def kg_query_cmd(
                 for row in mcp_servers:
                     console.print(
                         f"  {row['server_id']}  calls={row['call_count']}"
+                        + (
+                            f"  inferred={row['inferred_call_count']}"
+                            if row["inferred_call_count"]
+                            else ""
+                        )
                     )
             if not models and not tools and not mcp_servers:
                 console.print(f"No KG entries found for agent {agent_id!r}")
