@@ -3112,7 +3112,7 @@ Options:
 - `--pinned-at` (required) — RFC 3339 timestamp with a UTC offset (`Z` or `±HH:MM`); a bare date or a naive time is refused. The value is stored exactly as given.
 - `--out` — write the pin as JSON to this path (default: print to stdout)
 
-Exit codes: `0` (pinned), `2` (missing capsule, unknown criterion, a `--pinned-at` that is not an RFC 3339 timestamp, or malformed input).
+Exit codes: `0` (pinned), `2` (missing capsule or `capsule.yaml`, unknown criterion, a `--pinned-at` that is not an RFC 3339 timestamp, or malformed input).
 
 ---
 
@@ -3133,7 +3133,7 @@ Options:
 - `--capsule` (required) — directory of the capsule to re-hash
 - `--run` (required) — which pinned run that capsule corresponds to
 
-Exit codes: `0` (roots match), `1` (**mismatch** — the pinned bytes changed), `2` (bad input, the run is not in this pin, or the pin names the run more than once with different roots — an ambiguous pin, so nothing is verified). `pin` refuses to build a pin that names a run twice.
+Exit codes: `0` (roots match), `1` (**mismatch** — the pinned bytes changed, or `--capsule` has no `capsule.yaml`), `2` (bad input, the run is not in this pin, or the pin names the run more than once with different roots — an ambiguous pin, so nothing is verified). `pin` refuses to build a pin that names a run twice.
 
 > **Not in this slice:** `nova assure-baseline list`. Listing pins across a fleet
 > needs a global pin registry, which is a storage decision of its own. The pin
@@ -8486,7 +8486,7 @@ nova eval evidence-gate <baseline_id> <candidate_id> \
 | Verdict | When |
 |---|---|
 | `FAIL` | A capsule was altered (for example `evidence_modified`, `signature_invalid`, `seal_removed`), or the ADR-0080 gate finds a significant regression |
-| `UNKNOWN` | Anything is missing or cannot be checked: an experiment or capsule, a seal, a finished capture, a scored item, the same items on both sides, a comparable score config, or enough items to decide |
+| `UNKNOWN` | Anything is missing or cannot be checked: an experiment or capsule, a seal, a finished capture, a scored item, the same items on both sides, a comparable score config, the metric on every item on both sides, or enough items to decide |
 | `PASS_CANDIDATE` | None of the above, the gate answers `accept_h0`, and the observed pass rate is at least `--p0` |
 
 `PASS_CANDIDATE` is not an approval: a person decides whether to promote.

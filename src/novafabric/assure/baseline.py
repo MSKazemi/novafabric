@@ -189,6 +189,9 @@ def pin_baseline(
 
 def baseline_run_from_capsule(run_id: str, capsule_dir: Path) -> BaselineRun:
     """Bind *run_id* to the sealed Merkle root of the capsule at *capsule_dir*."""
+    # The root of an empty directory is a well-formed digest, and would verify for ever.
+    if not _has_manifest(capsule_dir):
+        raise BaselineError(f"{capsule_dir} has no capsule.yaml; not a capsule, nothing to pin")
     try:
         root = capsule_merkle_root(capsule_dir)
     except Exception as exc:
@@ -315,8 +318,10 @@ def verify_pin(
         try:
             observed = _as_prefixed(capsule_merkle_root(directory))
             # A pin recorded before ADR-0310 holds a v1 (content-only) root.
-            matches = observed == run.baseline_root or (
-                _as_prefixed(capsule_merkle_root(directory, version=1)) == run.baseline_root
+            # Without a manifest there is no capsule to match, whatever the roots say.
+            matches = _has_manifest(directory) and (
+                observed == run.baseline_root
+                or _as_prefixed(capsule_merkle_root(directory, version=1)) == run.baseline_root
             )
         except Exception as exc:
             raise BaselineError(
@@ -331,6 +336,15 @@ def verify_pin(
             )
         )
     return results
+
+
+def _has_manifest(capsule_dir: Path) -> bool:
+    """Whether *capsule_dir* holds a ``capsule.yaml``.
+
+    A link counts, so that the root computation refuses it by name.
+    """
+    manifest = capsule_dir / "capsule.yaml"
+    return manifest.is_file() or manifest.is_symlink()
 
 
 def _check_pinned_at(value: object) -> None:
