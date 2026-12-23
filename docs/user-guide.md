@@ -130,7 +130,8 @@ nova capture -- python script.py -v --config cfg.yaml
 
 NovaFabric's exit code mirrors the wrapped command's exit code. A command that
 exits 1 will cause `nova capture` to exit 1 — but **the capsule is still written
-on failure**, with `status: failure`, an `error` block, and the full artifacts.
+on failure**, with `status: failure`, an `error` block, and the full artifacts
+(a command killed by a signal is recorded with `status: aborted`).
 Capture never silently drops a run: success and failure are both evidence.
 
 On success:

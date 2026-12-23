@@ -108,8 +108,9 @@ file-by-file list, in write order, is
 workload's own output files are **not** copied into `outputs/`.
 
 Capsules are written on success **and** failure. A failed run produces a
-complete capsule with `status: failure` and an `error` block — the evidence of a
-failure is just as durable as the evidence of a success.
+complete capsule with `status: failure` (`aborted` when a signal killed the
+workload) and an `error` block — the evidence of a failure is just as durable as
+the evidence of a success.
 
 The manifest schema is closed at the top level (`additionalProperties: false`), so
 `nova validate` rejects a key it does not define. It grows in two ways without a new
@@ -1101,9 +1102,10 @@ attention, not calibrated importance, and degrade honestly when a data source
 ## OpenLineage Integration
 
 NovaFabric emits [OpenLineage](https://openlineage.io) 2.0.2 events from
-capsules. Events are typed as `START` and `COMPLETE` (or `FAIL`). The capsule's
-`exit_code` decides, or its `status` when it has no exit code; a capsule with
-neither ends in `OTHER`, never in `COMPLETE`.
+capsules. Events are typed as `START` and `COMPLETE` (or `FAIL`). A non-zero
+`exit_code` is `FAIL`, and so is a `status` of `failure`, `partial` or `aborted`
+even with exit code 0. Without an exit code the `status` alone decides; a capsule
+with neither ends in `OTHER`, never in `COMPLETE`.
 
 Events can be emitted:
 

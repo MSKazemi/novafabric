@@ -979,7 +979,9 @@ Further blocks, each documented with its feature: `capsule_store` and `ingest`
 acknowledgement flags `insecure_no_auth`, `i_know_this_is_public`,
 `i_accept_shared_capsule_store`, `demo_device_grant`. There are no `workers`,
 `base_url`, `log_level` or `otel_endpoint` keys — worker count is the
-`--workers` flag. Unknown keys are ignored silently, so check spelling.
+`--workers` flag. An unknown key under `tls`, `step_up` or `api_keys`, or a
+near-miss of one of those names, stops the server; any other unknown key is
+ignored with a warning in the log.
 
 **Environment overrides** are a fixed list, not one per key. The main ones:
 `NOVAFABRIC_SERVER_HOST`, `NOVAFABRIC_SERVER_PORT`, `NOVAFABRIC_SERVER_BACKEND`,

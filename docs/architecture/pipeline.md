@@ -96,7 +96,8 @@ recorded command.
 The full list:
 [what the scanner does not detect](run-capsule.md#what-the-scanner-detects-and-what-it-does-not).
 
-A failed workload still produces a complete capsule with `status: failure`. A
+A failed workload still produces a complete capsule with `status: failure`, or
+`status: aborted` when a signal killed it. A
 workload the runner could not start at all (for example a mistyped command, which
 `runners/_local.py` reports as `command not found: <name>`) is recorded with
 `error.type: WorkloadNotStarted` rather than `NonZeroExit` (since v0.105.0). If a NovaFabric
@@ -196,7 +197,7 @@ unresolvable capsule ref exits 1, malformed lines are dropped silently, a malfor
 |---|---|
 | `0` | no difference, or a difference reported without a gate flag |
 | `1` | `--assert-no-regressions` found a difference (`has_changes`), or `--assert-same-shape` found a shape change; nothing else |
-| `2` | the comparison could not be made: an unresolvable capsule ref, an unknown asset ref, a usage error, `--environment` excluded a capsule, an unreadable or malformed `capsule.yaml`/`env.lock` (any format, gate or not), `--assert-same-shape` could not build a graph or skipped malformed graph-source lines, or `--assert-no-regressions` read skipped malformed lines (checked before `has_changes`) |
+| `2` | the comparison could not be made: an unresolvable capsule ref, an unknown asset ref, a usage error, `--environment` excluded a capsule, an unreadable or malformed `capsule.yaml`/`env.lock` (any format, gate or not), `--assert-same-shape` could not build a graph or skipped malformed graph-source lines, `--assert-no-regressions` read skipped malformed lines (checked before `has_changes`), or `--assert-no-regressions` listed no difference and either capture did not finish |
 | `3` | `--significance` found a statistically significant regression |
 
 ```mermaid

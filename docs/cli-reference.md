@@ -11541,6 +11541,11 @@ Delete a capsule: removes the capsule directory and its runs-cache index rows th
 same governed core as `DELETE /v0/capsules/{run_id}` and the dashboard delete route
 (ADR-0206), and reports success only once the capsule is actually gone.
 
+The command also removes the run's lineage, local metadata-store and query-cache rows, then
+runs `VACUUM` on those SQLite databases so deleted text does not stay on free pages. A
+PostgreSQL metadata store, non-SQLite lineage backends and the server delete routes are not
+covered by this cleanup.
+
 ```bash
 nova capsule delete cap-01JXXXXX --registry my-registry
 nova capsule delete cap-01JXXXXX --registry my-registry --age-days 1826

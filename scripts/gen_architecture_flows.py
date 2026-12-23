@@ -1230,10 +1230,11 @@ STORY = Flow(
         _ss("diff", "Gate CI on the exit code", ("diff", "gate"), ("diff_gate",),
             ("has_changes",),
             "With --assert-no-regressions: exit 0 no difference, 1 a difference, 2 could not "
-            "compare (bad ref, malformed capsule file or lines).",
+            "compare (bad input or unfinished capture).",
             "<p>A ref that does not resolve, or an unreadable or malformed "
             "<code>capsule.yaml</code> or <code>env.lock</code>, exits 2 with or without the "
-            "flag. Without a gate "
+            "flag. With the gate "
+            "and no difference listed, an unfinished capture exits 2 too. Without a gate "
             "flag a difference is reported and exits 0. The JSON report carries "
             "<code>has_changes</code> and <code>skipped_malformed_lines</code>; "
             "<code>github-annotation</code> output turns any change into an "
