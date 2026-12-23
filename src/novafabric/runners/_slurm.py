@@ -41,6 +41,7 @@ from novafabric.runners._env import (
 )
 from novafabric.runners._options import coerce_str_dict
 from novafabric.runners._poll import (
+    UNKNOWN_STATE_LIMIT_S,
     cancel_after_deadline,
     cancel_on_interrupt,
     cancel_submit_on_interrupt,
@@ -594,13 +595,22 @@ class SlurmRunner:
         deadline = time.monotonic() + timeout
         last_state = "PENDING"
         exit_code_str = ""
+        state_read: str | None = None
+        unreadable_since: float | None = None
+        state_lost = False
         try:
-            while time.monotonic() < deadline:
+            while (now := time.monotonic()) < deadline:
                 state, exit_code_str_candidate = self._query_state(jobid, cluster=cluster)
                 if state is not None:
-                    last_state = state
+                    last_state = state_read = state
+                    unreadable_since = None
                     if exit_code_str_candidate:
                         exit_code_str = exit_code_str_candidate
+                elif unreadable_since is None:
+                    unreadable_since = now
+                elif now - unreadable_since >= UNKNOWN_STATE_LIMIT_S:
+                    state_lost = True
+                    break
                 if last_state in _SACCT_TERMINAL_STATES:
                     break
                 jittered_sleep(poll_interval)
@@ -657,12 +667,21 @@ class SlurmRunner:
         runner_metadata.update(cancel_outcome)
         runner_metadata.update(log_metadata)
         if last_state not in _SACCT_TERMINAL_STATES:
+            error = f"sacct still reports state {last_state!r} after {timeout}s"
+            if state_lost:
+                # The last state read is not what the job is doing now.
+                runner_metadata.update(final_state="UNKNOWN", last_state_read=state_read)
+                error = (
+                    f"the state of job {jobid} could not be read for "
+                    f"{UNKNOWN_STATE_LIMIT_S:.0f}s (last state read: {state_read or 'none'}); "
+                    "its outcome is unknown"
+                )
+                if not cancel_outcome.get("cancelled"):
+                    error += " and it may still be running; check `squeue`"
             return RunnerJobResult(
                 exit_code=124, runner_status="timeout",
                 stdout=stdout_bytes, stderr=stderr_bytes,
-                runner_error=(
-                    f"sacct still reports state {last_state!r} after {timeout}s"
-                ),
+                runner_error=error,
                 runner_metadata=runner_metadata,
             )
 

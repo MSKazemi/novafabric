@@ -24,6 +24,7 @@ from pathlib import Path
 
 __all__ = [
     "MerkleLocationError",
+    "is_plain_path",
     "is_postgres_dsn",
     "normalize_location",
     "redact_location",
@@ -33,8 +34,16 @@ _LIBPQ_SCHEMES = ("postgres://", "postgresql://")
 _SQLALCHEMY_PSYCOPG = "postgresql+psycopg://"
 _URL_LIKE = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]+:/")
 # The password runs to the LAST "@" of the authority, so one containing "@" is
-# redacted whole (review trust-evidence-16).
-_USERINFO_PASSWORD = re.compile(r"^([A-Za-z][A-Za-z0-9+.\-]+:/+[^/:@]*):[^/?#]*@")
+# redacted whole (review trust-evidence-16). Spaces or quotes before the scheme
+# are passed over: a value pasted with them holds the same password.
+_USERINFO_PASSWORD = re.compile(r"^([\s\"']*[A-Za-z][A-Za-z0-9+.\-]+:/+[^/:@]*):[^/?#]*@")
+# ``?password=…`` in a URL and ``password=…`` in a keyword string.
+_PASSWORD_ASSIGNMENT = re.compile(
+    r"((?i:password|passwd|pwd)\s*=\s*)(?:'(?:\\.|[^'\\])*+'?|[^\s&\"']+)"
+)
+# What a plain file path does not hold: ``:/`` of a URL, ``user:…@``, a password
+# assignment. A false "not plain" only means a path is not repeated to the reader.
+_MAY_HOLD_A_CREDENTIAL = re.compile(r":/|:.*@|(?i:password|passwd|pwd)\s*=", re.DOTALL)
 # A libpq keyword/value DSN ("host=db user=nova password=x"): a first token
 # "key=" with no path separator before the "=".
 _LIBPQ_KEYWORD = re.compile(r"^[A-Za-z_]+\s*=")
@@ -51,13 +60,19 @@ def is_postgres_dsn(location: str | Path | None) -> bool:
     return location.startswith((*_LIBPQ_SCHEMES, _SQLALCHEMY_PSYCOPG))
 
 
+def is_plain_path(location: str) -> bool:
+    """True when *location* cannot be carrying a credential, so it may be repeated."""
+    return not _MAY_HOLD_A_CREDENTIAL.search(location)
+
+
 def redact_location(location: str | Path) -> str:
-    """*location* safe to print: a URL's password is replaced with ``***``.
+    """*location* safe to print: a password in it is replaced with ``***``.
 
     Works on malformed URLs too (``postgres:/user:pw@host`` has no netloc, so a
     URL parser would not find its password).
     """
-    return _USERINFO_PASSWORD.sub(r"\1:***@", str(location))
+    shown = _USERINFO_PASSWORD.sub(r"\1:***@", str(location))
+    return _PASSWORD_ASSIGNMENT.sub(r"\1***", shown)
 
 
 def normalize_location(location: str | Path) -> str | Path:
@@ -65,7 +80,8 @@ def normalize_location(location: str | Path) -> str | Path:
 
     Raises :class:`MerkleLocationError` (the message never carries a password)
     for an empty value, a non-Postgres or unsupported-driver URL, a libpq
-    keyword/value string, or a DSN that lost a ``/`` (``postgres:/…``).
+    keyword/value string, a DSN that lost a ``/`` (``postgres:/…``), or a value
+    with ``://`` further in, such as a DSN wrapped in quotes.
     """
     if isinstance(location, Path):
         return location.expanduser()
@@ -91,5 +107,11 @@ def normalize_location(location: str | Path) -> str | Path:
             f"merkle_db {redact_location(text)!r} is not a supported log location: "
             f"scheme {scheme!r} is not one of postgres://, postgresql://, "
             "postgresql+psycopg:// and it is not a file path"
+        )
+    if "://" in text:
+        raise MerkleLocationError(
+            "merkle_db holds '://' but does not start with postgres://, postgresql:// or "
+            "postgresql+psycopg:// (check for quotes around it); it is not opened as a "
+            "file and is not shown here"
         )
     return Path(text).expanduser()

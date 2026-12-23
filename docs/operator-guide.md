@@ -603,7 +603,8 @@ and not a real HPC fabric: see
 it does and does not prove.
 
 **Job arrays:** one `nova capture` is one capsule, so the runner refuses to submit while
-`SBATCH_ARRAY_INX` is set. To capture an array, run `nova capture` inside each array task.
+`SBATCH_ARRAY_INX` is set. The LSF runner likewise refuses a `job_name` containing `[` (LSF array
+syntax). To capture an array, run `nova capture` inside each array task.
 
 ### 3.4 Kubernetes (KubernetesRunner)
 

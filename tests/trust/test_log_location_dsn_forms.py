@@ -48,3 +48,27 @@ def test_the_whole_password_is_redacted(url: str, shown: str) -> None:
 @pytest.mark.parametrize("path", ["/var/lib/nova/merkle.db", "logs/merkle=v2.db", "~/merkle.db"])
 def test_ordinary_paths_still_resolve_to_files(path: str) -> None:
     assert not isinstance(normalize_location(path), str)
+
+
+_PASSWORD = "NOTREAL" + "pw0rd"
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        f" postgresql://u:{_PASSWORD}@h/db",
+        f'"postgresql://u:{_PASSWORD}@h/db"',
+        f"postgresql://h/db?password={_PASSWORD}&sslmode=require",
+        f"postgresql://h/db?sslmode=require&password={_PASSWORD}",
+        f"host=h password={_PASSWORD}",
+    ],
+)
+def test_no_spelling_shows_the_password(location: str) -> None:
+    assert _PASSWORD not in redact_location(location)
+
+
+@pytest.mark.parametrize("quote", ['"', "'"])
+def test_a_quoted_dsn_is_refused_never_a_file(quote: str) -> None:
+    with pytest.raises(MerkleLocationError) as exc:
+        normalize_location(f"{quote}postgresql://u:{_PASSWORD}@h/db{quote}")
+    assert _PASSWORD not in str(exc.value)

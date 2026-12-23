@@ -207,6 +207,17 @@ class LSFRunner:
         )
         # Directive values cannot be shell-quoted; refuse one that the directive
         # line would cut or extend, before anything is created or submitted.
+        # One capture is one capsule. LSF reads ``name[1-5]`` as a job array, whose
+        # tasks would all write into it while only one task's state and logs are read.
+        if "[" in job_name:
+            return RunnerJobResult(
+                exit_code=127, runner_status="failed_setup",
+                runner_error=(
+                    f"job_name {job_name!r} holds '[', which makes bsub submit a job array "
+                    "and every task would write into one capsule. Remove the brackets, and "
+                    "run `nova capture` inside each array task to capture an array."
+                ),
+            )
         try:
             n_cores = _core_count(opts.get("n_cores"))
             for option, value in (

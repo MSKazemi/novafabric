@@ -475,9 +475,30 @@ def _collect_merkle(
                     ),
                 )
             return _absent(name)
-        from novafabric.trust.novaseal.log_location import is_postgres_dsn  # noqa: PLC0415
+        from novafabric.trust.novaseal.log_location import (  # noqa: PLC0415
+            MerkleLocationError,
+            is_plain_path,
+            normalize_location,
+        )
 
-        if is_postgres_dsn(uri):
+        # The value itself never goes into a detail: it may hold a password.
+        unusable = CollectedComponent(
+            members=[],
+            coverage=CoverageEntry(
+                component=name,
+                status="skipped",
+                detail=(
+                    "the configured seal transparency log location is not a file "
+                    "path here or a supported Postgres DSN, so it is NOT in this "
+                    "set (the value is not shown: it may hold a password)"
+                ),
+            ),
+        )
+        try:
+            location = normalize_location(uri)
+        except MerkleLocationError:
+            return unusable
+        if isinstance(location, str):
             return CollectedComponent(
                 members=[],
                 coverage=CoverageEntry(
@@ -489,9 +510,9 @@ def _collect_merkle(
                     ),
                 ),
             )
-        src = Path(uri).expanduser()
+        src = location
         if not src.is_file():
-            return _absent(name)
+            return _absent(name) if is_plain_path(str(src)) else unusable
     dst = stage / MERKLE_DB
     sqlite_snapshot(src, dst)
     return CollectedComponent(
@@ -505,15 +526,25 @@ def _other_log_note(packed: Path, config: Path) -> Optional[str]:
     uri = os.environ.get("NOVAFABRIC_SEAL_DB_PATH") or _merkle_uri_from_config(config)[0]
     if uri is None:
         return None
-    from novafabric.trust.novaseal.log_location import is_postgres_dsn  # noqa: PLC0415
+    from novafabric.trust.novaseal.log_location import (  # noqa: PLC0415
+        MerkleLocationError,
+        is_plain_path,
+        normalize_location,
+    )
 
-    if is_postgres_dsn(uri):
-        where = "a Postgres log"  # never record the DSN
+    unshown = "at a location not shown here (it may hold a password)"
+    try:
+        # Stripped and judged as capture does it.
+        configured = normalize_location(uri)
+    except MerkleLocationError:
+        where = unshown
     else:
-        configured = Path(uri).expanduser()
-        if configured.resolve() == packed.resolve():
+        if isinstance(configured, str):
+            where = "a Postgres log"  # never record the DSN
+        elif configured.resolve() == packed.resolve():
             return None
-        where = str(configured)
+        else:
+            where = str(configured) if is_plain_path(str(configured)) else unshown
     return (
         f"this is {packed}; the log capture is configured to write, {where}, "
         "is NOT in this set, so back it up yourself"

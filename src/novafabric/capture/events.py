@@ -17,6 +17,8 @@ from urllib.parse import unquote_plus
 
 from pydantic import BaseModel, Field, field_validator
 
+from novafabric.capture._url_params import CODE_MIN_CHARS, CREDENTIAL_PARAMS
+
 #: ``scheme://`` followed by an authority that holds an ``@``: everything up to
 #: the last ``@`` before the path, query or fragment is userinfo.
 _USERINFO = re.compile(r"^([A-Za-z][A-Za-z0-9+.\-]*://)[^/?#]*@")
@@ -33,25 +35,26 @@ def url_without_userinfo(url: str) -> str:
     return _USERINFO.sub(r"\1", url, count=1) if "@" in url else url
 
 
-#: Query parameters whose value is a credential or a request signature.
-_CREDENTIAL_PARAMS = frozenset({
-    "key", "api_key", "apikey", "api-key", "access_token", "token", "sig", "signature",
-    "x-goog-api-key", "x-amz-credential", "x-amz-security-token", "x-amz-signature",
-})
 _URL_CREDENTIAL_MARKER = "[REDACTED:url-credential]"
 
 
 def _masked_parameter(parameter: str) -> str:
     name, separator, value = parameter.partition("=")
-    if not value or unquote_plus(name).lower() not in _CREDENTIAL_PARAMS:
+    lowered = unquote_plus(name).lower()
+    if not value or lowered not in CREDENTIAL_PARAMS:
+        return parameter
+    if lowered == "code" and len(value) < CODE_MIN_CHARS:
         return parameter
     # Imported here: the scanner is not needed to load the event models.
     from novafabric.capture.secrets import redact_secrets_in_text
 
     # A value the pack masks whole is left for the finalize scan, which names the
     # rule and lists the finding in the redaction proof.
+    # ``url-credential`` is this same mask as a scanner rule, so it is not a reason
+    # to leave the value here.
     probe = redact_secrets_in_text(f"?{name}={value}")
-    if re.fullmatch(re.escape(f"?{name}=") + r"\[REDACTED:[a-z0-9\-]+\]", probe):
+    marker = r"\[REDACTED:(?!url-credential\])[a-z0-9\-]+\]"
+    if re.fullmatch(re.escape(f"?{name}=") + marker, probe):
         return parameter
     return f"{name}={_URL_CREDENTIAL_MARKER}"
 

@@ -298,11 +298,26 @@ GitHub credentials. From pack 0.8.0, new in v0.111.0, it also masks the password
 `scheme://user:password@host` URL, such as a database connection string. Pack 0.9.0 adds PEM
 private keys, JWTs, bearer tokens, Slack, Google API, GitLab and Stripe live keys and
 `access_token` URL values, and recorded commands have the value after `--password`-style
-flags masked. A recorded request URL (`endpoint`, the network event `url`) also has the
-value of a credential query parameter (`key`, `api_key`, `api-key`, `apikey`, `token`,
-`access_token`, `sig`, `signature`, `x-goog-api-key` and the AWS `x-amz-` credential,
-security token and signature) replaced with `[REDACTED:url-credential]`, whatever its shape
-(works today). That is why the project says *secret-scanned*, never
+flags masked.
+
+The value of a credential query parameter is masked by the parameter's name, whatever its
+shape (works today). The names, in any letter case, are `key`, `api_key`, `apikey`,
+`api-key`, `x-api-key`, `x-goog-api-key`, `subscription-key`, `access_key`, `token`,
+`auth_token`, `access_token`, `client_secret`, `password`, `sig`, `signature`,
+`x-amz-credential`, `x-amz-security-token`, `x-amz-signature`, and `code` when its value is
+16 characters or more (a shorter `code` is usually a status or country code, and is kept).
+
+- In a recorded request URL (`endpoint`, the network event `url`) any non-empty query value
+  under these names is recorded as `[REDACTED:url-credential]`. A value a scanner rule
+  masks whole keeps that rule's name instead.
+- In any other captured text, such as an exception message in `outputs/stderr.txt`, the
+  `url-credential` rule (pack 0.12.0; `access_token` has its own rule) masks them after `?`,
+  `&` or `#`. It reads a value up to the next `&`, `#`, space, quote, backslash, `<` or `>`,
+  and keeps one that is shorter than 8 characters, starts with `{`, `}`, `[`, `]`, `$` or
+  `*` (a placeholder), or is under a percent-encoded name. A binary artifact with a match
+  is left out of the capsule, as for the other name-anchored rules.
+
+That is why the project says *secret-scanned*, never
 *secret-free*. It does **not** detect:
 
 - passwords outside a URL or a recorded command's secret flag (`password=…` assignments,

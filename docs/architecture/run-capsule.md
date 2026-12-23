@@ -444,7 +444,7 @@ a capsule contains no secret: detection is by pattern, so a secret in a format o
 rule knows passes through unchanged and the proof shows zero findings for it. The known
 limits are listed below.
 
-**Detected** by `gitleaks-core-v0` 0.11.0 (30 rules, `capture/secrets.py:_RULES`):
+**Detected** by `gitleaks-core-v0` 0.12.0 (31 rules, `capture/secrets.py:_RULES`):
 API keys with a known prefix for OpenAI, Anthropic, Hugging Face, Replicate,
 LangFuse, LangSmith, Weaviate, Qdrant and Pinecone (`pckey_`/`pcsk_`); from pack 0.11.0
 Groq (`gsk_`) and Perplexity (`pplx-`) keys with 40 or more letters or digits; Cohere,
@@ -464,12 +464,15 @@ of a diff, `>` quoting, a `#`, `//`, `*` or `;` comment mark, a `|`, or a numeri
 such as `2026-01-31T10:11:12Z`), JSON Web Tokens, `Bearer` tokens (any run of
 8 or more after an `Authorization` name; elsewhere 16 or more with a digit), Slack
 tokens, Google API keys (`AIza…`), GitLab tokens (`glpat-` and the other `gl…-`
-prefixes), Stripe live keys (`sk_live_`, `rk_live_`) and the value of an
-`access_token` URL query or fragment parameter. Colour,
+prefixes), Stripe live keys (`sk_live_`, `rk_live_`), the value of an
+`access_token` URL query or fragment parameter, and from pack 0.12.0 the value of the other
+[credential query parameters](../faq.md#what-does-the-secret-scan-not-catch) (`?api-key=`,
+`&client_secret=` and so on, rule `url-credential`; 8 characters or more, and `code` 16 or
+more), in any text such as an exception message. Colour,
 cursor and title sequences next to or inside a token are read through, except in the forms
 listed under "Not detected".
 
-**Not detected** by the default pack (checked against pack 0.11.0):
+**Not detected** by the default pack (checked against pack 0.12.0):
 
 - a bare 40-character AWS secret access key with no key name next to it (one
   made only of letters and digits may still be caught, by accident, by the
