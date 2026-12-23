@@ -484,3 +484,51 @@ def test_a_commit_over_a_total_writes_nothing_and_a_dry_run_counts(
         migrate_from_ocs(ocs, "t", dest, run_ids=["r"], validate=False, commit=True)
     dest.insert.assert_not_called()
     assert migrate_from_ocs(ocs, "t", dest, run_ids=["r"])["loaded"] == 4
+
+
+def _refused_capsule(limit: str, monkeypatch: pytest.MonkeyPatch) -> bytes:
+    """A capsule that is read and then refused by the per-capsule *limit*."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        # One unusable line, then enough values to pass the lowered limit.
+        zf.writestr("lineage.jsonl", "not json\n" + '{"source": {"a": [1, 2]}}\n' * 3)
+    monkeypatch.setattr(kit, limit, {"MAX_LINEAGE_VALUES": 10}.get(limit, 2))
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("per_capsule", "total"),
+    [
+        ("MAX_LINEAGE_VALUES", "MAX_MIGRATION_VALUES"),
+        ("MAX_LINEAGE_VALUES", "MAX_MIGRATION_BYTES"),
+        ("MAX_LINEAGE_EDGES", "MAX_MIGRATION_BYTES"),
+        ("MAX_LINEAGE_BYTES", "MAX_MIGRATION_BYTES"),
+    ],
+)
+def test_refused_capsules_count_toward_the_totals_of_one_commit(
+    monkeypatch: pytest.MonkeyPatch, per_capsule: str, total: str
+) -> None:
+    ocs, dest = MagicMock(), MagicMock()
+    ocs.list_capsules.return_value = ["u1", "u2", "u3"]
+    ocs.get_capsule.return_value = _refused_capsule(per_capsule, monkeypatch)
+    usage: dict[str, int] = {}
+    assert kit._read_capsule_lineage(ocs.get_capsule.return_value, "r", usage)[2] is False
+    key = "values" if total == "MAX_MIGRATION_VALUES" else "bytes"
+    assert usage[key] > 0
+    # Room for one refused capsule, not for two.
+    monkeypatch.setattr(kit, total, usage[key])
+    with pytest.raises(kit.MigrationTooLargeError):
+        migrate_from_ocs(ocs, "t", dest, run_ids=["r"], validate=False, commit=True)
+    assert ocs.get_capsule.call_count == 2
+    dest.insert.assert_not_called()
+
+
+def test_refused_capsules_within_the_totals_are_reported_with_their_skipped_lines(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ocs, dest = MagicMock(), MagicMock()
+    ocs.list_capsules.return_value = ["u1", "u2"]
+    ocs.get_capsule.return_value = _refused_capsule("MAX_LINEAGE_VALUES", monkeypatch)
+    result = migrate_from_ocs(ocs, "t", dest, run_ids=["r"], validate=False, commit=True)
+    assert result["capsules_unreadable"] == ["r:u1", "r:u2"]
+    assert (result["capsules_scanned"], result["loaded"], result["skipped_lines"]) == (2, 0, 2)
