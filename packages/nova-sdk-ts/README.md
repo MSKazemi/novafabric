@@ -28,13 +28,16 @@ design and asserted by test.
   and fetch the ZIP as a `Uint8Array` (`GET /evidence/{bundle_id}/download`).
   Typed against `EvidenceExportRequest` / `BundleSummary`
 - `otlpTraceEndpoint()` — configuration helper (ADR-0177): returns
-  `{ url, headers }` for pointing an existing OTel JS exporter at the
-  deployment's OTLP ingest (`/api/otlp/v1/traces`, on the serve surface — NOT
-  under `/v0`). It does NOT encode or send OTLP — **you bring your own exporter**
+  `{ url, headers }` for pointing an existing OTel JS exporter at the OTLP ingest
+  of `nova serve` (`/api/otlp/v1/traces`). `nova server`, which serves `/v0`, has
+  no such route: pass `{ url, token }` of the `nova serve` instance (see *Usage*).
+  It does NOT encode or send OTLP — **you bring your own exporter**
 - Auth: static bearer token **or** an async token-provider callback
   (`() => Promise<string>`) so your app owns refresh against its IdP
 - Typed `NovaFabricApiError` mapped from the standard error envelope
-  (`{"error": {"code", "message", "details?"}}`)
+  (`{"error": {"code", "message", "details?"}}`). A `{"detail": ...}` answer (a
+  `422` such as `limit` above 500, or an unknown route) has code `unknown_error`,
+  with the reason in `message` and `details.detail`
 - Retry of a request the server turned away before running it (see *Retries*)
 - RFC 9745 `Deprecation` / RFC 8594 `Sunset` header surfacing (ADR-0188):
   exposed on every result's `meta` and warned via `console.warn` once per
@@ -146,9 +149,13 @@ const { data: bundle } = await client.exportEvidence({
 const { data: zipBytes } = await client.downloadEvidenceBundle(bundle.bundle_id);
 // zipBytes is a Uint8Array — write it to disk, or wrap it in a Blob in the browser.
 
-// Point YOUR OWN OTel exporter at the deployment's OTLP ingest (ADR-0177).
+// Point YOUR OWN OTel exporter at the OTLP ingest of `nova serve` (ADR-0177).
 // The SDK returns the URL + auth headers; it does not encode/send OTLP.
-const { url, headers } = await client.otlpTraceEndpoint();
+// `serveToken` is that instance's token, not the /v0 one.
+const { url, headers } = await client.otlpTraceEndpoint({
+  url: "https://serve.example.com",
+  token: serveToken,
+});
 // import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
 // const exporter = new OTLPTraceExporter({ url, headers });
 ```

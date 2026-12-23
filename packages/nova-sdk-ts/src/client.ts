@@ -32,7 +32,18 @@ export type AssetSummary = components["schemas"]["AssetSummary"];
 export type AssetDetail = components["schemas"]["AssetDetail"];
 export type AssetListResponse = components["schemas"]["AssetListResponse"];
 export type CapsuleSummary = components["schemas"]["CapsuleSummary"];
-export type CapsuleDetail = components["schemas"]["CapsuleDetail"];
+/** A problem the server found while reading a capsule. */
+export interface CapsuleFinding {
+  code: string;
+  message: string;
+}
+/**
+ * The generated detail plus `findings`, which `GET /capsules/{run_id}` sends
+ * next to `seal_invalid` but api/openapi.yaml does not declare yet.
+ */
+export type CapsuleDetail = components["schemas"]["CapsuleDetail"] & {
+  findings?: CapsuleFinding[];
+};
 export type CapsuleListResponse = components["schemas"]["CapsuleListResponse"];
 /**
  * Request body for `exportEvidence` — the capsule to seal into an Evidence
@@ -125,6 +136,14 @@ export interface OtlpEndpoint {
   headers: Record<string, string>;
 }
 
+/** Where an OTLP ingest runs when it is not the host behind `baseUrl`. */
+export interface OtlpServeTarget {
+  /** Root URL of the `nova serve` instance, without `/api` or `/v0`. */
+  url: string;
+  /** That instance's own token; the client's `/v0` token is never sent to it. */
+  token?: string | TokenProvider;
+}
+
 // ---------------------------------------------------------------------------
 // Error type
 // ---------------------------------------------------------------------------
@@ -132,7 +151,9 @@ export interface OtlpEndpoint {
 /**
  * Typed error thrown for every non-2xx response, mapped from the standard
  * error envelope (`{"error": {"code", "message", "details?"}}`). Falls back
- * to code `"unknown_error"` when the body is not a valid envelope.
+ * to code `"unknown_error"` when the body is not a valid envelope; a
+ * framework `{"detail": ...}` body still supplies the message and
+ * `details.detail`.
  */
 export class NovaFabricApiError extends Error {
   readonly status: number;
@@ -176,6 +197,35 @@ export class ServerBusyError extends NovaFabricApiError {
     this.attempts = attempts;
     this.retryAfter = retryAfter;
   }
+}
+
+/**
+ * The `detail` of a body the web framework answered itself (a 422 for a query
+ * parameter out of range, a 404 for an unknown route), which is not the error
+ * envelope. A 422 item echoes the rejected input, so only the location, message
+ * and type are kept: errors get logged.
+ */
+function frameworkDetail(
+  body: unknown,
+): { text: string; detail: unknown } | undefined {
+  if (typeof body !== "object" || body === null || !("detail" in body)) {
+    return undefined;
+  }
+  const { detail } = body as { detail: unknown };
+  if (typeof detail === "string") return { text: detail, detail };
+  if (!Array.isArray(detail)) return undefined;
+  const items: { loc: unknown[]; msg: string; type: unknown }[] = [];
+  for (const item of detail as unknown[]) {
+    if (typeof item !== "object" || item === null) continue;
+    const { loc, msg, type } = item as Record<string, unknown>;
+    if (typeof msg !== "string") continue;
+    items.push({ loc: Array.isArray(loc) ? loc : [], msg, type });
+  }
+  if (items.length === 0) return undefined;
+  const text = items
+    .map(({ loc, msg }) => (loc.length > 0 ? `${loc.join(".")}: ${msg}` : msg))
+    .join("; ");
+  return { text, detail: items };
 }
 
 // ---------------------------------------------------------------------------
@@ -447,32 +497,42 @@ export class NovaFabricClient {
    * deployment's OTLP ingest (ADR-0177 / ADR-0098). Configuration help only —
    * the SDK does NOT encode or send OTLP itself.
    *
-   * The ingest lives on the deployment's serve/server surface at
-   * `/api/otlp/v1/traces` (NOT under the `/v0` API prefix), so the URL is
-   * derived by stripping a trailing `/v0` segment from `baseUrl`. The returned
-   * `headers` carry the bearer token when one was configured; the exporter sets
-   * its own `Content-Type`.
+   * The ingest is `POST /api/otlp/v1/traces` on `nova serve`, which checks its
+   * own token. `nova server` (the `/v0` API) has no such route, so pass `serve`.
+   * Without it the URL is `baseUrl` less a trailing `/v0`, with the client's
+   * token: right only when that host is `nova serve` itself, or a proxy that
+   * routes the path there. The exporter sets its own `Content-Type`.
    *
    * Example (bring your own exporter):
    * ```ts
-   * const { url, headers } = await client.otlpTraceEndpoint();
+   * const { url, headers } = await client.otlpTraceEndpoint({
+   *   url: "https://serve.example.com",
+   *   token: serveToken,
+   * });
    * const exporter = new OTLPTraceExporter({ url, headers });
    * ```
    */
-  async otlpTraceEndpoint(): Promise<OtlpEndpoint> {
-    const root = this.baseUrl.replace(/\/v0$/, "");
+  async otlpTraceEndpoint(serve?: OtlpServeTarget): Promise<OtlpEndpoint> {
+    const root =
+      serve === undefined
+        ? this.baseUrl.replace(/\/v0$/, "")
+        : stripTrailingSlashes(serve.url);
     const url = `${root}/api/otlp/v1/traces`;
     const headers: Record<string, string> = {};
-    const auth = await this.authHeader();
+    const auth = await this.authHeader(
+      serve === undefined ? this.token : serve.token,
+    );
     if (auth !== undefined) headers["Authorization"] = auth;
     return { url, headers };
   }
 
   // ------------------------------ internals ------------------------------
 
-  private async authHeader(): Promise<string | undefined> {
-    if (this.token === undefined) return undefined;
-    const raw = typeof this.token === "function" ? await this.token() : this.token;
+  private async authHeader(
+    token: string | TokenProvider | undefined,
+  ): Promise<string | undefined> {
+    if (token === undefined) return undefined;
+    const raw = typeof token === "function" ? await token() : token;
     return `Bearer ${raw}`;
   }
 
@@ -501,7 +561,7 @@ export class NovaFabricClient {
     const url = `${this.baseUrl}${path}${qs.length > 0 ? `?${qs}` : ""}`;
 
     const headers = new Headers({ Accept: "application/json" });
-    const auth = await this.authHeader();
+    const auth = await this.authHeader(this.token);
     if (auth !== undefined) headers.set("Authorization", auth);
 
     const init: RequestInit = { method, headers };
@@ -555,6 +615,7 @@ export class NovaFabricClient {
     meta: ResponseMeta,
   ): Promise<NovaFabricApiError> {
     let envelope: ErrorEnvelope | undefined;
+    let framework: ReturnType<typeof frameworkDetail>;
     try {
       const body: unknown = await response.json();
       if (
@@ -567,6 +628,8 @@ export class NovaFabricClient {
         typeof (body as ErrorEnvelope).error.message === "string"
       ) {
         envelope = body as ErrorEnvelope;
+      } else {
+        framework = frameworkDetail(body);
       }
     } catch {
       // Non-JSON error body — fall through to the generic error below.
@@ -580,10 +643,12 @@ export class NovaFabricClient {
         meta,
       });
     }
+    const status = `HTTP ${response.status} ${response.statusText || ""}`.trim();
     return new NovaFabricApiError({
       status: response.status,
       code: "unknown_error",
-      message: `HTTP ${response.status} ${response.statusText || ""}`.trim(),
+      message: framework === undefined ? status : `${status}: ${framework.text}`,
+      details: framework && { detail: framework.detail },
       meta,
     });
   }
