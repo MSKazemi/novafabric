@@ -218,7 +218,7 @@ def create(
             mark = marks.get(entry.status, "[yellow]![/yellow]")
             line = f"    {mark} {entry.component}: {entry.status}"
             if entry.detail:
-                line += f" — {entry.detail}"
+                line += f" — {escape(entry.detail)}"
             console.print(line)
     if manifest.includes_keys:
         console.print(

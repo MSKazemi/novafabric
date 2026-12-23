@@ -403,17 +403,16 @@ def restore_backup(
     # restore replays the shreds it brought along. CRUCIALLY, when a LIVE
     # audit log was moved aside by --force, it is a superset of the restored
     # (older) one — shreds applied AFTER the backup was taken live only there.
-    # Both logs are replayed; replay is idempotent, so the union is safe and
-    # the only correct choice (D4: shredded stays shredded).
+    # The same holds for the log every EARLIER --force restore into this home
+    # moved aside: the log restored over it never held those shreds. All are
+    # replayed; replay is idempotent, so the union is safe and the only correct
+    # choice (D4: shredded stays shredded).
     decision_logs: list[Path] = []
     if decision_log_path is not None:
         decision_logs.append(decision_log_path)
     else:
         decision_logs.append(audit_log_path or default_audit_log_path())
-    if moved_aside is not None:
-        aside_audit = moved_aside / "external" / "audit" / "audit.jsonl"
-        if aside_audit.is_file():
-            decision_logs.append(aside_audit)
+    decision_logs.extend(_aside_audit_logs(home))
     steps.append(_replay_crypto_shreds(home, decision_logs))
 
     # --- 6. ratchet epoch-regression handling (ADR-0216 D5) -----------------
@@ -2050,6 +2049,11 @@ def _read_shred_records(decision_log_path: Path) -> Optional[list[dict[str, obje
         ):
             records.append(details)
     return records
+
+
+def _aside_audit_logs(home: Path) -> list[Path]:
+    """The audit log each ``--force`` restore into *home* moved aside, oldest first."""
+    return sorted(home.glob(f"{_PRE_RESTORE_PREFIX}*/external/audit/audit.jsonl"))
 
 
 def _iter_log_entries(log_path: Path) -> Iterator[Optional[dict[str, object]]]:

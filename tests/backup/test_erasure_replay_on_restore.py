@@ -18,6 +18,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import time
 from pathlib import Path
 
 import pytest
@@ -300,6 +301,50 @@ def test_an_in_place_force_restore_replays_from_the_moved_aside_live_log(
     step = _replay_step(result)
     assert step.ok is True, step.detail  # type: ignore[attr-defined]
     assert _subjects(home) == {"subj-kept"}
+
+
+def _erase_then_restore_in_place(home: Path, tmp_path: Path) -> Path:
+    """A set taken before an erasure, restored in place once: the live log, the only
+    record of the erasure, is now under the home's first ``.pre-restore-…/``."""
+    AuditLog(tmp_path / "audit.jsonl").append(
+        event_type=AuditEventType.ERASURE_REQUEST, actor="x", resource_id="r",
+        details={"state": "DEFERRED"},
+    )
+    archive = create_backup(tmp_path / "set.tar.gz", home=home).archive_path
+    _erase_with_cli("subj-erased")
+    assert restore_backup(archive, home=home, force=True).ok
+    assert _subjects(home) == {"subj-kept"}
+    # Aside directories are named to the second.
+    time.sleep(1.1)
+    return archive
+
+
+def test_a_second_force_restore_does_not_bring_the_dek_back(
+    home: Path, tmp_path: Path
+) -> None:
+    archive = _erase_then_restore_in_place(home, tmp_path)
+
+    result = restore_backup(archive, home=home, force=True)
+
+    step = _replay_step(result)
+    assert step.ok is True, step.detail  # type: ignore[attr-defined]
+    assert _subjects(home) == {"subj-kept"}
+
+
+def test_a_broken_log_from_an_earlier_restore_fails_the_step(
+    home: Path, tmp_path: Path
+) -> None:
+    archive = _erase_then_restore_in_place(home, tmp_path)
+    [aside] = home.glob(".pre-restore-*/external/audit/audit.jsonl")
+    with aside.open("a", encoding="utf-8") as fh:
+        fh.write("not an audit line\n")
+
+    result = restore_backup(archive, home=home, force=True)
+
+    step = _replay_step(result)
+    assert step.ok is False  # type: ignore[attr-defined]
+    assert str(aside) in step.detail  # type: ignore[attr-defined]
+    assert result.ok is False
 
 
 def test_an_unreadable_dek_store_fails_the_step_without_raising(

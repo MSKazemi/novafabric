@@ -369,7 +369,11 @@ published.
   redacted `host/dbname` (`db_target`). Either way the manifest is DSSE-signed
   when a local NovaSeal profile is configured (honest
   `signing_status: "unsigned"` otherwise), and key material is excluded by a
-  normative deny-filter — never by convention. Files under the home are
+  normative deny-filter — never by convention. The filter goes by name, so it
+  also leaves out a capsule's own `*.pem`, `*.key`, `.env`, server token files
+  and anything under a `keys/` directory. The coverage row
+  `capsule-files-excluded` counts them and names the first ten: a restore does
+  not bring them back, so keep your own copy (works today). Files under the home are
   copied without following a symbolic link: a link is refused, not copied. A store that exists but cannot
   be snapshotted (a corrupt or locked SQLite file) or read (an audit log the
   backing-up user cannot open) fails the backup: exit 1 and the
@@ -530,8 +534,9 @@ validates too.
 > default set, a backup set is a **sensitive artifact** — store it encrypted
 > at rest with restricted access. Crypto-shred replay on restore destroys again
 > every key the audit log records as destroyed — sweep shreds and fingerprinted
-> erasures alike (the replay also reads a moved-aside live audit log, so shreds
-> applied *after* the backup survive a `--force` restore of an older set). An
+> erasures alike (the replay also reads the audit log every `--force` restore into that home
+> moved aside, under `.pre-restore-*/external/audit/`, so shreds applied *after*
+> the backup survive repeated restores of an older set; keep those directories). An
 > erasure logged before key fingerprints were recorded is counted, not replayed.
 
 **Key policy (ADR-0216 D4):** signing keys (`keyring`, `novaseal.yaml` +
@@ -596,9 +601,11 @@ whether or not that log holds a shred record:
   the restore first writes it into that path's directory as `audit.jsonl`, so
   with a path named `audit.jsonl` (both defaults are) this is the log from the
   backup;
-- with `--force`, the live audit log the restore moved aside.
+- the live audit log that this and every earlier `--force` restore into the home
+  moved aside (`<home>/.pre-restore-*/external/audit/audit.jsonl`). That is the
+  only record of an erasure made after the backup.
 
-One broken line anywhere in either log fails the `crypto-shred-replay` step.
+One broken line anywhere in any of these logs fails the `crypto-shred-replay` step.
 That step runs **after** extraction: the set's files are already in the home,
 and what was there before was moved aside into `.pre-restore-…/`, not deleted.
 The restore reports FAILED and exits 1, and the restored deployment must not
@@ -648,5 +655,7 @@ crypto-shred-replay: decision log hash chain does not verify:
   (`nova pii erase` for erasures; see the erasure paragraph above). If the set
   carries an audit log, the restore writes it into that directory as
   `audit.jsonl`: name the variable's file anything else, or the restored log is
-  the one checked and the step fails again.
+  the one checked and the step fails again. A broken log under the home's
+  `.pre-restore-*/` is still checked: restore into an empty `--home`, or move
+  that directory out of the home (keep it) for this run.
 

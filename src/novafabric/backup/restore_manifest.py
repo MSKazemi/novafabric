@@ -30,6 +30,7 @@ from novafabric.backup.object_store_manifest import (
 )
 from novafabric.backup.restore import (
     RestoreError,
+    _aside_audit_logs,
     _extract_members,
     _prepare_home,
     _reject_member_path_collisions,
@@ -167,7 +168,7 @@ def restore_manifest_backup(
     from novafabric.backup.coverage import default_audit_log_path
 
     log = decision_log_path or audit_log_path or default_audit_log_path()
-    steps.append(_replay_crypto_shreds(home, log))
+    steps.append(_replay_crypto_shreds(home, [log, *_aside_audit_logs(home)]))
     steps.append(_verify_state_dbs(home, home_members))
 
     return RestoreResult(
