@@ -66,9 +66,7 @@ src/novafabric/cli/dashboard.py:export_cmd:3
 src/novafabric/cli/dashboard.py:show_cmd:2
 src/novafabric/cli/dashboard.py:validate_cmd:4
 src/novafabric/cli/dataset.py:provenance_card_cmd:3
-src/novafabric/cli/diagnose.py:_print_root_cause_search:3
-src/novafabric/cli/diagnose.py:_print_verification:16
-src/novafabric/cli/diagnose.py:diagnose_cmd:8
+src/novafabric/cli/diagnose.py:_print_verification:5
 src/novafabric/cli/diff.py:_run_media_diff:6
 src/novafabric/cli/diff.py:_run_significance:8
 src/novafabric/cli/doctor.py:_print_cve_report:16

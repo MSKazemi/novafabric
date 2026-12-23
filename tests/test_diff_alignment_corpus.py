@@ -303,7 +303,7 @@ def test_asset_ref_diff_honours_the_gate(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(
         diff_cli,
         "get_asset",
-        lambda name, version: {"spec_json": json.dumps(specs[version])},
+        lambda name, version: {"version": version, "spec_json": json.dumps(specs[version])},
         raising=False,
     )
     result = CliRunner().invoke(app, ["diff", "agent@1", "agent@2", "--assert-no-regressions"])
