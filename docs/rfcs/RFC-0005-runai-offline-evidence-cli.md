@@ -24,8 +24,9 @@ without copying whole API responses, which can hold commands and environment var
 ```text
 nova evidence runai import --workloads F --audit F --source-version 3.0
     --cluster-id ID --project-id ID --workload-id ID --audit-entity-type T
-    --key PEM -o F [--collected-at TEXT]
+    --key PEM -o F [--collected-at TEXT] [--capsule DIR]
 nova evidence runai verify STATEMENT [--pubkey PEM] [--workloads F] [--audit F]
+    [--capsule DIR] [--bundle ZIP]
 ```
 
 - The output is a DSSE-signed in-toto statement, predicate
@@ -34,7 +35,11 @@ nova evidence runai verify STATEMENT [--pubkey PEM] [--workloads F] [--audit F]
   Nothing is joined by name, time or order.
 - Only allow-listed fields are copied.
 - Exit codes: 0 `PASS`, 1 `INVALID`, 2 unusable input, 3 `UNKNOWN`.
-- No new dependency, no network call, no capsule read or changed.
+- No new dependency, no network call, no capsule changed. A capsule is read only when named.
+- Optional binding: `--capsule` adds `capsule: {run_id, capsule_hash}` to the predicate, the root
+  an Evidence Bundle of that capsule signs. The field is absent otherwise. The link is the
+  operator's statement. `verify` checks it against the capsule or a bundle of it; the bundle
+  format does not change.
 
 Input fields, limits and results are in the [guide](../ops/runai-offline-evidence.md).
 
@@ -59,8 +64,8 @@ allow-listed fields, signed derivation, offline re-derivation.
 
 ## Unresolved questions
 
-Binding the statement to a Run Capsule or Evidence Bundle, CSV audit downloads, other source
-versions, and a connector.
+Carrying the statement inside the Evidence Bundle, CSV audit downloads, other source versions,
+and a connector.
 
 ## Adoption / migration plan
 
@@ -77,3 +82,4 @@ be personal or sensitive.
 | Date | Author | Note |
 |---|---|---|
 | 2026-12-22 | @MSKazemi | Written after the first implementation; accepted as experimental |
+| 2026-12-23 | @MSKazemi | Added the optional capsule binding and its check against a bundle |

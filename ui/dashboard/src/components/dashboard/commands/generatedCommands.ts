@@ -5279,6 +5279,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "When the exports were taken",
         "flag": "--collected-at"
+      },
+      {
+        "key": "capsule",
+        "label": "--capsule",
+        "type": "text",
+        "hint": "Run Capsule to name in the statement (you state the link; seal it first)",
+        "flag": "--capsule"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -5318,6 +5325,20 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "The audit export that was imported",
         "flag": "--audit"
+      },
+      {
+        "key": "capsule",
+        "label": "--capsule",
+        "type": "text",
+        "hint": "The Run Capsule the statement names",
+        "flag": "--capsule"
+      },
+      {
+        "key": "bundle",
+        "label": "--bundle",
+        "type": "text",
+        "hint": "An Evidence Bundle of the capsule the statement names",
+        "flag": "--bundle"
       }
     ],
     "docsPath": "/docs/cli-reference/",

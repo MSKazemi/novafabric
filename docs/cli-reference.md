@@ -4625,13 +4625,16 @@ anchored here).
 ```text
 nova evidence runai import --workloads FILE --audit FILE --source-version VER \
     --cluster-id ID --project-id ID --workload-id ID --audit-entity-type TYPE \
-    --key KEY.pem -o STATEMENT [--collected-at WHEN]
-nova evidence runai verify STATEMENT [--pubkey PUB.pem] [--workloads FILE] [--audit FILE]
+    --key KEY.pem -o STATEMENT [--collected-at WHEN] [--capsule DIR]
+nova evidence runai verify STATEMENT [--pubkey PUB.pem] [--workloads FILE] [--audit FILE] \
+    [--capsule DIR] [--bundle BUNDLE.zip]
 ```
 
 Offline only. `nova evidence runai import` signs a derived statement about one workload from saved
 Run:ai workload and audit JSON exports; `nova evidence runai verify` checks it against the same
-files and a public key you trust. Options, linking rules, exit codes (0 `PASS`, 1 `INVALID`,
+files and a public key you trust. `--capsule` on import names a Run Capsule in the statement (you
+state the link); a bound statement then needs `--capsule` or `--bundle` to verify as `PASS`.
+Options, linking rules, exit codes (0 `PASS`, 1 `INVALID`,
 2 unusable input, 3 `UNKNOWN`) and limits: [Run:ai offline evidence](ops/runai-offline-evidence.md).
 
 ---
