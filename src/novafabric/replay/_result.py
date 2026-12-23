@@ -57,6 +57,9 @@ class ReplayResult:
     exact_reasons: list[str] | None = None
     # tool-call schema drift findings (ADR-0128; additive, optional)
     schema_drift: list[dict[str, Any]] | None = None
+    # "not_checked": declared tool schemas were not evaluated (server replays),
+    # so an absent `schema_drift` says nothing. Additive, optional.
+    schema_drift_check: str | None = None
     # ADR-0321, additive and optional, `mocked` mode: outcome equivalence with
     # the recorded run (`verdict` + `checks`). `status` keeps its meaning (how
     # the replayed process ended): a faithful replay of a run that failed is
@@ -119,6 +122,8 @@ class ReplayResult:
             d["exact_reasons"] = self.exact_reasons
         if self.schema_drift is not None:
             d["schema_drift"] = self.schema_drift
+        if self.schema_drift_check is not None:
+            d["schema_drift_check"] = self.schema_drift_check
         if self.fidelity is not None:
             d["fidelity"] = self.fidelity
         if self.replay_capsule_ref is not None:
