@@ -235,7 +235,7 @@ src/novafabric/cli/provenance.py:bind:3
 src/novafabric/cli/provenance.py:show:1
 src/novafabric/cli/provenance.py:verify:2
 src/novafabric/cli/provenance.py:watermark_show:1
-src/novafabric/cli/rebuild.py:rebuild_metadata_db:8
+src/novafabric/cli/rebuild.py:rebuild_metadata_db:2
 src/novafabric/cli/redact.py:_read_proof:1
 src/novafabric/cli/redact.py:_try_seal_proof_report:4
 src/novafabric/cli/redact.py:redact_cmd:7
