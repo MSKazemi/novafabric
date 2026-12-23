@@ -128,21 +128,23 @@ def test_no_proxy_by_name_keeps_the_delivery_pinned(monkeypatch: pytest.MonkeyPa
     assert request.extensions["sni_hostname"] == NAME
 
 
-def test_a_proxied_delivery_uses_httpx_post_by_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Without an injected transport the proxied path is the original httpx.post call."""
+def test_a_proxied_delivery_goes_by_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without an injected transport the proxied path is httpx's own, proxy lookup included."""
     monkeypatch.setenv("HTTPS_PROXY", PROXY)
-    calls: list[tuple[Any, dict[str, Any]]] = []
+    calls: list[tuple[httpx.Request, Any]] = []
 
-    def fake_post(url: Any, **kwargs: Any) -> httpx.Response:
-        calls.append((url, kwargs))
-        return httpx.Response(200, request=httpx.Request("POST", url))
+    def fake_send(client: httpx.Client, request: httpx.Request, **_kw: Any) -> httpx.Response:
+        calls.append((request, client._transport_for_url(request.url)))
+        return httpx.Response(200, request=request)
 
-    monkeypatch.setattr(sinks.httpx, "post", fake_post)
+    monkeypatch.setattr(sinks.httpx.Client, "send", fake_send)
     sink = WebhookSink(f"https://{NAME}/hook", max_retries=0, connect_addresses=(ADDRESS,))
     assert sink.deliver({}, body=b"{}").ok is True
-    ((url, kwargs),) = calls
-    assert url == f"https://{NAME}/hook"
-    assert "Host" not in kwargs["headers"]
+    ((request, transport),) = calls
+    assert str(request.url) == f"https://{NAME}/hook"
+    assert request.headers["Host"] == NAME
+    assert "sni_hostname" not in request.extensions
+    assert type(transport._pool).__name__ == "HTTPProxy"
 
 
 def test_a_pinned_delivery_ignores_the_environment_proxy(

@@ -11,9 +11,12 @@ from __future__ import annotations
 
 import json
 import logging
+import math
+import socket
+import threading
 import time
 import urllib.request
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,6 +24,7 @@ from typing import Any, Protocol
 
 import httpx
 
+from novafabric._socket_deadline import DeadlineSockets
 from novafabric.capture._line_append import append_line
 from novafabric.events.hygiene import redact_url, scrub_url
 from novafabric.events.signing import SIGNATURE_HEADER
@@ -30,6 +34,8 @@ logger = logging.getLogger(__name__)
 DEFAULT_MAX_RETRIES = 2
 DEFAULT_TIMEOUT_S = 5.0
 DEFAULT_BACKOFF_S = 0.5
+#: Longest deadline one attempt may be given, whatever NOVA_EVENTS_TIMEOUT_S asks for.
+MAX_TIMEOUT_S = 60.0
 #: Hard caps on whatever NOVA_EVENTS_MAX_RETRIES asks for, and on a single backoff sleep:
 #: 0.5 * 2**attempt with a configured 10 retries blocked for minutes (review misc-2-10).
 MAX_RETRIES_CAP = 5
@@ -174,13 +180,22 @@ def _delivery_error(exc: Exception, url: str, shown: str) -> str:
     return text[:MAX_ERROR_CHARS]
 
 
+def _bounded_timeout(timeout_s: float) -> float:
+    """*timeout_s* within (0, MAX_TIMEOUT_S]; unusable values use the default."""
+    if not math.isfinite(timeout_s) or timeout_s <= 0:
+        return DEFAULT_TIMEOUT_S
+    return min(timeout_s, MAX_TIMEOUT_S)
+
+
 class WebhookSink:
     """POSTs each event as JSON to one user-configured URL.
 
     Best-effort and fail-safe: delivery retries a **bounded** number of times
     (``max_retries``, default 2) with backoff, then gives up. All exceptions
     are swallowed and logged — a broken webhook must never break a capture,
-    validation, or promotion. There is no queue, redelivery daemon, or
+    validation, or promotion. ``timeout_s`` (at most 60) is also the total
+    deadline of one attempt, so a receiver that trickles its reply cannot hold
+    the caller; only the name lookup is outside it. There is no queue, redelivery daemon, or
     delivery guarantee (the local log holds the durable record).
     """
 
@@ -211,7 +226,7 @@ class WebhookSink:
         #: What logs, results and the audit trail may show: never the path/query,
         #: which for a Slack/Discord/Teams webhook is the secret (misc-2-04).
         self._shown_url = redact_url(url)
-        self._timeout = timeout_s
+        self._timeout = _bounded_timeout(timeout_s)
         self._max_retries = min(max(0, max_retries), MAX_RETRIES_CAP)
         self._backoff = max(0.0, backoff_s)
 
@@ -228,11 +243,46 @@ class WebhookSink:
         pinning existed: the proxy resolves the name, so where it connects is
         outside the pinning guarantee.
         """
+        sockets = DeadlineSockets()
+        duplicates: list[socket.socket] = []
+
+        def watch(event: str, info: dict[str, Any]) -> None:
+            if event.endswith(".connect_tcp.complete"):
+                sock = info["return_value"].get_extra_info("socket")
+                if sock is not None:
+                    # A duplicate: TLS wrapping detaches the original object,
+                    # and the handshake must be cut off too.
+                    duplicates.append(sock.dup())
+                    sockets.register(duplicates[-1])
+
+        expired = f"delivery deadline of {self._timeout:g}s exceeded"
+        watchdog = threading.Timer(self._timeout, sockets.expire)
+        watchdog.daemon = True
+        watchdog.start()
+        try:
+            response = self._send(payload, headers, sockets, watch)
+        except Exception as exc:
+            if sockets.expired:
+                raise httpx.TimeoutException(expired) from exc
+            raise
+        finally:
+            watchdog.cancel()
+            for duplicate in duplicates:
+                duplicate.close()
+        if sockets.expired:  # a cut-off reply can still parse, as a short one
+            raise httpx.TimeoutException(expired)
+        return response
+
+    def _send(
+        self,
+        payload: bytes,
+        headers: dict[str, str],
+        sockets: DeadlineSockets,
+        watch: Callable[[str, dict[str, Any]], None],
+    ) -> httpx.Response:
         url = httpx.URL(self._url)
         pin = bool(self._addresses) and env_proxy_for(url) is None
-        if not pin and self._transport is None:
-            return httpx.post(self._url, content=payload, headers=headers, timeout=self._timeout)
-        extensions: dict[str, Any] = {}
+        extensions: dict[str, Any] = {"trace": watch}
         sent_headers = dict(headers)
         targets = [url]
         if pin:
@@ -244,7 +294,9 @@ class WebhookSink:
         # An explicit transport also switches off httpx's own proxy lookup, which
         # would otherwise be made against the address, not the name it was
         # decided for. SSL_CERT_FILE/SSL_CERT_DIR are still honoured.
-        transport = self._transport or httpx.HTTPTransport()
+        transport = self._transport
+        if pin and transport is None:
+            transport = httpx.HTTPTransport()
         last_error: httpx.ConnectError | None = None
         with httpx.Client(timeout=self._timeout, transport=transport) as client:
             for target in targets:
@@ -254,6 +306,8 @@ class WebhookSink:
                 try:
                     return client.send(request)
                 except httpx.ConnectError as exc:
+                    if sockets.expired:
+                        raise
                     last_error = exc  # as a by-name connect would: try the next address
         assert last_error is not None  # targets is never empty
         raise last_error

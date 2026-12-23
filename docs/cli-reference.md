@@ -11580,7 +11580,7 @@ failed).
 | `NOVA_EVENTS_WEBHOOK` | — | Lifecycle-event webhook URL(s), comma-separated; user-configured only, no default destination (ADR-0137, experimental) |
 | `NOVA_EVENTS_COMMAND` | — | Local command that receives each lifecycle event as one JSON line on stdin; split into arguments like a POSIX shell, run without a shell; not passed to the command itself (ADR-0137, experimental) |
 | `NOVA_EVENTS_MAX_RETRIES` | `2` | Bounded webhook and command retry count for lifecycle-event delivery, capped at 5 (ADR-0137) |
-| `NOVA_EVENTS_TIMEOUT_S` | `5.0` | Per-request webhook timeout and per-run command timeout in seconds for lifecycle-event delivery; a command run is capped at 60 (ADR-0137) |
+| `NOVA_EVENTS_TIMEOUT_S` | `5.0` | Per-attempt webhook deadline (the whole request and reply, name lookup excepted) and per-run command timeout in seconds for lifecycle-event delivery; both capped at 60, and a value that is not a positive number uses the default (ADR-0137) |
 | `NOVA_EVENTS_SIGN_SECRET` | — | HMAC-SHA256 shared secret; enables lifecycle-event signing. Never written to config, the log, or any payload (ADR-0137) |
 | `NOVA_EVENTS_SIGN_KEYID` | `default` | Key identifier recorded in the lifecycle-event `signature.keyid` (ADR-0137) |
 | `NOVA_INTEGRATION` | `0` | Set to `1` to enable integration-gated tests (metadata scale, JanusGraph) (v0.24.0) |
