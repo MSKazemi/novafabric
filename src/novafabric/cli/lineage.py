@@ -288,6 +288,8 @@ def replay_chain_cmd(
     """
     store = _get_store()
     results = store.replay_chain(run_id=run_id)
+    if store.replay_chain_cut(run_id):
+        typer.echo("Warning: partial result, the chain goes on beyond 100 steps.", err=True)
     if output == "json":
         typer.echo(json.dumps(results, indent=2))
     else:
@@ -331,10 +333,13 @@ def time_travel_cmd(
     """
     store = _get_store()
     try:
-        results = store.time_travel(ref=ref, asof=asof, kind=kind)
+        results = store.time_travel(ref=ref, asof=asof, kind=kind, limit=5001)
     except ValueError as exc:
         console.print(f"x --asof is {exc}", style="red", markup=False, highlight=False)
         raise typer.Exit(code=1) from None
+    if len(results) > 5000:
+        results = results[:5000]
+        typer.echo("Warning: partial result, only the oldest 5000 edges are shown.", err=True)
     if output == "json":
         typer.echo(json.dumps(results, indent=2))
     else:

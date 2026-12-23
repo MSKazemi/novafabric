@@ -4041,7 +4041,11 @@ def create_app(
         from novafabric.lineage._store import LineageStore
 
         store = LineageStore(db_path=db_path)
-        return {"run_id": run_id, "chain": store.replay_chain(run_id)}
+        return {
+            "run_id": run_id,
+            "chain": store.replay_chain(run_id),
+            "truncated": store.replay_chain_cut(run_id),
+        }
 
     @app.get("/api/lineage/time-travel/{ref:path}", dependencies=[Depends(verify_token)])
     async def lineage_time_travel(
@@ -4056,9 +4060,16 @@ def create_app(
         # The SQLite backend supports a limited temporal query: returns edges whose
         # created_at <= `at`.  Pass `at` as the `asof` argument.
         try:
-            ancestors = store.time_travel(ref, asof=at)
+            limit = 5000
+            rows = store.time_travel(ref, asof=at, depth=depth, limit=limit + 1)
+            ancestors = rows[:limit]
+            # Cut by the edge limit, or else by the depth limit.
+            truncated = len(rows) > limit or len(
+                store.time_travel(ref, asof=at, depth=depth + 1, limit=limit + 1)
+            ) > len(rows)
         except AttributeError:
             ancestors = None  # backend doesn't support it
+            truncated = False
         except ValueError:
             raise HTTPException(
                 status_code=400, detail="'at' is not an ISO-8601 timestamp"
@@ -4069,6 +4080,7 @@ def create_app(
             "depth": depth,
             "supported": ancestors is not None,
             "ancestors": ancestors or [],
+            "truncated": truncated,
         }
 
     @app.get("/api/lineage/edges", dependencies=[Depends(verify_token)])
