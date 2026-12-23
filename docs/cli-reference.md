@@ -338,10 +338,17 @@ These commands write or print nothing and exit non-zero, with one `error:` line,
 | `energy report`, `energy verify` | 2 | `energy-receipts.jsonl` |
 | `eval export-inspect` | 2 | `scores.jsonl` or an Inspect import record |
 | `media list` | 2 | nothing |
+| `lineage import`, `lineage emit-openlineage` | 1 | nothing |
+| `comment add`, `provenance bind` | 2 | nothing |
 
 `pii status` exits 1 on a damaged manifest only; with no `capsule.yaml` it reports that it found
 no manifest and exits 0. `evidence completeness --coverage` reports what is missing, so it still
 runs on a damaged capsule. A sealed capsule is judged by the seal check, not by this one.
+
+`lineage emit-openlineage` also refuses a manifest with no `run_id`, and checks every capsule of a
+`runs/` directory before it emits any. `lineage import` indexes the other capsules of a `runs/`
+directory and exits 1. Both still exit 0 on a directory that holds no capsule, unless it holds a
+`lineage.jsonl` with no `capsule.yaml`.
 
 ## Setup (v0.38)
 
@@ -3696,7 +3703,9 @@ nova lineage import <path>
 (Re-)index lineage from a capsule directory or a parent runs/ directory. A capsule whose
 `lineage.jsonl` is invalid, or whose edges are already indexed under another capsule, is reported
 as skipped, the others are still indexed, and the command exits `1`. A capsule with no
-`lineage.jsonl` is skipped without failing.
+`lineage.jsonl` is skipped without failing. A capsule with a
+[damaged `capsule.yaml`](#empty-or-damaged-capsules-works-today) is refused and not indexed; the
+command exits `1`.
 
 ### nova lineage metrics
 
@@ -3766,7 +3775,9 @@ is a finite number (`NaN`, infinities and out-of-range integers are skipped).
 nova lineage emit-openlineage <path> [--output TARGET] [--with-facets] [--otel-correlation]
 ```
 
-Emit capsule runs as OpenLineage 2.0.2 events.
+Emit capsule runs as OpenLineage 2.0.2 events. If any capsule has a
+[damaged `capsule.yaml`](#empty-or-damaged-capsules-works-today), nothing is emitted and the
+command exits `1`.
 
 - `<path>` — a single capsule directory or a parent `runs/` directory (all capsules inside are emitted)
 - `--output, -o TARGET` — destination: `-` for stdout, an `http://...` URL, or a file path. A redirect from the URL is not followed: it is reported as a failed delivery, so give the final URL

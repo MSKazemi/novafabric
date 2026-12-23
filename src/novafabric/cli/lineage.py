@@ -12,13 +12,12 @@ from rich.console import Console
 from rich.tree import Tree
 
 from novafabric.capsule._manifest_write import sealed_capsule_containing
-from novafabric.cli._capsule_check import require_readable_capsule
+from novafabric.cli._capsule_check import capsule_problem, require_readable_capsule
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._sealed_output import refuse_default_in_sealed_capsule
 from novafabric.lineage._importer import (
     ImportResult,
-    import_capsule_dir,
     index_capsule_lineage,
 )
 from novafabric.lineage._store import LineageStore
@@ -364,9 +363,9 @@ def import_cmd(
     multiple capsule subdirectories. Each capsule's lineage.jsonl is
     indexed into the lineage graph store.
 
-    Exits 1 when a capsule's lineage.jsonl cannot be imported (the others are
-    still indexed). A capsule with no lineage.jsonl is skipped and is not a
-    failure.
+    Exits 1 when a capsule's capsule.yaml or lineage.jsonl is damaged: nothing
+    is indexed for that capsule (the others are still indexed). A capsule with
+    no lineage.jsonl is skipped and is not a failure.
 
     Scope: one or more capsules.
 
@@ -384,6 +383,7 @@ def import_cmd(
 
     # Single capsule dir?
     if (path / "capsule.yaml").exists():
+        require_readable_capsule(path, "nova lineage import")
         result = index_capsule_lineage(path)
         _print_import_result(result)
         if result.invalid:
@@ -391,14 +391,31 @@ def import_cmd(
         return
 
     # Parent runs dir: iterate children
-    results = import_capsule_dir(path)
-    if not results:
+    capsule_dirs = sorted(
+        p for p in path.iterdir() if p.is_dir() and (p / "capsule.yaml").exists()
+    )
+    if not capsule_dirs:
+        _refuse_capsule_without_manifest(path, "nova lineage import")
         console.print("[yellow]![/yellow] No capsule directories found.")
         return
-    for r in results:
-        _print_import_result(r)
-    if any(r.invalid for r in results):
+    failed = False
+    for capsule_dir in capsule_dirs:
+        problem = capsule_problem(capsule_dir, "nova lineage import")
+        if problem is not None:
+            typer.echo(f"error: {problem}", err=True)
+            failed = True
+            continue
+        result = index_capsule_lineage(capsule_dir)
+        _print_import_result(result)
+        failed = failed or result.invalid
+    if failed:
         raise typer.Exit(code=1)
+
+
+def _refuse_capsule_without_manifest(path: Path, command: str) -> None:
+    """A capsule that lost its capsule.yaml is not an empty runs directory."""
+    if (path / "lineage.jsonl").exists():
+        require_readable_capsule(path, command)
 
 
 def _print_import_result(r: ImportResult) -> None:
@@ -508,7 +525,8 @@ def emit_openlineage_cmd(
 ) -> None:
     """Emit OpenLineage events from capsules to stdout, a file, or an HTTP endpoint.
 
-    Scope: single capsule or a directory of capsules.
+    Scope: single capsule or a directory of capsules. Exits 1 and emits nothing
+    when any of them has a damaged capsule.yaml.
 
     \b
     Examples:
@@ -538,8 +556,21 @@ def emit_openlineage_cmd(
         )
 
     if not capsule_dirs:
+        _refuse_capsule_without_manifest(path, "nova lineage emit-openlineage")
         console.print("[yellow]![/yellow] No capsule directories found.")
         raise typer.Exit(code=0)
+
+    from novafabric.lineage._openlineage import (
+        build_events_from_capsule,
+        unexportable_reason,
+    )
+
+    # Checked before anything is sent, so a damaged capsule leaves no part of a batch.
+    damaged = [(d, why) for d in capsule_dirs if (why := unexportable_reason(d))]
+    for capsule_dir, why in damaged:
+        typer.echo(f"error: damaged capsule: {why}: {capsule_dir}", err=True)
+    if damaged:
+        raise typer.Exit(code=1)
 
     # Resolve effective target
     if output is not None:
@@ -556,10 +587,6 @@ def emit_openlineage_cmd(
             raise typer.Exit(code=1)
 
     from novafabric.lineage._ol_transport import emit_to
-    from novafabric.lineage._openlineage import (
-        build_events_from_capsule,
-        unexportable_reason,
-    )
 
     effective_facets = with_facets or otel_correlation
     shown = target
@@ -574,12 +601,6 @@ def emit_openlineage_cmd(
             with_facets=effective_facets,
             with_otel_correlation=otel_correlation,
         )
-        if not events:
-            console.print(
-                f"[yellow]![/yellow] skipped {capsule_dir.name} "
-                f"({escape(unexportable_reason(capsule_dir) or '')})"
-            )
-            continue
         try:
             emit_to(events, target)
         except (OSError, ValueError) as exc:  # URLError is an OSError
