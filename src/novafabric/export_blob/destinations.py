@@ -29,6 +29,7 @@ No new storage backend is introduced.
 from __future__ import annotations
 
 import os
+import re
 import stat
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -98,6 +99,10 @@ class ExportDestination(Protocol):
         """
         ...
 
+    def get_manifest(self, name: str) -> bytes | None:
+        """The manifest object already at the destination; ``None`` if there is none."""
+        ...
+
     def put_manifest(self, name: str, data: bytes, *, worm: bool = False) -> None:
         """Write the manifest object — always the final write of an export."""
         ...
@@ -148,6 +153,11 @@ class LocalDirDestination:
         except OSError as exc:
             return f"cannot make read-only: {exc}"
         return None
+
+    def get_manifest(self, name: str) -> bytes | None:
+        path = self.root / name
+        # A link is not this export's manifest: its target is never copied aside.
+        return path.read_bytes() if path.is_file() and not path.is_symlink() else None
 
     def put_manifest(self, name: str, data: bytes, *, worm: bool = False) -> None:
         self._atomic_write(self.root / name, data, worm=worm)
@@ -228,17 +238,19 @@ class S3Destination:
         self._put(self._key(blob_key(content_hash)), data, worm=worm)
 
     def get_blob(self, content_hash: str) -> bytes | None:
+        return self._get(self._key(blob_key(content_hash)))
+
+    def get_manifest(self, name: str) -> bytes | None:
+        return self._get(self._key(name))
+
+    def _get(self, key: str) -> bytes | None:
         try:
-            resp = self._client.get_object(
-                Bucket=self._bucket, Key=self._key(blob_key(content_hash))
-            )
+            resp = self._client.get_object(Bucket=self._bucket, Key=key)
             return bytes(resp["Body"].read())
         except Exception as exc:
             if _is_not_found(exc):
                 return None
-            _raise_if_store_refused(
-                exc, "read", self._bucket, self._key(blob_key(content_hash))
-            )
+            _raise_if_store_refused(exc, "read", self._bucket, key)
             raise
 
     def lock_blob(self, content_hash: str) -> str | None:
@@ -422,6 +434,12 @@ def resolve_destination(
         )
     if dest[: len("file:")].lower() == "file:":
         dest = _file_uri_path(dest)
+    elif scheme := re.match(r"([A-Za-z][A-Za-z0-9+.-]+)://", dest):
+        # Read as a path, gs://bucket is a local directory "gs:" reported as exported.
+        raise DestinationError(
+            f"{scheme[1]}:// is not a supported destination: use s3:// (lower case), a "
+            f"file: URI or a local directory (for a directory with this name: ./{scheme[1]}:)"
+        )
     return LocalDirDestination(Path(dest), uri=dest)
 
 

@@ -7529,6 +7529,9 @@ destination — an already-present blob whose bytes match its name is skipped, s
 atomic completion marker: it lists every member's `capsule_id`, `content_hash`, and
 `size`, plus a `batch_digest` over the sorted member list, so a recipient can verify
 integrity **and completeness** offline. Source capsules are never modified.
+If the destination already holds a manifest listing a member the new batch does not, it is first
+copied to `export-manifest.<sha256>.json` beside it, so the earlier batch still verifies. A `--dest`
+with a URL scheme other than `s3://` or `file:` is refused (exit 1). Both work today.
 A capsule holding a symbolic link is refused (exit 2, "Export refused", nothing written):
 packing used to follow links and store their targets. See [Concepts](concepts.md#links-inside-a-capsule-are-never-followed-works-today).
 A member whose `redaction-proof.json` records `unsafe_skips` refuses the whole batch, as

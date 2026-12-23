@@ -167,6 +167,8 @@ class _LockingS3Client(FakeS3Client):
         return {"Retention": self.retention[Key]}
 
     def get_object(self, *, Bucket: str, Key: str) -> dict[str, object]:
+        if Key not in self.objects:
+            return super().get_object(Bucket=Bucket, Key=Key)  # raises "not found"
         return {"Body": io.BytesIO(self.objects[Key])}
 
 
