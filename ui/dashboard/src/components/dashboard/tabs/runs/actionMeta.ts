@@ -8,6 +8,7 @@ import { refusalStatus } from '../../../../lib/capabilityState';
 import { FEATURE_CAPABILITY, type GatedFeature } from '../../../../lib/featureGate';
 import { isReplayAction, replayActionErrorText } from './replayOutcome';
 import type { RunAction } from './types';
+import { REPLAY_BOUNDARIES, boundarySentence } from '../../../replay/boundary';
 
 /**
  * The route capability and CLI equivalent behind each run action (#283): the
@@ -66,13 +67,13 @@ export function buildActionMeta(actionTarget: { run: RunSummary; action: RunActi
     description: actionTarget.action === 'export'
       ? `Build a tamper-evident, ed25519-signed ZIP from this capsule. Output goes to ~/.novafabric/evidence/${actionTarget.run.run_id}.zip.`
       : actionTarget.action === 'replay'
-      ? 'Forensic mode: read-only inspection of what the capsule recorded. No subprocess spawned, no network calls. Safe to run anywhere.'
+      ? `Forensic mode: read-only inspection of what the capsule recorded. ${boundarySentence(REPLAY_BOUNDARIES.forensic)}`
       : actionTarget.action === 'dry-run'
-      ? 'Check which tool calls in this capsule would be blocked by the current replay policy — without executing anything. Reports ALLOW / BLOCK per tool call.'
+      ? `Forensic dry run: lists the recorded tool calls, each marked MOCK because forensic mode runs no tool. It does not preview what a mocked replay would refuse; use nova replay --dry-run for that. ${boundarySentence(REPLAY_BOUNDARIES['dry-run'])}`
       : actionTarget.action === 'semantic'
-      ? 'Compute pairwise text similarity across model call responses in this capsule. Reports a similarity score (0–100%). Read-only.'
+      ? `Compute pairwise text similarity across model call responses in this capsule. Reports a similarity score (0–100%). Read-only. ${boundarySentence(REPLAY_BOUNDARIES.semantic)}`
       : actionTarget.action === 'exact'
-      ? 'Check whether this capsule meets exact replay requirements: deterministic env.lock and seeded model calls. Read-only.'
+      ? `Check whether this capsule meets exact replay requirements: deterministic env.lock and seeded model calls. Read-only. ${boundarySentence(REPLAY_BOUNDARIES.exact)}`
       : actionTarget.action === 'delete'
       ? `This permanently deletes capsule ${actionTarget.run.run_id} and cannot be undone. Blocked if any active legal hold exists.`
       : 'Re-run the secret scanner against this capsule and overwrite redaction-proof.json. Existing unsafe_skips are preserved.',

@@ -17,6 +17,8 @@ import type { RecordedReplay, ReplayCallProvenance, ReplayabilityView } from '..
 import { applyInvestigation, isValidRunId } from '../../lib/investigationContext';
 import { notifyUrlStateChanged } from '../../lib/useUrlState';
 import { shellQuote } from './modes';
+import BoundaryList from './BoundaryList';
+import { appliedBoundary } from './boundary';
 import {
   callsOf, checkOutcome, faithfulCaveats, notServedRows, provenanceLabel, missingComparisons, recordedEventKey, uncheckedOf, uncomparedFiles, verdictView,
 } from './provenance';
@@ -243,6 +245,8 @@ function ReplayEntry({ replay, capsuleRef, runId, open }: {
   const unchecked = uncheckedOf(replay);
   const missing = missingComparisons(replay);
   const uncompared = uncomparedFiles(replay);
+  // Null for a re-run: its per-call rows below say what was served, live or refused.
+  const boundary = appliedBoundary(replay.mode, replay.status);
   // Mocked and intervention replays write a capsule beside the result (`nova diff` input).
   const canCompare = capsuleRef !== '' && (replay.mode === 'mocked' || replay.mode === 'intervention');
   return (
@@ -266,6 +270,7 @@ function ReplayEntry({ replay, capsuleRef, runId, open }: {
             {' '}The process status (<code className="font-mono">{replay.status ?? '?'}</code>) is how the replayed
             command ended; the verdict is whether it reproduced the recorded run.
           </p>
+          {boundary && <BoundaryList boundary={boundary} label="What this replay ran" />}
           {replay.fidelity?.reason && (
             <p className="text-xs text-[var(--color-text-muted)]">Reason: {replay.fidelity.reason}</p>
           )}

@@ -505,6 +505,13 @@ URL (`view=replay-modes`), so a link opens on the same report.
   reachable, what it writes, what the report means for this capsule, and gives the exact
   command (the capsule path shell-quoted) with a **Copy** button; the copy is announced to
   screen readers.
+- **Live, record, blocked** — each card starts with three statements: what **runs live**,
+  what is **served from the record** and what is **blocked** by the command it shows. The
+  confirm dialog of *Forensic*, *Dry-run policy check*, *Semantic* and *Exact eligibility*
+  repeats them before anything starts, and their results (and any recorded dry run) show
+  which applied. A recorded mocked or intervention re-run shows its per-call rows instead.
+  The dashboard's dry run is the *forensic* one: it marks every recorded tool call `MOCK`
+  and does not preview what a mocked replay would refuse (`nova replay --dry-run` does).
 - **Side-effect gate** — the three modes that re-run the workload (both mocked cards and
   intervention) are marked **side-effecting · runs the workload** and are **copy-only**:
   `nova serve` has no endpoint that runs them, and the view says so. Their cards also give
