@@ -13,9 +13,9 @@
 // process that crashed before committing; it is discarded automatically.
 // Fully committed .jsonl segments survive restarts.
 //
-// Backpressure: when total spool size exceeds maxBytes, Write evicts the
-// oldest acknowledged segment.  If no acknowledged segment exists and the
-// spool is still full, ErrBackpressure is returned.
+// Backpressure: when an event would take the spool over maxBytes, Write evicts
+// the oldest acknowledged segments.  If that does not make room, the write is
+// refused with ErrBackpressure and counted (SpoolStats.RefusedWrites).
 package spool
 
 import (
@@ -110,6 +110,8 @@ type SpoolStats struct {
 	SegmentCount   int
 	TotalBytes     int64
 	OldestEventAge time.Duration
+	// RefusedWrites counts the writes this Spool refused because it was full.
+	RefusedWrites  uint64
 }
 
 // Spool is a durable on-disk event queue.  A single Spool must not be shared
@@ -121,6 +123,7 @@ type Spool struct {
 	seqNum     uint64
 	checkpoint *Checkpoint
 	metrics    SpoolMetrics
+	refused    uint64
 
 	// dlq is the optional dead-letter queue (A-3).  When non-nil, events that
 	// would otherwise be silently dropped under backpressure are routed here.
@@ -253,19 +256,22 @@ func (s *Spool) Write(eventJSON []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	// Enforce backpressure before writing.
-	total, err := totalSpoolBytes(s.dir)
-	if err != nil {
-		slog.Warn("spool: failed to compute spool size", "error", err)
-	} else if total >= s.maxBytes {
-		if evErr := evictOldest(s.dir, s.checkpoint, s.metrics); evErr != nil {
-			// eviction failed — route to DLQ when available.
-			s.routeToDLQ(eventJSON, "backpressure")
-			return ErrBackpressure
+	// Enforce backpressure before writing: the new segment counts too.
+	size := SegmentBytes(eventJSON)
+	for {
+		total, err := totalSpoolBytes(s.dir)
+		if err != nil {
+			slog.Warn("spool: failed to compute spool size", "error", err)
+			break
 		}
-		// Check again after eviction.
-		if total2, _ := totalSpoolBytes(s.dir); total2 >= s.maxBytes {
-			s.routeToDLQ(eventJSON, "still full after eviction")
+		if total+size <= s.maxBytes {
+			break
+		}
+		if evErr := evictOldest(s.dir, s.checkpoint, s.metrics); evErr != nil {
+			s.refused++
+			slog.Debug("spool: full, event refused", "dir", s.dir,
+				"bytes", total, "max_bytes", s.maxBytes, "refused_total", s.refused)
+			s.routeToDLQ(eventJSON, "backpressure")
 			return ErrBackpressure
 		}
 	}
@@ -505,6 +511,7 @@ func (s *Spool) Stats() SpoolStats {
 		SegmentCount:   count,
 		TotalBytes:     total,
 		OldestEventAge: oldest,
+		RefusedWrites:  s.refused,
 	}
 }
 
