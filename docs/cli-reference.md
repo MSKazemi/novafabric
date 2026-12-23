@@ -5088,6 +5088,43 @@ complete, that no other evidence exists, or when it was signed. Without
 `verify-envelope` checks the signature only; comparing the digests is the recipient's step.
 The `--public-key` line applies when one key signed both the bundle and the handover.
 
+#### nova evidence sample-index and verify-sample (experimental)
+
+Hand a reviewer a sample of runs that they can check with no server, database or network.
+
+```bash
+printf '%s\n' <run-id> <run-id> <run-id> > runs.txt        # every run in scope
+nova evidence sample-index --population runs.txt --size 2 --seed s1 \
+  --key signing_key.pem --output sample-index.json
+```
+
+With no `--bundle`, the output names the sampled runs as having none. Export a bundle for
+each with `nova export-evidence`, then run the command again with one `--bundle` per file.
+`--select <run-id>` (repeatable) chooses by hand instead of `--size` and `--seed`.
+`--control <ID> --control-release <release>` records AIUC-1 control IDs; only IDs are accepted.
+
+The output is a DSSE envelope holding an in-toto Statement
+(`https://novafabric.io/audit-sample-index/v0`): the selection method, **every listed run
+ID** (including those not sampled), the counts, each sample's bundle file name and SHA-256,
+and `does_not_prove`. Nothing is copied out of a bundle. The seeded sample is the first N
+run IDs ordered by `sha256(seed NUL run_id)`.
+
+```bash
+nova evidence verify-sample sample-index.json --bundle-dir bundles/ \
+  --public-key signer.pub.pem          # --bundle-key if another key signed the bundles
+```
+
+The public key must reach the reviewer separately from the files. Each run is one of
+`VALID`, `INVALID_SEAL` (bytes or signed content changed), `UNSIGNED`, `MISSING` (the named
+bundle is not there), `INCOMPLETE` (the capture stopped part way), `UNVERIFIABLE` (unpinned
+signer, unreadable or partly signed bundle) or `NOT_OBSERVED` (the index records no bundle).
+The command exits 0 only when every sampled run is `VALID`.
+
+`VALID` is about the seal. It does **not** show that a control is met, that the population is
+every run, that the sample is representative, that a capture is complete, that the export
+was authorized, or that the runs belong to one tenant. This is supporting evidence only:
+NovaFabric has no AIUC accreditation or endorsement.
+
 ---
 
 ## Trust visualization and assurance commands (experimental, v0.59–v0.61)

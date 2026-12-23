@@ -310,13 +310,13 @@ _EXCLUDED: dict[str, tuple[str, ...]] = {
 #: belongs in ``OUTPUT_FLAGS`` instead.
 _OTHER_PATHS = frozenset(
     """
-    --also-capsule --attestation --audit-log --baseline --bundle --ca-bundle --candidate
+    --also-capsule --attestation --audit-log --baseline --bundle --bundle-dir --bundle-key --ca-bundle --candidate
     --capsule --capsule-dir --capsule-root --capsules --capsules-dir --card --cert --chain
     --check-redaction --root-pubkey --config --corpus --cost-db --crl-dir --data-dir --dataset --db
     --db-path --delegation --env --exclusions --experiments-dir --facet --facts --fields
     --file --findings --from-capsule --from-schema --home --input --intervention-file --key
     --key-path --ledger-pubkey --lineage-db --log --manifest --map --masking-config --migrated-artifact
-    --new-schema --objects --ocs-data-dir --path --pin --policy --policy-ref --pubkey
+    --new-schema --objects --ocs-data-dir --path --pin --policy --policy-ref --population --pubkey
     --public-key --query-file --randomization --registry --replay --replay-dir
     --replay-pubkey --root --rotate-from --run --runs-dir --schema --scores-file --seal-config
     --server-config --session-dir --signals --sla --source --spec --spool-dir --target
@@ -324,7 +324,7 @@ _OTHER_PATHS = frozenset(
     --worm-db --worm-receipts --workloads --audit
     baseline_path block_file bom_file bundle candidate_path capsule capsule_dir capsule_path
     card_file case_file chain delegation document envelope evidence log manifest parquet
-    path set_path source spec_file statement target totals vectors_dir verification
+    index path set_path source spec_file statement target totals vectors_dir verification
     """.split()
 )
 
@@ -405,7 +405,7 @@ _UNGUARDED_STORES: dict[str, tuple[str, ...]] = {
     ),
     "a hash, not a path": ("--old-root",),
     "only read": (
-        "--data-dir", "--policy-db", "--crl-dir", "--ocs-data-dir", "--spool-dir",
+        "--bundle-dir", "--data-dir", "--policy-db", "--crl-dir", "--ocs-data-dir", "--spool-dir",
         "path", "set_path", "baseline_path", "candidate_path", "report_path", "vectors_dir",
     ),
 }

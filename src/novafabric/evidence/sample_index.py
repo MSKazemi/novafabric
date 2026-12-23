@@ -1,0 +1,324 @@
+"""A signed index of which runs were sampled for review, and their Evidence Bundles.
+
+The index is an in-toto Statement in a DSSE envelope. It names each bundle by digest and
+copies nothing out of it, so it adds no artifact format and no content. A reviewer needs
+the index, the bundles and a public key obtained from the signer: no server, database or
+network.
+
+The population is what the exporter listed. Nothing here can show that the list is whole.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import re
+import zipfile
+from collections import Counter
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from enum import Enum
+from pathlib import Path
+from typing import Any
+
+from novafabric.evidence.bundle_verify import (
+    ARCHIVE_OPEN_ERRORS,
+    DEFAULT_MAX_MEMBERS,
+    DEFAULT_MAX_UNCOMPRESSED_BYTES,
+    BundleArchiveError,
+    BundleVerification,
+    verify_bundle_archive,
+)
+from novafabric.evidence.intoto import INTOTO_STATEMENT_TYPE, dsse_sign, dsse_verify
+from novafabric.evidence.signing import verify_with_pem
+
+PREDICATE_SAMPLE_INDEX = "https://novafabric.io/audit-sample-index/v0"
+#: Order the population by sha256(seed NUL run_id) and take the first N.
+ALGORITHM = "sha256-rank-v1"
+_CONTROL_ID = re.compile(r"[A-F]\d{3}(\.\d+)?")
+_UNREADABLE: tuple[type[BaseException], ...] = (*ARCHIVE_OPEN_ERRORS, BundleArchiveError)
+
+#: Signed with the index, so the limits travel with the claim.
+DOES_NOT_PROVE = (
+    "that any control is met, or anything about an AIUC accreditation or endorsement",
+    "that the population is every run that happened: the exporter listed it",
+    "that the sample is representative, or that the seed was not chosen to fit it",
+    "that a bundle's capture is complete, or which model really answered",
+    "that the export was authorized, or that the runs belong to one tenant",
+    "when it was signed: created_at is the signer's own clock",
+)
+
+
+class SampleStatus(str, Enum):
+    VALID = "VALID"
+    INVALID_SEAL = "INVALID_SEAL"
+    UNSIGNED = "UNSIGNED"
+    #: The index names a bundle that was not supplied, or that lacks the run.
+    MISSING = "MISSING"
+    INCOMPLETE = "INCOMPLETE"
+    UNVERIFIABLE = "UNVERIFIABLE"
+    #: The index records no bundle for the run.
+    NOT_OBSERVED = "NOT_OBSERVED"
+
+
+class SampleIndexError(ValueError):
+    """An index cannot be built, or cannot be trusted at all."""
+
+
+@dataclass(frozen=True)
+class SampleResult:
+    run_id: str
+    bundle: str | None
+    status: SampleStatus
+    reason: str
+
+
+@dataclass(frozen=True)
+class SampleReport:
+    index: dict[str, Any]
+    results: list[SampleResult]
+    #: Faults of the index itself, which no per-run status can express.
+    problems: list[str]
+
+    @property
+    def ok(self) -> bool:
+        return (
+            not self.problems
+            and bool(self.results)
+            and all(r.status is SampleStatus.VALID for r in self.results)
+        )
+
+
+def select_seeded(population: Sequence[str], *, size: int, seed: str) -> list[str]:
+    """*size* run ids from *population*; the order the ids are listed in does not matter."""
+    if not 1 <= size <= len(population):
+        raise SampleIndexError(f"sample size must be 1 to {len(population)}, not {size}")
+    ranked = sorted(population, key=lambda r: hashlib.sha256(f"{seed}\0{r}".encode()).digest())
+    return ranked[:size]
+
+
+def _digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(1 << 20):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _verify_bundle(path: Path, keys: Sequence[bytes]) -> BundleVerification:
+    with zipfile.ZipFile(path) as zf:
+        return verify_bundle_archive(
+            zf,
+            trusted_public_pems=keys,
+            max_uncompressed_bytes=DEFAULT_MAX_UNCOMPRESSED_BYTES,
+            max_members=DEFAULT_MAX_MEMBERS,
+        )
+
+
+def _repeated(values: Sequence[str]) -> list[str]:
+    return sorted(v for v, n in Counter(values).items() if n > 1)
+
+
+def build_sample_index(
+    population: Sequence[str],
+    bundles: Sequence[Path],
+    signer: Any,
+    *,
+    now: datetime,
+    size: int | None = None,
+    seed: str | None = None,
+    selected: Sequence[str] = (),
+    controls: Sequence[str] = (),
+    control_release: str | None = None,
+) -> dict[str, Any]:
+    """A signed DSSE envelope indexing a sample of *population* and its bundles.
+
+    Give either *size* and *seed*, or *selected*. A sampled run no bundle covers is
+    listed without one; it is never replaced by another run.
+
+    Raises:
+        SampleIndexError: the input is ambiguous, or a bundle does not verify.
+    """
+    if not population or (dup := _repeated(population)):
+        raise SampleIndexError(
+            f"population lists a run twice: {dup[0]}" if population else "population is empty"
+        )
+    if selected:
+        if size is not None or seed is not None:
+            raise SampleIndexError("give --select or --size with --seed, not both")
+        if _repeated(selected) or not set(selected) <= set(population):
+            raise SampleIndexError("selected runs must be listed once, and be in the population")
+        chosen = list(selected)
+        method: dict[str, Any] = {"kind": "manual"}
+    else:
+        if size is None or not seed:
+            raise SampleIndexError("give --select, or both --size and --seed")
+        chosen = select_seeded(population, size=size, seed=seed)
+        method = {"kind": "seeded", "algorithm": ALGORITHM, "seed": seed, "size": size}
+    if bad := [c for c in controls if not _CONTROL_ID.fullmatch(c)]:
+        raise SampleIndexError(f"not an AIUC-1 control ID: {bad[0]!r}")
+    if bool(controls) != bool(control_release):
+        raise SampleIndexError("control IDs and their release go together")
+    if dup := _repeated([p.name for p in bundles]):
+        raise SampleIndexError(f"two bundles are named {dup[0]}")
+
+    by_run: dict[str, dict[str, Any]] = {}
+    for path in bundles:
+        try:
+            digest = _digest(path)
+            outcome = _verify_bundle(path, ())
+        except _UNREADABLE as exc:
+            raise SampleIndexError(f"{path.name} is not a readable Evidence Bundle") from exc
+        if not outcome.ok:
+            raise SampleIndexError(
+                f"{path.name} does not verify; run `nova verify {path.name}` to see why"
+            )
+        held = set(outcome.signatures.signed_run_ids) & set(chosen)
+        if not held:
+            raise SampleIndexError(f"{path.name} holds no sampled run")
+        for run_id in held:
+            if run_id in by_run:
+                raise SampleIndexError(f"two bundles hold run {run_id}")
+            by_run[run_id] = {"bundle": path.name, "sha256": digest}
+
+    samples = [{"run_id": r, **by_run.get(r, {"bundle": None, "sha256": None})} for r in chosen]
+    predicate: dict[str, Any] = {
+        "created_at": now.isoformat(),
+        "selection": method,
+        "population": sorted(population),
+        "counts": {
+            "population": len(population),
+            "selected": len(chosen),
+            "omitted": len(population) - len(chosen),
+            "with_bundle": len(by_run),
+            "without_bundle": len(chosen) - len(by_run),
+        },
+        "samples": samples,
+        "does_not_prove": list(DOES_NOT_PROVE),
+    }
+    if controls:
+        predicate["controls"] = {
+            "framework": "AIUC-1",
+            "release": control_release,
+            "ids": sorted(set(controls)),
+        }
+    subjects = [
+        {"name": e["bundle"], "digest": {"sha256": e["sha256"]}}
+        for e in {e["bundle"]: e for e in by_run.values()}.values()
+    ]
+    return dsse_sign(
+        {
+            "_type": INTOTO_STATEMENT_TYPE,
+            "subject": subjects,
+            "predicateType": PREDICATE_SAMPLE_INDEX,
+            "predicate": predicate,
+        },
+        signer,
+    )
+
+
+def _selection_problems(predicate: dict[str, Any]) -> list[str]:
+    """Why the signed sample is not what the signed method and population give."""
+    population = predicate["population"]
+    chosen = [s["run_id"] for s in predicate["samples"]]
+    problems = []
+    if _repeated(population) or _repeated(chosen):
+        problems.append("a run is listed twice")
+    if not set(chosen) <= set(population):
+        problems.append("a sampled run is not in the population")
+    method = predicate["selection"]
+    if method["kind"] == "seeded":
+        if method["algorithm"] != ALGORITHM:
+            problems.append(f"unknown selection algorithm {method['algorithm']!r}")
+        elif chosen != select_seeded(population, size=method["size"], seed=method["seed"]):
+            problems.append("the sample is not what the seed and population give")
+    elif method["kind"] != "manual":
+        problems.append(f"unknown selection kind {method['kind']!r}")
+    counts = predicate["counts"]
+    with_bundle = sum(s["bundle"] is not None for s in predicate["samples"])
+    if counts != {
+        "population": len(population),
+        "selected": len(chosen),
+        "omitted": len(population) - len(chosen),
+        "with_bundle": with_bundle,
+        "without_bundle": len(chosen) - with_bundle,
+    }:
+        problems.append("the counts do not match the lists")
+    return problems
+
+
+def _sample_status(
+    entry: dict[str, Any], bundle_dir: Path, keys: Sequence[bytes]
+) -> tuple[SampleStatus, str]:
+    name = entry["bundle"]
+    if name is None:
+        return SampleStatus.NOT_OBSERVED, "the index records no bundle for this run"
+    # The name comes from the index, so it may only pick a file inside bundle_dir.
+    if Path(name).name != name:
+        return SampleStatus.UNVERIFIABLE, "bundle name is not a plain file name"
+    path = bundle_dir / name
+    if not path.is_file():
+        return SampleStatus.MISSING, "bundle file not supplied"
+    try:
+        if _digest(path) != entry["sha256"]:
+            return SampleStatus.INVALID_SEAL, "bundle bytes differ from the indexed digest"
+        outcome = _verify_bundle(path, keys)
+    except _UNREADABLE:
+        return SampleStatus.UNVERIFIABLE, "not a readable Evidence Bundle"
+    signatures = outcome.signatures
+    if signatures.attestations_checked == 0 and not signatures.bad_signatures:
+        return SampleStatus.UNSIGNED, "no signed attestation"
+    if signatures.signer_not_trusted:
+        return SampleStatus.UNVERIFIABLE, "signed by a key that was not pinned"
+    if not outcome.signed_content_ok or outcome.member_problems:
+        return SampleStatus.INVALID_SEAL, "bundle verification failed"
+    if entry["run_id"] not in signatures.signed_run_ids:
+        return SampleStatus.MISSING, "the bundle does not hold this run"
+    if outcome.incomplete_captures:
+        return SampleStatus.INCOMPLETE, "the capture stopped part way"
+    if not outcome.members_signed:
+        return SampleStatus.UNVERIFIABLE, "some bundle files are not signed"
+    return SampleStatus.VALID, "seal verifies under a pinned key"
+
+
+def verify_sample_index(
+    envelope: object,
+    bundle_dir: Path,
+    *,
+    public_pem: bytes,
+    bundle_pems: Sequence[bytes] = (),
+) -> SampleReport:
+    """Check an index under *public_pem*, then each sampled bundle.
+
+    Bundles must be signed by one of *bundle_pems*, or by *public_pem* when none is given.
+
+    Raises:
+        SampleIndexError: the index is not signed by *public_pem*, or is not an index.
+    """
+    try:
+        if not isinstance(envelope, dict):
+            raise ValueError("not a DSSE envelope")
+        statement = dsse_verify(
+            envelope, lambda pae, sig: verify_with_pem(public_pem, pae, sig)
+        )
+        # dsse_verify signs over the payload type it is given, so check the type as well.
+        if statement["predicateType"] != PREDICATE_SAMPLE_INDEX:
+            raise ValueError("not an audit sample index")
+        predicate = statement["predicate"]
+        problems = _selection_problems(predicate)
+        keys = list(bundle_pems) or [public_pem]
+        results = [
+            SampleResult(e["run_id"], e["bundle"], *_sample_status(e, bundle_dir, keys))
+            for e in predicate["samples"]
+        ]
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+        raise SampleIndexError(f"the sample index is not valid: {exc}") from exc
+    return SampleReport(index=predicate, results=results, problems=problems)
+
+
+def decode_predicate(envelope: dict[str, Any]) -> dict[str, Any]:
+    """The predicate of an envelope this process just built (no signature check)."""
+    predicate: dict[str, Any] = json.loads(base64.b64decode(envelope["payload"]))["predicate"]
+    return predicate

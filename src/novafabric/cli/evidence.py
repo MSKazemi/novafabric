@@ -7,6 +7,7 @@ signed variants use the same local Ed25519 key as ``nova export-evidence``.
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Optional
@@ -47,6 +48,11 @@ from novafabric.evidence.reperformance import (
     ReperformanceAttestation,
     build_reperformance_attestation,
     sign_reperformance,
+)
+from novafabric.evidence.sample_index import (
+    build_sample_index,
+    decode_predicate,
+    verify_sample_index,
 )
 from novafabric.evidence.signing import LocalSigner
 
@@ -740,3 +746,164 @@ def evidence_check_admissibility_cmd(
     console.print(f"admissibility_status: [bold]{safe(result.status)}[/bold]")
     if result.status != "self-authenticating":
         raise typer.Exit(code=3)
+
+
+@evidence_app.command("sample-index")
+def evidence_sample_index_cmd(
+    population: Annotated[
+        Path,
+        typer.Option(
+            "--population",
+            exists=True,
+            dir_okay=False,
+            help="Text file of every run ID in scope, one per line",
+        ),
+    ],
+    key: Annotated[
+        Path,
+        typer.Option(
+            "--key", exists=True, dir_okay=False, help="PEM-encoded ed25519 private key"
+        ),
+    ],
+    output: Annotated[
+        Path, typer.Option("--output", "-o", help="Signed index (DSSE JSON) to write")
+    ],
+    bundles: Annotated[
+        Optional[list[Path]],
+        typer.Option(
+            "--bundle",
+            exists=True,
+            dir_okay=False,
+            help="Evidence Bundle ZIP of a sampled run (repeatable)",
+        ),
+    ] = None,
+    size: Annotated[
+        Optional[int], typer.Option("--size", help="Number of runs to sample (with --seed)")
+    ] = None,
+    seed: Annotated[
+        Optional[str], typer.Option("--seed", help="Seed of the deterministic sample")
+    ] = None,
+    select: Annotated[
+        Optional[list[str]],
+        typer.Option("--select", help="Choose this run ID by hand (repeatable)"),
+    ] = None,
+    control: Annotated[
+        Optional[list[str]],
+        typer.Option("--control", help="AIUC-1 control ID the sample is for (repeatable)"),
+    ] = None,
+    control_release: Annotated[
+        Optional[str],
+        typer.Option("--control-release", help="AIUC-1 release the control IDs refer to"),
+    ] = None,
+) -> None:
+    """Sign which runs were sampled for review, and their Evidence Bundles (experimental).
+
+    Writes a DSSE envelope holding every listed run ID, the sample, and each sampled
+    bundle's SHA-256. Nothing is copied out of a bundle. A sampled run with no bundle is
+    listed without one. Every bundle must verify and hold a sampled run. It is supporting
+    evidence only: no AIUC accreditation or endorsement.
+
+    Scope: the files named here; writes one JSON file.
+
+    \b
+    Examples:
+      nova evidence sample-index --population runs.txt --size 5 --seed s1 \\
+        --bundle run-a.zip --key signing_key.pem --output sample-index.json
+    """
+    inputs = (population, key, *(bundles or []))
+    if output.exists() and any(output.samefile(p) for p in inputs):
+        console.print("[red]Error:[/red] --output is one of the input files")
+        raise typer.Exit(code=1)
+    signer = _load_signer(key)
+    try:
+        lines = population.read_text(encoding="utf-8").splitlines()
+        envelope = build_sample_index(
+            [line.strip() for line in lines if line.strip()],
+            bundles or [],
+            signer,
+            now=datetime.now(timezone.utc),
+            size=size,
+            seed=seed,
+            selected=select or [],
+            controls=control or [],
+            control_release=control_release,
+        )
+        _write_output(output, json.dumps(envelope, indent=2) + "\n")
+    except (OSError, ValueError) as exc:  # SampleIndexError is a ValueError
+        console.print(f"[red]Error:[/red] {safe(exc)}", soft_wrap=True)
+        raise typer.Exit(code=1) from exc
+    counts = decode_predicate(envelope)["counts"]
+    console.print(
+        f"Wrote signed sample index: {int(counts['selected'])} of "
+        f"{int(counts['population'])} runs, {int(counts['without_bundle'])} without a "
+        f"bundle (signer {safe(signer.keyid)})",
+        soft_wrap=True,
+    )
+
+
+@evidence_app.command("verify-sample")
+def evidence_verify_sample_cmd(
+    index: Annotated[Path, typer.Argument(help="Signed sample index (DSSE JSON)")],
+    bundle_dir: Annotated[
+        Path,
+        typer.Option(
+            "--bundle-dir", exists=True, file_okay=False, help="Directory holding the bundles"
+        ),
+    ],
+    public_key: Annotated[
+        Path,
+        typer.Option(
+            "--public-key",
+            exists=True,
+            dir_okay=False,
+            help="Signer's public key, obtained separately from the index",
+        ),
+    ],
+    bundle_key: Annotated[
+        Optional[list[Path]],
+        typer.Option(
+            "--bundle-key",
+            exists=True,
+            dir_okay=False,
+            help="Public key that signs the bundles, if not --public-key (repeatable)",
+        ),
+    ] = None,
+) -> None:
+    """Check a sample index and its bundles offline, under pinned keys (experimental).
+
+    Prints one status per sampled run: VALID, INVALID_SEAL, UNSIGNED, MISSING,
+    INCOMPLETE, UNVERIFIABLE or NOT_OBSERVED. Exit 0 only when every one is VALID.
+    VALID is about the seal: it does not show that a control is met, that the capture is
+    complete, or that the sample is representative.
+
+    Scope: reads the named files only; needs no server, database or network.
+
+    \b
+    Examples:
+      nova evidence verify-sample sample-index.json --bundle-dir bundles/ \\
+        --public-key signer.pub.pem
+    """
+    try:
+        report = verify_sample_index(
+            json.loads(index.read_text(encoding="utf-8")),
+            bundle_dir,
+            public_pem=public_key.read_bytes(),
+            bundle_pems=[p.read_bytes() for p in bundle_key or []],
+        )
+    except (OSError, ValueError, RecursionError) as exc:  # SampleIndexError included
+        console.print(f"[red]✗[/red] {safe(exc)}", soft_wrap=True)
+        raise typer.Exit(code=1) from exc
+    # ascii() so that a run ID from the index cannot drive the terminal.
+    for result in report.results:
+        typer.echo(f"{result.status.value:<13} {result.run_id!a}  {result.reason}")
+    for problem in report.problems:
+        typer.echo(f"INDEX PROBLEM {problem!a}")
+    counts = report.index["counts"]
+    typer.echo(
+        f"sampled {counts['selected']!a} of {counts['population']!a} listed runs; "
+        f"omitted {counts['omitted']!a}"
+    )
+    if not report.ok:
+        typer.echo("NOT PASSED: not every sampled run is VALID")
+        raise typer.Exit(code=1)
+    typer.echo("All sampled seals are VALID. This is not a finding about any control.")
