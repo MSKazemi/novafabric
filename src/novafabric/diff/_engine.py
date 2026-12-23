@@ -538,6 +538,21 @@ def _error_type(record: dict[str, Any]) -> object:
     return error.get("type") if isinstance(error, dict) else None
 
 
+def _error_message_changed(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Two failures of one type can still be different failures.
+
+    Not asked when either record withheld its content: the message is then a
+    fixed placeholder or absent, and only the keyed digests can compare it.
+    """
+    if _withholds_content(a) or _withholds_content(b):
+        return False
+    messages = [
+        error.get("message") if isinstance(error := r.get("error"), dict) else None
+        for r in (a, b)
+    ]
+    return values_differ(messages[0], messages[1])
+
+
 #: Record keys under which OTLP ingest keeps keyed content digests
 #: (``otel.content_gate``): withheld shapes (default) and stored-content digests.
 _CONTENT_WITHHELD = "otlp.content_withheld"
@@ -855,12 +870,18 @@ class DiffEngine:
                 resp_changed = values_differ(resp_a, resp_b) or bool(
                     served_a and served_b and served_a != served_b
                 )
+                # Recorded beside the choices too (OTLP, streams): a reply cut at
+                # the token limit can keep the same text.
+                finish_a = a.get("gen_ai.response.finish_reasons")
+                finish_b = b.get("gen_ai.response.finish_reasons")
+                if finish_a and finish_b and values_differ(finish_a, finish_b):
+                    resp_changed = True
                 # A call that started failing can keep the same request and choices
                 # (an embeddings call has none; a broken stream keeps its partial
                 # reply), so the recorded failure is compared too, as for tools.
                 status_changed = (a.get("status") == "error") != (
                     b.get("status") == "error"
-                ) or _error_type(a) != _error_type(b)
+                ) or _error_type(a) != _error_type(b) or _error_message_changed(a, b)
                 # OTLP ingest keeps keyed digests in place of withheld content:
                 # compared only under one key, else reported as not comparable.
                 content = _content_fields(a, b)
@@ -933,8 +954,10 @@ class DiffEngine:
                 arguments_changed = values_differ(a.get("arguments"), b.get("arguments")) or (
                     _extension(a, _ARGUMENTS_DIGEST) != _extension(b, _ARGUMENTS_DIGEST)
                 )
-                status_changed = a.get("status") != b.get("status") or (
-                    _error_type(a) != _error_type(b)
+                status_changed = (
+                    a.get("status") != b.get("status")
+                    or _error_type(a) != _error_type(b)
+                    or _error_message_changed(a, b)
                 )
                 content = _content_fields(a, b)
                 block_a, block_b = _native_withheld_block(a), _native_withheld_block(b)

@@ -67,6 +67,26 @@ def test_another_response_model_is_a_difference(tmp_path: Path) -> None:
     assert _gate(a, _capsule(tmp_path / "c", model=unrecorded)) == 0
 
 
+def test_another_error_message_is_a_difference(tmp_path: Path) -> None:
+    def failed(message: str) -> dict[str, Any]:
+        return {**_TOOL, "status": "error", "error": {"type": "OSError", "message": message}}
+
+    a = _capsule(tmp_path / "a", tool=failed("disk full"))
+
+    assert _gate(a, _capsule(tmp_path / "b", tool=failed("permission denied"))) == 1
+    assert _gate(a, _capsule(tmp_path / "c", tool=failed("disk full"))) == 0
+
+
+def test_another_finish_reason_is_a_difference(tmp_path: Path) -> None:
+    def finished(reason: str) -> dict[str, Any]:
+        return {**_MODEL, "gen_ai.response.finish_reasons": [reason]}
+
+    a = _capsule(tmp_path / "a", model=finished("stop"))
+
+    assert _gate(a, _capsule(tmp_path / "b", model=finished("length"))) == 1
+    assert _gate(a, _capsule(tmp_path / "c", model=finished("stop"))) == 0
+
+
 def test_an_unfinished_capture_cannot_pass(tmp_path: Path) -> None:
     a = _capsule(tmp_path / "a")
     stopped = _capsule(

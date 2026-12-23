@@ -2131,6 +2131,11 @@ and `--assert-no-regressions` exits **`2`** when nothing else differs.
   that failed is not "no differences" even when every recorded call matches.
 - A model-call pair whose `gen_ai.response.model` differs (recorded on both sides) has
   `response_changed`: an alias in the request can be answered by another snapshot.
+- A failed model or tool call whose `error.message` differs has `status_changed`, even with the
+  same error type. A message holding a request id or a time therefore counts as a change. A record
+  whose content was withheld is compared by its keyed digests instead.
+- A model-call pair whose `gen_ai.response.finish_reasons` differ (recorded on both sides) has
+  `response_changed`.
 - A boolean is never equal to a number (`false` is not `0`) in arguments, results, messages,
   parameters and asset spec fields. `1` and `1.0` stay equal.
 - When a capture did not finish (`metadata.capture_incomplete`, or record streams with no
