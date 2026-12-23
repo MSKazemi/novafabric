@@ -3,9 +3,13 @@
 Wraps a LangGraph ``StateGraph`` or compiled graph so that each
 ``invoke()`` / ``ainvoke()`` / ``stream()`` / ``astream()`` / ``batch()`` /
 ``abatch()`` / ``batch_as_completed()`` / ``abatch_as_completed()`` /
-``astream_events()`` call creates a nova run capsule (one per call: a batch is one
+``astream_events()`` / ``astream_log()`` / ``transform()`` / ``atransform()``
+call creates a nova run capsule (one per call: a batch is one
 capsule, not one per input). Wire-level hooks (requests, httpx, openai, anthropic …) capture
 every model call automatically; no modification of graph internals is needed.
+
+What ``with_config``, ``with_retry``, ``with_fallbacks``, ``with_types``,
+``with_listeners``, ``bind`` and ``copy`` return is captured too.
 
 ``stream`` and ``astream`` return before the graph runs: LangGraph's own
 methods are (async) generator functions, so every node executes while the
@@ -601,8 +605,78 @@ class _WrappedGraph:
             lambda run: _ignore,
         )
 
+    def astream_log(self, input: Any, config: Any = None, **kwargs: Any) -> AsyncIterator[Any]:
+        """Wrap ``astream_log``. Its patches are not graph state, so no state
+        transitions are recorded."""
+        return self._aiterate(
+            lambda: self._inner.astream_log(input, config, **kwargs), lambda run: _ignore
+        )
+
+    def transform(self, input: Any, config: Any = None, **kwargs: Any) -> Iterator[Any]:
+        """Wrap ``transform`` (input read from an iterator; no state transitions)."""
+        return self._iterate(
+            lambda: self._inner.transform(input, config, **kwargs), lambda run: _ignore
+        )
+
+    def atransform(self, input: Any, config: Any = None, **kwargs: Any) -> AsyncIterator[Any]:
+        """Async twin of :meth:`transform`."""
+        return self._aiterate(
+            lambda: self._inner.atransform(input, config, **kwargs), lambda run: _ignore
+        )
+
+    # These return a new runnable around the inner graph, which would run
+    # uncaptured unless it is wrapped again. The wrapper sits outside, so every
+    # retry attempt and fallback of one call lands in one capsule.
+
+    def _derive(self, name: str, *args: Any, **kwargs: Any) -> _WrappedGraph:
+        return _DerivedGraph(
+            getattr(self._inner, name)(*args, **kwargs),
+            self._run_name,
+            self._data_dir,
+            self._tags,
+        )
+
+    def with_config(self, *args: Any, **kwargs: Any) -> _WrappedGraph:
+        return self._derive("with_config", *args, **kwargs)
+
+    def with_retry(self, *args: Any, **kwargs: Any) -> _WrappedGraph:
+        return self._derive("with_retry", *args, **kwargs)
+
+    def with_fallbacks(self, *args: Any, **kwargs: Any) -> _WrappedGraph:
+        return self._derive("with_fallbacks", *args, **kwargs)
+
+    def with_types(self, *args: Any, **kwargs: Any) -> _WrappedGraph:
+        return self._derive("with_types", *args, **kwargs)
+
+    def with_listeners(self, *args: Any, **kwargs: Any) -> _WrappedGraph:
+        return self._derive("with_listeners", *args, **kwargs)
+
+    def with_alisteners(self, *args: Any, **kwargs: Any) -> _WrappedGraph:
+        return self._derive("with_alisteners", *args, **kwargs)
+
+    def bind(self, *args: Any, **kwargs: Any) -> _WrappedGraph:
+        return self._derive("bind", *args, **kwargs)
+
+    def copy(self, *args: Any, **kwargs: Any) -> _WrappedGraph:
+        return self._derive("copy", *args, **kwargs)
+
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
+
+
+class _DerivedGraph(_WrappedGraph):
+    """A wrapper made by :meth:`_WrappedGraph._derive`.
+
+    What ``with_config`` and friends returned could be composed with ``|`` before
+    it was wrapped again, so it still can; the composed chain is the inner
+    runnable's and is not captured.
+    """
+
+    def __or__(self, other: Any) -> Any:
+        return self._inner | other
+
+    def __ror__(self, other: Any) -> Any:
+        return other | self._inner
 
 
 def wrap(
