@@ -28,7 +28,7 @@ from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, Field, PrivateAttr
 
-from novafabric._safe_path import atomic_write_bytes
+from novafabric._capsule_fs import replace_capsule_file
 from novafabric.capsule.ulid_util import new_ulid
 from novafabric.evidence.intoto import dsse_sign, make_intoto_statement
 from novafabric.trust.ledger._chain import (
@@ -192,7 +192,13 @@ def checkpoint_path(capsule_dir: Path) -> Path:
 def write_checkpoint(path: Path, record: CheckpointRecord) -> None:
     """Persist *record* at *path*; an interrupted write leaves the old file whole."""
     body = json.dumps(record.to_record(), indent=2) + "\n"
-    atomic_write_bytes(path, body.encode(), mode=None)
+    # Through the parent's parent (the capsule), so a linked ``.ledger`` is refused.
+    replace_capsule_file(
+        path.parent.parent,
+        f"{path.parent.name}/{path.name}",
+        body.encode(),
+        operation="ledger anchor",
+    )
 
 
 def sign_checkpoint(

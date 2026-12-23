@@ -127,12 +127,14 @@ def _require_anchorable(
         SealedLedgerError,
         UnsignedAttestationLineError,
         operator_root,
+        refuse_linked_outputs,
         refuse_rewriting_sealed_files,
         verify_attestation_lines,
     )
 
     try:
         root = operator_root(root_public_pem, signer)
+        refuse_linked_outputs(capsule_dir)
         refuse_rewriting_sealed_files(capsule_dir, appending=True)
         verify_attestation_lines(capsule_dir, root)
     except (SealedLedgerError, UnsignedAttestationLineError, ValueError) as exc:

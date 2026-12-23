@@ -19,7 +19,7 @@ from typing import Any, Protocol
 
 from novafabric._bounded_yaml import safe_load
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file
-from novafabric.trust.ledger._chain import LEDGER_DIRNAME, write_chain
+from novafabric.trust.ledger._chain import LEDGER_DIRNAME, refuse_linked_ledger, write_chain
 from novafabric.trust.ledger._checkpoint import (
     CHECKPOINT_FILENAME,
     CheckpointRecord,
@@ -258,6 +258,18 @@ def anchor_output_names(capsule_dir: Path) -> frozenset[str]:
     )
 
 
+def refuse_linked_outputs(capsule_dir: Path) -> None:
+    """Refuse, before anything is written, a link where anchoring would write.
+
+    Raises:
+        CapsuleEntryError: ``.ledger/`` or a file in it is a link or a special file.
+    """
+    streams = {*discover_jsonl_streams(capsule_dir), ATTESTATION_STREAM.removesuffix(".jsonl")}
+    refuse_linked_ledger(
+        capsule_dir, [CHECKPOINT_FILENAME, *(f"{name}.chain.json" for name in sorted(streams))]
+    )
+
+
 def anchor_outputs_outside_seal(capsule_dir: Path) -> frozenset[str]:
     """The anchor's files added after the capsule was sealed.
 
@@ -310,6 +322,7 @@ def anchor_capsule(
     if not streams:
         raise ValueError(f"no .jsonl evidence streams under {capsule_dir}")
     root = operator_root(root_public_pem, signer)
+    refuse_linked_outputs(capsule_dir)
     refuse_rewriting_sealed_files(capsule_dir)
     verify_attestation_lines(capsule_dir, root)
 

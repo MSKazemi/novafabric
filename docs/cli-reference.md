@@ -14321,6 +14321,10 @@ vouch for), or one written before lines were signed exits
 signed therefore cannot be anchored again; its existing checkpoint still verifies. Other `.jsonl`
 streams have no per-line signature.
 
+An anchor never writes through a link. If `.ledger/`, or a file the anchor would write in it,
+is a symbolic link or not the expected kind of file, `nova ledger anchor` and
+`attest-replay --anchor` name it, exit `2` and write nothing.
+
 An anchor never breaks a seal: when the seal covers a file it would rewrite (a capsule sealed
 after it was anchored), `nova ledger anchor` exits `1` and writes nothing, and so does
 `attest-replay --anchor`, which also refuses when the seal covers `attestations.jsonl`. When the

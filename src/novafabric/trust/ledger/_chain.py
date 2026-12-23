@@ -35,11 +35,17 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-from novafabric._safe_path import atomic_write_bytes
+from novafabric._capsule_fs import (
+    CapsuleLinkError,
+    CapsuleSpecialFileError,
+    make_capsule_dir,
+    replace_capsule_file,
+)
 
 LEDGER_DIRNAME = ".ledger"
 
@@ -134,6 +140,29 @@ def chain_path_for(capsule_dir: Path, stream_name: str) -> Path:
     return capsule_dir / LEDGER_DIRNAME / f"{stream_name}.chain.json"
 
 
+def refuse_linked_ledger(capsule_dir: Path, names: Iterable[str]) -> None:
+    """Refuse a link or special file on the way to ``.ledger/<name>``.
+
+    Call before the first write, so that a refusal leaves everything as it was. The
+    writes themselves also follow no link (:mod:`novafabric._capsule_fs`).
+
+    Raises:
+        CapsuleLinkError: ``.ledger`` or one of *names* in it is a symlink.
+        CapsuleSpecialFileError: ``.ledger`` is not a directory, or a name is not a
+            regular file.
+    """
+    ledger = capsule_dir / LEDGER_DIRNAME
+    expected = [(ledger, Path.is_dir), *((ledger / name, Path.is_file) for name in names)]
+    for path, is_expected in expected:
+        rel = path.relative_to(capsule_dir).as_posix()
+        if path.is_symlink():
+            raise CapsuleLinkError(
+                f"{rel} is a symlink; a ledger write never follows one", links=(rel,)
+            )
+        if path.exists() and not is_expected(path):
+            raise CapsuleSpecialFileError(f"{rel} is not what a ledger write can replace")
+
+
 def build_chain(capsule_dir: Path, stream_name: str) -> list[ChainLink]:
     """Build the hash chain for ``capsule_dir/<stream_name>.jsonl``.
 
@@ -162,9 +191,15 @@ def write_chain(capsule_dir: Path, stream_name: str) -> Path:
     """
     links = build_chain(capsule_dir, stream_name)
     chain_path = chain_path_for(capsule_dir, stream_name)
-    chain_path.parent.mkdir(parents=True, exist_ok=True)
+    refuse_linked_ledger(capsule_dir, [chain_path.name])
+    make_capsule_dir(capsule_dir, LEDGER_DIRNAME, operation="ledger anchor")
     body = json.dumps([link.to_dict() for link in links], indent=2) + "\n"
-    atomic_write_bytes(chain_path, body.encode(), mode=None)
+    replace_capsule_file(
+        capsule_dir,
+        f"{LEDGER_DIRNAME}/{chain_path.name}",
+        body.encode(),
+        operation="ledger anchor",
+    )
     return chain_path
 
 
