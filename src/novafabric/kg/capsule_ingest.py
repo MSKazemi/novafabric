@@ -157,13 +157,15 @@ def ingest_capsule_dir(
                 continue
             try:
                 event = json.loads(line)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
+                # also an over-long integer or too-deep nesting
                 skipped += 1
                 continue
             if not isinstance(event, dict):
                 skipped += 1
                 continue
-            if transport and event.get("model_call_id") in transport:
+            call_id = event.get("model_call_id")
+            if isinstance(call_id, str) and call_id in transport:
                 continue  # not a call: neither ingested nor skipped
             if not event.get("capsule_id"):
                 event = {**event, "capsule_id": capsule_id}
