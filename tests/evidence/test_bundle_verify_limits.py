@@ -70,7 +70,7 @@ def test_json_in_another_encoding_is_not_measured_as_utf8(encoding: str) -> None
         bv.check_json_size('{"a": 1}'.encode(encoding))
 
 
-@pytest.mark.parametrize("text", [b"]" * 100, b'""' * 100])
+@pytest.mark.parametrize("text", [b'""' * 100, b'"a" ' * 100])
 def test_tokens_that_count_nothing_still_end_the_scan(text: bytes) -> None:
     with pytest.raises(ValueError, match="more than 5 JSON values"):
         bv.check_json_size(text, 5)
@@ -93,3 +93,14 @@ def test_certificates_read_again_give_the_same_verdict(
 ) -> None:
     monkeypatch.setattr(bv, "MAX_KEPT_KEY_BYTES", -1)
     assert _problems(bundle) == []
+
+
+@pytest.mark.parametrize("text", [b"]", b"{}]", b'{"a": 1}}'])
+def test_a_bracket_that_was_never_opened_is_refused(text: bytes) -> None:
+    with pytest.raises(ValueError, match="unbalanced"):
+        bv.check_json_size(text)
+
+
+def test_tokens_that_hold_no_value_are_charged_to_a_total() -> None:
+    assert bv.check_json_size(b'""' * 100) == 50
+    assert bv.check_json_size(b'{"a": ["b", "c"]}') == 6  # valid JSON costs its values

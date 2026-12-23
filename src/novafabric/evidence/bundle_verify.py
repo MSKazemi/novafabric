@@ -228,6 +228,7 @@ def check_json_size(
     from novafabric.diff._shape import (  # noqa: PLC0415
         TooDeepError,
         TooManyValuesError,
+        UnbalancedError,
         scan_json_line,
     )
 
@@ -236,11 +237,18 @@ def check_json_size(
     if b"\0" in data:
         raise ValueError("the JSON is not UTF-8")
     try:
-        return scan_json_line(data, most, MAX_MANIFEST_DEPTH if max_depth is None else max_depth)
+        return scan_json_line(
+            data,
+            most,
+            MAX_MANIFEST_DEPTH if max_depth is None else max_depth,
+            refuse_unbalanced=True,
+        )
     except TooManyValuesError:
         raise ValueError(f"holds more than {most} JSON values and separators") from None
     except TooDeepError:
         raise ValueError("the JSON is nested too deeply") from None
+    except UnbalancedError:
+        raise ValueError("the JSON has unbalanced brackets") from None
 
 
 class _ParseBudget:

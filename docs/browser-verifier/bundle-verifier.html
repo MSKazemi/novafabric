@@ -131,14 +131,17 @@ source you trust, not from whoever sent you the bundle.</p>
       const c = m[0];
       if (++tokens > 2 * max + 1) throw tooMany();
       if (c[0] === '"') continue;
-      if (c === "}" || c === "]") { depth--; continue; }
+      if (c === "}" || c === "]") {
+        if (--depth < 0) throw new OverLimit("the JSON has unbalanced brackets");
+        continue;
+      }
       if (c === "{" || c === "[") {
         values += 2;
         if (++depth > maxDepth) throw new OverLimit("the JSON is nested too deeply");
       } else values += 1;
       if (values > max) throw tooMany();
     }
-    return values;
+    return Math.max(values, tokens >> 1); // a total over many texts pays for scanning each
   }
 
   function parseJson(text) {
@@ -611,7 +614,10 @@ source you trust, not from whoever sent you the bundle.</p>
         const proof = copiedFile(statement, "redaction-proof.json", names);
         if (proof === null) return "the capsule copy has no redaction-proof.json";
         const chain = await once(`chain:${proof}`,
-          () => bare(get(parseJson(documentText(read, proof, records)), "chain_hash")));
+          () => {
+            const hash = bare(get(parseJson(documentText(read, proof, records)), "chain_hash"));
+            return hash.length <= 128 ? hash : ""; // nothing longer is a digest
+          });
         if (!chain || !digests.has(chain)) return `the chain_hash in ${proof} is not the signed subject`;
       } else if (type === PREDICATE_ENERGY) {
         const receipts = copiedFile(statement, "energy-receipts.jsonl", names);

@@ -1126,3 +1126,15 @@ def test_an_envelope_nesting_limit_is_the_same_in_both(
 
     bundle = _rewrite(built, f"nesting-{containers}", edit, source="legacy")
     assert _same(built, bundle, built["key"])["verdict"] == verdict
+
+
+def test_an_overlong_chain_hash_is_no_digest_in_either(built: dict[str, Any]) -> None:
+    long = "0" * 130
+
+    def edit(members: dict[str, bytes]) -> None:
+        members["run-capsule/redaction-proof.json"] = json.dumps({"chain_hash": long}).encode()
+        _sign(built, members, "redaction", "https://novafabric.io/redaction-proof/v0", long)
+
+    bundle = _rewrite(built, "long-chain-hash", edit, source="legacy")
+    result = _same(built, bundle, built["key"])
+    assert any("chain_hash in" in p for p in result["problems"]), result["problems"]

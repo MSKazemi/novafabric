@@ -26,7 +26,12 @@ from typing import TYPE_CHECKING, Any
 
 import pyarrow.parquet as pq
 
-from novafabric.diff._shape import TooDeepError, TooManyValuesError, scan_json_line
+from novafabric.diff._shape import (
+    TooDeepError,
+    TooManyValuesError,
+    UnbalancedError,
+    scan_json_line,
+)
 from novafabric.evidence.bundle_verify import open_member
 from novafabric.lineage._types import LineageEdge
 from novafabric.lineage.migration.validate import validate_stores
@@ -38,13 +43,13 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 #: Bounds on one capsule's ``lineage.jsonl``, which a small archive can inflate without
-#: limit. An edge is some 300 bytes and 30 values, so these are far above a real run.
+#: limit. A typical edge is 300 to 500 bytes and 27 to 36 values, so
+#: :data:`MAX_LINEAGE_VALUES` is reached first, at some 110,000 to 150,000 edges.
 MAX_LINEAGE_BYTES = 64 * 1024 * 1024
 MAX_LINEAGE_EDGES = 250_000
 MAX_LINEAGE_LINE_VALUES = 100_000
 MAX_LINEAGE_LINE_DEPTH = 200
-#: What one file's lines may hold together, counted as :func:`scan_json_line` does; an
-#: edge is some 30.
+#: What one file's lines may hold together, counted as :func:`scan_json_line` does.
 MAX_LINEAGE_VALUES = 4_000_000
 #: What one committing :func:`migrate_from_ocs` call keeps in memory over all capsules.
 MAX_MIGRATION_EDGES = 500_000
@@ -128,9 +133,12 @@ def _parse_lineage_jsonl(
         try:
             try:
                 values += scan_json_line(
-                    line.encode("utf-8"), MAX_LINEAGE_LINE_VALUES, MAX_LINEAGE_LINE_DEPTH
+                    line.encode("utf-8"),
+                    MAX_LINEAGE_LINE_VALUES,
+                    MAX_LINEAGE_LINE_DEPTH,
+                    refuse_unbalanced=True,
                 )
-            except (TooManyValuesError, TooDeepError):
+            except (TooManyValuesError, TooDeepError, UnbalancedError):
                 values += MAX_LINEAGE_LINE_VALUES  # a refused line was still scanned
                 raise
             record = json.loads(line)
@@ -151,7 +159,8 @@ def _parse_lineage_jsonl(
             )
             edges.append(edge)
         except (
-            ValueError, KeyError, TypeError, RecursionError, TooManyValuesError, TooDeepError
+            ValueError, KeyError, TypeError, RecursionError,
+            TooManyValuesError, TooDeepError, UnbalancedError,
         ) as exc:
             skipped += 1
             log.warning(
