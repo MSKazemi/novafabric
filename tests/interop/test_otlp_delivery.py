@@ -477,3 +477,28 @@ def test_a_queue_keeps_its_own_copy_of_the_headers(tmp_path: Path, stub: Stub) -
 
     assert result.status == "accepted"
     assert SECRET not in repr(pending)
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        '{"gen_ai.request.model": "model-a", "started_at": "0001-01-01T00:00:00"}',
+        '{"gen_ai.request.model": ' + "[" * 100_000 + "]" * 100_000 + "}",
+    ],
+    ids=["year-one", "very-deep"],
+)
+def test_drain_reports_a_record_it_cannot_encode_and_goes_on(
+    tmp_path: Path, stub: Stub, record: str
+) -> None:
+    pending = _queue(tmp_path, stub.url)
+    bad, good = (_capsule(tmp_path, name) for name in ("bad", "good"))
+    (bad / "model-calls.jsonl").write_text(record + "\n", encoding="utf-8")
+    pending.submit(bad)
+    pending.submit(good)
+
+    first, second = pending.drain()
+
+    assert (first.status, first.attempts) == ("refused", 0)
+    assert "cannot be encoded" in (first.error or "")
+    assert second.status == "accepted"
+    assert len(stub.bodies) == 1

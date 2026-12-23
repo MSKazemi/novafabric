@@ -315,9 +315,15 @@ class _Prepared(NamedTuple):
 
 def _prepare(capsule_dir: Path) -> _Prepared:
     """The checked, size-bounded request for one capsule. Reads only; sends nothing."""
-    run_id, seal = _capsule_identity(capsule_dir)
-    request = _request_for(capsule_dir)
-    body = json.dumps(request, separators=(",", ":")).encode("utf-8")
+    try:
+        run_id, seal = _capsule_identity(capsule_dir)
+        request = _request_for(capsule_dir)
+        body = json.dumps(request, separators=(",", ":")).encode("utf-8")
+    except (ValueError, OverflowError, RecursionError) as exc:
+        # The type only: the message of such an error can quote a record.
+        raise OtlpExportError(
+            f"a record of the capsule cannot be encoded ({type(exc).__name__})"
+        ) from exc
     if len(body) > MAX_REQUEST_BYTES:
         raise OtlpExportError(
             f"the request is {len(body)} bytes, over the limit of {MAX_REQUEST_BYTES}"
