@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import Any
 
 from novafabric.adapters._capsule import AdapterCapture, begin_capture, leave, require
+from novafabric.adapters._entry_points import bind_to
 from novafabric.adapters._streaming import (
     CANCELLED,
     Closer,
@@ -130,58 +131,60 @@ def wrap_engine(
         return cap
 
     def _patch_sync(name: str) -> None:
-        original = getattr(engine, name)
+        def make(original: Any) -> Any:
+            def wrapped(*args: Any, **kwargs: Any) -> Any:
+                if _in_flight.get():
+                    return original(*args, **kwargs)
+                cap = _begin(name)
+                token = _in_flight.set(True)
+                deferred = False
+                try:
+                    result = original(*args, **kwargs)
+                    if inspect.iscoroutine(result):
+                        deferred = True
+                        # It runs later, in whatever context awaits it (ADR-0224).
+                        return _finish_after(cap, result, _leave_callers_context(cap))
+                    deferred = _defer_until_done(cap, result)
+                    if deferred:
+                        _leave_callers_context(cap)
+                    return result
+                except BaseException as exc:
+                    record_outcome(cap, exc)
+                    raise
+                finally:
+                    leave(_in_flight, token)
+                    if not deferred:
+                        cap.finish()
 
-        def wrapped(*args: Any, **kwargs: Any) -> Any:
-            if _in_flight.get():
-                return original(*args, **kwargs)
-            cap = _begin(name)
-            token = _in_flight.set(True)
-            deferred = False
-            try:
-                result = original(*args, **kwargs)
-                if inspect.iscoroutine(result):
-                    deferred = True
-                    # It runs later, in whatever context awaits it (ADR-0224).
-                    return _finish_after(cap, result, _leave_callers_context(cap))
-                deferred = _defer_until_done(cap, result)
-                if deferred:
-                    _leave_callers_context(cap)
-                return result
-            except BaseException as exc:
-                record_outcome(cap, exc)
-                raise
-            finally:
-                leave(_in_flight, token)
-                if not deferred:
-                    cap.finish()
+            return wrapped
 
-        setattr(engine, name, wrapped)
+        setattr(engine, name, bind_to(engine, getattr(engine, name), make))
 
     def _patch_async(name: str) -> None:
-        original = getattr(engine, name)
+        def make(original: Any) -> Any:
+            async def wrapped(*args: Any, **kwargs: Any) -> Any:
+                if _in_flight.get():
+                    return await original(*args, **kwargs)
+                cap = _begin(name)
+                token = _in_flight.set(True)
+                deferred = False
+                try:
+                    result = await guarded(original(*args, **kwargs))
+                    deferred = _defer_until_done(cap, result)
+                    if deferred:
+                        _leave_callers_context(cap)
+                    return result
+                except BaseException as exc:
+                    record_outcome(cap, exc)
+                    raise
+                finally:
+                    leave(_in_flight, token)
+                    if not deferred:
+                        cap.finish()
 
-        async def wrapped(*args: Any, **kwargs: Any) -> Any:
-            if _in_flight.get():
-                return await original(*args, **kwargs)
-            cap = _begin(name)
-            token = _in_flight.set(True)
-            deferred = False
-            try:
-                result = await guarded(original(*args, **kwargs))
-                deferred = _defer_until_done(cap, result)
-                if deferred:
-                    _leave_callers_context(cap)
-                return result
-            except BaseException as exc:
-                record_outcome(cap, exc)
-                raise
-            finally:
-                leave(_in_flight, token)
-                if not deferred:
-                    cap.finish()
+            return wrapped
 
-        setattr(engine, name, wrapped)
+        setattr(engine, name, bind_to(engine, getattr(engine, name), make))
 
     _patch_sync(target)
     twin = _ASYNC_TWINS.get(target)

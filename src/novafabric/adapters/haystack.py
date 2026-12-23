@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from novafabric.adapters._capsule import begin_capture, leave, require
+from novafabric.adapters._entry_points import bind_to
 from novafabric.adapters._streaming import (
     Closer,
     close_when_collected,
@@ -75,63 +76,71 @@ def wrap_pipeline(
         )
 
     if hasattr(pipeline, "run"):
-        original_run = pipeline.run
 
-        def wrapped_run(*args: Any, **kwargs: Any) -> Any:
-            if _in_flight.get():
-                return original_run(*args, **kwargs)
-            cap = _capture()
-            cap.tags["entry_point"] = "run"
-            token = _in_flight.set(True)
-            try:
-                return original_run(*args, **kwargs)
-            except BaseException as exc:
-                record_outcome(cap, exc)
-                raise
-            finally:
-                leave(_in_flight, token)
-                cap.finish()
+        def make_run(original_run: Any) -> Any:
+            def wrapped_run(*args: Any, **kwargs: Any) -> Any:
+                if _in_flight.get():
+                    return original_run(*args, **kwargs)
+                cap = _capture()
+                cap.tags["entry_point"] = "run"
+                token = _in_flight.set(True)
+                try:
+                    return original_run(*args, **kwargs)
+                except BaseException as exc:
+                    record_outcome(cap, exc)
+                    raise
+                finally:
+                    leave(_in_flight, token)
+                    cap.finish()
 
-        pipeline.run = wrapped_run
+            return wrapped_run
+
+        pipeline.run = bind_to(pipeline, pipeline.run, make_run)
 
     if hasattr(pipeline, "run_async"):
-        original_run_async = pipeline.run_async
 
-        async def wrapped_run_async(*args: Any, **kwargs: Any) -> Any:
-            if _in_flight.get():
-                return await original_run_async(*args, **kwargs)
-            cap = _capture()
-            cap.tags["entry_point"] = "run_async"
-            token = _in_flight.set(True)
-            try:
-                return await guarded(original_run_async(*args, **kwargs))
-            except BaseException as exc:
-                record_outcome(cap, exc)
-                raise
-            finally:
-                leave(_in_flight, token)
-                cap.finish()
+        def make_run_async(original_run_async: Any) -> Any:
+            async def wrapped_run_async(*args: Any, **kwargs: Any) -> Any:
+                if _in_flight.get():
+                    return await original_run_async(*args, **kwargs)
+                cap = _capture()
+                cap.tags["entry_point"] = "run_async"
+                token = _in_flight.set(True)
+                try:
+                    return await guarded(original_run_async(*args, **kwargs))
+                except BaseException as exc:
+                    record_outcome(cap, exc)
+                    raise
+                finally:
+                    leave(_in_flight, token)
+                    cap.finish()
 
-        pipeline.run_async = wrapped_run_async
+            return wrapped_run_async
+
+        pipeline.run_async = bind_to(pipeline, pipeline.run_async, make_run_async)
 
     if hasattr(pipeline, "run_async_generator"):
-        original_generator = pipeline.run_async_generator
 
-        def wrapped_generator(*args: Any, **kwargs: Any) -> AsyncIterator[Any]:
-            if _in_flight.get():
-                return original_generator(*args, **kwargs)  # type: ignore[no-any-return]
-            cap = _capture()
-            cap.tags["entry_point"] = "run_async_generator"
-            closer = Closer(cap)
-            try:
-                inner = original_generator(*args, **kwargs)
-            except BaseException as exc:
-                closer.close(error=exc)
-                raise
-            guarded_inner = guard_async_iterator(inner, closer, _in_flight)
-            close_when_collected(guarded_inner, closer)
-            return guarded_inner
+        def make_generator(original_generator: Any) -> Any:
+            def wrapped_generator(*args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+                if _in_flight.get():
+                    return original_generator(*args, **kwargs)  # type: ignore[no-any-return]
+                cap = _capture()
+                cap.tags["entry_point"] = "run_async_generator"
+                closer = Closer(cap)
+                try:
+                    inner = original_generator(*args, **kwargs)
+                except BaseException as exc:
+                    closer.close(error=exc)
+                    raise
+                guarded_inner = guard_async_iterator(inner, closer, _in_flight)
+                close_when_collected(guarded_inner, closer)
+                return guarded_inner
 
-        pipeline.run_async_generator = wrapped_generator
+            return wrapped_generator
+
+        pipeline.run_async_generator = bind_to(
+            pipeline, pipeline.run_async_generator, make_generator
+        )
 
     return pipeline

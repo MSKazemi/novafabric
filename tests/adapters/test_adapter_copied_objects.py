@@ -1,0 +1,163 @@
+"""A copy of a wrapped framework object must run the copy, not the object it came from.
+
+DSPy optimizers ``deepcopy`` a program and then change the copy; an instance attribute
+holding a plain closure is copied by reference and silently ran the original.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import copy
+import importlib
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock, patch
+
+import pytest
+import yaml
+
+FRAMEWORKS = {
+    name: MagicMock()
+    for name in ("dspy", "crewai", "autogen", "llama_index", "llama_index.core",
+                 "haystack", "pydantic_ai")
+}
+
+
+class _Program:
+    def __init__(self, tag: str) -> None:
+        self.tag = tag
+
+    def forward(self, q: str) -> str:
+        return f"{self.tag}:{q}"
+
+    async def aforward(self, q: str) -> str:
+        return f"{self.tag}:{q}"
+
+
+class _Engine:
+    def __init__(self, tag: str) -> None:
+        self.tag = tag
+
+    def query(self, q: str) -> str:
+        return f"{self.tag}:{q}"
+
+    async def aquery(self, q: str) -> str:
+        return f"{self.tag}:{q}"
+
+
+class _Pipeline:
+    def __init__(self, tag: str) -> None:
+        self.tag = tag
+
+    def run(self, q: str) -> str:
+        return f"{self.tag}:{q}"
+
+    async def run_async(self, q: str) -> str:
+        return f"{self.tag}:{q}"
+
+
+class _Agent:
+    def __init__(self, tag: str) -> None:
+        self.tag = tag
+        self.name = "agent"
+
+    def run_sync(self, q: str) -> str:
+        return f"{self.tag}:{q}"
+
+    async def run(self, q: str) -> str:
+        return f"{self.tag}:{q}"
+
+
+def _wrap(module: str, function: str, target: Any, data_dir: Path) -> Any:
+    adapter = importlib.import_module(f"novafabric.adapters.{module}")
+    return getattr(adapter, function)(target, data_dir=data_dir)
+
+
+def _statuses(data_dir: Path) -> list[str]:
+    return [yaml.safe_load(p.read_text())["status"] for p in data_dir.glob("*/capsule.yaml")]
+
+
+@pytest.mark.parametrize(
+    ("module", "function", "cls", "sync_name", "async_name"),
+    [
+        ("dspy", "wrap_program", _Program, "forward", "aforward"),
+        ("llamaindex", "wrap_engine", _Engine, "query", "aquery"),
+        ("haystack", "wrap_pipeline", _Pipeline, "run", "run_async"),
+        ("pydantic_ai", "wrap_agent", _Agent, "run_sync", "run"),
+    ],
+)
+def test_deepcopy_runs_the_copy_and_stays_captured(
+    tmp_path: Path, module: str, function: str, cls: type, sync_name: str, async_name: str
+) -> None:
+    with patch.dict("sys.modules", FRAMEWORKS):
+        original = _wrap(module, function, cls("orig"), tmp_path)
+        clone = copy.deepcopy(original)
+        clone.tag = "copy"
+
+        assert getattr(clone, sync_name)("q") == "copy:q"
+        assert asyncio.run(getattr(clone, async_name)("q")) == "copy:q"
+        assert getattr(original, sync_name)("q") == "orig:q"
+
+    assert _statuses(tmp_path) == ["success"] * 3
+
+
+def test_a_failure_in_a_deepcopy_is_the_copys_and_is_recorded(tmp_path: Path) -> None:
+    class _Failing(_Program):
+        def forward(self, q: str) -> str:
+            raise RuntimeError(self.tag)
+
+    with patch.dict("sys.modules", FRAMEWORKS):
+        clone = copy.deepcopy(_wrap("dspy", "wrap_program", _Failing("orig"), tmp_path))
+        clone.tag = "copy"
+        with pytest.raises(RuntimeError, match="copy"):
+            clone.forward("q")
+
+    assert _statuses(tmp_path) == ["failure"]
+
+
+def test_deepcopy_of_a_wrapped_crew_copies_itself(tmp_path: Path) -> None:
+    class _Crew:
+        def __init__(self, tag: str) -> None:
+            self.tag = tag
+
+        def kickoff(self) -> str:
+            return self.tag
+
+        def copy(self) -> _Crew:
+            return _Crew(self.tag)
+
+    with patch.dict("sys.modules", FRAMEWORKS):
+        clone = copy.deepcopy(_wrap("crewai", "wrap_crew", _Crew("orig"), tmp_path))
+        clone.tag = "copy"
+
+        assert clone.kickoff() == "copy"
+        assert clone.copy().kickoff() == "copy"
+
+    assert _statuses(tmp_path) == ["success"] * 2
+
+
+def test_deepcopy_of_a_wrapped_agent_uses_its_own_executor(tmp_path: Path) -> None:
+    class _Executor:
+        def __init__(self, tag: str) -> None:
+            self.tag = tag
+
+        def initiate_chat(self) -> str:
+            return self.tag
+
+    class _Chat:
+        def __init__(self, tag: str) -> None:
+            self.tag = tag
+            self.name = "chat"
+
+        @contextlib.contextmanager
+        def _create_or_get_executor(self) -> Iterator[_Executor]:
+            yield _Executor(self.tag)
+
+    with patch.dict("sys.modules", FRAMEWORKS):
+        clone = copy.deepcopy(_wrap("autogen", "wrap_agent", _Chat("orig"), tmp_path))
+        clone.tag = "copy"
+        with clone._create_or_get_executor() as executor:
+            assert executor.initiate_chat() == "copy"
+
+    assert _statuses(tmp_path) == ["success"]

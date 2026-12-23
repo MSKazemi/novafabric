@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from novafabric.adapters._capsule import begin_capture, leave, require
+from novafabric.adapters._entry_points import bind_to
 from novafabric.adapters._streaming import (
     ABANDONED,
     CANCELLED,
@@ -93,43 +94,47 @@ def wrap_agent(
         return cap
 
     if hasattr(agent, "run_sync"):
-        original_run_sync = agent.run_sync
 
-        def wrapped_run_sync(*args: Any, **kwargs: Any) -> Any:
-            if _in_flight.get():
-                return original_run_sync(*args, **kwargs)
-            cap = _capture("run_sync")
-            token = _in_flight.set(True)
-            try:
-                return original_run_sync(*args, **kwargs)
-            except BaseException as exc:
-                record_outcome(cap, exc)
-                raise
-            finally:
-                leave(_in_flight, token)
-                cap.finish()
+        def make_run_sync(original_run_sync: Any) -> Any:
+            def wrapped_run_sync(*args: Any, **kwargs: Any) -> Any:
+                if _in_flight.get():
+                    return original_run_sync(*args, **kwargs)
+                cap = _capture("run_sync")
+                token = _in_flight.set(True)
+                try:
+                    return original_run_sync(*args, **kwargs)
+                except BaseException as exc:
+                    record_outcome(cap, exc)
+                    raise
+                finally:
+                    leave(_in_flight, token)
+                    cap.finish()
 
-        agent.run_sync = wrapped_run_sync
+            return wrapped_run_sync
+
+        agent.run_sync = bind_to(agent, agent.run_sync, make_run_sync)
 
     if hasattr(agent, "run"):
-        original_run = agent.run
 
-        async def wrapped_run(*args: Any, **kwargs: Any) -> Any:
-            if _in_flight.get():
-                return await original_run(*args, **kwargs)
-            cap = _capture("run")
-            token = _in_flight.set(True)
-            try:
-                return await guarded(original_run(*args, **kwargs))
-            except BaseException as exc:
-                # e.g. ``run_stream_events`` abandoned mid-run: not a success.
-                record_outcome(cap, exc)
-                raise
-            finally:
-                leave(_in_flight, token)
-                cap.finish()
+        def make_run(original_run: Any) -> Any:
+            async def wrapped_run(*args: Any, **kwargs: Any) -> Any:
+                if _in_flight.get():
+                    return await original_run(*args, **kwargs)
+                cap = _capture("run")
+                token = _in_flight.set(True)
+                try:
+                    return await guarded(original_run(*args, **kwargs))
+                except BaseException as exc:
+                    # e.g. ``run_stream_events`` abandoned mid-run: not a success.
+                    record_outcome(cap, exc)
+                    raise
+                finally:
+                    leave(_in_flight, token)
+                    cap.finish()
 
-        agent.run = wrapped_run
+            return wrapped_run
+
+        agent.run = bind_to(agent, agent.run, make_run)
 
     for name, settle in (("run_stream", _stream_unfinished), ("iter", _iter_unfinished)):
         if callable(getattr(agent, name, None)):
@@ -139,17 +144,18 @@ def wrap_agent(
 
 
 def _patch_context(agent: Any, name: str, settle: Any, capture: Any) -> None:
-    original = getattr(agent, name)
+    def make(original: Any) -> Any:
+        def wrapped(*args: Any, **kwargs: Any) -> GuardedAsyncContext:
+            return GuardedAsyncContext(
+                original(*args, **kwargs),
+                begin=lambda: capture(name),
+                in_flight=_in_flight,
+                settle=settle,
+            )
 
-    def wrapped(*args: Any, **kwargs: Any) -> GuardedAsyncContext:
-        return GuardedAsyncContext(
-            original(*args, **kwargs),
-            begin=lambda: capture(name),
-            in_flight=_in_flight,
-            settle=settle,
-        )
+        return wrapped
 
-    setattr(agent, name, wrapped)
+    setattr(agent, name, bind_to(agent, getattr(agent, name), make))
 
 
 def _stream_unfinished(streamed: Any) -> str | None:
