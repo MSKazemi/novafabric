@@ -562,6 +562,11 @@ def emit_openlineage_cmd(
     )
 
     effective_facets = with_facets or otel_correlation
+    shown = target
+    if target.startswith(("http://", "https://")):
+        from novafabric.events.hygiene import redact_url
+
+        shown = redact_url(target)  # userinfo, path and query can carry a token
     delivered = 0
     for capsule_dir in capsule_dirs:
         events = build_events_from_capsule(
@@ -579,8 +584,13 @@ def emit_openlineage_cmd(
             emit_to(events, target)
         except (OSError, ValueError) as exc:  # URLError is an OSError
             # Say what reached the target, not a traceback (review cli-b-16).
+            reason = str(exc)
+            if shown != target:
+                from novafabric.lineage._ol_transport import _http_failure_reason
+
+                reason = _http_failure_reason(exc)  # str(exc) can quote the URL
             typer.echo(
-                f"✗ {capsule_dir.name}: delivery to {target} failed: {exc}. "
+                f"✗ {capsule_dir.name}: delivery to {shown} failed: {reason}. "
                 f"{delivered} capsule(s) delivered before it; later capsules not sent.",
                 err=True,
             )
@@ -588,7 +598,7 @@ def emit_openlineage_cmd(
         delivered += 1
         if target != "-":
             console.print(
-                f"[green]✓[/green] {capsule_dir.name} ({len(events)} events → {target})"
+                f"[green]✓[/green] {capsule_dir.name} ({len(events)} events → {escape(shown)})"
             )
 
 

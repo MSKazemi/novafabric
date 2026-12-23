@@ -678,6 +678,7 @@ def export_batch(
     manifest_bytes = (
         json.dumps(manifest.to_json_dict(), indent=2, sort_keys=False) + "\n"
     ).encode("utf-8")
+    _keep_earlier_manifest(dest, members)
     # Written LAST — the manifest's presence means "this batch is complete".
     # The manifest records worm=None when any blob is unlocked, so it is written without a lock
     # request too: asking a store to lock what the manifest says is unlocked would fail the export.
@@ -685,6 +686,31 @@ def export_batch(
     return ExportResult(
         manifest=manifest, written=written, skipped=skipped, unlocked=unlocked
     )
+
+
+def _keep_earlier_manifest(dest: ExportDestination, members: Sequence[ExportMember]) -> None:
+    """Copy aside a manifest whose members the new one does not all list.
+
+    It is the only signed statement of that earlier batch. The copy is named by
+    its own digest, never by a field read from it. A re-run of the same or a
+    grown batch keeps nothing: the new manifest states all the old one did.
+    """
+    earlier = dest.get_manifest(MANIFEST_FILENAME)
+    if earlier is None:
+        return
+    worm = False
+    try:
+        parsed = ExportManifest.model_validate(json.loads(earlier))
+    except (ValueError, RecursionError):
+        pass  # unreadable: keep it, something was there
+    else:
+        worm = parsed.worm is not None
+        listed = {(m.capsule_id, m.content_hash) for m in members}
+        if all((m.capsule_id, m.content_hash) in listed for m in parsed.members):
+            return
+    name = f"export-manifest.{compute_sha256(earlier)}.json"
+    dest.put_manifest(name, earlier, worm=worm)
+    log.warning("the destination held a manifest of another batch; kept as %s", name)
 
 
 def _pkg_version() -> str:
