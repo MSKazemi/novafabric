@@ -102,6 +102,7 @@ Task- and workflow-oriented references for day-to-day use.
 | [Assurance cases](assurance-cases.md) | `nova assure-case` / `nova assure-coverage` (experimental) — machine-checkable argument graphs bound to sealed evidence |
 | [Frontier-safety evidence](frontier-safety.md) | `nova safety control show` / `nova safety tripwire list` (experimental) — external AI-control decisions and fired framework tripwires, recorded by reference, never enforced |
 | [Human-oversight evidence](human-oversight.md) | `nova hitl thread` / `context` / `override` / `rationale` (experimental) — what a human was shown when deciding, their overrides, and the agent's surfaced rationale, digest-only and record-only |
+| [AI gateway receipts](gateway-receipts.md) | Library types (experimental) for the configured gateway route, the reported provider and model, and the source of each usage and cost number |
 | [For researchers](for-researchers.md) | Using NovaFabric for a reproducible, reviewable, citable paper artifact — and what it does not solve |
 | [Standards and specifications](standards-conformance.md) | Every specification implemented, how to verify each claim, and what is explicitly **not** claimed |
 | [AIUC-1 evidence crosswalk](aiuc-1-evidence-crosswalk.md) | Which NovaFabric records may be relevant to which AIUC-1 control IDs, how direct each one is and what it leaves out, plus an IDs-only catalog you fill in from your licensed copy and check with `nova audit map` |
@@ -176,6 +177,7 @@ implemented versus design intent.
 | [Integrations index](integrations/README.md) | The front door for "how do I run this alongside X" — and an honest list of what has no guide yet |
 | [GitHub Actions](integrations/github-actions.md) | Capturing a CI step as a capsule and uploading it as a build artifact (inputs, outputs, and what happens when the step fails) |
 | [Hugging Face](integrations/huggingface.md) | **Experimental, new in v0.109.0.** `smolagents` capture, Inference Providers capture, Hub revision receipts and evaluation receipts, with exactly what each does not record |
+| [TypeScript agents: Vercel AI SDK](integrations/typescript-ai-sdk.md) | **Experimental.** AI SDK 7.1.18 telemetry imported through OTLP ingest, with a supported and not-supported matrix |
 | [MCP evidence server](integrations/mcp-evidence-server.md) | **Experimental, new in v0.110.0.** A read-only stdio MCP server that lists, summarizes and verifies local capsules offline |
 | [MCP client setup](integrations/mcp-client-setup.md) | **Experimental, new in v0.110.0.** Connecting Claude Code and other stdio clients to the evidence server, with what was verified per client, an offline sealed-versus-tampered check and troubleshooting |
 | [MCP Registry submission checklist](integrations/mcp-registry-checklist.md) | **Planned.** What must be true before the evidence server is listed in a registry; not submitted |

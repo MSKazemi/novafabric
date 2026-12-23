@@ -420,8 +420,8 @@ const CURATED_COMMANDS: readonly CommandDef[] = [
     description: 'Build a tamper-evident, ed25519-signed Evidence Bundle ZIP from a Run Capsule. The bundle includes a DSSE statement and can be verified offline.',
     fields: [
       { key: 'capsule-path', label: 'capsule-path', type: 'text', required: true, positional: true, hint: 'Path to the capsule directory.' },
-      { key: 'output', label: '--output', type: 'text', hint: 'Output path for the ZIP. Defaults to ~/.novafabric/evidence/<run_id>.zip.' },
-      { key: 'key', label: '--key', type: 'text', hint: 'Path to signing key PEM. Auto-generated at ~/.novafabric/keys/local-key.pem if omitted.' },
+      { key: 'output', label: '--output', type: 'text', required: true, hint: 'Path of the ZIP to write.' },
+      { key: 'key', label: '--key', type: 'text', required: true, hint: 'Ed25519 private key PEM to sign with. Required: the CLI creates no key. "nova init" writes ~/.novafabric/keys/signing_key.pem.' },
     ],
     docsPath: '/docs/cli-reference/',
     nativeTabNote: 'Evidence bundles can also be exported from the Runs tab → run detail → "Export evidence".',

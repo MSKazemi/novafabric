@@ -222,6 +222,25 @@ CPython 3.14, one measurement each, added peak resident memory):
 | `POST /api/compliance/euaiact/export`, exporter only | 390 MB | 1 MB |
 | `GET /api/cost/report` from the capsule files, shared-server default limits | 676 MB (no limit) | refused |
 
+**The audit routes, and one figure for each other large file** *(measured 2026-12-23)*. One run, one
+request per process, added peak resident memory (Linux laptop, AMD Ryzen 5 PRO 4650U, CPython
+3.14, one measurement each, synthetic data). "No limit" is a server with no read limit set.
+
+| Request | File | Before | Now |
+|---|---|---|---|
+| `GET /api/compliance/audit/coverage`, shared defaults | 200 MB `model-calls.jsonl`, short lines | 821 MB | 7 MB |
+| `POST /api/compliance/audit/bundle`, shared defaults | 200 MB in `outputs/` | 198 MB | refused (413), 7 MB |
+| `GET /api/runs/{id}/redaction-proof` and `/scan-secrets` | 200 MB `redaction-proof.json` | about 1.2 GB (no limit) | refused (413), 1 MB |
+| the same two | 12 MB `redaction-proof.json`, inside the limits | — | about 75 MB |
+| `GET /api/runs/{id}/run-lineage` | 200 MB of matching lineage edges | 682 MB (no limit) | refused (413), 13 MB |
+| the same | 7.9 MB of matching edges, inside the limit | — | 28 MB |
+| `POST /api/runs/{id}/verify` | 200 MB `redaction-proof.json`, `model-calls.jsonl` or `trace.jsonl` | — | 6 MB |
+
+A 200 MB file in `outputs/` added at most 25 MB (`GET /api/runs/{id}/file/…`, which sends at most
+5 MB) to the run detail, verify, validate, evidence export and verify, evidence cart, replay and
+RO-Crate, C2PA, AI-BOM and HIPAA-proof routes: they read it in pieces or not at all, so it has no
+byte limit of its own there.
+
 **The 100,000-calls-per-run case needs raised limits on a shared server.** It is 400,000 records,
 78 MB and about 8,800,000 values with these small records, so the shared-server default refuses it
 and `nova diff` compares it. With

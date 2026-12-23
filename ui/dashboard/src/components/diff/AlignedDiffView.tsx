@@ -26,6 +26,8 @@ import { REVEAL_CHUNK, WINDOW_ROWS, collapseUnchanged, tallyItems, windowStartFo
 import InvestigationLinks from '../dashboard/InvestigationLinks';
 import PairDetail, { type StreamRecords } from './PairDetail';
 import RecordLink, { type OpenInvestigation } from './RecordLink';
+import TimelineView from './TimelineView';
+import { VerdictBadge } from './VerdictBadge';
 
 /**
  * Aligned A/B comparison (issue #270, first slice): the server's model-call and
@@ -53,16 +55,6 @@ import RecordLink, { type OpenInvestigation } from './RecordLink';
  * A record id links to that run's event, and each run to its own views. Only the
  * selected row's links are in the Tab order, so a long table stays passable.
  */
-
-const VERDICT_MARK: Record<Verdict, string> = { changed: '~', added: '+', removed: '−', unchanged: '=', not_compared: '?' };
-
-const VERDICT_TONE: Record<Verdict, string> = {
-  changed: 'border-[color-mix(in_oklab,var(--color-status-pending)_40%,transparent)] text-[var(--color-status-pending)]',
-  added: 'border-[color-mix(in_oklab,var(--color-status-success)_40%,transparent)] text-[var(--color-status-success)]',
-  removed: 'border-[color-mix(in_oklab,var(--color-status-failure)_40%,transparent)] text-[var(--color-status-failure)]',
-  unchanged: 'border-[var(--color-border)] text-[var(--color-text-faint)]',
-  not_compared: 'border-dashed border-[var(--color-status-pending)] text-[var(--color-status-pending)]',
-};
 
 const STREAM_TITLE: Record<StreamKey, string> = { model_calls: 'Model calls', tool_calls: 'Tool calls' };
 const STREAMS: StreamKey[] = ['model_calls', 'tool_calls'];
@@ -99,15 +91,6 @@ function BoundaryRow({ side, items, columns, rowIndex, onShow }: {
         </span>
       </td>
     </tr>
-  );
-}
-
-export function VerdictBadge({ verdict, label }: { verdict: Verdict; label?: string }) {
-  return (
-    <span className={clsx('inline-flex items-center gap-1 rounded border px-1.5 py-px text-[10px] font-medium whitespace-nowrap', VERDICT_TONE[verdict])}>
-      <span aria-hidden="true">{VERDICT_MARK[verdict]}</span>
-      {label ?? verdictLabel(verdict)}
-    </span>
   );
 }
 
@@ -309,7 +292,7 @@ function CopyCliCommand({ runA, runB }: { runA: string; runB: string }) {
         <code className="select-all break-all font-mono text-xs text-[var(--color-text)]">{command}</code>
         <button
           type="button"
-          aria-label={`Copy CLI command: ${command}`}
+          aria-label={`Copy command: ${command}`}
           onClick={() => void copy()}
           className="rounded border border-[var(--color-border-strong)] px-2.5 py-1 text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-bg-raised)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-accent)]"
         >
@@ -399,6 +382,7 @@ export default function AlignedDiffView({
 
   // Previous/Next difference: an index into the differing rows (display order),
   // -1 before the first step. A new comparison starts over.
+  const timelineRuns = useMemo(() => [{ runId: comparison.runB, comparison, busy: false }], [comparison]);
   const diffKeys = useMemo(() => differenceKeys(comparison), [comparison]);
   const rowsByKey = useMemo(
     () => new Map([...comparison.rows.model_calls, ...comparison.rows.tool_calls].map(r => [r.key, r] as const)),
@@ -754,6 +738,16 @@ export default function AlignedDiffView({
       {STREAMS.map(stream => (
         <StreamTable key={stream} stream={stream} rows={comparison.rows[stream]} items={items[stream]} start={starts[stream]} onPage={onPage} tableRef={tableRef} onlyDifferences={onlyDifferences} rowRef={rowRef} domId={domId} onRowKeyDown={onRowKeyDown} currentKey={currentKey} onRowClick={onRowClick} canExpand={detailEnabled} expandedKey={expandedKey} renderDetail={renderDetail} onReveal={onReveal} inconclusive={comparison.serverIncomplete || comparison.skippedLines > 0 || comparison.approximateStreams.includes(stream)} runsDiffer={comparison.hasChanges} activeKey={activeKey} renderId={renderId} />
       ))}
+
+      {recordsA && (
+        <TimelineView
+          key={`${comparison.runA} ${comparison.runB}`}
+          baseline={comparison.runA}
+          runs={timelineRuns}
+          names={['Run B']}
+          records={recordsA}
+        />
+      )}
 
       <CopyCliCommand runA={comparison.runA} runB={comparison.runB} />
     </section>

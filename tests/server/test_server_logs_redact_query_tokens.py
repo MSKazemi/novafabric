@@ -18,8 +18,8 @@ import uvicorn.config
 
 from novafabric.server.request_id import configure_logging
 
-SECRET = "nf-secret-0123456789abcdef"
-SECRET2 = "nf-ticket-fedcba9876543210"
+CANARY = "nf-secret-0123456789abcdef"
+CANARY2 = "nf-ticket-fedcba9876543210"
 
 
 @pytest.fixture(autouse=True)
@@ -49,10 +49,10 @@ def test_an_access_log_line_does_not_carry_the_credential(
     configure_logging()
     # uvicorn applies its own logging config when the server starts; the redaction survives it.
     logging.config.dictConfig(uvicorn.config.LOGGING_CONFIG)
-    _access_line(f"/v0/capsules?limit=5&{param}={SECRET}&x=1")
+    _access_line(f"/v0/capsules?limit=5&{param}={CANARY}&x=1")
     written = capsys.readouterr().out
     assert "/v0/capsules" in written  # the line is still written
-    assert SECRET not in written
+    assert CANARY not in written
     assert f"{param}=[REDACTED]" in written
 
 
@@ -60,7 +60,7 @@ def test_a_second_call_does_not_stack_the_redaction(capsys: pytest.CaptureFixtur
     configure_logging()
     configure_logging()
     logging.config.dictConfig(uvicorn.config.LOGGING_CONFIG)
-    _access_line(f"/v0/x?token={SECRET2}")
+    _access_line(f"/v0/x?token={CANARY2}")
     assert capsys.readouterr().out.count("[REDACTED]") == 1
 
 
@@ -110,12 +110,12 @@ def test_nova_server_start_redacts_before_uvicorn_serves(
     def _serving(app_obj: object, **kwargs: object) -> None:
         # uvicorn applies its logging config, then writes an access line per request.
         logging.config.dictConfig(uvicorn.config.LOGGING_CONFIG)
-        _access_line(f"/v0/capsules?access_token={SECRET}")
+        _access_line(f"/v0/capsules?access_token={CANARY}")
 
     monkeypatch.setattr(uvicorn, "run", _serving)
     done = CliRunner().invoke(app, ["server", "start"])
     assert done.exit_code == 0, done.output
-    assert SECRET not in done.output
+    assert CANARY not in done.output
     assert "access_token=[REDACTED]" in done.output
 
 
@@ -128,7 +128,7 @@ def test_the_workers_factory_redacts_in_each_worker(
     monkeypatch.setattr("novafabric.server.app.create_app", lambda cfg: object())
     factory.make_app()
     logging.config.dictConfig(uvicorn.config.LOGGING_CONFIG)
-    _access_line(f"/v0/capsules?token={SECRET}")
+    _access_line(f"/v0/capsules?token={CANARY}")
     written = capsys.readouterr().out
-    assert SECRET not in written
+    assert CANARY not in written
     assert "token=[REDACTED]" in written

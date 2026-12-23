@@ -8,8 +8,9 @@ integration's own source of truth and says plainly what it does **not** cover.
 | [GitHub Actions](github-actions.md) | **works today** | Capture a CI step as a capsule and upload it as a build artifact. |
 | [Hugging Face](huggingface.md) | **experimental** (new in v0.109.0) | Capture `smolagents` agent runs and Inference Providers calls; opt-in Hub revision receipts and evaluation receipts. Mocked replay serves recorded Inference Providers calls from their recorded bytes; `smolagents` tools always run live. |
 | [promptfoo and garak test runs](test-run-reports.md) | **experimental** | Turn a result file those tools already wrote into a run capsule with per-case verdicts. Python API; does not run the tools. |
+| [TypeScript agents: Vercel AI SDK](typescript-ai-sdk.md) | **experimental** | Import the OpenTelemetry spans of an AI SDK 7.1.18 agent into a capsule through `nova serve`, and what that import leaves out. Not native capture, no replay. |
 | [MLflow run back-link](mlflow.md) | **experimental** | Record which local capsule belongs to an MLflow run, offline or as two opt-in tags. Python API only. |
-| [Langfuse export (OTLP/HTTP)](langfuse.md) | **experimental** | Send one capsule's call metadata, never its content, to Langfuse or another OTLP/HTTP JSON receiver. Python API only; not yet tested against a running Langfuse. |
+| [Langfuse export (OTLP/HTTP)](langfuse.md) | **experimental** | Send one capsule's call metadata, never its content, to Langfuse or another OTLP/HTTP JSON receiver. Optional bounded queue, retry and delivery receipt. Python API only; not yet tested against a running Langfuse. |
 | [Failing runs to regression datasets](regression-datasets.md) | **experimental** | Promote a reviewed failing run into a local, versioned experiment dataset. Python API only. |
 | [Ray Core](ray-core.md) | **experimental** | Opt-in decorator that writes one capsule per observed execution of a Ray task or actor method. |
 | [Writing a hook plugin](writing-a-hook-plugin.md) | **experimental** | The wire-level capture plugin contract, for instrumenting an SDK NovaFabric does not know about. |

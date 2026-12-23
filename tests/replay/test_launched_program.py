@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import builtins
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -143,3 +145,62 @@ def test_other_sh_scripts_are_still_not_observable(
 ) -> None:
     script = _trampoline(tmp_path, exec_line.replace("PY", sys.executable), closing)
     assert _problem([str(script)], tmp_path) is not None
+
+
+# A confined replay passes what its command may read: nothing else is looked into.
+
+
+def test_a_program_outside_what_may_be_read_gets_one_answer_and_is_not_opened(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inside, outside = tmp_path / "inside", tmp_path / "outside"
+    inside.mkdir()
+    outside.mkdir()
+    program = outside / "tool"
+    opened: list[str] = []
+    real_open = builtins.open
+
+    def spy(path: Any, *args: Any, **kwargs: Any) -> Any:
+        opened.append(str(path))
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", spy)
+    answers = []
+    for content in (b"#!/bin/sh\n", b"\x7fELF", b"pin=4821\n", None):
+        program.unlink(missing_ok=True)
+        if content is not None:
+            program.write_bytes(content)
+        opened.clear()
+        answers.append(launched_program_problem(
+            [str(program)], cwd=inside, path="", readable=[inside]
+        ))
+        assert str(program) not in opened
+
+    assert set(answers) == {"the launched program 'tool' could not be read"}
+
+
+@pytest.mark.parametrize("command", [
+    ["./link"],                     # a link inside that leads outside
+    ["../outside/python3"],
+    ["./script"],                   # a script inside naming an interpreter outside
+])
+def test_nothing_leads_out_of_what_may_be_read(tmp_path: Path, command: list[str]) -> None:
+    inside, outside = tmp_path / "inside", tmp_path / "outside"
+    inside.mkdir()
+    outside.mkdir()
+    (outside / "python3").symlink_to(os.path.realpath(sys.executable))
+    (inside / "link").symlink_to(outside / "python3")
+    _script(inside, "script", f"#!{outside / 'python3'}")
+
+    assert launched_program_problem(command, cwd=inside, path="", readable=[inside])
+
+
+def test_a_python_inside_what_may_be_read_is_still_observable(tmp_path: Path) -> None:
+    real = Path(os.path.realpath(sys.executable))
+    readable = [tmp_path, real.parent]
+    (tmp_path / "python3").symlink_to(real)
+
+    for command in (["python3"], [str(real)]):
+        assert launched_program_problem(
+            command, cwd=tmp_path, path=str(tmp_path), readable=readable
+        ) is None

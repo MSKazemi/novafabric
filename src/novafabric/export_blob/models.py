@@ -40,6 +40,11 @@ WORM_UNLOCKED_EXTENSION: Final = "dev.novafabric.worm_unlocked"
 #: Like every extension it is outside the signed payload.
 SEAL_COVERAGE_EXTENSION: Final = "dev.novafabric.seal_coverage"
 
+#: ``extensions`` key with one record per member: ``seal_check``, ``capture_incomplete``
+#: and ``capture_tampered``, as read at export. Unsigned like every extension;
+#: ``nova verify`` reads the flags from the member itself.
+TRUST_FLAGS_EXTENSION: Final = "dev.novafabric.trust_flags"
+
 
 class ExportMember(BaseModel):
     """One batch member: a capsule referenced by id + content hash + size."""

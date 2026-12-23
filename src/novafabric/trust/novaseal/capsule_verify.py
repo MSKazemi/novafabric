@@ -47,6 +47,7 @@ from novafabric._capsule_manifest import (
     parse_manifest_bytes,
     sealed_manifest_name,
 )
+from novafabric._oneline import visible
 from novafabric.trust.novaseal import (
     VerificationResult,
     timestamp_trust_for,
@@ -304,7 +305,7 @@ def capture_tampered_error(summary: str) -> str:
     """The verification error for a capsule whose capture recorded tampering."""
     return (
         "capture recorded tampering by the workload (metadata.capture_tampered: "
-        f"{summary}); the paths were never followed, but the evidence is incomplete"
+        f"{visible(summary)}); the paths were never followed, but the evidence is incomplete"
     )
 
 

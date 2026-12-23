@@ -130,8 +130,9 @@ function runCommands(runId: string): SafeCommand[] {
     },
     {
       name: 'nova export-evidence',
-      flags: ['--output'],
-      template: `nova export-evidence ${CAPSULE_DIR_TOKEN} --output ${zip}`,
+      flags: ['--output', '--key'],
+      // The CLI creates no key and refuses to export without one.
+      template: `nova export-evidence ${CAPSULE_DIR_TOKEN} --output ${zip} --key ~/.novafabric/keys/signing_key.pem`,
       purpose: `Write a new signed Evidence Bundle ZIP for run ${runId}. Changes nothing in the capsule.`,
       needsCapsuleDir: runId,
     },

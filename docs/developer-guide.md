@@ -2389,6 +2389,11 @@ masking:
         prefix: "ACME-CASE"
 ```
 
+**Scope: maskers run only in `nova capture`.** Capsules written any other way (framework
+adapters, `@agent`, OTLP ingest, replay capsules, `novacap`, `nova experiment run`) get the
+built-in secret rules but not your masker, even with `.novafabric/masking.yaml` present. See
+[`--masking-config`](cli-reference.md#nova-capture-cmd).
+
 Failure semantics (the contract your masker lives under):
 
 - **Built-ins first, always.** Your masker observes already-redacted markers; it can

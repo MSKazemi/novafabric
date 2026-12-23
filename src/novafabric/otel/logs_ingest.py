@@ -71,6 +71,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from novafabric.capture._line_append import append_line
 from novafabric.capture.content_digest import DigestKeyUnavailableError, cached_digest_key
 from novafabric.capture.log_level import (
     LOG_LEVELS,
@@ -87,6 +88,7 @@ from novafabric.otel.genai_ingest import (
     _iso,
     _severity_number,
     _to_nanos,
+    _utf8_text,
     utc_from_nanos,
 )
 
@@ -172,6 +174,19 @@ def _hex_id(value: Any, pattern: re.Pattern[str]) -> str | None:
     return candidate
 
 
+def _log_list(block: dict[str, Any], key: str) -> list[Any]:
+    value = block.get(key)
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise OTLPLogsIngestError(f"'{key}' must be an array")
+    return value
+
+
+def _text_or_raw(value: Any) -> Any:
+    return _utf8_text(value) if isinstance(value, str) else value
+
+
 def parse_otlp_logs_json(payload: Any) -> list[dict[str, Any]]:
     """Flatten an OTLP/JSON ``ExportLogsServiceRequest`` into normalized records.
 
@@ -195,10 +210,10 @@ def parse_otlp_logs_json(payload: Any) -> list[dict[str, Any]]:
         resource_attrs = _decode_attributes(
             resource.get("attributes") if isinstance(resource, dict) else None
         )
-        for sl in rl.get("scopeLogs") or []:
+        for sl in _log_list(rl, "scopeLogs"):
             if not isinstance(sl, dict):
                 continue
-            for lr in sl.get("logRecords") or []:
+            for lr in _log_list(sl, "logRecords"):
                 if not isinstance(lr, dict):
                     continue
                 if len(records) >= MAX_RECORDS_PER_REQUEST:
@@ -214,10 +229,10 @@ def parse_otlp_logs_json(payload: Any) -> list[dict[str, Any]]:
                         "time_unix_nano": _to_nanos(lr.get("timeUnixNano")),
                         "observed_time_unix_nano": _to_nanos(lr.get("observedTimeUnixNano")),
                         "severity_number": lr.get("severityNumber"),
-                        "severity_text": lr.get("severityText"),
+                        "severity_text": _text_or_raw(lr.get("severityText")),
                         "trace_id": _hex_id(lr.get("traceId"), _TRACE_ID_RE),
                         "span_id": _hex_id(lr.get("spanId"), _SPAN_ID_RE),
-                        "event_name": lr.get("eventName")
+                        "event_name": _text_or_raw(lr.get("eventName"))
                         if isinstance(lr.get("eventName"), str)
                         else None,
                     }
@@ -415,15 +430,17 @@ def _append_lines(path: Path, lines: list[str]) -> int:
 
     One ``O_APPEND`` write under ``flock`` (where available); ``O_NOFOLLOW``
     refuses a symlinked file. Returns how many lines were written (a prefix).
+    :func:`~novafabric.capture._line_append.append_line` writes all of the chunk
+    or none, and starts a new line after a record an earlier crash cut short.
     """
-    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(path, flags, 0o600)
     except OSError as exc:
         raise OTLPLogsIngestError(
             f"cannot open log stream {path.name}: {type(exc).__name__}"
         ) from exc
-    try:
+    with os.fdopen(fd, "a+b") as stream:
         try:
             import fcntl
 
@@ -439,10 +456,8 @@ def _append_lines(path: Path, lines: list[str]) -> int:
             chunk.append(data)
             size += len(data)
         if chunk:
-            os.write(fd, b"".join(chunk))
+            append_line(stream, b"".join(chunk))
         return len(chunk)
-    finally:
-        os.close(fd)
 
 
 @dataclass

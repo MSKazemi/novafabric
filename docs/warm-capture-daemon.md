@@ -52,6 +52,10 @@ the *existing* `CaptureOrchestrator` unchanged, which is why a capsule produced
 through the daemon is **structurally identical** to one from a plain
 `nova capture` (verified by an automated fidelity test).
 
+One difference: the worker does not run [operator maskers](cli-reference.md#nova-capture-cmd),
+so `novacap` ignores `.novafabric/masking.yaml`. Start a run that needs them with
+`nova capture`, which does not hand a run with maskers configured to the daemon.
+
 > **Why fork and not threads?** Threads would share one process, breaking the
 > one-writer invariant and forcing a risky rewrite of the capture core's
 > module-global state. A forked run is also isolated: if it crashes or runs out

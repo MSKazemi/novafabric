@@ -5,6 +5,8 @@ import { SuggestInput } from '../../../ui/SuggestInput';
 import ConfirmDialog from '../../../ui/ConfirmDialog';
 import { useLocalMru } from './useLocalMru';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
+import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 
 // ---------- DB-ERA-1: GDPR erasure panel (v0.18.0, cap-003) ----------
 
@@ -18,6 +20,7 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
   const [err, setErr] = useState<string | null>(null);
   const [result, setResult] = useState<{ state: string; erased: boolean; cap003_enabled: boolean; note: string } | null>(null);
   const [erasureSuggestions, pushErasureSubject] = useLocalMru('nova-erasure-subjects');
+  const gate = useActionAvailability(FEATURE_CAPABILITY.erasureRequest);
 
   const [statusSubjectId, setStatusSubjectId] = useState('');
   const [statusLoading, setStatusLoading] = useState(false);
@@ -33,8 +36,9 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
 
   const requestErasure = useCallback(() => {
     const id = subjectId.trim();
-    if (id) setConfirming(id);
-  }, [subjectId]);
+    // The button is disabled too; this covers Enter in the subject field.
+    if (id && gate.enabled) setConfirming(id);
+  }, [subjectId, gate.enabled]);
 
   const submit = useCallback(async (id: string) => {
     setConfirming(null);
@@ -118,16 +122,17 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
 
       <button
         onClick={requestErasure}
-        disabled={submitting || !subjectId.trim()}
+        disabled={submitting || !subjectId.trim() || !gate.enabled}
         className={clsx(
           'text-xs font-mono px-4 py-1.5 rounded border transition-colors',
-          submitting || !subjectId.trim()
+          submitting || !subjectId.trim() || !gate.enabled
             ? 'border-[var(--color-border)] text-[var(--color-text-faint)] cursor-not-allowed'
             : 'border-[var(--color-accent)] text-[var(--color-accent)] hover:bg-[var(--color-accent)] hover:text-[var(--color-accent-fg)]',
         )}
       >
         {submitting ? 'erasing…' : 'Erase now…'}
       </button>
+      <ActionGateNote availability={gate} />
 
       {confirming && (
         <ConfirmDialog

@@ -21,6 +21,7 @@ error — visible, never silent.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import sqlite3
@@ -48,7 +49,7 @@ from novafabric.server.errors import (
     NotFoundError,
 )
 from novafabric.server.rbac import Role, check_role, require_role
-from novafabric.server.stream_recheck import guard_stream
+from novafabric.server.stream_recheck import guard_stream, run_bounded
 
 router = APIRouter(prefix="/replays", tags=["replays"])
 logger = logging.getLogger(__name__)
@@ -59,6 +60,14 @@ _KIND = "replay"
 # lease lapses and the job reads ``failed``.
 _LEASE_SECONDS = 60.0
 _HEARTBEAT_SECONDS = 10.0
+
+# The event stream reads the job off the event loop (see stream_recheck), in threads of its
+# own so that a stuck read cannot take those of the credential re-check. The time limit is
+# above the jobs database's 30 s busy timeout: a locked database is still reported by SQLite,
+# and the limit only ends a read that never returns.
+_POLL_TIMEOUT_S = 35.0
+_POLL_THREADS = 4
+_poll_slots = threading.BoundedSemaphore(_POLL_THREADS)
 
 # Progress events are in-process, bounded per job and in the number of finished
 # jobs kept; the durable store carries state. One lock guards both structures.
@@ -245,15 +254,18 @@ async def replay_events(
                 from_idx = 0
 
         max_polls = 300  # safety bound (~30 s at 100 ms intervals)
-        import asyncio
-
         polls = 0
         while polls < max_polls:
             try:
-                job = _current_job(replay_id)
+                job = await asyncio.wait_for(
+                    run_bounded(
+                        lambda: _current_job(replay_id), slots=_poll_slots, name="replay-poll"
+                    ),
+                    timeout=_POLL_TIMEOUT_S,
+                )
             except JobNotFoundError:
                 break
-            except (sqlite3.Error, OSError) as exc:
+            except (sqlite3.Error, OSError) as exc:  # OSError covers the time limit
                 # The response has started: raising now would only break the connection.
                 logger.warning(
                     "replay %s: ending the event stream, jobs database unreadable (%s)",

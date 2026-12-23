@@ -1735,13 +1735,16 @@ info:
     name: Apache-2.0
   title: NovaFabric Dashboard API (serve)
   version: 0.123.0
-  x-nova-api-contract: '1.8'
+  x-nova-api-contract: '1.9'
   x-nova-capabilities:
+    admin_tokens: POST /api/admin/tokens
     alerts: GET /api/alerts/recent
     analytics: GET /api/analytics/summary
     backup_status: GET /api/infra/backups
+    cost_analysis: POST /api/cost/attribute
     dashboards: GET /api/dashboards
     doctor_extras: GET /api/doctor
+    erasure: POST /api/compliance/erasure/request
     evidence: GET /api/evidence
     evidence_cart: POST /api/evidence/cart/export
     forensics_timeline: GET /api/runs/{run_id}/forensics-timeline
@@ -1749,12 +1752,15 @@ info:
     incidents: GET /api/incidents
     knowledge_graph: GET /v1/kg/status
     lineage: GET /api/lineage/edges
+    policy_actions: POST /api/policy/check
     query: POST /api/query
     registry: GET /api/assets
+    registry_write: POST /api/assets
     replay_workspace: GET /api/runs/{run_id}/replayability
     reports: GET /api/reports/catalog
     runs: GET /api/runs
     saved_views: GET /api/views
+    seal_bypass: POST /api/seal/{capsule_id}/bypass
     topology: GET /api/topology/snapshot
     topology_live: GET /api/tv5/windows
     trust_surfaces: GET /api/runs/{run_id}/trust-radar

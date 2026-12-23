@@ -35,7 +35,11 @@ from novafabric.server.capsule_store import (
     CapsuleStoreIntegrityError,
     CapsuleStoreUnavailableError,
 )
-from novafabric.server.config import ServerConfig, check_capsule_store_compatibility
+from novafabric.server.config import (
+    ServerConfig,
+    check_capsule_store_compatibility,
+    check_postgres_dsn,
+)
 from novafabric.server.deps import require_local_capsules
 from novafabric.server.errors import (
     UnsupportedWithObjectStoreError,
@@ -162,7 +166,11 @@ def create_app(config: ServerConfig) -> FastAPI:
     Pure factory: no side effects beyond constructing the app object.
     The config is attached to ``app.state.config`` so dependency providers
     can retrieve it via ``request.app.state.config``.
+
+    Raises :class:`~novafabric.server.config.MissingPostgresDsnError` for the
+    postgres backend without a DSN.
     """
+    check_postgres_dsn(config)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:

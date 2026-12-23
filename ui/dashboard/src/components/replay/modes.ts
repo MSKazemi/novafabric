@@ -127,9 +127,9 @@ export const REPLAY_MODES: readonly ReplayModeContract[] = [
     executesWorkload: true,
     sideEffecting: true,
     executes:
-      'The same re-run, but divergences are only reported: a model call with no recorded response gets an empty reply, unsupported model surfaces run LIVE, an unmatched intercepted tool call runs live only if an --allow-* flag permits its mutation class (never if replay.yaml says allow: false), and unconsumed recordings are only reported.',
+      'The same re-run, but divergences are only reported: a model call with no recorded response gets an empty reply, unsupported model surfaces run LIVE, an unmatched intercepted tool call runs live only if its mutation class is "none" or an --allow-* flag permits it (never if replay.yaml says allow: false), and unconsumed recordings are only reported.',
     tools:
-      'As strict, plus unmatched intercepted tool calls when an --allow-* flag permits them. Non-intercepted tools RUN LIVE.',
+      'As strict, plus unmatched intercepted tool calls of mutation class "none", or ones an --allow-* flag permits. Non-intercepted tools RUN LIVE.',
     network:
       'Reachable, and used: calls on unsupported model surfaces reach their provider. Observed connections past loopback are counted, not failed; what is observed is as in strict mode.',
     writes:

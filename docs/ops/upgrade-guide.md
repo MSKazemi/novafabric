@@ -409,6 +409,8 @@ server does not use, `nova server start` logs a warning naming both paths, and
 
 ## 6. Version-specific upgrade notes
 
+**Dashboards from older releases** (v0.110.0 and v0.115.0, for example) can crash on the Home tab against a newer server: use the dashboard that ships with the server.
+
 ### v0.61 — breaking change to the local `nova server` auth default
 
 **Status: shipped (experimental) —
@@ -442,8 +444,12 @@ The chart's bundled evaluation Postgres used to default to the password
 has** (`nova` if you never changed the old default):
 
 ```bash
-helm upgrade nova deploy/helm/novafabric -f <your values file> --set postgres.auth.password=nova
+helm upgrade nova deploy/helm/novafabric -f <your values file> \
+  --set postgres.auth.password=nova --set upgradeAcknowledged=true
 ```
+
+Every `helm upgrade` of this chart needs `upgradeAcknowledged: true`, here or in your values file.
+Without it the render stops with `Refusing to upgrade`.
 
 Do not pick a new password here. Postgres applies `POSTGRES_PASSWORD` only when
 it first creates its data directory, so a new value changes the Secret but not

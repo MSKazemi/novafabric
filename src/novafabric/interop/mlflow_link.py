@@ -115,8 +115,10 @@ class LinkCheck(BaseModel):
     tag_state: TagState
 
 
-def _capsule_identity(capsule_dir: Path) -> tuple[str, str, Literal["absent", "valid"]]:
-    """``(capsule run id, digest, seal status)``; refuses a broken or unreadable capsule."""
+def _capsule_identity(
+    capsule_dir: Path,
+) -> tuple[str, str, Literal["absent", "valid"], dict[str, Any]]:
+    """``(capsule run id, digest, seal status, manifest)``; refuses a broken capsule."""
     from novafabric.compliance.export._seal_guard import seal_verdict  # noqa: PLC0415
     from novafabric.trust.novaseal.capsule_verify import seal_status_of  # noqa: PLC0415
 
@@ -133,7 +135,7 @@ def _capsule_identity(capsule_dir: Path) -> tuple[str, str, Literal["absent", "v
     run_id = manifest.data.get("run_id")
     if not isinstance(run_id, str) or not _ID_RE.fullmatch(run_id):
         raise MlflowLinkError("the capsule run_id is missing or not a safe tag value")
-    return run_id, digest, seal
+    return run_id, digest, seal, manifest.data
 
 
 def _describe_source(tracking_uri: str | None) -> str | None:
@@ -190,7 +192,7 @@ def link_run(
     """
     if not _ID_RE.fullmatch(mlflow_run_id):
         raise MlflowLinkError(f"not an MLflow run id: {mlflow_run_id[:64]!r}")
-    capsule_run_id, digest, seal = _capsule_identity(Path(capsule_dir))
+    capsule_run_id, digest, seal, _ = _capsule_identity(Path(capsule_dir))
     if client is None and tracking_uri is not None:
         client = _default_client(tracking_uri)
     if client is None and not dry_run:
@@ -285,7 +287,7 @@ def check_link(
     Read-only. Raises :class:`MlflowLinkError` for an unusable capsule or a seal
     that no longer verifies.
     """
-    capsule_run_id, digest, _ = _capsule_identity(Path(capsule_dir))
+    capsule_run_id, digest, _, _ = _capsule_identity(Path(capsule_dir))
     matches = capsule_run_id == receipt.capsule_run_id and digest == receipt.capsule_digest
     state: TagState = "not_checked"
     if client is not None:

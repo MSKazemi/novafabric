@@ -147,6 +147,22 @@ def _refuse_broken_seal(manifest_path: Path) -> None:
         raise typer.Exit(code=2) from None
 
 
+def _say_trust_flags(manifest_path: Path) -> None:
+    """Print the flags of the capsule the signed manifest sits in, if it sits in one."""
+    capsule_dir = manifest_path.parent
+    if not manifest_path.is_file() or not (
+        (capsule_dir / "capsule.yaml").exists() or (capsule_dir / ".seal").exists()
+    ):
+        console.print("  Capsule seal: not checked (the manifest is not in a capsule)")
+        return
+    from novafabric.trust.trust_flags import capsule_trust_flags
+
+    flags = capsule_trust_flags(capsule_dir)
+    console.print(f"  {flags.seal_line()}", markup=False, soft_wrap=True)
+    for problem in flags.problems():
+        console.print(f"  ! {problem}", markup=False, soft_wrap=True)
+
+
 @seal_app.command("sign")
 def seal_sign_cmd(
     capsule_manifest: str = typer.Argument(
@@ -294,6 +310,7 @@ def seal_sign_cmd(
         rekor_log_index = _extract_rekor_log_index(bundle_dict)
 
         console.print(f"[green]Sigstore bundle stored:[/green] {bundle_path}")
+        _say_trust_flags(manifest_path)
         console.print(f"  capsule_id:      {effective_capsule_id}")
         if identity:
             console.print(f"  identity:        {identity}")

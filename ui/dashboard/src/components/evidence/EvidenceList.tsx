@@ -156,7 +156,7 @@ export default function EvidenceList({ bundles, selectedId, onSelect, onRefresh,
         {bundles.length === 0 ? (
           <EmptyState
             message="No evidence bundles found."
-            cliCommand="nova export-evidence <capsule>"
+            cliCommand="nova export-evidence <capsule> --output <zip> --key ~/.novafabric/keys/signing_key.pem"
             variant="fill"
           />
         ) : (

@@ -68,8 +68,8 @@ export function explain(d: ContractDiagnosis): { differs: string; works: string;
           d.unknownToDashboard.length > 0
             ? `${server(d)} serves features this dashboard predates: ${labels(d.unknownToDashboard)}.`
             : `${server(d)} is newer than ${dashboard(d)}.`,
-        works: 'Everything this dashboard shows still works; the newer features are simply not shown.',
-        fix: 'Reload the page to load the dashboard bundled with the server (a cached copy may be stale), or upgrade the dashboard you are using.',
+        works: 'This dashboard is older than the server: some views may fail, and newer features are not shown.',
+        fix: 'Use the dashboard that ships with the server: open the URL nova serve prints at start-up, and reload the page in case this copy is cached.',
       };
     case 'unreported':
       return {

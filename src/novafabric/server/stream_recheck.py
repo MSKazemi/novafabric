@@ -26,7 +26,8 @@ import asyncio
 import contextlib
 import logging
 import threading
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
+from typing import TypeVar, cast
 
 from fastapi import Request
 
@@ -34,6 +35,8 @@ from novafabric.server.auth import verify_token
 from novafabric.server.rbac import Role, check_role
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 _READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
@@ -65,44 +68,58 @@ def _check(request: Request, minimum: Role) -> None:
     asyncio.run(check())
 
 
-async def _take_slot() -> None:
+async def _take_slot(slots: threading.BoundedSemaphore) -> None:
     """Wait for a thread slot without blocking the loop; the caller's time limit ends the wait.
 
     Polled, not awaited: a slot is given back by a thread, which may outlive the loop it
     was started from.
     """
-    while not _slots.acquire(blocking=False):
+    while not slots.acquire(blocking=False):
         await asyncio.sleep(_SLOT_POLL_S)
 
 
-async def _run_in_thread(request: Request, minimum: Role) -> None:
-    """Run :func:`_check` in a new thread, which frees the caller's slot; raise what it raises."""
-    loop = asyncio.get_running_loop()
-    done: asyncio.Future[BaseException | None] = loop.create_future()
+async def run_bounded(
+    fn: Callable[[], _T],
+    *,
+    slots: threading.BoundedSemaphore,
+    name: str,
+    on_start: Callable[[], None] = lambda: None,
+) -> _T:
+    """*fn*, run off the loop in a new thread that holds one of *slots* until it ends.
 
-    def settle(outcome: BaseException | None) -> None:
+    Returns or raises what *fn* does. The caller sets the time limit, which also covers the
+    wait for a slot; *on_start* says that the wait is over.
+    """
+    await _take_slot(slots)
+    on_start()  # no await up to the thread's start, which owns the slot
+    loop = asyncio.get_running_loop()
+    done: asyncio.Future[tuple[_T | None, BaseException | None]] = loop.create_future()
+
+    def settle(value: _T | None, error: BaseException | None) -> None:
         if not done.done():  # the caller stopped waiting
-            done.set_result(outcome)
+            done.set_result((value, error))
 
     def run() -> None:
-        outcome: BaseException | None = None
+        value: _T | None = None
+        error: BaseException | None = None
         try:
-            _check(request, minimum)
+            value = fn()
         except BaseException as exc:  # noqa: BLE001 — handed to the caller
-            outcome = exc
+            error = exc
         finally:
-            _slots.release()
+            slots.release()
         with contextlib.suppress(RuntimeError):  # the loop is closed: nobody is waiting
-            loop.call_soon_threadsafe(settle, outcome)
+            loop.call_soon_threadsafe(settle, value, error)
 
     try:
-        threading.Thread(target=run, name="stream-recheck", daemon=True).start()
+        threading.Thread(target=run, name=name, daemon=True).start()
     except BaseException:
-        _slots.release()
+        slots.release()
         raise
-    outcome = await done
-    if outcome is not None:
-        raise outcome
+    value, error = await done
+    if error is not None:
+        raise error
+    return cast("_T", value)
 
 
 def guard_stream(
@@ -113,16 +130,22 @@ def guard_stream(
     async def still_allowed() -> bool:
         started = False
 
-        async def check() -> None:
+        def on_start() -> None:
             nonlocal started
-            await _take_slot()
-            started = True  # no await up to the thread's start, which owns the slot
-            await _run_in_thread(request, minimum)
+            started = True
 
         try:
             # On timeout the thread is left to finish (it cannot be interrupted); the stream
             # does not wait for it.
-            await asyncio.wait_for(check(), timeout=_RECHECK_TIMEOUT_S)
+            await asyncio.wait_for(
+                run_bounded(
+                    lambda: _check(request, minimum),
+                    slots=_slots,
+                    name="stream-recheck",
+                    on_start=on_start,
+                ),
+                timeout=_RECHECK_TIMEOUT_S,
+            )
         except TimeoutError:
             if not started:
                 logger.warning(

@@ -3082,7 +3082,7 @@ def install_from_env() -> None:
             surfaces.extend(tool_dispatcher.installed_surfaces)
         if NetworkObserver(events).install():
             events.emit("network_observer_installed")
-        # grpcio / uvloop connect in native code, which the observer above cannot see:
+        # Native transports connect in native code, which the observer above cannot see:
         # say when this process loads one (report only).
         NativeTransportObserver(events).install()
         # ADR-0319: the network observer sees this process only; say which

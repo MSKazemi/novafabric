@@ -29,9 +29,9 @@ The rule sees only what the observers see: ``socket.socket.connect`` /
 ``SocketPathObserver`` reads from CPython's audit events. AF_UNIX sockets are not counted
 as connections, so they are neither live nor unserved; a connect on one is named in
 ``network_observation_gaps`` (``unix_socket``). Nor are connections native code opens
-itself (``grpcio``, ``uvloop`` TCP) or DNS lookups. A process that loads ``grpcio`` or
-``uvloop`` is named in ``network_observation_gaps`` and makes the coverage ``partial``
-(reported only: no divergence). A process that did not report in
+itself (``grpcio``, ``uvloop`` TCP) or DNS lookups. A process that loads one of the
+``NATIVE_TRANSPORTS`` of ``_child_observer`` is named in ``network_observation_gaps`` and
+makes the coverage ``partial`` (reported only: no divergence). A process that did not report in
 (``child_processes_unobserved``, ``network_observation_coverage: partial``) is not
 seen either; the divergence message then says its count is a lower bound. A command
 that is not Python is not observed itself. ``--hermetic`` blocks the network

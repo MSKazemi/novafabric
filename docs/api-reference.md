@@ -793,6 +793,13 @@ and sent from memory.
 capsule files, the cost report then computes no total and says which limit, and the seed leaves out
 that run's model calls and names it in `errors`.
 
+**Audit routes** *(works today)*. `GET /api/compliance/audit/coverage` and
+`POST /api/compliance/audit/{report,bundle}` read each record stream a line at a time. On a shared
+server, or a local one with any `--max-diff-*` limit set, one record (or a
+`redaction_manifest.json`) over the byte limit is answered **413**, naming the file. The bundle is
+built and sent from memory, so it is also answered **413** when the run files it would carry are
+over the byte limit together. `nova audit` has neither limit.
+
 **EU AI Act export** *(works today)*. `POST /api/compliance/euaiact/export` reads each run's record
 files a piece or a line at a time, so large files are examined completely. A server with read limits
 (see above) passes over a line of `tool-calls.jsonl`, or an `evidence.json`, that is over them: the
@@ -1035,8 +1042,8 @@ the generic `{kind}` route is registered last so it never shadows them
 | `POST` | `/api/seal/ratchet/init` | Provision epoch-0 ratchet state for a node. |
 | `POST` | `/api/seal/ratchet/rotate` | Advance to the next signing epoch; erase the previous chain key. |
 | `GET` | `/api/seal/ratchet/status` | Show a node's current signing epoch and registry history. |
-| `POST` | `/api/seal/sigstore/sign` | Sign a capsule artifact using Sigstore keyless signing (ADR-0071). With `NOVA_CAPTURE_LEVEL=air_gapped` it is **503** and nothing is contacted. A capsule whose seal does not verify is **409** and is not signed. **It needs an ambient OIDC credential on the server** (a CI or workload identity) and never starts a browser sign-in: without one it answers **503**, naming the `nova seal sign` command, and nothing is sent to Sigstore. One signing runs at a time: until it ends, the same capsule is **409** and another one **503**. After 60 seconds the answer is **504**; the signing may still complete and its bundle is then stored, so check the capsule's seal status before retrying. |
-| `POST` | `/api/seal/sigstore/verify` | Verify a stored Sigstore bundle for a capsule (ADR-0071), with the **cached** Sigstore trust root of the server's user; it fetches one only when there is none. That fetch is shared by all requests waiting for it, is logged as a warning with the host, and does not happen when the server runs with `NOVA_CAPTURE_LEVEL=air_gapped` (which also turns on content capture, as `forensic` does). With neither the answer is **503** and the signature has not been judged. A cached root is not refreshed by this route and does not see a rotation of Sigstore's keys: run `nova verify --backend sigstore` as that user, which refreshes it. One verification runs at a time (a further one is **503**, except those that waited for the fetch, which queue); a fetch or a verification that takes 30 seconds answers **504**, also not judged. |
+| `POST` | `/api/seal/sigstore/sign` | Sign a capsule artifact using Sigstore keyless signing (ADR-0071). With `NOVA_CAPTURE_LEVEL=air_gapped` it is **503** and nothing is contacted. A capsule whose seal does not verify is **409** and is not signed. **It needs an ambient OIDC credential on the server** (a CI or workload identity) and never starts a browser sign-in: without one it answers **503**, naming the `nova seal sign` command, and nothing is sent to Sigstore. One signing runs at a time: until it ends, the same capsule is **409** and another one **503**. After 60 seconds the answer is **504**; the signing may still complete and its bundle is then stored, so check the capsule's seal status before retrying. The answer carries `seal_check` (`verified` or `absent`), `capture_incomplete` and `capture_tampered`. |
+| `POST` | `/api/seal/sigstore/verify` | A verification answers `signature_valid`, `seal_check` (`verified`, `absent`, `invalid`), `capture_incomplete` and `capture_tampered`; `valid` is false for a failed seal or either flag even when the signature holds. Verify a stored Sigstore bundle for a capsule (ADR-0071), with the **cached** Sigstore trust root of the server's user; it fetches one only when there is none. That fetch is shared by all requests waiting for it, is logged as a warning with the host, and does not happen when the server runs with `NOVA_CAPTURE_LEVEL=air_gapped` (which also turns on content capture, as `forensic` does). With neither the answer is **503** and the signature has not been judged. A cached root is not refreshed by this route and does not see a rotation of Sigstore's keys: run `nova verify --backend sigstore` as that user, which refreshes it. One verification runs at a time (a further one is **503**, except those that waited for the fetch, which queue); a fetch or a verification that takes 30 seconds answers **504**, also not judged. |
 | `POST` | `/api/seal/{capsule_id}/bypass` | Create a time-limited SoD bypass, DSSE-signed and permanently logged (ADR-0059). |
 | `GET` | `/api/seal/{capsule_id}/proposals` | List all proposals for a capsule with their approval status. |
 | `POST` | `/api/seal/{capsule_id}/verify` | Run the five-check SoD verifier for a capsule's promote bundles. |
@@ -1306,7 +1313,7 @@ API. It is not a lifecycle promise: the deprecation windows above still apply on
 `nova server` API.
 
 `API_CONTRACT_VERSION` in `src/novafabric/serve/routers/version_contract.py` is a
-`MAJOR.MINOR` string (`1.8` today). `GET /api/version` reports it as `api_contract`, and the
+`MAJOR.MINOR` string (`1.9` today). `GET /api/version` reports it as `api_contract`, and the
 generator writes it into `api/openapi-dashboard.yaml` as `info.x-nova-api-contract`, next to
 the capability-to-route map (`info.x-nova-capabilities`). The dashboard compares it with the
 contract it was built for (`DASHBOARD_API_CONTRACT` in

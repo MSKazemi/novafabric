@@ -638,8 +638,19 @@ class SocketObserver:
 
 
 #: Transports that open their connections in native code, which the socket observer
-#: cannot see (``grpcio``, ``uvloop``). A closed set: a process that loads one is reported.
-NATIVE_TRANSPORTS: tuple[str, ...] = ("grpc", "uvloop")
+#: cannot see: ``grpcio``, ``uvloop``, the libcurl and Rust HTTP client bindings and the
+#: AWS CRT HTTP client (its module in ``smithy_http``; ``awscrt`` itself is also loaded
+#: just to sign requests). A closed set: a process that loads one is reported.
+NATIVE_TRANSPORTS: tuple[str, ...] = (
+    "grpc",
+    "uvloop",
+    "curl_cffi",
+    "primp",
+    "pycurl",
+    "pyreqwest",
+    "rnet",
+    "smithy_http.aio.crt",
+)
 #: The event naming one native transport a process loaded, once per process and transport.
 NATIVE_TRANSPORT_EVENT = "native_transport_loaded"
 
@@ -649,7 +660,7 @@ class NativeTransportObserver:
 
     Three layers, so a long-lived child killed with SIGTERM is still seen: a transport
     already in ``sys.modules`` when the observer installs; a ``sys.meta_path`` finder that
-    lets the normal import run and reports once the import of ``grpc`` / ``uvloop`` has
+    lets the normal import run and reports once the import of a transport has
     succeeded (a probe such as ``importlib.util.find_spec`` or a failing import reports
     nothing); and a sweep of ``sys.modules`` at interpreter exit. It reads names only: it
     never imports the transport and never raises into the workload. A process that leaves

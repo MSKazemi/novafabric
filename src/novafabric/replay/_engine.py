@@ -717,6 +717,8 @@ class ReplayEngine:
             tool_calls=mutated_tool_calls,
             check_outcomes=check_outcomes,
             finish=_finish_capsule,
+            source_tool_calls=tool_calls,
+            keep_content=self._content.keep,
         )
         return result
 
@@ -1288,6 +1290,11 @@ class ReplayEngine:
         finally:
             if scratch is not None:
                 scratch.cleanup()
+        # A server's sandbox lists what its command may read; this process looks no
+        # further into the launched program than that.
+        readable = getattr(sandbox, "readable", None)
+        if readable is not None:
+            readable = [*readable, *(path for _role, path in writable)]
         report = summarize(
             model_calls, tool_calls, events,
             divergence_policy=policy, substitute_tools=True,
@@ -1297,6 +1304,7 @@ class ReplayEngine:
                 plan.command,
                 cwd=self._work_dir or plan.cwd or Path.cwd(),
                 path=os.environ.get("PATH"),
+                readable=readable,
             )),
         )
         if unenforceable:  # --permissive: a warning on the result, not a failure

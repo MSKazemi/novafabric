@@ -531,7 +531,14 @@ export default function RunsTab({
         cliEquivalent={actionMeta?.cliEquivalent ?? ''}
         details={
           actionTarget?.action === 'export'
-            ? <p className="text-[var(--color-text-muted)]">If <code className="font-mono">~/.novafabric/keys/local-key.pem</code> doesn&apos;t exist, the server will auto-generate a fresh ed25519 keypair (audit-logged). For production use, replace it with your own deployment key.</p>
+            ? (
+              <ul className="list-disc pl-4 text-[var(--color-text-muted)]">
+                <li>The server writes the .zip in its evidence directory and replaces a bundle already there under that name.</li>
+                <li>It signs with its ed25519 evidence key, <code className="font-mono">$NOVAFABRIC_HOME/keys/signing_key.pem</code> (an older <code className="font-mono">local-key.pem</code> when only that one exists).</li>
+                <li>If it has no signing key yet, one is created now and kept, also when the export is then refused. For production use, put your own deployment key there first.</li>
+                <li>The CLI command creates no key: run <code className="font-mono">nova init</code> first.</li>
+              </ul>
+            )
             : null
         }
         confirmLabel={actionMeta?.confirmLabel ?? 'Confirm'}

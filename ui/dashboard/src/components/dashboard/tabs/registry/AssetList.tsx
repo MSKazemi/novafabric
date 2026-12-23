@@ -15,6 +15,8 @@ import EvalSparkline, { type EvalHistoryEntry } from '../../EvalSparkline';
 import TruncationNotice from '../../../ui/TruncationNotice';
 import { writeResumeItem } from '../HomeTab';
 import { StatusBadge } from './lifecycle';
+import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
+import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 
 export interface AssetListProps {
   visibleAssets: AssetSummary[];
@@ -63,6 +65,8 @@ export default function AssetList({
   loadingMore,
   loadMore,
 }: AssetListProps) {
+  const promoteGate = useActionAvailability(FEATURE_CAPABILITY.assetPromote);
+
   // Virtual scroll — BL-5: collapse DOM at 10K rows
   const tableContainerRef = useRef<HTMLDivElement>(null);
   const rowVirtualizer = useVirtualizer({
@@ -74,6 +78,7 @@ export default function AssetList({
 
   return (
     <>
+      <ActionGateNote availability={promoteGate} />
       {/* Lifecycle action table — BL-5: virtual scroll to collapse DOM at 10K rows */}
       {visibleAssets.length > 0 && (
         <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] overflow-hidden">
@@ -161,8 +166,9 @@ export default function AssetList({
                           >eval</button>
                           <button
                             onClick={() => onPromote(a)}
+                            disabled={!promoteGate.enabled}
                             title="Promote to next lifecycle stage"
-                            className="px-2 py-1 rounded border border-[var(--color-accent)] hover:text-[var(--color-accent)] text-[var(--color-text-muted)] text-[10px] uppercase tracking-wider font-medium transition-colors"
+                            className="px-2 py-1 rounded border border-[var(--color-accent)] hover:text-[var(--color-accent)] text-[var(--color-text-muted)] text-[10px] uppercase tracking-wider font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                           >promote →</button>
                           {(versionsByName[a.name]?.length ?? 0) >= 2 && (
                             <button
@@ -221,7 +227,7 @@ export default function AssetList({
         <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 rounded-full border border-[var(--color-border)] bg-[var(--color-bg-raised)] px-4 py-2 shadow-lg text-sm">
           <span className="text-[var(--color-text-muted)] text-xs">{selectedIds.size} selected</span>
           <button
-            disabled={bulkBusy}
+            disabled={bulkBusy || !promoteGate.enabled}
             onClick={onBulkPromote}
             className="px-3 py-1 rounded-full bg-[var(--color-accent)] text-[var(--color-accent-fg)] text-xs font-medium hover:opacity-90 disabled:opacity-50"
           >

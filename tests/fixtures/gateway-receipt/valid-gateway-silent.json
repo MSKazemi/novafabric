@@ -1,0 +1,6 @@
+{
+  "schema_version": "0.1.0",
+  "configured": {
+    "route": "chat-default"
+  }
+}
