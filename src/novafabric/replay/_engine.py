@@ -90,6 +90,7 @@ from novafabric.replay._policy import (
     INSTALL_REQUIRED_ENV,
     LIVE_MODEL_CALLS_ENV,
     LIVE_MODEL_CALLS_REFUSE,
+    SENDS_BLOCKED_ENV,
     TOOL_POLICY_ENV,
     PolicyEvaluator,
 )
@@ -1681,6 +1682,7 @@ class ReplayEngine:
             env["NOVAFABRIC_REPLAY_MODE"] = "mocked"
             env.pop(REQUEST_CHANGES_ENV, None)
             env.pop(LIVE_MODEL_CALLS_ENV, None)  # only this replay's flags decide
+            env.pop(SENDS_BLOCKED_ENV, None)
             # ADR-0319: every Python process of the replayed tree
             # reports in to the same event log; the one started here is `root`.
             env[OBSERVE_ENV] = str(events_path)
@@ -1729,6 +1731,8 @@ class ReplayEngine:
             trace: ConnectTrace | None = None
             if sandbox is not None:
                 env = sandbox.environment(env, Path(tmp))
+                if isinstance(sandbox, LandlockSandbox):
+                    env[SENDS_BLOCKED_ENV] = "1"
                 binds = writable or [Path(tmp)]
                 run_in = (spawn_cwd or Path.cwd()).resolve()
                 if sources:

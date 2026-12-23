@@ -234,18 +234,22 @@ def registry_model_system(registry: Any, url: Any) -> str | None:
 
 
 def unrecorded_model_call_divergence(
-    *, divergence_policy: str, host: str, method: str, path: str | None = None
+    *, divergence_policy: str, host: str, method: str, path: str | None = None,
+    blocked: bool = False,
 ) -> dict[str, Any]:
     """The ``unrecorded_model_call`` divergence for one such request: refused unless
-    *divergence_policy* is ``warn``. *path* is the matched model-API path, if any."""
+    *divergence_policy* is ``warn``. *path* is the matched model-API path, if any.
+    *blocked*: the sandbox lets no send out, so a request let through was not sent."""
     what = (
         f"a model-API request ({path})" if path
         else "to a model host of a provider the capsule recorded calls to"
     )
-    outcome = (
-        "was sent live (--permissive)" if divergence_policy == "warn"
-        else "was refused and not sent; pass --permissive to send it"
-    )
+    if divergence_policy != "warn":
+        outcome = "was refused and not sent; pass --permissive to send it"
+    elif blocked:
+        outcome = "was let through (--permissive) but blocked by --hermetic"
+    else:
+        outcome = "was sent live (--permissive)"
     return {
         "kind": UNRECORDED_MODEL_CALL,
         "message": (

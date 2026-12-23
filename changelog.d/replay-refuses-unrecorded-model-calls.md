@@ -12,7 +12,9 @@ section: Changed
   `:generateContent` or `:streamGenerateContent` on any host (loopback and `HTTP_PROXY`
   included), or to a host of a recorded model call. **To send such calls as before, add
   `--permissive`** (now also accepted with `--mode intervention`): each one is printed and
-  counted. A `POST` to one of those paths that runs no model, including into a test transport,
+  counted. With `--hermetic` on the Landlock backend nothing can be sent, so it is reported as
+  blocked and counted in the new `replay_contract.model_calls_blocked`, not as live; the
+  bubblewrap backend keeps it counted live. A `POST` to one of those paths that runs no model, including into a test transport,
   is refused too. `nova diagnose` reports an intervention whose model call was refused or sent live
   as inconclusive; so does one with more model calls than were recorded, which used to get an empty
   reply. A hooked library that could not be imported when replay started is now refused when the

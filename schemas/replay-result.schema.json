@@ -135,6 +135,7 @@
         "dispatcher_installed": {"type": "boolean"},
         "model_calls_recorded": {"type": "integer", "minimum": 0},
         "model_calls_live": {"type": "integer", "minimum": 0},
+        "model_calls_blocked": {"type": "integer", "minimum": 0, "description": "Model calls --permissive let through under a --hermetic sandbox that lets no send out (Landlock backend). Not in model_calls_live. Absent when zero."},
         "model_calls_unconsumed": {"type": "integer", "minimum": 0},
         "model_errors_replayed": {"type": "integer", "minimum": 0, "description": "Issue #16: recorded SDK errors mocked replay raised again as the SDK's own exception class (also counted in model_calls_mocked)."},
         "tool_calls_recorded": {"type": "integer", "minimum": 0},

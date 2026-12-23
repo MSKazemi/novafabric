@@ -1736,7 +1736,12 @@ without `--require-faithful`, `--refuse-undeclared` or `--allow-request-changes`
 divergence `unrecorded_model_call` (or `wire_request_mismatch`, `unsupported_surface`,
 `model_queue_exhausted`) is recorded, and the replay fails. `--permissive` sends it, prints it
 (`✗ sent live (--permissive): N model call(s)`), lists the divergence and counts it in
-`replay_contract.model_calls_live`, so the run is never `faithful`. One exception: a served SDK
+`replay_contract.model_calls_live`, so the run is never `faithful`. With `--hermetic` on the
+Landlock backend nothing can be sent, so the call is reported as blocked
+(`✗ blocked by --hermetic (--permissive): N model call(s)`) and counted in
+`replay_contract.model_calls_blocked` instead. On the bubblewrap backend it is still reported as
+sent live: a server inside the sandbox, or a Unix socket on a visible path, can answer it.
+One exception: a served SDK
 call with no recorded response left (`model_queue_exhausted`, `provider_mismatch`) is not sent
 under `--permissive` either; it gets an empty reply with a warning and is not counted live. An
 `intervention` without `--permissive` refuses that call too.

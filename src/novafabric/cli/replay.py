@@ -637,6 +637,7 @@ def replay_cmd(
             int(contract.get("model_calls_live") or 0), 0,
             [str(d.get("message", "")) for d in contract.get("divergences") or []
              if d.get("kind") == UNRECORDED_MODEL_CALL],
+            blocked=int(contract.get("model_calls_blocked") or 0),
         )
     if result.mode == "intervention" and result.intervention is not None:
         _print_model_calls(
@@ -739,11 +740,19 @@ def _plural(n: int, word: str, plural: str | None = None) -> str:
     return f"{n} {word if n == 1 else (plural or word + 's')}"
 
 
-def _print_model_calls(live: int, refused: int, messages: list[str]) -> None:
-    """Model calls the capsule holds no answer for: sent (``--permissive``) or refused."""
+def _print_model_calls(
+    live: int, refused: int, messages: list[str], *, blocked: int = 0
+) -> None:
+    """Model calls the capsule holds no answer for: sent (``--permissive``), let through
+    but blocked by the sandbox, or refused."""
     if live:
         console.print(
             f"  ✗ sent live (--permissive): {_plural(live, 'model call')}",
+            style="yellow", markup=False, highlight=False,
+        )
+    if blocked:
+        console.print(
+            f"  ✗ blocked by --hermetic (--permissive): {_plural(blocked, 'model call')}",
             style="yellow", markup=False, highlight=False,
         )
     if refused:
