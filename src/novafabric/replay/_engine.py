@@ -1746,11 +1746,11 @@ class ReplayEngine:
             )
             spawn_cwd = self._work_dir or recorded_cwd
             trace: ConnectTrace | None = None
-            # Holds the working directory's `.novafabric/` read-only for the run.
-            held: AbstractContextManager[Sandbox | None] = (
-                nullcontext() if sandbox is None
-                else project_dir_held(sandbox, Path(spawn_cwd or Path.cwd()))
-            )
+            # Holds the working directory's `.novafabric/` read-only for the run. A
+            # server's `work_dir` is new and discarded, so nothing is loaded from it.
+            held: AbstractContextManager[Sandbox | None] = nullcontext(sandbox)
+            if sandbox is not None and self._work_dir is None:
+                held = project_dir_held(sandbox, Path(spawn_cwd or Path.cwd()))
             with held as confined:
                 if confined is not None:
                     env = confined.environment(env, Path(tmp))

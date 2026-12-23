@@ -105,7 +105,8 @@ def _load_entry_point(name: str, untrusted_root: Path | None = None) -> Any | No
         return None
     for ep in eps:
         if ep.name == name:
-            _refuse_untrusted(ep.module, untrusted_root)
+            if untrusted_root is not None:
+                _refuse_untrusted(ep.module, untrusted_root)
             try:
                 return ep.load()
             except Exception as exc:

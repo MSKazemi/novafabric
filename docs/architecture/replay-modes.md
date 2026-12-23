@@ -1705,8 +1705,10 @@ describe the bwrap backend; how Landlock differs follows them:
   nested too deeply, an odd ledger) counts as lost lines (`event_log_incomplete`).
 - **The project's `.novafabric/`:** the one in the working directory is read-only
   (ADR-0135: a later run there loads the masking config in it, and the modules that
-  names). A missing one is made empty for the run and removed afterwards; one that is a
-  link or a file is refused (`check: writable-path`).
+  names). A missing one is made empty for the run and removed afterwards, so a command
+  that lists its directory sees it; one that is a link or a file is refused
+  (`check: writable-path`). A server replay's directory is discarded with the job, so
+  nothing is held there.
 - **Processes and environment:** new pid/ipc/uts/user namespaces, no nested user
   namespace, killed with the replay; `SSH_AUTH_SOCK`, `DBUS_SESSION_BUS_ADDRESS` and
   `DOCKER_HOST` are not passed in.
