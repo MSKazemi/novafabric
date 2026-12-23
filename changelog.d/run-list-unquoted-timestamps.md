@@ -6,5 +6,9 @@ section: Fixed
   index, `/api/runs` answered 500 for such a capsule. In a store that also held quoted
   timestamps, `/api/runs/search`, `/api/stats` and the run-history, throughput, cost-burn and
   executive-summary reports did too. The lists and the index now hold these timestamps as ISO
-  8601 text (`2026-01-03T23:00:00+00:00`). An existing index keeps its older form, with a space
-  for the `T`, until its runs are indexed again.
+  8601 text (`2026-01-03T23:00:00+00:00`).
+
+  **Upgrade note**, only for capsules with unquoted timestamps: `nova serve` rewrites the index
+  when it starts, so a page cursor or export still in progress across this upgrade can skip runs
+  from the same day. Start the listing again. A capsule indexed from outside the capsule
+  directory keeps the older form until `nova ingest-capsule <path>` is run on it.
