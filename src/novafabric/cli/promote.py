@@ -407,7 +407,8 @@ def promote_propose_cmd(
         raise typer.Exit(code=1)
 
     superseded = (
-        f"\n  superseded unverified proposal: {escape(str(result['superseded']))}"
+        f"\n  superseded {result['superseded_reason']} proposal: "
+        f"{escape(str(result['superseded']))}"
         if result.get("superseded")
         else ""
     )

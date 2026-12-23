@@ -5,6 +5,7 @@ import getpass
 import typer
 from rich.console import Console
 
+from novafabric.cli._markup import safe as escape
 from novafabric.registry.service import (
     AssetNotFoundError,
     InvalidLifecycleTransitionError,
@@ -46,11 +47,13 @@ def approve_cmd(
     try:
         result = approve_asset(name, version, approver=approver, note=note)
     except AssetNotFoundError as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1)
     except InvalidLifecycleTransitionError as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1)
     console.print(
-        f"[green]Approval recorded[/green] for {name}@{version} by {result['approver']}"
+        f"[green]Approval recorded[/green] for {escape(f'{name}@{version}')} "
+        f"by {escape(str(result['approver']))}",
+        soft_wrap=True,
     )

@@ -857,7 +857,7 @@ def promote_asset(
                 "written. Propose the new content for promotion."
             )
 
-        _check_promote_gates(
+        policy_overridden = _check_promote_gates(
             conn,
             row,
             to_status,
@@ -873,7 +873,9 @@ def promote_asset(
             sig_scores_metric=sig_scores_metric,
         )
 
-        forced = int(force and row["asset_type"] == AssetType.agent.value)
+        forced = int(
+            force and (policy_overridden or row["asset_type"] == AssetType.agent.value)
+        )
         promoted_at = _now()
         # The gates judged the row read above; write only if it is still that row
         # in that status, or a concurrent change would be silently overwritten.
@@ -931,12 +933,13 @@ def _check_promote_gates(
     sig_beta: float = _SIG_DEFAULT_BETA,
     sig_scores_path: Path | None = None,
     sig_scores_metric: str = "task_pass",
-) -> None:
+) -> bool:
     """Every check :func:`promote_asset` runs before it changes a status.
 
     Lifecycle transition, the ``promote`` policy gate (audited), the agent eval gate
     and the opt-in significance gate. Shared with :func:`rollback_asset`, which runs
     the same checks for a target that was never in production. Mutates nothing.
+    Returns whether the policy denied and *force* overrode it.
 
     Raises:
         InvalidLifecycleTransitionError: *to_status* is not reachable from the row's status.
@@ -1081,6 +1084,7 @@ def _check_promote_gates(
                 "passing results to call it noise. Evaluate it again, or use --force "
                 "to override."
             )
+    return not decision.allow
 
 
 def promote_asset_direct(
@@ -1694,6 +1698,7 @@ def unregister_asset(
                 (name, version),
             )
             conn.execute("DELETE FROM assets WHERE id = ?", (asset_id,))
+            _delete_synthetic_lineage_edges(conn, name, version)
             # rlr-04: an open proposal reviewed the content just removed; it must not
             # carry over to whatever is registered under this version next.
             conn.execute(
@@ -1718,26 +1723,25 @@ def unregister_asset(
     finally:
         conn.close()
 
-    _delete_synthetic_lineage_edges(name, version, db_path)
     return snapshot
 
 
 def _delete_synthetic_lineage_edges(
-    name: str, version: str, db_path: Path | None
+    conn: sqlite3.Connection, name: str, version: str
 ) -> None:
-    """Remove the synthetic reg: lineage edges written at registration time."""
-    synthetic_run_id = f"reg:{name}@{version}"
-    try:
-        from novafabric.lineage._store import LineageStore
+    """Remove the synthetic reg: lineage edges written at registration time.
 
-        store = LineageStore(db_path)
-        store._conn.execute(
-            "DELETE FROM lineage_edges WHERE capsule_run_id = ?",
-            (synthetic_run_id,),
-        )
-        store._conn.commit()
-    except Exception:
-        pass  # lineage store absence is not fatal
+    The caller commits. A registry that never recorded a dependency has no
+    lineage table, so there is nothing to remove.
+    """
+    if not conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'lineage_edges'"
+    ).fetchone():
+        return
+    conn.execute(
+        "DELETE FROM lineage_edges WHERE capsule_run_id = ?",
+        (f"reg:{name}@{version}",),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1981,7 +1985,11 @@ def propose_promotion(
     conn = get_connection(db_path)
     init_schema(conn)
     superseded: str | None = None
+    superseded_reason = ""
     try:
+        # One writer from the first read to the insert, or two makers both find no
+        # open proposal and both open one. Closing without a commit rolls back.
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
             "SELECT * FROM assets WHERE name = ? AND version = ?",
             (name, version),
@@ -2013,14 +2021,19 @@ def propose_promotion(
             "WHERE asset_name = ? AND asset_version = ? AND state = 'open'",
             (name, version),
         ).fetchone()
-        if existing and proposal_verification(existing) == "verified":
-            raise SoDViolationError(
-                f"An open proposal ({existing['proposal_id']}) already exists for "
-                f"'{name}@{version}'. Approve it before opening a new one."
-            )
         if existing:
-            # Legacy, unverified: it can never be approved (approve_promotion refuses it),
-            # so leaving it open would block the asset forever.
+            # An unverified (legacy) proposal, or one whose target the status has
+            # since passed, can never be approved (approve_promotion refuses it), so
+            # leaving it open would block the asset forever.
+            if proposal_verification(existing) != "verified":
+                superseded_reason = "unverified"
+            elif AssetStatus(existing["to_status"]) not in _VALID_TRANSITIONS[current_status]:
+                superseded_reason = "unreachable"
+            else:
+                raise SoDViolationError(
+                    f"An open proposal ({existing['proposal_id']}) already exists for "
+                    f"'{name}@{version}'. Approve it before opening a new one."
+                )
             superseded = str(existing["proposal_id"])
             conn.execute(
                 "UPDATE promotion_proposals SET state = 'superseded' "
@@ -2058,7 +2071,7 @@ def propose_promotion(
         "signoff_scheme": SIGNOFF_SCHEME,
     }
     if superseded:
-        details["superseded_unverified_proposal"] = superseded
+        details[f"superseded_{superseded_reason}_proposal"] = superseded
     AuditLog(resolve_audit_log_path()).append(
         event_type=AuditEventType.PROMOTE_PROPOSE,
         actor=maker.identity,
@@ -2076,21 +2089,27 @@ def propose_promotion(
         "state": "open",
         "verification": "verified",
         "superseded": superseded,
+        "superseded_reason": superseded_reason,
     }
 
 
 def _revert_approval(db_path: Path | None, proposal_id: str, asset_id: str) -> None:
     """Return an approved-but-unexecuted proposal to ``open`` (clears the approval).
 
-    It is ``superseded`` instead when the registration it was approved for is gone:
-    an open proposal there could never be approved and would block a new one.
+    It is ``superseded`` instead when the registration it was approved for is gone
+    (an open proposal there could never be approved and would block a new one), or
+    when a newer proposal was opened meanwhile: there is one open proposal per version.
     """
     conn = get_connection(db_path)
     init_schema(conn)
     try:
         conn.execute(
             "UPDATE promotion_proposals SET state = CASE WHEN EXISTS "
-            "(SELECT 1 FROM assets WHERE id = ?) THEN 'open' ELSE 'superseded' END, "
+            "(SELECT 1 FROM assets WHERE id = ?) AND NOT EXISTS "
+            "(SELECT 1 FROM promotion_proposals AS newer WHERE newer.state = 'open' "
+            "AND newer.asset_name = promotion_proposals.asset_name "
+            "AND newer.asset_version = promotion_proposals.asset_version) "
+            "THEN 'open' ELSE 'superseded' END, "
             "approver = NULL, approver_key_fp = NULL, approver_sig = NULL, "
             "approved_at = NULL WHERE proposal_id = ? AND state = 'approved'",
             (asset_id, proposal_id),
