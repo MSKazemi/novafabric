@@ -58,6 +58,15 @@ the only accepted `--source-version`; the files carry no version, so it is your 
 
 Limits: 16 MiB and 50,000 records per file.
 
+The API returns both lists in pages (`next`). Put every page into one array yourself; `next` is
+not read. An audit export with fewer records than its `total` is reported as partial. A partial
+workload list is not detected.
+
+The field names were compared with the upstream OpenAPI files at tag 3.0.33 of
+[dsx-ai-factory/run-ai](https://github.com/dsx-ai-factory/run-ai) (Apache-2.0). The revision and
+the synthetic fixtures' digests are in
+[`tests/fixtures/runai/MANIFEST.json`](../../tests/fixtures/runai/MANIFEST.json).
+
 ## Correlation
 
 You state the cluster, project and workload ID from a source other than the exports. An audit
