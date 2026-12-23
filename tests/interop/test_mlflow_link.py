@@ -234,3 +234,12 @@ def test_without_a_lock_no_tag_is_written(capsule: Path) -> None:
     assert link_run(capsule, RUN, client=client, dry_run=False).status == "lock_unavailable"
     assert client.writes == []
     assert link_run(capsule, RUN, client=client).status == "dry_run"
+
+
+def test_a_platform_without_fcntl_writes_unlocked(
+    capsule: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("novafabric.interop.mlflow_link.fcntl", None)
+    client = FakeClient()
+    assert link_run(capsule, RUN, client=client, dry_run=False).status == "published"
+    assert not (capsule.parent / f".{RUN}.mlflow-link.lock").exists()

@@ -25,7 +25,8 @@ run. MLflow has no unique constraint, so a write also holds an exclusive ``flock
 ``.<capsule run id>.mlflow-publish.lock`` beside the capsule directory, from the
 lookup to the last check. A second publisher does not wait: it gets
 ``publish_in_progress``. The lock reaches only publishers that open that same file
-on a filesystem that enforces ``flock`` between them; see docs/integrations/mlflow.md.
+on a filesystem that enforces ``flock`` between them; a platform without ``fcntl``
+(Windows) publishes without a lock. See docs/integrations/mlflow.md.
 
 As in :mod:`novafabric.interop.mlflow_link`, ``MLFLOW_TRACKING_URI`` is not
 consulted and ``mlflow`` is an optional import.

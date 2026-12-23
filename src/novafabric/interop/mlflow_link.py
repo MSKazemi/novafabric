@@ -26,7 +26,8 @@ a link goes remote only when the caller names the destination.
 MLflow cannot set a tag only if it is absent, so a write holds an exclusive ``flock``
 on ``.<MLflow run id>.mlflow-link.lock`` beside the capsule directory, from the read
 to the read-back. A second link does not wait: it gets ``link_in_progress``. Where the
-lock cannot be taken (including Windows) nothing is written: ``lock_unavailable``.
+lock cannot be taken nothing is written: ``lock_unavailable``. A platform without
+``fcntl`` (Windows) writes without a lock, so two links can race there.
 
 An MLflow tag is a mutable claim anyone with write access can change. The local
 receipt is the record; :func:`check_link` compares a tag against it and never
@@ -59,7 +60,7 @@ from novafabric.evidence.merkle import capsule_root
 
 try:
     import fcntl
-except ImportError:  # Windows: no flock, so a write is refused
+except ImportError:  # Windows: no flock, so a write is not locked
     fcntl = None  # type: ignore[assignment]
 
 _log = logging.getLogger(__name__)
@@ -193,10 +194,10 @@ def _exclusive_lock(path: Path) -> Iterator[Literal["busy", "unavailable"] | Non
 
     Never waits. The file is never removed: unlinking it would let a later writer lock a
     different file. It is opened for writing because an exclusive ``flock`` over NFS
-    needs that.
+    needs that. Without ``fcntl`` nothing is locked and the caller may write.
     """
     if fcntl is None:
-        yield "unavailable"
+        yield None
         return
     try:
         fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o666)

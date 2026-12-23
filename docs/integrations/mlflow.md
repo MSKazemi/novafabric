@@ -99,7 +99,8 @@ capsule, while it reads the run and writes it. The empty lock file stays. Do not
 anything may be linking. It covers links of capsules in that one directory only; links made from
 other directories, or with other tools, can still race. The filesystem limits are those of
 [two publishers at once](#two-publishers-at-once). Where the lock cannot be taken, for example in a
-read-only capsule store or on Windows, no tag is written.
+read-only capsule store, no tag is written. **The guarantee covers POSIX systems only:** Windows has
+no `flock`, so tags are written without a lock and two links can race.
 
 ### Checking a link later
 
@@ -206,7 +207,8 @@ The guarantee is only as good as `flock` on the filesystem that holds that direc
 The lock does not cover publishers that use copies of the capsule in different directories: run one
 publisher for those. `publish_run` also answers `lock_unavailable`, and publishes nothing, when it
 cannot create or open the lock file for writing, for example in a read-only capsule store or one
-shared with another user whose lock file you cannot write, and on Windows.
+shared with another user whose lock file you cannot write. **The guarantee covers POSIX systems
+only:** on Windows it publishes without a lock, so two publishers can create two runs.
 
 ### Limits
 
