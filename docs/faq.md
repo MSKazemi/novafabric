@@ -305,7 +305,11 @@ flags masked. That is why the project says *secret-scanned*, never
 - credentials of a provider that has no rule;
 - an AWS secret access key with no key name next to it (a bare 40-character value
   looks like any other identifier);
-- a pre-prefix Pinecone key, which is indistinguishable from a UUID.
+- a pre-prefix Pinecone key, which is indistinguishable from a UUID;
+- from pack 0.9.1, a 32-character passphrase or other secret made of CamelCase words,
+  letters only, ending in `Error`, `Exception` or `Warning`. It reads as an exception
+  class name, so the Mistral key rule, which used to catch it by shape, now leaves it. The
+  value after a `--password`-style flag in a recorded command is still masked.
 
 `redaction-proof.json` records what was scanned, what matched, and what was redacted.
 It is not proof that no secret remains. For other formats, add a masker (`--masker`,
