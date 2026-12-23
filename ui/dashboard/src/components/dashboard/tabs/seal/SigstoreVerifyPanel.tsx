@@ -12,10 +12,13 @@ import { FIELD_EDGE } from '../../../../lib/fieldClass';
 export default function SigstoreVerifyPanel({ runIds }: { runIds: string[] }) {
   const [capsuleId, setCapsuleId] = useState('');
   const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState<{
+  const [answer, setResult] = useState<{
     ok: boolean; capsule_id: string; valid: boolean;
     identity: string | null; rekor_log_index: number | null; error: string | null;
   } | null>(null);
+  // The id the result on screen was asked for: hidden once the field names another.
+  const [askedFor, setAskedFor] = useState('');
+  const result = askedFor === capsuleId.trim() ? answer : null;
   const [error, setError] = useState<string | null>(null);
   const [notInstalled, setNotInstalled] = useState(false);
   // #283: ask the server up front whether the sigstore extra is installed.
@@ -32,6 +35,7 @@ export default function SigstoreVerifyPanel({ runIds }: { runIds: string[] }) {
     setError(null);
     setResult(null);
     setNotInstalled(false);
+    setAskedFor(id);
     try {
       const res = await api.sigstoreVerify(id);
       setResult(res);

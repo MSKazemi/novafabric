@@ -105,7 +105,15 @@ function RedactionXrayPanelBody({ runIds }: { runIds: string[] }) {
   const xray = useMutation<[string], XRayReport>(api.getRunRedactionXray, {
     silentSuccess: true,
   });
-  const report = xray.result;
+  // The id the result on screen was asked for: hidden once the field names another.
+  const [askedFor, setAskedFor] = useState('');
+  const report = askedFor === runId.trim() ? xray.result : null;
+  const ask = () => {
+    const id = runId.trim();
+    if (!id) return;
+    setAskedFor(id);
+    void xray.run(id);
+  };
 
   const shown = useMemo(
     () => (report ? report.fields.filter((f) => filter === 'all' || f.state === filter) : []),
@@ -125,12 +133,12 @@ function RedactionXrayPanelBody({ runIds }: { runIds: string[] }) {
           value={runId}
           onChange={setRunId}
           suggestions={runIds}
-          onEnter={() => runId.trim() && xray.run(runId.trim())}
+          onEnter={ask}
           placeholder="capsule run_id"
           className={`${FIELD_EDGE} w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:outline-none`}
         />
       }
-      onSubmit={() => runId.trim() && xray.run(runId.trim())}
+      onSubmit={ask}
       submitLabel="Scan fields"
       submitDisabled={!runId.trim()}
       pending={xray.pending}

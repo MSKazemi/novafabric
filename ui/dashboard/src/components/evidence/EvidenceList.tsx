@@ -5,6 +5,7 @@ import { downloadEvidenceBundle } from '../../lib/evidenceDownload';
 import type { EvidenceSummary, VerifyResult } from '../../lib/api';
 import { contentBadge, signerBadge } from '../../lib/evidenceVerdict';
 import type { Tab } from '../dashboard/Sidebar';
+import TruncationNotice from '../ui/TruncationNotice';
 import EmptyState from '../ui/EmptyState';
 
 function formatBytes(n: number): string {
@@ -51,15 +52,18 @@ function CheckBadge({ label, ok, title }: { label: string; ok: boolean | null; t
 
 interface Props {
   bundles: EvidenceSummary[];
+  /** Bundles on disk, when the server listed fewer than that. */
+  total?: number | null;
   selectedId: string | null;
   onSelect: (bundleId: string) => void;
   onRefresh: () => void;
   onNavigate?: (tab: Tab) => void;
 }
 
-export default function EvidenceList({ bundles, selectedId, onSelect, onRefresh, onNavigate }: Props) {
+export default function EvidenceList({ bundles, total = null, selectedId, onSelect, onRefresh, onNavigate }: Props) {
   const [verifyResults, setVerifyResults] = useState<Record<string, VerifyResult>>({});
   const [verifying, setVerifying] = useState<Set<string>>(new Set());
+  const [verifyErrors, setVerifyErrors] = useState<Record<string, string>>({});
   const [downloading, setDownloading] = useState<Set<string>>(new Set());
   const [downloadErrors, setDownloadErrors] = useState<Record<string, string>>({});
 
@@ -89,24 +93,17 @@ export default function EvidenceList({ bundles, selectedId, onSelect, onRefresh,
 
   const handleVerify = useCallback(async (bundleId: string) => {
     setVerifying((prev) => new Set(prev).add(bundleId));
+    setVerifyErrors((prev) => {
+      const next = { ...prev };
+      delete next[bundleId];
+      return next;
+    });
     try {
       const result = await api.verifyEvidence(bundleId);
       setVerifyResults((prev) => ({ ...prev, [bundleId]: result }));
     } catch (e) {
-      // Surface error as a failed verify result so the user sees it
-      setVerifyResults((prev) => ({
-        ...prev,
-        [bundleId]: {
-          bundle_id: bundleId,
-          run_id: bundleId,
-          valid: false,
-          signature_ok: false,
-          timestamp_ok: null,
-          log_integrity_ok: null,
-          seal_available: false,
-          errors: [e instanceof Error ? e.message : String(e)],
-        },
-      }));
+      // No verdict came back: say so. It is not an "invalid" bundle.
+      setVerifyErrors((prev) => ({ ...prev, [bundleId]: e instanceof Error ? e.message : String(e) }));
     } finally {
       setVerifying((prev) => {
         const next = new Set(prev);
@@ -269,6 +266,11 @@ export default function EvidenceList({ bundles, selectedId, onSelect, onRefresh,
                           {isVerifying && <span className="sr-only">Verifying</span>}
                         </button>
                       )}
+                      {!result && verifyErrors[b.bundle_id] && (
+                        <span className="block text-[10px] text-[var(--color-status-pending)]">
+                          Not verified: {verifyErrors[b.bundle_id]}
+                        </span>
+                      )}
                       </div>
                     </td>
                     <td
@@ -299,6 +301,12 @@ export default function EvidenceList({ bundles, selectedId, onSelect, onRefresh,
           </table>
         )}
       </div>
+      <TruncationNotice
+        shown={bundles.length}
+        total={total}
+        hasMore={false}
+        hint="Only the newest bundles are listed."
+      />
     </div>
   );
 }
