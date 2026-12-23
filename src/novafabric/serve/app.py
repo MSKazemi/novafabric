@@ -11191,6 +11191,7 @@ def create_app(
     async def eval_run_endpoint(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         """Run a standard eval suite against a capsule — nova eval run."""
         from novafabric.evals._loader import load_eval_suite  # noqa: PLC0415
+        from novafabric.evals._metric_checks import metric_problem  # noqa: PLC0415
         from novafabric.evals._seal import broken_seal_finding, not_passed  # noqa: PLC0415
         from novafabric.evals.exceptions import EvalSuiteError  # noqa: PLC0415
 
@@ -11223,12 +11224,19 @@ def create_app(
             raise HTTPException(
                 status_code=500, detail=client_error_text(exc, where="POST /api/eval/run")
             ) from exc
+        findings = [finding.model_dump()] if finding is not None else []
+        problem = metric_problem(result)
+        if problem is not None:
+            findings.append(
+                {"check": "metrics", "reason": "metric_contradiction", "message": problem}
+            )
+            result = result.model_copy(update={"passed": False})
         if finding is not None:
             result = not_passed(result, finding)
         return {
             "ok": True,
             "result": result.model_dump(mode="json"),
-            "findings": [finding.model_dump()] if finding is not None else [],
+            "findings": findings,
         }
 
     @app.get("/api/policy/list", dependencies=[Depends(verify_token)])

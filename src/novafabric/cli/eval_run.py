@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import math
 import sys
 from importlib.metadata import entry_points
 from pathlib import Path
@@ -13,55 +12,18 @@ from rich.table import Table
 
 from novafabric.cli.eval_compare import eval_compare_cmd
 from novafabric.eval.runner import run_evals
-from novafabric.evals import EvalResult, EvalSuiteError, load_eval_suite
+from novafabric.evals import EvalSuiteError, load_eval_suite
+from novafabric.evals._metric_checks import (
+    inconsistent_metrics,
+    metrics_contradicting_pass,
+    unverifiable_metrics,
+)
 from novafabric.evals._seal import broken_seal_finding, not_passed
 from novafabric.registry.service import AssetNotFoundError
 
 console = Console()
 err_console = Console(stderr=True)
 
-
-def _metrics_contradicting_pass(result: EvalResult) -> list[str]:
-    """Names of the metrics that contradict a passing overall verdict.
-
-    The EvalResult schema defines ``passed`` as true only when every metric passes
-    its threshold, but the verdict and the metrics are both written by the suite
-    adapter (a container suite prints them from inside its image). A result that
-    says ``passed: true`` while a metric says ``passed: false``, or whose value is
-    not a finite number (NaN compares false with every threshold), cannot be read
-    as a pass. Empty when the verdict is FAIL or every metric agrees with it.
-    """
-    if not result.passed:
-        return []
-    return [m.name for m in result.metrics if not m.passed or not math.isfinite(m.value)]
-
-
-def _inconsistent_metrics(result: EvalResult) -> list[str]:
-    """Names of the metrics whose own ``passed`` flag disagrees with their value.
-
-    The schema defines a metric's ``threshold`` as the minimum acceptable value and
-    ``passed`` as ``value >= threshold``; the model has no lower-is-better field.
-    Recomputed only when both numbers are finite: a non-finite value is caught by
-    :func:`_metrics_contradicting_pass`, a non-finite threshold by
-    :func:`_unverifiable_metrics`.
-    """
-    return [
-        m.name
-        for m in result.metrics
-        if math.isfinite(m.value)
-        and math.isfinite(m.threshold)
-        and (m.value >= m.threshold) != m.passed
-    ]
-
-
-def _unverifiable_metrics(result: EvalResult) -> list[str]:
-    """Names of the metrics whose threshold is not a finite number.
-
-    ``threshold`` is required by the schema, so a NaN or infinite one is a malformed
-    metric, not a missing threshold: its ``passed`` flag cannot be checked, and an
-    unchecked flag is never read as a pass.
-    """
-    return [m.name for m in result.metrics if not math.isfinite(m.threshold)]
 
 eval_app = typer.Typer(
     name="eval",
@@ -224,9 +186,9 @@ def eval_run_cmd(
     # gate, and it must not rest on a verdict the result itself disproves.
     # A metric whose flag disagrees with value >= threshold is inconsistent, and an
     # inconsistent result is never a PASS, whichever way the flag points.
-    contradicting = _metrics_contradicting_pass(result)
-    inconsistent = _inconsistent_metrics(result)
-    unverifiable = _unverifiable_metrics(result)
+    contradicting = metrics_contradicting_pass(result)
+    inconsistent = inconsistent_metrics(result)
+    unverifiable = unverifiable_metrics(result)
     passed = result.passed and not contradicting and not inconsistent and not unverifiable
     if finding is not None:
         passed = False
