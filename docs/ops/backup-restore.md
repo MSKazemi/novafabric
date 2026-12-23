@@ -379,7 +379,9 @@ published.
   leaves no truncated set and never overwrites an earlier set at that path.
 - `nova backup verify <set.tar.gz>` — offline integrity check: every member's
   SHA-256 against the manifest plus the DSSE signature when present. Exit 1 on
-  any mismatch, and on an archive that cannot be read at all (truncated,
+  any mismatch, on a set that lists no members, on an archive entry the manifest
+  does not list (an added file, or a second entry under a listed name;
+  directory entries are ignored), and on an archive that cannot be read at all (truncated,
   corrupt, or a manifest that is not UTF-8 JSON). No live deployment, network, or private keys required. Member
   paths, the set id and the profile come from the set and are printed as typed,
   never as terminal markup (this applies to `nova restore` output too). The
