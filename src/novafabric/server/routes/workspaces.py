@@ -19,6 +19,7 @@ from novafabric.server.auth import AuthContext
 from novafabric.server.deps import DbPath
 from novafabric.server.errors import ConflictError, NotFoundError
 from novafabric.server.rbac import Role, require_role
+from novafabric.server.step_up import require_step_up
 
 router = APIRouter(prefix="/workspaces", tags=["workspaces"])
 
@@ -124,7 +125,11 @@ async def delete_workspace(
     return {"ok": True, "id": ws_id}
 
 
-@router.post("/{ws_id}/memberships", status_code=201)
+@router.post(
+    "/{ws_id}/memberships",
+    status_code=201,
+    dependencies=[Depends(require_step_up("role.assign"))],
+)
 async def grant_membership(
     ws_id: str,
     body: MembershipRequest,
@@ -155,7 +160,10 @@ async def grant_membership(
     }
 
 
-@router.delete("/{ws_id}/memberships/{principal}/{role}")
+@router.delete(
+    "/{ws_id}/memberships/{principal}/{role}",
+    dependencies=[Depends(require_step_up("role.revoke"))],
+)
 async def revoke_membership(
     ws_id: str,
     principal: str,

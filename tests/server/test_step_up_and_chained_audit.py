@@ -23,6 +23,7 @@ pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from novafabric.audit import AuditEventType, AuditLog  # noqa: E402
+from novafabric.server import api_keys, workspace_store  # noqa: E402
 from novafabric.server.app import create_app  # noqa: E402
 from novafabric.server.auth import AuthContext, verify_token  # noqa: E402
 from novafabric.server.config import ServerConfig, StepUpConfig  # noqa: E402
@@ -35,9 +36,14 @@ def _client(
     *,
     step_up: StepUpConfig | None = None,
     auth_time: float | None = None,
+    offline_key_path: str | None = None,
 ) -> TestClient:
     monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
-    cfg = ServerConfig(insecure_no_auth=True, db_path=str(tmp_path / "r.db"))
+    cfg = ServerConfig(
+        insecure_no_auth=True,
+        db_path=str(tmp_path / "r.db"),
+        offline_key_path=offline_key_path,
+    )
     if step_up is not None:
         cfg.step_up = step_up
     app = create_app(cfg)
@@ -139,6 +145,92 @@ class TestStepUp:
             "/v0/admin/roles", json={"subject": "u@example.test", "role": "reader"}
         )
         assert resp.status_code == 201
+
+    @pytest.mark.parametrize(("age", "stale"), [(3600, True), (10, False)])
+    def test_workspace_membership_is_a_role_grant_and_revoke(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        audit_path: Path,
+        age: int,
+        stale: bool,
+    ) -> None:
+        """A membership binds a role, so it needs the same fresh auth."""
+        db = tmp_path / "r.db"
+        workspace_store.ensure_default(db_path=db)
+        ws_id = workspace_store.list_workspaces(db_path=db)[0]["id"]
+        workspace_store.add_membership(
+            "kept@example.test", "workspace", ws_id, "reader", "seed", db_path=db
+        )
+        client = _client(
+            tmp_path,
+            monkeypatch,
+            step_up=StepUpConfig(enabled=True, max_age_seconds=300),
+            auth_time=time.time() - age,
+        )
+        url = f"/v0/workspaces/{ws_id}/memberships"
+
+        grant = client.post(url, json={"principal": "u@example.test", "role": "admin"})
+        revoke = client.delete(f"{url}/kept@example.test/reader")
+
+        principals = {
+            m["principal"]
+            for m in workspace_store.list_memberships(
+                scope_type="workspace", scope_id=ws_id, db_path=db
+            )
+        }
+        if stale:
+            for resp in (grant, revoke):
+                assert resp.status_code == 401
+                assert "step_up_required" in resp.text
+            assert principals == {"kept@example.test"}
+        else:
+            assert (grant.status_code, revoke.status_code) == (201, 200)
+            assert principals == {"u@example.test"}
+
+    @pytest.mark.parametrize(
+        ("age", "stale"), [(3600, True), (10, False), (None, False)]
+    )
+    def test_issuing_a_credential_needs_fresh_auth(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        audit_path: Path,
+        age: int | None,
+        stale: bool,
+    ) -> None:
+        """A new credential outlives the session and is itself exempt from step-up.
+
+        ``age=None`` is a caller with no freshness signal (an API key), still exempt.
+        """
+        db = tmp_path / "r.db"
+        _, seeded = api_keys.create_key("ci", ["reader"], actor="seed", db_path=db)
+        client = _client(
+            tmp_path,
+            monkeypatch,
+            step_up=StepUpConfig(enabled=True, max_age_seconds=300),
+            auth_time=None if age is None else time.time() - age,
+            offline_key_path=str(tmp_path / "keys" / "offline.pem"),
+        )
+
+        responses = [
+            client.post("/v0/api-keys", json={"owner": "new", "roles": ["admin"]}),
+            client.post(f"/v0/api-keys/{seeded['key_id']}/rotate"),
+            client.post("/v0/service-accounts", json={"name": "bot"}),
+        ]
+
+        keys = api_keys.list_keys(db_path=db)
+        accounts = workspace_store.list_service_accounts(db_path=db)
+        if stale:
+            for resp in responses:
+                assert resp.status_code == 401
+                assert "step_up_required" in resp.text
+            assert [k["key_id"] for k in keys] == [seeded["key_id"]]
+            assert accounts == []
+        else:
+            assert [r.status_code for r in responses] == [201, 201, 201]
+            assert len(keys) == 3
+            assert len(accounts) == 1
 
     def test_unregistered_action_fails_at_wiring_time(self) -> None:
         with pytest.raises(ValueError, match="destructive-action registry"):

@@ -28,6 +28,7 @@ from novafabric.server.deps import DbPath
 from novafabric.server.errors import BadRequestError, ConflictError, NotFoundError
 from novafabric.server.key_binding import enforce_bound_credential
 from novafabric.server.rbac import Role, require_role
+from novafabric.server.step_up import require_step_up
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +76,11 @@ def _signing_key_path(request: Request) -> Path:
     return signing_key_path(key_path)
 
 
-@router.post("", status_code=201)
+@router.post(
+    "",
+    status_code=201,
+    dependencies=[Depends(require_step_up("role.assign"))],
+)
 async def create_service_account(
     body: CreateServiceAccountRequest,
     request: Request,
