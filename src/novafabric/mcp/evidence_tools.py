@@ -205,8 +205,8 @@ REPLAY_SUPPORT_BASIS: Final[str] = (
     "host's NovaSeal configuration; nothing is executed. no_known_blocker is not a "
     "prediction that a replay would succeed or match. Not checked: the replay policy "
     "gate and --allow-* flags, --environment, --hermetic, --refuse-undeclared, whether "
-    "the program and its dependencies exist on the replay host, and any entry file "
-    "a capsule names"
+    "the program and its dependencies exist on the replay host, any entry file "
+    "a capsule names, and tool-call schema drift"
 )
 #: Largest capsule file ``replay_support`` reads, and most records per call stream.
 #: Past either the answer is ``unknown``, never a guess from part of the file.
@@ -803,9 +803,10 @@ def _replay_modes(directory: Path, seal_invalid: bool) -> dict[str, Any]:
 
     Calls the checks the engine calls, in the engine's order, and writes nothing.
     No message of theirs is returned: they quote the command line and tool names.
+    One check is left out: tool-call schema drift, which evaluates schemas the capsule
+    supplies.
     """
     from novafabric.capture.record_roles import logical_model_calls  # noqa: PLC0415
-    from novafabric.capture.schema_validation import revalidate_tool_calls  # noqa: PLC0415
     from novafabric.replay._contract import (  # noqa: PLC0415
         interceptable_tool_calls,
         not_served_tool_calls,
@@ -849,10 +850,16 @@ def _replay_modes(directory: Path, seal_invalid: bool) -> dict[str, Any]:
     if _response_texts(model_calls) < 2:
         modes["semantic"]["notes"].append("no_score_fewer_than_two_responses")
 
-    drift = revalidate_tool_calls(tool_calls, directory)
+    # A schema the capsule supplies is never evaluated here: a "pattern" in it can
+    # backtrack for hours holding the GIL, which no call timeout can interrupt.
+    drift_unchecked = any(
+        call.get("arguments_schema_ref") or call.get("result_schema_ref") for call in tool_calls
+    )
+    if drift_unchecked:
+        modes["exact"]["notes"].append("schema_drift_not_checked")
     with entry_files_unread():
         for code, _message in exact_findings(
-            env_lock if isinstance(env_lock, dict) else {}, model_calls, drift, manifest
+            env_lock if isinstance(env_lock, dict) else {}, model_calls, None, manifest
         ):
             if not any(b["code"] == code for b in modes["exact"]["blockers"]):
                 block("exact", code)
@@ -917,7 +924,8 @@ def _replay_modes(directory: Path, seal_invalid: bool) -> dict[str, Any]:
             "blocked"
             if mode["blockers"]
             else "unknown"
-            if undecided and name in ("mocked", "exact")
+            if (undecided and name in ("mocked", "exact"))
+            or (drift_unchecked and name == "exact")
             else "no_known_blocker"
         )
         mode["reexecutes_workload"] = name == "mocked" or (

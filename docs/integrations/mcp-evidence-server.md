@@ -167,7 +167,11 @@ engine's messages, which quote the command line and tool names. `no_known_blocke
 replay would succeed or match: the policy gate, `--environment`, `--hermetic`,
 `--refuse-undeclared`, the program and its dependencies are not checked. For an adapter capsule
 whose entry file would have to be compared with its recorded digest, `mocked` and `exact` are
-`unknown`, because the server reads no file a capsule names. Its seal check is `nova replay`'s own,
+`unknown`, because the server reads no file a capsule names. **Tool-call schema drift is not
+checked**: a schema inside a capsule can hold a regular expression that runs for hours, past any
+call timeout, so the server evaluates none. When a tool call declares `arguments_schema_ref` or
+`result_schema_ref`, `exact` carries the note `schema_drift_not_checked` and is `unknown` unless
+something else blocks it; `nova replay --mode exact` does the check. Its seal check is `nova replay`'s own,
 so it reads this host's NovaSeal configuration and log. When a file it needs cannot be read,
 `modes` holds only `status` and `blockers`.
 
