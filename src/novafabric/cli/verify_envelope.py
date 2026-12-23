@@ -33,6 +33,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from rich.console import Console
 
+from novafabric.cli._markup import safe
 from novafabric.evidence.intoto import binds_empty_input, dsse_verify
 from novafabric.evidence.signing import signing_key_id
 
@@ -120,7 +121,7 @@ def verify_envelope_cmd(
         if actual != expected_key_id.lower():
             console.print(
                 "[red]✗ envelope verification FAILED[/red]: key id mismatch: --key is "
-                f"{actual}, expected {expected_key_id.lower()}",
+                f"{safe(actual)}, expected {safe(expected_key_id.lower())}",
                 soft_wrap=True,
             )
             raise typer.Exit(code=1)
@@ -154,6 +155,6 @@ def verify_envelope_cmd(
     )
     if expected_key_id is not None:
         console.print(
-            f"  signer key id matches the expected id {expected_key_id.lower()}",
+            f"  signer key id matches the expected id {safe(expected_key_id.lower())}",
             soft_wrap=True,
         )

@@ -32,6 +32,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
+from novafabric.cli._markup import safe
 from novafabric.eval.experiment import TargetKind
 
 if TYPE_CHECKING:
@@ -82,8 +83,8 @@ def _print_summary(experiment: Experiment) -> None:
         )
     counts = count_items(experiment.runs)  # from the runs, so older records show them too
     console.print(
-        f"  attempted: {counts.attempted}  errored: {counts.errored}  "
-        f"not evaluated: {counts.not_evaluated}  scored: {counts.scored}"
+        f"  attempted: {safe(counts.attempted)}  errored: {safe(counts.errored)}  "
+        f"not evaluated: {safe(counts.not_evaluated)}  scored: {safe(counts.scored)}"
     )
 
 

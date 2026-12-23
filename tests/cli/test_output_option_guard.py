@@ -472,6 +472,9 @@ _CAPSULE_WRITERS: dict[str, tuple[str, ...]] = {
         "capture/finalize.py:_write_seal_files",
         "cli/evidence.py:_anchor_attestation",
         "cli/redact.py:_write_proof",
+        # anchor_capsule refuses a sealed file before it calls these two.
+        "trust/ledger/_chain.py:write_chain",
+        "trust/ledger/_checkpoint.py:write_checkpoint",
     ),
     "writes into the new capsule it has just created": (
         "capsule_migration/_converter.py:_write_migration_edge",
