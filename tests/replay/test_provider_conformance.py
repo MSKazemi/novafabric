@@ -8,8 +8,8 @@ The provider runs in this process (:mod:`_loopback_provider`), so "nothing went 
 what the server saw, not what the replay report says. Every payload is synthetic: passing
 here says nothing about a vendor's production API.
 
-A strict ``xfail`` test is a known gap, kept as a failing case: it starts to fail the run
-as soon as the product is fixed.
+A known gap is kept as a strict ``xfail`` test: it starts to fail the run as soon as the
+product is fixed.
 """
 
 from __future__ import annotations

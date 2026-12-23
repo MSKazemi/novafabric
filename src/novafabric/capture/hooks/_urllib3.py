@@ -553,7 +553,6 @@ def _shadow_body_reads(
         return False  # already shadowed (or patched by someone else): leave it
     ref = weakref.ref(response)
     readers: list[int] = []  # the threads inside a read of this body
-    closed_in_read = False
 
     def _end(exc: BaseException | None = None, *, exhausted: bool = False) -> None:
         try:
@@ -592,10 +591,6 @@ def _shadow_body_reads(
         finally:
             readers.remove(threading.get_ident())
 
-    def _end_if_closed() -> None:
-        if closed_in_read:
-            _end()
-
     def read(*args: Any, **kwargs: Any) -> Any:
         data = _reading(lambda: cls.read(ref(), *args, **kwargs))
         _mode(args, kwargs)
@@ -603,7 +598,6 @@ def _shadow_body_reads(
         amt = _amount(args, kwargs)
         if amt is None or (amt != 0 and not data):
             _end(exhausted=True)
-        _end_if_closed()
         return data
 
     def read1(*args: Any, **kwargs: Any) -> Any:
@@ -612,7 +606,6 @@ def _shadow_body_reads(
         _copy(data)
         if not data and _amount(args, kwargs) != 0:
             _end(exhausted=True)
-        _end_if_closed()
         return data
 
     def read_chunked(*args: Any, **kwargs: Any) -> Iterator[Any]:
@@ -621,7 +614,6 @@ def _shadow_body_reads(
         while (chunk := _reading(lambda: next(chunks, done))) is not done:
             _mode(args, kwargs)
             _copy(chunk)
-            _end_if_closed()
             yield chunk
         _end(exhausted=True)
 
@@ -631,11 +623,8 @@ def _shadow_body_reads(
 
     def close() -> Any:
         # urllib3 closes a response from inside a read that fails, before the
-        # exception reaches the caller: then that read's outcome ends the record.
-        nonlocal closed_in_read
-        if threading.get_ident() in readers:
-            closed_in_read = True
-        else:
+        # exception reaches the caller: that read's outcome ends the record then.
+        if threading.get_ident() not in readers:
             _end()
         return cls.close(ref())
 

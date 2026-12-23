@@ -428,9 +428,26 @@ records. See [Model-call record roles](architecture/run-capsule.md#model-call-re
   endless stream). Before this fix the `requests` hook read `response.content` to size
   the event, which drained a streamed body inside `Session.send`, so `send` returned
   only when the stream ended — never, for an endless one.
-  A registry model call whose response is recorded (generic wire) has its model-call record
+  A call made outside an SDK call whose body is still unread has its model-call record
   written when the workload's read ends instead; its network event is still written at the
-  headers.
+  headers. That is how a broken stream is recorded as one (below).
+- **A stream that breaks part-way is a failed call.** When reading a response body raises,
+  the record says `status: "error"` with an `error` block naming the exception and
+  `io.novafabric.stream_failed: true`, whatever the HTTP status was. This holds for
+  `httpx`/`httpx2`, `requests`, `urllib3` and `aiohttp`, also when the body is not stored.
+  (Ollama and Bedrock records keep their own `error` block and may not carry the marker.)
+  A workload that stops reading early, or cancels its own task, is not a provider error.
+  Not covered:
+  - `urllib.request` calls (only counted) and `http.client` used directly (not seen);
+  - gRPC and websocket clients;
+  - the per-attempt transport records under an OpenAI or Anthropic SDK call: they keep the
+    HTTP status, and the SDK's own record carries the failure;
+  - a body with neither `Content-Length` nor chunked framing, or `urllib3` 1.x without
+    `enforce_content_length`: a cut cannot be told from the end;
+  - a body read around the client library's read methods, and an `aiohttp` response whose
+    reader capture cannot observe (part of it read before capture saw it);
+  - `urllib3` calls that `urllib3` itself retried or redirected inside one `urlopen`: only
+    the attempt that returned the response is marked.
 - **Work before the call is fail-open too.** Deciding whether a request is a model
   call (building its URL, the URL-registry lookup) cannot stop the request: if it
   fails, the request is sent unrecorded and the loss is counted

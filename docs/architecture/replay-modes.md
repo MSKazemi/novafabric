@@ -457,7 +457,8 @@ finalize-time secret scanner redacts them like every other value. They are store
 every capture level, exactly like OpenAI responses; `NOVAFABRIC_CAPTURE_WIRE_RESPONSES=off`
 stores none. Not recorded (the record says why in
 `io.novafabric.response_not_recorded`, and a strict replay refuses it, ADR-0319): a
-request that raised before a response, a streamed body in an encoding capture cannot
+request that raised before a response, a body whose read raised part-way (the record is
+`status: "error"`), a streamed body in an encoding capture cannot
 decode (`gzip`/`deflate` are decompressed, and over `httpx`/`httpx2` `br`/`zstd` are
 decoded with the client library's own decoder; all are served as plain text), a
 body that is not UTF-8 text, a body over 8 MiB or 65 536 chunks.

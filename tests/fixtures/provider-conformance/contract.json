@@ -128,9 +128,9 @@
     {
       "surface": "google-genai SDK, Gemini REST",
       "case": "stream cut part-way: record status",
-      "result": "known-gap",
+      "result": "capture-only",
       "test": "tests/replay/test_provider_conformance.py::test_gemini_a_cut_stream_is_recorded_as_an_error",
-      "note": "recorded status is success although the workload's read raised"
+      "note": "status error with an error block naming the read's exception; no response is stored to serve"
     },
     {
       "surface": "google-genai SDK, Gemini REST",
