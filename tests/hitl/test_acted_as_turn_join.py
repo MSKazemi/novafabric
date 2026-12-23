@@ -181,3 +181,29 @@ def test_acted_as_exits_1_for_a_grant_expired_at_the_turn(tmp_path: Path) -> Non
     state = json.loads(result.stdout)["bindings"][0]["nf084_hop_state"]
     assert state["state"] == "expired_at_turn"
     assert state["expired_at_turn"] is True
+
+
+def _doc_root_expiry(not_after: Any) -> dict[str, Any]:
+    doc = _load(OK_DOC)
+    doc["chain"][0]["not_after"] = not_after
+    return doc
+
+
+def test_expired_parent_grant_is_defective_at_the_turn() -> None:
+    """A hop cannot carry authority its parent no longer holds."""
+    doc = _doc_root_expiry("2026-07-15T10:00:00Z")  # hop 1 is still in date
+    res = resolve_hop(doc, _hop_ref(), principal_ref=ALICE, turn=_turn(_load(P3)))
+    assert res.state == "expired_at_turn"
+    assert res.expired_at_turn is True
+
+
+def test_parent_grant_live_at_the_turn_is_established() -> None:
+    doc = _doc_root_expiry("2026-07-15T10:00:03Z")
+    res = resolve_hop(doc, _hop_ref(), principal_ref=ALICE, turn=_turn(_load(P3)))
+    assert res.state == "established"
+
+
+def test_unreadable_parent_expiry_is_malformed() -> None:
+    doc = _doc_root_expiry("soon")
+    res = resolve_hop(doc, _hop_ref(), principal_ref=ALICE, turn=_turn(_load(P3)))
+    assert res.state == "malformed"

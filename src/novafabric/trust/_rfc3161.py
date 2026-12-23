@@ -373,6 +373,14 @@ def add_rfc3161_timestamp(dsse_bytes: bytes, tsa_url: str) -> bytes:
             status, returns a PKIStatus other than granted/grantedWithMods,
             or returns a nonce that does not match the request nonce.
     """
+    # Imported here: rekor_client imports the novaseal package, which imports this module.
+    from novafabric.promote.rekor_client import tsa_refusal  # noqa: PLC0415
+    from novafabric.trust.novaseal.sigstore_signer import air_gapped  # noqa: PLC0415
+
+    refusal = tsa_refusal(tsa_url)
+    if refusal:
+        raise TimestampError(refusal)
+
     digest = hashlib.sha256(dsse_bytes).digest()
     ts_request, request_nonce = _build_timestamp_request(digest)
 
@@ -384,7 +392,8 @@ def add_rfc3161_timestamp(dsse_bytes: bytes, tsa_url: str) -> bytes:
             content=ts_request,
             headers={"Content-Type": _TSQ_CONTENT_TYPE},
             timeout=_HTTP_TIMEOUT,
-            follow_redirects=True,
+            # A redirect could lead to the host refused above.
+            follow_redirects=not air_gapped(),
         )
     except httpx.TransportError as exc:
         raise TimestampError(f"TSA unreachable at {shown!r}: {exc}") from exc

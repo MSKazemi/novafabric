@@ -71,7 +71,9 @@ capsule = outcome.capsule                             # unchanged if outcome.rec
 
 `content=` is hashed on the spot and discarded. The `record_*` functions never raise into your
 workload: a record whose `turn_ref` does not resolve to a turn in `facets.conversation`, or that is
-malformed, is simply not attached, and `outcome.reason` says why. At most one decision-context
+malformed, is simply not attached, and `outcome.reason` says why. An override on a human turn is
+also refused when `overrider` is not that turn's author, and `override list` flags a stored one
+(`overrider_is_turn_author: false`; `null` on an agent or system turn, where it is not checked). At most one decision-context
 receipt is kept per turn; several overrides or rationales may share a turn.
 
 ## Checking (fail-closed)
@@ -80,7 +82,7 @@ receipt is kept per turn; several overrides or rationales may share a turn.
 nova hitl thread show    --capsule <dir|run-id>             # turns in order, pseudonymous authors
 nova hitl context show   --capsule <dir|run-id> --turn t2   # what the human saw + root re-check
 nova hitl context verify --capsule <dir|run-id>             # 0 ok · 1 defective · 2 nothing to check
-nova hitl override list  --capsule <dir|run-id>
+nova hitl override list  --capsule <dir|run-id>             # 1 on a dangling or misattributed override
 nova hitl rationale show --capsule <dir|run-id> --turn t1
 ```
 
@@ -143,8 +145,8 @@ document says its verifier recorded — `established`, or `broken` with its `bro
 that hop's granter or the chain root's granter (`user:did:…` in the document matches
 `human:did:…`); otherwise the state is `principal_mismatch` and the command exits 1. The hop is
 also checked against the turn it is bound to: a `grantee` that is not the turn's author is
-`grantee_mismatch`, and a turn later than the hop's `not_after` is `expired_at_turn` (the grant
-had lapsed when it was exercised). Both exit 1 and are named in `--json` (`grantee_is_turn_author`,
+`grantee_mismatch`, and a turn later than the `not_after` of the hop, or of any hop above it,
+is `expired_at_turn` (the grant had lapsed when it was exercised). Both exit 1 and are named in `--json` (`grantee_is_turn_author`,
 `expired_at_turn`; `null` when not checked). It does not re-verify the chain: `established` is labelled "as recorded by the NF-084 document, not
 re-verified".
 

@@ -5714,7 +5714,9 @@ malformed entry, unreadable capsule; `2` nothing to check. The table output prin
 `shown_before_decision=` and `decider_is_turn_author=` on each receipt line
 (`unchecked` where the JSON has `null`). `context show` /
 `rationale show` exit `1` when the turn does not resolve, nothing is recorded for it, or
-a stored record is defective. `override list` exits `1` on a dangling `turn_ref` or a
+a stored record is defective. `override list` exits `1` on a dangling `turn_ref`, an
+`overrider` that did not author the human turn at `turn_ref` (JSON:
+`overrider_is_turn_author: false`; `null` for an agent/system turn) or a
 malformed entry, `0` for an empty list. `thread show` exits `1` on a broken
 `parent_turn_id` or a repeated turn id, and `0` (saying so) when there is no conversation
 facet. In every view (P3 `handoff list`, `acted-as` and `nova consent verify` included) a
@@ -5763,7 +5765,7 @@ document, not re-verified" (`reverified: false` in `--json`). The binding's `pri
 must match the hop's `granter` or the chain root's `granter` (NFKC + case-fold; `user:` in
 the document equals `human:`), else the state is `principal_mismatch`. The hop is joined to
 the bound turn: a `grantee` other than the turn's author is `grantee_mismatch`, and a turn
-`at` later than the hop's `not_after` is `expired_at_turn` (`--json`:
+`at` later than the `not_after` of the hop or of any hop above it is `expired_at_turn` (`--json`:
 `grantee_is_turn_author`, `expired_at_turn`, `null` when not checked; an unparsable
 `not_after` is `malformed`). It never re-verifies the chain. `--delegation` is capped at
 4 MiB. Exits `0` only when the turn resolves, has a binding, and every bound hop is
@@ -13417,6 +13419,9 @@ nova policy capture-level get
 **Status: experimental.** Validate a level and print the variable to export. It **persists nothing** —
 there is no policy store, and the level comes only from the environment of the process that captures,
 read once as each run starts. An unknown level exits `1`.
+At run time an unknown non-empty `NOVA_CAPTURE_LEVEL` (spelling and case are exact) captures as
+`standard`, and the Sigstore and Rekor calls that `air_gapped` guards are refused, a private Rekor
+included. Unset or empty means `standard`.
 
 ```bash
 nova policy capture-level set --level forensic
@@ -13435,7 +13440,7 @@ Valid levels: `minimal`, `standard` (default), `forensic`, `air_gapped`.
 | `minimal` | Same behaviour as `standard`. | **Planned:** a metadata-only capture with no model IDs or tool names. The field allowlist exists in `policies/capture_level.py` but no capture path applies it. |
 | `standard` | Adapter, tool-hook and record-façade paths keep digests, not payloads. OTLP trace ingest on `nova serve` keeps span structure and keyed digests and withholds message content. | **Planned:** redacted model-call content. Wire-level model-call capture (`model-calls.jsonl`) stores full prompts and responses at this level, as at every level. |
 | `forensic` | Adapter, tool-hook and record-façade paths also keep payloads (tool arguments and results, state dicts, document text), which mocked replay of those calls needs. OTLP trace ingest also stores message content. Anthropic SDK capture also stores reply blocks other than `text` and `tool_use`, including `thinking` text and signatures (**experimental**; read when the run starts). `aiohttp` model-call response bodies are stored, so mocked replay can serve them (**experimental**). | — |
-| `air_gapped` | Same as `forensic`, except that Anthropic `thinking` and other reply blocks are not stored (type and count only), nor are `aiohttp` response bodies. No connection to the public Sigstore services: Sigstore signing is refused, verification uses only a cached trust root, and Rekor publishing works only for a private Rekor named in `NOVA_REKOR_URL`. | **Planned:** blocking other external network calls. Nothing else is blocked today. |
+| `air_gapped` | Same as `forensic`, except that Anthropic `thinking` and other reply blocks are not stored (type and count only), nor are `aiohttp` response bodies. No connection to the public Sigstore services: Sigstore signing is refused, their timestamp authority is not asked, verification uses only a cached trust root, and Rekor publishing works only for a private Rekor named in `NOVA_REKOR_URL`. | **Planned:** blocking other external network calls. Nothing else is blocked today ([what still reaches the network](ops/air-gapped-install.md#what-air_gapped-does-and-does-not-block)). |
 
 The level does **not** reduce what `nova capture` records from model calls: at every level a default
 capture stores the full request messages and response text in `model-calls.jsonl` (over `aiohttp`, the request

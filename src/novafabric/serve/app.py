@@ -7437,6 +7437,7 @@ def create_app(
         from novafabric.trust.novaseal.sigstore_signer import (  # noqa: PLC0415
             TrustRootUnavailableError,
             air_gapped,
+            air_gapped_reason,
             fetch_trust_root,
             has_cached_trust_root,
         )
@@ -7485,8 +7486,8 @@ def create_app(
                     raise HTTPException(
                         status_code=503,
                         detail="Not verified: trust root unavailable, so the signature was "
-                        "not judged. There is no cached one, and this server fetches none "
-                        "(NOVA_CAPTURE_LEVEL=air_gapped).",
+                        "not judged. There is no cached one, and this server fetches none: "
+                        f"{air_gapped_reason()}.",
                     )
                 if sigstore_fetching is None or sigstore_fetching.done():
                     sigstore_fetching = loop.run_in_executor(sigstore_fetchers, fetch_trust_root)
