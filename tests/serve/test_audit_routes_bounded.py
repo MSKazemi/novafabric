@@ -158,3 +158,23 @@ def test_bundle_within_the_limit_carries_the_files(tmp_path: Path) -> None:
     raw = base64.b64decode(response.json()["content_base64"])
     with zipfile.ZipFile(io.BytesIO(raw)) as zf:
         assert "capsules/run-a/outputs/big.txt" in zf.namelist()
+
+
+def test_a_limit_other_than_bytes_does_not_hide_evidence(tmp_path: Path) -> None:
+    """An unset byte limit is no limit, not ``sys.maxsize`` given to a read."""
+    _run(tmp_path, events=_event(decision="deny"))
+
+    def scores(client: TestClient) -> dict[str, Any]:
+        response = client.get("/api/compliance/audit/coverage", headers=AUTH)
+        assert response.status_code == 200, response.text
+        body: dict[str, Any] = response.json()
+        body.pop("report_id", None)
+        body.pop("generated_at", None)
+        return body
+
+    with _client(tmp_path, loopback_bind=True) as client:
+        unlimited = scores(client)
+    with _client(tmp_path, loopback_bind=True, max_diff_calls=1000) as client:
+        assert scores(client) == unlimited
+        bundle = client.post("/api/compliance/audit/bundle", headers=AUTH, json={})
+    assert bundle.status_code == 200, bundle.text

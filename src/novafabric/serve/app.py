@@ -1615,6 +1615,14 @@ def create_app(
         except (OSError, CapsuleEntryError):
             return
 
+    def _byte_limit(bounds: tuple[int, int, int, int, int] | None) -> int | None:
+        """The byte limit of *bounds*, ``None`` when bytes are not limited.
+
+        ``read_bounds`` fills an unset limit with ``sys.maxsize``, which a read of
+        one byte more than the limit cannot take.
+        """
+        return None if bounds is None or bounds[1] == sys.maxsize else bounds[1]
+
     def _audit_scan(engine_args: dict[str, Any], request: Request) -> AuditReport:
         """One compliance audit, each record held to the request's byte limit (ADR-0339)."""
         from novafabric.compliance.audit.engine import (  # noqa: PLC0415
@@ -1623,9 +1631,7 @@ def create_app(
         )
 
         bounds = read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
-        engine = AuditEngine(
-            **engine_args, max_record_bytes=None if bounds is None else bounds[1]
-        )
+        engine = AuditEngine(**engine_args, max_record_bytes=_byte_limit(bounds))
         try:
             return engine.scan()
         except AuditRecordTooLargeError as exc:
@@ -10141,7 +10147,7 @@ def create_app(
             # The bundle is built and sent from memory, with every file it carries.
             bounds = read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
             evidence = collect_evidence(
-                capsule_dir, report, max_bytes=None if bounds is None else bounds[1]
+                capsule_dir, report, max_bytes=_byte_limit(bounds)
             )
         except AuditBundleTooLargeError as exc:
             detail = audit_bundle_too_large_detail(exc.limit, exc.found)
