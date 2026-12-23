@@ -32,6 +32,16 @@ _ANTHROPIC_TO_CANONICAL = {
     "refusal": "content_filter",
 }
 
+#: Cohere v2 chat ``finish_reason`` -> schema enum.
+_COHERE_TO_CANONICAL = {
+    "COMPLETE": "stop",
+    "STOP_SEQUENCE": "stop",
+    "MAX_TOKENS": "length",
+    "TOOL_CALL": "tool_calls",
+    "ERROR": "error",
+    "TIMEOUT": "error",
+}
+
 CANONICAL_FINISH_REASONS = frozenset(
     {"stop", "length", "content_filter", "tool_calls", "error"}
 )
@@ -51,6 +61,8 @@ def canonical_finish_reason(provider: str, raw: Any) -> str | None:
         if value in CANONICAL_FINISH_REASONS:
             return value
         return _ANTHROPIC_TO_CANONICAL.get(value, "stop")
+    if provider == "cohere":
+        return _COHERE_TO_CANONICAL.get(value)  # unknown: not invented
     # OpenAI's vocabulary is where the enum comes from; the legacy
     # ``function_call`` reason is the pre-tools spelling of ``tool_calls``.
     if value == "function_call":

@@ -852,6 +852,11 @@ covers the providers below out of the box:
 | `bedrock-runtime-fips.<region>.amazonaws.com`, `bedrock-mantle.<region>.api.aws` | `aws.bedrock` |
 | `api.mistral.ai` | `mistral` |
 | `api.replicate.com` | `replicate` |
+| `api.groq.com` | `groq` |
+| `openrouter.ai`, `eu.openrouter.ai` | `openrouter` |
+| `api.perplexity.ai` | `perplexity` |
+| `<resource>.openai.azure.com` | `azure.ai.openai` |
+| `<resource>.services.ai.azure.com` | `azure.ai.inference` |
 | `bedrock-runtime.` | `aws.bedrock` (all regions) |
 | `bedrock.` | `aws.bedrock` (control plane) |
 | `localhost:11434` | `ollama` |

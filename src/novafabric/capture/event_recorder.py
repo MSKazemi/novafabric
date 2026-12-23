@@ -67,11 +67,7 @@ _AI_API_HOSTS: tuple[str, ...] = (
     "bedrock.",
     "generativelanguage.googleapis.com",
     "api.deepmind.com",
-    "api.groq.com",
-    "openrouter.ai",
-    "api.perplexity.ai",
     "inference.azure.com",
-    "services.ai.azure.com",
     "localhost:11434",
     "127.0.0.1:11434",
 )
@@ -86,6 +82,16 @@ _AI_API_ANCHORED: tuple[re.Pattern[str], ...] = (
     ),
     # Vertex AI, global and regional (the Gemini API host is a substring entry above).
     re.compile(r"^https://([a-z0-9-]+-)?aiplatform\.googleapis\.com(:443)?/", re.IGNORECASE),
+    *(
+        re.compile(rf"^https?://(?:[^/?#@]*@)?{host}\.?(:443)?(/|\?|$)", re.IGNORECASE)
+        for host in (
+            r"api\.groq\.com",
+            r"(eu\.)?openrouter\.ai",
+            r"api\.perplexity\.ai",
+            r"[a-z0-9][a-z0-9-]*\.openai\.azure\.com",
+            r"[a-z0-9][a-z0-9-]*\.services\.ai\.azure\.com",
+        )
+    ),
     # The six providers the URL registry anchors (278070566): the host itself, not a
     # look-alike that merely contains it. Same rule as the registry entries.
     re.compile(

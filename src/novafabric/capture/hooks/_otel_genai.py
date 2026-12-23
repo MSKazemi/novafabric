@@ -22,8 +22,8 @@ values.
 
 Body shapes supported today (all OpenAI-compatible — Anthropic
 Messages API, OpenAI Chat Completions, Mistral, Together, Cohere via
-OpenAI-compatible endpoint, etc.). Per-provider body adapters for
-non-OpenAI shapes (Bedrock-Cohere, Bedrock-Titan, Bedrock-Llama,
+OpenAI-compatible endpoint, etc.), plus ``p``/``k`` of Cohere's native v2 chat.
+Per-provider body adapters for non-OpenAI shapes (Bedrock-Cohere, Bedrock-Titan, Bedrock-Llama,
 native Vertex, native watsonx) are queued as v0.6 sub-track C-3.3b.
 """
 from __future__ import annotations
@@ -225,6 +225,15 @@ def extract_request_attributes(
     max_output = body.get("max_output_tokens")
     if responses and isinstance(max_output, int) and not isinstance(max_output, bool):
         attrs["gen_ai.request.max_tokens"] = max_output
+
+    # Cohere's native v2 chat API calls top_p ``p`` and top_k ``k``.
+    if gen_ai_system == "cohere":
+        for body_key, attr_name, expected_type in (
+            ("p", "gen_ai.request.top_p", (int, float)),
+            ("k", "gen_ai.request.top_k", int),
+        ):
+            if isinstance(body.get(body_key), expected_type):
+                attrs[attr_name] = body[body_key]
 
     stops = _extract_stop_sequences(body)
     if stops is not None:

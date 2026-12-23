@@ -1,8 +1,9 @@
 """Model, token usage and finish reason of a recorded wire reply (ADR-0324 L3, experimental).
 
-Three response shapes are read, by their own markers and never by host: Anthropic Messages
+Four response shapes are read, by their own markers and never by host: Anthropic Messages
 (``type: "message"`` / ``message_start``), OpenAI Chat Completions
-(``object: "chat.completion"`` / ``"chat.completion.chunk"``) and Gemini
+(``object: "chat.completion"`` / ``"chat.completion.chunk"``), Cohere v2 chat (an assistant
+``message`` beside ``finish_reason`` and ``usage`` / ``message-end``) and Gemini
 ``generateContent`` (``modelVersion`` / ``usageMetadata``; finish reasons are not mapped),
 each buffered or as SSE; a Gemini stream may also be one JSON array.
 
@@ -25,6 +26,7 @@ from novafabric.capture.hooks._finish_reason import (
 from novafabric.capture.hooks._hf_identity import note_reported_model
 from novafabric.cost.usage_types import (
     usage_from_anthropic,
+    usage_from_cohere,
     usage_from_gemini,
     usage_from_openai,
 )
@@ -93,6 +95,9 @@ def _decode_message(body: dict[str, Any]) -> _Decoded | None:
         choices = body.get("choices")
         reasons = [_dict(c).get("finish_reason") for c in choices or []]
         return "openai", body.get("model"), _dict(body.get("usage")), _all_delivered(reasons)
+    message, reason = body.get("message"), body.get("finish_reason")
+    if isinstance(reason, str) and _dict(message).get("role") == "assistant" and "usage" in body:
+        return "cohere", None, _dict(body["usage"]), [reason]
     if _is_gemini(body):
         return _decode_gemini([body])
     return None
@@ -124,9 +129,16 @@ def _decode_stream(text: str) -> _Decoded | None:
             for choice in event.get("choices") or []:
                 index = _dict(choice).get("index", 0)
                 choices[index] = _dict(choice).get("finish_reason") or choices.get(index)
+        elif kind == "message-start":  # Cohere v2 spells its events with a hyphen
+            provider = "cohere"
+        elif kind == "message-end":
+            provider = "cohere"
+            delta = _dict(event.get("delta"))
+            usage = _dict(delta.get("usage"))
+            stop_reason = delta.get("finish_reason")
         elif _is_gemini(event):
             gemini.append(event)
-    if provider == "anthropic":
+    if provider in ("anthropic", "cohere"):
         return provider, model, usage, [stop_reason] if stop_reason else []
     if provider == "openai":
         reasons = _all_delivered([choices[i] for i in sorted(choices)])
@@ -156,8 +168,10 @@ def apply_usage(record: dict[str, Any], chunks: list[str]) -> None:
         if isinstance(model, str) and model:
             record["gen_ai.response.model"] = model
             note_reported_model(record, model)  # a Hugging Face record's identity block only
-        read = {"anthropic": usage_from_anthropic, "gemini": usage_from_gemini}.get(
-            provider, usage_from_openai)
+        read = {
+            "anthropic": usage_from_anthropic, "cohere": usage_from_cohere,
+            "gemini": usage_from_gemini,
+        }.get(provider, usage_from_openai)
         block = read(usage)
         reasons = [canonical_finish_reason(provider, r) for r in raw if isinstance(r, str)]
         finish = [r for r in reasons if r in CANONICAL_FINISH_REASONS]
