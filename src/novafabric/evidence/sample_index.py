@@ -34,7 +34,7 @@ from novafabric.evidence.bundle_verify import (
 from novafabric.evidence.intoto import INTOTO_STATEMENT_TYPE, dsse_sign, dsse_verify
 from novafabric.evidence.signing import verify_with_pem
 
-PREDICATE_SAMPLE_INDEX = "https://novafabric.io/audit-sample-index/v0"
+PREDICATE_SAMPLE_INDEX = "https://novafabric.ai/audit-sample-index/v0"
 #: Order the population by sha256(seed NUL run_id) and take the first N.
 ALGORITHM = "sha256-rank-v1"
 _CONTROL_ID = re.compile(r"[A-F]\d{3}(\.\d+)?")

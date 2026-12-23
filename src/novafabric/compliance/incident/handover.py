@@ -31,7 +31,7 @@ from novafabric.evidence.bundle_verify import (
 )
 from novafabric.evidence.intoto import INTOTO_STATEMENT_TYPE, dsse_sign
 
-PREDICATE_HANDOVER = "https://novafabric.io/incident-handover/v0"
+PREDICATE_HANDOVER = "https://novafabric.ai/incident-handover/v0"
 
 #: Signed with the statement, so the limits travel with the claim.
 DOES_NOT_PROVE = (

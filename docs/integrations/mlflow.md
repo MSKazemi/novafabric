@@ -335,7 +335,7 @@ print(check_score_receipt(receipt, tracking_uri="http://127.0.0.1:5000").state)
 ## Importing MLflow traces over OTLP
 
 **Status: experimental.** Not tested against a running MLflow. What follows comes from the
-MLflow 3.19.0 source and from tests on payloads written by hand to that mapping.
+MLflow 3.19.0 source and from tests on payloads written by hand to that mapping, not recorded.
 
 `nova serve` accepts OTLP traces at `/api/otlp/v1/traces`, and imports only spans that carry
 `gen_ai.*` attributes. MLflow writes `mlflow.*` attributes unless you ask for the GenAI ones:
