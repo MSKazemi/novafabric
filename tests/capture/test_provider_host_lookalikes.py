@@ -25,7 +25,9 @@ _REGISTRY = _url_registry.load_url_registry(_override_path=_VENDORED)
 EXACT_HOST_CALLS = [
     ("https://api.openai.com/v1/chat/completions", "openai"),
     ("https://api.anthropic.com/v1/messages", "anthropic"),
+    ("https://api.cohere.com/v2/chat", "cohere"),
     ("https://api.cohere.ai/v1/chat", "cohere"),
+    ("https://api.together.ai/v1/chat/completions", "together"),
     ("https://api.together.xyz/v1/chat/completions", "together"),
     ("https://api.mistral.ai/v1/chat/completions", "mistral"),
     ("https://api.replicate.com/v1/predictions", "replicate"),
@@ -47,7 +49,9 @@ LOOKALIKE_URLS = [
 ANCHORED_HOSTS = [
     "api.openai.com",
     "api.anthropic.com",
+    "api.cohere.com",
     "api.cohere.ai",
+    "api.together.ai",
     "api.together.xyz",
     "api.mistral.ai",
     "api.replicate.com",

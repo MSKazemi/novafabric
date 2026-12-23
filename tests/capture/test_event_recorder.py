@@ -304,7 +304,9 @@ def test_thread_safety_network_events(tmp_path: Path) -> None:
 @pytest.mark.parametrize("url,expected", [
     ("https://api.openai.com/v1/chat/completions", True),
     ("https://api.anthropic.com/v1/messages", True),
+    ("https://api.cohere.com/v2/chat", True),
     ("https://api.cohere.ai/v1/generate", True),
+    ("https://api.together.ai/v1/chat/completions", True),
     ("https://api.together.xyz/inference", True),
     ("https://api.mistral.ai/v1/chat", True),
     ("https://api.replicate.com/v1/predictions", True),

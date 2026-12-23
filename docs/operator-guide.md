@@ -839,8 +839,8 @@ covers the providers below out of the box:
 |---------------|---------------|
 | `api.openai.com` | `openai` |
 | `api.anthropic.com` | `anthropic` |
-| `api.cohere.ai` | `cohere` |
-| `api.together.xyz` | `together` |
+| `api.cohere.com`, `api.cohere.ai` | `cohere` |
+| `api.together.ai`, `api.together.xyz` | `together` |
 | `api.mistral.ai` | `mistral` |
 | `api.replicate.com` | `replicate` |
 | `bedrock-runtime.` | `aws.bedrock` (all regions) |

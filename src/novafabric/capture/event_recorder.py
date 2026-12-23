@@ -90,8 +90,8 @@ _AI_API_ANCHORED: tuple[re.Pattern[str], ...] = (
     # look-alike that merely contains it. Same rule as the registry entries.
     re.compile(r"^https?://(?:[^/?#@]*@)?api\.openai\.com\.?(:443)?(/|\?|$)", re.IGNORECASE),
     re.compile(r"^https?://(?:[^/?#@]*@)?api\.anthropic\.com\.?(:443)?(/|\?|$)", re.IGNORECASE),
-    re.compile(r"^https?://(?:[^/?#@]*@)?api\.cohere\.ai\.?(:443)?(/|\?|$)", re.IGNORECASE),
-    re.compile(r"^https?://(?:[^/?#@]*@)?api\.together\.xyz\.?(:443)?(/|\?|$)", re.IGNORECASE),
+    re.compile(r"^https?://(?:[^/?#@]*@)?api\.cohere\.(com|ai)\.?(:443)?(/|\?|$)", re.IGNORECASE),
+    re.compile(r"^https?://(?:[^/?#@]*@)?api\.together\.(ai|xyz)\.?(:443)?(/|\?|$)", re.IGNORECASE),
     re.compile(r"^https?://(?:[^/?#@]*@)?api\.mistral\.ai\.?(:443)?(/|\?|$)", re.IGNORECASE),
     re.compile(r"^https?://(?:[^/?#@]*@)?api\.replicate\.com\.?(:443)?(/|\?|$)", re.IGNORECASE),
 )

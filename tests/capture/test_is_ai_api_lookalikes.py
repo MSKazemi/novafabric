@@ -21,7 +21,9 @@ _REGISTRY = _url_registry.load_url_registry(_override_path=_VENDORED)
 SIX_HOSTS = [
     "api.openai.com",
     "api.anthropic.com",
+    "api.cohere.com",
     "api.cohere.ai",
+    "api.together.ai",
     "api.together.xyz",
     "api.mistral.ai",
     "api.replicate.com",
@@ -30,7 +32,9 @@ SIX_HOSTS = [
 EXACT = [
     "https://api.openai.com/v1/chat/completions",
     "https://api.anthropic.com/v1/messages",
+    "https://api.cohere.com/v2/chat",
     "https://api.cohere.ai/v1/chat",
+    "https://api.together.ai/v1/chat/completions",
     "https://api.together.xyz/v1/chat/completions",
     "https://api.mistral.ai/v1/chat/completions",
     "https://api.replicate.com/v1/predictions",

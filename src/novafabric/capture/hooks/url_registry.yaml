@@ -23,11 +23,11 @@ patterns:
     gen_ai_system: "anthropic"
     transport: "http"
     notes: "Anthropic Messages API."
-  - match: '^https?://(?:[^/?#@]*@)?api\.cohere\.ai\.?(:443)?(/|\?|$)'
+  - match: '^https?://(?:[^/?#@]*@)?api\.cohere\.(com|ai)\.?(:443)?(/|\?|$)'
     match_kind: regex
     gen_ai_system: "cohere"
     transport: "http"
-  - match: '^https?://(?:[^/?#@]*@)?api\.together\.xyz\.?(:443)?(/|\?|$)'
+  - match: '^https?://(?:[^/?#@]*@)?api\.together\.(ai|xyz)\.?(:443)?(/|\?|$)'
     match_kind: regex
     gen_ai_system: "together"
     transport: "http"
