@@ -9,7 +9,7 @@ Run it as::
 
 An MCP client (an IDE assistant, an agent host) starts this process and talks
 newline-delimited JSON-RPC 2.0 over its stdin/stdout, the MCP stdio transport.
-It offers five tools, all implemented in :mod:`novafabric.mcp.evidence_tools`:
+It offers six tools, all implemented in :mod:`novafabric.mcp.evidence_tools`:
 
 * ``list_capsules`` — the capsules directly under the scope directories, paged;
 * ``get_capsule_summary`` — allowlisted manifest fields of one capsule;
@@ -18,7 +18,9 @@ It offers five tools, all implemented in :mod:`novafabric.mcp.evidence_tools`:
 * ``get_capsule_lineage`` — one capsule's own lineage edges (structural fields
   only, paged) and its run links; the registry lineage store is not read;
 * ``verify_capsule`` — offline seal verification of one capsule, from the
-  capsule alone.
+  capsule alone;
+* ``verify_bundle`` — offline verification of one Evidence Bundle ``.zip`` in a
+  scope directory.
 
 This is **not** ``nova mcp-proxy`` (a recording proxy between a client and
 another MCP server) and it is not advertised by the SEP-1649 Server Card that
@@ -88,6 +90,7 @@ from dataclasses import dataclass, field
 from typing import Any, BinaryIO, Final
 
 from novafabric.mcp.evidence_tools import (
+    BUNDLE_VERIFICATION_LEVEL,
     VERIFICATION_LEVEL,
     EvidenceScope,
     EvidenceToolError,
@@ -303,6 +306,29 @@ TOOLS: Final[list[dict[str, Any]]] = [
         },
         "annotations": _READ_ONLY,
     },
+    {
+        "name": "verify_bundle",
+        "title": "Verify one Evidence Bundle offline",
+        "description": (
+            "Verify one Evidence Bundle .zip that sits directly in a scope directory. "
+            "Scope of the check: " + BUNDLE_VERIFICATION_LEVEL + ". valid is true only "
+            "when every check passed; with signer_trust unanchored it shows the bundle "
+            "is consistent, not who made it."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "bundle": {
+                    "type": "string",
+                    "description": "File name of the .zip, one path segment.",
+                },
+                "root": _CAPSULE_ARGS["root"],
+            },
+            "required": ["bundle"],
+            "additionalProperties": False,
+        },
+        "annotations": _READ_ONLY,
+    },
 ]
 
 _TOOL_ARGS: Final[dict[str, frozenset[str]]] = {
@@ -311,13 +337,15 @@ _TOOL_ARGS: Final[dict[str, frozenset[str]]] = {
     "diff_capsules": frozenset({"capsule_a", "capsule_b", "root_a", "root_b"}),
     "get_capsule_lineage": frozenset({"capsule", "root", "cursor", "limit"}),
     "verify_capsule": frozenset({"capsule", "root"}),
+    "verify_bundle": frozenset({"bundle", "root"}),
 }
 
 _INSTRUCTIONS: Final[str] = (
     "Read-only access to NovaFabric Run Capsules in the directories the operator "
     "allowed. 'root' is the index of a scope directory in the order the operator "
     "gave them. No tool returns prompt or response content. A summary is not a "
-    "verification; only verify_capsule with valid=true says the seal checked out."
+    "verification; only verify_capsule with valid=true says the seal checked out, "
+    "and only verify_bundle speaks for an Evidence Bundle."
 )
 
 
@@ -620,6 +648,10 @@ class EvidenceServer:
                     arguments.get("root"),
                     arguments.get("cursor"),
                     arguments.get("limit"),
+                )
+            elif name == "verify_bundle":
+                outcome.payload = self._scope.verify_bundle(
+                    arguments.get("bundle"), arguments.get("root")
                 )
             else:
                 outcome.payload = self._scope.verify_capsule(

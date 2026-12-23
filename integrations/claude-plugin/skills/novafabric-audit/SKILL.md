@@ -12,9 +12,9 @@ result fields may still change.
 
 ## Tools you may use
 
-Use only these five read-only MCP tools (NovaFabric v0.110.0 has the first three listed in
+Use only these six read-only MCP tools (NovaFabric v0.110.0 has these three listed in
 `tools/list`: `list_capsules`, `get_capsule_summary` and `verify_capsule`; v0.111.0 adds
-`diff_capsules` and `get_capsule_lineage`; use only the tools
+`diff_capsules` and `get_capsule_lineage`; `verify_bundle` is newer still; use only the tools
 the server actually lists). If the server is not registered, say so and offer
 the setup in the `novafabric-instrument` skill (step 8); do not register it unasked.
 Claude Code names them `mcp__<server name>__<tool>`, for example
@@ -27,6 +27,7 @@ Claude Code names them `mcp__<server name>__<tool>`, for example
 | `diff_capsules` | `capsule_a`, `capsule_b`, `root_a`, `root_b` | compare two manifests' claims (fields, evidence file names, digest changes); verifies no seal |
 | `get_capsule_lineage` | `capsule`, `root`, `cursor`, `limit` | read the capsule's own lineage edges and run links (structure only); verifies no seal |
 | `verify_capsule` | `capsule`, `root` | check the seal offline; only `valid: true` means it checked out |
+| `verify_bundle` | `bundle`, `root` | check one Evidence Bundle `.zip` in a scope directory offline; without an operator trust list, `valid: true` does not show who signed it |
 
 `capsule` is the directory name exactly as `list_capsules` returned it. Without the MCP
 server, the CLI equivalents are `nova validate <capsule-dir>` and `nova verify <capsule-dir>`:

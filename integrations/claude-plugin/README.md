@@ -91,7 +91,8 @@ clone, so a plugin file that exists only in a working tree fails CI rather than 
 
 **Experimental, read-only.** `novafabric-audit` and `novafabric-debug` answer from the
 evidence server's tools `list_capsules`, `get_capsule_summary`, `diff_capsules`,
-`get_capsule_lineage` and `verify_capsule` (a server older than v0.111.0 lacks the last two;
+`get_capsule_lineage`, `verify_capsule` and `verify_bundle` (a server older than v0.111.0 lacks
+`diff_capsules` and `get_capsule_lineage`, and `verify_bundle` is newer still;
 the skills use only the tools the server lists). They need that server registered, which
 the skills offer but never do unasked; the CLI fallback is `nova validate` and `nova verify`,
 which change no capsule but may send events or a seal-failure alert you have configured.
@@ -113,7 +114,7 @@ which change no capsule but may send events or a seal-failure alert you have con
   two examples above with the server's own results (`tests/docs/test_claude_plugin_audit_skills.py`,
   `tests/mcp_evidence_server/test_plugin_skill_examples.py`). The same two test files also
   passed on 2026-12-18 against novafabric 0.113.0 installed from PyPI, and Claude Code called that
-  package's five tools ([client guide](../../docs/integrations/mcp-client-setup.md#claude-code)).
+  package's tools ([client guide](../../docs/integrations/mcp-client-setup.md#claude-code)).
   Whether the skills
   trigger was tried once; see below.
 

@@ -132,7 +132,9 @@ No tool presents evidence as better than it is:
 
 **Two tools and one option are new in v0.111.0.** v0.110.0 has three tools: `list_capsules`, `get_capsule_summary` and `verify_capsule`. `diff_capsules`, `get_capsule_lineage` and `--call-timeout` first ship in v0.111.0.
 
-All five tools are declared `readOnlyHint: true`, `destructiveHint: false`,
+`verify_bundle` is new after v0.122.0. The server now has six tools.
+
+All six tools are declared `readOnlyHint: true`, `destructiveHint: false`,
 `idempotentHint: true`, `openWorldHint: false`, and accept no arguments other than the ones listed.
 
 | Tool | Arguments | Returns |
@@ -142,10 +144,19 @@ All five tools are declared `readOnlyHint: true`, `destructiveHint: false`,
 | `diff_capsules` | `capsule_a`, `capsule_b`, `root_a` and `root_b` (both optional) | What the two manifests claim, compared. `fields` holds `same` (field names), `different` (both values and `display_identical`), `only_a`, `only_b` and `not_compared` (field names), for the same allowlist the summary uses. `evidence_files` holds `only_a`, `only_b` and `digest_differs` (each `{names, count, truncated}`), `same_count`, and `recorded`: `present`, `absent` or `unusable` for each side. Also `a` and `b` (`root`, `capsule`, `manifest_source`, `sealed`, `capture_incomplete`, `capture_tampered` and, for a removed seal, `tampered`), `basis`, and `signature_checked`, always `false`. |
 | `get_capsule_lineage` | `capsule`, `root` (optional), `cursor` (optional), `limit` (1–200, default 50) | One page of the edges in the capsule's own `lineage.jsonl` (`edges`, and `count`, the number on this page), with only structural fields: `edge_id`, `edge_type`, `direction`, `created_at`, `confidence`, `schema_version`, `capsule_run_id`, `emitter` (`name`, `version`), `source` and `target` (`kind`, `run_id`, `asset_ref`) and `evidence_refs`. Also `withheld_edge_fields` (`{names, count, truncated}`), `skipped_lines`, `next_cursor`, `run_links` (`parent_run_id`, `replay_of_run_id`, `replay_mode`, `session_id` from the manifest), `withheld_run_links`, `lineage_file` (`present`, `absent` or `unusable`), `basis`, `manifest_source`, `sealed`, `seal_check`, `capture_incomplete`, `capture_tampered`, `tampered` for a removed seal, and `signature_checked`, always `false`. |
 | `verify_capsule` | `capsule`, `root` (optional) | `valid`, `sealed`, `signature_ok`, `capsule_binding_ok`, `capsule_id_ok`, `timestamp_ok`, `timestamp_trust`, `log_inclusion`, `identity_trust`, `unanchored_claims`, `errors`, `verification_level`, which says what was checked, `not_covered_by_seal`, `completeness`, `capture_incomplete`, `capture_tampered` and, for a removed seal, `tampered`. |
+| `verify_bundle` | `bundle`, `root` (optional) | `valid`, `signer_trust` (`anchored`, `untrusted`, `unanchored` or `none`), `signer_fingerprints`, `run_ids` (runs a verified statement signs), `signature_ok`, `manifest_hash_ok`, `artifacts_ok`, `complete` (no listed artifact is missing), `no_extras`, `subjects_ok`, `attestations_verified`, `members_signed`, `unsigned_members` (`{names, count, truncated}`), `seal_notes`, `timestamp_ok`, `errors`, `errors_truncated`, `verification_level`, and `completeness`, always `not_checked`. |
 
 `capsule` is the capsule's directory name exactly as `list_capsules` returns it. `root` is the
 index of a `--scope` directory in the order you gave them. You need `root` only when two scope
 directories hold a capsule of the same name.
+
+`bundle` is the file name of an Evidence Bundle (`nova export-evidence`) that sits directly in a
+scope directory: one path segment ending in `.zip`, never a link. The check is the one
+`nova verify <bundle>.zip` runs, offline. If an operator trust list is configured
+(`NOVAFABRIC_EVIDENCE_TRUSTED_KEYS`, or `evidence-trusted-keys.pem` under `NOVAFABRIC_HOME`), the
+server reads it, although it is outside the scope, and a bundle signed by another key is not valid.
+Without one, `valid: true` shows that the bundle is consistent, not who made it. No TSA trust chain
+is checked. Files over 1 GiB are refused.
 
 A sealed capsule's summary is read from the signed payload in `.seal/manifest.dsse`, not from
 `capsule.yaml`, so an edited `capsule.yaml` cannot change it, and it is returned only when the
@@ -247,7 +258,8 @@ reasons in `errors`.
   string `"[value omitted: too large to summarize]"`, never cut part-way.
 - **Read only.** The server does not open any file for writing or start a subprocess. The one
   thing it reads outside the scope is this host's configured NovaSeal log, opened read-only and
-  only for a capsule with no `.seal/` (see `tampered`, above); it opens no other database. It uses
+  only for a capsule with no `.seal/` (see `tampered`, above); it opens no other database.
+  `verify_bundle` also reads the operator's evidence trust list, if one is configured. It uses
   the network only if that log is configured as Postgres (experimental). A test runs it as a
   process and checks that the scope directory and an isolated `HOME` are unchanged afterwards.
 
@@ -266,11 +278,14 @@ A tool call the server refuses returns a normal result with `isError: true` and
 
 | `code` | Meaning |
 |---|---|
-| `invalid_argument` | An argument has the wrong type or range, is unknown, or a `capsule` is not one path segment. |
-| `outside_scope` | The capsule entry is a symbolic link or resolves outside its scope directory. |
+| `invalid_argument` | An argument has the wrong type or range, is unknown, a `capsule` is not one path segment, or a `bundle` is not a `.zip` file name. |
+| `outside_scope` | The capsule entry or bundle file is a symbolic link or resolves outside its scope directory. |
 | `capsule_not_found` | No capsule directory of that name in scope. |
 | `ambiguous_capsule` | More than one scope directory holds that name. Pass `root`. |
 | `capsule_unreadable` | The signed manifest's signature does not verify, or the manifest is present but unusable: a link, a special file such as a FIFO, over 16 MiB, not valid UTF-8, JSON or YAML, nested too deeply to parse, or not a mapping. |
+| `bundle_not_found` | No file of that bundle name in scope. |
+| `ambiguous_bundle` | More than one scope directory holds that bundle name. Pass `root`. |
+| `bundle_unreadable` | The bundle is not a regular file, not a usable ZIP bundle or too large, or the configured trust list cannot be used. |
 | `response_too_large` | The result would exceed 512 KiB. Ask for a smaller page. |
 | `internal_error` | The tool failed. The exception type is in the result. Its type and code location are on the server's stderr. |
 | `timeout` | The call did not finish within `--call-timeout` seconds. Its result is discarded, never sent late. The tool name and the limit are on the server's stderr. |

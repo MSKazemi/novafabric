@@ -13,7 +13,7 @@ result fields may still change. For a plain "is it intact" question use `novafab
 ## Tools you may use
 
 Only the read-only tools `list_capsules`, `get_capsule_summary`, `diff_capsules`,
-`get_capsule_lineage` and `verify_capsule` of the `novafabric-evidence` MCP server (Claude Code names them
+`get_capsule_lineage`, `verify_capsule` and `verify_bundle` of the `novafabric-evidence` MCP server (Claude Code names them
 `mcp__novafabric-evidence__<tool>`), or the CLI `nova validate <capsule-dir>` and
 `nova verify <capsule-dir>`: they do not change the capsule, but they can send events NovaFabric is configured to send:
 `nova validate` emits `capsule.validated` when `NOVA_EVENTS_*` is set, and a failed `nova verify`
@@ -38,6 +38,9 @@ in the `tool-calls.jsonl` of an unsealed capsule, which changes the evidence.
    | `capsule_not_found` | no directory of that name in scope | `list_capsules`, copy the name exactly |
    | `ambiguous_capsule` | two scope directories hold that name | pass `root` |
    | `capsule_unreadable` | the manifest is a link, special file, too large, or not valid | tell the user; do not guess its content |
+   | `bundle_not_found` | no `.zip` of that name in scope (from `verify_bundle`) | check the file name with the user |
+   | `ambiguous_bundle` | two scope directories hold that bundle name | pass `root` |
+   | `bundle_unreadable` | the file or the trust list cannot be used | tell the user; do not unpack it |
    | `outside_scope` | the name resolves outside the scope directories (a symbolic link, or a path) | tell the user; do not follow it |
    | `invalid_argument` | an argument has the wrong type, form or range | fix the call; pass the name exactly as listed |
    | `response_too_large` | the result exceeded the server's size limit | ask the user; do not work around it by reading files |

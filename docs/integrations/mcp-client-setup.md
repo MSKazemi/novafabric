@@ -123,7 +123,7 @@ allowed, over three synthetic sealed capsules, one of them edited after sealing.
 `evidence file modified after sealing: trace.jsonl`. Unlike the other checks on this page, a model
 takes part here, so the tool results went to its provider. Not exercised by this run: a server
 registered with `claude mcp add`, an interactive session and its permission prompts, and the
-Claude Code plugin's skills.
+Claude Code plugin's skills, and `verify_bundle`, which did not exist then.
 
 Two details that matter:
 
@@ -205,7 +205,7 @@ also `2026-07-28`, which has no handshake. See
 This is the client used for the "MCP Python SDK 1.30.0" rows above. The SDK is not a NovaFabric
 dependency; install the 1.x line wherever you run the client, with `pip install "mcp>=1.30,<2"`.
 SDK 2.x renamed the result attributes (`protocol_version`, `structured_content`), so this script
-fails on it. It calls all five tools:
+fails on it. It calls all six tools; the third argument is an Evidence Bundle file name in the scope:
 
 ```python
 import asyncio
@@ -215,7 +215,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 
-async def main(python: str, scope: str) -> None:
+async def main(python: str, scope: str, bundle: str) -> None:
     server = StdioServerParameters(
         command=python, args=["-m", "novafabric.mcp.evidence_server", "--scope", scope]
     )
@@ -239,21 +239,25 @@ async def main(python: str, scope: str) -> None:
                 print("different fields", sorted(diff.structuredContent["fields"]["different"]))
             lineage = await session.call_tool("get_capsule_lineage", {"capsule": names[0]})
             print("lineage edges", lineage.structuredContent["count"])
+            checked = await session.call_tool("verify_bundle", {"bundle": bundle})
+            print("bundle valid =", checked.structuredContent["valid"],
+                  checked.structuredContent["signer_trust"])
 
 
-asyncio.run(main(sys.argv[1], sys.argv[2]))
+asyncio.run(main(*sys.argv[1:4]))
 ```
 
-Run it as `python client.py /abs/path/to/venv/bin/python /abs/path/to/capsules`. On two sealed
-capsules it printed (2026-12-18, SDK 1.30.0; capsule names are new ULIDs on every run):
+Run it as `python client.py /abs/path/to/venv/bin/python /abs/path/to/capsules run.zip`. On two sealed
+capsules and one bundle it printed (2026-12-23, SDK 1.30.0, source checkout; capsule names are new ULIDs on every run):
 
 ```text
 protocol 2025-11-25
-tools ['list_capsules', 'get_capsule_summary', 'diff_capsules', 'get_capsule_lineage', 'verify_capsule']
-01MA3CRMCM8VFX77KX1EGWJ25H success valid = True
-01MA3CRRFJ3DJ9VT23M6SSZ3BP success valid = True
-different fields ['created_at', 'duration_ms', 'finished_at', 'run_id']
+tools ['list_capsules', 'get_capsule_summary', 'diff_capsules', 'get_capsule_lineage', 'verify_capsule', 'verify_bundle']
+01MAHSXXS7N9DEJ039310K65HK success valid = True
+01MAHSXXS7N9DEJ039310K65HM success valid = True
+different fields ['run_id']
 lineage edges 0
+bundle valid = True unanchored
 ```
 
 `diff_capsules` takes `capsule_a` and `capsule_b`, not `capsule`: a call with the wrong names comes
@@ -263,7 +267,7 @@ back as `isError: true`.
 
 **Two tools and one option are new in v0.111.0.** v0.110.0 has three tools: `list_capsules`, `get_capsule_summary` and `verify_capsule`. `diff_capsules`, `get_capsule_lineage` and `--call-timeout` first ship in v0.111.0.
 
-From v0.111.0 it exposes five tools, each annotated `readOnlyHint: true`, `destructiveHint: false`,
+It exposes six tools (`verify_bundle` is new after v0.122.0), each annotated `readOnlyHint: true`, `destructiveHint: false`,
 `idempotentHint: true` and `openWorldHint: false`:
 
 | Tool | Gives the client |
@@ -273,13 +277,15 @@ From v0.111.0 it exposes five tools, each annotated `readOnlyHint: true`, `destr
 | `diff_capsules` | What two capsules' manifests claim, compared: summary fields that are the same, different or on one side only, and evidence files only on one side or with a different digest (by name; no digest value). It does not check either seal. |
 | `get_capsule_lineage` | The lineage edges recorded inside one capsule, structural fields only (ids, edge type, direction, endpoint kind, run id, asset reference), and the manifest's parent, replay and session links. Free-form blocks, registry locations, and values not of their field's form (paths, URLs, sentences) are withheld and named. It does not read the registry lineage store and does not verify the seal. |
 | `verify_capsule` | An offline seal check of one capsule, with each check's result and the reasons for a failure. |
+| `verify_bundle` | An offline check of one Evidence Bundle `.zip` that sits directly in a scope directory, as `nova verify` does it, with who the signer is trusted as. |
 
 It never:
 
 - returns prompts, responses, tool arguments or tool results, with or without an option;
 - returns the command line, working directory, host name, git details, inputs, outputs or
   extension blocks (it names them in `withheld_fields`);
-- reads outside the scope directories, follows a symbolic link to a capsule, or accepts a `capsule`
+- reads capsules or bundles outside the scope directories (the only other reads are this host's
+  NovaSeal log and evidence trust list), follows a symbolic link to one, or accepts a `capsule`
   value that is more than one path segment;
 - writes a file, starts a subprocess, opens a database or uses the network;
 - offers MCP resources, prompts or sampling.

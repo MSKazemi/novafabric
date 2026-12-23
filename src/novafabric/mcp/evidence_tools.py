@@ -1,6 +1,6 @@
 """Read-only evidence lookups over an explicit capsule-directory scope (issue #244).
 
-**Experimental.** These are the five tools the stdio MCP evidence server
+**Experimental.** These are the six tools the stdio MCP evidence server
 (:mod:`novafabric.mcp.evidence_server`) exposes. They are plain functions over an
 :class:`EvidenceScope`, with no protocol code in them, so the safety rules can
 be tested without a client.
@@ -17,12 +17,15 @@ The rules every tool follows:
   must resolve directly inside the scope directory
   (:func:`novafabric._safe_path.safe_child`). Files inside the capsule are read
   only through :mod:`novafabric._capsule_fs`, which never follows a link.
+* **A bundle = one ``.zip`` file directly in a scope directory**, named by its
+  file name under the same one-segment rule and opened without following a link.
 * **Read only.** Nothing here opens a file for writing or runs a subprocess.
   Verification is :func:`novafabric.trust.novaseal.capsule_verify.verify_capsule`
   with no NovaSeal profile: the capsule alone, the same check ``nova verify`` runs
   on a machine without ``novaseal.yaml``. The one read outside the scope is the
   host's configured NovaSeal log, opened read-only and only for a capsule with no
-  ``.seal``: without it a deleted seal would read as never made. No other database
+  ``.seal``: without it a deleted seal would read as never made. ``verify_bundle``
+  also reads the operator's evidence trust list, if one is configured. No other database
   is opened, and the network is used only if that log is configured as Postgres.
 * **No content.** No tool returns prompt, response, tool-argument or tool-result
   content. The summary returns an allowlist of manifest fields
@@ -58,13 +61,15 @@ import stat
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, BinaryIO, Final
 
 from novafabric._bounded_yaml import YamlLimitError
 from novafabric._capsule_fs import (
     CapsuleEntryError,
+    CapsuleLinkError,
     is_capsule_regular_file,
     iter_capsule_dirs,
+    open_capsule_file,
     read_capsule_file,
 )
 from novafabric._capsule_incomplete import (
@@ -90,6 +95,7 @@ from novafabric._safe_path import (
 )
 
 __all__ = [
+    "BUNDLE_VERIFICATION_LEVEL",
     "ERROR_CODES",
     "MAX_SCOPE_ROOTS",
     "SUMMARY_FIELDS",
@@ -171,6 +177,21 @@ VERIFICATION_LEVEL: Final[str] = (
     "from one never made"
 )
 
+#: What ``verify_bundle`` checks, stated in every bundle result.
+BUNDLE_VERIFICATION_LEVEL: Final[str] = (
+    "offline, from the bundle alone, as nova verify checks a bundle: artifact digests, "
+    "manifest hash, DSSE signatures and signed subjects, and the RFC 3161 token's hash "
+    "if present; no TSA chain is checked; signers are checked against the operator's "
+    "evidence trust list only when one is configured (see signer_trust)"
+)
+#: Largest bundle file ``verify_bundle`` opens (the verifier's inflation bound too).
+MAX_BUNDLE_BYTES: Final[int] = 1024 * 1024 * 1024
+#: ``(records, bytes, values, depth, manifest bytes)`` a capsule copy inside a bundle
+#: may hold in a file the verifier parses whole.
+_BUNDLE_PARSE_LIMITS: Final[tuple[int, int, int, int, int]] = (
+    1_000_000, 64 * 1024 * 1024, 2_000_000, 100, 16 * 1024 * 1024
+)
+
 #: What ``diff_capsules`` compares, stated in every diff result.
 DIFF_BASIS: Final[str] = (
     "what the two manifests claim: the summary fields and the evidence file digests; "
@@ -249,6 +270,9 @@ OUTSIDE_SCOPE: Final[str] = "outside_scope"
 CAPSULE_NOT_FOUND: Final[str] = "capsule_not_found"
 AMBIGUOUS_CAPSULE: Final[str] = "ambiguous_capsule"
 CAPSULE_UNREADABLE: Final[str] = "capsule_unreadable"
+BUNDLE_NOT_FOUND: Final[str] = "bundle_not_found"
+AMBIGUOUS_BUNDLE: Final[str] = "ambiguous_bundle"
+BUNDLE_UNREADABLE: Final[str] = "bundle_unreadable"
 
 #: Every ``EvidenceToolError.code`` (the server adds ``response_too_large`` and
 #: ``internal_error``).
@@ -258,6 +282,9 @@ ERROR_CODES: Final[tuple[str, ...]] = (
     CAPSULE_NOT_FOUND,
     AMBIGUOUS_CAPSULE,
     CAPSULE_UNREADABLE,
+    BUNDLE_NOT_FOUND,
+    AMBIGUOUS_BUNDLE,
+    BUNDLE_UNREADABLE,
 )
 
 _OPERATION: Final[str] = "the MCP evidence server"
@@ -1210,6 +1237,86 @@ class EvidenceScope:
                 "unanchored_claims": _bounded(report.strict_claims()),
                 # First line only: a parser error goes on to quote the file it
                 # could not parse, which can hold the command line or the host.
+                "errors": [str(e).split("\n", 1)[0] for e in errors[:MAX_ERRORS]],
+                "errors_truncated": len(errors) > MAX_ERRORS,
+            }
+        )
+
+    def _open_bundle(self, bundle: object, root: object) -> tuple[int, str, BinaryIO]:
+        """The ``(scope index, file name, handle)`` of the bundle named *bundle*."""
+        if not (
+            isinstance(bundle, str)
+            and is_safe_path_segment(bundle)
+            and bundle.endswith(".zip")
+        ):
+            raise EvidenceToolError(
+                INVALID_ARGUMENT, "bundle must be the name of a .zip file directly in scope"
+            )
+        found = [i for i in self._root_indices(root) if os.path.lexists(self.roots[i] / bundle)]
+        if not found:
+            raise EvidenceToolError(BUNDLE_NOT_FOUND, f"no bundle named {bundle!r} in scope")
+        if len(found) > 1:
+            raise EvidenceToolError(
+                AMBIGUOUS_BUNDLE, f"bundle {bundle!r} exists in scopes {found}; pass root"
+            )
+        try:
+            handle = open_capsule_file(self.roots[found[0]], bundle, operation=_OPERATION)
+        except CapsuleLinkError:
+            raise EvidenceToolError(
+                OUTSIDE_SCOPE, f"bundle {bundle!r} is a symbolic link; it is not followed"
+            ) from None
+        except (CapsuleEntryError, OSError):
+            raise EvidenceToolError(
+                BUNDLE_UNREADABLE, f"bundle {bundle!r} is not a readable regular file"
+            ) from None
+        return found[0], bundle, handle
+
+    def verify_bundle(self, bundle: object, root: object = None) -> dict[str, Any]:
+        """Verify one Evidence Bundle offline, with the ``nova verify`` recipe. Fails closed."""
+        from novafabric.diff._engine import ReadLimits  # noqa: PLC0415
+        from novafabric.serve.evidence_verify import (  # noqa: PLC0415
+            evidence_trust_anchors,
+            verify_bundle_handle,
+        )
+
+        index, name, handle = self._open_bundle(bundle, root)
+        with handle:
+            if os.fstat(handle.fileno()).st_size > MAX_BUNDLE_BYTES:
+                raise EvidenceToolError(
+                    BUNDLE_UNREADABLE, f"the bundle is larger than {MAX_BUNDLE_BYTES} bytes"
+                )
+            try:
+                anchors = evidence_trust_anchors()
+            except Exception:  # noqa: BLE001 - a broken anchor is never "no anchor"
+                raise EvidenceToolError(
+                    BUNDLE_UNREADABLE, "the operator's evidence trust list cannot be used"
+                ) from None
+            try:
+                check = verify_bundle_handle(
+                    handle,
+                    trusted_public_pems=anchors,
+                    tsa_chain_check=lambda _token, _data: None,
+                    proof_limits=ReadLimits(*_BUNDLE_PARSE_LIMITS),
+                )
+            except Exception as exc:  # noqa: BLE001 - hostile input: type only, no content
+                raise EvidenceToolError(
+                    BUNDLE_UNREADABLE,
+                    f"the bundle cannot be verified ({type(exc).__name__})",
+                ) from None
+        report = check.fields()
+        unsigned = _name_list(sorted(report.pop("unsigned_members")))
+        errors = [*check.outcome.problems(), *check.timestamp_errors]
+        return self._clean(
+            {
+                "root": index,
+                "bundle": name,
+                "verification_level": BUNDLE_VERIFICATION_LEVEL,
+                "valid": check.ok,
+                # Signed records can be whole while the capture was not.
+                "completeness": "not_checked",
+                **{key: _bounded(value) for key, value in report.items()},
+                "unsigned_members": unsigned,
+                # First line only: a parser error goes on to quote the file.
                 "errors": [str(e).split("\n", 1)[0] for e in errors[:MAX_ERRORS]],
                 "errors_truncated": len(errors) > MAX_ERRORS,
             }
