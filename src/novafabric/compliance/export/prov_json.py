@@ -21,8 +21,9 @@ directory, using **two** sources:
    produced. That is already a complete PROV triple (an ``activity``, the
    ``entity`` it produced, and ``wasGeneratedBy`` linking them), so it is always
    emitted.
-2. ``lineage.jsonl`` — *cross-capsule* edges, mapped to ``wasDerivedFrom`` /
-   ``used`` / ``wasGeneratedBy``.
+2. ``lineage.jsonl`` — the run's lineage edges: ``consumed`` is ``used``,
+   ``produced_by`` is ``wasGeneratedBy``, and ``replayed_from``, ``derived_from``
+   and ``depends_on`` are ``wasDerivedFrom`` with the source derived from the target.
 
 Source 2 alone is not sufficient, and relying on it was a defect. ``lineage.jsonl``
 is empty for any run that is not downstream of another run — the single most common
@@ -35,12 +36,14 @@ No external PROV library is required — the JSON is hand-crafted per the spec.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
 
 from novafabric._capsule_fs import read_required_capsule_member
 from novafabric.compliance.export._seal_guard import sealed_export
+from novafabric.lineage._types import node_ref_from_edge_dict
 
 # Namespace prefix used for all NovaFabric identifiers
 _NF_PREFIX = "nf"
@@ -54,11 +57,16 @@ _PROV_URI = "http://www.w3.org/ns/prov#"
 _EDGE_TYPE_TO_PROV: dict[str, str] = {
     "derived": "wasDerivedFrom",
     "used": "used",
+    "consumed": "used",
     "generated": "wasGeneratedBy",
+    "produced_by": "wasGeneratedBy",
     "influenced": "wasInfluencedBy",
     # Default fallback
     "": "wasDerivedFrom",
 }
+
+# In these lineage edge types the *source* is the one derived from the target.
+_SOURCE_IS_DERIVED = frozenset({"replayed_from", "derived_from", "depends_on"})
 
 
 def _prov_id(prefix: str, local: str) -> str:
@@ -87,6 +95,13 @@ def _node_id(value: object) -> str | None:
         return value or None
     if isinstance(value, dict):
         kind = value.get("kind")
+        # The whole identity the lineage store uses: an artifact's run and path,
+        # an asset's registry. Less than that merged different nodes into one.
+        if (kind == "artifact" and value.get("artifact_ref")) or (
+            kind == "asset" and value.get("asset_ref")
+        ):
+            ref = node_ref_from_edge_dict(value)
+            return ref if kind == "artifact" else f"asset:{ref}"
         for key in ("run_id", "asset_ref", "id", "ref", "name", "uri"):
             ident = value.get(key)
             if ident:
@@ -208,7 +223,9 @@ def export_prov_json(capsule_dir: Path) -> dict[str, Any]:
         return doc
 
     edges = []
-    for line in capsule_text.splitlines():
+    # "\n" only: the writer keeps U+2028 raw inside a string, and str.splitlines
+    # would cut the record there.
+    for line in capsule_text.split("\n"):
         line = line.strip()
         if line:
             try:
@@ -222,6 +239,14 @@ def export_prov_json(capsule_dir: Path) -> dict[str, Any]:
         return doc
 
     relation_counters: dict[str, int] = {}
+    named: dict[str, str] = {}
+
+    def entity_id(node: str) -> str:
+        """The PROV id of *node*; two nodes never share one."""
+        safe = _sanitize_id(node)
+        if named.setdefault(safe, node) != node:
+            safe = f"{safe}_{hashlib.sha256(node.encode()).hexdigest()[:12]}"
+        return _prov_id(_NF_PREFIX, safe)
 
     for edge in edges:
         # Extract node IDs from common lineage edge schemas
@@ -244,19 +269,6 @@ def export_prov_json(capsule_dir: Path) -> dict[str, Any]:
         )
         edge_type: str = edge.get("edge_type") or edge.get("type") or ""
         timestamp: str | None = edge.get("timestamp") or edge.get("created_at")
-
-        # Register entities
-        if from_id:
-            safe = _sanitize_id(from_id)
-            eid = _prov_id(_NF_PREFIX, safe)
-            if eid not in doc["entity"]:
-                doc["entity"][eid] = {"prov:type": _prov_id(_NF_PREFIX, "Capsule")}
-
-        if to_id:
-            safe = _sanitize_id(to_id)
-            eid = _prov_id(_NF_PREFIX, safe)
-            if eid not in doc["entity"]:
-                doc["entity"][eid] = {"prov:type": _prov_id(_NF_PREFIX, "Capsule")}
 
         # Register activity from run_id
         if run_id:
@@ -281,10 +293,30 @@ def export_prov_json(capsule_dir: Path) -> dict[str, Any]:
         relation_counters[relation_key] = relation_counters.get(relation_key, 0) + 1
         rid = _prov_id(_NF_PREFIX, f"{relation_key}_{relation_counters[relation_key]}")
 
-        from_eid = _prov_id(_NF_PREFIX, _sanitize_id(from_id))
-        to_eid = _prov_id(_NF_PREFIX, _sanitize_id(to_id))
+        # A captured edge names its run at one end; that end is an activity.
+        source, target = edge.get("source"), edge.get("target")
+        run_end = {"consumed": source, "produced_by": target}.get(edge_type)
+        if isinstance(run_end, dict) and run_end.get("run_id"):
+            aid = _prov_id(_NF_PREFIX, _sanitize_id(str(run_end["run_id"])))
+            doc["activity"].setdefault(aid, {"prov:type": _prov_id(_NF_PREFIX, "Run")})
+            eid = entity_id(to_id if edge_type == "consumed" else from_id)
+            doc["entity"].setdefault(eid, {"prov:type": _prov_id(_NF_PREFIX, "Capsule")})
+            if edge_type == "consumed":
+                doc["used"][rid] = {"prov:activity": aid, "prov:entity": eid}
+            else:
+                doc["wasGeneratedBy"][rid] = {"prov:entity": eid, "prov:activity": aid}
+            continue
 
-        if prov_relation == "wasGeneratedBy":
+        from_eid, to_eid = entity_id(from_id), entity_id(to_id)
+        for eid in (from_eid, to_eid):
+            doc["entity"].setdefault(eid, {"prov:type": _prov_id(_NF_PREFIX, "Capsule")})
+
+        if edge_type in _SOURCE_IS_DERIVED:
+            doc["wasDerivedFrom"][rid] = {
+                "prov:generatedEntity": from_eid,
+                "prov:usedEntity": to_eid,
+            }
+        elif prov_relation == "wasGeneratedBy":
             # wasGeneratedBy: entity was generated by activity
             doc["wasGeneratedBy"][rid] = {
                 "prov:entity": to_eid,
