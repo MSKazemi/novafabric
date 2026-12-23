@@ -8060,7 +8060,8 @@ when the audit check is skipped, and must also fit the policy.
 **Promotion dossier (experimental, Python only — there is no `nova` command).**
 `novafabric.promote.dossier.build_dossier(candidate_dir, baseline_dir, policy_store=…,
 bundle_store=…)` gathers, for a person to read, the seal verification of both capsules, the
-`nova diff` counts and the approver these five checks accepted. Everything absent or unverified
+`nova diff` counts and the approver these five checks accepted. Nothing is compared when a capsule
+is missing or fails verification (`diff.status` is `not_compared`). Everything absent or unverified
 is listed in `gaps`; `not_assessed` names what it does not look at (evaluation results, lineage,
 risk policy). It gives no pass/fail verdict, approves nothing and writes nothing.
 

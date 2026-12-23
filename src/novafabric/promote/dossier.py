@@ -104,10 +104,16 @@ def build_dossier(
         diff = DiffEvidence("not_compared", message="no baseline")
     else:
         baseline_evidence = _capsule(baseline, "baseline", ca_bundle, tsa_ca_bundle, gaps)
-        diff = _diff(baseline, candidate, gaps)
         verdicts = (candidate_evidence.verification, baseline_evidence.verification)
-        if verdicts != ("verified", "verified"):
-            gaps.append("diff: it compares content that is not verified on both sides")
+        if {"missing", "failed"} & set(verdicts):
+            # A diff of an absent capsule is empty, which reads as "nothing changed".
+            message = "a capsule is missing or failed verification, so nothing was compared"
+            gaps.append(f"diff: {message}")
+            diff = DiffEvidence("not_compared", message=message)
+        else:
+            diff = _diff(baseline, candidate, gaps)
+            if verdicts != ("verified", "verified"):
+                gaps.append("diff: it compares content that is not verified on both sides")
     approval = _approval(
         candidate, candidate_evidence.run_id, policy_store, bundle_store, trust, gaps
     )

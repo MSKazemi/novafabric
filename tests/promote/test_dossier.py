@@ -32,7 +32,7 @@ TRUST = PromoteTrust((), insecure_self_signed=True)
 def _sealed(tmp_path: Path, run_id: str, model: str) -> Path:
     capsule = tmp_path / run_id
     capsule.mkdir()
-    (capsule / "model-calls.jsonl").write_text(json.dumps({"model": model}) + "\n")
+    (capsule / "model-calls.jsonl").write_text(json.dumps({"gen_ai.request.model": model}) + "\n")
     manifest: dict[str, Any] = {
         "run_id": run_id,
         "status": "success",
@@ -124,6 +124,11 @@ def test_missing_and_tampered_evidence_is_listed_and_nothing_passes(tmp_path: Pa
     assert dossier.diff.status == "not_compared"
     assert any(gap.startswith("candidate: failed") for gap in dossier.gaps)
     assert any(gap.startswith("baseline: none") for gap in dossier.gaps)
+
+    baseline = _sealed(tmp_path, "run-base", "m1")
+    against = build_dossier(candidate, baseline, trust=TRUST)
+    assert against.diff.status == "not_compared" and against.diff.summary == {}
+    assert any(gap.startswith("diff: a capsule is missing or failed") for gap in against.gaps)
 
     absent = build_dossier(tmp_path / "nowhere", tmp_path / "also-nowhere")
     assert absent.candidate.verification == "missing"
