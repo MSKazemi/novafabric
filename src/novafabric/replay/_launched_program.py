@@ -13,6 +13,10 @@ The rule is deliberately narrow: a wrapper that only ``exec``\\ s Python (``env`
 wrapper did before it was not observed. The one exception is the exact ``sh``
 trampoline that pip and uv write as a console script, which does nothing else.
 Reads at most the first bytes of the file it resolves; runs nothing.
+
+The command comes from a capsule. Where the replayed command may read only part of
+the host (a server's sandbox), ``readable`` names that part and no file outside it
+is looked into, so the answer says nothing about one.
 """
 
 from __future__ import annotations
@@ -55,14 +59,40 @@ class LaunchedProgram:
     problem: str | None
 
 
-def _is_python_binary(path: str) -> bool:
+def _within(path: str, roots: Sequence[Path]) -> str | None:
+    """*path* resolved, if it is inside *roots* both as named and as resolved. A
+    name outside them is not looked up at all."""
+    resolved = os.path.abspath(path)
+    for again in (False, True):
+        if again:
+            resolved = os.path.realpath(resolved)
+        if not any(
+            resolved == root or resolved.startswith(root.rstrip(os.sep) + os.sep)
+            for r in roots
+            for root in (os.path.abspath(r), os.path.realpath(r))
+        ):
+            return None
+    return resolved
+
+
+def _is_python_binary(path: str, readable: Sequence[Path] | None) -> bool:
+    if readable is not None:
+        inside = _within(path, readable)
+        if inside is None:
+            return False
+        path = inside
     real = os.path.realpath(path)
     if not _PYTHON_NAME.fullmatch(os.path.basename(real)):
         return False
-    return _header(real).startswith(_BINARY_MAGIC)
+    return _header(real, readable).startswith(_BINARY_MAGIC)
 
 
-def _header(path: str) -> bytes:
+def _header(path: str, readable: Sequence[Path] | None) -> bytes:
+    if readable is not None:
+        inside = _within(path, readable)
+        if inside is None:
+            return b""
+        path = inside
     try:
         if not os.path.isfile(path):
             return b""
@@ -114,12 +144,17 @@ def _trampoline_interpreter(header: bytes) -> str | None:
 
 
 def launched_program_problem(
-    command: Sequence[str], *, cwd: Path, path: str | None
+    command: Sequence[str],
+    *,
+    cwd: Path,
+    path: str | None,
+    readable: Sequence[Path] | None = None,
 ) -> str | None:
     """``None`` when *command* starts an observable Python interpreter, else why not.
 
     *cwd* and *path* are the working directory and ``PATH`` the replay launches it
-    with. The answer names no argument of the command (one may carry a secret).
+    with; *readable*, when set, is all of the host that may be looked into. The
+    answer names no argument of the command (one may carry a secret).
     """
     if not command:
         return "there is no command"
@@ -129,12 +164,12 @@ def launched_program_problem(
         resolved: str | None = os.path.join(cwd, program)
     else:
         resolved = shutil.which(program, path=path)
-    header = _header(resolved) if resolved else b""
+    header = _header(resolved, readable) if resolved else b""
     if resolved is None or not header:
         return f"the launched program {name!r} could not be read"
     options = list(command[1:])
     trampoline = _trampoline_interpreter(header)
-    if trampoline is not None and _is_python_binary(trampoline):
+    if trampoline is not None and _is_python_binary(trampoline, readable):
         flag = None
     elif header.startswith(b"#!"):
         words = _shebang(header)
@@ -147,11 +182,11 @@ def launched_program_problem(
             interpreter = shutil.which(words[0], path=path) if words else None
         else:
             interpreter = words[0] if words else None
-        if interpreter is None or not _is_python_binary(interpreter):
+        if interpreter is None or not _is_python_binary(interpreter, readable):
             return f"the launched program {name!r} is a script that does not name Python"
         flag = _unobserved_flag([*words[1:], "-"])
     else:
-        if not _is_python_binary(resolved):
+        if not _is_python_binary(resolved, readable):
             return f"the launched program {name!r} is not a Python interpreter"
         flag = _unobserved_flag(options)
     if flag is not None:

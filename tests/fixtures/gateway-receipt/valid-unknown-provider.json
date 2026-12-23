@@ -1,0 +1,15 @@
+{
+  "schema_version": "0.1.0",
+  "configured": {
+    "route": "chat-default",
+    "gateway": "mlflow",
+    "provider": "openai",
+    "model": "gpt-4o-mini"
+  },
+  "observations": [
+    {
+      "source": "gateway_response",
+      "model": "meta-llama/Llama-3.1-8B-Instruct"
+    }
+  ]
+}

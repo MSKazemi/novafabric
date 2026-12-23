@@ -347,7 +347,7 @@ export default function RunList({
                   <button
                     onClick={() => onAction(r, 'dry-run')}
                     disabled={!dryRunGate.enabled}
-                    title={gateTitle(dryRunGate, 'Dry-run policy check — which tools would be blocked?')}
+                    title={gateTitle(dryRunGate, 'Dry-run policy check — lists recorded tool calls; runs nothing')}
                     className="px-1.5 py-0.5 text-2xs rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-status-pending)] hover:border-[var(--color-status-pending)] uppercase tracking-wider font-medium disabled:opacity-50 disabled:cursor-not-allowed"
                   >dry-run</button>
                   <button

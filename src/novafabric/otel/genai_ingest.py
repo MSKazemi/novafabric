@@ -96,6 +96,7 @@ import math
 import os
 import re
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -162,6 +163,46 @@ MAX_VALUE_DEPTH = 32
 
 #: Attributes that are measurements: recorded as usage only if they are counts.
 _USAGE_KEYS = ("gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens")
+
+
+def _is_text(value: Any) -> bool:
+    return isinstance(value, str)
+
+
+def _is_name(value: Any) -> bool:
+    return isinstance(value, str) and value != ""
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _is_integer(value: Any) -> bool:
+    return _is_number(value) and (isinstance(value, int) or value.is_integer())
+
+
+def _is_text_list(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+#: Model-call fields the record schema types, apart from usage and content. An
+#: attribute of another type is not written under the field's name.
+_FIELD_TYPES: dict[str, Callable[[Any], bool]] = {
+    "gen_ai.system": _is_name,
+    "gen_ai.operation.name": _is_text,
+    "gen_ai.request.model": _is_name,
+    "gen_ai.response.model": _is_text,
+    "gen_ai.response.id": _is_text,
+    "gen_ai.response.finish_reasons": _is_text_list,
+    "gen_ai.request.temperature": _is_number,
+    "gen_ai.request.top_p": _is_number,
+    "gen_ai.request.top_k": _is_integer,
+    "gen_ai.request.max_tokens": _is_integer,
+    "gen_ai.request.frequency_penalty": _is_number,
+    "gen_ai.request.presence_penalty": _is_number,
+    "gen_ai.request.seed": _is_integer,
+    "gen_ai.request.stop_sequences": _is_text_list,
+}
 
 
 class OTLPIngestError(ValueError):
@@ -284,6 +325,9 @@ _REMOTE_PARENT_FLAGS = 0x300
 OUTCOME_UNKNOWN = "OTLPOutcomeUnknown"
 #: Attributes of a model span that can list the tool calls the model requested.
 _REQUEST_KEYS = ("gen_ai.output.messages", "gen_ai.response.choices")
+#: Vercel AI SDK ``LegacyOpenTelemetry`` keys for a tool call that ran, or that
+#: the model asked for. Ingest maps neither, so no record carries the call.
+_UNMAPPED_TOOL_CALL_PREFIXES = ("ai.toolCall.", "ai.response.toolCalls")
 _FLAT_REQUEST = re.compile(
     r"llm\.output_messages\.(\d+)\.message\.tool_calls\.(\d+)\.tool_call\."
     r"(id|function\.name)"
@@ -291,6 +335,35 @@ _FLAT_REQUEST = re.compile(
 
 
 # ── OTLP JSON decoding ────────────────────────────────────────────────────────
+
+
+def _utf8_text(text: str) -> str:
+    """*text* with each unpaired surrogate as U+FFFD, as a UTF-8 encoder writes it.
+
+    A JSON ``\\ud83d`` escape decodes to a string that has no UTF-8 form: it
+    failed the response after the capsule was written, so the exporter sent it
+    again, and failed whole log batches.
+    """
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+    return text
+
+
+def _span_text(value: Any) -> str:
+    """A string field of a span; absent and JSON ``null`` both mean ``""``."""
+    return "" if value is None else _utf8_text(str(value))
+
+
+def _span_list(block: dict[str, Any], key: str) -> list[Any]:
+    """The list at *key*; absent and JSON ``null`` both mean empty."""
+    value = block.get(key)
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise OTLPIngestError(f"'{key}' must be an array")
+    return value
 
 
 def _decode_any_value(value: Any, depth: int = 0) -> Any:
@@ -307,6 +380,8 @@ def _decode_any_value(value: Any, depth: int = 0) -> Any:
         )
     if isinstance(value, float) and not math.isfinite(value):
         return "NaN" if math.isnan(value) else ("Infinity" if value > 0 else "-Infinity")
+    if isinstance(value, str):
+        return _utf8_text(value)
     if isinstance(value, list):
         return [_decode_any_value(v, depth + 1) for v in value]
     if not isinstance(value, dict):
@@ -328,23 +403,23 @@ def _decode_any_value(value: Any, depth: int = 0) -> Any:
         if key == "arrayValue":
             return [_decode_any_value(v, depth + 1) for v in values]
         return {
-            str(kv.get("key", "")): _decode_any_value(kv.get("value"), depth + 1)
+            _utf8_text(str(kv.get("key", ""))): _decode_any_value(kv.get("value"), depth + 1)
             for kv in values
             if isinstance(kv, dict)
         }
     # a plain dict (e.g. emitted by genai_emitter): keys kept, values still checked
-    return {k: _decode_any_value(v, depth + 1) for k, v in value.items()}
+    return {_utf8_text(str(k)): _decode_any_value(v, depth + 1) for k, v in value.items()}
 
 
 def _decode_attributes(raw: Any) -> dict[str, Any]:
     """Decode OTLP JSON attribute lists; accept plain dicts too (round-trip)."""
     if isinstance(raw, dict):
-        return {str(k): _decode_any_value(v) for k, v in raw.items()}
+        return {_utf8_text(str(k)): _decode_any_value(v) for k, v in raw.items()}
     out: dict[str, Any] = {}
     if isinstance(raw, list):
         for kv in raw:
             if isinstance(kv, dict) and "key" in kv:
-                out[str(kv["key"])] = _decode_any_value(kv.get("value"))
+                out[_utf8_text(str(kv["key"]))] = _decode_any_value(kv.get("value"))
     return out
 
 
@@ -508,16 +583,10 @@ def parse_otlp_json(payload: Any) -> list[dict[str, Any]]:
     for block in resource_spans:
         if not isinstance(block, dict):
             raise OTLPIngestError("each resourceSpans entry must be an object")
-        scope_spans = block.get("scopeSpans", [])
-        if not isinstance(scope_spans, list):
-            raise OTLPIngestError("'scopeSpans' must be an array")
-        for scope_block in scope_spans:
+        for scope_block in _span_list(block, "scopeSpans"):
             if not isinstance(scope_block, dict):
                 raise OTLPIngestError("each scopeSpans entry must be an object")
-            raw_spans = scope_block.get("spans", [])
-            if not isinstance(raw_spans, list):
-                raise OTLPIngestError("'spans' must be an array")
-            for raw in raw_spans:
+            for raw in _span_list(scope_block, "spans"):
                 if not isinstance(raw, dict):
                     raise OTLPIngestError("each span must be an object")
                 status = raw.get("status")
@@ -526,10 +595,10 @@ def parse_otlp_json(payload: Any) -> list[dict[str, Any]]:
                 end = _to_nanos(raw.get("endTimeUnixNano"))
                 status_error = _is_error(status)
                 spans.append({
-                    "name": str(raw.get("name", "")),
-                    "trace_id": str(raw.get("traceId", "")),
-                    "span_id": str(raw.get("spanId", "")),
-                    "parent_span_id": str(raw.get("parentSpanId", "")) or None,
+                    "name": _span_text(raw.get("name")),
+                    "trace_id": _span_text(raw.get("traceId")),
+                    "span_id": _span_text(raw.get("spanId")),
+                    "parent_span_id": _span_text(raw.get("parentSpanId")) or None,
                     "start_unix_nano": start,
                     "end_unix_nano": end,
                     "flags": _to_nanos(raw.get("flags")),
@@ -540,7 +609,7 @@ def parse_otlp_json(payload: Any) -> list[dict[str, Any]]:
                         status, start, end, attributes.get(OUTCOME_ATTR)
                     ),
                     "status_message": (
-                        str(status.get("message", "")) if isinstance(status, dict) else ""
+                        _span_text(status.get("message")) if isinstance(status, dict) else ""
                     ),
                     "attributes": attributes,
                     "events": _parse_events(raw.get("events")),
@@ -565,6 +634,8 @@ class GenAIIngestResult:
     spans_seen: int = 0
     #: agent-operation spans (consumed as manifest metadata, not events).
     agent_span_count: int = 0
+    #: spans with a guardrail record that are also a call or agent span.
+    guardrail_call_spans: int = 0
     #: spans with no ``gen_ai.*`` attribute at all — never guessed at.
     skipped_spans: int = 0
     #: GenAI spans that fit no known operation shape — skipped honestly.
@@ -598,6 +669,7 @@ class GenAIIngestResult:
             + len(self.tool_calls)
             + self.agent_span_count
             + len(self.guardrail_events)
+            - self.guardrail_call_spans
         )
 
 
@@ -713,7 +785,8 @@ class _TraceCheck:
     Every span counts, recorded or not. The reason codes: a span failed or has an
     unknown outcome; a span names a parent the export does not hold; a span id
     repeats; the export mixes traces or sessions, which one capsule cannot keep
-    apart; or a model requested a tool call that no tool span reports.
+    apart; a model requested a tool call that no tool span reports; or a span
+    reports a tool call in attributes ingest does not map.
     """
 
     reasons: set[str] = field(default_factory=set)
@@ -728,6 +801,10 @@ class _TraceCheck:
         if span["error"]:
             self.reasons.add("span_error")
         self.reasons.update(span["unknown"])
+        if _classify(attrs) != "tool" and any(
+            key.startswith(_UNMAPPED_TOOL_CALL_PREFIXES) for key in attrs
+        ):
+            self.reasons.add("tool_call_not_recorded")
         outcome = _guardrail_outcome(span, attrs)
         if outcome == "blocked":
             self.reasons.add("guardrail_blocked")
@@ -800,7 +877,7 @@ def _base_event(
         event["started_at"] = started
     if finished:
         event["finished_at"] = finished
-    if span["start_unix_nano"] > 0 and span["end_unix_nano"] >= span["start_unix_nano"]:
+    if started and finished and span["end_unix_nano"] >= span["start_unix_nano"]:
         event["duration_ms"] = (span["end_unix_nano"] - span["start_unix_nano"]) // 1_000_000
     event["status"] = "success"
     if span["status_error"]:
@@ -840,11 +917,6 @@ def _base_event(
     return event
 
 
-def _note(keys: list[str], key: str) -> None:
-    if key not in keys:
-        keys.append(key)
-
-
 @dataclass
 class _EventContent:
     """What one record keeps of its content values.
@@ -864,7 +936,7 @@ class _EventContent:
         """Record content *value* of field *key*; True when it is withheld (not stored)."""
         if self.withhold:
             self.withheld[key] = describe(key, value, self.digester)
-            _note(result.withheld_keys, key)
+            result.withheld_keys.append(key)
             return True
         self.digests[key] = self.digester.block(key, value)
         return False
@@ -891,7 +963,7 @@ def _carry(
     if content is not None and not keeps_value(key, value) and content.gate(key, value, result):
         return
     unmapped[key] = value
-    _note(result.unmapped_keys, key)
+    result.unmapped_keys.append(key)
 
 
 def _split_unknown(
@@ -917,7 +989,7 @@ def _split_unknown(
         if preserved and key.startswith(("gen_ai.", "novafabric.")):
             _carry(key, value, unmapped, content, result)
         else:
-            _note(result.dropped_keys, key)
+            result.dropped_keys.append(key)
     return unmapped
 
 
@@ -994,10 +1066,13 @@ def _repeats_framework_tool_call(
 
 
 def _as_count(value: Any) -> int | None:
-    """A token count: a non-negative integer, or its digits. ``None`` otherwise."""
+    """A token count: a non-negative integer of at most 18 digits, or those digits.
+
+    ``None`` otherwise. A larger one does not fit the 64-bit columns that read it.
+    """
     if isinstance(value, str) and value.isascii() and value.isdigit() and len(value) <= 18:
         return int(value)
-    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+    if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 10**18:
         return value
     return None
 
@@ -1113,7 +1188,7 @@ def _map_spans(
             if not genai or _classify(attrs) == "unclassified":
                 copied = {_RAIL_STOP_KEY, _RAIL_NAME_KEY, _RAIL_TYPE_KEY}
                 for key in span["attributes"].keys() - copied:
-                    _note(result.dropped_keys, key)
+                    result.dropped_keys.append(key)
                 continue
         if not genai or _repeats_framework_tool_call(span, framework_tools):
             result.skipped_spans += 1
@@ -1124,10 +1199,12 @@ def _map_spans(
             result.unclassified_spans += 1
             continue
 
+        if outcome is not None:
+            result.guardrail_call_spans += 1
         if kind != "model":
             # No tool or agent record carries content keys: list them, never silent.
             for key in sorted(_CONTENT_KEYS & attrs.keys()):
-                _note(result.dropped_keys, key)
+                result.dropped_keys.append(key)
 
         if kind == "agent":
             result.agent_span_count += 1
@@ -1183,20 +1260,25 @@ def _map_spans(
                 continue
             # kept for the reader, but never presented as measured usage
             _carry(key, event.pop(key), unmapped, gate, result)
+        for key in sorted(_FIELD_TYPES.keys() & event.keys()):
+            if not _FIELD_TYPES[key](event[key]):
+                _carry(key, event.pop(key), unmapped, gate, result)
         if unmapped:
             event["otlp.unmapped"] = unmapped
         gate.attach(event)
 
         if kind == "tool":
-            event["tool_name"] = bound_name(tool_name)
+            # A span need not have a name; the schema's tool_name may not be empty.
+            event["tool_name"] = bound_name(tool_name) or "unknown"
             result.tool_calls.append(event)
         else:
             event.setdefault("gen_ai.operation.name", "chat")
             result.model_calls.append(event)
 
-    result.unmapped_keys.sort()
-    result.dropped_keys.sort()
-    result.withheld_keys.sort()
+    # Appended per span and made unique once: a search per key was quadratic.
+    result.unmapped_keys = sorted(set(result.unmapped_keys))
+    result.dropped_keys = sorted(set(result.dropped_keys))
+    result.withheld_keys = sorted(set(result.withheld_keys))
     result.status_reasons = check.finish()
     return result
 

@@ -460,6 +460,7 @@ lists the codes, comma separated; the codes hold no value from the export.
 | A span names a parent that is not in the export (unless its `flags` say the parent is remote) | Run: `parent_span_missing`. A run split across several exports gives this |
 | A model asked for a tool call and no tool span has that call id (without an id: that tool name) | Run: `tool_outcome_missing`. Tool spans that carry no call id give this too |
 | More requested tool calls in one attribute than ingest reads | Run: `tool_requests_truncated` |
+| A tool call under the Vercel AI SDK `LegacyOpenTelemetry` names (`ai.toolCall.*`, `ai.response.toolCalls`) | No tool call record: ingest does not map these names. Run: `tool_call_not_recorded` |
 | The same span id twice | Both calls are recorded; nothing is removed. Run: `duplicate_span_id` |
 | More than one trace id, or more than one `gen_ai.conversation.id` or `session.id` | **One** capsule holding all of them (by default; see "One capsule per trace" below). Run: `multiple_traces`, `multiple_sessions`. A collector that batches unrelated traces gives this |
 | A span with an end time and no status | `success`: OpenTelemetry leaves the status unset on a normal end. It does **not** show the operation did what it was meant to |
@@ -471,7 +472,7 @@ lists the codes, comma separated; the codes hold no value from the export.
 | An OpenInference `GUARDRAIL` span whose producer reports a pass | Counted as not ingested; no model call is recorded for it |
 | Spans out of order | The same calls, written in export order |
 | A token count that is text, negative or fractional | Not recorded as usage; kept under `otlp.unmapped` |
-| `NaN` or `Infinity` | The string `"NaN"`, `"Infinity"` or `"-Infinity"` |
+| `NaN` or `Infinity` | The string `"NaN"`, `"Infinity"` or `"-Infinity"`. In a numeric model-call field (such as `temperature`) the string is not written under that name: by default only its length and keyed digest are kept, under `otlp.content_withheld` |
 | An attribute value nested more than 32 levels, or a body that is not valid JSON or protobuf | The whole export is refused with HTTP 400; nothing is written |
 
 **One capsule per trace (experimental).** An OTLP request is a transport batch, not a run: a
@@ -543,6 +544,10 @@ retry of an export the server already accepted makes a second capsule.
 `tests/otel/test_synthetic_agent_evidence.py` runs one synthetic agent trace from export to
 offline verification against an expected outcome written by hand
 (`tests/fixtures/otlp/synthetic-agent/`).
+
+For a TypeScript agent built with the Vercel AI SDK, see
+[what was checked and what the import leaves out](integrations/typescript-ai-sdk.md)
+(experimental).
 
 Content attributes are stored only at `NOVA_CAPTURE_LEVEL=forensic` or `air_gapped`, and
 only when the export carries them. The usual secret scan runs before the capsule is

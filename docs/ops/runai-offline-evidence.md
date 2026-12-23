@@ -5,7 +5,8 @@ never against a Run:ai installation, so this is not a statement of Run:ai suppor
 
 An operator who is authorized to read the Run:ai control plane saves two JSON files: a workload
 list and an audit log. NovaFabric reads them and signs a derived statement about **one**
-workload. Nothing calls Run:ai and nothing is sent. No Run Capsule is read or changed.
+workload. Nothing calls Run:ai and nothing is sent. A Run Capsule is read only when you name one
+with `--capsule`, and it is never changed.
 
 ```bash
 nova evidence runai import \
@@ -16,6 +17,31 @@ nova evidence runai import \
 nova evidence runai verify runai.intoto.json --pubkey signer.pub.pem \
   --workloads workloads.json --audit audit.json
 ```
+
+## Bind a Run Capsule
+
+`import --capsule DIR` adds that capsule's `run_id` and root to the signed statement. **You state
+the link.** Nothing in the exports or the capsule shows that the workload produced the run.
+
+```bash
+nova evidence runai import ... --capsule path/to/capsule -o runai.intoto.json
+nova export-evidence path/to/capsule --key ed25519.pem --output bundle.zip
+nova evidence runai verify runai.intoto.json --pubkey signer.pub.pem \
+  --workloads workloads.json --audit audit.json --bundle bundle.zip
+```
+
+The root is the one `nova export-evidence` signs, so `verify` accepts the capsule directory
+(`--capsule`), an Evidence Bundle made from it (`--bundle`), or both; each one supplied must
+match. A bundle is verified whole, but its signer is not pinned here: use
+`nova verify bundle.zip --public-key` for that. The statement is a separate file next to the
+bundle, not a member of it.
+
+Seal the capsule before you bind it: sealing afterwards changes the root. Files added after
+sealing are left out of the root, as they are left out of the bundle. A capsule with a broken
+seal or a symbolic link is refused, and the output may not be inside the capsule.
+
+A version without this option reports a bound statement as `INVALID`. A statement made without
+`--capsule` is unchanged.
 
 ## Input
 
@@ -52,12 +78,12 @@ workload names can be personal or sensitive; handle the statement accordingly.
 
 | Status | Exit | When |
 |---|---|---|
-| `PASS` | 0 | At import: a workload and at least one linked record, no gap. At verify: also a trusted signer, unchanged sources and records that re-derive |
-| `UNKNOWN` | 3 | No trusted key, a source not supplied or unreadable, unusable or duplicate records, a partial audit export (`total` above the records present), a record with the right ID but another or no tenant or cluster, a record that matches by name only, or nothing linked |
-| `INVALID` | 1 | Bad signature or another signer, a changed source, or two different records with the same ID |
+| `PASS` | 0 | At import: a workload and at least one linked record, no gap. At verify: also a trusted signer, unchanged sources, records that re-derive and, for a bound statement, a matching capsule or bundle |
+| `UNKNOWN` | 3 | No trusted key, a source not supplied or unreadable, a bound statement with neither `--capsule` nor `--bundle`, an unbound statement with either, a capsule or bundle that cannot be read, unusable or duplicate records, a partial audit export (`total` above the records present), a record with the right ID but another or no tenant or cluster, a record that matches by name only, or nothing linked |
+| `INVALID` | 1 | Bad signature or another signer, a changed source, two different records with the same ID, a capsule that differs or whose seal fails, or a bundle that fails verification or does not hold the bound capsule |
 
 `import` writes the statement for all three results. Input it cannot use (an unsupported
-version, malformed or oversize JSON, a bad key) exits 2 and writes nothing.
+version, malformed or oversize JSON, a bad key, a refused capsule) exits 2 and writes nothing.
 
 ## Limits of the evidence
 

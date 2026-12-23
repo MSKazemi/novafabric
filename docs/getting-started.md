@@ -275,7 +275,18 @@ LLM API calls. Let's capture a real one. *(Skip this step if you don't have an
 API key — the rest of the guide does not depend on it.)*
 
 The `examples/minimal-agent-run/` directory in the repository contains a
-ready-made example. If you have an Anthropic API key:
+ready-made example. The PyPI package does not include the repository's examples, so
+clone it first; Steps 7 and 8 use the same checkout:
+
+```bash
+git clone https://github.com/MSKazemi/novafabric.git
+cd novafabric
+```
+
+The script imports `novafabric`, so run it with a Python that has the package
+installed: the virtual environment you `pip install`ed into, not a `uv tool` or pipx
+install, which keeps the package in an environment of its own. If you have an
+Anthropic API key:
 
 ```bash
 export ANTHROPIC_API_KEY=sk-ant-...
@@ -425,8 +436,8 @@ a failure hypothesis rather than just rank it — see
 
 ## Step 7: Detect regressions with diff
 
-Steps 7 and 8 use scripts from the repository, which the PyPI package does not
-include. Clone it and run both steps from the checkout:
+Steps 7 and 8 use scripts from the repository. Run both from the checkout you made in
+Step 4 (if you skipped that step, clone it now):
 
 ```bash
 git clone https://github.com/MSKazemi/novafabric.git
@@ -448,8 +459,8 @@ AGENT_MODE=regressed nova capture \
   python examples/replay-and-diff/agent.py
 
 # Compare them
-RUNS=(examples/replay-and-diff/runs/*/)
-nova diff "${RUNS[0]}" "${RUNS[1]}"
+set -- examples/replay-and-diff/runs/*/   # $1 = baseline, $2 = regressed (bash and zsh)
+nova diff "$1" "$2"
 ```
 
 Output:
@@ -469,7 +480,7 @@ so a `score: 0.85` → `score: 0.62` regression in stdout is detected structural
 To use this as a **CI gate**:
 
 ```bash
-nova diff "${RUNS[0]}" "${RUNS[1]}" --assert-no-regressions
+nova diff "$1" "$2" --assert-no-regressions
 # exits 1 if any regression is detected
 ```
 
@@ -539,14 +550,15 @@ When you need portable, tamper-evident proof of what a run did — for a colleag
 an archive, or an auditor — export the capsule as a signed **Evidence Bundle**:
 
 ```bash
+nova init   # creates the signing key; safe to re-run, an existing key is kept
 nova export-evidence $RUN --output bundle.zip --key ~/.novafabric/keys/signing_key.pem
 ```
 
 `--key` is required (the CLI errors with a clear message if it's omitted) — it
-points at the Ed25519 private key `nova init` already generated for you in
-Step 1. If you skipped `nova init`, run it now (it writes
-`~/.novafabric/keys/signing_key.pem`), or generate an Ed25519 PEM with any tool, e.g.
-`openssl genpkey -algorithm ed25519 -out key.pem`.
+points at the Ed25519 private key that `nova init` writes. You can instead generate
+an Ed25519 PEM with any tool, e.g. `openssl genpkey -algorithm ed25519 -out key.pem`.
+Without the OPA binary installed, the export also prints a `warning:` line that policy
+gates are disabled; the bundle is still written.
 
 An Evidence Bundle is a signed, self-contained ZIP: a copy of the capsule, its
 lineage edges, the JSON schemas, **Ed25519**-signed in-toto DSSE attestations, and

@@ -86,7 +86,7 @@ async function mockDiffPerPair(page: Page, denied: string | null = null) {
 }
 
 const cliFor = (page: Page, runA: string, runB: string) =>
-  page.getByRole('button', { name: `Copy CLI command: nova diff ${runA} ${runB}`, exact: true });
+  page.getByRole('button', { name: `Copy command: nova diff ${runA} ${runB}`, exact: true });
 
 test('an N-run comparison with one refused run marks only that run as refused, with no verdict for it', async ({ page }) => {
   await mockApi(page);

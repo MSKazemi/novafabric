@@ -6,9 +6,14 @@ export what the other refuses.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
-from novafabric._capsule_fs import list_capsule, read_capsule_file
+from novafabric._capsule_fs import (
+    CapsuleFileTooLargeError,
+    list_capsule,
+    read_capsule_file,
+)
 from novafabric.compliance.audit.models import AuditReport
 from novafabric.compliance.export._seal_guard import (
     all_seals_valid_or_refuse,
@@ -17,6 +22,15 @@ from novafabric.compliance.export._seal_guard import (
 )
 
 _OPERATION = "an audit bundle"
+
+
+class AuditBundleTooLargeError(Exception):
+    """The files the bundle would carry are over the caller's byte limit."""
+
+    def __init__(self, limit: int, found: int) -> None:
+        super().__init__(f"audit bundle files are {found} bytes, over {limit}")
+        self.limit = limit
+        self.found = found
 
 
 def contributing_capsules(report: AuditReport) -> set[str]:
@@ -29,7 +43,9 @@ def contributing_capsules(report: AuditReport) -> set[str]:
     return ids
 
 
-def collect_evidence(capsules_root: Path, report: AuditReport) -> list[tuple[str, bytes]]:
+def collect_evidence(
+    capsules_root: Path, report: AuditReport, *, max_bytes: int | None = None
+) -> list[tuple[str, bytes]]:
     """``(archive name, bytes)`` of every file the bundle carries.
 
     Everything is read here, before an archive is opened, so a refusal writes nothing.
@@ -40,12 +56,14 @@ def collect_evidence(capsules_root: Path, report: AuditReport) -> list[tuple[str
             fails verification refuses the whole bundle.
         CapsuleEntryError: a contributing capsule holds a symbolic link or another
             entry that is not read.
+        AuditBundleTooLargeError: the files are over *max_bytes* together; from their
+            sizes, before any is read.
     """
     if not capsules_root.is_dir():
         return []
     all_seals_valid_or_refuse(sorted(d for d in capsules_root.iterdir() if d.is_dir()))
     wanted = contributing_capsules(report)
-    evidence: list[tuple[str, bytes]] = []
+    carried: list[tuple[str, Path, str]] = []  # archive name, capsule root, file
     for capsule_dir in sorted(capsules_root.iterdir()):
         if capsule_dir.name not in wanted or not capsule_dir.is_dir():
             continue
@@ -54,6 +72,20 @@ def collect_evidence(capsules_root: Path, report: AuditReport) -> list[tuple[str
         listing = list_capsule(capsule_dir, operation=_OPERATION)
         left_out = {f.path for f in outside}
         for rel in (r for r in listing.files if r not in left_out):
-            data = read_capsule_file(listing.root, rel, operation=_OPERATION)
-            evidence.append((f"capsules/{capsule_dir.name}/{rel}", data))
+            carried.append((f"capsules/{capsule_dir.name}/{rel}", listing.root, rel))
+    if max_bytes is not None:
+        found = sum(os.lstat(root / rel).st_size for _, root, rel in carried)
+        if found > max_bytes:
+            raise AuditBundleTooLargeError(max_bytes, found)
+    evidence: list[tuple[str, bytes]] = []
+    left = max_bytes
+    for name, root, rel in carried:
+        try:
+            data = read_capsule_file(root, rel, operation=_OPERATION, max_bytes=left)
+        except CapsuleFileTooLargeError as exc:  # grew since it was measured
+            assert max_bytes is not None
+            raise AuditBundleTooLargeError(max_bytes, max_bytes + 1) from exc
+        if left is not None:
+            left -= len(data)
+        evidence.append((name, data))
     return evidence

@@ -8,6 +8,8 @@ import { useState, useEffect, useRef } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
 import type { RegistrationSuggestion } from '../../../../lib/api';
+import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
+import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 
 // C-2 — Compact banner shown when there are unregistered detections alongside existing assets.
 export function SuggestionsBanner({
@@ -52,6 +54,7 @@ export function SuggestionsEmptyState({
   onRegisterOpen: () => void;
 }) {
   const hasSuggestions = suggestions !== null && suggestions.length > 0;
+  const gate = useActionAvailability(FEATURE_CAPABILITY.assetRegister);
   const byType = suggestions?.reduce<Record<string, number>>((acc, s) => {
     acc[s.asset_type] = (acc[s.asset_type] ?? 0) + 1;
     return acc;
@@ -102,7 +105,8 @@ export function SuggestionsEmptyState({
                   <td className="px-3 py-2 text-right">
                     <button
                       onClick={() => onDraftOpen(s)}
-                      className="px-2 py-1 rounded border border-[var(--color-border)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] text-[var(--color-text-muted)] text-[10px] uppercase tracking-wider font-medium transition-colors"
+                      disabled={!gate.enabled}
+                      className="px-2 py-1 rounded border border-[var(--color-border)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] text-[var(--color-text-muted)] text-[10px] uppercase tracking-wider font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                     >register →</button>
                   </td>
                 </tr>
@@ -115,7 +119,8 @@ export function SuggestionsEmptyState({
       <div className="flex items-center justify-center gap-3 pt-1">
         <button
           onClick={onRegisterOpen}
-          className="px-3 py-1.5 rounded-md text-xs font-medium border border-[var(--color-border)] hover:border-[var(--color-border-strong)] bg-[var(--color-bg-raised)] hover:bg-[var(--color-bg)] text-[var(--color-text)]"
+          disabled={!gate.enabled}
+          className="px-3 py-1.5 rounded-md text-xs font-medium border border-[var(--color-border)] hover:border-[var(--color-border-strong)] bg-[var(--color-bg-raised)] hover:bg-[var(--color-bg)] text-[var(--color-text)] disabled:opacity-40 disabled:cursor-not-allowed"
         >+ Register asset manually</button>
       </div>
     </div>
@@ -134,6 +139,7 @@ export function SuggestRegisterPanel({
   const [registering, setRegistering] = useState<string | null>(null);
   const [flash, setFlash] = useState<{ name: string; ok: boolean } | null>(null);
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const gate = useActionAvailability(FEATURE_CAPABILITY.assetRegister);
   useEffect(() => () => { if (flashTimerRef.current) clearTimeout(flashTimerRef.current); }, []);
 
   const doRegister = async (s: RegistrationSuggestion) => {
@@ -210,10 +216,10 @@ export function SuggestRegisterPanel({
                 </div>
                 <button
                   onClick={() => void doRegister(s)}
-                  disabled={busy}
+                  disabled={busy || !gate.enabled}
                   className={clsx(
                     'text-[10px] font-mono px-2 py-1 rounded border shrink-0 transition-colors',
-                    busy
+                    busy || !gate.enabled
                       ? 'border-[var(--color-border)] text-[var(--color-text-faint)] cursor-not-allowed'
                       : 'border-[var(--color-accent)] text-[var(--color-accent)] hover:bg-[var(--color-accent)] hover:text-[var(--color-accent-fg)]',
                   )}

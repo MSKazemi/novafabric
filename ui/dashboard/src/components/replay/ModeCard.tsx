@@ -9,6 +9,8 @@
 import { useId } from 'react';
 import { clsx } from 'clsx';
 import Badge from '../ui/primitives/Badge';
+import BoundaryList from './BoundaryList';
+import { REPLAY_BOUNDARIES } from './boundary';
 import type { ReplayabilitySummary } from '../../lib/api';
 import type { ReplayModeContract } from './modes';
 
@@ -74,6 +76,7 @@ export default function ModeCard({ mode, command, checkCommand, summary, onStart
             : <Badge tone="success">executes nothing</Badge>}
           <Badge tone={mode.maturity === 'experimental' ? 'pending' : 'neutral'}>{mode.maturity}</Badge>
         </header>
+        <BoundaryList boundary={REPLAY_BOUNDARIES[mode.id]} label={`${mode.title}: live, recorded and blocked`} />
         <dl className="space-y-2 text-xs">
           {([
             ['What it executes', mode.executes],

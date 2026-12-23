@@ -1,0 +1,47 @@
+{
+  "schema_version": "0.1.0",
+  "configured": {
+    "route": "chat-default",
+    "gateway": "mlflow",
+    "provider": "openai",
+    "model": "gpt-4o-mini"
+  },
+  "run_id": "01J8Z3K7Q2M4N6P8R0S2T4V6W8",
+  "model_call_id": "01J8Z3K7Q2M4N6P8R0S2T4V6W9",
+  "observations": [
+    {
+      "source": "provider_response",
+      "model": "gpt-4o-mini"
+    },
+    {
+      "source": "gateway_trace",
+      "provider": "openai",
+      "model": "gpt-4o-mini"
+    }
+  ],
+  "usage": [
+    {
+      "source": "provider_response",
+      "unit": "tokens",
+      "input_tokens": -1,
+      "output_tokens": 30,
+      "cached_tokens": 0
+    }
+  ],
+  "cost": [
+    {
+      "source": "local_estimate",
+      "amount": "0.000036",
+      "currency": "USD",
+      "scope": "call",
+      "pricing_ref": "sha256:abababababababababababababababababababababababababababababababab"
+    }
+  ],
+  "latency": [
+    {
+      "source": "gateway_trace",
+      "unit": "ms",
+      "value": 812.5
+    }
+  ]
+}

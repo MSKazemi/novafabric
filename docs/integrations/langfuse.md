@@ -37,6 +37,51 @@ it sends the headers you pass.
 Do not point it at a project that already receives the same run from Langfuse's own
 instrumentation, or each call appears twice.
 
+## Retry, queue and receipt
+
+`novafabric.interop.otlp_delivery` sends the same request under the same refusals, retries it and
+writes a receipt:
+
+```python
+from novafabric.interop.otlp_delivery import ExportQueue
+
+pending = ExportQueue(
+    "https://cloud.langfuse.com/api/public/otel/v1/traces",
+    allowed_hosts=["cloud.langfuse.com"],  # required: the endpoint's host must be listed
+    receipt_dir="otlp-receipts",           # required: not inside a capsule
+    headers=headers,                       # as above
+)
+pending.submit(capsule)                    # sends nothing
+for result in pending.drain():             # sends, in your thread
+    print(result.status, result.attempts, result.receipt_path, result.error)
+```
+
+For one capsule, `deliver_capsule(capsule, endpoint, allowed_hosts=..., receipt_dir=...)` does the
+same without a queue.
+
+- **The queue is in memory.** It holds at most `max_pending` capsules (100 by default, at most
+  1000) and raises `ExportQueueFullError` rather than wait or drop one. Nothing is sent until
+  `drain()`; what is still waiting when the process ends is gone. There is no background thread.
+- **Retries** resend the same bytes after HTTP 429, 502, 503 or 504, a failed connection, or a
+  connection that closes or times out without an answer. `max_attempts` is 3 by default and at
+  most 5. The wait is random, under a ceiling that starts at 0.5 s and doubles up to 8 s, and is
+  at least `Retry-After` (capped at 30 s). A
+  partial success, any other status and an unreadable reply are not retried.
+- **Duplicates are possible.** A resend carries the same trace and span ids; whether Langfuse
+  merges them has not been tested.
+- **A receipt** is one JSON file per delivery, mode `0600`, in `receipt_dir`. It records the run
+  id, seal status, destination (scheme, host and port only), SHA-256 of the request, span counts,
+  each attempt's time and status, the outcome, `possibly_delivered` and `possibly_duplicated`. It
+  holds no header value and no request body. It is written before the first send, so
+  `"outcome": "sending"` in a file whose process has ended means delivery is unknown.
+- A receipt is **not evidence**: it is unsigned, not part of the capsule or an Evidence Bundle,
+  and says only what the sender saw. Nothing reads the trace back from Langfuse, and receipts are
+  never deleted for you.
+
+In `drain()`, a capsule that cannot be sent has status `refused` and the reason in `error`. If a
+receipt cannot be written after a request left, the result keeps the status of the last attempt
+and `error` says the request was sent; `deliver_capsule` raises `ReceiptWriteError` instead.
+
 ## What leaves the machine
 
 One trace: a root `invoke_agent` span, one span per recorded model call and one per tool call.
@@ -60,7 +105,8 @@ the receiver can change or drop them.
 
 ## Status values
 
-Each call sends one request. Nothing is retried, queued or written to disk.
+Each `export_capsule` call sends one request. It retries, queues and writes nothing; for that see
+[Retry, queue and receipt](#retry-queue-and-receipt), which reports the same values.
 
 | `status` | Meaning |
 |---|---|

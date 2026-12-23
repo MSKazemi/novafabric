@@ -7,6 +7,8 @@ import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
 import { fmt } from './helpers';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
+import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 
 export default function BypassSodPanel({ runIds }: { runIds: string[] }) {
   const [capsuleId, setCapsuleId] = useState('');
@@ -18,12 +20,13 @@ export default function BypassSodPanel({ runIds }: { runIds: string[] }) {
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<SealBypassResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const gate = useActionAvailability(FEATURE_CAPABILITY.sealBypass);
 
   const inputClass =
     `${FIELD_EDGE} w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`;
 
   const reasonLen = reason.length;
-  const canSubmit = capsuleId.trim() && reasonLen >= 50 && keyPem.trim() && certPem.trim() && !loading;
+  const canSubmit = capsuleId.trim() && reasonLen >= 50 && keyPem.trim() && certPem.trim() && !loading && gate.enabled;
 
   const submit = useCallback(async () => {
     if (!canSubmit) return;
@@ -46,7 +49,7 @@ export default function BypassSodPanel({ runIds }: { runIds: string[] }) {
     }
   }, [canSubmit, capsuleId, reason, durationHours, keyPem, certPem, targetEnv]);
 
-  const cliCmd = `nova seal bypass --capsule-id ${capsuleId.trim() || '<run_id>'} --duration ${durationHours}h --key admin.pem --justification "${reason.slice(0, 60) || 'Emergency hotfix – authorized by CTO'}"`;
+  const cliCmd = `nova seal bypass ${capsuleId.trim() || '<run_id>'} --duration ${durationHours}h --key admin.pem --cert admin.crt --target-env ${targetEnv} --reason "${reason || '<at least 50 characters>'}"`;
 
   return (
     <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-4">
@@ -167,6 +170,7 @@ export default function BypassSodPanel({ runIds }: { runIds: string[] }) {
       >
         {loading ? 'creating bypass…' : 'Create SoD bypass'}
       </button>
+      <ActionGateNote availability={gate} />
 
       {error && (
         <p className="text-xs text-[var(--color-status-failure)]">Error: {error}</p>

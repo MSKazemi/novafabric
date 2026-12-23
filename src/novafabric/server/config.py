@@ -69,6 +69,25 @@ def check_insecure_bind(config: "ServerConfig") -> None:
         )
 
 
+class MissingPostgresDsnError(ValueError):
+    """The postgres backend is selected and ``NOVAFABRIC_POSTGRES_DSN`` is unset."""
+
+
+def check_postgres_dsn(config: "ServerConfig") -> None:
+    """Refuse the postgres backend without a DSN.
+
+    Such a server used to start, report ``postgres``, and write its data to a
+    new SQLite ``registry.db``. Not a model validator: ``--backend`` is applied
+    after the config is loaded, and ``nova doctor`` loads this state to report it.
+    """
+    if config.backend == "postgres" and not (config.postgres_dsn or "").strip():
+        raise MissingPostgresDsnError(
+            "Refusing to start: the backend is postgres but NOVAFABRIC_POSTGRES_DSN "
+            "is not set. Export it (environment only; server.yaml ignores it), or "
+            "select the sqlite backend."
+        )
+
+
 class OidcConfig(BaseModel):
     issuer_url: str = ""
     audience: str = ""

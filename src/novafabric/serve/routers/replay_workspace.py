@@ -7,7 +7,8 @@ the dashboard's Replay workspace needs before anyone replays anything:
   classified now by this server's ``novafabric`` with
   :func:`novafabric.replay._replayability_summary.assess` over the same members
   ``assess_capsule`` reads: the same predicates ``nova replay`` and
-  ``nova replay --dry-run`` use, so the two cannot disagree. Nothing is executed
+  ``nova replay --dry-run`` use (except that no entry file a capsule names is read
+  here, so such an adapter capsule is ``entry_not_verifiable``). Nothing is executed
   and nothing is written.
 - ``recorded`` -- the capsule's own ``replayability.json``, the prediction the
   capturing version wrote (absent for capsules written before it existed). Kept
@@ -588,6 +589,7 @@ def _current(cdir: Path) -> tuple[dict[str, Any] | None, str | None, OverLimit |
     """:func:`assess` over the capsule exactly as ``assess_capsule`` runs it, bounded."""
 
     from novafabric import _bounded_yaml  # noqa: PLC0415
+    from novafabric.replay._replayability import entry_files_unread  # noqa: PLC0415
     from novafabric.replay._replayability_summary import assess  # noqa: PLC0415
 
     try:
@@ -596,12 +598,14 @@ def _current(cdir: Path) -> tuple[dict[str, Any] | None, str | None, OverLimit |
             return None, "capsule.yaml is not a mapping", None
         policy_text = _read_member(cdir, _REPLAY_POLICY)
         policy = _bounded_yaml.safe_load(policy_text) if policy_text else None
-        summary = assess(
-            manifest,
-            _jsonl(_read_member(cdir, _MODEL_CALLS)),
-            _jsonl(_read_member(cdir, _TOOL_CALLS)),
-            replay_policy=policy if isinstance(policy, dict) else None,
-        )
+        # A request learns nothing about host files from the capsule's claims.
+        with entry_files_unread():
+            summary = assess(
+                manifest,
+                _jsonl(_read_member(cdir, _MODEL_CALLS)),
+                _jsonl(_read_member(cdir, _TOOL_CALLS)),
+                replay_policy=policy if isinstance(policy, dict) else None,
+            )
     except _OverLimitError as over:
         info = over.info
         return (

@@ -5,6 +5,8 @@ import CopyButton from '../../../ui/CopyButton';
 import ConfirmDialog from '../../../ui/ConfirmDialog';
 import { useLocalMru } from './useLocalMru';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
+import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 
 // ---------- PII DEK crypto-shredding panel (nova pii erase — ADR-0069) ----------
 
@@ -16,13 +18,14 @@ export default function PiiErasePanel({ runIds }: { runIds: string[] }) {
   const [noDek, setNoDek] = useState(false);
   const [result, setResult] = useState<Awaited<ReturnType<typeof api.piiErase>> | null>(null);
   const [mruSubjects, pushSubject] = useLocalMru('nova-pii-subjects');
+  const gate = useActionAvailability(FEATURE_CAPABILITY.piiErase);
 
   // Destroying the DEK makes the ciphertext permanently unrecoverable: confirm first.
   const [confirming, setConfirming] = useState<string | null>(null);
 
   function requestErase() {
     const id = subjectId.trim();
-    if (id) setConfirming(id);
+    if (id && gate.enabled) setConfirming(id);
   }
 
   function handleErase(id: string) {
@@ -88,12 +91,13 @@ export default function PiiErasePanel({ runIds }: { runIds: string[] }) {
         <button
           type="button"
           onClick={requestErase}
-          disabled={loading || !subjectId.trim()}
+          disabled={loading || !subjectId.trim() || !gate.enabled}
           className="px-3 py-1.5 text-xs rounded border border-[var(--color-status-failure)] text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-status-failure)_18%,transparent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap self-end"
         >
           {loading ? 'Erasing…' : 'Erase DEK…'}
         </button>
       </div>
+      <ActionGateNote availability={gate} />
 
       {confirming && (
         <ConfirmDialog

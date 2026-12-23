@@ -117,6 +117,7 @@ from novafabric.serve.capsule_loader import (
 from novafabric.serve.dev_cors import dev_cors_origins
 from novafabric.serve.diff_limits import (
     DIFF_RETRY_AFTER_S,
+    audit_bundle_too_large_detail,
     busy_detail,
     concurrency_bound,
     is_shared_server,
@@ -218,6 +219,7 @@ from novafabric.serve.unsent import UnsentReportsMiddleware, unsent_reports_depe
 from novafabric.serve.validation_errors import install_bounded_validation_errors
 
 if TYPE_CHECKING:
+    from novafabric.compliance.audit.models import AuditReport
     from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
     from novafabric.diff._engine import ReadLimits
     from novafabric.serve.evidence_verify import BundleVerdictCache
@@ -1612,6 +1614,29 @@ def create_app(
             raise _proof_refused(exc.measure, exc.limit) from exc
         except (OSError, CapsuleEntryError):
             return
+
+    def _byte_limit(bounds: tuple[int, int, int, int, int] | None) -> int | None:
+        """The byte limit of *bounds*, ``None`` when bytes are not limited.
+
+        ``read_bounds`` fills an unset limit with ``sys.maxsize``, which a read of
+        one byte more than the limit cannot take.
+        """
+        return None if bounds is None or bounds[1] == sys.maxsize else bounds[1]
+
+    def _audit_scan(engine_args: dict[str, Any], request: Request) -> AuditReport:
+        """One compliance audit, each record held to the request's byte limit (ADR-0339)."""
+        from novafabric.compliance.audit.engine import (  # noqa: PLC0415
+            AuditEngine,
+            AuditRecordTooLargeError,
+        )
+
+        bounds = read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
+        engine = AuditEngine(**engine_args, max_record_bytes=_byte_limit(bounds))
+        try:
+            return engine.scan()
+        except AuditRecordTooLargeError as exc:
+            over = whole_file_detail("bytes", exc.limit, f"a record of {exc.name}")
+            raise HTTPException(status_code=413, detail=f"Not done: {over}") from exc
 
     def _lineage_scan(request: Request) -> LineageScan:
         """A scan of the runs' lineage files, limited as the run reads are (ADR-0339)."""
@@ -5354,6 +5379,7 @@ def create_app(
         try:
             from novafabric.replay._engine import ReplayEngine
             from novafabric.replay._flags import ReplayFlags
+            from novafabric.replay._replayability import entry_files_unread
         except ImportError as e:
             raise HTTPException(
                 status_code=501,
@@ -5363,7 +5389,8 @@ def create_app(
         flags = ReplayFlags(mode="forensic")
         engine = ReplayEngine(capsule_dir=cdir, flags=flags, base_dir=cdir.parent)
         try:
-            result = engine.run()
+            with entry_files_unread():
+                result = engine.run()
         except Exception as e:  # noqa: BLE001
             audit.append(
                 action="forensic_replay",
@@ -5407,6 +5434,7 @@ def create_app(
         try:
             from novafabric.replay._engine import ReplayEngine
             from novafabric.replay._flags import ReplayFlags
+            from novafabric.replay._replayability import entry_files_unread
         except ImportError as e:
             raise HTTPException(
                 status_code=501,
@@ -5416,7 +5444,8 @@ def create_app(
         flags = ReplayFlags(mode="forensic", dry_run=True)
         engine = ReplayEngine(capsule_dir=cdir, flags=flags, base_dir=cdir.parent)
         try:
-            result = engine.run()
+            with entry_files_unread():
+                result = engine.run()
         except Exception as e:  # noqa: BLE001
             audit.append(
                 action="dry_run_replay",
@@ -5471,6 +5500,7 @@ def create_app(
         try:
             from novafabric.replay._engine import ReplayEngine
             from novafabric.replay._flags import ReplayFlags
+            from novafabric.replay._replayability import entry_files_unread
         except ImportError as e:
             raise HTTPException(
                 status_code=501,
@@ -5480,7 +5510,8 @@ def create_app(
         flags = ReplayFlags(mode="semantic")
         engine = ReplayEngine(capsule_dir=cdir, flags=flags, base_dir=cdir.parent)
         try:
-            result = engine.run()
+            with entry_files_unread():
+                result = engine.run()
         except Exception as e:  # noqa: BLE001
             audit.append(
                 action="semantic_replay",
@@ -5527,6 +5558,7 @@ def create_app(
         try:
             from novafabric.replay._engine import ReplayEngine
             from novafabric.replay._flags import ReplayFlags
+            from novafabric.replay._replayability import entry_files_unread
         except ImportError as e:
             raise HTTPException(
                 status_code=501,
@@ -5536,7 +5568,8 @@ def create_app(
         flags = ReplayFlags(mode="exact")
         engine = ReplayEngine(capsule_dir=cdir, flags=flags, base_dir=cdir.parent)
         try:
-            result = engine.run()
+            with entry_files_unread():
+                result = engine.run()
         except Exception as e:  # noqa: BLE001
             audit.append(
                 action="exact_replay",
@@ -6686,7 +6719,6 @@ def create_app(
     ) -> dict[str, Any]:
         """Run compliance audit against a capsule and return a coverage report."""
         try:
-            from novafabric.compliance.audit.engine import AuditEngine
             from novafabric.compliance.audit.loader import load_profile_confined
         except ImportError as exc:
             raise HTTPException(
@@ -6710,10 +6742,13 @@ def create_app(
         # Exactly the requested capsule (review serve-05: data_dir=capsule.parent
         # made the engine look in <store>/capsules and report 0 capsules).
         try:
-            engine = AuditEngine(
-                data_dir=capsule_dir, profile=ctrl_profile, capsule_paths=[capsule_path]
+            report = _audit_scan(
+                {"data_dir": capsule_dir, "profile": ctrl_profile,
+                 "capsule_paths": [capsule_path]},
+                request,
             )
-            report = engine.scan()
+        except HTTPException:
+            raise
         except Exception as exc:
             raise HTTPException(
                 status_code=500,
@@ -7204,6 +7239,10 @@ def create_app(
                 status_code=500, detail=client_error_text(exc, where="Sigstore signing")
             ) from exc
 
+        from novafabric.trust.trust_flags import capsule_trust_flags  # noqa: PLC0415
+
+        flags = await asyncio.to_thread(capsule_trust_flags, cdir)
+
         log_index: int | None = None
         try:
             tlog_entries = bundle.get("verificationMaterial", {}).get("tlogEntries", [])
@@ -7242,6 +7281,7 @@ def create_app(
             "log_index": log_index,
             "identity": identity,
             "signed_file": signed_file,
+            **flags.fields(),
             "note": (
                 "Sigstore Bundle v0.3 stored; "
                 "verify with nova verify --backend sigstore"
@@ -7303,7 +7343,8 @@ def create_app(
             sigstore_signing_payload,
         )
 
-        payload = sigstore_signing_payload(_resolve_capsule(capsule_id, capsule_dir))
+        cdir = _resolve_capsule(capsule_id, capsule_dir)
+        payload = sigstore_signing_payload(cdir)
         if payload is None:
             return {
                 "ok": False, "capsule_id": capsule_id, "valid": False, "identity": None,
@@ -7368,13 +7409,20 @@ def create_app(
         except TrustRootUnavailableError as exc:
             raise unavailable from exc
 
+        from novafabric.trust.trust_flags import capsule_trust_flags  # noqa: PLC0415
+
+        flags = await asyncio.to_thread(capsule_trust_flags, cdir)
+        problems = flags.problems()
         return {
             "ok": True,
             "capsule_id": capsule_id,
-            "valid": result.valid,
+            # As `nova verify`: a good signature over a flagged capsule does not pass.
+            "valid": result.valid and not problems,
+            "signature_valid": result.valid,
+            **flags.fields(),
             "identity": result.identity,
             "rekor_log_index": result.rekor_log_index,
-            "error": result.error,
+            "error": "; ".join([result.error] if result.error else problems) or None,
         }
 
     @app.post("/api/seal/{capsule_id}/verify", dependencies=[Depends(verify_token)])
@@ -10002,12 +10050,12 @@ def create_app(
 
     @app.get("/api/compliance/audit/coverage", dependencies=[Depends(verify_token)])
     async def compliance_audit_coverage_endpoint(
+        request: Request,
         profile: str = "nist-ai-rmf",
         threshold: float = 0.8,
     ) -> dict[str, Any]:
         """Per-control coverage analysis for the local capsule store (nova audit coverage)."""
         try:
-            from novafabric.compliance.audit.engine import AuditEngine
             from novafabric.compliance.audit.loader import load_profile_confined
         except ImportError as exc:
             raise HTTPException(
@@ -10020,10 +10068,13 @@ def create_app(
             raise HTTPException(status_code=422, detail=_profile_refusal_text(exc)) from exc
         try:
             # The server's own capsule store, not <its parent>/capsules (serve-05).
-            engine = AuditEngine(
-                data_dir=capsule_dir.parent, profile=ctrl_profile, capsules_dir=capsule_dir
+            report = _audit_scan(
+                {"data_dir": capsule_dir.parent, "profile": ctrl_profile,
+                 "capsules_dir": capsule_dir},
+                request,
             )
-            report = engine.scan()
+        except HTTPException:
+            raise
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(
                 status_code=500, detail=client_error_text(exc, where="audit scan")
@@ -10049,15 +10100,19 @@ def create_app(
         }
 
     @app.post("/api/compliance/audit/bundle", dependencies=[Depends(verify_token)])
-    async def compliance_audit_bundle_endpoint(body: dict[str, Any]) -> dict[str, Any]:
+    async def compliance_audit_bundle_endpoint(
+        request: Request, body: dict[str, Any]
+    ) -> dict[str, Any]:
         """Export a compliance evidence bundle as base64-encoded ZIP (nova audit bundle)."""
         import io
         import json as _json
         import zipfile
 
         try:
-            from novafabric.compliance.audit.bundle import collect_evidence
-            from novafabric.compliance.audit.engine import AuditEngine
+            from novafabric.compliance.audit.bundle import (
+                AuditBundleTooLargeError,
+                collect_evidence,
+            )
             from novafabric.compliance.audit.loader import load_profile_confined
         except ImportError as exc:
             raise HTTPException(
@@ -10072,10 +10127,13 @@ def create_app(
             raise HTTPException(status_code=422, detail=_profile_refusal_text(exc)) from exc
         try:
             # The server's own capsule store, not <its parent>/capsules (serve-05).
-            engine = AuditEngine(
-                data_dir=capsule_dir.parent, profile=ctrl_profile, capsules_dir=capsule_dir
+            report = _audit_scan(
+                {"data_dir": capsule_dir.parent, "profile": ctrl_profile,
+                 "capsules_dir": capsule_dir},
+                request,
             )
-            report = engine.scan()
+        except HTTPException:
+            raise
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(
                 status_code=500, detail=client_error_text(exc, where="audit scan")
@@ -10086,7 +10144,14 @@ def create_app(
         from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
 
         try:
-            evidence = collect_evidence(capsule_dir, report)
+            # The bundle is built and sent from memory, with every file it carries.
+            bounds = read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
+            evidence = collect_evidence(
+                capsule_dir, report, max_bytes=_byte_limit(bounds)
+            )
+        except AuditBundleTooLargeError as exc:
+            detail = audit_bundle_too_large_detail(exc.limit, exc.found)
+            raise HTTPException(status_code=413, detail=detail) from exc
         except CapsuleSealInvalidError as exc:
             # The directory name and reason code only: never the server's path.
             raise HTTPException(
@@ -12742,15 +12807,38 @@ def create_app(
 
     # ---------- System card (nova export-system-card, ADR-0085) ----------
 
-    @app.post("/api/runs/{run_id}/export-system-card", dependencies=[Depends(verify_token)])
-    async def api_export_system_card(request: Request, run_id: str) -> dict[str, Any]:
+    @app.post("/api/runs/{run_id}/export-system-card")
+    async def api_export_system_card(
+        request: Request, run_id: str, actor_fp: str = Depends(verify_token)
+    ) -> dict[str, Any]:
         """Generate and SEAL an auto-generated system/audit card."""
+        cap: Path | None = None
+        extra: dict[str, Any] = {}
+
+        # One record per attempt, signed or not. It never holds the card, the
+        # envelope or the key, and a failure is recorded in the client-safe words.
+        def _audit(error: str | None = None) -> None:
+            audit.append(
+                action="export_system_card",
+                args={"run_id": run_id},
+                cli_equivalent=f"nova export-system-card {cap or '<capsule_dir>'}",
+                actor_token_fp=actor_fp,
+                result="error" if error else "ok",
+                error=error,
+                extra=extra or None,
+            )
+
         try:
             cap = _resolve_capsule(run_id, capsule_dir)
         except HTTPException as exc:
             # Our own refusal (unknown run, invalid id, a linked capsule).
+            _audit(str(exc.detail))
             return {"ok": False, "run_id": run_id, "error": str(exc.detail)}
-        await _hold_to_run_limits(cap, request)
+        try:
+            await _hold_to_run_limits(cap, request)
+        except HTTPException as exc:
+            _audit(str(exc.detail))
+            raise
         try:
             from novafabric._paths import nova_home
             from novafabric.compliance.system_card import SystemCardGenerator
@@ -12760,16 +12848,21 @@ def create_app(
             priv = keys_dir / "ed25519.pem"
             if not priv.exists():
                 generate_keypair(keys_dir)
+                extra["key_autogenerated_at"] = str(priv)
             signer = LocalSigner(priv)
             generator = SystemCardGenerator()
             card = generator.build_card(cap)
             sealed = generator.seal_card(card, signer)
-            return {"ok": True, "run_id": run_id, "card": card, "sealed": sealed}
         except Exception as exc:  # noqa: BLE001
-            return {
-                "ok": False, "run_id": run_id,
-                "error": client_error_text(exc, where="system card export"),
-            }
+            try:
+                error = client_error_text(exc, where="system card export")
+            except HTTPException as refusal:  # a capsule whose seal does not verify
+                _audit(str(refusal.detail))
+                raise
+            _audit(error)
+            return {"ok": False, "run_id": run_id, "error": error}
+        _audit()
+        return {"ok": True, "run_id": run_id, "card": card, "sealed": sealed}
 
     # ---------- Rebuild metadata DB (nova rebuild-metadata-db, FR-04) ----------
 

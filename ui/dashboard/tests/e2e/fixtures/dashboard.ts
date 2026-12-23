@@ -57,11 +57,13 @@ export const VERSION = {
   service: 'nova-serve',
   version: 'e2e-fixture',
   build_sha: 'unknown',
-  api_contract: '1.8',
+  api_contract: '1.9',
   capabilities: [
-    'alerts', 'analytics', 'backup_status', 'dashboards', 'doctor_extras', 'evidence',
-    'evidence_cart', 'forensics_timeline', 'holds', 'incidents', 'knowledge_graph', 'lineage',
-    'query', 'registry', 'replay_workspace', 'reports', 'runs', 'saved_views', 'trust_surfaces',
+    'admin_tokens', 'alerts', 'analytics', 'backup_status', 'cost_analysis', 'dashboards',
+    'doctor_extras', 'erasure', 'evidence', 'evidence_cart', 'forensics_timeline', 'holds',
+    'incidents', 'knowledge_graph', 'lineage', 'policy_actions', 'query', 'registry',
+    'registry_write', 'replay_workspace', 'reports', 'runs', 'saved_views', 'seal_bypass',
+    'trust_surfaces',
   ],
   flag_dependent: ['topology', 'topology_live'],
 };

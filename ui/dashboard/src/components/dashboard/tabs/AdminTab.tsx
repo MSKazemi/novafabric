@@ -20,6 +20,8 @@ import {
   SectionHeading,
   TokenRow,
 } from './admin';
+import ActionGateNote, { useActionAvailability } from '../../ui/ActionGateNote';
+import { FEATURE_CAPABILITY } from '../../../lib/featureGate';
 
 export default function AdminTab() {
   const [tokensData, setTokensData] = useState<TokensListResult | null>(null);
@@ -28,6 +30,7 @@ export default function AdminTab() {
   const [error, setError] = useState<string | null>(null);
   const [showIssueDialog, setShowIssueDialog] = useState(false);
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const issueGate = useActionAvailability(FEATURE_CAPABILITY.issueToken);
 
   const load = useCallback(async () => {
     setError(null);
@@ -106,11 +109,13 @@ export default function AdminTab() {
           <SectionHeading>Issued tokens</SectionHeading>
           <button
             onClick={() => setShowIssueDialog(true)}
-            className="text-[10px] font-mono px-2.5 py-1 rounded border border-[var(--color-accent)] text-[var(--color-accent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] transition-colors"
+            disabled={!issueGate.enabled}
+            className="text-[10px] font-mono px-2.5 py-1 rounded border border-[var(--color-accent)] text-[var(--color-accent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
           >
             + issue token
           </button>
         </div>
+        <ActionGateNote availability={issueGate} />
 
         {tokens.length === 0 ? (
           <p className="text-xs text-[var(--color-text-faint)] py-2">

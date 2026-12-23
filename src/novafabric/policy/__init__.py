@@ -12,6 +12,10 @@ from ._noop_engine import FailClosedEngine, NoopEngine
 from ._opa_engine import OpaEngine, OpaNotFoundError, OpaSandboxError
 
 
+class PolicyEngineWarning(UserWarning):
+    """``opa`` was not found. The message is written for the user; the CLI prints only that."""
+
+
 def get_policy_engine() -> PolicyEngine:
     """Return the best available policy engine.
 
@@ -33,11 +37,12 @@ def get_policy_engine() -> PolicyEngine:
             "found — policy gates fail closed. Install OPA or unset the variable: "
             "https://www.openpolicyagent.org/docs/latest/#running-opa"
         )
-        warnings.warn(reason, stacklevel=2)
+        warnings.warn(reason, PolicyEngineWarning, stacklevel=2)
         return FailClosedEngine(reason)
     warnings.warn(
         "opa binary not found — policy gates disabled (NoopEngine). "
         "Install OPA: https://www.openpolicyagent.org/docs/latest/#running-opa",
+        PolicyEngineWarning,
         stacklevel=2,
     )
     return NoopEngine()
@@ -48,6 +53,7 @@ __all__ = [
     "PolicyInput",
     "PolicyDecision",
     "PolicyDeniedError",
+    "PolicyEngineWarning",
     "PolicySubject",
     "PolicyResource",
     "FailClosedEngine",

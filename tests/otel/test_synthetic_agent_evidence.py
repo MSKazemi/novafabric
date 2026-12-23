@@ -248,8 +248,13 @@ def test_non_finite_numbers_stay_valid_json(
 
     capsule, _ = write(payload, tmp_path)
 
-    stored = jsonl(capsule / "model-calls.jsonl")[0]["gen_ai.request.temperature"]
-    assert stored == {"nan": "NaN", "inf": "Infinity", "-inf": "-Infinity"}[str(number)]
+    # The field is typed as a number, so the stand-in string is not written under its
+    # name; by default an unexpected string is described, not stored.
+    call = jsonl(capsule / "model-calls.jsonl")[0]
+    assert "gen_ai.request.temperature" not in call
+    withheld = call["otlp.content_withheld"]["gen_ai.request.temperature"]
+    text = {"nan": "NaN", "inf": "Infinity", "-inf": "-Infinity"}[str(number)]
+    assert (withheld["type"], withheld["chars"]) == ("string", len(text))
 
 
 @pytest.mark.parametrize(
@@ -315,7 +320,10 @@ def test_openinference_invocation_parameters_cannot_inject_non_json_numbers() ->
     result = ingest_otlp_json({"resourceSpans": [{"scopeSpans": [{"spans": [span]}]}]})
 
     call = result.model_calls[0]
-    assert (call["gen_ai.request.temperature"], call["gen_ai.request.top_p"]) == ("NaN", "1e400")
+    for key, text in (("gen_ai.request.temperature", "NaN"), ("gen_ai.request.top_p", "1e400")):
+        assert key not in call
+        assert call["otlp.content_withheld"][key]["chars"] == len(text)
+    json.dumps(call, allow_nan=False)  # still valid JSON
 
 
 def test_the_logs_route_rejects_a_value_nested_beyond_the_bound(tmp_path: Path) -> None:

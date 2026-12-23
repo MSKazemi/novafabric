@@ -16,6 +16,8 @@ import {
   type UsageBreakdown,
 } from '../../lib/api';
 import { FIELD_EDGE } from '../../lib/fieldClass';
+import ActionGateNote, { useActionAvailability } from '../ui/ActionGateNote';
+import { FEATURE_CAPABILITY } from '../../lib/featureGate';
 
 type Tool = 'attribute' | 'fairness' | 'usage-breakdown';
 
@@ -138,6 +140,8 @@ export default function CostToolsPanel() {
 
   const active = TOOLS.find((t) => t.id === tool)!;
 
+  const gate = useActionAvailability({ ...FEATURE_CAPABILITY.costAnalysis, cli: `${active.cli} DOCUMENT` });
+
   const selectTool = (id: Tool) => {
     setTool(id);
     setDoc(TOOLS.find((t) => t.id === id)!.sample);
@@ -202,16 +206,17 @@ export default function CostToolsPanel() {
 
       <button
         onClick={run}
-        disabled={busy}
+        disabled={busy || !gate.enabled}
         className={clsx(
           'text-xs font-mono px-4 py-1.5 rounded border transition-colors',
-          busy
+          busy || !gate.enabled
             ? 'border-[var(--color-border)] text-[var(--color-text-faint)] cursor-not-allowed'
             : 'border-[var(--color-accent)] text-[var(--color-accent)] hover:bg-[var(--color-accent)] hover:text-[var(--color-accent-fg)]',
         )}
       >
         {busy ? 'computing…' : 'Compute'}
       </button>
+      <ActionGateNote availability={gate} />
 
       {err && (
         <div className="text-xs text-[var(--color-status-failure)] font-mono break-all">{err}</div>

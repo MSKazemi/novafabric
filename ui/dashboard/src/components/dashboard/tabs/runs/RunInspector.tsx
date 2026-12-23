@@ -19,6 +19,8 @@ import SecretScanPanel from './SecretScanPanel';
 import SegmentedControl from '../../../ui/primitives/SegmentedControl';
 import { CapsuleSummary, IntegrityPanel, LineageNeighbours } from './ExplorerPanels';
 import { ForensicResultPane, SemanticResultPane, ExactResultPane } from './ReplayResultPanes';
+import BoundaryList from '../../../replay/BoundaryList';
+import { appliedBoundary } from '../../../replay/boundary';
 import ReplayWorkspace from '../../../replay/ReplayWorkspace';
 import EventInspector from './EventInspector';
 import { RunFailureBanner } from './FailurePanels';
@@ -359,16 +361,30 @@ export default function RunInspector({
             <ReplayWorkspace run={selected} capsulePath={capsule.capsule_path} onAction={onAction} />
           )}
           {detailView === 'replay' && replayResult?.runId === selected.run_id && (
-            replayResult.result.mode === 'semantic'
-              ? <SemanticResultPane result={replayResult.result} />
-              : replayResult.result.mode === 'exact'
-              ? <ExactResultPane result={replayResult.result} />
-              : <ForensicResultPane result={replayResult.result} />
+            <div className="space-y-4">
+              <AppliedBoundary mode={replayResult.result.mode} status={replayResult.result.status} />
+              {replayResult.result.mode === 'semantic'
+                ? <SemanticResultPane result={replayResult.result} />
+                : replayResult.result.mode === 'exact'
+                ? <ExactResultPane result={replayResult.result} />
+                : <ForensicResultPane result={replayResult.result} />}
+            </div>
           )}
         </div>
         );
       })()}
     </section>
+  );
+}
+
+/** Which of the live / recorded / blocked statements applied to the result shown. */
+function AppliedBoundary({ mode, status }: { mode: string; status: string }) {
+  const boundary = appliedBoundary(mode, status);
+  if (!boundary) return null;
+  return (
+    <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4">
+      <BoundaryList boundary={boundary} label="What this replay ran" />
+    </div>
   );
 }
 

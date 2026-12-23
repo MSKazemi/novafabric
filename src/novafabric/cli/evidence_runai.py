@@ -73,11 +73,18 @@ def runai_import_cmd(
     collected_at: Annotated[
         Optional[str], typer.Option("--collected-at", help="When the exports were taken")
     ] = None,
+    capsule: Annotated[
+        Optional[Path],
+        typer.Option(
+            "--capsule",
+            help="Run Capsule to name in the statement (you state the link; seal it first)",
+        ),
+    ] = None,
 ) -> None:
     """Sign a derived statement about one workload from saved Run:ai exports.
 
     The statement is written whatever the result. Exit codes: 0 PASS,
-    1 INVALID, 2 nothing written (unusable input), 3 UNKNOWN.
+    1 INVALID, 2 nothing written (unusable input or capsule), 3 UNKNOWN.
 
     \b
     Example:
@@ -89,6 +96,9 @@ def runai_import_cmd(
         raise _fail(f"{output} is inside a sealed capsule; choose another output path")
     if _would_overwrite(output, (workloads, audit, key)):
         raise _fail(f"{output} is one of the input files; choose another output path")
+    if capsule is not None and output.resolve().is_relative_to(capsule.resolve()):
+        # Writing there would change the root the statement is about to name.
+        raise _fail(f"{output} is inside the capsule to bind; choose another output path")
     try:
         signer = LocalSigner(key)
         envelope = derive_runai_evidence(
@@ -101,6 +111,7 @@ def runai_import_cmd(
             audit_entity_type=audit_entity_type,
             collected_at=collected_at,
             signer=signer,
+            capsule_dir=capsule,
         )
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(json.dumps(envelope, indent=2) + "\n", encoding="utf-8")
@@ -111,6 +122,7 @@ def runai_import_cmd(
         trusted_public_key_pem=signer.public_pem,
         workload_export=workloads,
         audit_export=audit,
+        capsule_dir=capsule,
     )
     console.print(f"Wrote {safe(output)}", soft_wrap=True)
     _report(result.status, result.reasons)
@@ -128,8 +140,17 @@ def runai_verify_cmd(
     audit: Annotated[
         Optional[Path], typer.Option("--audit", help="The audit export that was imported")
     ] = None,
+    capsule: Annotated[
+        Optional[Path], typer.Option("--capsule", help="The Run Capsule the statement names")
+    ] = None,
+    bundle: Annotated[
+        Optional[Path],
+        typer.Option("--bundle", help="An Evidence Bundle of the capsule the statement names"),
+    ] = None,
 ) -> None:
     """Check a derived statement offline against the exports and a pinned key.
+
+    A statement that names a capsule also needs --capsule or --bundle for PASS.
 
     Exit codes: 0 PASS, 1 INVALID, 2 statement or key unreadable, 3 UNKNOWN.
     """
@@ -145,6 +166,8 @@ def runai_verify_cmd(
         trusted_public_key_pem=public_pem,
         workload_export=workloads,
         audit_export=audit,
+        capsule_dir=capsule,
+        bundle=bundle,
     )
     _report(result.status, result.reasons)
 

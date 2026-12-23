@@ -1,0 +1,45 @@
+{
+ "non_loopback_connections": 0,
+ "scenarios": {
+  "tool-turn": {
+   "file": "tool-turn.json",
+   "model_requests": 2,
+   "tool_bodies_run": 1,
+   "export_requests": 1,
+   "export_bytes": 7827,
+   "caller_saw": "ok"
+  },
+  "tool-error": {
+   "file": "tool-error.json",
+   "model_requests": 2,
+   "tool_bodies_run": 1,
+   "export_requests": 1,
+   "export_bytes": 8048,
+   "caller_saw": "ok"
+  },
+  "cut-stream": {
+   "file": "cut-stream.json",
+   "model_requests": 1,
+   "tool_bodies_run": 0,
+   "export_requests": 1,
+   "export_bytes": 3939,
+   "caller_saw": "stream error"
+  },
+  "inputs-off": {
+   "file": "inputs-off.json",
+   "model_requests": 2,
+   "tool_bodies_run": 1,
+   "export_requests": 1,
+   "export_bytes": 4991,
+   "caller_saw": "ok"
+  },
+  "legacy-telemetry": {
+   "file": "legacy-telemetry.json",
+   "model_requests": 2,
+   "tool_bodies_run": 1,
+   "export_requests": 1,
+   "export_bytes": 9448,
+   "caller_saw": "ok"
+  }
+ }
+}

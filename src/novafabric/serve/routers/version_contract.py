@@ -55,7 +55,7 @@ from novafabric.serve.topology import TDP_STREAM_PATH, TDP_SUBPROTOCOL
 #: The dashboard's copy (``DASHBOARD_API_CONTRACT`` in
 #: ``ui/dashboard/src/lib/versionContract.ts``) is checked against the value
 #: written into ``api/openapi-dashboard.yaml`` (``info.x-nova-api-contract``).
-API_CONTRACT_VERSION: Final[str] = "1.8"
+API_CONTRACT_VERSION: Final[str] = "1.9"
 
 #: Capability name -> the ``(METHOD, path template)`` whose presence on the
 #: running app means the capability is served. One representative route per
@@ -80,6 +80,14 @@ CAPABILITY_ROUTES: Final[Mapping[str, tuple[str, str]]] = {
     "backup_status": ("GET", "/api/infra/backups"),
     "doctor_extras": ("GET", "/api/doctor"),
     "knowledge_graph": ("GET", "/v1/kg/status"),
+    # Mutating actions (contract 1.9). Naming them lets a dashboard disable a
+    # control on a server that does not mount it; authorization stays per route.
+    "admin_tokens": ("POST", "/api/admin/tokens"),
+    "seal_bypass": ("POST", "/api/seal/{capsule_id}/bypass"),
+    "erasure": ("POST", "/api/compliance/erasure/request"),
+    "registry_write": ("POST", "/api/assets"),
+    "policy_actions": ("POST", "/api/policy/check"),
+    "cost_analysis": ("POST", "/api/cost/attribute"),
     # Mounted only when `nova serve` is started with a flag:
     "topology": ("GET", "/api/topology/snapshot"),  # --topology
     "topology_live": ("GET", "/api/tv5/windows"),  # --tv5 or --topology

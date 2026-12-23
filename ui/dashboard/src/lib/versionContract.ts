@@ -21,7 +21,7 @@ import { api, getConnection, type ServerVersionInfo } from './api';
  * the server's `API_CONTRACT_VERSION`) — a unit test and a pytest guard both
  * fail when one side moves without the other.
  */
-export const DASHBOARD_API_CONTRACT = '1.8';
+export const DASHBOARD_API_CONTRACT = '1.9';
 
 // Replaced at build time by astro.config.mjs (`vite.define`) with the
 // `version` in pyproject.toml — the novafabric release this bundle ships in,
@@ -66,6 +66,12 @@ export const CAPABILITY_LABELS: Readonly<Record<string, string>> = {
   backup_status: 'Backup status',
   doctor_extras: 'Optional-extras report',
   knowledge_graph: 'Knowledge graph',
+  admin_tokens: 'Token issuing',
+  seal_bypass: 'Seal SoD bypass',
+  erasure: 'Data-subject erasure',
+  registry_write: 'Asset registration and promotion',
+  policy_actions: 'Policy actions',
+  cost_analysis: 'Cost analysis',
   topology: 'Live topology',
   topology_live: '3D topology (TV-5)',
 };

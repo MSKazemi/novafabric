@@ -18,6 +18,7 @@ from rich.markup import escape
 
 from novafabric import _paths as _nf_paths
 from novafabric._oneline import PATH_LIMIT, one_line, visible
+from novafabric.cli._markup import safe
 
 console = Console()
 err_console = Console(stderr=True)
@@ -535,7 +536,7 @@ _PATH_NOTE: dict[str, tuple[str, str]] = {
     "sigstore": (
         "the Sigstore backend",
         "it reads only the bundle named by --capsule-id and --home, and the capsule's "
-        "signed manifest.",
+        "signed manifest; the capsule's seal and capture flags are read as they are.",
     ),
     "capsule": (
         "a capsule directory with the local backend",
@@ -1310,8 +1311,14 @@ def _verify_export_manifest_cli(
     )
     for problem in report.problems:
         console.print(f"  [red]✗[/red] {escape(problem)}")
-    for note in report.notes:
+    for note in [*report.notes, *report.flags]:
         console.print(f"  [yellow]![/yellow] {escape(note)}", soft_wrap=True)
+    if report.unsealed:
+        console.print(
+            f"  [yellow]![/yellow] {safe(report.unsealed)} of {safe(report.members_total)} "
+            "members carry no seal: their content was not checked against one",
+            soft_wrap=True,
+        )
     color = {"VALID": "green", "INCOMPLETE": "yellow", "INVALID": "red"}[report.status.value]
     console.print(f"\n[{color}]{report.status.value}[/{color}]")
     if report.status is not VerifyStatus.VALID:
@@ -1322,6 +1329,13 @@ def _verify_export_manifest_cli(
             "(files-not-covered)",
             soft_wrap=True,
         )
+    if strict and report.flags:
+        console.print(
+            "[red]✗[/red] --strict: a member carries a capture flag "
+            "(capture_incomplete or capture_tampered)",
+            soft_wrap=True,
+        )
+    if strict and (report.notes or report.flags):
         raise typer.Exit(code=1)
 
 
@@ -1458,6 +1472,7 @@ def _verify_sigstore(
         TrustRootUnavailableError,
         air_gapped,
     )
+    from novafabric.trust.trust_flags import capsule_trust_flags
 
     home_path = Path(home) if home else _nf_paths.nova_home()
 
@@ -1516,6 +1531,11 @@ def _verify_sigstore(
             "[yellow]Used the cached trust root; a fresh one was not fetched.[/yellow]"
         )
     _print_check("Sigstore bundle signature + Rekor inclusion", result.valid)
+    # The signature covers the manifest alone; these say what the capsule itself shows.
+    flags = capsule_trust_flags(capsule_dir) if capsule_dir.is_dir() else None
+    problems = flags.problems() if flags is not None else []
+    seal_line = flags.seal_line() if flags else "Capsule seal: not checked (no capsule directory)"
+    console.print(f"    {escape(seal_line)}", soft_wrap=True)
     if result.identity:
         console.print(f"    Identity: {result.identity}")
     if result.rekor_log_index is not None:
@@ -1525,10 +1545,13 @@ def _verify_sigstore(
         console.print()
         console.print(f"  [red]✗[/red] {result.error}")
 
+    for problem in problems:
+        console.print(f"  [red]✗[/red] {escape(problem)}", soft_wrap=True)
+
     console.print()
     console.print(str(result))
 
-    if not result.valid:
+    if not result.valid or problems:
         raise typer.Exit(code=1)
 
 

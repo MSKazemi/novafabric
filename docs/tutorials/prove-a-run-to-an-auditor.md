@@ -56,6 +56,7 @@ Sealing is **opt-in**: a capsule is only signed when a `novaseal.yaml` exists in
 NovaFabric home when the run is captured. Set it up once, before September:
 
 ```bash
+mkdir -p ~/.novafabric   # does not exist yet on a new machine
 openssl ecparam -name prime256v1 -genkey -noout \
   | openssl pkcs8 -topk8 -nocrypt -out ~/.novafabric/seal.key
 openssl req -new -x509 -key ~/.novafabric/seal.key -out ~/.novafabric/seal.crt \
@@ -251,7 +252,7 @@ calls paired in order, tool calls by name and arguments, environment and outputs
 ### Package it for someone who has never heard of NovaFabric
 
 ```bash
-nova export-evidence ~/.novafabric/capsules/01KZ9VZPFQB95A63AAMD2TC7XD \
+nova export-evidence 01KZ9VZPFQB95A63AAMD2TC7XD \
   --output incident-4471-evidence.zip --key ~/.novafabric/keys/signing_key.pem
 ```
 

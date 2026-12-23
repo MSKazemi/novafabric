@@ -1,0 +1,252 @@
+# Copyright 2024 NovaFabric Contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Delayed, explicit publish of a finished capsule's identifiers to MLflow (experimental).
+
+A job with no network captures as usual. Later, on a host that can reach MLflow,
+:func:`publish_run` creates one MLflow run per capsule carrying the tags built by
+``_tags`` and nothing else: identifiers and the capsule digest. No prompts,
+responses, environment, command, paths, host names, metrics or job outcome are
+sent, and the capsule is only read.
+
+The run is found again by its capsule run id tag, so publishing twice creates one
+run. That lookup is not a lock: MLflow has no unique constraint, so two publishes
+of the same capsule running at the same moment can both create a run.
+
+As in :mod:`novafabric.interop.mlflow_link`, ``MLFLOW_TRACKING_URI`` is not
+consulted and ``mlflow`` is an optional import.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Literal, Protocol
+
+from pydantic import BaseModel, ConfigDict
+
+from novafabric.interop.mlflow_link import (
+    _ID_RE,
+    TAG_CAPSULE_DIGEST,
+    TAG_CAPSULE_RUN_ID,
+    MlflowLinkError,
+    _capsule_identity,
+    _default_client,
+    _describe_source,
+)
+
+_log = logging.getLogger(__name__)
+
+SCHEMA_VERSION: Literal["0.1.0"] = "0.1.0"
+#: Set only on runs this module creates, so it never ends a run it did not start.
+TAG_SYNC_RECORD_ID = "novafabric.sync.record_id"
+
+#: Manifest statuses of a capsule that will not change any more.
+_FINAL_STATUSES = frozenset(
+    {"success", "failure", "partial", "aborted", "COMPLETE", "PARTIALLY_COMPLETE", "FAILED"}
+)
+_SLURM_ID_KEYS = ("job_id", "array_job_id", "array_task_id")
+#: ``mlflow.entities.ViewType.ALL``: a deleted run must still be found.
+_VIEW_ALL = 3
+#: MLflow's status for the record itself; the job outcome stays in the capsule.
+_RECORD_STATUS = "FINISHED"
+
+PublishStatus = Literal[
+    "local_only",
+    "dry_run",
+    "published",
+    "already_published",
+    "conflict",
+    "run_deleted",
+    "run_unavailable",
+    "write_failed",
+    "terminate_failed",
+    "readback_failed",
+    "readback_mismatch",
+]
+
+
+class SyncClient(Protocol):
+    """The ``mlflow.tracking.MlflowClient`` methods used here."""
+
+    def search_runs(
+        self,
+        experiment_ids: list[str],
+        filter_string: str = ...,
+        run_view_type: int = ...,
+        max_results: int = ...,
+    ) -> Any: ...
+
+    def create_run(
+        self,
+        experiment_id: str,
+        start_time: int | None = ...,
+        tags: dict[str, Any] | None = ...,
+        run_name: str | None = ...,
+    ) -> Any: ...
+
+    def get_run(self, run_id: str) -> Any: ...
+
+    def set_terminated(self, run_id: str, status: str | None = ...) -> Any: ...
+
+
+class MlflowPublishReceipt(BaseModel):
+    """The local record of one publish attempt."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["0.1.0"] = SCHEMA_VERSION
+    status: PublishStatus
+    experiment_id: str
+    mlflow_run_id: str | None = None
+    mlflow_source: str | None = None
+    capsule_run_id: str
+    capsule_digest: str
+    seal_status: Literal["absent", "valid"]
+    #: Every tag this capsule publishes; on ``local_only``/``dry_run``, a preview.
+    tags: dict[str, str]
+    created_at: str
+
+
+def _tags(run_id: str, digest: str, manifest: dict[str, Any]) -> dict[str, str]:
+    """The allowlist. A manifest value that is not shaped like an identifier is left out."""
+    tags = {
+        TAG_SYNC_RECORD_ID: run_id,
+        TAG_CAPSULE_RUN_ID: run_id,
+        TAG_CAPSULE_DIGEST: digest,
+    }
+    for key in ("global_run_id", "parent_run_id"):
+        value = manifest.get(key)
+        if isinstance(value, str) and _ID_RE.fullmatch(value):
+            tags[f"novafabric.capsule.{key}"] = value
+    rank = manifest.get("rank")
+    if isinstance(rank, int) and not isinstance(rank, bool) and 0 <= rank < 10**9:
+        tags["novafabric.capsule.rank"] = str(rank)
+    host = manifest.get("host")
+    slurm = host.get("slurm") if isinstance(host, dict) else None
+    if isinstance(slurm, dict):
+        for key in _SLURM_ID_KEYS:
+            value = slurm.get(key)
+            if isinstance(value, str) and value.isascii() and value.isdigit() and len(value) <= 20:
+                tags[f"novafabric.slurm.{key}"] = value
+    return tags
+
+
+def _log_failure(event: str, exc: Exception) -> None:
+    # The type only: the exception text can hold the tracking URI with its credentials.
+    _log.warning(event, extra={"error_type": type(exc).__name__})
+
+
+def _end_record(client: SyncClient, run_id: str) -> bool:
+    try:
+        client.set_terminated(run_id, _RECORD_STATUS)
+    except Exception as exc:  # noqa: BLE001 — third-party client
+        _log_failure("mlflow_set_terminated_failed", exc)
+        return False
+    return True
+
+
+def publish_run(
+    capsule_dir: str | Path,
+    *,
+    experiment_id: str,
+    tracking_uri: str | None = None,
+    client: SyncClient | None = None,
+    dry_run: bool = True,
+) -> MlflowPublishReceipt:
+    """Publish the capsule at *capsule_dir* to *experiment_id*; see the module docstring.
+
+    An existing run with the same capsule run id and another digest is a
+    ``conflict``; a deleted one is not recreated. A remote failure is reported in
+    ``status``, not raised, and publishing again is safe.
+
+    Raises:
+        MlflowLinkError: bad experiment id, unusable or unfinished capsule,
+            invalid seal, ``mlflow`` not installed, or ``dry_run=False`` with no
+            destination.
+    """
+    if not _ID_RE.fullmatch(experiment_id):
+        raise MlflowLinkError(f"not an MLflow experiment id: {experiment_id[:64]!r}")
+    capsule_run_id, digest, seal, manifest = _capsule_identity(Path(capsule_dir))
+    if manifest.get("status") not in _FINAL_STATUSES:
+        raise MlflowLinkError("the capsule run is not finished; publish it once it is")
+    tags = _tags(capsule_run_id, digest, manifest)
+    if client is None and tracking_uri is not None:
+        client = _default_client(tracking_uri)  # type: ignore[assignment]
+    if client is None and not dry_run:
+        raise MlflowLinkError("dry_run=False needs a client or a tracking_uri")
+
+    def receipt(status: PublishStatus, mlflow_run_id: str | None = None) -> MlflowPublishReceipt:
+        return MlflowPublishReceipt(
+            status=status,
+            experiment_id=experiment_id,
+            mlflow_run_id=mlflow_run_id,
+            mlflow_source=_describe_source(tracking_uri),
+            capsule_run_id=capsule_run_id,
+            capsule_digest=digest,
+            seal_status=seal,
+            tags=tags,
+            created_at=datetime.now(timezone.utc).isoformat(),
+        )
+
+    if client is None:
+        return receipt("local_only")
+    try:
+        # capsule_run_id matched _ID_RE, so it cannot break out of the quotes.
+        found = list(
+            client.search_runs(
+                [experiment_id],
+                filter_string=f"tags.`{TAG_CAPSULE_RUN_ID}` = '{capsule_run_id}'",
+                run_view_type=_VIEW_ALL,
+                max_results=100,
+            )
+        )
+        active = [run for run in found if str(run.info.lifecycle_stage) != "deleted"]
+        if any(run.data.tags.get(TAG_CAPSULE_DIGEST) != digest for run in active):
+            return receipt("conflict")
+        if active:
+            run_id = str(active[0].info.run_id)
+            unfinished = str(active[0].info.status) == "RUNNING"
+            ours = active[0].data.tags.get(TAG_SYNC_RECORD_ID) == capsule_run_id
+    except Exception as exc:  # noqa: BLE001 — third-party client; never create unchecked
+        _log_failure("mlflow_search_runs_failed", exc)
+        return receipt("run_unavailable")
+    if active:
+        if unfinished and ours and not dry_run and not _end_record(client, run_id):
+            return receipt("terminate_failed", run_id)
+        return receipt("already_published", run_id)
+    if found:
+        return receipt("run_deleted")
+    if dry_run:
+        return receipt("dry_run")
+
+    try:
+        # Tags go in the create call, so a run is never left behind without them.
+        run_id = str(
+            client.create_run(experiment_id, tags=dict(tags), run_name=capsule_run_id).info.run_id
+        )
+    except Exception as exc:  # noqa: BLE001 — may have succeeded; the next publish finds it
+        _log_failure("mlflow_create_run_failed", exc)
+        return receipt("write_failed")
+    if not _end_record(client, run_id):
+        return receipt("terminate_failed", run_id)
+    try:
+        written = dict(client.get_run(run_id).data.tags)
+    except Exception as exc:  # noqa: BLE001 — third-party client
+        _log_failure("mlflow_get_run_failed", exc)
+        return receipt("readback_failed", run_id)
+    if any(written.get(key) != value for key, value in tags.items()):
+        return receipt("readback_mismatch", run_id)
+    return receipt("published", run_id)

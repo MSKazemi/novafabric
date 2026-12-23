@@ -215,6 +215,7 @@ def export_blob_cmd(
         export_batch,
         seal_coverage_notes,
         select_capsules,
+        trust_flag_notes,
     )
     from novafabric.query.indexer import first_ids
     from novafabric.storage._s3_worm import WormLockUnverifiedError
@@ -315,7 +316,10 @@ def export_blob_cmd(
     console.print(
         "  verify with:  nova verify <export-manifest.json> --public-key <pem>"
     )
-    for note in seal_coverage_notes(manifest.extensions):
+    for note in [
+        *seal_coverage_notes(manifest.extensions),
+        *trust_flag_notes(manifest.extensions),
+    ]:
         err_console.print(f"[yellow]![/yellow] {escape(note)}", soft_wrap=True)
     if result.unlocked:
         err_console.print(
