@@ -33,9 +33,12 @@ Invariants:
 
 from __future__ import annotations
 
+import hashlib
+import itertools
 import json
 import sqlite3
 import uuid
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -50,6 +53,7 @@ from novafabric.spec.prompt_asset import (
     CompositionRef,
     PromptAsset,
     PromptTemplate,
+    _template_as_plain,
     compute_content_hash,
     validate_template,
 )
@@ -58,6 +62,10 @@ from novafabric.spec.prompt_composition import has_composition_refs
 # Bounded retry budget for the (rare) concurrent-register race on
 # UNIQUE(name, version).
 _REGISTER_RETRIES = 5
+
+# Most bodies tried for one row whose hash does not match its content as stored.
+_MAX_RESTORE_ATTEMPTS = 10_000
+_NON_FINITE = (float("nan"), float("inf"), float("-inf"))
 
 
 class PromptNotFoundError(Exception):
@@ -76,6 +84,84 @@ class PromptIntegrityError(PromptNotFoundError):
     """
 
 
+def _restore_keys(value: Any) -> Any:
+    """Undo the string form ``spec_json`` gives integer and ``None`` mapping keys."""
+    if isinstance(value, list):
+        return [_restore_keys(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    items = {key: _restore_keys(item) for key, item in value.items()}
+    if list(items) == ["None"]:
+        return {None: items["None"]}
+    try:
+        if items and all(str(int(key)) == key for key in items):
+            return {int(key): item for key, item in items.items()}
+    except ValueError:
+        pass
+    return items
+
+
+def _null_paths(value: Any, path: tuple[Any, ...] = ()) -> Iterator[tuple[Any, ...]]:
+    if value is None:
+        yield path
+    elif isinstance(value, (dict, list)):
+        pairs = value.items() if isinstance(value, dict) else enumerate(value)
+        for key, item in pairs:
+            yield from _null_paths(item, (*path, key))
+
+
+def _replaced(value: Any, path: tuple[Any, ...], new: float) -> Any:
+    if not path:
+        return new
+    copy = value.copy()
+    copy[path[0]] = _replaced(copy[path[0]], path[1:], new)
+    return copy
+
+
+def _configs_as_hashed(config: Any) -> Iterator[Any]:
+    """The configs that could have been hashed and then stored as *config*.
+
+    ``spec_json`` does not keep every hashed value: releases before 0.112.0
+    accepted NaN and Infinity, which are stored as ``null``, and integer or
+    ``None`` mapping keys (Python API) are stored as strings. Fewest
+    replacements come first.
+    """
+    keyed = _restore_keys(config)
+    variants = [config] if repr(keyed) == repr(config) else [config, keyed]
+    nulls = [list(_null_paths(variant)) for variant in variants]
+    for count in range(len(nulls[0]) + 1):
+        for variant, paths in zip(variants, nulls):
+            for chosen in itertools.combinations(paths, count):
+                for numbers in itertools.product(_NON_FINITE, repeat=count):
+                    candidate = variant
+                    for path, number in zip(chosen, numbers):
+                        candidate = _replaced(candidate, path, number)
+                    yield candidate
+
+
+def _was_registered_as(record: dict[str, Any]) -> bool:
+    """Whether the recorded hash is that of this content before it was stored.
+
+    Only a SHA-256 match counts, so an edited row still fails. The search is
+    bounded: a row with many nulls *and* several non-finite numbers can exceed it.
+    """
+    try:
+        template = _template_as_plain(record["template"])
+        variables = sorted(record.get("variables") or [])
+        configs = _configs_as_hashed(record.get("config") or {})
+        for config in itertools.islice(configs, _MAX_RESTORE_ATTEMPTS):
+            body = json.dumps(
+                {"template": template, "variables": variables, "config": config},
+                sort_keys=True, ensure_ascii=False, separators=(",", ":"),
+            )
+            digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+            if record.get("content_hash") == f"sha256:{digest}":
+                return True
+    except (KeyError, TypeError, ValueError):
+        return False
+    return False
+
+
 def require_content_hash(record: dict[str, Any]) -> None:
     """Refuse a record whose ``content_hash`` is not the hash of its content.
 
@@ -92,7 +178,7 @@ def require_content_hash(record: dict[str, Any]) -> None:
         )
     except (KeyError, TypeError, ValueError) as exc:
         actual = f"not computable ({type(exc).__name__})"
-    if actual != record.get("content_hash"):
+    if actual != record.get("content_hash") and not _was_registered_as(record):
         raise PromptIntegrityError(
             f"Prompt '{record.get('prompt_id')}@{record.get('version')}' failed its "
             f"integrity check: the registry records {record.get('content_hash')} but "

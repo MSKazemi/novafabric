@@ -8,3 +8,5 @@ section: Fixed
   until the label is moved (`nova label set` or `propose-move`). `nova prompt get`, `diff`,
   `compose`, re-registering the same content and reference resolution now recompute the prompt's
   `content_hash`. `nova prompt list` and `history` print the recorded hash without recomputing it.
+  Prompts that releases before 0.112.0 registered with `NaN` or `Infinity` in `--config` (stored as
+  `null`) are still served, as are integer or `None` mapping keys passed through the Python API.
