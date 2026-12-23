@@ -32,6 +32,7 @@ from pydantic import ValidationError
 import novafabric.trust.keyring as kr
 from novafabric.registry.labels import (
     LabelError,
+    LabelNotFoundError,
     LabelTargetNotFoundError,
     ProtectedLabelError,
     ReservedLabelError,
@@ -57,11 +58,18 @@ from novafabric.registry.protected_labels import (
     propose_move,
     protect_label,
 )
+from novafabric.registry.service import (
+    UnregisterBlockedError,
+    VersionReuseError,
+    register_asset,
+    unregister_asset,
+)
 from novafabric.registry.store import spec_digest
 from novafabric.spec.protected_labels import (
     LabelProtectionConfig,
     PendingLabelMove,
 )
+from novafabric.spec.validator import validate_spec
 from novafabric.trust.keyring import ensure_keypair, verify_sig
 
 REPO_ROOT = Path(__file__).parent.parent
@@ -663,3 +671,48 @@ def test_status_and_accessors(db_path: Path) -> None:
         get_move("triage", "01J2Q8ZK7M4YZ2K7N9DPBYK2WX", db_path=db_path)
     assert list_moves("triage", "production", state="pending", db_path=db_path)
     assert list_moves("triage", "production", state="applied", db_path=db_path) == []
+
+
+# ---------------------------------------------------------------------------
+# A protected label's target cannot be replaced by unregister + register
+# ---------------------------------------------------------------------------
+
+
+def _register_tool(db_path: Path, version: str, description: str) -> None:
+    path = db_path.parent / "tool.yaml"
+    path.write_text(
+        'novafabric_spec_version: "1"\nasset_type: tool\nname: search\n'
+        f'version: "{version}"\ndescription: {description}\n',
+        encoding="utf-8",
+    )
+    register_asset(validate_spec(path), path, db_path=db_path)
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_protected_label_target_cannot_be_unregistered(db_path: Path, force: bool) -> None:
+    _register_tool(db_path, "1.0.0", "approved")
+    _register_tool(db_path, "2.0.0", "candidate")
+    set_label("search", "production", "1.0.0", db_path=db_path)
+    protect_label("search", "production", db_path=db_path)
+
+    with pytest.raises(UnregisterBlockedError, match="protected label 'production'"):
+        unregister_asset("search", "1.0.0", actor="mallory", force=force, db_path=db_path)
+
+    assert get_label("search", "production", db_path=db_path)["target_version"] == "1.0.0"
+    # A version no protected label points at is removed as before.
+    unregister_asset("search", "2.0.0", actor="alice", db_path=db_path)
+
+
+def test_dangling_protected_label_refuses_new_content(db_path: Path) -> None:
+    # The pointer can already be dangling: unregistered while the label was free.
+    _register_tool(db_path, "1.0.0", "reviewed")
+    set_label("search", "production", "1.0.0", db_path=db_path)
+    unregister_asset("search", "1.0.0", actor="mallory", db_path=db_path)
+    protect_label("search", "production", db_path=db_path)
+
+    with pytest.raises(VersionReuseError, match="protected label 'production'"):
+        _register_tool(db_path, "1.0.0", "unreviewed")
+
+    with pytest.raises(LabelNotFoundError):
+        get_label("search", "production", db_path=db_path)
+    _register_tool(db_path, "1.0.1", "new version")

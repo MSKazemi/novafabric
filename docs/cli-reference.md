@@ -7874,6 +7874,10 @@ duplicate), even after `nova unregister`: other systems pin that version, and ne
 under the same number would silently change what the pin means. Register the new content
 as a new version. Every registration writes a `register` row to the status history.
 
+A version that a protected label points at but that is no longer registered can't be
+registered again either (same exit code): register the content as a new version and move the
+label with `nova label propose-move`.
+
 ### nova suggest-register [\<capsule-ref\>] [OPTIONS]
 
 Analyze captured run capsules and suggest assets to register. Inverts the onboarding workflow —
@@ -9617,6 +9621,10 @@ optional `--policy-ref` Rego gate (ADR-0019) fails closed if the policy file is 
 must be a regular file (not a FIFO or device) of at most 1 MiB of UTF-8 text, or the move stays
 pending with the approval recorded.
 
+**The version a protected label points at is pinned.** `nova unregister` refuses it, with or
+without `--force`, and `nova register` refuses to register that version again if it is already
+gone, so the label cannot be made to serve unapproved content under an approved version number.
+
 **Relaxing a protection is maker-checker too** (ADR-0114 Amendment 2). Removing protection
 (`--unprotect`), lowering `--required-approvals`, or replacing or dropping an existing
 `--policy-ref` on a protected label does **not** apply: `nova label protect` records a signed
@@ -9857,7 +9865,10 @@ the history, or a `--to` target without production history lacks a `promote_dire
 
 Hard-delete an asset version from the registry. Removes the asset record, its eval
 results, and approvals. Blocked for `staging`, `production`, and `pending_approval`
-assets unless `--force` is given. The `UNREGISTER` audit entry is written before the delete is
+assets unless `--force` is given. A version that a
+[protected label](#protected-labels--maker-checker-moves-experimental-adr-0114) points at is
+blocked even with `--force`: move the label to another version first
+(`nova label propose-move`, then `approve-move`). The `UNREGISTER` audit entry is written before the delete is
 committed: if it cannot be written, the command fails and nothing is deleted.
 
 ```bash
