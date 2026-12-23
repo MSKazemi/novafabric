@@ -572,6 +572,8 @@ class KubernetesRunner:
         stderr_bytes = b""
         # Why the in-pod capsule was not copied back; None once it was.
         sync_error: str | None = "the workload pod was not found"
+        # Why the workload's output was not read; None once it was.
+        logs_error: str | None = "the workload pod was not found"
         if pod_name:
             try:
                 logs = subprocess.run(
@@ -579,9 +581,13 @@ class KubernetesRunner:
                     capture_output=True, timeout=30,
                 )
                 stdout_bytes = logs.stdout
-                stderr_bytes = logs.stderr
-            except (subprocess.TimeoutExpired, OSError):
-                pass
+                if logs.returncode == 0:
+                    stderr_bytes, logs_error = logs.stderr, None
+                else:  # its stderr is kubectl's own error, not the workload's
+                    tail = (logs.stderr or b"").decode(errors="replace").strip()[-300:]
+                    logs_error = tail or f"kubectl logs exit {logs.returncode}"
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                logs_error = f"{type(exc).__name__}: {exc}"[:300]
 
             # 5. Sync the in-pod capsule dir back to local FS. `kubectl cp` runs
             # tar inside the container, which kubectl refuses once the pod has
@@ -601,6 +607,11 @@ class KubernetesRunner:
                     None if copied.returncode == 0
                     else tail or f"kubectl cp exit {copied.returncode}"
                 )
+
+        if logs_error:
+            stderr_bytes += (
+                f"[novafabric] WARNING: the workload's output was not captured: {logs_error}\n"
+            ).encode()
 
         if sync_error:
             if stderr_bytes and not stderr_bytes.endswith(b"\n"):
@@ -622,6 +633,8 @@ class KubernetesRunner:
             runner_metadata["last_poll_error"] = last_poll_error
         if pod_name:
             runner_metadata["pod_name"] = pod_name
+        if logs_error:
+            runner_metadata["output_capture"] = "incomplete"
         if sync_error:
             runner_metadata["capsule_sync"] = "failed"
             runner_metadata["capsule_sync_error"] = sync_error

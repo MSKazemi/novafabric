@@ -44,6 +44,7 @@ from novafabric.runners._poll import (
     cancel_after_deadline,
     cancel_on_interrupt,
     jittered_sleep,
+    read_finished_logs,
     read_log_pair,
 )
 from novafabric.runners._types import RunnerJobResult, RunnerJobSpec
@@ -469,6 +470,17 @@ class SlurmRunner:
             return RunnerJobResult(
                 exit_code=127, runner_status="failed_setup", runner_error=str(exc)
             )
+        # One capture is one capsule. SBATCH_ARRAY_INX makes sbatch run an array, whose
+        # tasks would all write into it while only one task's state and logs are read.
+        if extra_env.get("SBATCH_ARRAY_INX", os.environ.get("SBATCH_ARRAY_INX")):
+            return RunnerJobResult(
+                exit_code=127, runner_status="failed_setup",
+                runner_error=(
+                    "SBATCH_ARRAY_INX is set, so sbatch would submit a job array and "
+                    "every task would write into one capsule. Unset it, and run "
+                    "`nova capture` inside each array task to capture an array."
+                ),
+            )
         script = _build_batch_script(spec.command, spec.env, spec.capsule_dir, extra_env)
         scrub = functools.partial(scrub_client_output, command=spec.command, extra_env=extra_env)
 
@@ -579,7 +591,13 @@ class SlurmRunner:
         # 3. Read stdout/stderr files.
         stdout_path = output_dir / f"slurm-{jobid}.out"
         stderr_path = output_dir / f"slurm-{jobid}.err"
-        stdout_bytes, stderr_bytes = read_log_pair(stdout_path, stderr_path)
+        log_metadata: dict[str, Any] = {}
+        if last_state in _SACCT_TERMINAL_STATES:
+            stdout_bytes, stderr_bytes = read_finished_logs(
+                stdout_path, stderr_path, poll_interval=poll_interval, metadata=log_metadata
+            )
+        else:
+            stdout_bytes, stderr_bytes = read_log_pair(stdout_path, stderr_path)
 
         runner_metadata: dict[str, Any] = {
             "job_id": jobid,
@@ -593,6 +611,7 @@ class SlurmRunner:
             runner_metadata["cluster"] = parsable_cluster
 
         runner_metadata.update(cancel_outcome)
+        runner_metadata.update(log_metadata)
         if last_state not in _SACCT_TERMINAL_STATES:
             return RunnerJobResult(
                 exit_code=124, runner_status="timeout",

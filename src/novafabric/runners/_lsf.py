@@ -52,6 +52,7 @@ from novafabric.runners._poll import (
     cancel_after_deadline,
     cancel_on_interrupt,
     jittered_sleep,
+    read_finished_logs,
     read_log_pair,
 )
 from novafabric.runners._sitecustomize import HOOK_LOADER as _HOOK_LOADER
@@ -263,8 +264,8 @@ class LSFRunner:
             log_dir=str(output_dir),
             resource_line=resource_line,
             # Body lines are shell: quote every value, as SlurmRunner does.
-            sitecustomize_dir=_shell_quote(str(spec.capsule_dir)),
-            capsule_dir=_shell_quote(str(spec.capsule_dir)),
+            sitecustomize_dir=_shell_quote(str(spec.capsule_dir.absolute())),
+            capsule_dir=_shell_quote(str(spec.capsule_dir.absolute())),
             span_id=_shell_quote(span_id),
             extra_exports=extra_exports,
             command=command_str,
@@ -356,13 +357,22 @@ class LSFRunner:
 
         # 5. Read stdout/stderr from the log files LSF wrote.
         # LSF appends %J (job ID) to the log filenames.
-        stdout_bytes, stderr_bytes = self._read_log_files(output_dir, job_id)
+        log_metadata: dict[str, Any] = {}
+        if last_state in _LSF_TERMINAL_STATES:
+            # LSF always writes its job report to -o; -e is not relied on to exist.
+            stdout_bytes, stderr_bytes = read_finished_logs(
+                output_dir / f"stdout.{job_id}.log", output_dir / f"stderr.{job_id}.log",
+                poll_interval=poll_interval, metadata=log_metadata, require_stderr=False,
+            )
+        else:
+            stdout_bytes, stderr_bytes = self._read_log_files(output_dir, job_id)
 
         runner_metadata: dict[str, Any] = {
             "job_id": job_id,
             "queue": queue,
             "final_state": last_state,
             **cancel_outcome,
+            **log_metadata,
         }
 
         if last_state not in _LSF_TERMINAL_STATES:
