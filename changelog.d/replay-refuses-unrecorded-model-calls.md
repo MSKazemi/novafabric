@@ -23,7 +23,10 @@ section: Changed
 
   **`nova diagnose` confirms less.** It reports an intervention as inconclusive when a model call
   was refused or sent live, or when there were more model calls than were recorded (which used to
-  get an empty reply). It is also inconclusive, never confirmed, when the re-run opened a live
+  get an empty reply). An intervention on a call recorded as failed (an HTTP 400, say) that
+  leaves replay nothing to serve now says so: `substitution_delivered_to_workload` is `false` with a
+  `substitution_note`, the reason names it, and the count includes the recorded call instead of
+  reading "capsule recorded 0". It is also inconclusive, never confirmed, when the re-run opened a live
   network connection (loopback included) or started a child process whose network activity was
   not observed; before, a tool that reached a live service could read as confirmed. Connections
   native code opens itself (`grpcio`, `uvloop`), Unix sockets and DNS lookups are still not

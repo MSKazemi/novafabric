@@ -589,6 +589,11 @@ only: a `substring` entry with a path (`proxy.example/openai`) or a leading dot
   message is left alone on purpose (see above). Only a body holding nothing but JSON-RPC
   members passes, so a request with `model` or `messages` is judged as usual.
 
+**One client stalls.** An MCP SSE server whose message path is a model-API path other than
+`/messages` (`/api/chat/`, for example) is not exempt: the POST is refused, and the client
+waits in strict replay until its own time limit or the replay's. `--permissive` sends it and
+counts it as a model call.
+
 Two reports can be off. Under `--permissive`, a custom transport that sends from another
 thread is counted a second time there. Under `--hermetic` on Landlock, a call a stand-in
 transport answers in the process (`httpx.MockTransport`) is still answered, but reads as
