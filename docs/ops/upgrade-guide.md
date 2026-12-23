@@ -409,6 +409,8 @@ server does not use, `nova server start` logs a warning naming both paths, and
 
 ## 6. Version-specific upgrade notes
 
+**Dashboards from older releases** (v0.110.0 and v0.115.0, for example) can crash on the Home tab against a newer server: use the dashboard that ships with the server.
+
 ### v0.61 — breaking change to the local `nova server` auth default
 
 **Status: shipped (experimental) —

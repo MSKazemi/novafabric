@@ -1454,7 +1454,7 @@ It says, in words:
 |---|---|
 | Same contract, every capability this dashboard uses is served | nothing (compatible) |
 | A capability this dashboard uses is not served, or the server's contract MINOR is lower | server is older: names the missing views; upgrade the server |
-| The server serves capabilities this dashboard does not know, or its MINOR is higher | server is newer: the newer features are not shown; reload to get the bundled dashboard |
+| The server serves capabilities this dashboard does not know, or its MINOR is higher | server is newer: this dashboard is older, so some views may fail and newer features are not shown; use the dashboard that ships with the server |
 | Different contract MAJOR | different major API contract: views may fail; use the dashboard `nova serve` serves, or the same release on both sides |
 | `GET /api/version` returns 404 | the server predates version reporting: upgrade it; `nova --version` on that host prints the installed release |
 | The call fails for any other reason, or the body cannot be read | nothing: no guess is shown |
