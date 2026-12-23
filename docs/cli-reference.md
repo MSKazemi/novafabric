@@ -10984,6 +10984,8 @@ Connection strings are treated as secrets: the DSN never appears in the set,
 the manifest, or any output. A symbolic link under `capsules/`, `runs/`, `spool/` or
 `seal/ratchet/` refuses the backup (exit 1, no set written); the copy never follows a link.
 See [Concepts](concepts.md#links-inside-a-capsule-are-never-followed-works-today).
+The set file is created with mode `0600` whatever the umask (works today), so only the user
+who ran the backup can read it.
 
 > **Custody note:** the default set includes the PII DEK store (`dek.db`) so
 > restored PII stays readable — treat backup sets as sensitive artifacts and
@@ -11660,6 +11662,10 @@ same governed core as `DELETE /v0/capsules/{run_id}` and the dashboard delete ro
 keeps the capsule together with its lineage, metadata-store and query-cache rows (works today);
 run the command again once the cause is fixed. Ctrl-C puts the capsule back the same way, and
 after a killed process the command finds the capsule where the delete left it and starts over.
+It does that only for a delete that did not finish and is no longer running: the leftover bytes
+of a finished delete are never brought back. If a hold, seal, WORM lock or retention check
+refuses the retry, the capsule is moved aside again and nothing changes. On Windows, or on a
+filesystem without `flock`, a capsule left by a killed delete is not put back automatically.
 
 The command also removes the run's lineage, local metadata-store and query-cache rows, then
 runs `VACUUM` on those SQLite databases so deleted text does not stay on free pages.

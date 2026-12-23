@@ -296,6 +296,35 @@ class SQLiteMetadataStore(MetadataStore):
         return int(removed)
 
     @contextmanager
+    def delete_run_undoable(self, run_id: UUID, tenant_id: UUID) -> Generator[int, None, None]:
+        """:meth:`delete_run`; put the rows back if the block raises.
+
+        ``delete_run`` commits at once here, and the block may write this same
+        file, so no transaction can be held open around it.
+        """
+        ids = (str(run_id), str(tenant_id))
+        with self._connect() as conn:
+            saved = {
+                table: conn.execute(
+                    f"SELECT * FROM {table} WHERE run_id = ? AND tenant_id = ?", ids  # noqa: S608
+                ).fetchall()
+                for table in ("runs", "capsules", "signatures")
+            }
+        removed = self.delete_run(run_id, tenant_id)
+        try:
+            yield removed
+        except BaseException:
+            with self._connect() as conn:
+                for table, rows in saved.items():
+                    for row in rows:
+                        conn.execute(
+                            f"INSERT OR IGNORE INTO {table} ({', '.join(row.keys())}) "  # noqa: S608
+                            f"VALUES ({', '.join('?' * len(row))})",
+                            tuple(row),
+                        )
+            raise
+
+    @contextmanager
     def begin_tenant_context(self, tenant_id: UUID) -> Generator["SQLiteMetadataStore", None, None]:
         """No-op pass-through — SQLite is single-tenant dev only.
 

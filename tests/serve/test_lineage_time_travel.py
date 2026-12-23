@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -131,3 +132,28 @@ def test_time_travel_rejects_a_bad_timestamp(client: TestClient) -> None:
         headers=AUTH_HEADERS,
     )
     assert resp.status_code == 400
+
+
+def test_time_travel_query_runs_off_the_event_loop(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A deep query, run twice, must not stall every other request."""
+    on_loop: list[bool] = []
+
+    def time_travel(*_: object, **__: object) -> list[dict[str, object]]:
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(True)
+        except RuntimeError:
+            on_loop.append(False)
+        return []
+
+    monkeypatch.setattr("novafabric.lineage._store.LineageStore.time_travel", time_travel)
+    resp = client.get(
+        "/api/lineage/time-travel/my-ref",
+        params={"at": "2026-01-01T00:00:00Z"},
+        headers=AUTH_HEADERS,
+    )
+
+    assert resp.status_code == 200
+    assert on_loop == [False, False]

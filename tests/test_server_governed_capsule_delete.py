@@ -9,6 +9,7 @@ agree; a purge failure leaves hidden residue, never a visible capsule.
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import sqlite3
@@ -605,7 +606,7 @@ def test_retry_while_inconsistent_tombstone_exists_is_refused(
     assert ei.value.code == "delete_inconsistent_pending"
     assert str(tomb) in str(ei.value)
     assert (capsule_dir / "r1" / "capsule.yaml").exists()
-    assert sorted(p.name for p in tomb.parent.iterdir()) == [tomb.name]
+    assert [p.name for p in tomb.parent.iterdir() if p.is_dir()] == [tomb.name]
 
 
 def test_inconsistent_http_audit_names_final_path_and_retry_is_not_404(
@@ -722,6 +723,37 @@ def test_audit_failure_never_undoes_delete(
         capsule_dir, str(rid), None, store=store, tenant_id=TENANT, audit_log=Broken()  # type: ignore[arg-type]
     )
     assert out.metadata_rows_removed == 1 and not (capsule_dir / str(rid)).exists()
+
+
+@pytest.mark.parametrize("fails", [True, False])
+def test_metadata_rows_follow_the_capsule_when_derived_rows_fail(
+    capsule_dir: Path, store: SQLiteMetadataStore, chain: Path, fails: bool
+) -> None:
+    rid = uuid4()
+    _write_capsule(capsule_dir, str(rid))
+    store.register_run(rid, TENANT, event_type="run.started")
+    store.record_signature(rid, TENANT, "sig", {"k": "v"})
+
+    def drop_rows() -> None:
+        if fails:
+            raise sqlite3.OperationalError("lineage store refused")
+
+    def rows() -> tuple[int, int]:
+        with sqlite3.connect(store._db_path) as c:
+            sigs = c.execute("SELECT COUNT(*) FROM signatures").fetchone()[0]
+        return _store_rows(store), int(sigs)
+
+    delete = functools.partial(
+        capsule_delete.execute_delete,
+        capsule_dir, str(rid), None, store=store, tenant_id=TENANT, drop_rows=drop_rows,
+    )
+    if fails:
+        with pytest.raises(capsule_delete.DeleteFailedError):
+            delete()
+        assert (capsule_dir / str(rid)).is_dir() and rows() == (1, 1)
+    else:
+        assert delete().metadata_rows_removed == 1
+        assert not (capsule_dir / str(rid)).exists() and rows() == (0, 0)
 
 
 # ------------------------------------------------------------------------- serve
