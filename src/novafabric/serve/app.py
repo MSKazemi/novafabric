@@ -4014,7 +4014,12 @@ def create_app(
         from novafabric.lineage._store import LineageStore
 
         store = LineageStore(db_path=db_path)
-        return {"ref": ref, "depth": depth, "ancestors": store.provenance(ref, kind, depth)}
+        return {
+            "ref": ref,
+            "depth": depth,
+            "ancestors": store.provenance(ref, kind, depth),
+            "truncated": store.cut_by_depth(ref, kind, depth),
+        }
 
     @app.get("/api/lineage/blast-radius/{ref:path}", dependencies=[Depends(verify_token)])
     async def lineage_blast_radius(
@@ -4023,7 +4028,12 @@ def create_app(
         from novafabric.lineage._store import LineageStore
 
         store = LineageStore(db_path=db_path)
-        return {"ref": ref, "depth": depth, "descendants": store.blast_radius(ref, kind, depth)}
+        return {
+            "ref": ref,
+            "depth": depth,
+            "descendants": store.blast_radius(ref, kind, depth),
+            "truncated": store.cut_by_depth(ref, kind, depth, downstream=True),
+        }
 
     @app.get("/api/lineage/replay-chain/{run_id}", dependencies=[Depends(verify_token)])
     async def lineage_replay_chain(run_id: str) -> dict[str, Any]:

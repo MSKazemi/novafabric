@@ -169,6 +169,14 @@ def _render_nodes_text(nodes: list[dict[str, Any]], title: str) -> None:
     console.print(tree)
 
 
+def _warn_cut_by_depth(depth: int) -> None:
+    typer.echo(
+        f"Warning: partial result, there are more nodes beyond depth {depth} "
+        "(raise --depth).",
+        err=True,
+    )
+
+
 @lineage_app.command("provenance")
 def provenance_cmd(
     ref: Annotated[str, typer.Argument(help="Node ref (run_id, asset ref, etc.)")],
@@ -209,6 +217,8 @@ def provenance_cmd(
         typer.echo(json.dumps(results, indent=2))
     else:
         _render_nodes_text(results, f"Provenance of {ref}")
+    if store.cut_by_depth(ref, kind, depth, filter_types, downstream=False):
+        _warn_cut_by_depth(depth)
     if with_facets:
         _render_column_facets(store, ref, kind, results)
 
@@ -253,6 +263,8 @@ def blast_radius_cmd(
         typer.echo(json.dumps(results, indent=2))
     else:
         _render_nodes_text(results, f"Blast radius of {ref}")
+    if store.cut_by_depth(ref, kind, depth, filter_types, downstream=True):
+        _warn_cut_by_depth(depth)
     if with_facets:
         _render_column_facets(store, ref, kind, results)
 

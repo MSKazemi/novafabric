@@ -300,7 +300,8 @@ def _model_call_rows(capsule_dir: Path, dims: dict[str, Any]) -> list[CallRow]:
             text = read_capsule_text(capsule_dir, MODEL_CALLS_FILENAME, operation="nova query")
         except CapsuleEntryError as exc:
             raise QueryIndexError(f"{path}: not read: {exc}") from exc
-        for line_no, raw in enumerate(text.splitlines(), start=1):
+        # "\n" only: a JSON string may hold a raw U+2028.
+        for line_no, raw in enumerate(text.split("\n"), start=1):
             line = raw.strip()
             if not line:
                 continue
