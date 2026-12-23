@@ -170,8 +170,8 @@ def _check_base_url(base_url: str) -> httpx.URL:
     # One parser for the checks and the request, so they cannot disagree on the host.
     try:
         url = httpx.URL(base_url)
-    except (httpx.InvalidURL, TypeError) as exc:
-        raise _unsafe_url("the base URL is not a valid URL") from exc
+    except (httpx.InvalidURL, TypeError):
+        raise _unsafe_url("the base URL is not a valid URL") from None
     if url.scheme not in ("http", "https") or not url.host:
         raise _unsafe_url("the base URL must be an http or https URL with a host")
     if url.userinfo or url.query or url.fragment:
@@ -185,10 +185,10 @@ def _address_allowed(address: str, *, loopback: bool, allow_private: bool) -> bo
     ip = ipaddress.ip_address(address)
     # An IPv6 form that carries an IPv4 address is judged as that address.
     if isinstance(ip, ipaddress.IPv6Address):
-        if ip.ipv4_mapped or ip.sixtofour:
-            ip = ip.ipv4_mapped or ip.sixtofour or ip
-        elif ip in _NAT64:
-            ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+        carried = ip.ipv4_mapped or ip.sixtofour
+        if carried is None and ip in _NAT64:
+            carried = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+        ip = carried or ip
     if loopback:
         return ip.is_loopback
     if ip in _METADATA_ADDRESSES:
@@ -200,7 +200,7 @@ def _address_allowed(address: str, *, loopback: bool, allow_private: bool) -> bo
 
 def _checked_addresses(url: httpx.URL, *, allow_private: bool) -> tuple[str, ...]:
     """The addresses of *url*'s host, resolved once; refused if any is not allowed."""
-    host = url.host
+    host = url.raw_host.decode("ascii")  # the name Host and SNI will carry
     try:
         ipaddress.ip_address(host)
         addresses = [host]
