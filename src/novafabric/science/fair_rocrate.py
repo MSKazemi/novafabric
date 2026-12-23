@@ -153,6 +153,8 @@ _ACTION_STATUS = {
     "success": "http://schema.org/CompletedActionStatus",
     "completed": "http://schema.org/CompletedActionStatus",
     "failed": "http://schema.org/FailedActionStatus",
+    "failure": "http://schema.org/FailedActionStatus",
+    "aborted": "http://schema.org/FailedActionStatus",
     "error": "http://schema.org/FailedActionStatus",
 }
 

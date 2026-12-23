@@ -118,7 +118,7 @@ def test_output_reader_that_cannot_start_stops_the_workload(
     assert result.runner_status == "killed"  # it did start: never "failed_setup"
     assert result.exit_code == -signal.SIGKILL
     manifest = _manifest(result.capsule_dir)
-    assert manifest["status"] == "failure"
+    assert manifest["status"] == "aborted"
     assert manifest["error"]["type"] != "WorkloadNotStarted"
 
 

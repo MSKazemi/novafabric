@@ -626,8 +626,14 @@ class CaptureOrchestrator:
 
         finished_at = _now()
         duration_ms = int((time.monotonic() - t0) * 1000)
-        if interruption is not None:
-            status = "aborted"  # the schema's status for a run killed by a signal
+        # The schema's ``aborted``: killed by a signal. A negative code is a local
+        # signal death; a batch runner says so with ``runner_status``.
+        if (
+            interruption is not None
+            or exit_code < 0
+            or runner_result.runner_status == "killed"
+        ):
+            status = "aborted"
         else:
             status = "success" if exit_code == 0 else "failure"
 
@@ -819,6 +825,13 @@ class CaptureOrchestrator:
                 "type": "WorkloadNotStarted",
                 "message": runner_result.runner_error
                 or "the runner could not start the workload",
+                "traceback_ref": None,
+            }
+        elif status == "aborted" and interruption is None:
+            manifest["error"] = {
+                "type": "KilledBySignal",
+                "message": runner_result.runner_error
+                or f"Command was terminated by signal {-exit_code}",
                 "traceback_ref": None,
             }
         elif status == "aborted":

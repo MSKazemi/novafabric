@@ -540,6 +540,9 @@ written in every case, including both of those — the attempt is evidence.
 A `local` workload ended by a signal makes `nova capture` exit `128+signal` (a
 `SIGKILL` is `137`), as a shell would; the capsule's `exit_code` records it as the
 negative signal number (`-9`), apart from a program that itself exited `137`.
+Such a run, and a batch job its scheduler reports as killed, is recorded
+`status: aborted` with `error.type: KilledBySignal`; releases up to v0.122.0
+recorded `failure`.
 With `--require-replayable` (experimental), a workload that exited `0` but whose
 capsule is not fully replayable exits `4`, after the capsule is written.
 
