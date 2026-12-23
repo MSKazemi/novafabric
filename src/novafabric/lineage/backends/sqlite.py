@@ -56,6 +56,10 @@ class SqliteLineageStore(AbstractLineageStore):
         """Return ordered replay-chain nodes anchored at *run_id*."""
         return self._delegate.replay_chain(run_id=run_id)
 
+    def replay_chain_cut(self, run_id: str) -> bool:
+        """Does :meth:`replay_chain` stop before the end of the chain?"""
+        return self._delegate.replay_chain_cut(run_id)
+
     # ------------------------------------------------------------------
     # Passthrough helpers
     # ------------------------------------------------------------------
