@@ -53,7 +53,7 @@ def test_a_url_without_a_password_is_unchanged() -> None:
 
 
 def test_the_ruleset_version_says_so() -> None:
-    assert REDACTION_RULESET_VERSION == "v8"
+    assert REDACTION_RULESET_VERSION == "v9"
 
 
 @pytest.mark.parametrize(("line", "expected"), [
@@ -66,3 +66,40 @@ def test_the_ruleset_version_says_so() -> None:
 ])
 def test_a_quoted_value_is_redacted_to_its_closing_quote(line: str, expected: str) -> None:
     assert redact_line(line) == expected
+
+
+# Built from two pieces so no scanner reads it as a real credential.
+_FAKE = "Zq9xLm4v" + "Tr8pKw2s"
+
+
+@pytest.mark.parametrize("line", [
+    f"NOVA_PII_PEPPER={_FAKE}",
+    f"Server=db;UID=sa;PWD={_FAKE};",
+    f"MYSQL_PWD={_FAKE}",
+    f"running: nova push --token {_FAKE} now",
+    f"mysqldump --password '{_FAKE} with spaces' db",
+    f"argv=['--api-key', '{_FAKE}']",
+    f'"args": ["--client-secret", "{_FAKE}"]',
+    "POST https://hooks.slack.com/" + f"services/T0/B0/{_FAKE} failed",
+    "https://discord.com/" + f"api/webhooks/123/{_FAKE}",
+])
+def test_ruleset_v9_secrets_are_redacted(line: str) -> None:
+    out = redact_line(line)
+    assert _FAKE not in out and "with spaces" not in out
+    assert REDACTED in out
+
+
+@pytest.mark.parametrize("line", [
+    "nova login --token-file /etc/nova/t",
+    "docker login --password-stdin registry.example",
+    "nova push --token --verbose",
+    "see https://hooks.slack.com/ for the docs",
+    "the pepper is read from the environment",
+])
+def test_ruleset_v9_leaves_non_secrets_alone(line: str) -> None:
+    assert redact_line(line) == line
+
+
+def test_a_flag_value_in_an_argv_list_is_redacted() -> None:
+    argv = ["nova", "--token", _FAKE, "--verbose"]
+    assert redact_value({"argv": argv}) == {"argv": ["nova", "--token", REDACTED, "--verbose"]}

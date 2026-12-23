@@ -366,7 +366,9 @@ def render_manifest_text(
         "-----------------",
         f"- redaction ruleset {REDACTION_RULESET_VERSION}: values under secret-like keys "
         "(token, secret, password, key, dsn, credential, authorization, bearer, cookie, "
-        "passphrase, passwd), the value of an Authorization or Cookie header, "
+        "passphrase, passwd, pwd, pepper), the value after a secret command-line flag, "
+        "the secret part of a Slack or Discord webhook URL, "
+        "the value of an Authorization or Cookie header, "
         "Bearer and Basic credentials, JSON Web Tokens, private-key blocks (PEM and PGP), "
         "signature, token and ticket parameters in a URL query, the password of "
         "curl -u user:pass, "

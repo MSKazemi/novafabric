@@ -11139,14 +11139,16 @@ computer only; nothing is uploaded. It contains ONLY allowlisted members:
 | `logs/*.log` | Redacted tails of `*.log` files modified within `--log-window-hours`, only if you keep logs in `NOVAFABRIC_LOG_DIR` or `$NOVAFABRIC_HOME/logs` (`logs/README.txt` says when none were found, and names any recent log left out because it could not be read or the 5 MiB log limit was used up) |
 | `manifest.json` | SHA-256 and size of every other member, the redaction ruleset version and the local scrub version |
 
-Two passes run on every member. **Redaction** (ruleset `v8`) replaces values
+Two passes run on every member. **Redaction** (ruleset `v9`) replaces values
 under secret-like keys (from `v8` a quoted value up to its closing quote), known credential shapes (from `v7` also Google API keys, GitLab
 tokens and Stripe live keys) and the password of a URL's
 userinfo (`postgresql://nova:[REDACTED]@db/nova`) whatever key holds them, plus
 the whole value of an `Authorization` or cookie header, `Bearer` and `Basic`
 credentials, JSON Web Tokens, the body of a PEM or PGP private-key block, signature,
 token and `ticket` parameters in a URL query and the password in `curl -u user:password`; `v3` and earlier went by key names
-only. Only regular `*.log` files are read; a symbolic link is skipped. Every
+only. From `v9` it also covers `pwd` and `pepper` keys, the value after a secret
+command-line flag (`--token <x>`) and the secret part of a Slack or Discord webhook URL.
+Only regular `*.log` files are read; a symbolic link is skipped. Every
 archive entry carries the bundle's creation time and the gzip header no file name. The **local identity scrub** (`v1`) replaces your home directory with `~`;
 the name after any home prefix (`/home/`, `/Users/`, `C:\Users\`, also JSON-escaped
 or URL-encoded), your user name right after `/scratch/`, `/work/`, `/tmp/` or
