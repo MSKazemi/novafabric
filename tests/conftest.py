@@ -1,6 +1,7 @@
 import atexit
 import contextlib
 import os
+import platform
 import shutil
 import subprocess
 import tempfile
@@ -73,6 +74,11 @@ CONTAINER_FIXTURES = frozenset(
         "seaweedfs_s3_endpoint",  # tests/server/test_s3_capsule_store_seaweedfs.py
     }
 )
+
+
+def pytest_report_header() -> str:
+    # Which hermetic backend can run depends on the kernel, and a run log names it nowhere else.
+    return f"kernel: {platform.system()} {platform.release()}"
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
