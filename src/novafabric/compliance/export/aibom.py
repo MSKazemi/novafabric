@@ -20,7 +20,8 @@ parameters, and evaluation results.
 CycloneDX 1.7 additions over 1.6:
   - ``metadata.tools`` is now an object ``{components: [...]}`` (was an array in ≤1.4)
   - ``metadata.lifecycles`` documents the BOM phase (``post-build`` for completed runs)
-  - ``modelCard.limitations`` documents known model restrictions (relevant for CRA Art.9)
+  - ``modelCard.considerations.technicalLimitations`` documents known model restrictions
+    (relevant for CRA Art.9)
   - ``components`` can include ``type: "data"`` entries for datasets via ``lineage_datasets``
 
 No CycloneDX SDK dependency — the format is plain JSON per the ECMA-424 2nd Edition spec.
@@ -84,6 +85,13 @@ class AIBOMDocument(BaseModel):
     capsule_id: str = ""
     run_id: str = ""
     generated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+def _as_strings(value: Any) -> list[str]:
+    """A manifest note as a list: a bare string is one entry, not one per character."""
+    if not value:
+        return []
+    return [str(item) for item in value] if isinstance(value, list) else [str(value)]
 
 
 # ---------------------------------------------------------------------------
@@ -497,23 +505,21 @@ class AIBOMExporter:
             except Exception:
                 pass
 
-        # Considerations from capsule metadata.
+        # Considerations from capsule metadata. The 1.7 modelCard objects are
+        # closed (``additionalProperties: false``), so only schema keys go here.
         considerations: dict[str, Any] = {}
-        if manifest.get("safety_notes"):
-            considerations["safetyRisks"] = manifest["safety_notes"]
+        limitations = _as_strings(manifest.get("limitations"))
+        if limitations:
+            considerations["technicalLimitations"] = limitations
+        risks = _as_strings(manifest.get("safety_notes"))
+        if risks:
+            considerations["ethicalConsiderations"] = [{"name": risk} for risk in risks]
         if manifest.get("bias_notes"):
             considerations["fairnessAssessments"] = [
-                {"groupAtRisk": "see_capsule", "benefits": manifest["bias_notes"]}
+                {"groupAtRisk": "see_capsule", "benefits": str(manifest["bias_notes"])}
             ]
         if considerations:
             card["considerations"] = considerations
-
-        # CycloneDX 1.7 limitations — known restrictions (CRA Art.9 disclosure).
-        raw_lims = manifest.get("limitations", [])
-        if raw_lims:
-            card["limitations"] = [
-                lim if isinstance(lim, str) else str(lim) for lim in raw_lims
-            ]
 
         return card if card else None
 

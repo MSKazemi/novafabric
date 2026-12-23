@@ -342,7 +342,7 @@ class TestAIBOMExporterV17:
         assert "post-build" in phases  # default for completed runs
 
     def test_model_card_limitations_from_capsule(self, tmp_path: Path) -> None:
-        """CycloneDX 1.7 modelCard.limitations documents known restrictions."""
+        """Known restrictions go to modelCard.considerations.technicalLimitations."""
         d = tmp_path / "cap-limits"
         d.mkdir()
         manifest = {
@@ -365,8 +365,7 @@ class TestAIBOMExporterV17:
         data = json.loads(out.read_text())
         model_comp = next(c for c in data["components"] if c["type"] == "machine-learning-model")
         assert "modelCard" in model_comp
-        assert "limitations" in model_comp["modelCard"]
-        lims = model_comp["modelCard"]["limitations"]
+        lims = model_comp["modelCard"]["considerations"]["technicalLimitations"]
         assert len(lims) == 2
         assert any("medical" in lim for lim in lims)
 
@@ -413,14 +412,14 @@ class TestAIBOMExporterV17:
         assert tool_comp["version"] == expected
 
     def test_backwards_compat_no_limitations_field(self, capsule_dir: Path) -> None:
-        """Capsule without limitations → modelCard is None or has no limitations key."""
+        """Capsule without limitations → no technicalLimitations key."""
         from novafabric.compliance.export.aibom import AIBOMExporter
 
         doc = AIBOMExporter().build_aibom(capsule_dir)
         model = next(c for c in doc.components if c.type == "machine-learning-model")
         # capsule_dir fixture has no limitations — modelCard is None or lacks the key
         if model.model_card is not None:
-            assert "limitations" not in model.model_card
+            assert "technicalLimitations" not in model.model_card.get("considerations", {})
 
 
 class TestAibomStatusCli:

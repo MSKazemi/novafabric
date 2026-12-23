@@ -6978,6 +6978,11 @@ nova aibom generate <cap> --no-include-datasets --force # suppress type:data com
 nova aibom validate <cap>/aibom.json                   # structural + binding check (exit 1 on error)
 ```
 
+Schema conformance: without `--citations`, the BOM follows the official CycloneDX 1.7 JSON
+schema (works today). `--citations` adds a per-component `citations` key that the 1.7 schema does
+not allow. `nova aibom validate` checks required fields and NovaFabric bindings, not the full
+upstream schema.
+
 A sealed capsule takes no new file (works today). `nova aibom generate <capsule_dir>` exits `2`
 and writes nothing; with `--all` each sealed capsule that would be written is named and counted,
 the others are written, and the exit code is `1`. `nova aibom status` counts a sealed capsule
