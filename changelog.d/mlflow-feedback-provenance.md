@@ -1,0 +1,8 @@
+---
+section: Added
+---
+
+- **MLflow human feedback can be imported into a capsule's scores (experimental, Python API only).**
+  `novafabric.interop.mlflow_feedback.import_feedback` reads one trace and records each human feedback
+  in `scores.jsonl`, keeping keyed digests of the reviewer, text values and rationale unless the
+  capture level stores payloads. See [MLflow](docs/integrations/mlflow.md#importing-human-feedback).

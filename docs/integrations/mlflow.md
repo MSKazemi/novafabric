@@ -136,3 +136,57 @@ seal does not verify.
 - Each capsule becomes its own run, so every rank and retry that wrote a capsule appears
   separately. They are not nested under an MLflow parent run.
 - As above, MLflow tags are mutable pointers, not evidence.
+
+## Importing human feedback
+
+**Status: experimental.** Python API only; there is no `nova` command for it.
+
+`import_feedback` reads the assessments of one MLflow trace and records each **human feedback** as a
+score on a capsule you name. It only reads from MLflow.
+
+```python
+from novafabric.interop.mlflow_feedback import import_feedback
+
+receipt = import_feedback(
+    "path/to/capsule", "<mlflow-trace-id>", tracking_uri="http://127.0.0.1:5000"
+)
+for item in receipt.items:
+    print(item.assessment_id, item.status, item.score_id)
+```
+
+### What is kept
+
+| From MLflow | Default | `NOVA_CAPTURE_LEVEL=forensic` or `air_gapped` |
+|---|---|---|
+| Reviewer (`source_id`) | keyed digest | text, secrets redacted |
+| Text value | keyed digest | text, secrets redacted |
+| Rationale (in the receipt only) | keyed digest | text, secrets redacted |
+| Boolean or number value | as is | as is |
+| Feedback name | as is, secrets redacted | as is, secrets redacted |
+
+The level is the one in effect when you import. The digests use this installation's content-digest
+key, which is created on first use. Redaction matches known secret formats, not personal data.
+
+### Status values
+
+| `status` | Meaning |
+|---|---|
+| `imported`, `already_imported` | Recorded now, or recorded before. |
+| `conflict` | This assessment was imported with a different content. Nothing is changed. Importing again at another capture level or with another key also reports this for text. |
+| `rejected` | A score config with this name does not allow the value. A digest of a text value counts as a value. |
+| `digest_unavailable` | The content-digest key cannot be used, so nothing was recorded. |
+| `skipped_not_human` | An expectation, or feedback from a model judge or from code. |
+| `skipped_unsupported_value` | An error, an empty value, a list or a mapping. |
+| `skipped_overridden` | Overridden in MLflow by something that is not human feedback. |
+| `skipped_no_id` | No usable assessment id. |
+
+A human override of an imported feedback is recorded as a correction that supersedes it.
+
+### Limits
+
+- MLflow does not say that the trace and the capsule describe the same execution; you assert it.
+- A score is not signed by the reviewer, and an imported review is a claim read from MLflow, not
+  proof of who reviewed what. For signed human review use `nova annotate`.
+- The receipt is returned to you and written nowhere. A rationale edited in MLflow after the first
+  import is not detected.
+- Expectations are not imported.
