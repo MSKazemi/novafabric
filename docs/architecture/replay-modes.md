@@ -1749,6 +1749,18 @@ in-process observers still report the attempts they see. Verified as root on a d
 Ubuntu 24.04 VM only: an unprivileged `bwrap` cannot bring up the loopback in its network
 namespace there (`Failed RTM_NEWADDR: Operation not permitted`), so such hosts use Landlock.
 
+**What the hermetic tests ran on** (recorded 2026-12-23, source of commit `56c6c6295`):
+
+| Backend | Where | Kernel | Result |
+|---|---|---|---|
+| bubblewrap + `strace`, **as root** | the `integration` job of `ci.yml`, GitHub `ubuntu-24.04` runner image 20261129.29.1 | `7.0.0-1020-azure` (from the image's published software list) | `tests/replay/test_hermetic_replay.py`: 31 ran, 0 skipped. A skip fails the job. |
+| Landlock + seccomp, unprivileged | an Ubuntu 24.04 VM without bubblewrap | `7.0.0-1021-aws` | the four `tests/replay/test_hermetic_*.py` files: 113 passed, 8 skipped. The 8 are the tests of `test_hermetic_replay.py` that need bubblewrap. |
+
+This record does not cover an unprivileged bubblewrap run, or any other kernel. Where
+bubblewrap cannot start, its end-to-end tests are skipped, so a green test run by itself
+does not show that they ran: read the skip count. The pytest header of a run names its
+kernel (`kernel: Linux …`).
+
 Not yet (planned, ADR-0322): a copy-on-write overlay of the working directory (so a replay's
 writes there do not touch the real files), and a fidelity `isolation` check. Under
 bwrap, a Unix socket under a path that stays visible (for example in `$HOME` or the
