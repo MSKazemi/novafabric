@@ -74,15 +74,34 @@ class MigrationTooLargeError(Exception):
 _REQUIRED_PARQUET_COLUMNS = ("edge_id", "edge_type", "source_run_id", "target_run_id")
 
 
+def _parquet_endpoint(row: dict[str, Any], side: str) -> dict[str, Any]:
+    """The ``source`` or ``target`` node of a Parquet row.
+
+    Files written before the ``*_node`` columns existed hold only a run id, so
+    every endpoint of those reads as a run.
+
+    Raises:
+        ValueError: the node column holds something other than a JSON object.
+    """
+    raw = row.get(f"{side}_node")
+    if not raw:
+        return {"kind": "run", "run_id": str(row.get(f"{side}_run_id", ""))}
+    try:
+        node = json.loads(str(raw))
+    except (ValueError, RecursionError):
+        node = None
+    if not isinstance(node, dict):
+        raise ValueError(f"{side}_node is not a JSON object (nothing was written)")
+    return node
+
+
 def _parquet_row_to_edge(row: dict[str, Any]) -> LineageEdge:
     """Reconstruct a LineageEdge from a Parquet row dict."""
-    source_run_id = str(row.get("source_run_id", ""))
-    target_run_id = str(row.get("target_run_id", ""))
     return LineageEdge(
         edge_id=str(row.get("edge_id", "")),
         edge_type=str(row.get("edge_type", "")),
-        source={"kind": "run", "run_id": source_run_id},
-        target={"kind": "run", "run_id": target_run_id},
+        source=_parquet_endpoint(row, "source"),
+        target=_parquet_endpoint(row, "target"),
         confidence=str(row.get("confidence", "medium")),
         capsule_run_id=str(row.get("capsule_run_id", "")),
         schema_version=str(row.get("schema_version", "0.1.0")),

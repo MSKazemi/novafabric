@@ -23,6 +23,10 @@ _EDGE_SCHEMA = pa.schema(
         pa.field("capsule_run_id", pa.string()),
         pa.field("schema_version", pa.string()),
         pa.field("created_at", pa.string()),
+        # The whole endpoint as JSON. The *_run_id columns cannot say what kind of
+        # node an endpoint is, so without these every node reads back as a run.
+        pa.field("source_node", pa.string()),
+        pa.field("target_node", pa.string()),
     ]
 )
 
@@ -56,6 +60,7 @@ def edges_from_jsonl(path: Path, *, bad_lines: list[int] | None = None) -> pa.Ta
                 source, target = obj.get("source", {}), obj.get("target", {})
                 if not isinstance(source, dict) or not isinstance(target, dict):
                     raise ValueError("source or target is not an object")
+                source_node, target_node = json.dumps(source), json.dumps(target)
             except (ValueError, RecursionError):
                 log.warning("lineage JSONL: line %d is not an edge record; left out", lineno)
                 if bad_lines is not None:
@@ -69,6 +74,8 @@ def edges_from_jsonl(path: Path, *, bad_lines: list[int] | None = None) -> pa.Ta
             rows["capsule_run_id"].append(str(obj.get("capsule_run_id", "")))
             rows["schema_version"].append(str(obj.get("schema_version", "0.1.0")))
             rows["created_at"].append(str(obj.get("created_at", "")))
+            rows["source_node"].append(source_node)
+            rows["target_node"].append(target_node)
 
     arrays = [pa.array(rows[field.name], type=field.type) for field in _EDGE_SCHEMA]
     return pa.table(arrays, schema=_EDGE_SCHEMA)

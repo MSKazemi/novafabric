@@ -151,6 +151,10 @@ def rebuild_metadata_db(
             pair = (parts[1], parts[2])
             if len(parts) > 4:
                 nested[pair] = nested.get(pair, 0) + 1
+                # A commit that is not rebuilt is a capsule missing from the
+                # database; a nested checkpoint is only a cache.
+                if key.endswith(".json"):
+                    failures += 1
             else:
                 pairs.add(pair)
     for (tenant, run_id), count in sorted(nested.items()):
@@ -185,6 +189,7 @@ def rebuild_metadata_db(
             c for c in commits if (c.tenant, c.run_id) != (tenant, run_id)
         ]
         if mismatched:
+            failures += sum(c.operation == "put" for c in mismatched)
             recorded = sorted({f"{c.tenant!r}/{c.run_id!r}" for c in mismatched})
             warnings.append(
                 f"{tenant}/{run_id}: skipped {len(mismatched)} commit(s) whose record "

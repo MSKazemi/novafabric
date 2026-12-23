@@ -229,6 +229,7 @@ def test_rebuild_skips_a_nested_legacy_chain_instead_of_guessing_from_the_key(
     assert len(skipped) == 1, report.integrity_warnings
     assert "skipped 3 commit file(s) nested" in skipped[0]
     assert skipped[0].startswith("acme/x:")
+    assert report.failures == 3
     assert not any(w.startswith("Replay error") for w in report.integrity_warnings)
 
 
@@ -244,6 +245,7 @@ def test_rebuild_of_every_tenant_still_skips_a_nested_legacy_chain(tmp_path):
     assert ("acme/x", "r") not in _rows(target)
     assert ("acme", "x") not in _rows(target)
     assert any("skipped 2 commit file(s) nested" in w for w in report.integrity_warnings)
+    assert report.failures == 2
 
 
 def test_rebuild_skips_commit_files_whose_record_names_another_tenant(tmp_path):
