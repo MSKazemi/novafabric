@@ -5,7 +5,11 @@ import sqlite3
 
 import pytest
 
-from novafabric.storage._local_worm import LocalWormAdapter
+from novafabric.storage._local_worm import (
+    LocalWormAdapter,
+    WormContentConflictError,
+    WormContentMismatchError,
+)
 from novafabric.storage.worm import IntegrityResult, WormAdapter
 
 
@@ -22,11 +26,21 @@ def test_put_and_get(tmp_path):
     assert receipt.backend_type == "local"
 
 
-def test_put_idempotent(tmp_path):
+def test_put_same_bytes_is_a_no_op_that_reports_the_stored_lock(tmp_path):
+    adapter = LocalWormAdapter(tmp_path / "worm.db")
+    first = adapter.put("cap1", b"hello", retention_days=30)
+    again = adapter.put("cap1", b"hello", retention_days=3650)
+    assert again.locked_until == first.locked_until  # the retention was not extended
+    assert again.backend_confirmation_token == first.backend_confirmation_token
+    assert adapter.get("cap1") == b"hello"
+
+
+def test_put_different_bytes_under_an_existing_id_raises_and_keeps_the_original(tmp_path):
     adapter = LocalWormAdapter(tmp_path / "worm.db")
     adapter.put("cap1", b"hello", retention_days=30)
-    adapter.put("cap1", b"different", retention_days=30)  # second is ignored
-    assert adapter.get("cap1") == b"hello"  # original preserved
+    with pytest.raises(WormContentConflictError):
+        adapter.put("cap1", b"different", retention_days=30)
+    assert adapter.get("cap1") == b"hello"
 
 
 def test_get_missing_raises(tmp_path):
@@ -90,3 +104,15 @@ def test_lock_rejects_comma_in_hold_id(tmp_path):
     a.put("cap1", b"data", retention_days=30)
     with pytest.raises(ValueError, match="commas"):
         a.lock("cap1", "hold,evil")
+
+
+def test_get_refuses_content_that_no_longer_matches_its_digest(tmp_path):
+    db = tmp_path / "worm.db"
+    adapter = LocalWormAdapter(db)
+    adapter.put("cap1", b"hello", retention_days=30)
+    adapter.put("cap2", b"intact", retention_days=30)
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE worm_capsules SET data=? WHERE capsule_id='cap1'", (b"hellx",))
+    with pytest.raises(WormContentMismatchError):
+        adapter.get("cap1")
+    assert adapter.get("cap2") == b"intact"

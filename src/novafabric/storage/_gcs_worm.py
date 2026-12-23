@@ -7,6 +7,8 @@ from typing import Any
 from .worm import (
     SHA256_METADATA_KEY,
     IntegrityResult,
+    WormContentConflictError,
+    WormContentMismatchError,
     WormEntry,
     WormReceipt,
     compare_digest_result,
@@ -30,7 +32,24 @@ class GCSWormAdapter:
         blob = self._bucket.blob(capsule_id)
         # verify_integrity compares the content against this digest.
         blob.metadata = {SHA256_METADATA_KEY: hashlib.sha256(data).hexdigest()}
-        blob.upload_from_string(data)
+        # An upload altered on the way is refused, so no receipt is issued for it.
+        # Create-only: a bucket without a retention policy would otherwise replace the object.
+        try:
+            blob.upload_from_string(data, checksum="crc32c", if_generation_match=0)
+        except Exception as exc:
+            # google.api_core's PreconditionFailed, matched by code: the extra is optional.
+            if getattr(exc, "code", None) != 412:
+                raise
+            existing = self._bucket.get_blob(capsule_id)
+            if existing is None:
+                raise
+            if existing.download_as_bytes() != data:
+                raise WormContentConflictError(capsule_id) from exc
+            # Already stored: report its date, which this put did not extend.
+            blob = existing
+            locked_until = existing.retention_expiration_time or (
+                existing.time_created + timedelta(days=retention_days)
+            )
         return WormReceipt(
             capsule_id=capsule_id,
             backend_type="gcs",
@@ -39,8 +58,18 @@ class GCSWormAdapter:
         )
 
     def get(self, capsule_id: str) -> bytes:
-        blob = self._bucket.blob(capsule_id)
-        return blob.download_as_bytes()  # type: ignore[no-any-return]
+        # ``get_blob`` loads the metadata and pins the generation it describes;
+        # for an absent object, ``blob`` lets the download raise the client's error.
+        blob = self._bucket.get_blob(capsule_id) or self._bucket.blob(capsule_id)
+        data: bytes = blob.download_as_bytes()
+        # Objects stored without the digest (by an earlier version or another
+        # writer) cannot be checked and are returned as they are.
+        stored = (blob.metadata or {}).get(SHA256_METADATA_KEY)
+        if stored:
+            actual = hashlib.sha256(data).hexdigest()
+            if not compare_digest_result(capsule_id, str(stored), actual).ok:
+                raise WormContentMismatchError(capsule_id)
+        return data
 
     def lock(self, capsule_id: str, hold_id: str) -> None:
         blob = self._bucket.blob(capsule_id)

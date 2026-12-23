@@ -88,6 +88,8 @@ log = logging.getLogger(__name__)
 
 _DEFAULT_RETENTION_DAYS = 1825  # 5 years (MiFID II / SEC 17a-4)
 _DEFAULT_CHECKPOINT_EVERY = 1_000
+#: String fields of a ``novaseal.json`` sibling, besides ``capsule_sha256``.
+_SIBLING_FIELDS = ("leaf_hash", "signed_at", "dsse_envelope")
 
 _DrainOutcome = Literal["drained", "unavailable", "failed"]
 
@@ -253,6 +255,12 @@ class ObjectCapsuleStore:
             self._check_existing_object(data_key, sha256, len(content_bytes))
             log.debug("Step 2 skipped (idempotent, digest verified): key=%s", data_key)
 
+        # Checked before signing: a sibling that will not be replaced must be a
+        # seal of this capsule, or nothing is committed.
+        sibling_exists = self._adapter.object_exists(novaseal_key)
+        if sibling_exists:
+            self._check_existing_sibling(novaseal_key, sha256)
+
         # ----
         # Step 3: NovaSeal.sign(sha256) — synchronous.
         # On NovaSealUnavailable → WAL fallback, return PENDING_SIGNATURE.
@@ -291,7 +299,7 @@ class ObjectCapsuleStore:
         # Use apply_identical() only if neither object exists.
         # Idempotent: skip if sibling already uploaded (FR-08).
         # ----
-        if not self._adapter.object_exists(novaseal_key):
+        if not sibling_exists:
             # Use apply_identical to enforce identical WORM policy (FR-07).
             # Data may already exist (uploaded in step 2 of a prior run);
             # in that case upload only the sibling. An existing data object was
@@ -348,6 +356,23 @@ class ObjectCapsuleStore:
             novaseal_leaf_hash=novaseal_leaf_hash,
             wal_row_id=None,
         )
+
+    def _check_existing_sibling(self, key: str, capsule_sha256: str) -> None:
+        """Raise ``CapsuleIntegrityError`` unless *key* holds a seal of this capsule.
+
+        Checks that it is a JSON object naming *capsule_sha256* with the fields
+        the store writes. The DSSE signature is not verified here (``nova verify``).
+        """
+        try:
+            seal = json.loads(self._adapter.get_object(key))
+        except ValueError:
+            seal = None
+        if not (
+            isinstance(seal, dict)
+            and seal.get("capsule_sha256") == capsule_sha256
+            and all(isinstance(seal.get(f), str) for f in _SIBLING_FIELDS)
+        ):
+            raise CapsuleIntegrityError(key, capsule_sha256, "<not a seal of this capsule>")
 
     def _check_existing_object(self, key: str, expected_sha256: str, expected_size: int) -> None:
         """Raise ``CapsuleIntegrityError`` unless *key* holds exactly the expected bytes.
@@ -555,6 +580,16 @@ class ObjectCapsuleStore:
         ``max_wal_attempts``).
         """
         try:
+            # The row may be old: committing over a lost or damaged object would
+            # list a capsule that no read can return. Checked before signing so
+            # nothing enters the Merkle log for it.
+            observed = compute_sha256(self._adapter.get_object(entry.capsule_uri))
+            if observed != entry.capsule_sha256:
+                raise CapsuleIntegrityError(entry.capsule_uri, entry.capsule_sha256, observed)
+            novaseal_key = derive_novaseal_key(entry.tenant, entry.capsule_sha256)
+            sibling_exists = self._adapter.object_exists(novaseal_key)
+            if sibling_exists:
+                self._check_existing_sibling(novaseal_key, entry.capsule_sha256)
             leaf = self._novaseal.sign(entry.capsule_sha256)
             novaseal_payload = json.dumps({
                 "capsule_sha256": entry.capsule_sha256,
@@ -563,8 +598,7 @@ class ObjectCapsuleStore:
                 "dsse_envelope": leaf.dsse_envelope_bytes.decode("utf-8"),
             }, separators=(",", ":")).encode("utf-8")
             novaseal_sha256 = compute_sha256(novaseal_payload)
-            novaseal_key = derive_novaseal_key(entry.tenant, entry.capsule_sha256)
-            if not self._adapter.object_exists(novaseal_key):
+            if not sibling_exists:
                 self._adapter.put_object(
                     key=novaseal_key,
                     data=novaseal_payload,

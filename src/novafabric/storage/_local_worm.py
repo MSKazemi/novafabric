@@ -11,7 +11,13 @@ from pydantic import ValidationError
 
 from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 
-from .worm import IntegrityResult, WormEntry, WormReceipt
+from .worm import (
+    IntegrityResult,
+    WormContentConflictError,
+    WormContentMismatchError,
+    WormEntry,
+    WormReceipt,
+)
 
 #: Seconds a read waits for another connection's lock before reporting the
 #: database unreadable (SQLite's own default is 5 s).
@@ -138,6 +144,15 @@ class LocalWormAdapter:
                 " (capsule_id, data, sha256, locked_until) VALUES (?,?,?,?)",
                 (capsule_id, data, sha, locked_until.isoformat()),
             )
+            stored, stored_until = conn.execute(
+                "SELECT data, locked_until FROM worm_capsules WHERE capsule_id=?",
+                (capsule_id,),
+            ).fetchone()
+        # A receipt states what is stored: other bytes are refused, and a repeated
+        # put reports the first lock date, which it did not extend.
+        if stored != data:
+            raise WormContentConflictError(capsule_id)
+        locked_until = datetime.fromisoformat(stored_until)
         return WormReceipt(
             capsule_id=capsule_id,
             backend_type="local",
@@ -148,11 +163,14 @@ class LocalWormAdapter:
     def get(self, capsule_id: str) -> bytes:
         with self._conn() as conn:
             row = conn.execute(
-                "SELECT data FROM worm_capsules WHERE capsule_id=?", (capsule_id,)
+                "SELECT data, sha256 FROM worm_capsules WHERE capsule_id=?", (capsule_id,)
             ).fetchone()
         if row is None:
             raise KeyError(capsule_id)
-        return cast(bytes, row[0])
+        data = cast(bytes, row[0])
+        if hashlib.sha256(data).hexdigest() != row[1]:
+            raise WormContentMismatchError(capsule_id)
+        return data
 
     def lock(self, capsule_id: str, hold_id: str) -> None:
         if "," in hold_id:

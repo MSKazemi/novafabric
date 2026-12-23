@@ -415,6 +415,12 @@ a tick that drains a row resets it. A second `start_wal_drainer()` while one run
 raises `WalDrainerAlreadyRunning`. `drain_wal(limit=N)` still drains by hand, and
 two drains on one store never overlap.
 
+A drain reads each uploaded object back before signing it. A missing or altered
+object is not committed; the row is counted as a failed attempt and is
+dead-lettered after `max_wal_attempts`. The same applies when a `novaseal.json`
+already at the capsule's key is not a seal of that capsule; `put_capsule()` then
+raises `CapsuleIntegrityError`.
+
 `store.pending_signature_count()` and `store.oldest_pending_age_s()` read the
 backlog from the WAL. To scrape them, register two gauges on a Prometheus registry
 your process owns (needs `prometheus-client`, in the `[server]` extra):
