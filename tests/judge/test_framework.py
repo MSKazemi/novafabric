@@ -74,7 +74,7 @@ class TestJudgeFramework:
         assert "Judge failed" in result.results[0].rationale
 
     def test_judge_failure_and_passing_judge(self) -> None:
-        """One broken judge + one passing judge → consensus derived from passing judge."""
+        """A pass needs more passing judges than failing and errored ones together."""
 
         class BrokenJudge:
             def judge(self, actual: str, expected: str | None = None) -> JudgeResult:
@@ -84,8 +84,8 @@ class TestJudgeFramework:
         framework = JudgeFramework([BrokenJudge(), j_pass])  # type: ignore[list-item]
         result = framework.evaluate("ok")
 
-        # broken=uncertain, j_pass=pass → pass_count=1, fail_count=0 → pass
-        assert result.consensus_verdict == "pass"
+        # one pass against one errored judge is not a majority
+        assert result.consensus_verdict == "uncertain"
         assert len(result.results) == 2
         # The broken judge scored nothing, so it does not pull the average down.
         assert result.results[0].score is None

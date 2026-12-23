@@ -106,6 +106,7 @@ class TestExportBlobCli:
 
     def test_selection_error_exits_nonzero(self, tmp_path: Path) -> None:
         priv, _ = _keys(tmp_path)
+        (tmp_path / "empty").mkdir()
         result = runner.invoke(
             app,
             [

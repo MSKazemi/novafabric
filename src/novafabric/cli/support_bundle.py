@@ -29,6 +29,7 @@ def support_bundle_cmd(
         int,
         typer.Option(
             "--log-window-hours",
+            min=0,
             help=(
                 "Collect only *.log files modified within this many hours (from "
                 "NOVAFABRIC_LOG_DIR or $NOVAFABRIC_HOME/logs); recorded in the manifest."

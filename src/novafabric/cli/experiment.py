@@ -182,7 +182,8 @@ def experiment_run_cmd(
         typer.Option("--out", "-o", help="Also write the finalized record to this path."),
     ] = None,
     timeout_s: Annotated[
-        Optional[float], typer.Option("--timeout", help="Per-item timeout in seconds.")
+        Optional[float],
+        typer.Option("--timeout", min=0.001, help="Per-item timeout in seconds."),
     ] = None,
     score_config: Annotated[
         Optional[str],
@@ -231,6 +232,7 @@ def experiment_run_cmd(
         SealedCapsuleError,
         check_export_directory,
     )
+    from novafabric.capture.orchestrator import CapsuleDirectoryError
     from novafabric.eval.experiment import (
         ExperimentError,
         ExperimentTarget,
@@ -244,6 +246,8 @@ def experiment_run_cmd(
     from novafabric.eval.score_config_pin import ScoreConfigPinError
 
     full_command = list(command) + list(ctx.args)
+    if not target.strip():
+        _fail("--target must not be empty")
     try:
         loaded = load_dataset(dataset, name=dataset_name, version=dataset_version)
     except DatasetError as exc:
@@ -280,6 +284,8 @@ def experiment_run_cmd(
         )
     except ScoreConfigPinError as exc:
         _fail(str(exc))
+    except CapsuleDirectoryError as exc:
+        _fail(escape(str(exc)))
     try:
         path = save_experiment(experiment, experiments_dir)
     except SealedCapsuleError as exc:  # the store became a sealed capsule while the items ran

@@ -70,9 +70,10 @@ _LINE_SECRET_RE = re.compile(
     + r"""))                                   # ... that contains a deny fragment
         [A-Za-z0-9_.\-]*+                      # the whole key
         ["']?\s*[=:]\s*                        # separator
-    )(?:                                       # a quoted value runs to its closing
-        (")(?=[^\s,;"'])(?:[^"\\\r\n]|\\.)++      # quote (or the end of the line when
-      | (')(?=[^\s,;"'])(?:[^'\\\r\n]|\\.)++      # it was cut off), a bare one to the
+    )(["'](?=[^\s,;"'])|)                      # group 2: the opening quote, or empty
+    (?:                                        # a quoted value runs to its closing
+        (?<=")(?:[^"\\\r\n]|\\.)++              # quote (or the end of the line when
+      | (?<=')(?:[^'\\\r\n]|\\.)++              # it was cut off), a bare one to the
       | [^\s"',;]++                             # first space or delimiter
     )""",
     re.IGNORECASE | re.VERBOSE,
@@ -294,9 +295,7 @@ def redact_line(line: str) -> str:
     line = _BASIC_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
     line = _QUERY_SECRET_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
     line = _CLI_USER_PASSWORD_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
-    line = _LINE_SECRET_RE.sub(
-        lambda m: f"{m.group(1)}{m.group(2) or m.group(3) or ''}{REDACTED}", line
-    )
+    line = _LINE_SECRET_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", line)
     line = _URL_USERINFO_RE.sub(lambda m: f"{m.group(1)}{REDACTED}@", line)
     line = _JWT_RE.sub(REDACTED, line)
     return _VALUE_SECRET_RE.sub(REDACTED, line)

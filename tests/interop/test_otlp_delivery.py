@@ -479,17 +479,26 @@ def test_a_queue_keeps_its_own_copy_of_the_headers(tmp_path: Path, stub: Stub) -
     assert SECRET not in repr(pending)
 
 
-@pytest.mark.parametrize(
-    "record",
-    [
-        '{"gen_ai.request.model": "model-a", "started_at": "0001-01-01T00:00:00"}',
-        '{"gen_ai.request.model": ' + "[" * 100_000 + "]" * 100_000 + "}",
-    ],
-    ids=["year-one", "very-deep"],
-)
+def test_a_time_before_1970_is_left_out_of_the_span(tmp_path: Path, stub: Stub) -> None:
+    pending = _queue(tmp_path, stub.url)
+    capsule = _capsule(tmp_path)
+    (capsule / "model-calls.jsonl").write_text(
+        '{"gen_ai.request.model": "model-a", "started_at": "0001-01-01T00:00:00"}\n',
+        encoding="utf-8",
+    )
+    pending.submit(capsule)
+
+    (result,) = pending.drain()
+
+    assert result.status == "accepted"
+    # OTLP times are unsigned: an earlier one is not sent rather than sent negative.
+    assert b'"startTimeUnixNano":"-' not in stub.bodies[0].replace(b" ", b"")
+
+
 def test_drain_reports_a_record_it_cannot_encode_and_goes_on(
-    tmp_path: Path, stub: Stub, record: str
+    tmp_path: Path, stub: Stub
 ) -> None:
+    record = '{"gen_ai.request.model": ' + "[" * 100_000 + "]" * 100_000 + "}"
     pending = _queue(tmp_path, stub.url)
     bad, good = (_capsule(tmp_path, name) for name in ("bad", "good"))
     (bad / "model-calls.jsonl").write_text(record + "\n", encoding="utf-8")

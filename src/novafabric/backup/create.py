@@ -497,6 +497,7 @@ def _unarchived_sibling_store(home: Path, external: Optional[Path]) -> Optional[
     archived never changes on a guess. The default ``~/.novafabric`` is not checked, so
     a laptop backup never looks at ``~/capsules``.
     """
+    # user-global: the comparison is with the default home itself, not the resolved one.
     if home.resolve() == (Path.home() / ".novafabric").resolve():
         return None
     sibling = home.parent / "capsules"

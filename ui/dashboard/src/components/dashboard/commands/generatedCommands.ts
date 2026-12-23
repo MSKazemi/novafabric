@@ -3257,7 +3257,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "recover",
         "label": "--recover",
         "type": "toggle",
-        "hint": "Redact the streams of a capture that was killed before it finished. A run that is still alive is never touched; a raw file is replaced only by a redacted one already written to disk, and any failure keeps the raw file and is reported. Exits 1 if any capsule could not be recovered.",
+        "hint": "Redact the streams of a capture that was killed before it finished; where maskers apply, withhold its files instead. A run that is still alive is never touched; a raw file is replaced only by a redacted one already written to disk, and any failure keeps the raw file and is reported. Exits 1 if any capsule could not be recovered.",
         "flag": "--recover"
       },
       {
@@ -12237,6 +12237,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "toggle",
         "hint": "Emit the verdicts as JSON.",
         "flag": "--json"
+      },
+      {
+        "key": "manifest",
+        "label": "--manifest",
+        "type": "text",
+        "hint": "Manifest that was bound with bind --manifest, named <sha256-hex>.c2pa.json. Repeatable. (repeatable — add more in your terminal)",
+        "flag": "--manifest"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -12595,7 +12602,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "permissive",
         "label": "--permissive",
         "type": "toggle",
-        "hint": "mocked mode only (ADR-0300): do NOT fail on divergence. A model call with no recorded response gets an empty reply, unsupported model surfaces run LIVE, an unmatched intercepted tool call runs live only if an --allow-* flag permits its mutation class (MCP: --allow-unknown-mutation; record.tool, Google ADK, OpenAI Agents and LangChain tools: their declared class, LangChain and Agents tools not passed through wrap_tools: unknown), never if replay.yaml says `allow: false`, and unconsumed recordings are only reported. Default is fail-closed.",
+        "hint": "mocked mode (ADR-0300): do NOT fail on divergence. A model call with no recorded response gets an empty reply, unsupported model surfaces and unanswered model requests run LIVE (printed and counted), an unmatched intercepted tool call runs live only if an --allow-* flag permits its mutation class (MCP: --allow-unknown-mutation; record.tool, Google ADK, OpenAI Agents and LangChain tools: their declared class, LangChain and Agents tools not passed through wrap_tools: unknown), never if replay.yaml says `allow: false`, and unconsumed recordings are only reported. Default is fail-closed.",
         "flag": "--permissive"
       },
       {

@@ -202,6 +202,11 @@ def mcp_proxy_cmd(
     resolved_span = _parse_span_id(span_id)
 
     # HTTP mode dispatch.
+    if listen is None and upstream_url is not None:
+        raise typer.BadParameter(
+            "--upstream-url is only read with --listen (HTTP mode).",
+            param_hint="'--upstream-url'",
+        )
     if listen is not None:
         if not upstream_url:
             raise typer.BadParameter(

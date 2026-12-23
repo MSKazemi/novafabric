@@ -31,10 +31,12 @@ from typing import IO
 
 from pydantic import BaseModel, Field
 
+from novafabric._dsn import redact_url_credentials
 from novafabric._safe_path import is_safe_path_segment
 from novafabric.evidence_fabric._nats_names import (
     DEFAULT_EVIDENCE_STREAM,
     DEFAULT_EVIDENCE_SUBJECT,
+    log_nats_error,
     stream_not_found_message,
 )
 
@@ -229,6 +231,7 @@ class OffsetReplayRebuilder:
         """
         try:
             import nats
+            from nats.errors import Error as NatsError
             from nats.js.api import ConsumerConfig, DeliverPolicy
             from nats.js.errors import NotFoundError
         except ImportError as exc:  # pragma: no cover - import guard
@@ -237,12 +240,19 @@ class OffsetReplayRebuilder:
             ) from exc
 
         payloads: list[bytes] = []
-        nc = await nats.connect(
-            self._nats_url,
-            connect_timeout=3,
-            allow_reconnect=False,
-            max_reconnect_attempts=1,
-        )
+        try:
+            nc = await nats.connect(
+                self._nats_url,
+                connect_timeout=3,
+                allow_reconnect=False,
+                max_reconnect_attempts=1,
+                error_cb=log_nats_error,
+            )
+        except (NatsError, OSError, ValueError) as exc:
+            raise RebuildError(
+                f"broker unreachable at {redact_url_credentials(self._nats_url)}: "
+                f"{type(exc).__name__}"
+            ) from exc
         try:
             js = nc.jetstream()
             try:

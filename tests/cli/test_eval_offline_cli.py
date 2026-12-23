@@ -140,7 +140,7 @@ def test_metamorphic_spec_passes(tmp_path: Path) -> None:
 def test_metamorphic_spec_emit_score(tmp_path: Path) -> None:
     cap = _metamorphic_capsule(tmp_path)
     spec = tmp_path / "check.yaml"
-    spec.write_text("transform: lower\ninvariant: equal\n")
+    spec.write_text("transform: [lower, strip]\ninvariant: equal\n")
     result = runner.invoke(
         app,
         ["eval", "offline", "--capsule", str(cap), "--check", "metamorphic",

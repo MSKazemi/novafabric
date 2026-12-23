@@ -138,6 +138,8 @@ NO_CAPSULE = (
     "audit-log export",
     "audit-log tail",
     "backup verify",
+    # Reads a sample index and the bundles beside it, never a capsule directory.
+    "evidence verify-sample",
     "cost report",
     "dashboard export",
     "dashboard validate",

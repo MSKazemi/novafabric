@@ -227,7 +227,7 @@ def doctor_cmd(
       nova doctor --check-scheduler
 
       # Check a specific database path
-      nova doctor --db-path ~/custom/novafabric.db
+      nova doctor --check-storage --db-path ~/custom/novafabric.db
 
       # Known advisories for what is installed, from an offline snapshot
       nova doctor --check-cves --advisory-snapshot osv-snapshot.json
@@ -242,6 +242,20 @@ def doctor_cmd(
         raise typer.BadParameter(
             "--advisory-snapshot is only read by --check-cves", param_hint="--advisory-snapshot"
         )
+    # An option whose check was not asked for was ignored, so a wrong path exited 0.
+    for name, flag, asked, needs in (
+        ("db_path", "--db-path", check_storage, "--check-storage"),
+        ("backend", "--backend", check_storage, "--check-storage"),
+        ("postgres_dsn", "--postgres-dsn", check_storage, "--check-storage"),
+        ("capsules", "--capsules", recover, "--recover"),
+        ("legacy", "--legacy", recover, "--recover"),
+        ("server_config", "--server-config", check_server, "--check-server"),
+    ):
+        source = ctx.get_parameter_source(name)
+        if not asked and source is not None and source.name == "COMMANDLINE":
+            raise typer.BadParameter(f"{flag} is only read by {needs}", param_hint=flag)
+    if capsules is not None and not capsules.is_dir():
+        raise typer.BadParameter(f"{capsules} is not a directory", param_hint="--capsules")
     # Always reported, before the hint below returns: a proposal stranded in the other
     # state location is exactly what a plain `nova doctor` should surface.
     _print_other_state_root_report()

@@ -318,8 +318,8 @@ def test_hermetic_stops_a_native_transport_the_observer_cannot_see(
     """The sandbox blocks the network below the process (a network namespace, or Landlock
     TCP rules and seccomp), so a connection opened in native code is stopped as well as one
     on a Python socket. The control proves the oracle can see this workload reach the host
-    listener when the replay is not hermetic, and the workload's own output file proves it
-    ran inside the sandbox rather than not at all."""
+    listener when the replay is not hermetic, and the workload's exit status 0 (its last act
+    is to write its output file) proves it ran inside the sandbox rather than not at all."""
     pytest.importorskip(transport)
     why = _hermetic_unavailable(backend)
     if why is not None:
@@ -330,8 +330,12 @@ def test_hermetic_stops_a_native_transport_the_observer_cannot_see(
     assert work.listener.take() >= 1, "the control must reach the host listener"
     out = work.root / "out.json"
     out.unlink()
+    # --hermetic runs on a private copy of the working directory: a relative name is
+    # written there, and the copy is discarded.
+    work._mp.setenv("AGENT_OUT", out.name)
     result, doc = work.replay(capsule, "--hermetic", "--hermetic-backend", backend)
-    assert json.loads(out.read_text()) == {"step": transport}, "the workload ran in the sandbox"
+    assert doc["exit_code"] == 0, "the workload ran to the end in the sandbox"
+    assert not out.exists(), "the directory the replay was run from is not written"
     assert work.listener.take() == 0, "nothing reached the host listener under --hermetic"
     assert doc["hermetic"]["enabled"] is True
     assert doc["hermetic"]["mechanism"] == backend

@@ -86,6 +86,7 @@ def test_single_identity_json_exit_zero(tmp_path: Path) -> None:
 
 
 def test_no_registry_and_unknown_capsule_is_missing(tmp_path: Path) -> None:
+    (tmp_path / "seal").mkdir()
     result = runner.invoke(
         app, _args(tmp_path, tmp_path / "absent.db", "--capsule-id", "cap-x", "--json")
     )
