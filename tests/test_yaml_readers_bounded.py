@@ -175,7 +175,7 @@ def _readers() -> dict[str, tuple[str, Callable[[Path], Any]]]:
         "hipaa": (m, method(hipaa_safe_harbor.HIPAASafeHarborExporter, "_load_manifest")),
         "nis2": (m, method(nis2.NIS2Exporter, "_load_manifest")),
         "nist-rmf": (m, method(nist_rmf.NISTAIRMFReporter, "_load_manifest")),
-        "prov-json": (m, lambda d: prov_json._seed_from_manifest({}, d)),
+        "prov-json": (m, lambda d: prov_json._seed_from_manifest({}, d, {}, {})),
         "export-provenance": (
             m,
             lambda d: export_provenance.build_capsule_ref(d, "2026-07-01T00:00:00Z"),

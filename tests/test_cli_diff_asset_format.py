@@ -33,7 +33,7 @@ def _registry(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         diff_cli,
         "get_asset",
-        lambda name, version: {"spec_json": json.dumps(SPECS[version])},
+        lambda name, version: {"version": version, "spec_json": json.dumps(SPECS[version])},
     )
 
 
