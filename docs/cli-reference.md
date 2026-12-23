@@ -6265,6 +6265,10 @@ Derives scores for all four NIST AI RMF Core functions:
   by your own code through `CapsuleWriter.append_tool_permission_event`) is scored as before.
   An older capsule with only the legacy `tool_permission_events.jsonl` is accepted too, and
   `data_source` names the file that was found.
+  MP-2.2 reads the capture level the capsule records (`capture.level`, `capture_level` or
+  `metadata.capture_level`). `nova capture` records none, so for such a capsule MP-2.2 is
+  `value: null`, `not_captured`; releases up to now scored it as `standard` (0.7) whatever
+  level it was captured at.
 - **MEASURE** (MS-2.5 eval performance score, MS-2.6 regression detection). The score must be a
   number from 0 to 1 and `regression_detected` must be `true` or `false` (the GV-1.1
   `coverage_fraction` must also be 0 to 1). Anything else is listed in `missing_evidence` and
