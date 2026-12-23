@@ -8537,6 +8537,9 @@ importer refuses every sealed capsule.
 A capsule that holds a symlink, or a `--capsule` path that is itself one, is refused the same way:
 nothing is written through it or beside it.
 
+**Input bounds** (works today): the log must be a regular file of at most 256 MiB, nested no more
+than 512 levels; otherwise the command exits 2 and writes nothing.
+
 **Import** maps each sample scorer result (and each aggregate `results` metric) to a typed `Score`:
 Inspect `"C"`/`"I"` verdict strings stay `categorical` (no lossy coercion), numbers become `numeric`,
 booleans `boolean`; `model_graded_*` scorers map to `source: judge`, everything else to `source: code`.
