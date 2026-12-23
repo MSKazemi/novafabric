@@ -360,6 +360,22 @@ func (s *Spool) ReadBatch(maxEvents int) ([][]byte, error) {
 // there can be. Nothing deletes one: it holds events the destination never stored.
 const unreadableSuffix = ".unreadable"
 
+// SetAsideSegments counts the segments in dir that a reader set aside. Their
+// events were never forwarded, so a spool that holds one is not drained.
+func SetAsideSegments(dir string) (int, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, fmt.Errorf("spool: list %s: %w", dir, err)
+	}
+	n := 0
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), unreadableSuffix) {
+			n++
+		}
+	}
+	return n, nil
+}
+
 // handleUnreadableLocked deals with the segment at readIdx that could not be read. A nil
 // result means the segment is out of the read list and the caller may go on. Caller holds
 // s.mu.
