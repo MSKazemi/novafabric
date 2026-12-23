@@ -200,8 +200,14 @@ class AiohttpHook:
         """The URL to record, or ``None`` to pass the call through. Never raises:
         a classification failure loses the record, never the user's request."""
         try:
-            # ``base_url`` and ``params`` are recorded only with the opt-in.
-            url = full_url(session, str_or_url, params) if opted_in else str(str_or_url)
+            # ``params`` are recorded only with the opt-in. A relative URL is joined
+            # to ``base_url`` at every level: without the host no call of such a
+            # session is recognised.
+            url = str(str_or_url)
+            if opted_in:
+                url = full_url(session, str_or_url, params)
+            elif not url.lower().startswith(("http://", "https://", "ws://", "wss://")):
+                url = full_url(session, str_or_url, None)
             return url if self._registry.is_known(url) else None
         except Exception as exc:  # noqa: BLE001 -- capture must never block the workload
             note_capture_failure(_LIBRARY, MODEL_CALLS_STREAM, exc)

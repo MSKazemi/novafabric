@@ -265,7 +265,7 @@ class HttpxHook:
     @staticmethod
     def _request_body(request: Any) -> dict[str, Any]:
         try:
-            body: Any = json.loads(getattr(request, "content", b"{}") or b"{}")
+            body: Any = json.loads(_sent_content(request) or b"{}")
         except Exception:  # noqa: BLE001 -- a non-JSON body records no attributes
             body = {}
         return body if isinstance(body, dict) else {}
@@ -440,8 +440,12 @@ class HttpxHook:
             self._request_body(request), url=url,
             gen_ai_system=self._registry.gen_ai_system(url),
         ))
-        mark_generic(record, str(getattr(request, "method", "") or ""), url,
-                     getattr(request, "content", None))
+        content = _sent_content(request)
+        mark_generic(record, str(getattr(request, "method", "") or ""), url, content)
+        if content is None:
+            # Without its bytes the request has no match key, so no response of
+            # it may be served: record the call and say why.
+            not_recorded = "the request body cannot be read without consuming it"
         if sink is None and not_recorded is None:
             if error is not None or response is None:
                 not_recorded = "the request raised before a response"
@@ -613,6 +617,16 @@ class HttpxHook:
                          int((time.monotonic() - t0) * 1000), error_status, raised, t0)
             call_done()
         return response
+
+
+def _sent_content(request: Any) -> bytes | None:
+    """The request body, or ``None`` for a multipart or generator body that was
+    streamed: ``request.content`` then raises, and reading it would consume it."""
+    try:
+        value = getattr(request, "content", b"")
+    except Exception:  # noqa: BLE001 -- httpx.RequestNotRead
+        return None
+    return bytes(value) if isinstance(value, (bytes, bytearray)) else b""
 
 
 def _buffered_content(response: Any) -> bytes | None:

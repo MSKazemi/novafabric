@@ -13,6 +13,7 @@ from __future__ import annotations
 import re
 import uuid
 from typing import Any, Literal
+from urllib.parse import unquote_plus
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -30,6 +31,44 @@ def url_without_userinfo(url: str) -> str:
     removed before the URL is recorded. Everything else is kept byte for byte.
     """
     return _USERINFO.sub(r"\1", url, count=1) if "@" in url else url
+
+
+#: Query parameters whose value is a credential or a request signature.
+_CREDENTIAL_PARAMS = frozenset({
+    "key", "api_key", "apikey", "api-key", "access_token", "token", "sig", "signature",
+    "x-goog-api-key", "x-amz-credential", "x-amz-security-token", "x-amz-signature",
+})
+_URL_CREDENTIAL_MARKER = "[REDACTED:url-credential]"
+
+
+def _masked_parameter(parameter: str) -> str:
+    name, separator, value = parameter.partition("=")
+    if not value or unquote_plus(name).lower() not in _CREDENTIAL_PARAMS:
+        return parameter
+    # Imported here: the scanner is not needed to load the event models.
+    from novafabric.capture.secrets import redact_secrets_in_text
+
+    # A value the pack masks whole is left for the finalize scan, which names the
+    # rule and lists the finding in the redaction proof.
+    probe = redact_secrets_in_text(f"?{name}={value}")
+    if re.fullmatch(re.escape(f"?{name}=") + r"\[REDACTED:[a-z0-9\-]+\]", probe):
+        return parameter
+    return f"{name}={_URL_CREDENTIAL_MARKER}"
+
+
+def _url_for_record(url: str) -> str:
+    """*url* as a capsule keeps it: no userinfo, and no credential query value.
+
+    A gateway key or a SAS signature in ``?api-key=``/``?sig=`` has no shape a
+    scanner rule matches, so it is masked by its parameter name. Never raises.
+    """
+    url = url_without_userinfo(url)
+    head, question, tail = url.partition("?")
+    if not question:
+        return url
+    query, fragment_mark, fragment = tail.partition("#")
+    masked = "&".join(_masked_parameter(p) for p in query.split("&"))
+    return f"{head}?{masked}{fragment_mark}{fragment}"
 
 
 class FileEvent(BaseModel):
@@ -55,7 +94,7 @@ class NetworkEvent(BaseModel):
     capsule_id: str
     timestamp_utc: str
     method: str  # GET, POST, etc.
-    url: str  # recorded without userinfo (user:password@); query kept, secret-scanned
+    url: str  # without userinfo and credential query values; the rest is secret-scanned
     host: str
     port: int | None = None
     status_code: int | None = None
@@ -66,8 +105,8 @@ class NetworkEvent(BaseModel):
 
     @field_validator("url")
     @classmethod
-    def _drop_userinfo(cls, value: str) -> str:
-        return url_without_userinfo(value)
+    def _drop_credentials(cls, value: str) -> str:
+        return _url_for_record(value)
 
 
 class HumanApprovalEvent(BaseModel):

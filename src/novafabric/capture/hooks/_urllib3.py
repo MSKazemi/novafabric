@@ -17,9 +17,9 @@ AWS Bedrock ``Converse`` / ``ConverseStream`` (``boto3`` -> botocore ->
 ``urllib3``): the response is recorded too (:mod:`._bedrock`, experimental).
 botocore asks for ``preload_content=False`` and reads the body itself (at once for
 ``Converse``, as the workload iterates for ``ConverseStream``), so the hook never
-reads it: the response's own ``read`` / ``read1`` / ``read_chunked`` / ``stream`` /
-``close`` are shadowed on that one instance by wrappers that return the bytes
-unchanged, in the workload's own read, and copy them to a parser. The record is
+reads it: that one response's ``read`` / ``read1`` / ``read_chunked`` / ``stream`` /
+``close`` become methods of a subclass that return the bytes unchanged, in the
+workload's own read, and copy them to a parser. The record is
 written once when that read ends (exhausted, closed or garbage-collected), bound to
 the capture active when the response arrived (``CaptureBinding``).
 """
@@ -524,21 +524,139 @@ def _content_encoding(response: Any) -> str:
         return ""
 
 
-#: The ``HTTPResponse`` methods through which a body can be read, shadowed on the
-#: one response instance a Bedrock call returned.
+#: The ``HTTPResponse`` methods through which a body can be read, copied from the
+#: one response instance a call returned.
 _SHADOWED = ("read", "read1", "read_chunked", "stream", "close")
 
 
 def _can_shadow(response: Any) -> bool:
     """Asked before a ``_StreamState`` is made: one that is never finished would
     leave its capture reading as incomplete. An object with no read method has no
-    read to wait for."""
+    read to wait for, and a method patched on the instance is left alone."""
     if not any(hasattr(type(response), name) for name in _SHADOWED[:-1]):
         return False
     try:
-        return not any(name in vars(response) for name in _SHADOWED)
+        return not any(name in vars(response) for name in (*_SHADOWED, _TAP))
     except TypeError:
         return False
+
+
+#: The instance attribute of a response whose reads are copied.
+_TAP = "_novafabric_reads"
+
+
+class _Reads:
+    """What one response's copying methods report to. Holds no reference to it."""
+
+    def __init__(
+        self, feed: Callable[[Any], None], finish: Callable[..., None],
+        decoding: Callable[[bool], None] | None,
+    ) -> None:
+        self._feed = feed
+        self._finish = finish
+        self._decoding = decoding
+        self.readers: list[int] = []  # the threads inside a read of this body
+
+    def end(self, exc: BaseException | None = None, *, exhausted: bool = False) -> None:
+        try:
+            self._finish(complete=exhausted, error=exc)
+        except Exception:  # noqa: BLE001 -- capture must never fail the workload
+            pass
+
+    def copy(self, data: Any) -> None:
+        try:
+            self._feed(data)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def mode(
+        self, response: Any, args: tuple[Any, ...], kwargs: dict[str, Any], at: int = 1
+    ) -> None:
+        if self._decoding is None:
+            return
+        try:
+            flag = args[at] if len(args) > at else kwargs.get("decode_content")
+            self._decoding(
+                bool(getattr(response, "decode_content", False) if flag is None else flag))
+        except Exception:  # noqa: BLE001 -- capture must never fail the workload
+            pass
+
+    def reading(self, call: Callable[[], Any]) -> Any:
+        self.readers.append(threading.get_ident())
+        try:
+            return call()
+        except Exception as exc:
+            self.end(exc)
+            raise
+        except BaseException:
+            self.end()
+            raise
+        finally:
+            self.readers.remove(threading.get_ident())
+
+
+def _amount(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+    return args[0] if args else kwargs.get("amt")
+
+
+@functools.lru_cache(maxsize=16)
+def _copying_class(base: type) -> type:
+    """*base* with body-reading methods that report to the instance's ``_Reads``.
+
+    A subclass and not functions stored on the instance: a method looked up on the
+    instance's class keeps the response alive for the call, so
+    ``pool.urlopen(...).read()`` still works. A function holding the response weakly
+    lost it there, and one holding it strongly would be a reference cycle."""
+
+    def read(self: Any, *args: Any, **kwargs: Any) -> Any:
+        reads: _Reads = vars(self)[_TAP]
+        data = reads.reading(lambda: base.read(self, *args, **kwargs))  # type: ignore[attr-defined]
+        reads.mode(self, args, kwargs)
+        reads.copy(data)
+        amt = _amount(args, kwargs)
+        if amt is None or (amt != 0 and not data):
+            reads.end(exhausted=True)
+        return data
+
+    def read1(self: Any, *args: Any, **kwargs: Any) -> Any:
+        reads: _Reads = vars(self)[_TAP]
+        data = reads.reading(lambda: base.read1(self, *args, **kwargs))  # type: ignore[attr-defined]
+        reads.mode(self, args, kwargs)
+        reads.copy(data)
+        if not data and _amount(args, kwargs) != 0:
+            reads.end(exhausted=True)
+        return data
+
+    def read_chunked(self: Any, *args: Any, **kwargs: Any) -> Iterator[Any]:
+        reads: _Reads = vars(self)[_TAP]
+        chunks = base.read_chunked(self, *args, **kwargs)  # type: ignore[attr-defined]
+        done = object()
+        while (chunk := reads.reading(lambda: next(chunks, done))) is not done:
+            reads.mode(self, args, kwargs)
+            reads.copy(chunk)
+            yield chunk
+        reads.end(exhausted=True)
+
+    def stream(self: Any, *args: Any, **kwargs: Any) -> Iterator[Any]:
+        yield from base.stream(self, *args, **kwargs)  # type: ignore[attr-defined]
+        vars(self)[_TAP].end(exhausted=True)
+
+    def close(self: Any) -> Any:
+        # urllib3 closes a response from inside a read that fails, before the
+        # exception reaches the caller: that read's outcome ends the record then.
+        reads: _Reads = vars(self)[_TAP]
+        if threading.get_ident() not in reads.readers:
+            # ``io.IOBase`` closes a response nobody holds any more, and says so.
+            reads.end(ResponseNotRead() if getattr(self, "_finalizing", False) else None)
+        return base.close(self)  # type: ignore[attr-defined]
+
+    methods = {"read": read, "read1": read1, "read_chunked": read_chunked,
+               "stream": stream, "close": close}
+    namespace: dict[str, Any] = {
+        name: method for name, method in methods.items() if hasattr(base, name)
+    }
+    namespace.update(__slots__=(), __module__=base.__module__, __qualname__=base.__qualname__)
+    return type(base)(base.__name__, (base,), namespace)
 
 
 def _shadow_body_reads(
@@ -548,109 +666,27 @@ def _shadow_body_reads(
     *,
     decoding: Callable[[bool], None] | None = None,
 ) -> bool:
-    """Shadow *response*'s body-reading methods with copying wrappers.
+    """Copy what *response*'s body-reading methods return.
 
-    Each wrapper calls the class's own method (so behaviour, return values and
-    exceptions are unchanged), copies the bytes it returns to *feed*, and calls
+    The instance's class becomes a subclass (:func:`_copying_class`) whose methods
+    call the original's own (so behaviour, return values and exceptions are
+    unchanged), copy the bytes returned to *feed*, and call
     ``finish(complete=…, error=…)`` once the body is exhausted, the read raised, or
-    the response is closed or collected. Wrappers hold the response weakly (no
-    reference cycle); nothing is read ahead. *decoding* is told, before each copy,
-    whether urllib3 decoded the ``content-encoding`` of those bytes. False when the
-    instance cannot take attributes (nothing is changed then)."""
-    cls = type(response)
+    the response is closed or collected. Nothing is read ahead. *decoding* is told,
+    before each copy, whether urllib3 decoded the ``content-encoding`` of those
+    bytes. False when the instance cannot take this (nothing is changed then)."""
     try:
-        vars(response)
-    except TypeError:
-        return False
-    if any(name in vars(response) for name in _SHADOWED):
-        return False  # already shadowed (or patched by someone else): leave it
-    ref = weakref.ref(response)
-    readers: list[int] = []  # the threads inside a read of this body
-
-    def _end(exc: BaseException | None = None, *, exhausted: bool = False) -> None:
-        try:
-            finish(complete=exhausted, error=exc)
-        except Exception:  # noqa: BLE001 -- capture must never fail the workload
-            pass
-
-    def _copy(data: Any) -> None:
-        try:
-            feed(data)
-        except Exception:  # noqa: BLE001
-            pass
-
-    def _mode(args: tuple[Any, ...], kwargs: dict[str, Any], at: int = 1) -> None:
-        if decoding is None:
-            return
-        try:
-            flag = args[at] if len(args) > at else kwargs.get("decode_content")
-            decoding(bool(getattr(ref(), "decode_content", False) if flag is None else flag))
-        except Exception:  # noqa: BLE001 -- capture must never fail the workload
-            pass
-
-    def _amount(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
-        return args[0] if args else kwargs.get("amt")
-
-    def _reading(call: Callable[[], Any]) -> Any:
-        readers.append(threading.get_ident())
-        try:
-            return call()
-        except Exception as exc:
-            _end(exc)
-            raise
-        except BaseException:
-            _end()
-            raise
-        finally:
-            readers.remove(threading.get_ident())
-
-    def read(*args: Any, **kwargs: Any) -> Any:
-        data = _reading(lambda: cls.read(ref(), *args, **kwargs))
-        _mode(args, kwargs)
-        _copy(data)
-        amt = _amount(args, kwargs)
-        if amt is None or (amt != 0 and not data):
-            _end(exhausted=True)
-        return data
-
-    def read1(*args: Any, **kwargs: Any) -> Any:
-        data = _reading(lambda: cls.read1(ref(), *args, **kwargs))
-        _mode(args, kwargs)
-        _copy(data)
-        if not data and _amount(args, kwargs) != 0:
-            _end(exhausted=True)
-        return data
-
-    def read_chunked(*args: Any, **kwargs: Any) -> Iterator[Any]:
-        chunks = cls.read_chunked(ref(), *args, **kwargs)
-        done = object()
-        while (chunk := _reading(lambda: next(chunks, done))) is not done:
-            _mode(args, kwargs)
-            _copy(chunk)
-            yield chunk
-        _end(exhausted=True)
-
-    def stream(*args: Any, **kwargs: Any) -> Iterator[Any]:
-        yield from cls.stream(ref(), *args, **kwargs)
-        _end(exhausted=True)
-
-    def close() -> Any:
-        # urllib3 closes a response from inside a read that fails, before the
-        # exception reaches the caller: that read's outcome ends the record then.
-        if threading.get_ident() not in readers:
-            # ``io.IOBase`` closes a response nobody holds any more, and says so.
-            _end(ResponseNotRead() if getattr(ref(), "_finalizing", False) else None)
-        return cls.close(ref())
-
-    try:
-        for name, wrapper in (("read", read), ("read1", read1), ("read_chunked", read_chunked),
-                              ("stream", stream), ("close", close)):
-            if hasattr(cls, name):
-                setattr(response, name, wrapper)
+        attributes = vars(response)
+        if any(name in attributes for name in (*_SHADOWED, _TAP)):
+            return False  # already copied (or patched by someone else): leave it
+        reads = _Reads(feed, finish, decoding)
+        kind: type = type(response)
+        copying = _copying_class(kind)
+        attributes[_TAP] = reads
+        response.__class__ = copying
         # Not at exit: a response still held then was not read (``end_open_reads``).
-        weakref.finalize(response, _end, ResponseNotRead()).atexit = False
-    except (AttributeError, TypeError):
-        for name in _SHADOWED:
-            vars(response).pop(name, None)
+        weakref.finalize(response, reads.end, ResponseNotRead()).atexit = False
+    except Exception:  # noqa: BLE001 -- an object that takes no copy is left as it is
+        getattr(response, "__dict__", {}).pop(_TAP, None)
         return False
     return True

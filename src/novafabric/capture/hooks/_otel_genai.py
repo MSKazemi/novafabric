@@ -33,7 +33,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from novafabric.capture._jsonable import to_jsonable
-from novafabric.capture.events import url_without_userinfo
+from novafabric.capture.events import _url_for_record
 
 # OTel-aligned mapping from request-body keys to semconv attribute names.
 # Both the OpenAI and Anthropic Messages API surface these keys with the
@@ -203,7 +203,7 @@ def extract_request_attributes(
         "gen_ai.response.choices": [],
         "gen_ai.usage.input_tokens": 0,
         "gen_ai.usage.output_tokens": 0,
-        "endpoint": url_without_userinfo(url),
+        "endpoint": _url_for_record(url),
     }
 
     # Hugging Face only: say what the request does and does not establish about identity
