@@ -10425,7 +10425,23 @@ def create_app(
 
     # ---------- MCP supply-chain risk scanner (E-9 / nova mcp scan) ----------
 
-    @app.post("/api/mcp/scan", dependencies=[Depends(verify_token)])
+    async def unique_manifest_keys(request: Request) -> None:
+        # The body model arrives parsed, so a repeated key is gone from it. These
+        # are the bytes the framework already read and parsed (size capped).
+        from novafabric.mcp_scanner.scanner import (  # noqa: PLC0415
+            ManifestError,
+            refuse_repeated_keys,
+        )
+
+        try:
+            refuse_repeated_keys(await request.body())
+        except ManifestError as exc:
+            detail = client_error_text(exc, where="MCP manifest check", message=str(exc))
+            raise HTTPException(status_code=422, detail=detail) from exc
+
+    mcp_checks = [Depends(verify_token), Depends(unique_manifest_keys)]
+
+    @app.post("/api/mcp/scan", dependencies=mcp_checks)
     async def api_mcp_scan(body: MCPScanRequest = Body(...)) -> dict[str, Any]:
         """Scan an MCP server manifest for OWASP LLM supply-chain risks."""
         try:
@@ -10438,7 +10454,7 @@ def create_app(
 
     # ---------- MCP risk-report (nova mcp risk-report — structured OWASP report) ----------
 
-    @app.post("/api/mcp/risk-report", dependencies=[Depends(verify_token)])
+    @app.post("/api/mcp/risk-report", dependencies=mcp_checks)
     async def mcp_risk_report_endpoint(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         """Generate a structured OWASP LLM risk report for an MCP manifest.
 
