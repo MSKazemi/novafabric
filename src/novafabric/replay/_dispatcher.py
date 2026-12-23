@@ -63,6 +63,7 @@ from novafabric.capture.hooks._reply_blocks import (
     served_reply_blocks,
 )
 from novafabric.capture.hooks._sdk_streams import (
+    REFUSAL_EXT,
     RESPONSE_STATUS_EXT,
     STREAM_ERROR_EVENT_EXT,
     is_raw_response_call,
@@ -399,6 +400,18 @@ def _openai_tool_calls(message: dict[str, Any]) -> list[dict[str, Any]] | None:
     return calls or None
 
 
+def _recorded_refusals(stored: dict[str, Any]) -> dict[int, str]:
+    """``choice index -> refusal text`` as capture recorded it (``REFUSAL_EXT``)."""
+    ext = stored.get("extensions")
+    raw = ext.get(REFUSAL_EXT) if isinstance(ext, dict) else None
+    return {
+        entry[0]: entry[1]
+        for entry in (raw if isinstance(raw, list) else [])
+        if isinstance(entry, list) and len(entry) == 2
+        and isinstance(entry[0], int) and isinstance(entry[1], str)
+    }
+
+
 def _openai_chat_payload(stored: dict[str, Any]) -> dict[str, Any]:
     """The Chat Completion body a recorded call stands for.
 
@@ -408,6 +421,7 @@ def _openai_chat_payload(stored: dict[str, Any]) -> dict[str, Any]:
     ``model_validate`` round-trips).
     """
     choices = []
+    refusals = _recorded_refusals(stored)
     for c in stored.get("gen_ai.response.choices", []):
         message = c.get("message", {})
         choices.append({
@@ -419,6 +433,9 @@ def _openai_chat_payload(stored: dict[str, Any]) -> dict[str, Any]:
             },
             "finish_reason": _delivered_finish(c),
         })
+        refusal = refusals.get(c.get("index", 0))
+        if refusal is not None:
+            choices[-1]["message"]["refusal"] = refusal
     prompt = stored.get("gen_ai.usage.input_tokens", 0)
     completion = stored.get("gen_ai.usage.output_tokens", 0)
     return {
@@ -473,6 +490,7 @@ def _openai_chat_chunks(
             {"index": index, "delta": delta, "finish_reason": None}
         ]})
 
+    refusals = _recorded_refusals(stored)
     for c in _choices(stored):
         index = int(c.get("index", 0) or 0)
         message = c.get("message") if isinstance(c.get("message"), dict) else {}
@@ -490,6 +508,9 @@ def _openai_chat_chunks(
             emit(index, delta)
         for piece in pieces:
             emit(index, {"content": piece})
+        if index in refusals:
+            # One delta: capture does not record where a refusal was cut.
+            emit(index, {"refusal": refusals[index]})
         for position, ref in enumerate(refs):
             arguments = plan.arguments(index, position, ref.get("arguments"))
             if arguments is None:

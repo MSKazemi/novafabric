@@ -1375,6 +1375,12 @@ Results land in `$NOVAFABRIC_HOME/replays/<replay-ulid>/replay_result.yaml`. Use
 | `mocked` | Yes (refused for a capsule with no command) | OpenAI Chat Completions / Responses API and Anthropic Messages, sync or async, streamed or not: from the capsule, recorded errors raised again; unsupported surfaces refused | MCP `call_tool`: from the capsule or refused; other tools **live** | Replay result + divergence report | CI / regression |
 | `intervention` (experimental) | Yes, under mocked semantics | From the capsule, with one substituted event | Other tools **live**; a substituted tool result is not delivered | Replay result + counterfactual capsule | Counterfactual root cause |
 
+**Refusals** (works today). When an OpenAI chat model refuses, the record keeps `content: null`
+and `status: success`, and holds the text in `extensions["io.novafabric.refusal"]` as
+`[choice index, text]` pairs. Mocked replay serves it back as `message.refusal`; a streamed
+refusal is served in one delta. The Responses API records a refusal's text as the message
+`content`, so mocked replay serves it as output text, not as a refusal part.
+
 ---
 
 ### nova diff
