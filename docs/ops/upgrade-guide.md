@@ -498,6 +498,19 @@ set.
 server request limits and OTLP content capture also changed; see the release
 note.
 
+### v0.123.0 — sandboxed server replay and stricter verification
+
+Read the [release note](../releases/v0.123.0.md#behaviour-changes-and-upgrade-notes)
+before upgrading.
+
+- **Server replay:** `mocked` jobs need `bwrap` and get no server environment or host files; the published image
+  has no `bwrap`.
+- **CI scripts:** remove options `nova verify` would not read (now exit 2); an unfinished capture now exits 1.
+- **Cross-origin dashboards:** set `NOVAFABRIC_SERVE_DEV_CORS=1` on the server being connected to.
+- **Capture below `forensic`:** A2A content and failed-run error messages are no longer kept.
+- **Workspace-bound keys:** jobs that read stored data or `/metrics` need an unbound key.
+- **Killed captures:** run `nova doctor --recover` before exporting one.
+
 ### v0.122.0 — broader redaction and stricter evidence checks
 
 Read the [release note](../releases/v0.122.0.md#behaviour-changes-and-upgrade-notes)

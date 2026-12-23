@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 785" width="980" height="785" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 763" width="980" height="763" role="img" aria-labelledby="t d">
 <title id="t">Server data plane: admission, budgets and keyset pages</title>
-<desc id="d">Three paths through the nova server REST API. Admission: an API key bound to a workspace is refused outside it when enforcement is on. Upload: global, workspace and org budgets are checked and the strictest wins. Listing: an opaque keyset cursor seeks past the last row served. Step 1: A /v0 request authenticates; an API key resolves to an AuthContext that may carry a workspace binding. Step 2: With enforcement on, a bound key is refused (403, audited) for a missing or other workspace, or a closed route. (on main, unreleased (after v0.122.0).) Step 3: Unbound keys, non-key credentials and requests a bound key may make go on to the role check. (on main, unreleased (after v0.122.0).) Step 4: Upload: global, workspace and org budgets are all checked; any hard limit rejects with 429 quota_exceeded. Step 5: Soft limits let the write through with an X-NovaFabric-Quota-Warning header; the upload is metered and cached usage invalidated. Step 6: List: the cursor is strictly decoded; a bad cursor is 400 invalid_cursor, not a silent restart at page one. Step 7: The index seeks past (created_at, run_id), fetches limit + 1 to detect more, and encodes the last row as next_cursor.</desc>
+<desc id="d">Three paths through the nova server REST API. Admission: an API key bound to a workspace is refused outside it when enforcement is on. Upload: global, workspace and org budgets are checked and the strictest wins. Listing: an opaque keyset cursor seeks past the last row served. Step 1: A /v0 request authenticates; an API key resolves to an AuthContext that may carry a workspace binding. Step 2: With enforcement on, a bound key is refused (403, audited) for a missing or other workspace, or a closed route. Step 3: Unbound keys, non-key credentials and requests a bound key may make go on to the role check. Step 4: Upload: global, workspace and org budgets are all checked; any hard limit rejects with 429 quota_exceeded. Step 5: Soft limits let the write through with an X-NovaFabric-Quota-Warning header; the upload is metered and cached usage invalidated. Step 6: List: the cursor is strictly decoded; a bad cursor is 400 invalid_cursor, not a silent restart at page one. Step 7: The index seeks past (created_at, run_id), fetches limit + 1 to detect more, and encodes the last row as next_cursor.</desc>
 <style>
 svg{--bg:#111114;--card:#1c1c22;--card2:#24242c;--stroke:#3a3a44;--fg:#ececf1;--muted:#a8a8b3;--line:#6b6b78;--cap:#7dd3fc;--seal:#c4b5fd;--rep:#5eead4;--ver:#c4f0a8;--amb:#fcd34d;--warn:#fda4af}
 @media (prefers-color-scheme:light){svg{--bg:#fafaf9;--card:#ffffff;--card2:#f1f1f3;--stroke:#d4d4d8;--fg:#18181b;--muted:#52525b;--line:#a1a1aa;--cap:#0369a1;--seal:#6d28d9;--rep:#0f766e;--ver:#3f6212;--amb:#a16207;--warn:#be123c}}
@@ -38,7 +38,7 @@ text{font-family:ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,'Helvet
 @media (prefers-reduced-motion:reduce){.k,.hl{animation:none!important;opacity:0!important}.motion{display:none}}
 </style>
 <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-muted" d="M0 0 L10 5 L0 10z"/></marker><marker id="ahw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-warn" d="M0 0 L10 5 L0 10z"/></marker></defs>
-<rect class="bg" x="0" y="0" width="980" height="785" rx="14"/>
+<rect class="bg" x="0" y="0" width="980" height="763" rx="14"/>
 <text class="title" x="22" y="36" text-anchor="start">Server data plane: admission, budgets and keyset pages</text>
 <text class="s" x="22" y="56" text-anchor="start">nova server /v0 API (experimental): ADR-0294 binding and budgets, ADR-0206 keyset pagination</text>
 <rect class="ring k c-seal" x="18" y="72" width="158" height="112" rx="13" style="animation-delay:0s"/>
@@ -190,37 +190,34 @@ text{font-family:ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,'Helvet
 <circle r="5" class="f-rep" opacity="0"><animateMotion dur="23.8s" repeatCount="indefinite" path="M432 476 H450" keyPoints="0;0;1;1" keyTimes="0;0.861;0.917;1" calcMode="linear"/><animate attributeName="opacity" dur="23.8s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.861;0.863;0.917;0.921;1"/></circle>
 <circle r="5" class="f-ver" opacity="0"><animateMotion dur="23.8s" repeatCount="indefinite" path="M752 476 H770" keyPoints="0;0;1;1" keyTimes="0;0.933;0.988;1" calcMode="linear"/><animate attributeName="opacity" dur="23.8s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.933;0.935;0.988;0.992;1"/></circle>
 </g>
-<rect class="card2" x="22" y="562" width="936" height="209" rx="10"/>
+<rect class="card2" x="22" y="562" width="936" height="187" rx="10"/>
 <text class="h" x="38" y="586" text-anchor="start">Steps, in order</text>
 <rect class="k lit f-seal" x="30" y="590" width="920" height="20" rx="5" style="animation-delay:0s"/>
 <circle class="f-seal" cx="48" cy="600" r="8"/>
 <text class="num" x="48" y="604" style="fill:var(--bg)">1</text>
-<text class="t" x="70" y="604" text-anchor="start">A /v0 request authenticates; an API key resolves to an AuthContext that may carry a workspace binding.</text>
+<text class="t" x="64" y="604" text-anchor="start">A /v0 request authenticates; an API key resolves to an AuthContext that may carry a workspace binding.</text>
 <rect class="k lit f-warn" x="30" y="611" width="920" height="20" rx="5" style="animation-delay:3.4s"/>
 <circle class="f-warn" cx="48" cy="621" r="8"/>
 <text class="num" x="48" y="625" style="fill:var(--bg)">2</text>
-<text class="s" x="59" y="625" text-anchor="start">†</text>
-<text class="t" x="70" y="625" text-anchor="start">With enforcement on, a bound key is refused (403, audited) for a missing or other workspace, or a closed route.</text>
+<text class="t" x="64" y="625" text-anchor="start">With enforcement on, a bound key is refused (403, audited) for a missing or other workspace, or a closed route.</text>
 <rect class="k lit f-ver" x="30" y="632" width="920" height="20" rx="5" style="animation-delay:6.8s"/>
 <circle class="f-ver" cx="48" cy="642" r="8"/>
 <text class="num" x="48" y="646" style="fill:var(--bg)">3</text>
-<text class="s" x="59" y="646" text-anchor="start">†</text>
-<text class="t" x="70" y="646" text-anchor="start">Unbound keys, non-key credentials and requests a bound key may make go on to the role check.</text>
+<text class="t" x="64" y="646" text-anchor="start">Unbound keys, non-key credentials and requests a bound key may make go on to the role check.</text>
 <rect class="k lit f-amb" x="30" y="653" width="920" height="20" rx="5" style="animation-delay:10.2s"/>
 <circle class="f-amb" cx="48" cy="663" r="8"/>
 <text class="num" x="48" y="667" style="fill:var(--bg)">4</text>
-<text class="t" x="70" y="667" text-anchor="start">Upload: global, workspace and org budgets are all checked; any hard limit rejects with 429 quota_exceeded.</text>
+<text class="t" x="64" y="667" text-anchor="start">Upload: global, workspace and org budgets are all checked; any hard limit rejects with 429 quota_exceeded.</text>
 <rect class="k lit f-amb" x="30" y="674" width="920" height="20" rx="5" style="animation-delay:13.6s"/>
 <circle class="f-amb" cx="48" cy="684" r="8"/>
 <text class="num" x="48" y="688" style="fill:var(--bg)">5</text>
-<text class="t" x="70" y="688" text-anchor="start">Soft limits let the write through with an X-NovaFabric-Quota-Warning header; the upload is metered and cached usage invalidated.</text>
+<text class="t" x="64" y="688" text-anchor="start">Soft limits let the write through with an X-NovaFabric-Quota-Warning header; the upload is metered and cached usage invalidated.</text>
 <rect class="k lit f-rep" x="30" y="695" width="920" height="20" rx="5" style="animation-delay:17s"/>
 <circle class="f-rep" cx="48" cy="705" r="8"/>
 <text class="num" x="48" y="709" style="fill:var(--bg)">6</text>
-<text class="t" x="70" y="709" text-anchor="start">List: the cursor is strictly decoded; a bad cursor is 400 invalid_cursor, not a silent restart at page one.</text>
+<text class="t" x="64" y="709" text-anchor="start">List: the cursor is strictly decoded; a bad cursor is 400 invalid_cursor, not a silent restart at page one.</text>
 <rect class="k lit f-ver" x="30" y="716" width="920" height="20" rx="5" style="animation-delay:20.4s"/>
 <circle class="f-ver" cx="48" cy="726" r="8"/>
 <text class="num" x="48" y="730" style="fill:var(--bg)">7</text>
-<text class="t" x="70" y="730" text-anchor="start">The index seeks past (created_at, run_id), fetches limit + 1 to detect more, and encodes the last row as next_cursor.</text>
-<text class="s" x="38" y="755" text-anchor="start">† On main, unreleased (after v0.122.0).</text>
+<text class="t" x="64" y="730" text-anchor="start">The index seeks past (created_at, run_id), fetches limit + 1 to detect more, and encodes the last row as next_cursor.</text>
 </svg>
