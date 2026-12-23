@@ -9746,9 +9746,13 @@ nova doctor --recover --legacy
   beside its capsule until it finishes; for such a run recovery **withholds** every file the
   maskers read instead of keeping it on the built-in rules alone, and says how many. Keep
   that file with the capsule: a capsule moved to another store without it is only redacted.
-  Recovery also withholds when the directory it is run from has maskers in
-  `.novafabric/masking.yaml`, or a masking config there that cannot be read: this covers a
-  run that left no such file.
+  A run of `nova capture`, `nova experiment run` or the capture daemon
+  that had no maskers records that in its lock file, and recovery only
+  redacts it, whichever directory it is run from. A run that recorded neither (an earlier
+  build, the SDK, a replay, an ingest, no lock file) is also withheld when the directory recovery is run
+  from has maskers in `.novafabric/masking.yaml`, or a masking config there that cannot be
+  read; the message says so. Run it from a directory without one only if you know the run
+  needed no masker.
 - A run that is still alive is skipped (`running`): `nova capture` and its workload hold a
   lock beside the capsule, and recovery holds it while it works. A run is also `running`
   while any process is left in its workload's process group, such as a child that did not

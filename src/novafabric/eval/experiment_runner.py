@@ -299,6 +299,7 @@ def run_experiment(
         orchestrator = CaptureOrchestrator(
             base_dir=runs_dir,
             masking_pipeline=None if masking is None else masking.fresh(),
+            maskers_resolved=True,
         )
         try:
             result = orchestrator.run(

@@ -23,8 +23,14 @@ section: Security
 - **`nova diagnose --intervene` no longer refutes a hypothesis because masking failed.** A re-run
   whose command succeeds but whose capsule could not be masked is now `INCONCLUSIVE`.
 - **Recovery and unfinished experiment runs follow the project's maskers.** `nova experiment run`
-  withholds the files when a capture cannot finish masking, and `nova doctor --recover` also
-  withholds when run from a directory whose masking config names a masker or cannot be read.
+  withholds the files when a capture cannot finish masking. A run that records that it had no
+  maskers is only redacted by `nova doctor --recover`, wherever it is run; for a run with no such
+  record, recovery also withholds when its directory's masking config names a masker or cannot be
+  read.
+- **A dangling or unreadable `.novafabric` or `masking.yaml` now stops `nova capture`.** It exits 2
+  before the workload starts, where the capture used to run without maskers. This is deliberate: the
+  project asks for masking that cannot be read. Upgrade step: fix or remove the link, or restore read
+  access.
 - **A failed masking step no longer leaves unmasked files.** When the masking step itself failed,
   `nova capture` and `nova experiment run` logged it and kept the files with only the built-in
   secret rules applied (releases v0.59.0 to v0.121.0). Those files are now replaced by a
