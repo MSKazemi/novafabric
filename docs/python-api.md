@@ -351,7 +351,9 @@ written, at every capture level; the asset's content is not.
 - A reference that does not resolve (no such asset or label, or no registry) is
   recorded with `resolved_version: "unknown"`, gets no lineage edge, and the
   call returns `None`. A string that is not a reference is not recorded.
-- Outside capture it does nothing. It never raises and never creates a registry.
+- Outside capture it does nothing. It never raises.
+- The registry is only read: no schema init or migration, and no file is created
+  beside it. One that cannot be read that way counts as unresolved.
 - It reads the registry the workload sees (`NOVAFABRIC_DB_PATH`, else
   `$NOVAFABRIC_HOME/registry.db`). It does not know which text your code then
   sent to the model: it records what the registry resolved when you called it.

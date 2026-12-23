@@ -590,13 +590,14 @@ def asset(ref: str) -> dict[str, Any] | None:
     ADR-0113 ``resolved-asset-ref`` record, or ``None`` outside a capture and
     when *ref* does not resolve; an unresolved reference is recorded with
     ``resolved_version: "unknown"``. No asset content is recorded, and nothing
-    is raised.
+    is raised. The registry is only read: no schema init, no write, no file
+    created beside it.
     """
     recorder = get_current_recorder()
     if recorder is None:
         return None
     # Imported here: an instrumented program outside capture needs no registry.
-    from novafabric.registry import labels, service, store  # noqa: PLC0415
+    from novafabric.registry import labels, store  # noqa: PLC0415
 
     try:
         _, name, _ = labels.parse_asset_ref(ref)
@@ -605,16 +606,15 @@ def asset(ref: str) -> dict[str, Any] | None:
         logger.warning("record.asset: not an <type>:<name>@<selector> reference; not recorded")
         return None
     try:
-        # Resolving opens the registry for writing; a run must not create one.
-        if not store.get_db_path().exists():
-            raise labels.UnresolvableRefError("there is no asset registry")
-        resolution = labels.resolve_asset_ref(ref)
+        resolution, status = labels.resolve_asset_ref_read_only(
+            ref, db_path=store.get_db_path()
+        )
         version = resolution["resolved_version"]
         line: dict[str, Any] = {
             # The version, never the label: lineage keys its `consumed` edge on this.
             "asset_ref": f"{name}@{version}",
             "registry": "local",
-            "status_at_consumption": service.get_asset(name, version)["status"],
+            "status_at_consumption": status,
             "resolution": resolution,
         }
     except Exception as exc:  # noqa: BLE001 — capture must never block the workload

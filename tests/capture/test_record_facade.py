@@ -10,6 +10,7 @@ no-op overhead micro-benchmark.
 from __future__ import annotations
 
 import json
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -606,3 +607,62 @@ def test_asset_outside_capture_is_a_no_op(
     monkeypatch.setenv("NOVAFABRIC_DB_PATH", str(db))
     assert record.asset("prompt:triage@production") is None
     assert not db.exists()
+
+
+@pytest.mark.parametrize("writer_open", [False, True])
+def test_asset_reads_the_registry_without_writing_it(
+    live_recorder: EventRecorder,
+    capsule_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    writer_open: bool,
+) -> None:
+    from novafabric.registry.prompts import register_prompt_version
+
+    home = tmp_path / "registry"
+    home.mkdir()
+    db = home / "registry.db"
+    monkeypatch.setenv("NOVAFABRIC_DB_PATH", str(db))
+    register_prompt_version(prompt_id="triage", template="v1")
+    writer = sqlite3.connect(db) if writer_open else None
+    try:
+        if writer is not None:  # an open connection keeps the -wal in place
+            writer.execute("SELECT count(*) FROM assets").fetchone()
+
+        def files() -> dict[str, tuple[bytes, int]]:
+            # -shm is the lock index of a live writer, not registry content.
+            return {
+                p.name: (p.read_bytes(), p.stat().st_mtime_ns)
+                for p in home.iterdir()
+                if not p.name.endswith("-shm")
+            }
+
+        # No label was ever set, so opening for writing would add the label table.
+        before, names = files(), sorted(p.name for p in home.iterdir())
+        assert ("registry.db-wal" in before) is writer_open
+
+        used = record.asset("prompt:triage@1")
+
+        assert used is not None and used["resolved_version"] == "1"
+        assert files() == before
+        assert sorted(p.name for p in home.iterdir()) == names
+    finally:
+        if writer is not None:
+            writer.close()
+
+
+def test_asset_from_an_unreadable_registry_stays_unknown(
+    live_recorder: EventRecorder,
+    capsule_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = tmp_path / "registry.db"
+    db.write_bytes(b"not a database" * 100)
+    monkeypatch.setenv("NOVAFABRIC_DB_PATH", str(db))
+
+    assert record.asset("prompt:triage@production") is None
+
+    (line,) = _read_stream(capsule_dir, "assets.jsonl")
+    assert line["resolved_version"] == "unknown"
+    assert db.read_bytes() == b"not a database" * 100
