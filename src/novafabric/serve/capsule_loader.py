@@ -30,6 +30,7 @@ from novafabric._capsule_incomplete import (
     capture_incomplete_note,
     manifest_marks_incomplete,
 )
+from novafabric._time_bounds import stored_time
 from novafabric.capsule._manifest_write import is_sealed
 from novafabric.capsule._unseal import has_kept_seal
 from novafabric.capture.record_roles import split_model_calls
@@ -404,8 +405,8 @@ def _summary_fields(capsule_dir: Path, m: dict[str, Any]) -> dict[str, Any]:
     return {
         "run_id": m.get("run_id", capsule_dir.name),
         "status": m.get("status"),
-        "created_at": m.get("created_at"),
-        "finished_at": m.get("finished_at"),
+        "created_at": stored_time(m.get("created_at")),
+        "finished_at": stored_time(m.get("finished_at")),
         "duration_ms": m.get("duration_ms"),
         "exit_code": m.get("exit_code"),
         "model_call_count": m.get("model_call_count", 0),

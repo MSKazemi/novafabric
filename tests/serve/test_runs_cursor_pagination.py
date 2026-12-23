@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from novafabric.registry.runs_cache import ensure_runs_cache, upsert_run
+from novafabric.registry.runs_cache import ensure_runs_cache, index_runs, upsert_run
 from novafabric.registry.store import get_connection, init_schema
 from novafabric.serve.app import create_app
 
@@ -243,3 +243,43 @@ def test_scan_offset_mode_and_cursor_precedence(tmp_path: Path) -> None:
     last = _page(client, "/api/runs", limit=3, offset=99, cursor=first["next_cursor"])
     assert _names(last) == _ALL[6:]
     assert (last["has_more"], last["next_cursor"]) == (False, None)
+
+
+# ---------- timestamps YAML does not read as text ----------
+
+
+def test_yaml_timestamps_list_the_same_with_and_without_the_index(tmp_path: Path) -> None:
+    # Unquoted, YAML reads these as datetime and date: not JSON, and not sortable
+    # with the quoted one.
+    values = {
+        "quoted": '"2026-01-04T00:00:00+00:00"',
+        "unquoted": "2026-01-03T23:00:00Z",
+        "date": "2026-01-02",
+    }
+    base = tmp_path / "capsules"
+    for name, value in values.items():
+        (base / name).mkdir(parents=True)
+        (base / name / "capsule.yaml").write_text(
+            f"run_id: {name}\ncreated_at: {value}\nfinished_at: {value}\ncommand: [{name}]\n",
+            encoding="utf-8",
+        )
+    db = tmp_path / "index.db"
+    conn = get_connection(db)
+    init_schema(conn)
+    index_runs(base, conn)
+    conn.commit()
+    conn.close()
+    scan, index = (
+        TestClient(create_app(token=TOKEN, capsule_dir=base, db_path=path, static_dir=None))
+        for path in (tmp_path / "empty.db", db)
+    )
+
+    want = ["2026-01-04T00:00:00+00:00", "2026-01-03T23:00:00+00:00", "2026-01-02"]
+    for client in (scan, index):
+        for path, field in _PATHS:
+            assert [r["created_at"] for r in _page(client, path)[field]] == want
+            assert _walk(client, path, 1) == list(values)
+    head = _page(scan, "/api/runs", limit=1)
+    assert _names(_page(index, "/api/runs", cursor=head["next_cursor"])) == ["unquoted", "date"]
+    for route in ("stats", "reports/run-history", "reports/throughput", "reports/cost-burn"):
+        _page(scan, f"/api/{route}")
