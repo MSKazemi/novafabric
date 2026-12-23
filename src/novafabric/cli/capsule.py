@@ -167,7 +167,9 @@ def capsule_delete(
     WORM lock is configured.
 
     Exit codes: 0 = deleted; 1 = refused, not found, or the delete failed (nothing
-    is reported or audited as deleted).
+    is reported or audited as deleted); 4 = deleted, but the erasure is incomplete:
+    a PostgreSQL metadata store is configured
+    (NOVAFABRIC_METADATA_BACKEND=postgres) and is not cleared.
 
     Scope: single capsule.
 
@@ -179,7 +181,7 @@ def capsule_delete(
       nova capsule delete <capsule-id> --registry my-registry --force
     """
     from novafabric.registry.store import get_connection, init_schema
-    from novafabric.retention.derived import drop_derived_rows, scrub
+    from novafabric.retention.derived import drop_derived_rows, not_erased, scrub
     from novafabric.retention.holds import InvalidRegistryNameError, validate_registry_name
     from novafabric.server import capsule_delete as core
 
@@ -265,6 +267,7 @@ def capsule_delete(
             err=True,
         )
 
+    left = not_erased()
     AuditLog(resolve_audit_log_path()).append(
         event_type=AuditEventType.CAPSULE_DELETE,
         actor=_ACTOR,
@@ -278,6 +281,7 @@ def capsule_delete(
             "capsule_dir": str(store),
             "retention_policies": policies,
             "residue": outcome.residue,
+            **({"not_erased": left} if left else {}),
         },
     )
     console.print(f"[green]Deleted capsule:[/green] {capsule_id} from registry '{registry}'")
@@ -287,6 +291,13 @@ def capsule_delete(
             f"leftover bytes at {outcome.residue} are removed by a later delete.",
             soft_wrap=True,
         )
+    if left:
+        typer.echo(
+            f"Warning: deleted, but erasure is incomplete: rows may remain in {', '.join(left)}. "
+            "Delete them there yourself.",
+            err=True,
+        )
+        raise typer.Exit(code=4)
 
 
 @app.command("import-temporal")

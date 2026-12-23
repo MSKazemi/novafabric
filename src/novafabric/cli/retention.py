@@ -469,6 +469,15 @@ def _records_table(records: list[RetentionActionRecord], title: str) -> Table:
     return table
 
 
+#: ``apply`` purged, but a configured store was not cleared. Distinct from 1
+#: (failure) and typer's 2 (usage).
+EXIT_INCOMPLETE = 4
+
+
+def _left_behind(records: list[RetentionActionRecord]) -> list[str]:
+    return sorted({store for r in records for store in r.not_erased or ()})
+
+
 def _emit_records(
     records: list[RetentionActionRecord],
     *,
@@ -503,6 +512,8 @@ def _emit_records(
             },
             "unknown_subjects": sweep.unknown_subjects(),
         }
+        if left := _left_behind(records):
+            payload["not_erased"] = left
         typer.echo(json.dumps(payload, indent=2))
         return
     if not records:
@@ -638,6 +649,10 @@ def apply_cmd(
     (`skipped: sealed_capsule`) unless --include-sealed; a sealed capsule purged
     on that opt-in records the sealed manifest's `seal_root_digest`.
 
+    Exit code 4: something was purged while a PostgreSQL metadata store is
+    configured (NOVAFABRIC_METADATA_BACKEND=postgres). That store is not cleared,
+    so the erasure is incomplete; the records name it under `not_erased`.
+
     A purge also removes the run's search, lineage, metadata and query-cache
     rows, then VACUUMs those SQLite databases once. That takes time and free disk
     in proportion to their size; a database in use is reported on stderr.
@@ -736,6 +751,7 @@ def apply_cmd(
         records, registry=registry, mode=mode, json_out=json_out,
         sweep=sweep, excluded=excluded,
     )
+    left = _left_behind(records)
     if not dry_run and not json_out:
         applied = sum(1 for r in records if r.outcome is SweepOutcome.APPLIED)
         console.print(
@@ -743,6 +759,13 @@ def apply_cmd(
             f"{len(records) - applied} skipped/deferred/errored. "
             f"Evidence appended to {resolve_audit_log_path()}."
         )
+    if left:
+        typer.echo(
+            f"Warning: purged, but erasure is incomplete: rows may remain in {', '.join(left)}. "
+            "Delete them there yourself.",
+            err=True,
+        )
+        raise typer.Exit(code=EXIT_INCOMPLETE)
 
 
 @app.command("status")

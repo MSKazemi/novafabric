@@ -112,6 +112,16 @@
         "null"
       ],
       "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "not_erased": {
+      "description": "Configured stores a purge did not clear; when present the erasure is incomplete.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
     }
   }
 }

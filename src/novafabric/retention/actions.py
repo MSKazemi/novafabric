@@ -43,7 +43,7 @@ from novafabric.pii.dek import (
     ErasureHeldReceipt,
     ErasureReceipt,
 )
-from novafabric.retention.derived import drop_derived_rows, scrub
+from novafabric.retention.derived import drop_derived_rows, not_erased, scrub
 from novafabric.retention.models import (
     Decision,
     PlannedDecision,
@@ -223,6 +223,7 @@ class SweepExecutor:
         reason: str | None = None,
         erasure_receipt_ref: str | None = None,
         seal_root_digest: str | None = None,
+        not_erased: list[str] | None = None,
     ) -> RetentionActionRecord:
         # ADR-0137 lifecycle event. Only the APPLIED outcome counts as
         # "retention applied": emitting for SKIPPED/HELD/DRY_RUN/ERROR would
@@ -256,6 +257,7 @@ class SweepExecutor:
             erasure_receipt_ref=erasure_receipt_ref,
             description=decision.description,
             seal_root_digest=seal_root_digest,
+            not_erased=not_erased or None,
         )
 
     def _dispatch(
@@ -342,7 +344,12 @@ class SweepExecutor:
     def _apply_purge(self, decision: PlannedDecision) -> RetentionActionRecord:
         path = decision.item.path
         if path is None or not path.is_dir():
-            return self._record(decision, SweepOutcome.APPLIED, reason="already_absent")
+            return self._record(
+                decision,
+                SweepOutcome.APPLIED,
+                reason="already_absent",
+                not_erased=not_erased(),
+            )
         seal_digest: str | None = None
         # Re-checked here, not trusted from the plan: a seal may have been added since.
         if is_sealed(path):
@@ -361,7 +368,12 @@ class SweepExecutor:
         self._purged = True
         shutil.rmtree(path)
         remove_stored_scores(score_keys)
-        return self._record(decision, SweepOutcome.APPLIED, seal_root_digest=seal_digest)
+        return self._record(
+            decision,
+            SweepOutcome.APPLIED,
+            seal_root_digest=seal_digest,
+            not_erased=not_erased(),
+        )
 
     def _apply_crypto_shred(self, decision: PlannedDecision) -> RetentionActionRecord:
         """Destroy the DEK of the capsule's data subject (ADR-0069/ADR-0314, experimental).
