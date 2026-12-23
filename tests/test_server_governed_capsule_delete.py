@@ -1384,3 +1384,56 @@ def test_serve_delete_force_skips_only_the_retention_window(
         r = tc.delete("/api/runs/srv-f", params={"force": "true"}, headers=AUTH_HEADERS)
     assert r.status_code == 200, r.text
     assert not (capsule_dir / "srv-f").exists()
+
+
+def test_core_window_is_the_longest_and_names_its_registry(capsule_dir: Path) -> None:
+    _write_capsule(capsule_dir, "r1")
+    root = capsule_dir.parent / "registries"
+    _policy(root, "a", _DEFENSIBLE)
+    _policy(root, "b", _WINDOW)
+    with pytest.raises(capsule_delete.DeleteBlockedError) as err:
+        capsule_delete.check_deletable(capsule_dir, "r1")
+    assert err.value.details["registry"] == "b"
+    assert "registry 'b'" in str(err.value)
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["", "created_at: garbage\n", "created_at: 12\n", "created_at: 2999-01-01T00:00:00Z\n"],
+)
+def test_core_an_unmeasurable_age_keeps_the_capsule(capsule_dir: Path, line: str) -> None:
+    cdir = _write_capsule(capsule_dir, "r1")
+    (cdir / "capsule.yaml").write_text("run_id: r1\n" + line)
+    _policy(capsule_dir.parent / "registries", "r", _DEFENSIBLE)  # one day
+    with pytest.raises(capsule_delete.DeleteBlockedError) as err:
+        capsule_delete.check_deletable(capsule_dir, "r1")
+    assert err.value.code == "retention_window_active"
+
+
+def test_cli_delete_cannot_shorten_the_window_by_naming_another_registry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typer.testing import CliRunner
+
+    from novafabric.cli.main import app as cli_app
+
+    home = tmp_path / "home"
+    capsules = home / "capsules"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(home))
+    monkeypatch.delenv("NOVAFABRIC_CAPSULE_DIR", raising=False)
+    monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
+    _policy(home / "registries", "a", _DEFENSIBLE)
+    _policy(home / "registries", "b", _WINDOW)
+    _write_capsule(capsules, "cli-w")
+    args = ["capsule", "delete", "cli-w", "--registry", "a", "--age-days", "400"]
+    runner = CliRunner()
+
+    res = runner.invoke(cli_app, args, env={"COLUMNS": "400"})
+    assert res.exit_code == 1, res.output
+    assert "registry 'b'" in res.output
+    assert (capsules / "cli-w").is_dir()
+
+    res = runner.invoke(cli_app, [*args, "--force"])
+    assert res.exit_code == 0, res.output
+    assert not (capsules / "cli-w").exists()

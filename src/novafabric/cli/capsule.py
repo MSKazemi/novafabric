@@ -13,73 +13,16 @@ from pathlib import Path
 from typing import Optional
 
 import typer
-import yaml
-from pydantic import ValidationError
 from rich.console import Console
 from rich.markup import escape
 
 from novafabric import _paths as _nf_paths
 from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
-from novafabric.storage._retention import RetentionPolicy, RetentionPolicyEngine
 
 console = Console()
 app = typer.Typer(help="Manage capsule retention, deletion, and lifecycle.")
 
 _ACTOR = "cli-user"
-
-
-class RetentionRefusal(Exception):
-    """A retention policy refuses this deletion (message says why)."""
-
-
-def _check_retention(
-    registry: str, capsule_dir: Path, *, age_days: int, force: bool
-) -> list[str]:
-    """Apply every retention policy found for *registry*; return the files applied.
-
-    ``deletion_mode: prohibited`` always refuses. The retention window refuses
-    unless *force*. A policy entry that cannot be read or is invalid -- malformed
-    YAML, permission denied, a dangling link or directory -- refuses with
-    ``retention_policy_unavailable`` (fail closed; ``--force`` does not skip it).
-
-    Raises:
-        RetentionRefusal: a policy refuses the deletion.
-    """
-    from novafabric.retention.holds import (
-        RegistryStateUnreadableError,
-        capsule_base_holds_root,
-        retention_policy_paths,
-    )
-
-    applied: list[str] = []
-    try:
-        paths = retention_policy_paths(
-            registry, extra_roots=(capsule_base_holds_root(capsule_dir),)
-        )
-    except RegistryStateUnreadableError as exc:
-        raise RetentionRefusal(
-            f"retention_policy_unavailable: {exc} (fail closed; --force does not skip this)"
-        ) from exc
-    for path in paths:
-        try:
-            policy = RetentionPolicy.from_yaml(path)
-        except (OSError, ValueError, ValidationError, yaml.YAMLError, RecursionError) as exc:
-            raise RetentionRefusal(
-                f"retention_policy_unavailable: retention policy {path} is unreadable or "
-                f"invalid (fail closed; --force does not skip this): {exc}"
-            ) from exc
-        applied.append(str(path))
-        if policy.deletion_mode == "prohibited":
-            raise RetentionRefusal(
-                f"deletion_mode=prohibited in {path}: capsules in registry "
-                f"'{registry}' are never deleted (--force does not override this)"
-            )
-        if force:
-            continue
-        allowed, reason = RetentionPolicyEngine(holds=[]).can_delete(policy, age_days=age_days)
-        if not allowed:
-            raise RetentionRefusal(f"{reason} (policy {path}; --force skips this check)")
-    return applied
 
 
 def _computed_age_days(run_dir: Path) -> int | None:
@@ -129,13 +72,12 @@ def capsule_delete(
     deletion_mode=prohibited;
     a configured worm.db or retention-policy.yaml cannot be read
     (worm_state_unavailable / retention_policy_unavailable: fail closed, repair
-    the file); or the capsule is inside a policy's retention window (the only
-    check --force skips). Policies are read from
-    $NOVAFABRIC_HOME/registries/<registry>/, the legacy
-    ./.novafabric/registries/<registry>/ and the capsule store's
-    ../registries/<registry>/; every one found applies. worm.db is read from
-    every registry in those same locations; no worm.db anywhere means no local
-    WORM lock is configured.
+    the file); or the capsule is inside the longest retention window of any
+    registry (the only check --force skips; --registry does not shorten it, and
+    the refusal names the registry that holds it). Policies and worm.db are read
+    from every registry in $NOVAFABRIC_HOME/registries/, the legacy
+    ./.novafabric/registries/ and the capsule store's ../registries/; no worm.db
+    anywhere means no local WORM lock is configured.
 
     Exit codes: 0 = deleted; 1 = refused, not found, or the delete failed (nothing
     is reported or audited as deleted); 4 = deleted, but the erasure is incomplete:
@@ -174,8 +116,8 @@ def capsule_delete(
             # deletion_mode: prohibited in ANY registry, and seals. Checked before existence
             # so a held id is reported as held. Registry-global like the server routes: a
             # capsule has no registry and --registry is a free string, so a per-registry
-            # check alone could be sidestepped by naming another registry. _check_retention
-            # below still applies --registry's own window.
+            # check alone could be sidestepped by naming another registry. The retention
+            # window below is registry-global for the same reason.
             try:
                 core.check_deletable(store, capsule_id, retention_window=False)
             except core.DeleteBlockedError as exc:
@@ -207,10 +149,18 @@ def capsule_delete(
             asserted_age = age_days if age_days is not None else 0
             computed_age = _computed_age_days(store / capsule_id)
             try:
-                policies = _check_retention(registry, store, age_days=asserted_age, force=force)
-            except RetentionRefusal as exc:
-                console.print(f"[red]Deletion blocked:[/red] {exc}", soft_wrap=True)
+                found = core.registry_policies(store)
+                if not force:
+                    core.check_retention_window(store, capsule_id, found, age_days=asserted_age)
+            except core.DeleteBlockedError as exc:
+                console.print(
+                    f"[red]Deletion blocked:[/red] {escape(str(exc))}"
+                    + (" --force skips this check." if exc.code == "retention_window_active"
+                       else ""),
+                    soft_wrap=True,
+                )
                 raise typer.Exit(code=1) from None
+            policies = [str(path) for path, _ in found]
 
     except OSError as exc:
         console.print(f"[red]Delete failed:[/red] {escape(str(exc))}", soft_wrap=True)

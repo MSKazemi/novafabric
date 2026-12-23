@@ -21,9 +21,9 @@ run this pipeline per item, so their semantics cannot drift (serve's
    that cannot be read or validated refuses with ``retention_policy_unavailable``
    (fail closed, no override). Registry-global, like holds. The retention
    *window* (``retention_days``) is checked after step 6, against the age from
-   the manifest's ``created_at``: the routes apply every registry's window
-   (``retention_window_active``; an unreadable age counts as 0), ``nova capsule
-   delete`` applies its ``--registry``'s. ``nova retention apply -r <r>`` reads
+   the manifest's ``created_at``: every delete applies the longest window of any
+   registry (``retention_window_active``; an unreadable age counts as 0; ``nova
+   capsule delete`` takes the age from ``--age-days``). ``nova retention apply -r <r>`` reads
    only its own registry's policies: a sweep is per registry by design;
 6. sealed-capsule refusal — a NovaSeal-sealed capsule (any ``.seal`` entry:
    a directory, or — fail closed — a file, a symlink or an unstattable entry)
@@ -413,7 +413,8 @@ def check_deletable(
     *retention_window* applies every registry's ``retention_days`` to the age
     measured from the manifest's ``created_at``; an age that cannot be measured
     counts as 0 (fail closed). ``False`` is for ``nova capsule delete``, which
-    applies its ``--registry``'s window itself, and for the dashboard's ``force``.
+    calls :func:`check_retention_window` itself with ``--age-days``, and for the
+    dashboard's ``force``.
     """
     holds = active_hold_ids(capsule_dir)
     if holds:
@@ -448,18 +449,46 @@ def check_deletable(
             details={"seal_dir": SEAL_DIR_NAME, "override_env": ALLOW_SEALED_ENV},
         )
     # Last, so that no other refusal is hidden behind the one a caller may skip.
-    if retention_window and policies:
-        age = computed_age_days(capsule_dir / run_id)
-        inside = sorted(str(p) for p, pol in policies if (age or 0) < pol.retention_days)
-        if inside:
-            required = max(pol.retention_days for _, pol in policies)
-            elapsed = "its age cannot be read" if age is None else f"{age} days elapsed"
-            raise DeleteBlockedError(
-                f"Deletion blocked: '{run_id}' is inside a retention window "
-                f"({elapsed}, {required} days required).",
-                code="retention_window_active",
-                details={"policies": inside[:3], "required_days": required},
-            )
+    if retention_window:
+        check_retention_window(capsule_dir, run_id, policies)
+
+
+def check_retention_window(
+    capsule_dir: Path,
+    run_id: str,
+    policies: list[tuple[Path, RetentionPolicy]],
+    *,
+    age_days: int | None = None,
+) -> None:
+    """Refuse a capsule inside the longest ``retention_days`` of *policies*.
+
+    *policies* come from :func:`registry_policies`, so every registry counts and
+    naming another one cannot shorten the window. *age_days* defaults to the age
+    measured from the manifest's ``created_at``; an age that cannot be measured
+    counts as 0, which keeps the capsule.
+
+    Raises:
+        DeleteBlockedError: ``retention_window_active``, naming the registry
+            whose window is longest.
+    """
+    if not policies:
+        return
+    holder, longest = max(policies, key=lambda item: item[1].retention_days)
+    age = computed_age_days(capsule_dir / run_id) if age_days is None else age_days
+    if (age or 0) >= longest.retention_days:
+        return
+    registry = holder.parent.name
+    elapsed = "its age cannot be read" if age is None else f"{age} days elapsed"
+    raise DeleteBlockedError(
+        f"Deletion blocked: '{run_id}' is inside the retention window of registry "
+        f"'{registry}' ({elapsed}, {longest.retention_days} days required).",
+        code="retention_window_active",
+        details={
+            "registry": registry,
+            "required_days": longest.retention_days,
+            "policies": [str(holder)],
+        },
+    )
 
 
 def inconsistent_tombstones(capsule_dir: Path, run_id: str) -> list[Path]:
