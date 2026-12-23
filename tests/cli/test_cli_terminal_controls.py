@@ -37,6 +37,13 @@ def test_printable_leaves_normal_text_unchanged() -> None:
     assert printable("one\r\ntwo") == "one\ntwo"
 
 
+def test_printable_spells_bidi_controls_but_not_marks_or_joiners() -> None:
+    for code in (*range(0x202A, 0x202F), *range(0x2066, 0x206A)):
+        assert printable(chr(code)) == f"\\u{code:04x}"
+    kept = "\u200e\u200f\u200c\u200d \u05e9\u05dc\u05d5\u05dd \u0633\u0644\u0627\u0645"
+    assert printable(kept) == kept
+
+
 def test_safe_blocks_controls_and_markup() -> None:
     assert _render(safe(HOSTILE)) == SHOWN + "\n"
     assert _render(safe("x\x1b[/red]\ny")) == "x\\x1b[/red]\ny\n"

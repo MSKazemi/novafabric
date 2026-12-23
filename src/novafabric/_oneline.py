@@ -42,16 +42,22 @@ def one_line(value: Any, limit: int = DEFAULT_LIMIT) -> str:
     return text if len(text) <= limit else text[: limit - 1] + _ELLIPSIS
 
 
+#: Bidi embeddings, overrides and isolates: they reorder the text around them. The LRM
+#: and RLM marks and the joiners stay, ordinary right-to-left text and emoji use them.
+_BIDI_CONTROLS = frozenset(map(chr, (*range(0x202A, 0x202F), *range(0x2066, 0x206A))))
+
+
 def printable(value: Any) -> str:
     """``str(value)`` that cannot drive the terminal; newlines and tabs are kept.
 
-    Every other control character (ESC, the 8-bit CSI, a lone carriage return) and
-    lone surrogate is spelled as its escape, for example ``\\x1b``. CRLF becomes a
-    newline. Text with none of these is returned unchanged.
+    Every other control character (ESC, the 8-bit CSI, a lone carriage return), bidi
+    embedding, override or isolate, and lone surrogate is spelled as its escape, for
+    example ``\\x1b``. CRLF becomes a newline. Text with none of these is returned unchanged.
     """
     return "".join(
         ch.encode("unicode_escape").decode("ascii")
-        if ch not in "\n\t" and unicodedata.category(ch) in ("Cc", "Cs")
+        if ch in _BIDI_CONTROLS
+        or (ch not in "\n\t" and unicodedata.category(ch) in ("Cc", "Cs"))
         else ch
         for ch in str(value).replace("\r\n", "\n")
     )
