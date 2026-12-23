@@ -68,12 +68,12 @@ class _PBS:
         self.calls: list[list[str]] = []
         self.script = ""
 
-    def __call__(self, argv: list[str], *_a: Any, **_k: Any) -> subprocess.CompletedProcess[bytes]:
+    def __call__(self, argv: list[str], *_a: Any, **kw: Any) -> subprocess.CompletedProcess[bytes]:
         argv = [str(a) for a in argv]
         self.calls.append(argv)
         tool = Path(argv[0]).name
         if tool == "qsub":
-            self.script = Path(argv[-1]).read_text()
+            self.script = kw["input"].decode()
             return _done(argv, b"88.server\n")
         for args, reply, rc in self.qstat:
             if argv[1:] == args:
