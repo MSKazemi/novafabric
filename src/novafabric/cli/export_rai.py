@@ -52,7 +52,7 @@ def export_rai_scorecard_cmd(
     from novafabric.compliance.rai.scorecard import build_rai_scorecard
 
     if not document.exists():
-        err_console.print(f"[red]Document not found:[/red] {document}")
+        err_console.print(f"[red]Document not found:[/red] {escape(document)}")
         raise typer.Exit(2)
     try:
         doc = json.loads(document.read_text(encoding="utf-8"))
@@ -62,7 +62,7 @@ def export_rai_scorecard_cmd(
         )
         raise typer.Exit(2) from exc
     except (json.JSONDecodeError, OSError) as exc:
-        err_console.print(f"[red]Could not read document:[/red] {exc}")
+        err_console.print(f"[red]Could not read document:[/red] {escape(exc)}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict):
         err_console.print("[red]Document must be a JSON object.[/red]")
@@ -92,6 +92,9 @@ def export_rai_scorecard_cmd(
     for cell in scorecard.cells:
         mark = _MARK.get(cell.coverage.value, "?")
         refs = f"  {', '.join(cell.evidence_refs)}" if cell.evidence_refs else ""
-        console.print(f"  {mark} {cell.dimension:<20} {cell.coverage.value}{refs}")
+        console.print(
+            f"  {mark} {escape(cell.dimension):<20} "
+            f"{escape(cell.coverage.value)}{escape(refs)}"
+        )
 
     raise typer.Exit(0)

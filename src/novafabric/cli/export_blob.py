@@ -235,7 +235,7 @@ def export_blob_cmd(
             capsule, root=capsule_dir, since=since, until=until, query=query
         )
     except ExportSelectionError as exc:
-        err_console.print(f"[red]Error:[/red] {exc}")
+        err_console.print(f"[red]Error:[/red] {escape(exc)}")
         raise typer.Exit(code=1)
     if selection.unusable:
         err_console.print(
@@ -255,7 +255,7 @@ def export_blob_cmd(
         try:
             signer = LocalSigner(key)
         except (OSError, ValueError) as exc:
-            err_console.print(f"[red]Failed to load signing key:[/red] {exc}")
+            err_console.print(f"[red]Failed to load signing key:[/red] {escape(exc)}")
             raise typer.Exit(code=1)
     else:
         signer = KeyringSigner()
@@ -287,7 +287,7 @@ def export_blob_cmd(
     ) as exc:
         # A capsule holding a symlink is refused like an unsafe-skips one:
         # nothing is written, and re-running will not change the answer.
-        err_console.print(f"[red]Export refused:[/red] {exc}")
+        err_console.print(f"[red]Export refused:[/red] {escape(exc)}")
         raise typer.Exit(code=2)
     except SealedCapsuleError as exc:
         err_console.print(f"[red]Export refused:[/red] {escape(str(exc))}", soft_wrap=True)
@@ -315,14 +315,14 @@ def export_blob_cmd(
         public_key_out.write_bytes(signer.public_pem)
 
     console.print(
-        f"[green]✓[/green] Exported {manifest.count} capsule(s) to {dest} "
-        f"({result.written} written, {result.skipped} already present)"
+        f"[green]✓[/green] Exported {escape(manifest.count)} capsule(s) to {escape(dest)} "
+        f"({escape(result.written)} written, {escape(result.skipped)} already present)"
     )
-    console.print(f"  export_id:    {manifest.export_id}")
-    console.print(f"  batch_digest: {manifest.batch_digest}")
-    console.print(f"  manifest:     {dest.rstrip('/')}/{MANIFEST_FILENAME}")
+    console.print(f"  export_id:    {escape(manifest.export_id)}")
+    console.print(f"  batch_digest: {escape(manifest.batch_digest)}")
+    console.print(f"  manifest:     {escape(dest.rstrip('/'))}/{escape(MANIFEST_FILENAME)}")
     if manifest.worm is not None:
-        console.print(f"  worm:         compliance until {manifest.worm.retain_until}")
+        console.print(f"  worm:         compliance until {escape(manifest.worm.retain_until)}")
     console.print(
         "  verify with:  nova verify <export-manifest.json> --public-key <pem>"
     )
@@ -334,8 +334,8 @@ def export_blob_cmd(
     if result.unlocked:
         err_console.print(
             f"[red]Error:[/red] --worm was NOT applied to {len(result.unlocked)} of "
-            f"{result.written + result.skipped} member blob(s):"
+            f"{escape(result.written + result.skipped)} member blob(s):"
         )
         for content_hash, reason in result.unlocked.items():
-            err_console.print(f"  {content_hash}: {escape(reason)}", soft_wrap=True)
+            err_console.print(f"  {escape(content_hash)}: {escape(reason)}", soft_wrap=True)
         raise typer.Exit(code=1)

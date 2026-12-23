@@ -21,6 +21,8 @@ from typing import Annotated
 import typer
 from rich.console import Console
 
+from novafabric.cli._markup import safe
+
 console = Console()
 err_console = Console(stderr=True)
 
@@ -48,15 +50,15 @@ def export_citizen_explanation_cmd(
     from novafabric.compliance.export.public._citizen import build_citizen_explanation
 
     if not document.exists():
-        err_console.print(f"[red]Document not found:[/red] {document}")
+        err_console.print(f"[red]Document not found:[/red] {safe(document)}")
         raise typer.Exit(2)
     try:
         doc = json.loads(document.read_text(encoding="utf-8"))
     except UnicodeDecodeError as exc:
-        err_console.print(f"[red]Could not read document:[/red] {document} is not UTF-8 text")
+        err_console.print(f"[red]Could not read document:[/red] {safe(document)} is not UTF-8 text")
         raise typer.Exit(2) from exc
     except (json.JSONDecodeError, OSError) as exc:
-        err_console.print(f"[red]Could not read document:[/red] {exc}")
+        err_console.print(f"[red]Could not read document:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict):
         err_console.print("[red]Document must be a JSON object.[/red]")
@@ -72,7 +74,7 @@ def export_citizen_explanation_cmd(
         )
     except (ValueError, TypeError) as exc:
         # Includes the invalid-involvement and model-internals/identifier refusals (exit 2).
-        err_console.print(f"[red]Refused:[/red] {exc}")
+        err_console.print(f"[red]Refused:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
 
     if json_out:
@@ -80,12 +82,12 @@ def export_citizen_explanation_cmd(
         raise typer.Exit(0)
 
     console.print("Citizen decision explanation (meaningful information — not a legal sufficiency)")
-    console.print(f"  decision_ref:        {explanation.decision_ref}")
-    console.print(f"  human_involvement:   {explanation.human_involvement}")
-    console.print(f"  contest_channel_ref: {explanation.contest_channel_ref}")
-    console.print(f"  logic_summary_ref:   {explanation.logic_summary_ref}")
+    console.print(f"  decision_ref:        {safe(explanation.decision_ref)}")
+    console.print(f"  human_involvement:   {safe(explanation.human_involvement)}")
+    console.print(f"  contest_channel_ref: {safe(explanation.contest_channel_ref)}")
+    console.print(f"  logic_summary_ref:   {safe(explanation.logic_summary_ref)}")
     console.print(f"  factors ({len(explanation.factors)}):")
     for f in explanation.factors:
-        console.print(f"    • {f}")
+        console.print(f"    • {safe(f)}")
 
     raise typer.Exit(0)

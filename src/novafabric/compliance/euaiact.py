@@ -153,35 +153,31 @@ def _open_required(capsule_dir: Path, name: str) -> BinaryIO | None:
         ) from exc
 
 
-def _holds_a_line(capsule_dir: Path, name: str) -> bool:
-    """Whether *name* holds anything but white space, however large it is."""
-    handle = _open_required(capsule_dir, name)
-    if handle is None:
-        return False
-    with handle:
-        return any(chunk.strip() for chunk in iter(lambda: handle.read(_CHUNK), b""))
-
-
-def _names_a_review(line: bytes) -> bool:
+def _parsed_object(line: bytes) -> dict[str, Any] | None:
+    """The JSON object on *line*; ``None`` when it holds none."""
     text = line.decode("utf-8", errors="replace").strip()
     if not text:
-        return False
+        return None
     try:
-        call = json.loads(text)
+        record = json.loads(text)
     except (ValueError, RecursionError):
-        return False
-    return isinstance(call, dict) and _names_human_oversight(call.get("tool_name"))
+        return None
+    return record if isinstance(record, dict) else None
 
 
-def _human_review(
-    capsule_dir: Path, limits: ReadLimits | None, say: OverLimit
+def _any_record(
+    capsule_dir: Path,
+    name: str,
+    matches: Callable[[dict[str, Any]], bool],
+    limits: ReadLimits | None,
+    say: OverLimit,
 ) -> tuple[bool, str | None]:
-    """Whether a tool call names a human-oversight step, and what was not examined.
+    """Whether a JSON object in *name* matches, and what was not examined.
 
     The file is read a line at a time. A line over *limits* is passed over; if no
-    other line names a review, the second value says which limit left it out.
+    other line matches, the second value says which limit left it out.
     """
-    handle = _open_required(capsule_dir, "tool-calls.jsonl")
+    handle = _open_required(capsule_dir, name)
     if handle is None:
         return False, None
     most = sys.maxsize if limits is None else limits.max_bytes
@@ -192,17 +188,19 @@ def _human_review(
             if len(line) > most and not line.endswith(b"\n"):
                 while line and not line.endswith(b"\n"):  # the rest of it, unkept
                     line = handle.readline(_CHUNK if most > _CHUNK else size)
-                skipped = say("bytes", most, "a line of tool-calls.jsonl")
+                skipped = say("bytes", most, f"a line of {name}")
                 continue
             if limits is not None:
                 try:
                     _ReadBudget(limits).check_dropped_line(line)
                 except ComparisonTooLargeError as exc:
-                    skipped = say(exc.measure, exc.limit, "a line of tool-calls.jsonl")
+                    skipped = say(exc.measure, exc.limit, f"a line of {name}")
                     continue
             # A lone carriage return ends a line too.
-            if any(_names_a_review(part) for part in line.splitlines()):
-                return True, None
+            for part in line.splitlines():
+                record = _parsed_object(part)
+                if record is not None and matches(record):
+                    return True, None
     return False, skipped
 
 
@@ -259,14 +257,24 @@ def infer_logging_event_types(
     if _parse_capsule_created_at(meta) is not None:
         types.append("interaction_timestamp")
 
-    # model-calls.jsonl present → output_record. A stream that is present but
+    # A record in model-calls.jsonl → output_record; a line that does not parse
+    # is evidence of no output. A stream that is present but
     # unusable (a link, FIFO, directory) raises CapsuleRequiredFileError: the
     # record would otherwise claim fewer event types than the run produced.
-    if _holds_a_line(capsule_dir, "model-calls.jsonl"):
+    answered, skipped_model = _any_record(
+        capsule_dir, "model-calls.jsonl", lambda _call: True, limits, say
+    )
+    if answered:
         types.append("output_record")
 
     # tool-calls.jsonl with a human-oversight tool present → human_review_event
-    reviewed, skipped_call = _human_review(capsule_dir, limits, say)
+    reviewed, skipped_call = _any_record(
+        capsule_dir,
+        "tool-calls.jsonl",
+        lambda call: _names_human_oversight(call.get("tool_name")),
+        limits,
+        say,
+    )
     if reviewed:
         types.append("human_review_event")
 
@@ -276,7 +284,8 @@ def infer_logging_event_types(
         types.append("input_classification")
 
     if not_examined is not None:
-        not_examined.extend(note for note in (skipped_call, skipped_evidence) if note)
+        skipped = (skipped_model, skipped_call, skipped_evidence)
+        not_examined.extend(note for note in skipped if note)
     return types
 
 

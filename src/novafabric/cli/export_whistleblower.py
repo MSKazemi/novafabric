@@ -23,6 +23,8 @@ from typing import Annotated
 import typer
 from rich.console import Console
 
+from novafabric.cli._markup import safe
+
 console = Console()
 err_console = Console(stderr=True)
 
@@ -52,15 +54,15 @@ def export_whistleblower_cmd(
     )
 
     if not document.exists():
-        err_console.print(f"[red]Document not found:[/red] {document}")
+        err_console.print(f"[red]Document not found:[/red] {safe(document)}")
         raise typer.Exit(2)
     try:
         doc = json.loads(document.read_text(encoding="utf-8"))
     except UnicodeDecodeError as exc:
-        err_console.print(f"[red]Could not read document:[/red] {document} is not UTF-8 text")
+        err_console.print(f"[red]Could not read document:[/red] {safe(document)} is not UTF-8 text")
         raise typer.Exit(2) from exc
     except (json.JSONDecodeError, OSError) as exc:
-        err_console.print(f"[red]Could not read document:[/red] {exc}")
+        err_console.print(f"[red]Could not read document:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict):
         err_console.print("[red]Document must be a JSON object.[/red]")
@@ -70,7 +72,7 @@ def export_whistleblower_cmd(
         attestation = build_whistleblower_attestation(doc)
     except (ValueError, TypeError) as exc:
         # Includes the source-protection refusal — surface it plainly (exit 2).
-        err_console.print(f"[red]Refused:[/red] {exc}")
+        err_console.print(f"[red]Refused:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
 
     if json_out:
@@ -82,8 +84,8 @@ def export_whistleblower_cmd(
         "signature reference are copied as given, not verified)",
         soft_wrap=True,
     )
-    console.print(f"  content_digest:           {attestation.content_digest}")
-    console.print(f"  authenticity_attestation: {attestation.authenticity_attestation}")
-    console.print(f"  anonymity_set_ref:        {attestation.anonymity_set_ref}")
+    console.print(f"  content_digest:           {safe(attestation.content_digest)}")
+    console.print(f"  authenticity_attestation: {safe(attestation.authenticity_attestation)}")
+    console.print(f"  anonymity_set_ref:        {safe(attestation.anonymity_set_ref)}")
 
     raise typer.Exit(0)

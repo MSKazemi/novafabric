@@ -20,6 +20,8 @@ from typing import Annotated
 import typer
 from rich.console import Console
 
+from novafabric.cli._markup import safe
+
 console = Console()
 err_console = Console(stderr=True)
 
@@ -46,15 +48,15 @@ def export_foia_cmd(
     from novafabric.compliance.export.public._foia import build_foia_export
 
     if not document.exists():
-        err_console.print(f"[red]Document not found:[/red] {document}")
+        err_console.print(f"[red]Document not found:[/red] {safe(document)}")
         raise typer.Exit(2)
     try:
         doc = json.loads(document.read_text(encoding="utf-8"))
     except UnicodeDecodeError as exc:
-        err_console.print(f"[red]Could not read document:[/red] {document} is not UTF-8 text")
+        err_console.print(f"[red]Could not read document:[/red] {safe(document)} is not UTF-8 text")
         raise typer.Exit(2) from exc
     except (json.JSONDecodeError, OSError) as exc:
-        err_console.print(f"[red]Could not read document:[/red] {exc}")
+        err_console.print(f"[red]Could not read document:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict) or "decision_ref" not in doc:
         err_console.print("[red]Document must be a JSON object with 'decision_ref'.[/red]")
@@ -67,7 +69,7 @@ def export_foia_cmd(
             redactions=doc.get("redactions", []),
         )
     except (ValueError, TypeError) as exc:
-        err_console.print(f"[red]Invalid document:[/red] {exc}")
+        err_console.print(f"[red]Invalid document:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
 
     if json_out:
@@ -75,14 +77,14 @@ def export_foia_cmd(
         raise typer.Exit(0)
 
     # status in parens, not "[...]", which rich would parse as markup and strip.
-    console.print(f"FOIA / public-records export ({export.status})")
-    console.print(f"  decision_ref:  {export.decision_ref}")
-    console.print(f"  custody_digest: {export.custody_digest}")
+    console.print(f"FOIA / public-records export ({safe(export.status)})")
+    console.print(f"  decision_ref:  {safe(export.decision_ref)}")
+    console.print(f"  custody_digest: {safe(export.custody_digest)}")
     console.print(f"  record_index ({len(export.record_index)}, ordered):")
     for i, ref in enumerate(export.record_index):
-        console.print(f"    {i}. {ref}")
+        console.print(f"    {safe(i)}. {safe(ref)}")
     console.print(f"  redactions ({len(export.redactions)}, withheld bytes absent):")
     for r in export.redactions:
-        console.print(f"    {r.digest}  exemption (claimed): {r.exemption_ref}")
+        console.print(f"    {safe(r.digest)}  exemption (claimed): {safe(r.exemption_ref)}")
 
     raise typer.Exit(0)

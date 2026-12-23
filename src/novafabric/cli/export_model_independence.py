@@ -155,7 +155,10 @@ def export_model_independence_cmd(
         f"records complete={s['complete']} missing={s['missing']}"
     )
     reason = f"  ({escape(ind.reason)})" if ind.reason else ""
-    console.print(f"  {_MARK[ind.status]} {'independence':<24} {ind.status}{reason}")
+    console.print(
+        f"  {_MARK[ind.status]} {'independence':<24} "
+        f"{escape(ind.status)}{reason}"
+    )
     for r in mif.records:
         rec = r.record
         who = f"maker={rec.maker or '-'} checker={rec.checker or '-'}"

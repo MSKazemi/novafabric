@@ -17,6 +17,8 @@ from typing import Annotated
 import typer
 from rich.console import Console
 
+from novafabric.cli._markup import safe
+
 console = Console()
 err_console = Console(stderr=True)
 
@@ -41,15 +43,15 @@ def export_public_annex_viii_cmd(
     from novafabric.compliance.export.public.annex_viii import build_annex_viii_entry
 
     if not document.exists():
-        err_console.print(f"[red]Document not found:[/red] {document}")
+        err_console.print(f"[red]Document not found:[/red] {safe(document)}")
         raise typer.Exit(2)
     try:
         doc = json.loads(document.read_text(encoding="utf-8"))
     except UnicodeDecodeError as exc:
-        err_console.print(f"[red]Could not read document:[/red] {document} is not UTF-8 text")
+        err_console.print(f"[red]Could not read document:[/red] {safe(document)} is not UTF-8 text")
         raise typer.Exit(2) from exc
     except (json.JSONDecodeError, OSError) as exc:
-        err_console.print(f"[red]Could not read document:[/red] {exc}")
+        err_console.print(f"[red]Could not read document:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict) or "capsule_root" not in doc:
         err_console.print("[red]Document must be a JSON object with 'capsule_root'.[/red]")
@@ -62,7 +64,7 @@ def export_public_annex_viii_cmd(
             capsule_evidence=doc.get("capsule_evidence", {}),
         )
     except (ValueError, TypeError) as exc:
-        err_console.print(f"[red]Invalid document:[/red] {exc}")
+        err_console.print(f"[red]Invalid document:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
 
     if json_out:
@@ -71,12 +73,12 @@ def export_public_annex_viii_cmd(
 
     # status in parens, not "[...]", which rich would parse as markup and strip.
     console.print(
-        f"Annex VIII entry ({entry.status})  ({entry.standard})\n"
-        f"  capsule_root: {entry.capsule_root}"
+        f"Annex VIII entry ({safe(entry.status)})  ({safe(entry.standard)})\n"
+        f"  capsule_root: {safe(entry.capsule_root)}"
     )
     for f in entry.fields:
         detail = f.evidence_ref if f.source.value == "capsule_evidence" else f.value
-        console.print(f"  {f.name:<26} {f.source.value}: {detail}")
+        console.print(f"  {safe(f.name):<26} {safe(f.source.value)}: {safe(detail)}")
     if entry.unmapped_required:
         console.print(
             "  unmapped (required, not fabricated): " + ", ".join(entry.unmapped_required)

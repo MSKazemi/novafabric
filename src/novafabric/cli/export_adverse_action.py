@@ -113,10 +113,13 @@ def export_adverse_action_cmd(
     )
     for row in pack.rows:
         why = f"  ({escape('; '.join(row.reasons))})" if row.reasons else ""
-        console.print(f"  {_MARK[row.status]} {escape(row.key):<20} {escape(row.status)}{why}")
+        console.print(
+            f"  {_MARK[row.status]} {escape(row.key):<20} "
+            f"{escape(row.status)}{why}"
+        )
     for call in pack.model_calls:
         console.print(
-            f"    model call L{call.line} {escape(call.model_call_id or '-')}  "
+            f"    model call L{escape(call.line)} {escape(call.model_call_id or '-')}  "
             f"model={escape(call.response_model or call.request_model or '-')}  "
             f"in={escape(call.input_digest or '-')}  out={escape(call.output_digest or '-')}"
         )
@@ -124,7 +127,7 @@ def export_adverse_action_cmd(
         label = reason.description or reason.reason_code or reason.feature or "(suppressed)"
         rank = "-" if reason.rank is None else str(reason.rank)
         console.print(
-            f"    #{reason.position} rank={escape(rank)}  {escape(label)}"
+            f"    #{escape(reason.position)} rank={escape(rank)}  {escape(label)}"
             f"  feature={escape(reason.feature or '-')}"
         )
     if out is not None:

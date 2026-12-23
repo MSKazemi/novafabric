@@ -54,15 +54,18 @@ def export_control_attestation_cmd(
     from novafabric.compliance.export.control_attestation import build_control_attestation
 
     if not document.exists():
-        err_console.print(f"[red]Document not found:[/red] {document}")
+        err_console.print(f"[red]Document not found:[/red] {escape(document)}")
         raise typer.Exit(2)
     try:
         doc = json.loads(document.read_text(encoding="utf-8"))
     except UnicodeDecodeError as exc:
-        err_console.print(f"[red]Could not read document:[/red] {document} is not UTF-8 text")
+        err_console.print(
+            f"[red]Could not read document:[/red] "
+            f"{escape(document)} is not UTF-8 text"
+        )
         raise typer.Exit(2) from exc
     except (json.JSONDecodeError, OSError) as exc:
-        err_console.print(f"[red]Could not read document:[/red] {exc}")
+        err_console.print(f"[red]Could not read document:[/red] {escape(exc)}")
         raise typer.Exit(2) from exc
     except (ValueError, RecursionError) as exc:
         # json.loads raises a plain ValueError for an integer longer than Python's
@@ -85,7 +88,7 @@ def export_control_attestation_cmd(
             catalog_ref=doc.get("catalog_ref"),
         )
     except (ValueError, TypeError, KeyError) as exc:
-        err_console.print(f"[red]Invalid document:[/red] {exc}")
+        err_console.print(f"[red]Invalid document:[/red] {escape(exc)}")
         raise typer.Exit(2) from exc
 
     if json_out:
@@ -101,6 +104,9 @@ def export_control_attestation_cmd(
         mark = _MARK.get(e.status.value, "?")
         detail = f"  {e.evidence_ref}" if e.evidence_ref else ""
         kind = f" ({e.evidence_kind})" if e.evidence_kind else ""
-        console.print(f"  {mark} {e.control_id}{kind}: {e.status.value}{detail}")
+        console.print(
+            f"  {mark} {escape(e.control_id)}"
+            f"{escape(kind)}: {escape(e.status.value)}{escape(detail)}"
+        )
 
     raise typer.Exit(0)

@@ -18,6 +18,8 @@ from typing import Annotated
 import typer
 from rich.console import Console
 
+from novafabric.cli._markup import safe
+
 console = Console()
 err_console = Console(stderr=True)
 
@@ -48,15 +50,15 @@ def export_transparency_register_cmd(
     )
 
     if not document.exists():
-        err_console.print(f"[red]Document not found:[/red] {document}")
+        err_console.print(f"[red]Document not found:[/red] {safe(document)}")
         raise typer.Exit(2)
     try:
         doc = json.loads(document.read_text(encoding="utf-8"))
     except UnicodeDecodeError as exc:
-        err_console.print(f"[red]Could not read document:[/red] {document} is not UTF-8 text")
+        err_console.print(f"[red]Could not read document:[/red] {safe(document)} is not UTF-8 text")
         raise typer.Exit(2) from exc
     except (json.JSONDecodeError, OSError) as exc:
-        err_console.print(f"[red]Could not read document:[/red] {exc}")
+        err_console.print(f"[red]Could not read document:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict) or "capsule_root" not in doc:
         err_console.print("[red]Document must be a JSON object with 'capsule_root'.[/red]")
@@ -70,7 +72,7 @@ def export_transparency_register_cmd(
             capsule_evidence=doc.get("capsule_evidence", {}),
         )
     except (ValueError, TypeError) as exc:
-        err_console.print(f"[red]Invalid document:[/red] {exc}")
+        err_console.print(f"[red]Invalid document:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
 
     if json_out:
@@ -79,12 +81,12 @@ def export_transparency_register_cmd(
 
     # status/standard in parens, not "[...]", which rich would parse as markup and strip.
     console.print(
-        f"Transparency register ({record.status})  standard ({record.standard})  "
-        f"({record.standard_version})\n  capsule_root: {record.capsule_root}"
+        f"Transparency register ({safe(record.status)})  standard ({safe(record.standard)})  "
+        f"({safe(record.standard_version)})\n  capsule_root: {safe(record.capsule_root)}"
     )
     for f in record.fields:
         detail = f.evidence_ref if f.source.value == "capsule_evidence" else f.value
-        console.print(f"  {f.name:<28} {f.source.value}: {detail}")
+        console.print(f"  {safe(f.name):<28} {safe(f.source.value)}: {safe(detail)}")
     if record.manual_completion_required:
         console.print(
             "  manual completion required (not fabricated): "

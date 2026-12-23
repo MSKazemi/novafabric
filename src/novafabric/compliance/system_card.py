@@ -66,8 +66,9 @@ class SystemCardGenerator:
         Any of them that is present but unusable (a link, FIFO, directory)
         raises :class:`~novafabric._capsule_fs.CapsuleRequiredFileError`: a
         signed card never states facts read from an empty stand-in. A
-        ``capsule.yaml`` that is not a YAML mapping, or an ``eval_result.json``
-        that is not a JSON object, raises :class:`SystemCardError`: a corrupt
+        ``capsule.yaml`` that is not a YAML mapping, an ``eval_result.json``
+        that is not a JSON object, or a ``model-calls.jsonl`` line that is not
+        one, raises :class:`SystemCardError`: a corrupt
         input is not an absent one, so it is never signed as "run unknown" or
         "no evaluation".
         """
@@ -147,21 +148,29 @@ class SystemCardGenerator:
         return data
 
     def _models_from_calls(self, capsule_dir: Path) -> tuple[list[str], list[str]]:
-        """Distinct models and providers named by ``model-calls.jsonl``, in first-seen order."""
+        """Distinct models and providers named by ``model-calls.jsonl``, in first-seen order.
+
+        Raises:
+            SystemCardError: a line is not a JSON object, so the card could leave a model
+                out of what it signs.
+        """
         text = read_required_capsule_member(
             capsule_dir / "model-calls.jsonl", operation="compliance export"
         ) or ""
         models: list[str] = []
         providers: list[str] = []
-        for line in split_lines(text):
+        for number, line in enumerate(split_lines(text), start=1):
             if not line.strip():
                 continue
             try:
                 row = json.loads(line)
-            except ValueError:
-                continue
+            except (ValueError, RecursionError):
+                row = None
             if not isinstance(row, dict):
-                continue
+                raise SystemCardError(
+                    f"{capsule_dir}/model-calls.jsonl line {number} is not a JSON object; "
+                    "refusing to sign a card that may omit a model"
+                )
             model = row.get("gen_ai.response.model") or row.get("gen_ai.request.model")
             provider = row.get("gen_ai.system")
             if isinstance(model, str) and model and model not in models:

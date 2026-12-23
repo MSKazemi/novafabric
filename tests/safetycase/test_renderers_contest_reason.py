@@ -103,3 +103,15 @@ def test_non_contestable_claims_get_no_placeholder(fmt, state) -> None:
     out = render_safety_case(_case(state, state), fmt)
     assert NO_CONTEST_REASON not in out
     assert "contest reason" not in out.lower()
+
+
+@pytest.mark.parametrize("fmt", _FORMATS)
+def test_case_text_adds_no_markdown_blocks(fmt) -> None:
+    case = _case(BackingState.SUPPORTED, BackingState.UNKNOWN, leaf_reason="why\n## Reason")
+    text = "## Lead\n## Forged\r| a | b |\u2028<h2>Tag</h2>"
+    nodes = [n.model_copy(update={"statement": text}) for n in case.nodes]
+    out = render_safety_case(case.model_copy(update={"nodes": nodes}).with_case_hash(), fmt)
+    starts = ("## Lead", "## Forged", "## Reason", "| a", "<h2")
+    assert not [line for line in out.splitlines() if line.startswith(starts)]
+    assert "<h2>" not in out
+    assert "Forged | a | b |" in out  # the words are kept, on one line

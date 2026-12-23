@@ -53,7 +53,7 @@ def export_part11_cmd(
     from novafabric.compliance.export.healthcare.part11 import build_part11_record
 
     if not document.exists():
-        err_console.print(f"[red]Document not found:[/red] {document}")
+        err_console.print(f"[red]Document not found:[/red] {escape(document)}")
         raise typer.Exit(2)
     try:
         doc = json.loads(document.read_text(encoding="utf-8"))
@@ -63,7 +63,7 @@ def export_part11_cmd(
         )
         raise typer.Exit(2) from exc
     except (json.JSONDecodeError, OSError) as exc:
-        err_console.print(f"[red]Could not read document:[/red] {exc}")
+        err_console.print(f"[red]Could not read document:[/red] {escape(exc)}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict):
         err_console.print("[red]Document must be a JSON object.[/red]")
@@ -89,16 +89,19 @@ def export_part11_cmd(
         raise typer.Exit(0)
 
     # The binding medical-honesty banner — ADR-0160: "in every artifact and CLI output".
-    console.print(f"[dim]{record.banner}[/dim]")
+    console.print(f"[dim]{escape(record.banner)}[/dim]")
     s = record.summary
     console.print(
-        f"\n{record.standard}  (capsule {record.capsule_root[:12]}…)\n"
+        f"\n{escape(record.standard)}  (capsule {escape(record.capsule_root[:12])}…)\n"
         f"complete={s['complete']} partial={s['partial']} missing={s['missing']}"
     )
     for field in record.fields:
         mark = _MARK.get(field.status, "?")
         detail = f"  {field.source_ref}" if field.source_ref else ""
         detail += f"  ({field.reason})" if field.reason else ""
-        console.print(f"  {mark} {field.element:<20} {field.status}{detail}")
+        console.print(
+            f"  {mark} {escape(field.element):<20} "
+            f"{escape(field.status)}{escape(detail)}"
+        )
 
     raise typer.Exit(0)
