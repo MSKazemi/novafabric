@@ -144,11 +144,21 @@ _MOCK_HOOK_LOADER = textwrap.dedent(f"""\
                 _events = ""
             if _events:
                 try:
-                    with open(_events, "a", encoding="utf-8") as _fh:
-                        _fh.write(_json.dumps({{
-                            "event": "install_failed", "pid": _os.getpid(),
-                            "error": type(_e).__name__ + ": " + str(_e),
-                        }}) + "\\n")
+                    _line = (_json.dumps({{
+                        "event": "install_failed", "pid": _os.getpid(),
+                        "error": type(_e).__name__ + ": " + str(_e),
+                    }}) + "\\n").encode("utf-8")
+                    try:
+                        _fh = open(_events, "a+b")
+                    except PermissionError:
+                        _fh = open(_events, "ab")
+                    with _fh:
+                        # A killed writer's partial line stays on a line of its own.
+                        if _fh.readable() and _fh.seek(0, _os.SEEK_END):
+                            _fh.seek(-1, _os.SEEK_END)
+                            if _fh.read(1) != b"\\n":
+                                _line = b"\\n" + _line
+                        _fh.write(_line)
                 except OSError:
                     pass
             if (_os.environ.get("NOVAFABRIC_REPLAY_DIVERGENCE_POLICY") != "warn"

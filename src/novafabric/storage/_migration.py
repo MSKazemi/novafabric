@@ -515,6 +515,7 @@ def _tables_left_behind(conn: sqlite3.Connection) -> dict[str, int]:
 def _write_log(summary: MigrationSummary, log_path: Path | None) -> None:
     if log_path is None:
         return
-    with log_path.open("a", encoding="utf-8") as fh:
-        for result in summary.table_results:
-            fh.write(result.as_jsonl_record() + "\n")
+    from novafabric.capture._line_append import append_to_log  # noqa: PLC0415
+
+    lines = "".join(result.as_jsonl_record() + "\n" for result in summary.table_results)
+    append_to_log(log_path, lines.encode("utf-8"))

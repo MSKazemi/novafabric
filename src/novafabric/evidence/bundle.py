@@ -159,6 +159,12 @@ def seal_notes_of(run_predicate: Mapping[str, Any]) -> list[str]:
             notes.append(
                 f"run {run_id}: not exported, not covered by the seal {named_files(left_out)}"
             )
+    unreadable = run_predicate.get("energy_receipts_unreadable_lines")
+    if isinstance(unreadable, int) and unreadable:
+        notes.append(
+            f"run {run_id}: energy-receipts.jsonl: {unreadable} line(s) are not a "
+            "readable receipt; carried as they are, not counted"
+        )
     coverage = run_predicate.get("seal_coverage")
     if isinstance(coverage, str):
         notes.append(f"run {run_id}: {coverage}")
@@ -1079,6 +1085,15 @@ class EvidenceBundleBuilder:
             run_predicate["not_covered_by_seal"] = excluded
         if seal_predates_file_digests(capsule_dir):
             run_predicate["seal_coverage"] = PRE_DIGEST_SEAL_NOTE
+        # Energy receipts are read here so the run statement can name a bad line.
+        energy_src = capsule_dir / "energy-receipts.jsonl"
+        energy: tuple[str, list[dict[str, Any]]] | None = None
+        if energy_src.exists() or energy_src.is_symlink():
+            energy_bytes = _read_regular_file(energy_src)
+            receipts, unreadable_lines = _read_receipt_lines(energy_bytes)
+            energy = (_sha256_bytes(energy_bytes), receipts)
+            if unreadable_lines:
+                run_predicate["energy_receipts_unreadable_lines"] = unreadable_lines
         self.seal_notes.extend(seal_notes_of(run_predicate))
         lineage_predicate = {
             "run_id": run_id,
@@ -1128,15 +1143,8 @@ class EvidenceBundleBuilder:
 
         # Energy-Anchored Receipts attestation (ADR-0093) — only when the
         # capsule carries energy receipts; additive, absent otherwise.
-        energy_src = capsule_dir / "energy-receipts.jsonl"
-        if energy_src.exists() or energy_src.is_symlink():
-            energy_bytes = _read_regular_file(energy_src)
-            energy_hash = _sha256_bytes(energy_bytes)
-            receipts = [
-                json.loads(line)
-                for line in energy_bytes.decode().splitlines()
-                if line.strip()
-            ]
+        if energy is not None:
+            energy_hash, receipts = energy
             sources = sorted(
                 {str(r.get("measurement_source")) for r in receipts if r}
             )
@@ -1342,6 +1350,25 @@ def _set_member_run_ids(capsule_dirs: Sequence[Path]) -> list[str]:
             )
         run_ids.append(run_id)
     return run_ids
+
+
+def _read_receipt_lines(data: bytes) -> tuple[list[dict[str, Any]], int]:
+    """``(receipts, unreadable)``: the lines that are a JSON object, and how many
+    others there are (a torn write, disk damage). The signed hash covers them all."""
+    receipts: list[dict[str, Any]] = []
+    unreadable = 0
+    for line in data.splitlines():
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line.decode("utf-8"))
+        except (ValueError, RecursionError):
+            record = None
+        if isinstance(record, dict):
+            receipts.append(record)
+        else:
+            unreadable += 1
+    return receipts, unreadable
 
 
 def _count_lines(path: Path) -> int:

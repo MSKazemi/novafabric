@@ -1146,15 +1146,16 @@ def read_events(path: Path) -> list[dict[str, Any]]:
         raw = b""
         events.append(unreadable_log_entry())
     for line in raw.decode("utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
         try:
             item = json.loads(line)
-        except ValueError:
-            continue
-        except RecursionError:  # nested past the parser: nothing here is to be trusted
-            events.append(unreadable_log_entry())
-            continue
+        except (ValueError, RecursionError):
+            item = None
         if isinstance(item, dict):
             events.append(item)
+        else:  # torn or malformed: a line is lost, even if no ledger shows it
+            events.append(unreadable_log_entry())
     return events + read_ledgers(path)
 
 
