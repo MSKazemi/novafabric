@@ -75,7 +75,7 @@ from novafabric.capture.hooks._wire_usage import apply_usage
 from novafabric.cost.usage_types import usage_from_anthropic, usage_from_openai
 from novafabric.proxy._relay import HandlerSink as _HandlerSink
 from novafabric.proxy._relay import ResponseSink as _ResponseSink
-from novafabric.proxy._relay import read_request_body
+from novafabric.proxy._relay import browser_refusal, read_request_body
 from novafabric.proxy._url import split_userinfo, upstream_url_error
 
 if TYPE_CHECKING:
@@ -550,6 +550,7 @@ class ApiProxy:
         writer: "CapsuleWriter",
         parent_span_id: str,
         upstream_timeout_s: float = 60.0,
+        allowed_hosts: frozenset[str] = frozenset(),
     ) -> None:
         if (problem := upstream_url_error(upstream_url)) is not None:
             raise ValueError(f"upstream_url {problem}")
@@ -562,6 +563,7 @@ class ApiProxy:
         self._writer = writer
         self._parent_span_id = parent_span_id
         self._upstream_timeout_s = upstream_timeout_s
+        self._allowed_hosts = allowed_hosts
         self._registry = load_url_registry()
         self._client = _upstream_client(upstream_timeout_s)
         if credentials is not None:
@@ -984,6 +986,13 @@ class ApiProxy:
 
         class _Handler(BaseHTTPRequestHandler):
             def _serve(self, method: str) -> None:
+                refusal = browser_refusal(
+                    self.headers, proxy_self._listen_host, proxy_self._allowed_hosts
+                )
+                if refusal is not None:
+                    _log.warning("api-proxy: refused a request: %s", refusal)
+                    self.send_error(403, refusal)
+                    return
                 body = read_request_body(self)
                 if body is None:
                     return

@@ -625,6 +625,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "hint": "Timeout in seconds for each upstream read (not the whole call). Connecting gives up after at most 5s per address.",
         "flag": "--upstream-timeout",
         "defaultValue": "60.0"
+      },
+      {
+        "key": "allowed-host",
+        "label": "--allowed-host",
+        "type": "text",
+        "hint": "Also answer requests addressed to this host name (no port). Loopback names and the --listen host are always answered. Repeatable. (repeatable — add more in your terminal)",
+        "flag": "--allowed-host"
       }
     ],
     "docsPath": "/docs/cli-reference/",
