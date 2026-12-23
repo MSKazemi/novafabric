@@ -129,8 +129,9 @@ def test_limit_import_keeps_none_of_the_parent_links(tmp_path: Path) -> None:
     assert EDGES == 9
     # Every event hangs under the capsule's own ingest span, not under its exported parent.
     assert [parents[n.id] for n in events] == [ingest_span] * EVENTS
-    # A parent that was really missing looks the same as every parent that was dropped.
-    assert not any("not found" in n.detail for n in graph.reconstruction_notes)
+    # A parent that was really missing looks the same as every parent that was dropped:
+    # nothing is noted.
+    assert graph.reconstruction_notes is None
 
 
 def test_a_tool_failure_and_its_retry_both_survive_import() -> None:

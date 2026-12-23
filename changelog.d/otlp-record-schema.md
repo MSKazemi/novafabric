@@ -10,4 +10,6 @@ section: Fixed
   properties for what ingest already wrote (`otlp.*`, `novafabric.mapping_version`,
   `gen_ai.tool.*`, `gen_ai.input.messages`, `gen_ai.output.messages`,
   `gen_ai.system_instructions`) and for `gen_ai.request.choice.count`, which native capture also
-  writes. A required field the span does not report is still left out.
+  writes. A required field the span does not report is still left out. The agent graph of an
+  imported run now places its calls under the ingest span, so it no longer notes each model call
+  as having no parent; exported parent links are still not kept.
