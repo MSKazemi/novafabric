@@ -1459,7 +1459,8 @@ declared.
 > [ADR-0041](./decisions.md): the
 > dedicated network signing *service*, qualified timestamps, Sigstore-keyless
 > signing as the default path, WORM-backed retention at the seal layer, and
-> PQC/ML-DSA. The most stable portable proof today remains the ed25519 /
+> PQC/ML-DSA for the seal (an Evidence Bundle can carry an added ML-DSA-65
+> signature, experimental). The most stable portable proof today remains the ed25519 /
 > in-toto DSSE Evidence Bundle described above.
 
 ---

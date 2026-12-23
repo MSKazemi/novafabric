@@ -583,7 +583,7 @@ links, plus the algorithm caveat below.
 | SHA-256 | Merkle trees (RFC 6962 evidence log + pairwise NovaSeal log — two incompatible constructions, do not mix), Merkle Mountain Range accumulator (`trust/novaseal/mmr.py`, ADR-0110 §NF-051), ledger/audit hash chains, CAS addressing, RFC 3161 | Approved (FIPS 180-4) |
 | HMAC-SHA256 | Lifecycle-event/webhook signing (`events/signing.py`) | Approved (FIPS 198-1) |
 | BLAKE3 (optional) | `storage/dual_object_store.py` acceleration, SHA-256 fallback exists | **Not approved** — leave the optional `blake3` package uninstalled in FIPS deployments |
-| ML-DSA (post-quantum) | Registry slot only in the hybrid-signature envelope (`trust/novaseal/hybrid_signature.py`, ADR-0072 Phase 1) — **not implemented**; no Tier-A ML-DSA library is wired in, so the "hybrid" envelope today signs Ed25519 only | Not yet shipped — no approvability claim |
+| ML-DSA (post-quantum) | Registry slot only in the hybrid-signature envelope (`trust/novaseal/hybrid_signature.py`, ADR-0072 Phase 1) — **not implemented** there, so the "hybrid" envelope today signs Ed25519 only. Separately, `nova export-evidence --pq-key` can add an ML-DSA-65 signature beside an Evidence Bundle (experimental, via `cryptography`; `evidence/pq_signature.py`) | FIPS 204 algorithm; no claim of a validated module |
 
 No ChaCha20 or bespoke primitives are used. Two legacy hashes appear, neither
 as a signature or integrity primitive of NovaFabric's own (re-checked

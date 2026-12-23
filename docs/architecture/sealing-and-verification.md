@@ -516,7 +516,9 @@ publication of the run envelope with `--sigstore` when `NOVA_REKOR_URL` is also 
 
 The roadmap and the [decisions index](../decisions.md) track which further
 seal-layer capabilities are planned (for example, a dedicated network signing
-service and post-quantum signatures). None of them is implemented.
+service and post-quantum signatures in the seal itself). Neither is implemented. An
+Evidence Bundle, not the seal, can carry an added
+[ML-DSA-65 signature](../cli-reference.md#post-quantum-signature-experimental) (experimental).
 
 ## Read next
 

@@ -2060,7 +2060,7 @@ Exit codes (capsule and `name@version` asset diffs, [ADR-0303](./decisions.md)):
 |---|---|
 | `0` | The comparison was made and found no difference — or found one, but no gate flag was given (the diff only reports) |
 | `1` | The comparison was made and found a difference: `--assert-no-regressions` saw a changed, added or removed entry in any section (checked first), or `--assert-same-shape` saw a shape change. `1` means nothing else |
-| `2` | The comparison could not be made: a capsule ref that does not resolve, an unreadable capsule file or a malformed `capsule.yaml` or `env.lock` (with or without a gate flag; see below), an asset ref not in the registry, a usage error, `--environment` excluded a capsule, `--assert-same-shape` could not build a graph for either capsule or skipped a malformed graph-source line (fail closed, checked before the shape verdict), or `--assert-no-regressions` read a capsule with malformed record lines (checked before any difference; see below) or, with no other difference, found keyed content digests that cannot be compared, or listed no difference under an approximate alignment |
+| `2` | The comparison could not be made: a capsule ref that does not resolve, an unreadable capsule file or a malformed `capsule.yaml` or `env.lock` (with or without a gate flag; see below), an asset ref not in the registry, a usage error, `--environment` excluded a capsule, `--assert-same-shape` could not build a graph for either capsule or skipped a malformed graph-source line (fail closed, checked before the shape verdict), or `--assert-no-regressions` read a capsule with malformed record lines (checked before any difference; see below) or, with no other difference, found keyed content digests that cannot be compared, or listed no difference under an approximate alignment, or, with no other difference, found a recorded asset whose version is unresolved |
 | `3` | `--significance` only: a significant regression (SPRT `accept_h1`) |
 
 A gate that only needs "pass or fail" can test for non-zero; one that must tell "the runs
@@ -6006,7 +6006,9 @@ nova dsar assemble subject-records.json --json
 Options:
 - `<document>` (positional, required) — JSON: `{subject_hmac, records: [{capsule_id, categories}], gaps?}`.
   `subject_hmac` is `sha256:` and 64 lowercase hex digits, as printed by `nova subject-proof`;
-  anything else is refused. The other fields are not checked for identifiers.
+  anything else is refused. The other fields are not checked for identifiers. Records that share a
+  `capsule_id` are combined; if they disagree on a field other than `categories` or
+  `lineage_neighbours`, the command exits 2.
 - `--json` — emit the DSAR package as JSON
 
 Exit codes: `0` (package rendered), `2` (missing or malformed input).
@@ -7504,7 +7506,8 @@ An operator runs `nova export-system-card --show-key-id` on that host, with the 
 [`nova verify-envelope --expected-key-id`](#nova-verify-envelope-envelopejson---key-pem).
 
 An absent `eval_result.json` gives `"evaluation": null`. A corrupt one (not JSON, or not a
-JSON object), or a `capsule.yaml` that is not a YAML mapping, exits 1 and signs nothing.
+JSON object), a `capsule.yaml` that is not a YAML mapping, or a `model-calls.jsonl` line that
+is not a JSON object, exits 1 and signs nothing.
 
 Related: eval results now also pin the **asset version** and an optional
 **dataset version** (`nova eval`-driven `run_evals`, ADR-0085) so a stored eval
@@ -10398,8 +10401,9 @@ a capsule's preservation facet (`facets.preservation`):
   renewed_at?, timestamp_expires_at?}`. `parent` (the previous renewal's
   `new_timestamp_ref`) is derived, never typed in.
 
-It **generates no key, calls no Timestamp Authority, and performs no signature** (there is
-no ML-DSA code in NovaFabric); the operations are recorded by reference. `--capsule` is
+It **generates no key, calls no Timestamp Authority, and performs no signature** (the only
+ML-DSA signing in NovaFabric is the [Evidence Bundle one](#post-quantum-signature-experimental));
+the operations are recorded by reference. `--capsule` is
 read-only — the updated facet is written as JSON to stdout or to a new `--output` file
 (an existing file is never overwritten).
 
@@ -13685,7 +13689,7 @@ nova kg ingest [CAPSULE_DIR] [--all] [--source local-dir|nats] [--capsule-dir DI
 |---|---|
 | `CAPSULE_DIR` | Path to a single capsule directory (local-dir mode). Omit when using `--all` or `--source nats`. |
 | `--all` | Scan and ingest **all** subdirectories under `--capsule-dir` (or `$NOVAFABRIC_CAPSULE_DIR` / `$NOVAFABRIC_HOME/capsules`). |
-| `--source local-dir\|nats` | Ingest from capsule files (default) or drain a NATS JetStream subject once and exit. A message that is not UTF-8 JSON is logged and terminated (never redelivered), so it cannot keep the drain from ending. Messages are acknowledged only after their batch is written to the graph; if the write fails, the batch is handed back for redelivery after 30 s, the drain stops and the command exits 1. Delivery is at-least-once: if only part of a batch was written, the redelivery counts that part again. |
+| `--source local-dir\|nats` | Ingest from capsule files (default) or drain a NATS JetStream subject once and exit. A message that is not UTF-8 JSON is logged and terminated (never redelivered), so it cannot keep the drain from ending. Messages are acknowledged only after their batch is written to the graph; if the write fails, the batch is handed back for redelivery after 30 s, the drain stops and the command exits 1. It also exits 1 when `nats-py` is missing or the broker cannot be reached, subscribed to, fetched from or acknowledged (works today). Delivery is at-least-once: if only part of a batch was written, the redelivery counts that part again. |
 | `--capsule-dir DIR` | Base directory to scan when using `--all`. Defaults to `$NOVAFABRIC_CAPSULE_DIR` or `$NOVAFABRIC_HOME/capsules`. |
 | `--path` | KuzuDB path (default: `.nova/kg/nova_kg.kuzu`). |
 | `--verified` | Mark all events as NovaSeal-verified (sets confidence=1.0). |
