@@ -190,3 +190,36 @@ A human override of an imported feedback is recorded as a correction that supers
 - The receipt is returned to you and written nowhere. A rationale edited in MLflow after the first
   import is not detected.
 - Expectations are not imported.
+
+## Checking that a run ID exists
+
+**Status: experimental.** Python API only; there is no `nova` command for it.
+
+```python
+from novafabric.adapters.mlflow import lookup_run
+
+result = lookup_run("<mlflow-run-id>", tracking_uri="http://127.0.0.1:5000")
+print(result.status, result.exists)
+```
+
+`exists` is `True` or `False` only when the tracking server answered about that run; otherwise it
+is `None`. Without a `tracking_uri` (or a `client`) nothing is looked up, and
+`MLFLOW_TRACKING_URI` is not read. Capture and import never call this.
+
+| `status` | `exists` | Meaning |
+|---|---|---|
+| `found` | `True` | The server returned this run. A deleted run is also returned. |
+| `not_found` | `False` | The server says it has no such run, as far as this caller and server can see. |
+| `not_checked` | `None` | No destination given. |
+| `invalid_run_id` | `None` | The text is not a usable run ID; nothing was sent. |
+| `client_missing` | `None` | `mlflow` is not installed. |
+| `unauthorized`, `forbidden` | `None` | Refused with 401 or 403. |
+| `timeout`, `unreachable` | `None` | No answer in time, or the host could not be resolved or connected to. |
+| `unavailable` | `None` | Any other failure, including a 404 for the endpoint itself. |
+| `identity_mismatch` | `None` | The server returned a different run. |
+
+The result and the log line hold no tracking URI, credential or error text. MLflow decides how
+long to wait and how often to retry; set `MLFLOW_HTTP_REQUEST_TIMEOUT` and
+`MLFLOW_HTTP_REQUEST_MAX_RETRIES` to bound it.
+
+`novafabric.adapters.validate_run_id` is unchanged and always returns `None`.
