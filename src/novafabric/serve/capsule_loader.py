@@ -416,7 +416,7 @@ def _summary_fields(capsule_dir: Path, m: dict[str, Any]) -> dict[str, Any]:
         "model_call_count": m.get("model_call_count", 0),
         "tool_call_count": m.get("tool_call_count", 0),
         "mutating_tool_count": m.get("mutating_tool_count", 0),
-        "command": m.get("command", []),
+        "command": [str(t) for t in c] if isinstance(c := m.get("command", []), list) else c,
         "novafabric_version": m.get("novafabric_version"),
         "capsule_path": str(capsule_dir.resolve()),
     }

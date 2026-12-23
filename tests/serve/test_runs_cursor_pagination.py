@@ -320,3 +320,18 @@ def test_scan_lists_a_created_at_that_is_no_time_as_undated(tmp_path: Path, valu
         assert _walk(client, path, 1) == ["ok", "odd"]
     for route in ("stats", "reports/run-history", "reports/throughput", "reports/cost-burn"):
         _page(client, f"/api/{route}")
+
+
+def test_scan_searches_a_command_holding_a_number(tmp_path: Path) -> None:
+    base = tmp_path / "capsules"
+    (base / "n").mkdir(parents=True)
+    (base / "n" / "capsule.yaml").write_text("run_id: n\ncommand: [a, 3]\n", encoding="utf-8")
+    client = TestClient(
+        create_app(token=TOKEN, capsule_dir=base, db_path=tmp_path / "r.db", static_dir=None)
+    )
+
+    for path, field in _PATHS:
+        assert [r["command"] for r in _page(client, path, q="a 3")[field]] == [["a", "3"]]
+    assert [r["run_id"] for r in _page(client, "/api/reports/run-history", agent="a")["rows"]] == [
+        "n"
+    ]
