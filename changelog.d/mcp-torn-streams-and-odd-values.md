@@ -1,4 +1,6 @@
-### Fixed
+---
+section: Fixed
+---
 
 - MCP evidence server (experimental): capsule results now name record streams that end in a
   partial record (`torn_streams`), so a cut-short capture no longer reads as complete.
