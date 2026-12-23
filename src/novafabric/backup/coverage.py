@@ -77,6 +77,9 @@ ERASURE_QUEUE_DB = "erasure.db"
 #: overwrites a live one, so it cannot roll one back.
 RECORD_PATHS: tuple[str, ...] = ("evidence/erasure", "import-receipts", ERASURE_QUEUE_DB)
 
+#: Capture's override of ``<home>/novaseal.yaml``.
+SEAL_CONFIG_ENV = "NOVAFABRIC_SEAL_CONFIG"
+
 #: Never in a set, and every set says so. name -> what the operator does instead
 NOT_INCLUDED: tuple[tuple[str, str], ...] = (
     (
@@ -195,6 +198,22 @@ def resolve_origin_root(
         # elsewhere (stated in the restore step detail, never silent).
         return seal_config_dir if seal_config_dir is not None else home
     raise CoverageError(f"Unknown member origin {origin!r}")
+
+
+def _seal_config_source(home: Path) -> tuple[Path, Optional[str]]:
+    """The ``novaseal.yaml`` of this deployment, and why it cannot be used, if so.
+
+    Capture's rule (``load_signing_profile``): ``NOVAFABRIC_SEAL_CONFIG`` wins over
+    ``<home>/novaseal.yaml``. Reading only the home's left the configuration, its
+    keys and the log it names out of the set, reported as absent.
+    """
+    env = os.environ.get(SEAL_CONFIG_ENV, "").strip()
+    if not env:
+        return home / "novaseal.yaml", None
+    path = Path(env)
+    if path.is_file():
+        return path, None
+    return path, f"{SEAL_CONFIG_ENV} names {path}, which is not a file here"
 
 
 def strip_external_prefix(arc_path: str) -> str:
@@ -410,13 +429,18 @@ def _collect_merkle(
     """
     name = "seal-merkle"
     src = home / MERKLE_DB
-    if not src.is_file():
+    config, config_missing = _seal_config_source(home)
+    detail: Optional[str] = None
+    if src.is_file():
+        detail = _other_log_note(src, config)
+    else:
         # Deliberately NEVER fall back to resolve_merkle_db_uri()'s
         # Path.home() default: *home* is the layout root being backed up, and
         # reaching outside it would slurp an unrelated deployment's log.
         # Only an EXPLICIT location is honored: the env override or the
-        # home's own novaseal.yaml.
-        config_uri, config_error = _merkle_uri_from_config(home / "novaseal.yaml")
+        # deployment's novaseal.yaml.
+        config_uri, config_error = _merkle_uri_from_config(config)
+        config_error = config_error or config_missing
         uri = os.environ.get("NOVAFABRIC_SEAL_DB_PATH") or config_uri
         if uri is None:
             if config_error is not None:
@@ -455,7 +479,27 @@ def _collect_merkle(
     sqlite_snapshot(src, dst)
     return CollectedComponent(
         members=[member_fn(dst, MERKLE_DB, kind="state_db", role=name)],
-        coverage=CoverageEntry(component=name, status="included"),
+        coverage=CoverageEntry(component=name, status="included", detail=detail),
+    )
+
+
+def _other_log_note(packed: Path, config: Path) -> Optional[str]:
+    """Say so when capture is configured to seal into a log other than *packed*."""
+    uri = os.environ.get("NOVAFABRIC_SEAL_DB_PATH") or _merkle_uri_from_config(config)[0]
+    if uri is None:
+        return None
+    from novafabric.trust.novaseal.log_location import is_postgres_dsn  # noqa: PLC0415
+
+    if is_postgres_dsn(uri):
+        where = "a Postgres log"  # never record the DSN
+    else:
+        configured = Path(uri).expanduser()
+        if configured.resolve() == packed.resolve():
+            return None
+        where = str(configured)
+    return (
+        f"this is {packed}; the log capture is configured to write, {where}, "
+        "is NOT in this set, so back it up yourself"
     )
 
 
@@ -606,10 +650,22 @@ def _collect_keys(
                 )
             )
 
-    config_src = seal_config_path if seal_config_path is not None else home / "novaseal.yaml"
+    config_missing: Optional[str] = None
+    if seal_config_path is not None:
+        config_src = seal_config_path
+    else:
+        config_src, config_missing = _seal_config_source(home)
+    problems = [config_missing] if config_missing else []
+    renamed: list[str] = []
+    packed: set[Path] = set()
     if config_src.is_file():
-        for src_file in _seal_config_files(config_src):
-            arc = f"{EXTERNAL_PREFIX}/seal-config/{src_file.name}"
+        files, unreadable = _seal_config_files(config_src)
+        problems.extend(unreadable)
+        for stored_name, src_file in files.items():
+            packed.add(src_file.resolve())
+            if stored_name != src_file.name:
+                renamed.append(f"{src_file} is stored as {stored_name}")
+            arc = f"{EXTERNAL_PREFIX}/seal-config/{stored_name}"
             dst = stage / arc
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src_file, dst)
@@ -620,21 +676,35 @@ def _collect_keys(
                 )
             )
 
+    notes = [f"NOT in this set: {problem}" for problem in problems]
+    keys_left = sorted(
+        path.name
+        for path in (home / "keys").rglob("*")
+        if path.is_file() and path.resolve() not in packed
+    )
+    if keys_left:
+        notes.append(
+            f"NOT in this set: {len(keys_left)} file(s) under {home / 'keys'} that "
+            f"novaseal.yaml does not name ({', '.join(keys_left[:5])}); keep your own copy"
+        )
     if not members:
+        found = "--include-keys given but no keyring or novaseal.yaml found"
         return CollectedComponent(
             members=[],
             coverage=CoverageEntry(
                 component=name,
-                status="absent",
-                detail="--include-keys given but no keyring or novaseal.yaml found",
+                status="skipped" if problems else "absent",
+                detail="; ".join([found, *notes]),
             ),
         )
+    found = f"{len(members)} key member(s) — set requires key-custody care"
     return CollectedComponent(
         members=members,
         coverage=CoverageEntry(
             component=name,
-            status="included",
-            detail=f"{len(members)} key member(s) — set requires key-custody care",
+            # A named key that could not be packed must not read as a complete set.
+            status="skipped" if problems else "included",
+            detail="; ".join([found, *renamed, *notes]),
         ),
     )
 
@@ -664,21 +734,42 @@ def _merkle_uri_from_config(config_path: Path) -> tuple[Optional[str], Optional[
     return None, None
 
 
-def _seal_config_files(config_path: Path) -> list[Path]:
-    """novaseal.yaml plus the key/cert files it points at (when local)."""
-    files = [config_path]
+def _seal_config_files(config_path: Path) -> tuple[dict[str, Path], list[str]]:
+    """novaseal.yaml plus the key/cert files it names, keyed by the name each is stored as.
+
+    A key and a certificate often share a file name in two directories
+    (``ssl/private/x.pem``, ``ssl/certs/x.pem``); stored under one name, the second
+    replaced the first and the set failed its own verification. The second return
+    value says which named files are not there to pack.
+    """
+    files = {config_path.name: config_path}
+    problems: list[str] = []
     try:
 
         from novafabric import _bounded_yaml  # noqa: PLC0415
 
         raw = _bounded_yaml.safe_load(config_path.read_text())
     except Exception:  # noqa: BLE001 — a malformed yaml still gets backed up itself
-        return files
+        return files, [
+            f"{config_path.name} cannot be read, so the key and certificate it names are unknown"
+        ]
     if isinstance(raw, dict):
         for field in ("key_path", "cert_path"):
             value = raw.get(field)
-            if value:
-                candidate = Path(str(value)).expanduser()
-                if candidate.is_file():
-                    files.append(candidate)
-    return files
+            if not value:
+                continue
+            candidate = Path(str(value)).expanduser()
+            if not candidate.is_file():
+                problems.append(f"{field} {candidate} is not a file here")
+                continue
+            if any(candidate.resolve() == path.resolve() for path in files.values()):
+                continue
+            stored = candidate.name
+            attempt = 1
+            while stored in files:
+                stored = f"{field}-{candidate.name}" if attempt == 1 else (
+                    f"{field}-{attempt}-{candidate.name}"
+                )
+                attempt += 1
+            files[stored] = candidate
+    return files, problems

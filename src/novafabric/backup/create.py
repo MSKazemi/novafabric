@@ -477,6 +477,17 @@ def create_backup(
             )
             members.append(listing_member)
             coverage.append(listing_coverage)
+            if include_keys:
+                coverage.append(
+                    CoverageEntry(
+                        component="keys",
+                        status="excluded",
+                        detail=(
+                            "--include-keys has no effect with the manifest profile: no "
+                            "key material is in this set; take a local set for keys"
+                        ),
+                    )
+                )
             object_store_manifest_ref, object_store_backend, object_store_fingerprint = (
                 listing_meta
             )
