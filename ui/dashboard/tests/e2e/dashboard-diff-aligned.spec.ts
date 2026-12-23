@@ -62,7 +62,7 @@ test('a two-run deep link shows the aligned comparison with the first divergence
   await expect(first).toBeFocused();
 
   await expect(view.getByText('nova diff run-001 run-002', { exact: true })).toBeVisible();
-  await expect(view.getByRole('button', { name: 'Copy CLI command: nova diff run-001 run-002' })).toBeVisible();
+  await expect(view.getByRole('button', { name: 'Copy command: nova diff run-001 run-002' })).toBeVisible();
 });
 
 test('a record id opens that event of that run, and Back returns to the comparison', async ({ page }) => {

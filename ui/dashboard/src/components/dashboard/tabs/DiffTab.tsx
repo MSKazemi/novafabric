@@ -476,7 +476,7 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
                 baseline={multiBaseline}
                 runs={multiRuns}
                 names={multiRuns.map((_, i) => `Run ${i + 2}`)}
-                load={() => api.getRun(multiBaseline)}
+                records={() => api.getRun(multiBaseline)}
               />
             </>
           ) : multiResults.length >= MAX_TABLE_RUNS && (

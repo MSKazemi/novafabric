@@ -292,7 +292,7 @@ function CopyCliCommand({ runA, runB }: { runA: string; runB: string }) {
         <code className="select-all break-all font-mono text-xs text-[var(--color-text)]">{command}</code>
         <button
           type="button"
-          aria-label={`Copy CLI command: ${command}`}
+          aria-label={`Copy command: ${command}`}
           onClick={() => void copy()}
           className="rounded border border-[var(--color-border-strong)] px-2.5 py-1 text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-bg-raised)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-accent)]"
         >
@@ -745,7 +745,7 @@ export default function AlignedDiffView({
           baseline={comparison.runA}
           runs={timelineRuns}
           names={['Run B']}
-          load={() => Promise.resolve(recordsA)}
+          records={recordsA}
         />
       )}
 

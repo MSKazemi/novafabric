@@ -266,7 +266,7 @@ describe('<AlignedDiffView>', () => {
     try {
       render(<AlignedDiffView raw={apiResponse()} />);
       expect(screen.getByText('nova diff RUN-A RUN-B')).toBeInTheDocument();
-      fireEvent.click(screen.getByRole('button', { name: 'Copy CLI command: nova diff RUN-A RUN-B' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Copy command: nova diff RUN-A RUN-B' }));
       await waitFor(() => expect(screen.getByText('Command copied.')).toBeInTheDocument());
       expect(writeText).toHaveBeenCalledWith('nova diff RUN-A RUN-B');
     } finally {

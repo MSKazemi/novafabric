@@ -115,26 +115,27 @@ function Order({ runs, names, records }: { runs: MultiRun[]; names: string[]; re
 
 /**
  * Model and tool calls in one time order, which the per-stream tables cannot
- * show. The baseline's records are loaded only when it is asked for.
+ * show. Records the page does not hold yet are loaded only when it is asked for.
  */
-export default function TimelineView({ baseline, runs, names, load }: {
+export default function TimelineView({ baseline, runs, names, records }: {
   baseline: string;
   runs: MultiRun[];
   /** Column headings, in the order of `runs`. */
   names: string[];
-  /** The baseline's records, with their start times. */
-  load: () => Promise<StreamRecords>;
+  /** The baseline's records, with their start times, or how to load them. */
+  records: StreamRecords | (() => Promise<StreamRecords>);
 }) {
   const [open, setOpen] = useState(false);
-  const [records, setRecords] = useState<StreamRecords | null>(null);
+  const [loaded, setLoaded] = useState<StreamRecords | null>(null);
   const [error, setError] = useState<string | null>(null);
   const id = useId();
+  const held = typeof records === 'function' ? loaded : records;
 
   const toggle = () => {
     setOpen(o => !o);
-    if (open || records) return;
+    if (open || loaded || typeof records !== 'function') return;
     setError(null);
-    load().then(setRecords, (e: unknown) => setError(classifyRunLookupError(e).detail));
+    records().then(setLoaded, (e: unknown) => setError(classifyRunLookupError(e).detail));
   };
 
   return (
@@ -148,7 +149,7 @@ export default function TimelineView({ baseline, runs, names, load }: {
             Model and tool calls of the baseline <code className="font-mono break-all">{baseline}</code>, by when it started them. Calls only another run has are counted, not placed: the clocks of two runs are not compared.
           </p>
           {error !== null ? <p role="alert" className="text-xs text-[var(--color-status-failure)]">The baseline’s records could not be loaded: {error}</p>
-            : records ? <Order runs={runs} names={names} records={records} />
+            : held ? <Order runs={runs} names={names} records={held} />
               : <p role="status" className={`text-xs ${MUTED}`}>Loading the baseline’s records…</p>}
         </section>
       )}
