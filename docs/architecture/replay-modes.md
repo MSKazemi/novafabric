@@ -1662,15 +1662,13 @@ describe the bwrap backend; how Landlock differs follows them:
   [the server administration guide](../ops/server-admin-guide.md)).
 - **Filesystem:** the host tree is read-only; `/run`, `/tmp`, `/var/tmp` and
   `$XDG_RUNTIME_DIR` are empty (host Unix sockets such as Docker's and D-Bus's live
-  there). Two directories are writable: the working directory `nova replay` runs in
-  (the workload's outputs, such as `output/*.json`, are written there **for real** --
-  they reach the host) and a temporary directory for the replay's own queues and
+  there). Two places are writable: a private copy of the working directory `nova replay`
+  runs in (see [the working directory](#the-working-directory-is-a-private-copy) below)
+  and a temporary directory for the replay's own queues and
   event log. The replay result directory is not writable: it is created after the
   command has exited. A write anywhere else fails
   with `EROFS` (or `ENOENT` under a masked directory). There is no flag to make more
-  writable. **Everything under the directory you run the replay from is writable**,
-  including capsules or a `registry.db` kept there: run it from a directory that
-  holds only the workload, not from your home directory. A server replay
+  writable. A server replay
   (`POST /v0/replays`, mode `mocked`) runs each job in a new empty directory
   instead, which is removed when the job ends. A working directory that would undo the protection -- `/`, a masked
   directory or one of its ancestors, anything under `/run` -- is refused
@@ -1687,10 +1685,36 @@ describe the bwrap backend; how Landlock differs follows them:
   namespace, killed with the replay; `SSH_AUTH_SOCK`, `DBUS_SESSION_BUS_ADDRESS` and
   `DOCKER_HOST` are not passed in.
 
+#### The working directory is a private copy
+
+Under `nova replay --hermetic` the command never writes to the directory you run it from.
+Before the command starts, that directory is copied to a temporary directory, and the
+command works on the copy. What it writes, such as `output/*.json`, is **discarded** when
+the replay ends; the fidelity file checks read the copy first, and the result records how
+much changed (`hermetic.working_directory_mode: copy-on-write`,
+`files_written_in_overlay`, `files_removed_in_overlay`, `files_not_copied`). To keep the
+outputs, replay without `--hermetic`.
+
+- Under bubblewrap the copy is mounted at the directory's own path, so relative and
+  absolute paths both reach it. Under Landlock nothing can be mounted: the command starts
+  *inside* the copy, at another path. A write to an absolute path into the original fails
+  (`EACCES`), an absolute read returns the original file, and a relative path leading out
+  of the directory (`../data`) does not find what is beside the original.
+- Symbolic links are copied as links, never followed: a link that points outside the
+  directory still leads to a read-only file. A hard link becomes a separate file, so
+  writing it changes nothing elsewhere. Sockets, pipes, devices and unreadable entries are
+  left out (`files_not_copied`).
+- The copy costs time and disk space. A directory with more than 100,000 files and
+  directories or more than 2 GiB of file content, one that holds the temporary directory
+  (`TMPDIR`), or one that cannot be copied is refused before anything runs (`check:
+  workspace`, exit 5): run the replay from a directory that holds only the workload. A
+  dry run does not measure the directory.
+- A server replay makes no copy: its job already has a new, empty directory.
+
 **Under Landlock** every TCP connect and bind is denied, loopback included (so a
 server the workload starts inside is not reachable either), and seccomp denies UDP,
 raw, ICMP, SCTP, MPTCP and Unix socket creation, `listen()`, TCP Fast Open sends and
-`io_uring_setup`. Writing, creating and removing files outside the working directory
+`io_uring_setup`. Writing, creating and removing files outside the copy of the working directory
 and the temporary directory fail. **Metadata changes are not blocked**: the command can
 still change the permissions, ownership, timestamps and extended attributes of any file
 its user could change, anywhere on the host. Host `/tmp` and `/run` stay readable
@@ -1767,8 +1791,8 @@ bubblewrap cannot start, its end-to-end tests are skipped, so a green test run b
 does not show that they ran: read the skip count. The pytest header of a run names its
 kernel (`kernel: Linux …`).
 
-Not yet (planned, ADR-0322): a copy-on-write overlay of the working directory (so a replay's
-writes there do not touch the real files), and a fidelity `isolation` check. Under
+Not yet (planned, ADR-0322): keeping the files a replay wrote, and a fidelity
+`isolation` check. Under
 bwrap, a Unix socket under a path that stays visible (for example in `$HOME` or the
 working directory) remains connectable.
 

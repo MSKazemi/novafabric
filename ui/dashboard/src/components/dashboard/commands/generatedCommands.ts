@@ -12355,7 +12355,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "hermetic",
         "label": "--hermetic",
         "type": "toggle",
-        "hint": "mocked mode only, experimental, Linux (ADR-0322): run the replayed process tree in a sandbox -- no network beyond its own loopback (host services included), host filesystem read-only except the working directory and a temporary directory of the replay; served model/tool calls still work. Uses bubblewrap (host socket dirs masked) or, where user namespaces are restricted (stock Ubuntu 24.04), Landlock + seccomp (no TCP at all, loopback included; no UDP or Unix sockets; permissions and timestamps can still be changed there); the result names the mechanism and what it enforces. Refused with exit 5 (error.type HermeticUnavailable), before anything runs, if no backend can be set up here; never run un-isolated.",
+        "hint": "mocked mode only, experimental, Linux (ADR-0322): run the replayed process tree in a sandbox -- no network beyond its own loopback (host services included), host filesystem read-only except a private copy of the working directory (discarded afterwards, the directory itself is not written) and a temporary directory of the replay; served model/tool calls still work. Uses bubblewrap (host socket dirs masked) or, where user namespaces are restricted (stock Ubuntu 24.04), Landlock + seccomp (no TCP at all, loopback included; no UDP or Unix sockets; permissions and timestamps can still be changed there); the result names the mechanism and what it enforces. Refused with exit 5 (error.type HermeticUnavailable), before anything runs, if no backend can be set up here; never run un-isolated.",
         "flag": "--hermetic"
       },
       {

@@ -474,8 +474,9 @@ class ReplayFlags:
 
 `hermetic=True` (**experimental**, `nova replay --hermetic`) runs the replayed
 process tree in a sandbox with no network beyond its own loopback and a read-only
-host filesystem. When no sandbox backend is available the replay is refused before
-the command runs: `status: "aborted"` with `error["type"] == "HermeticUnavailable"`.
+host filesystem. The command works on a private copy of the working directory,
+discarded afterwards; the directory itself is not written. When no sandbox backend
+is available the replay is refused before the command runs: `status: "aborted"` with `error["type"] == "HermeticUnavailable"`.
 The result's `hermetic` field describes the isolation used.
 
 **Modes**

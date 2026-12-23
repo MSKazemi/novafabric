@@ -74,6 +74,7 @@ from novafabric.replay._hermetic import (
     ConnectTrace,
     HermeticSandbox,
     HermeticUnavailableError,
+    LandlockSandbox,
     Sandbox,
     check_recorded_directory,
     check_writable,
@@ -115,6 +116,12 @@ from novafabric.replay._servability import (
     not_servable_records,
     refused_surfaces,
     system_of,
+)
+from novafabric.replay._workspace import (
+    Workspace,
+    WorkspaceError,
+    copy_workspace,
+    relocate_events,
 )
 
 #: Written as ``sitecustomize.py`` into the replayed process (ADR-0300). If the
@@ -905,9 +912,13 @@ class ReplayEngine:
                         f"Hermetic (ADR-0322): {sandbox.label()} preflight passed; the "
                         "replayed process tree would run with no network beyond its own "
                         "loopback (none at all under landlock) and a read-only filesystem "
-                        f"except the working directory ({self._work_dir or Path.cwd()}) "
-                        "and the replay's "
-                        "temporary directory.\n"
+                        + (
+                            f"except the working directory ({self._work_dir}) "
+                            if self._work_dir is not None else
+                            f"except a private copy of the working directory ({Path.cwd()}), "
+                            "discarded afterwards, "
+                        )
+                        + "and the replay's temporary directory.\n"
                     )
         elif self._flags.mode == "intervention":
             reason = not_reexecutable_reason(manifest)
@@ -1245,6 +1256,10 @@ class ReplayEngine:
         # created only after it has exited.
         scratch: tempfile.TemporaryDirectory[str] | None = None
         writable: list[tuple[str, Path]] = []
+        # ADR-0322 D4: the caller's directory is copied, and the copy is what the
+        # command can write. Its parent stays unwritable, so it cannot be swapped.
+        copy_dir: tempfile.TemporaryDirectory[str] | None = None
+        workspace: Workspace | None = None
         if self._flags.hermetic:
             scratch = tempfile.TemporaryDirectory(
                 prefix="nf_replay_", ignore_cleanup_errors=True
@@ -1259,8 +1274,15 @@ class ReplayEngine:
                     [path for _role, path in writable],
                     runtime_dir=os.environ.get("XDG_RUNTIME_DIR"),
                 )
+                if self._work_dir is None:  # a server's directory is already its own
+                    copy_dir = tempfile.TemporaryDirectory(
+                        prefix="nf_workspace_", ignore_cleanup_errors=True
+                    )
+                    workspace = self._copy_workspace(writable[0][1], Path(copy_dir.name))
             except HermeticUnavailableError as exc:
                 scratch.cleanup()
+                if copy_dir is not None:
+                    copy_dir.cleanup()
                 refused = ReplayResult(
                     replay_id=replay_id,
                     replay_of_run_id=run_id,
@@ -1285,9 +1307,13 @@ class ReplayEngine:
         # ADR-0321: how the recorded files are before anything runs, so that a file
         # left as the capture wrote it is not read as written by the replay.
         files_cwd = self._work_dir or Path.cwd()
+        if workspace is not None:
+            files_cwd = workspace.root
         # A sandboxed or service replay: what the capsule or the command names is
         # read only inside the command's working directory (`_reach.py`).
         confined_to = writable[0][1] if writable else self._work_dir  # writable: hermetic
+        if workspace is not None:
+            confined_to = workspace.root
         reach = None if confined_to is None else Reach(confined_to)
         files_before = recorded_file_signatures(
             self._capsule_dir, manifest, cwd=files_cwd, home=Path.home(), reach=reach
@@ -1302,6 +1328,7 @@ class ReplayEngine:
                 sandbox=sandbox,
                 writable=[path for _role, path in writable],
                 plan=plan,
+                sources=None if workspace is None else {writable[0][1]: workspace.root},
             )
         finally:
             if scratch is not None:
@@ -1391,12 +1418,15 @@ class ReplayEngine:
         # The replay capsule's last file: the engine hands this to the capsule
         # writer, which calls it before the capsule is sealed.
         def _finish(replay_capsule: Path | None) -> ReplayResult:
+            file_events = events
+            if workspace is not None:  # bwrap shows the copy at the source's path
+                file_events = relocate_events(events, writable[0][1], workspace.root)
             fidelity = compute_fidelity(
                 capsule_dir=self._capsule_dir,
                 manifest=manifest,
                 model_calls=model_calls,
                 tool_calls=tool_calls,
-                events=events,
+                events=file_events,
                 report=report,
                 exit_code=exit_code,
                 run_error=run_error,
@@ -1424,7 +1454,7 @@ class ReplayEngine:
                 schema_drift=schema_drift or None,
                 fidelity=fidelity.as_dict(self._content),
                 replay_capsule_ref=REPLAY_CAPSULE_FILE,
-                hermetic=self._hermetic_block(sandbox, writable),
+                hermetic=self._hermetic_block(sandbox, writable, workspace),
                 capsule_seal=self._source_seal,
                 **_contract_fields(report),
             )
@@ -1436,7 +1466,7 @@ class ReplayEngine:
             write_replay_result(result, result_dir)
             return result
 
-        return write_mocked_replay_capsule(
+        written = write_mocked_replay_capsule(
             result_dir=result_dir,
             replay_id=replay_id,
             source_run_id=run_id,
@@ -1455,6 +1485,21 @@ class ReplayEngine:
                 None if self._work_dir is None else server_env(os.environ, self._work_dir)
             ),
         )
+        if copy_dir is not None:  # read by the fidelity check above, then discarded
+            copy_dir.cleanup()
+        return written
+
+    @staticmethod
+    def _copy_workspace(source: Path, into: Path) -> Workspace:
+        try:
+            return copy_workspace(source, into / "tree")
+        except WorkspaceError as exc:
+            raise HermeticUnavailableError(
+                "workspace",
+                f"--hermetic cannot isolate this replay: the working directory {source} "
+                f"cannot be copied ({exc}). Nothing was run. Run the replay from a "
+                "directory that holds only the workload.",
+            ) from exc
 
     def _run_mocked_subprocess(
         self,
@@ -1490,6 +1535,7 @@ class ReplayEngine:
         sandbox: Sandbox | None = None,
         writable: list[Path] | None = None,
         plan: ReexecutionPlan | None = None,
+        sources: dict[Path, Path] | None = None,
     ) -> tuple[
         int, dict[str, Any] | None, list[dict[str, Any]], tuple[bytes, bytes] | None
     ]:
@@ -1503,7 +1549,8 @@ class ReplayEngine:
         (ADR-0306 D8); ``install_required`` stops the process if the
         dispatchers cannot be installed even under ``--permissive``.
         ``sandbox`` (ADR-0322) runs the command confined, where only ``writable``
-        (the working directory and the replay's temporary directory) can be written;
+        (the working directory and the replay's temporary directory) can be written --
+        a directory in ``sources`` is replaced by its private copy;
         the temp dir holding the queues and the event log is then created inside the
         last of them, so it needs no bind of its own.
         A *plan*
@@ -1595,7 +1642,13 @@ class ReplayEngine:
             if sandbox is not None:
                 env = sandbox.environment(env, Path(tmp))
                 binds = writable or [Path(tmp)]
-                command = sandbox.wrap(command, writable=binds, cwd=spawn_cwd or Path.cwd())
+                run_in = (spawn_cwd or Path.cwd()).resolve()
+                if sources:
+                    command = sandbox.wrap(command, writable=binds, cwd=run_in, sources=sources)
+                    if isinstance(sandbox, LandlockSandbox) and run_in in sources:
+                        env["PWD"] = str(sources[run_in])
+                else:
+                    command = sandbox.wrap(command, writable=binds, cwd=spawn_cwd or Path.cwd())
                 # ADR-0367: strace outside the bubblewrap sandbox counts its failed connects.
                 if isinstance(sandbox, HermeticSandbox):
                     trace = sandbox.trace_connects(command, writable=binds)
@@ -1613,16 +1666,29 @@ class ReplayEngine:
             return code, error, read_events(events_path), outputs
 
     def _hermetic_block(
-        self, sandbox: Sandbox | None, writable: list[tuple[str, Path]]
+        self,
+        sandbox: Sandbox | None,
+        writable: list[tuple[str, Path]],
+        workspace: Workspace | None = None,
     ) -> dict[str, Any] | None:
         """The result's ``hermetic`` block; only bwrap can carry strace's count (ADR-0367)."""
         if sandbox is None:
             return None
         if isinstance(sandbox, HermeticSandbox):
-            return sandbox.describe(
+            block = sandbox.describe(
                 writable, connections_blocked=getattr(self, "_connections_blocked", None)
             )
-        return sandbox.describe(writable)
+        else:
+            block = sandbox.describe(writable)
+        if workspace is not None:
+            files_written, files_removed = workspace.changes()
+            block.update(
+                working_directory_mode="copy-on-write",
+                files_written_in_overlay=files_written,
+                files_removed_in_overlay=files_removed,
+                files_not_copied=workspace.skipped,
+            )
+        return block
 
     def _select_sandbox(self) -> Sandbox:
         """The backend ``--hermetic-backend`` names. With a ``work_dir`` (the server)
