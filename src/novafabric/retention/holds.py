@@ -136,14 +136,17 @@ def capsule_base_holds_roots(capsule_dir: Path) -> tuple[Path, ...]:
     A store can be spelled so that "beside" means different directories (``.``,
     ``..`` after a link), and a protection missed lets a delete through, so
     every reading is searched: as written, as text, and as the filesystem
-    resolves it.
+    resolves it. ``<store>/registries`` is searched too: a store written as
+    ``.`` put its holds there, and it is the path that shows a store link whose
+    storage is away, which is refused rather than read as "no hold".
     """
     stores = [capsule_dir, Path(os.path.abspath(capsule_dir))]
     try:
         stores.append(capsule_dir.resolve())
     except (OSError, RuntimeError):  # a link loop: the two readings above remain
         pass
-    return tuple(dict.fromkeys(store.parent / "registries" for store in stores))
+    beside = [store.parent for store in stores]
+    return tuple(dict.fromkeys(place / "registries" for place in (*beside, *stores)))
 
 
 def hold_roots(extra_roots: Iterable[Path] = ()) -> list[Path]:
@@ -463,7 +466,9 @@ def _ledgers(
                 yield reg_dir.name, reg_dir, f"{reg_dir} {UNRESOLVED_LINK_REASON}"
                 continue
             path = reg_dir / HOLDS_FILENAME
-            if reg_dir.is_dir() and _ledger_entry(path):
+            # Not ``reg_dir.is_dir()`` first: since Python 3.14 it answers False
+            # when the entry cannot be examined, which would skip the registry.
+            if _ledger_entry(path):
                 yield reg_dir.name, path, None
 
 

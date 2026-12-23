@@ -414,7 +414,9 @@ def restore_backup(
         aside_audit = moved_aside / "external" / "audit" / "audit.jsonl"
         if aside_audit.is_file():
             decision_logs.append(aside_audit)
-    steps.append(_replay_crypto_shreds(home, decision_logs))
+    steps.append(
+        _replay_crypto_shreds(home, decision_logs, capsule_dir=roots.get("capsule_dir"))
+    )
 
     # --- 6. ratchet epoch-regression handling (ADR-0216 D5) -----------------
     steps.append(_ratchet_advance(home))
@@ -790,7 +792,10 @@ def _run_migrations(home: Path) -> RestoreStepResult:
 
 
 def _replay_crypto_shreds(
-    home: Path, decision_log_paths: Path | list[Path]
+    home: Path,
+    decision_log_paths: Path | list[Path],
+    *,
+    capsule_dir: Optional[Path] = None,
 ) -> RestoreStepResult:
     """Re-apply every applied CRYPTO_SHRED from the retention decision log(s) (D4).
 
@@ -929,7 +934,7 @@ def _replay_crypto_shreds(
             continue
         if exists:
             if hold_ids is None:
-                hold_ids = _active_hold_ids(home)
+                hold_ids = _active_hold_ids(home, capsule_dir)
             if hold_ids:
                 held.append(str(record.get("item_id")))
                 continue
@@ -956,7 +961,7 @@ def _replay_crypto_shreds(
             )
         for subject_id, fingerprint in matched:
             if hold_ids is None:
-                hold_ids = _active_hold_ids(home)
+                hold_ids = _active_hold_ids(home, capsule_dir)
             if hold_ids:
                 held.append(f"erasure {fingerprint[:19]}")
                 continue
@@ -2162,18 +2167,30 @@ def _audit_chain_errors(log_path: Path) -> list[str]:
         return [f"unreadable: {exc}"]
 
 
-def _active_hold_ids(home: Path) -> list[str]:
+def _active_hold_ids(home: Path, capsule_dir: Optional[Path] = None) -> list[str]:
     """Active legal holds that bind this deployment or the restored home.
 
     The unified hold store (canonical ``$NOVAFABRIC_HOME/registries``, the legacy
-    working-directory root) plus the restored home's own ``registries/``. Holds are
+    working-directory root), the restored home's own ``registries/`` and the old
+    locations beside the capsule store (the deployment's, and *capsule_dir* when
+    the restore writes elsewhere). Holds are
     registry-global today, as for every other deletion path. Fails closed: a
     ledger that cannot be read counts as a hold.
     """
-    from novafabric.retention.holds import active_hold_ids  # noqa: PLC0415
+    from novafabric._paths import capsule_dir_for_home  # noqa: PLC0415
+    from novafabric.retention.holds import (  # noqa: PLC0415
+        active_hold_ids,
+        capsule_base_holds_roots,
+    )
 
+    stores = [capsule_dir_for_home(home)]
+    if capsule_dir is not None:
+        stores.append(capsule_dir)
+    roots = [home / "registries"]
+    for store in stores:
+        roots.extend(capsule_base_holds_roots(store))
     try:
-        return active_hold_ids(extra_roots=[home / "registries"])
+        return active_hold_ids(extra_roots=roots)
     except OSError as exc:
         return [f"__unreadable__:{exc.__class__.__name__}"]
 

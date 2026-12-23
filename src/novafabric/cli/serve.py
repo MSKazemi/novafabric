@@ -394,7 +394,16 @@ def serve_cmd(
         raise typer.Exit(code=1)
 
     # Resolve directories
-    resolved_capsule_dir = (capsule_dir or default_capsule_dir()).resolve()
+    requested = capsule_dir or default_capsule_dir()
+    # A store link whose storage is away is kept as written: resolving it drops
+    # the link, and the legal holds kept beside its target would read as none.
+    from novafabric.retention.holds import unresolved_link_on_path  # noqa: PLC0415
+
+    resolved_capsule_dir = (
+        requested.resolve()
+        if unresolved_link_on_path(requested) is None
+        else requested.absolute()
+    )
     if not resolved_capsule_dir.exists():
         # Not fatal — user might want to browse the registry alone.
         console.print(
