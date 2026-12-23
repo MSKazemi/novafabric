@@ -8,6 +8,7 @@ changes what the run keeps. Code with no run live reads them when asked.
 """
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from typing import Any, Final
@@ -19,6 +20,8 @@ WIRE_RESPONSES_ENV: Final[str] = "NOVAFABRIC_CAPTURE_WIRE_RESPONSES"
 #: Switch: ``1`` stores media bytes (ADR-0125).
 MEDIA_CAPTURE_ENV: Final[str] = "NOVAFABRIC_CAPTURE_MEDIA"
 _OFF_VALUES = frozenset({"off", "0", "false", "no"})
+_ON_VALUES = frozenset({"", "on", "1", "true", "yes"})
+_log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -33,6 +36,15 @@ class RunSettings:
 def read_run_settings() -> RunSettings:
     """The settings as the environment holds them now. Never raises."""
     wire = os.environ.get(WIRE_RESPONSES_ENV, "").strip().lower()
+    if wire not in _OFF_VALUES | _ON_VALUES:
+        # Someone who set this meant to limit what is kept, so an unreadable value
+        # records less, not more. Capture itself carries on.
+        _log.warning(
+            "capture: unknown %s value; wire response bodies are not recorded "
+            "(use on or off)",
+            WIRE_RESPONSES_ENV,
+        )
+        wire = "off"
     return RunSettings(
         level=CaptureLevelPolicy.from_env().level,
         wire_off=wire if wire in _OFF_VALUES else None,

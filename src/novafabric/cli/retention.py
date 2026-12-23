@@ -602,11 +602,12 @@ def apply_cmd(
     principal: str = typer.Option(
         "cli-user", "--principal", help="Acting identity recorded in evidence entries."
     ),
-    retention_months: int = typer.Option(
-        6,
+    retention_months: Optional[int] = typer.Option(  # noqa: UP007
+        None,
         "--retention-months",
         min=0,
-        help="Art.17(3)(b) minimum retention window for crypto-shred (ADR-0069).",
+        help="Art.17(3)(b) minimum retention window for crypto-shred (ADR-0069). "
+        "Default: NOVA_AI_ACT_RETENTION_MONTHS, else 6.",
     ),
     include_sealed: bool = typer.Option(
         False,
@@ -677,6 +678,21 @@ def apply_cmd(
         d.decision is Decision.DUE and d.action is RetentionAction.CRYPTO_SHRED
         for d in plan
     )
+    if retention_months is None:
+        from novafabric.pii.erasure_queue import (
+            DEFAULT_RETENTION_MONTHS,
+            retention_months_from_env,
+        )
+
+        # Read only when a key may be destroyed: a bad value must not stop a sweep
+        # that shreds nothing.
+        try:
+            retention_months = (
+                retention_months_from_env() if needs_shred else DEFAULT_RETENTION_MONTHS
+            )
+        except ValueError as exc:
+            console.print(f"[red]✗[/red] {escape(str(exc))}")
+            raise typer.Exit(code=1) from exc
     if not dry_run and needs_shred:
         dek_store = open_dek_store(_nova_home())
     try:

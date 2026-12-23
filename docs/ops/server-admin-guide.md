@@ -33,7 +33,8 @@ points the server at another file (for example `/etc/novafabric/server.yaml`).
 `NOVAFABRIC_SERVER_*` environment variables override individual settings, and are held to the
 same bounds as the YAML keys: an out-of-range value (`NOVAFABRIC_SERVER_PORT=99999`,
 `NOVAFABRIC_SERVER_INGEST_MAX_CONCURRENT_UNPACK=0`) makes `nova server start` exit `2` with
-`Invalid server config`, naming the field. Secrets
+`Invalid server config`, naming the field. A boolean override (`NOVA_TLS_ENABLED` included) must
+be `1`/`true`/`yes`/`on` or `0`/`false`/`no`/`off`; any other value stops the server. Secrets
 are **environment-only** and stripped from YAML: `NOVAFABRIC_POSTGRES_DSN`,
 `NOVAFABRIC_OFFLINE_KEY_PATH`, `NOVAFABRIC_SCIM_TOKEN` and `NOVAFABRIC_SERVER_TOKEN`
 (`server/config.py::load_config`). A key no setting reads — a misspelling such as `rate_limit:`
