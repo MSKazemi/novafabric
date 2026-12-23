@@ -2228,9 +2228,11 @@ def create_app(
                 else:
                     summaries, cut = list_run_summaries_bounded(capsule_dir)
                     if since:
-                        summaries = [s for s in summaries if (s.get("created_at") or "") >= since]
+                        first = lower_bound(since)
+                        summaries = [s for s in summaries if (s.get("created_at") or "") >= first]
                     if until:
-                        summaries = [s for s in summaries if (s.get("created_at") or "") <= until]
+                        last = upper_bound(until)
+                        summaries = [s for s in summaries if (s.get("created_at") or "") <= last]
                     if status and status != "all":
                         summaries = [s for s in summaries if s.get("status") == status]
                     if q:
@@ -2547,10 +2549,13 @@ def create_app(
         try:
             init_schema(conn)
             try:
+                # One run past the limit shows whether the list was cut.
                 hits = search_content(
-                    conn, q, limit=limit,
+                    conn, q, limit=limit + 1,
                     since=since, until=until, status=status,
                 )
+                truncated = len(hits) > limit
+                hits = hits[:limit]
                 partial = partly_indexed_runs(
                     conn, since=since, until=until, status=status
                 )
@@ -2589,10 +2594,11 @@ def create_app(
                 # Metadata hits follow content hits, deduplicated by run_id,
                 # in the existing newest-first order (no `matches` array).
                 seen = {item["run_id"] for item in items}
-                meta_page, _ = _query_runs_cache(
+                meta_page, meta_total = _query_runs_cache(
                     conn, limit=limit, offset=0,
                     since=since, until=until, status=status, q=q,
                 )
+                truncated = truncated or meta_total > len(meta_page)
                 items.extend(
                     r for r in meta_page if r.get("run_id") not in seen
                 )
@@ -2603,6 +2609,7 @@ def create_app(
             "items": items,
             "next_cursor": None,
             "total_approx": len(items),
+            "truncated": truncated,
             "snippet_markers": list(SNIPPET_MARKERS),
             "incomplete": partial.total > 0,
             "partly_indexed": partial.as_dict(),
@@ -2634,7 +2641,8 @@ def create_app(
         ``scope=content`` / ``scope=all`` (ADR-0204, experimental) search the
         redacted capsule text via the registry's FTS5 content index; content
         results are rank-ordered and not cursor-paginated (``next_cursor`` is
-        always null for those scopes in v0).
+        always null for those scopes in v0); ``truncated`` says when more runs
+        matched than ``limit``.
         """
         from novafabric.registry.store import get_connection, init_schema  # noqa: PLC0415
 

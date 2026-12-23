@@ -2654,7 +2654,8 @@ nova search --reindex --all                    # force full re-extraction
 ```
 
 Options:
-- `--limit N` (default 20, max 200) — max runs returned.
+- `--limit N` (default 20, max 200) — max runs returned. When more runs match,
+  the output says so (`truncated` with `--json`).
 - `--json` — emit results as JSON (same item shape as the API `matches`).
 - `--since` / `--until` / `--status` — filter on the run metadata index.
 - `--stream {model-call-messages|tool-call-arguments|trace|capsule-yaml}` —

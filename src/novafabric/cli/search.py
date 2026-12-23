@@ -193,15 +193,18 @@ def search_cmd(
             raise typer.Exit(code=2)
 
         try:
+            # One run past the limit shows whether the list was cut.
             hits = search_content(
                 conn,
                 text,
-                limit=limit,
+                limit=limit + 1,
                 since=since,
                 until=until,
                 status=status,
                 stream=stream,
             )
+            truncated = len(hits) > limit
+            hits = hits[:limit]
             partial = partly_indexed_runs(conn, since=since, until=until, status=status)
         except ContentIndexUnavailableError as exc:
             typer.echo(f"Error: {exc}", err=True)
@@ -218,6 +221,7 @@ def search_cmd(
                 json.dumps(
                     {
                         "items": _hits_to_items(hits),
+                        "truncated": truncated,
                         "snippet_markers": list(SNIPPET_MARKERS),
                         "incomplete": partial.total > 0,
                         "partly_indexed": partial.as_dict(),
@@ -246,6 +250,11 @@ def search_cmd(
             if h.matches_truncated:
                 typer.echo("  … more matches in this run (truncated)")
             typer.echo("")
+        if truncated:
+            typer.echo(
+                f"More runs match than the {limit} shown; raise --limit (max 200) "
+                "or narrow the search."
+            )
         _echo_incomplete(partial)
     finally:
         conn.close()
