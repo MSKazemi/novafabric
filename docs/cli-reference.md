@@ -14496,6 +14496,11 @@ A sealed capsule takes no new file, and a sealed receipts file is never written 
 with the job-level ones already in the capsule, to a file outside it. `nova energy verify` and
 `nova energy report` read only the file inside the capsule, so they do not check that copy.
 
+When `energy-samples.jsonl` gives a node total, each action gets an `apportioned` share of it by
+wall-clock time (`duration_ms`, `duration_s`, or `started_at`/`finished_at`). An action with no
+recorded timing gets an even `1/n` share, never 0 J, and `attribution_basis` says so; the timed
+actions share the rest (works today).
+
 ```bash
 nova energy attest ./my-capsule
 nova energy attest ./my-sealed-capsule --output receipts.jsonl
