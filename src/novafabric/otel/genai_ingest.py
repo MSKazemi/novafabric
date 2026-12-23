@@ -114,8 +114,10 @@ from novafabric.capture.log_level import (
     most_severe,
     resolve_log_level,
 )
+from novafabric.otel.content_bridge import redact_text
 from novafabric.otel.content_gate import (
     DIGESTS_RECORD_KEY,
+    MAX_NAME_CHARS,
     STATUS_MESSAGE_FIELD,
     WITHHELD_ERROR_MESSAGE,
     WITHHELD_RECORD_KEY,
@@ -342,6 +344,8 @@ _RELAY_REJECTED_KEYS = ("nemo_relay.end.output.rejected", "nemo_relay.end.data.r
 #: The tool (or model) a Relay guardrail checked. The span is named after the
 #: guardrail, and Relay exports no span and no call id for a refused call.
 _RELAY_TARGET_KEY = "nemo_relay.start.data.target_name"
+#: A tool or model name. A redaction marker, a space or free text does not fit.
+_NAME_SHAPE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:/@+-]*")
 
 # ── outcome ──────────────────────────────────────────────────────────────────
 
@@ -807,10 +811,15 @@ def _guardrail_record(
     # The toolkit writes the class name of what a rail raised as its status.
     raised = isinstance(status, str) and status not in ("", "ok", "blocked")
     unreported = outcome == "error" and not span["error"] and not raised
-    details = {"reason": "no_verdict_reported"} if unreported else {}
+    details: dict[str, Any] = {"reason": "no_verdict_reported"} if unreported else {}
     target = attrs.get(_RELAY_TARGET_KEY)
     if isinstance(target, str) and target:
-        details["target_name"] = bound_name(target)
+        # Never cut before redacting: part of a secret matches no rule.
+        safe = redact_text(target)
+        if len(safe) <= MAX_NAME_CHARS and _NAME_SHAPE.fullmatch(safe):
+            details["target_name"] = safe
+        else:
+            details["target_name_withheld"] = True
     return {
         "timestamp_utc": _iso(span["start_unix_nano"]),
         "guardrail_name": bound_name(name if isinstance(name, str) and name else span["name"]),

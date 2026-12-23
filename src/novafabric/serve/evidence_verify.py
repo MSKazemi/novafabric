@@ -38,6 +38,7 @@ from novafabric.evidence.bundle_verify import (
     BundleArchiveError,
     BundleTooLargeError,
     BundleVerification,
+    check_declared_size,
     load_trusted_public_keys,
     verify_bundle_archive,
 )
@@ -341,6 +342,8 @@ def verify_bundle_handle(
     is refused.
     """
     with zipfile.ZipFile(handle) as zf:
+        # Before the proof check below, which inflates one member after another.
+        check_declared_size(zf, MAX_VERIFY_UNCOMPRESSED_BYTES, MAX_VERIFY_MEMBERS)
         if proof_limits is not None:
             _check_capture_record_members(zf, proof_limits)
             _check_proof_members(zf, proof_limits)

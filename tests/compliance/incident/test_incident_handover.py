@@ -170,3 +170,44 @@ def test_an_unknown_incident_is_refused(tmp_path: Path) -> None:
 
     assert result.exit_code == 1
     assert "not found" in result.output
+
+
+def test_the_handover_says_who_signed_each_bundle_and_applies_the_trust_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key, pub = _key(tmp_path)
+    bundle, run_id = _bundle(tmp_path, key)
+    incident_id = _open_incident(run_id)
+    out = tmp_path / "handover.json"
+    trust = tmp_path / "trusted.pem"
+    monkeypatch.delenv("NOVAFABRIC_EVIDENCE_TRUSTED_KEYS", raising=False)
+
+    # No trust list: still written, and it says the signer was not checked.
+    result = _handover(incident_id, key, out, bundle)
+    assert result.exit_code == 0, result.output
+    predicate = _statement(out)["predicate"]
+    (entry,) = predicate["bundles"]
+    assert entry["signer_trust"] == "unanchored"
+    assert entry["signer_fingerprints"][0].startswith("sha256:")
+    assert entry["seal_notes"] == []
+    assert predicate["runs_with_unanchored_evidence"] == [run_id]
+    assert any("unanchored" in line for line in predicate["does_not_prove"])
+    assert "Warning" in result.output and run_id in result.output
+
+    monkeypatch.setenv("NOVAFABRIC_EVIDENCE_TRUSTED_KEYS", str(trust))
+    trust.write_bytes(pub.read_bytes())
+    result = _handover(incident_id, key, out, bundle)
+    assert result.exit_code == 0, result.output
+    predicate = _statement(out)["predicate"]
+    assert predicate["bundles"][0]["signer_trust"] == "anchored"
+    assert predicate["runs_with_unanchored_evidence"] == []
+    assert "Warning" not in result.output
+
+    # A trust list that does not hold the signer, or cannot be used, refuses.
+    other = generate_keypair(tmp_path / "other")[1].read_bytes()
+    for content in (other, b"not a key"):
+        trust.write_bytes(content)
+        refused = tmp_path / "refused.json"
+        result = _handover(incident_id, key, refused, bundle)
+        assert result.exit_code == 1, result.output
+        assert not refused.exists()

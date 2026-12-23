@@ -130,3 +130,22 @@ def test_rail_content_is_left_out_and_a_secret_in_a_rail_name_is_redacted(
     assert b"CANARY" not in stored
     assert events_of(capsule)[0]["guardrail_name"].startswith("check ")
     assert {"guardrails.rail.input", "guardrails.rail.reason"} <= set(result.dropped_keys)
+
+
+def test_a_relay_target_name_is_redacted_before_it_is_bounded(tmp_path: Path) -> None:
+    """Cut first, a secret across the 256th character left a part no rule matches."""
+    key = "nemo_relay.start.data.target_name"
+    payload = export(
+        request_span(),
+        rail_span({"rail.stop": True, key: "x" * 240 + " " + SECRET}),
+        rail_span({"rail.stop": True, key: SECRET}, spanId="3" * 16),
+        rail_span({"rail.stop": True, key: "functions.delete_volume"}, spanId="4" * 16),
+    )
+
+    capsule, _ = capsule_of(payload, tmp_path)
+
+    text = (capsule / "guardrail_events.jsonl").read_text()
+    assert SECRET[:12] not in text
+    details = [json.loads(line)["details"] for line in text.splitlines()]
+    assert [d.get("target_name") for d in details] == [None, None, "functions.delete_volume"]
+    assert [d.get("target_name_withheld", False) for d in details] == [True, True, False]

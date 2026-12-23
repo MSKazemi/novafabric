@@ -291,9 +291,13 @@ def incident_handover_cmd(
     """Sign which Evidence Bundles belong to an incident, for a postmortem handover.
 
     Writes a DSSE envelope holding the incident record (without its title or history),
-    each bundle's SHA-256 and run ids, and the linked runs no bundle covers. It states
-    no cause and copies nothing out of a bundle. Every bundle must verify and hold a
-    linked run. The incident's status is not changed.
+    each bundle's SHA-256, run ids, signer and seal notes, and the linked runs no
+    bundle covers. It states no cause and copies none of a bundle's records. Every
+    bundle must verify and hold a linked run. The incident's status is not changed.
+
+    With an evidence trust list (NOVAFABRIC_EVIDENCE_TRUSTED_KEYS), a bundle signed
+    by any other key is refused. Without one, the handover marks each bundle
+    unanchored and the command warns.
 
     The recipient checks it with `nova verify-envelope`, compares each bundle's
     SHA-256 and runs `nova verify` on the bundle.
@@ -327,9 +331,18 @@ def incident_handover_cmd(
         typer.echo(f"Error: cannot write {output}: {reason}", err=True)
         raise typer.Exit(1) from exc
     typer.echo(f"Wrote signed handover to {output} (signer {signer.keyid})")
-    missing = json.loads(base64.b64decode(envelope["payload"]))["predicate"][
-        "runs_without_evidence"
-    ]
+    predicate = json.loads(base64.b64decode(envelope["payload"]))["predicate"]
+    missing = predicate["runs_without_evidence"]
     if missing:
         typer.echo(f"Linked runs with no bundle here: {', '.join(missing)}")
+    unanchored = predicate["runs_with_unanchored_evidence"]
+    if unanchored:
+        typer.echo(
+            "Warning: no evidence trust list, so nothing checked who signed the bundles. "
+            f"Runs with unanchored evidence only: {', '.join(unanchored)}",
+            err=True,
+        )
+    notes = sum(len(entry["seal_notes"]) for entry in predicate["bundles"])
+    if notes:
+        typer.echo(f"Warning: {notes} seal note(s) are recorded in the handover.", err=True)
     typer.echo("The signature does not show a cause, or that the record is true or complete.")

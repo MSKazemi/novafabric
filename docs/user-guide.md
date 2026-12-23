@@ -347,7 +347,9 @@ toolkit exports functions, workflows and tasks all as `CHAIN`, so ingest also re
 **NeMo Relay** *(experimental; recorded from `nemo-relay` 0.11.3 and 1.0.1, OpenTelemetry file
 sink)*. **Export the `openinference` projection** if refusals matter: it is the only one of the
 three whose guardrail spans ingest can read. A refusal there becomes a `blocked` record named
-after the guardrail, with the refused tool in `details.target_name`. What an import does not
+after the guardrail, with the refused tool in `details.target_name`. A target that is not
+shaped like a name (up to 256 letters, digits and `_.:/@+-`), or that matches a secret rule, is
+left out and the record says `details.target_name_withheld: true`. What an import does not
 show, and why:
 
 - **A tool that started and never ended** was in none of the three projections. Nothing else in

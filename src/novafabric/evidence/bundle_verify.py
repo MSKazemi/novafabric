@@ -239,6 +239,8 @@ def verify_bundle_signatures(
     subject_run_ids = _subject_run_ids(manifest)
     covered_copies = report.capsule_copies
     signed_runs: list[_SignedRun] = []
+    listed_paths: set[str] = set()
+    hashed: dict[str, Any] = {}
 
     for att in raw_attestations:
         if not isinstance(att, dict):
@@ -248,6 +250,11 @@ def verify_bundle_signatures(
         if not isinstance(path, str):
             report.errors.append(f"attestation path is not a string: {path!r:.60}")
             continue
+        if path in listed_paths:
+            # Refused before its subject is recomputed: that reads the whole capsule copy.
+            report.errors.append(f"attestation path is listed more than once: {path!r:.200}")
+            continue
+        listed_paths.add(path)
         sig = by_envelope.get(path)
         if sig is None:
             report.unsigned.append(path)
@@ -283,7 +290,7 @@ def verify_bundle_signatures(
         problem = (
             _subject_problem(statement, att, capsule_hashes)
             or _content_problem(
-                statement, names, read, chunks or (lambda n: (read(n),)), covered_copies
+                statement, names, read, chunks or (lambda n: (read(n),)), covered_copies, hashed
             )
             or _run_id_problem(statement, subject_run_ids)
             or _members_statement_problem(statement, path, sig, report)
@@ -534,6 +541,7 @@ def _content_problem(
     read: Callable[[str], bytes],
     chunks: Callable[[str], Iterable[bytes]],
     covered_copies: list[str],
+    hashed: dict[str, Any],
 ) -> str:
     """Why a signed subject does not match the bundle's own files; "" when it does.
 
@@ -543,6 +551,9 @@ def _content_problem(
     SHA-256 of its ``edges.jsonl``; a redaction statement's the ``chain_hash`` of the
     copy's ``redaction-proof.json``; an energy statement's the SHA-256 of its
     ``energy-receipts.jsonl``.
+
+    *hashed* keeps what was computed from the bundle's files, failures too, so the
+    same statement under many paths does not read them again.
     """
     if not isinstance(statement, dict):
         return ""
@@ -558,8 +569,17 @@ def _content_problem(
             if not members:
                 return f"the bundle has no capsule copy under {prefix}"
             # One member at a time: the copy holds the run's outputs, of any size.
-            roots = roots_over_streams((n[len(prefix):], chunks(n)) for n in members)
-            if not digests & {_bare(root) for root in roots}:
+            roots = _once(
+                hashed,
+                prefix,
+                lambda: {
+                    _bare(root)
+                    for root in roots_over_streams(
+                        (n[len(prefix):], chunks(n)) for n in members
+                    )
+                },
+            )
+            if not digests & roots:
                 return f"the capsule copy under {prefix} does not hash to the signed subject"
             covered_copies.append(prefix)
         elif predicate_type == PREDICATE_LINEAGE:
@@ -568,24 +588,41 @@ def _content_problem(
             present = [c for c in candidates if c in names]
             if len(present) != 1:
                 return f"expected one lineage edges.jsonl for this run, found {len(present)}"
-            if _chunks_digest(chunks(present[0])) not in digests:
+            if _once(hashed, present[0], lambda: _chunks_digest(chunks(present[0]))) not in digests:
                 return f"{present[0]} does not hash to the signed subject"
         elif predicate_type == PREDICATE_REDACTION:
             proof = _copied_file(statement, "redaction-proof.json", names)
             if proof is None:
                 return "the capsule copy has no redaction-proof.json"
-            recorded = json.loads(read(proof))
-            if not isinstance(recorded, dict) or _bare(recorded.get("chain_hash")) not in digests:
+            chain_hash = _once(hashed, proof, lambda: _chain_hash(read(proof)))
+            if chain_hash not in digests:
                 return f"the chain_hash in {proof} is not the signed subject"
         elif predicate_type == PREDICATE_ENERGY:
             receipts = _copied_file(statement, "energy-receipts.jsonl", names)
             if receipts is None:
                 return "the capsule copy has no energy-receipts.jsonl"
-            if _chunks_digest(chunks(receipts)) not in digests:
+            if _once(hashed, receipts, lambda: _chunks_digest(chunks(receipts))) not in digests:
                 return f"{receipts} does not hash to the signed subject"
     except (KeyError, ValueError, OSError, RecursionError) as exc:
         return f"cannot read the signed content ({type(exc).__name__}: {exc})"
     return ""
+
+
+def _once(hashed: dict[str, Any], key: str, compute: Callable[[], Any]) -> Any:
+    """``compute()`` for *key* the first time, the same result or error after."""
+    if key not in hashed:
+        try:
+            hashed[key] = compute()
+        except (KeyError, ValueError, OSError, RecursionError) as exc:
+            hashed[key] = exc
+    if isinstance(hashed[key], Exception):
+        raise hashed[key]
+    return hashed[key]
+
+
+def _chain_hash(proof: bytes) -> str | None:
+    recorded = json.loads(proof)
+    return _bare(recorded.get("chain_hash")) if isinstance(recorded, dict) else None
 
 
 def _chunks_digest(chunks: Iterable[bytes]) -> str:
@@ -937,9 +974,17 @@ def _check_member_offsets(zf: zipfile.ZipFile) -> None:
             )
 
 
-def _check_declared_size(
+def check_declared_size(
     zf: zipfile.ZipFile, max_uncompressed_bytes: int | None, max_members: int | None
 ) -> None:
+    """Refuse on what the ZIP index declares, inflating nothing.
+
+    :func:`verify_bundle_archive` does this itself. A caller that reads any member
+    before calling it must call this first.
+
+    Raises:
+        BundleTooLargeError: too many members or declared bytes.
+    """
     infos = zf.infolist()
     if max_members is not None and len(infos) > max_members:
         raise BundleTooLargeError(f"the archive has {len(infos)} members (limit {max_members})")
@@ -1057,7 +1102,7 @@ def verify_bundle_archive(
             declared member sizes) or *max_members*, or ``manifest.json`` exceeds
             :data:`MAX_MANIFEST_BYTES`.
     """
-    _check_declared_size(zf, max_uncompressed_bytes, max_members)
+    check_declared_size(zf, max_uncompressed_bytes, max_members)
     manifest = read_bundle_manifest(zf)  # first: it refuses offsets nothing may seek to
     container_problems = layout_problems(zf)
     listed = zf.namelist()

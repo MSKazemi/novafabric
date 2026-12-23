@@ -44,6 +44,7 @@ from typer.testing import CliRunner, Result
 
 from novafabric.capture.orchestrator import CaptureOrchestrator
 from novafabric.cli.main import app
+from novafabric.evidence import bundle_verify
 from novafabric.evidence.bundle import (
     MEMBERS_ENVELOPE,
     MEMBERS_STATEMENT_FILES,
@@ -620,3 +621,35 @@ def test_cli_reports_an_edited_capsule_file(exported: Exported, tmp_path: Path) 
                      "--public-key", str(exported.public_key))
     _assert_clean_failure(result)
     assert "does not hash to the signed subject" in result.output
+
+
+def test_a_repeated_attestation_is_refused_and_the_capsule_hashed_once(
+    exported: Exported, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hashed: list[int] = []
+    real = bundle_verify.roots_over_streams
+
+    def counted(streams: Any) -> Any:
+        hashed.append(1)
+        return real(streams)
+
+    monkeypatch.setattr(bundle_verify, "roots_over_streams", counted)
+    files, manifest = exported.copy()
+    attestation = next(a for a in manifest["attestations"] if a["path"] == RUN_ATT)
+    signature = next(s for s in manifest["signatures"] if s["envelope_path"] == RUN_ATT)
+    # The same path twice, and the same signed statement under a second name.
+    files["attestations/copy.intoto.json"] = files[RUN_ATT]
+    manifest["attestations"] += [
+        dict(attestation),
+        {**attestation, "path": "attestations/copy.intoto.json"},
+    ]
+    manifest["signatures"] += [
+        {**signature, "envelope_path": "attestations/copy.intoto.json"}
+    ]
+    _repair(files, manifest)
+
+    report = _check(files, manifest)
+
+    assert not report.ok
+    assert any("listed more than once" in e for e in report.errors), report.errors
+    assert len(hashed) == 1

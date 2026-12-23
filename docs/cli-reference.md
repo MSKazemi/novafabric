@@ -5065,10 +5065,23 @@ nova incident handover inc-0123abcd4567 --bundle evidence.zip \
 
 The output is a DSSE envelope holding an in-toto Statement
 (`https://novafabric.io/incident-handover/v0`): the record's id, classification, severity,
-status, times and run ids, marked `operator_asserted`; each bundle's file name, SHA-256 and
-run ids; `runs_without_evidence`; `cause: not_stated`; and `does_not_prove`. The title and
-history of the record are left out, and nothing is copied out of a bundle. The classification
-and run ids are signed as typed, and are not scanned for secrets.
+status, times and run ids, marked `operator_asserted`; each bundle's file name, SHA-256,
+run ids, `signer_trust`, `signer_fingerprints` and `seal_notes`; `runs_without_evidence`;
+`runs_with_unanchored_evidence`; `cause: not_stated`; and `does_not_prove`. The title and
+history of the record are left out, and none of a bundle's records are copied. The
+classification and run ids are signed as typed, and are not scanned for secrets.
+
+A bundle carries the key that checks its own signature, so verifying it does not show who
+signed it. The command applies the evidence trust list `nova serve` uses
+(`NOVAFABRIC_EVIDENCE_TRUSTED_KEYS`, else `$NOVAFABRIC_HOME/evidence-trusted-keys.pem`):
+
+- With a list, a bundle signed by any other key is refused, and `signer_trust` is `anchored`.
+  A list that is named but missing, or cannot be read as keys, is refused too.
+- Without one, the handover is written with `signer_trust: unanchored`, its runs are listed
+  in `runs_with_unanchored_evidence`, and the command warns.
+
+`seal_notes` holds what a bundle's signed run statements say their capsule's seal did not
+cover. The command warns when there are any.
 
 `--bundle` can be repeated. A bundle that does not verify, or holds no run the incident
 names, is refused (exit 1, nothing written), as are an unknown incident, an unusable key and

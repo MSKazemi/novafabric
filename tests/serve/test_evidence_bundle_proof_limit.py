@@ -16,8 +16,11 @@ pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from novafabric.capture.orchestrator import CaptureOrchestrator  # noqa: E402
+from novafabric.diff._engine import ReadLimits  # noqa: E402
 from novafabric.evidence.bundle import EvidenceBundleBuilder  # noqa: E402
+from novafabric.evidence.bundle_verify import BundleTooLargeError  # noqa: E402
 from novafabric.evidence.signing import LocalSigner, generate_keypair  # noqa: E402
+from novafabric.serve import evidence_verify  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
 
 TOKEN = "bundle-proof-token-0123456789abcdefABCDEF"
@@ -133,3 +136,23 @@ def test_verify_refuses_a_bundle_whose_capture_record_is_over_the_limit_unread(
     assert response.status_code == 413, response.text
     assert member in response.json()["detail"]
     assert read_bytes["total"] == 0
+
+
+def test_the_declared_size_is_checked_before_any_proof_is_inflated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, proof_bytes: dict[str, int]
+) -> None:
+    """MCP ``verify_bundle`` and the dashboard share this path."""
+    archive = tmp_path / "big.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("manifest.json", "{}")
+        zf.writestr(MEMBER, json.dumps({"pad": "x" * 10_000}))
+    monkeypatch.setattr(evidence_verify, "MAX_VERIFY_UNCOMPRESSED_BYTES", 1_000)
+
+    with archive.open("rb") as handle, pytest.raises(BundleTooLargeError):
+        evidence_verify.verify_bundle_handle(
+            handle,
+            trusted_public_pems=[],
+            tsa_chain_check=lambda _token, _data: None,
+            proof_limits=ReadLimits(1_000_000, 1_000_000, 1_000_000, 100, 100),
+        )
+    assert proof_bytes["total"] == 0
