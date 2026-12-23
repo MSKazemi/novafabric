@@ -37,7 +37,8 @@ _HEX = "0123456789abcdef"
 
 
 def test_pack_version_records_the_guard_change() -> None:
-    assert PACK_VERSION >= "0.5.0"
+    # Compared as numbers: as text, "0.10.0" sorts before "0.5.0".
+    assert tuple(int(part) for part in PACK_VERSION.split(".")) >= (0, 5, 0)
 
 
 @pytest.mark.parametrize(

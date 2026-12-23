@@ -265,7 +265,9 @@ _URL_USERINFO_RE = re.compile(r"(://[^/\s:@]*:)[^\s/?#]+@")
 #: Ruleset v10 — a token alone as http(s) userinfo: 20+ characters mixing letters
 #: and digits, so a plain user name (``git@``, ``alice@``) stays.
 _URL_TOKEN_RE = re.compile(
-    r"(?i)(\bhttps?://|\+https?://)"
+    # No word boundary before the scheme: in escaped log text the URL follows a
+    # letter (``\nhttps://``), and the capsule scanner catches it there.
+    r"(?i)(https?://)"
     r"(?=[a-z_\-]{0,511}[0-9])(?=[0-9_\-]{0,511}[a-z])[a-z0-9_\-]{20,512}@"
 )
 
