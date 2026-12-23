@@ -65,10 +65,12 @@ def _text(value: Any) -> str | None:
 
 
 def _model_placeholder(ev: dict[str, Any]) -> dict[str, Any]:
-    """A model call that ran live. Only what the replay observed: which provider
-    and surface -- never a request, a response, a timing or a status (the replay
-    did not see how it ended). Valid under the schemas' placeholder branch."""
-    extensions: dict[str, Any] = {RECORD_ROLE_EXT: ROLE_LOGICAL, PLACEHOLDER_EXT: "live"}
+    """A model call the replay let through. Only what it observed: which provider
+    and surface -- never a request, a response or a timing. A live call has no status
+    (the replay did not see how it ended); one the sandbox blocked is ``refused`` and
+    ``denied``. Valid under the schemas' placeholder branch."""
+    kind = "refused" if ev.get("blocked") else "live"
+    extensions: dict[str, Any] = {RECORD_ROLE_EXT: ROLE_LOGICAL, PLACEHOLDER_EXT: kind}
     surface = _text(ev.get("surface"))
     if surface is not None:
         extensions[REPLAY_SURFACE_EXT] = surface
@@ -80,6 +82,8 @@ def _model_placeholder(ev: dict[str, Any]) -> dict[str, Any]:
     provider = _text(ev.get("system")) or _text(ev.get("provider"))
     if provider is not None:
         record["gen_ai.system"] = provider
+    if kind != "live":
+        record["status"] = "denied"
     record["extensions"] = extensions
     return record
 

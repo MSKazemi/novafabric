@@ -71,6 +71,14 @@ report-only scoring no longer flips; and the report-only assertion that pinned H
 by one that pins the engine's agreement with the oracle. Items 1-5 and the expected results
 above are unchanged.
 
+## Amendment: a strict replay no longer sends the call
+
+A mocked replay now refuses a model request the capsule holds no answer for before it is
+sent. Items 1-5 are measured with `--permissive`, which sends it, and hold unchanged (the
+report's `status` is then `success`, with the `unrecorded_model_call` divergence listed). A
+strict replay of the same workload is a second control: the transport log is empty, the
+workload fails, and the report says `failure` with `model_calls_live` 0.
+
 ## What would falsify this
 
 Verdict `faithful` or `unmeasured` (the harness cannot see an extra call: a harness

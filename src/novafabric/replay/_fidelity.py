@@ -190,6 +190,7 @@ MAX_LISTED_FILE_DIFFERENCES = 50
 #: have reached anything.
 LIVE_COUNTERS: tuple[str, ...] = (
     "model_calls_live",
+    "model_calls_blocked",  # not live, but not answered from the capsule either
     "tool_calls_live",
     "network_connections_live",
     "model_calls_not_servable",
@@ -1033,7 +1034,8 @@ def model_sequences(
                 _model_entry(queue, index, records[index] if 0 <= index < len(records) else None)
             )
         elif kind == "model_live":
-            replayed.append(f"live:{ev.get('surface') or ev.get('provider')}")
+            how = "blocked" if ev.get("blocked") else "live"
+            replayed.append(f"{how}:{ev.get('surface') or ev.get('provider')}")
     return recorded, replayed
 
 

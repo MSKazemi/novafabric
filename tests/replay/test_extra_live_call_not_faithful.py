@@ -5,7 +5,8 @@ capsule at replay) and then one more ``POST`` to the same model host, below the 
 through the client's ``httpx.MockTransport``, and discards the answer. Nothing opens a
 socket, so ``unserved_network`` cannot see it, and the outcome is exactly the recorded
 one. Before this rule the replay read ``status: success``, ``model_calls_live: 0`` and
-``fidelity.verdict: faithful``.
+``fidelity.verdict: faithful``. A strict replay now refuses that call before it is sent;
+``--permissive`` sends it and reports it.
 
 The oracle that the extra call ran is the workload's own log, written through libc so
 the replay's file observer never sees it (it is the test's instrument, not an effect of
@@ -44,6 +45,7 @@ httpx = pytest.importorskip("httpx")
 from novafabric.replay._client_transport import handled_upstream  # noqa: E402
 from novafabric.replay._contract import ReplayEventLog, read_events, summarize  # noqa: E402
 from novafabric.replay._dispatcher import MockModelDispatcher  # noqa: E402
+from novafabric.replay._errors import ReplayDivergenceError  # noqa: E402
 from novafabric.replay._unrecorded_model_call import (  # noqa: E402
     UNRECORDED_MODEL_CALL,
     UNRECORDED_MODEL_SURFACE,
@@ -192,51 +194,48 @@ def test_the_same_capsule_without_the_extra_call_is_faithful(
     assert doc["model_calls_mocked"] == 2
 
 
-def test_an_extra_live_call_after_every_recorded_call_is_served_is_not_faithful(
+def test_an_extra_call_after_every_recorded_call_is_served_is_refused(
     env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     capsule = _capture(env, monkeypatch)
     monkeypatch.setenv("XL_EXTRA", "post")
     result, doc = _replay(env, monkeypatch, capsule, "replay-extra")
 
-    # the oracle: exactly one request went out, the extra one; the recorded calls were served
-    assert _hits(env) == ["replay-extra POST /v1/chat/completions extra"]
+    # the oracle: the recorded calls were served and the extra one was not sent
+    assert _hits(env) == []
     assert doc["model_calls_mocked"] == 2
     contract = doc["replay_contract"]
     assert contract["model_calls_unconsumed"] == 0
-    # the engine now agrees with the oracle
-    assert contract["model_calls_live"] == 1
+    assert contract["model_calls_live"] == 0
     assert _kinds(doc) == [UNRECORDED_MODEL_CALL]
     assert "model.invalid:80" in contract["divergences"][0]["message"]
     assert doc["status"] == "failure"
     assert result.exit_code == 1, result.output
     fidelity = doc["fidelity"]
     assert fidelity["verdict"] != "faithful", fidelity
-    live = [c for c in fidelity["checks"] if c["name"] == "live_calls"]
-    assert live and live[0]["equal"] is False, fidelity["checks"]
 
 
-def test_require_faithful_exits_4_on_an_extra_live_call(
+def test_require_faithful_exits_4_on_a_refused_extra_call(
     env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     capsule = _capture(env, monkeypatch)
     monkeypatch.setenv("XL_EXTRA", "post")
     result, doc = _replay(env, monkeypatch, capsule, "replay-gate", "--require-faithful")
-    assert _hits(env) == ["replay-gate POST /v1/chat/completions extra"]
+    assert _hits(env) == []
     assert doc["fidelity"]["verdict"] != "faithful"
     assert result.exit_code == 4, result.output
     assert "--require-faithful" in result.output
 
 
-def test_an_extra_streamed_call_is_counted_the_same_way(
+def test_an_extra_streamed_call_is_refused_the_same_way(
     env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     capsule = _capture(env, monkeypatch)
     monkeypatch.setenv("XL_EXTRA", "stream")
     result, doc = _replay(env, monkeypatch, capsule, "replay-stream")
-    assert _hits(env) == ["replay-stream POST /v1/chat/completions extra"]
+    assert _hits(env) == []
     assert doc["model_calls_mocked"] == 2
-    assert doc["replay_contract"]["model_calls_live"] == 1
+    assert doc["replay_contract"]["model_calls_live"] == 0
     assert _kinds(doc) == [UNRECORDED_MODEL_CALL]
     assert doc["fidelity"]["verdict"] != "faithful"
     assert result.exit_code == 1, result.output
@@ -250,7 +249,7 @@ def test_an_extra_call_whose_log_line_was_lost_is_not_faithful(
     monkeypatch.setenv("XL_EXTRA", "post")
     monkeypatch.setenv("XL_FULL_LOG", "1")
     result, doc = _replay(env, monkeypatch, capsule, "replay-full-log")
-    assert _hits(env) == ["replay-full-log POST /v1/chat/completions extra"]
+    assert _hits(env) == []  # refused whether or not the log takes the line
     assert "event_log_incomplete" in _kinds(doc)
     assert doc["fidelity"]["verdict"] != "faithful"
     assert result.exit_code == 1, result.output
@@ -270,7 +269,7 @@ def test_a_run_whose_last_log_lines_were_lost_is_not_faithful(
     assert result.exit_code == 1, result.output
 
 
-def test_permissive_counts_the_extra_call_without_a_divergence_and_is_not_faithful(
+def test_permissive_sends_the_extra_call_and_reports_it(
     env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     capsule = _capture(env, monkeypatch)
@@ -280,7 +279,8 @@ def test_permissive_counts_the_extra_call_without_a_divergence_and_is_not_faithf
     )
     assert _hits(env) == ["replay-permissive POST /v1/chat/completions extra"]
     assert doc["replay_contract"]["model_calls_live"] == 1
-    assert UNRECORDED_MODEL_CALL not in _kinds(doc)
+    assert _kinds(doc) == [UNRECORDED_MODEL_CALL]  # reported, never a failure
+    assert doc["status"] == "success"
     assert doc["fidelity"]["verdict"] != "faithful"
     assert result.exit_code == 4, result.output
 
@@ -329,26 +329,24 @@ def _events(log: Path, kind: str) -> list[dict[str, Any]]:
     return [e for e in read_events(log) if e.get("event") == kind]
 
 
-def test_strict_counts_and_diverges_but_never_refuses_the_request(tmp_path: Path) -> None:
+def test_strict_refuses_the_request_and_diverges(tmp_path: Path) -> None:
     log, seen = tmp_path / "events.jsonl", _Seen()
     records = [_openai_record()]
     with _installed(records, log), httpx.Client(transport=httpx.MockTransport(seen)) as c:
-        response = c.post(f"{HOST}/v1/chat/completions", json={"messages": []})
-    assert response.status_code == 200  # the workload is not changed by the check
-    assert seen.requests == [f"POST {HOST}/v1/chat/completions"]
-    (live,) = _events(log, "model_live")
-    assert live["unrecorded"] is True and live["surface"] == UNRECORDED_MODEL_SURFACE
-    assert live["host"] == "model.invalid:80" and live["system"] == "openai"
+        with pytest.raises(ReplayDivergenceError, match="refused"):
+            c.post(f"{HOST}/v1/chat/completions", json={"messages": []})
+    assert seen.requests == []  # nothing was sent
+    assert _events(log, "model_live") == []
     (divergence,) = _events(log, "divergence")
     assert divergence["kind"] == UNRECORDED_MODEL_CALL
     report = summarize(records, [], read_events(log), divergence_policy="fail",
                        substitute_tools=True)
-    assert report.model_calls_live == 1
+    assert report.model_calls_live == 0
     assert report.model_calls_unmatched == 0  # it is not a recorded call gone wrong
     assert UNRECORDED_MODEL_CALL in [d["kind"] for d in report.divergences]
 
 
-def test_an_async_extra_call_is_counted_the_same_way(tmp_path: Path) -> None:
+def test_an_async_extra_call_is_refused_the_same_way(tmp_path: Path) -> None:
     log = tmp_path / "events.jsonl"
 
     async def handler(request: Any) -> Any:
@@ -359,27 +357,31 @@ def test_an_async_extra_call_is_counted_the_same_way(tmp_path: Path) -> None:
             await client.post(f"{HOST}/v1/responses", json={"input": "x"})
 
     with _installed([_openai_record()], log):
-        asyncio.run(send())
-    assert len(_events(log, "model_live")) == 1
+        with pytest.raises(ReplayDivergenceError, match="refused"):
+            asyncio.run(send())
+    assert _events(log, "model_live") == []
     assert len(_events(log, "divergence")) == 1
 
 
-def test_permissive_counts_it_and_adds_no_divergence(tmp_path: Path) -> None:
+def test_permissive_sends_it_counts_it_and_reports_it(tmp_path: Path) -> None:
     log = tmp_path / "events.jsonl"
     with _installed([_openai_record()], log, policy="warn"), httpx.Client(
         transport=httpx.MockTransport(_Seen())
     ) as client:
         client.post(f"{HOST}/v1/chat/completions", json={})
-    assert len(_events(log, "model_live")) == 1
-    assert _events(log, "divergence") == []
+    (live,) = _events(log, "model_live")
+    assert live["unrecorded"] is True and live["surface"] == UNRECORDED_MODEL_SURFACE
+    assert live["host"] == "model.invalid:80" and live["system"] == "openai"
+    (divergence,) = _events(log, "divergence")
+    assert divergence["policy"] == "warn"
 
 
 @pytest.mark.parametrize(
     ("method", "url"),
     [
         ("GET", f"{HOST}/v1/models"),  # runs no model
-        ("POST", "http://other.invalid/v1/chat/completions"),  # a host the capsule never named
-        ("POST", "http://model.invalid:8080/v1/chat/completions"),  # another port
+        ("POST", "http://other.invalid/v1/files"),  # a host the capsule never named
+        ("POST", "http://model.invalid:8080/v1/files"),  # another port
     ],
 )
 def test_a_request_that_is_not_a_model_call_to_a_recorded_host_is_not_counted(
@@ -397,7 +399,7 @@ def test_a_request_that_is_not_a_model_call_to_a_recorded_host_is_not_counted(
 def test_a_metadata_request_to_a_recorded_ollama_host_is_not_counted(tmp_path: Path) -> None:
     log = tmp_path / "events.jsonl"
     records = [_openai_record(f"{OLLAMA}/api/chat", system="ollama")]
-    with _installed(records, log), httpx.Client(transport=httpx.MockTransport(_Seen())) as c:
+    with _installed(records, log, policy="warn"), httpx.Client(transport=httpx.MockTransport(_Seen())) as c:
         c.post(f"{OLLAMA}/api/show", json={"model": "m"})
         assert _events(log, "model_live") == []
         c.post(f"{OLLAMA}/api/embed", json={"model": "m", "input": "x"})  # runs a model
@@ -418,7 +420,7 @@ def test_a_capsule_whose_records_name_no_endpoint_counts_nothing(tmp_path: Path)
     with _installed([_openai_record(endpoint="")], log), httpx.Client(
         transport=httpx.MockTransport(_Seen())
     ) as client:
-        client.post(f"{HOST}/v1/chat/completions", json={})
+        client.post(f"{HOST}/v1/files", json={})
     assert _events(log, "model_live") == []
 
 
@@ -428,12 +430,12 @@ def test_a_registry_host_of_a_recorded_provider_is_counted_without_an_endpoint(
     """The Anthropic hook records no endpoint; the URL registry names the provider's host."""
     log = tmp_path / "events.jsonl"
     records = [_openai_record(endpoint="", system="anthropic")]
-    with _installed(records, log), httpx.Client(
+    with _installed(records, log, policy="warn"), httpx.Client(
         transport=httpx.MockTransport(_Seen())
     ) as client:
         client.post("https://api.anthropic.com/v1/messages", json={})
         # a registry host of a provider the capsule recorded no call for: not this rule's
-        client.post("https://api.openai.com/v1/chat/completions", json={})
+        client.post("https://api.openai.com/v1/files", json={})
     (live,) = _events(log, "model_live")
     assert live["system"] == "anthropic" and live["host"] == "api.anthropic.com:443"
     assert len(_events(log, "divergence")) == 1
@@ -448,7 +450,7 @@ def test_a_registry_host_of_a_recorded_provider_is_counted_without_an_endpoint(
 )
 def test_the_recorded_host_in_another_spelling_is_still_counted(tmp_path: Path, url: str) -> None:
     log = tmp_path / "events.jsonl"
-    with _installed([_openai_record()], log), httpx.Client(
+    with _installed([_openai_record()], log, policy="warn"), httpx.Client(
         transport=httpx.MockTransport(_Seen())
     ) as client:
         client.post(url, json={})
@@ -466,7 +468,7 @@ def test_an_idn_host_is_compared_in_punycode_on_both_sides(
     tmp_path: Path, recorded: str, requested: str
 ) -> None:
     log = tmp_path / "events.jsonl"
-    with _installed([_openai_record(endpoint=recorded)], log), httpx.Client(
+    with _installed([_openai_record(endpoint=recorded)], log, policy="warn"), httpx.Client(
         transport=httpx.MockTransport(_Seen())
     ) as client:
         client.post(requested, json={})
@@ -477,11 +479,11 @@ def test_an_idn_host_is_compared_in_punycode_on_both_sides(
 @pytest.mark.parametrize(
     "url",
     [
-        "https://api.anthropic.com.proxy.example/v1/messages",  # look-alike host
+        "https://api.anthropic.com.proxy.example/v1/files",  # look-alike host
         "https://hooks.example/relay?u=api.anthropic.com",  # the host only in the query
-        "https://hooks.example/api.anthropic.com/v1/messages",  # the host only in the path
-        "https://user@hooks.example/v1/messages#api.anthropic.com",
-        "https://api.anthropic.com:8443/v1/messages",  # another port
+        "https://hooks.example/api.anthropic.com/v1/files",  # the host only in the path
+        "https://user@hooks.example/v1/files#api.anthropic.com",
+        "https://api.anthropic.com:8443/v1/files",  # another port
     ],
 )
 def test_a_registry_host_must_be_the_request_host_not_a_substring(
@@ -506,7 +508,7 @@ def test_a_registry_host_must_be_the_request_host_not_a_substring(
 def test_a_registry_host_in_another_spelling_is_counted(tmp_path: Path, url: str) -> None:
     log = tmp_path / "events.jsonl"
     records = [_openai_record(endpoint="", system="anthropic")]
-    with _installed(records, log), httpx.Client(transport=httpx.MockTransport(_Seen())) as c:
+    with _installed(records, log, policy="warn"), httpx.Client(transport=httpx.MockTransport(_Seen())) as c:
         c.post(url, json={})
     assert len(_events(log, "model_live")) == 1
 
@@ -575,7 +577,7 @@ def test_redirects_are_judged_hop_by_hop(tmp_path: Path) -> None:
             return httpx.Response(307, headers={"location": "http://relay.example/done"})
         return httpx.Response(200, json={"ok": True})
 
-    with _installed([_openai_record()], log), httpx.Client(
+    with _installed([_openai_record()], log, policy="warn"), httpx.Client(
         transport=httpx.MockTransport(handler), follow_redirects=True
     ) as client:
         client.post("http://relay.example/start", json={})
@@ -634,16 +636,17 @@ def test_recorded_model_systems_leaves_out_unknown_and_non_records() -> None:
     assert recorded_model_systems(records) == frozenset({"anthropic"})
 
 
-def test_the_divergence_exists_only_under_the_strict_policy() -> None:
-    assert unrecorded_model_call_divergence(
-        divergence_policy="warn", host="h:1", method="post"
-    ) is None
-    divergence = unrecorded_model_call_divergence(
+def test_the_divergence_says_whether_the_request_was_sent() -> None:
+    refused = unrecorded_model_call_divergence(
         divergence_policy="fail", host="h:1", method="post"
     )
-    assert divergence is not None
-    assert divergence["kind"] == UNRECORDED_MODEL_CALL and divergence["host"] == "h:1"
-    assert divergence["message"].startswith("a POST request to h:1")
+    assert refused["kind"] == UNRECORDED_MODEL_CALL and refused["host"] == "h:1"
+    assert refused["message"].startswith("a POST request to h:1")
+    assert "not sent" in refused["message"]
+    sent = unrecorded_model_call_divergence(
+        divergence_policy="warn", host="h:1", method="post", path="/messages"
+    )
+    assert "sent live (--permissive)" in sent["message"] and "(/messages)" in sent["message"]
 
 
 # ── Anthropic Messages (stand-in SDK) ────────────────────────────────────────
@@ -773,7 +776,7 @@ def test_the_anthropic_capsule_without_the_extra_request_is_faithful(
     assert doc["replay_contract"]["model_calls_live"] == 0
 
 
-def test_an_extra_anthropic_request_below_the_sdk_over_httpx_is_not_faithful(
+def test_an_extra_anthropic_request_below_the_sdk_over_httpx_is_refused(
     anthropic_env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The capsule names no Anthropic host, so the URL registry names it: a POST the
@@ -783,11 +786,11 @@ def test_an_extra_anthropic_request_below_the_sdk_over_httpx_is_not_faithful(
     result, doc = _replay(
         anthropic_env, monkeypatch, capsule, "replay-httpx", "--require-faithful"
     )
-    assert _hits(anthropic_env) == ["replay-httpx httpx POST api.anthropic.com/v1/messages"]
+    assert _hits(anthropic_env) == []
     assert doc["model_calls_mocked"] == 2
     contract = doc["replay_contract"]
     assert contract["model_calls_unconsumed"] == 0
-    assert contract["model_calls_live"] == 1
+    assert contract["model_calls_live"] == 0
     assert _kinds(doc) == [UNRECORDED_MODEL_CALL]
     assert doc["status"] == "failure"
     assert doc["fidelity"]["verdict"] != "faithful"

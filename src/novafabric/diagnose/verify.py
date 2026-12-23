@@ -13,8 +13,10 @@ The verdict is **evidence-based, never guessed**:
 * ``REFUTED``      — the re-execution still failed after the intervention.
 * ``INCONCLUSIVE`` — the flip is not measurable: no hypothesis, the original run
   did not fail, the hypothesis class is not auto-mappable, the capsule has no
-  re-executable command, or the replay aborted/errored. The reason is always
-  recorded on the verification record.
+  re-executable command, the replay aborted/errored, the re-run cannot carry a
+  verdict (a model call refused or sent live, a network connection, a process
+  not observed), or it succeeded but its capsule could not be masked. The reason
+  is always recorded on the verification record.
 
 Deterministic auto-mappable subset (this slice): **model-call hypotheses only**.
 The corrective edit clears the error signal at the implicated model call via a
@@ -159,6 +161,36 @@ def synthesize_intervention_payload(
     )
 
 
+def _unfit_for_a_verdict(meta: dict[str, Any]) -> str | None:
+    """Why the re-run of an intervention replay proves nothing either way, or ``None``."""
+    if meta.get("model_calls_live"):
+        return (
+            f"the re-execution made {meta['model_calls_live']} live model call(s), so its "
+            "outcome is not an effect of the substitution alone"
+        )
+    if meta.get("model_calls_refused"):
+        return (
+            f"{meta['model_calls_refused']} model call(s) with no recorded answer were "
+            "refused and not sent, so the re-execution did not run to a comparable outcome"
+        )
+    if meta.get("replay_observed") is not True:
+        return (
+            "the re-executed process was not observed in full by the replay dispatcher, "
+            "so live model calls cannot be ruled out"
+        )
+    if meta.get("network_connection_observed"):
+        return (
+            "the re-execution opened a live network connection (a tool or other code, not "
+            "a served model call), so its outcome is not an effect of the substitution alone"
+        )
+    if meta.get("child_process_unobserved"):
+        return (
+            "the re-execution started a child process whose network activity was not "
+            "observed, so a live connection cannot be ruled out"
+        )
+    return None
+
+
 def _verify_step(
     capsule_dir: Path,
     step: StepAttribution,
@@ -242,6 +274,19 @@ def _verify_step(
         return _inconclusive(
             "capsule has no re-executable command; the outcome flip is not "
             "measurable under mocked semantics",
+            intervention=intervention_meta,
+            counterfactual=counterfactual,
+            intervened=intervened,
+        )
+    # CONFIRMED and REFUTED both say what the workload did with replayed answers: neither
+    # holds when a model call was refused or sent live, something else may have reached a
+    # live service, or the process was not observed.
+    # Asked first: these disqualify the run itself, at any exit code, and a masking
+    # failure may since have replaced the refusal in ``result.error``.
+    unfit = _unfit_for_a_verdict(result.intervention or {})
+    if unfit is not None:
+        return _inconclusive(
+            unfit,
             intervention=intervention_meta,
             counterfactual=counterfactual,
             intervened=intervened,

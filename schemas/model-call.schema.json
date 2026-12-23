@@ -514,7 +514,7 @@
         "io.novafabric.replay_placeholder": {
           "type": "string",
           "enum": ["live", "refused", "unmatched"],
-          "description": "ADR-0321 (additive, optional). Only in a replay capsule (replay_mode set): this record is a placeholder for a call the mocked replay did not serve from the original capsule. 'live': it ran live (its outcome was not observed, so status is absent); 'refused': the replay refused it before it ran (status denied); 'unmatched': a strict replay stopped at it (status denied). The original run's record is never copied into a placeholder: it has no timing, request, arguments or result."
+          "description": "ADR-0321 (additive, optional). Only in a replay capsule (replay_mode set): this record is a placeholder for a call the mocked replay did not serve from the original capsule. 'live': it ran live (its outcome was not observed, so status is absent); 'refused': the replay refused it before it ran, or (--hermetic on the Landlock backend) the sandbox blocked it (status denied); 'unmatched': a strict replay stopped at it (status denied). The original run's record is never copied into a placeholder: it has no timing, request, arguments or result."
         },
         "io.novafabric.replay_surface": {
           "type": "string",

@@ -65,9 +65,11 @@ from novafabric.replay._errors import (
     ReplayContentWithheldError,
     ReplayOverrideUnenforceableError,
     ReplayUndeclaredToolError,
+    ReplayUnhookedLibraryError,
     ToolSurfaceNotServedError,
     UnknownReplayModeError,
 )
+from novafabric.replay._event_log_integrity import incomplete_divergence
 from novafabric.replay._fidelity import compute_fidelity, load_proof, recorded_file_signatures
 from novafabric.replay._fidelity import not_run as fidelity_not_run
 from novafabric.replay._flags import REPLAY_MODES, ReplayFlags
@@ -86,7 +88,14 @@ from novafabric.replay._hermetic import (
     server_env,
 )
 from novafabric.replay._launched_program import LaunchedProgram, launched_program_problem
-from novafabric.replay._policy import INSTALL_REQUIRED_ENV, TOOL_POLICY_ENV, PolicyEvaluator
+from novafabric.replay._policy import (
+    INSTALL_REQUIRED_ENV,
+    LIVE_MODEL_CALLS_ENV,
+    LIVE_MODEL_CALLS_REFUSE,
+    SENDS_BLOCKED_ENV,
+    TOOL_POLICY_ENV,
+    PolicyEvaluator,
+)
 from novafabric.replay._reach import Reach
 from novafabric.replay._replay_capsule import (
     REPLAY_CAPSULE_FILE,
@@ -119,6 +128,7 @@ from novafabric.replay._servability import (
     refused_surfaces,
     system_of,
 )
+from novafabric.replay._unrecorded_model_call import UNRECORDED_MODEL_CALL
 from novafabric.replay._workspace import (
     Workspace,
     WorkspaceError,
@@ -166,7 +176,8 @@ _MOCK_HOOK_LOADER = textwrap.dedent(f"""\
                 except OSError:
                     pass
             if (_os.environ.get("NOVAFABRIC_REPLAY_DIVERGENCE_POLICY") != "warn"
-                    or _os.environ.get("{INSTALL_REQUIRED_ENV}") == "1"):
+                    or _os.environ.get("{INSTALL_REQUIRED_ENV}") == "1"
+                    or _os.environ.get("{LIVE_MODEL_CALLS_ENV}") == "{LIVE_MODEL_CALLS_REFUSE}"):
                 _os._exit({REPLAY_DISPATCHER_UNAVAILABLE_EXIT})
         else:
             _nf_install()
@@ -182,6 +193,52 @@ _MOCK_HOOK_LOADER = textwrap.dedent(f"""\
 
 #: Name of the stdlib-only observer's copy in the replay site directory.
 _CHILD_OBSERVER_MODULE = "_nf_child_observer"
+
+
+#: Most distinct refused or sent model requests an intervention result describes.
+MAX_LISTED_MODEL_CALL_MESSAGES = 20
+
+
+def _account_live_calls(
+    meta: dict[str, Any], events: list[dict[str, Any]]
+) -> dict[str, Any] | None:
+    """Record on an intervention what its re-run did about model calls and the network,
+    and return the error of the first thing it refused. ``replay_observed`` is true only
+    for a complete event log with the launched process's observers installed and every
+    imported library hooked: otherwise a zero count says nothing. Under its ``warn``
+    policy only a refusal is reported with policy ``fail``.
+
+    The network facts are the ones a mocked replay reports (``summarize``), as yes/no:
+    a served model call opens no connection, so one that was seen came from a tool or
+    other code."""
+    refused = [
+        e for e in events if e.get("event") == "divergence" and e.get("policy") == "fail"
+    ]
+    unhooked = any(e.get("kind") == ReplayUnhookedLibraryError.kind for e in events)
+    meta["model_calls_live"] = sum(e.get("event") == "model_live" for e in events)
+    meta["model_calls_refused"] = sum(
+        e.get("kind") != ReplayUnhookedLibraryError.kind for e in refused
+    )
+    network = summarize([], [], events, divergence_policy="warn", substitute_tools=False)
+    meta["network_connection_observed"] = network.network_connections_live > 0
+    meta["child_process_unobserved"] = (
+        network.child_processes_unobserved > 0 or network.child_processes_capped
+    )
+    meta["replay_observed"] = (
+        network.root_reported
+        and incomplete_divergence(events) is None
+        and not unhooked
+    )
+    reported = refused + [
+        e for e in events
+        if e.get("event") == "divergence" and e.get("kind") == UNRECORDED_MODEL_CALL
+    ]
+    meta["model_call_messages"] = list(
+        dict.fromkeys(str(e.get("message", "")) for e in reported)
+    )[:MAX_LISTED_MODEL_CALL_MESSAGES]
+    if not refused:
+        return None
+    return {"type": "ReplayDivergence", "message": str(refused[0].get("message", ""))}
 
 
 def write_replay_site(site_dir: Path) -> None:
@@ -797,6 +854,7 @@ class ReplayEngine:
             return result
 
         exit_code: int | None = None
+        refusal: dict[str, Any] | None = None
         not_reexecuted = not_reexecutable_reason(manifest)
         if not_reexecuted is None:
             plan = require_reexecution_plan(manifest, "intervention")
@@ -804,6 +862,9 @@ class ReplayEngine:
                 plan.command, mutated_model_calls, plan=plan
             )
             status = "success" if exit_code == 0 else "failure"
+            refusal = _account_live_calls(intervention_meta, self._replay_events)
+            if refusal is not None:  # even if the workload caught it and exited 0
+                status, run_error = "failure", refusal
         else:
             # No re-executable command (an empty command, an otel-import or a
             # framework-adapter `@framework:name` label): never spawn it --
@@ -1484,7 +1545,7 @@ class ReplayEngine:
                     f"from the capsule ({describe_by_system(not_servable)}): "
                     "a call replay intercepts gets no recorded response "
                     "and does not reach the network; a call it does not intercept reaches "
-                    "its server; "
+                    "its server unless --hermetic blocks it; "
                     f"{describe_live_count(report.model_calls_live)}"
                 ),
                 "by_system": {k: dict(v) for k, v in not_servable.items()},
@@ -1632,9 +1693,9 @@ class ReplayEngine:
         The second element is ``None`` for an ordinary exit (the code says it
         all) and a populated error for a timeout or a launch failure, where the
         exit code alone would misdescribe what happened. The dispatchers' event
-        log is discarded; ``_run_replay_subprocess`` returns it.
+        log is kept in ``_replay_events``.
         """
-        code, error, _events, _outputs = self._run_replay_subprocess(
+        code, error, self._replay_events, _outputs = self._run_replay_subprocess(
             command, model_calls, tool_calls, divergence_policy=divergence_policy,
             plan=plan,
         )
@@ -1714,6 +1775,8 @@ class ReplayEngine:
             env["NOVAFABRIC_REPLAY_DIVERGENCE_POLICY"] = divergence_policy
             env["NOVAFABRIC_REPLAY_MODE"] = "mocked"
             env.pop(REQUEST_CHANGES_ENV, None)
+            env.pop(LIVE_MODEL_CALLS_ENV, None)  # only this replay's flags decide
+            env.pop(SENDS_BLOCKED_ENV, None)
             # ADR-0319: every Python process of the replayed tree
             # reports in to the same event log; the one started here is `root`.
             env[OBSERVE_ENV] = str(events_path)
@@ -1728,6 +1791,10 @@ class ReplayEngine:
             # changes what is sent on purpose.
             if flags.mode == "mocked" and not flags.allow_request_changes:
                 env[REQUEST_CHANGES_ENV] = REQUEST_CHANGES_FAIL
+            # An intervention tolerates divergences, but sends a model request with no
+            # recorded answer only under --permissive (mocked: the policy decides).
+            if flags.mode == "intervention" and not flags.permissive:
+                env[LIVE_MODEL_CALLS_ENV] = LIVE_MODEL_CALLS_REFUSE
             if flags.mode == "mocked" and flags.refuse_undeclared:
                 env[REFUSE_UNDECLARED_ENV] = "1"
             else:  # an inherited value never switches the refusal on
@@ -1758,6 +1825,8 @@ class ReplayEngine:
             trace: ConnectTrace | None = None
             if sandbox is not None:
                 env = sandbox.environment(env, Path(tmp))
+                if isinstance(sandbox, LandlockSandbox):
+                    env[SENDS_BLOCKED_ENV] = "1"
                 binds = writable or [Path(tmp)]
                 run_in = (spawn_cwd or Path.cwd()).resolve()
                 if sources:

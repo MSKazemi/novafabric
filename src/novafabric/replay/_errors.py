@@ -71,6 +71,21 @@ class ReplayWireRequestMismatchError(ReplayDivergenceError):
     kind = "wire_request_mismatch"
 
 
+class ReplayUnrecordedModelCallError(ReplayDivergenceError):
+    """A model request the capsule holds no answer for (``_unrecorded_model_call``).
+    Refused before it is sent; under ``--permissive`` it is reported and sent."""
+
+    kind = "unrecorded_model_call"
+
+
+class ReplayUnhookedLibraryError(ReplayDivergenceError):
+    """The workload imported an HTTP library that was not importable when the replay
+    installed its hooks, so nothing of it is intercepted. Its import is refused; under
+    ``--permissive`` it is reported and allowed. ``details`` carries ``library``."""
+
+    kind = "unhooked_library"
+
+
 class ReplayHubLookupUnservedError(ReplayDivergenceError):
     """A lookup of a model on the Hugging Face Hub (``GET https://huggingface.co/api/models/<id>``)
     in a replay of a capsule that recorded Hugging Face model calls. The capsule holds no
@@ -281,7 +296,7 @@ class ModelSurfaceNotServableError(Exception):
             f"{describe_content_withheld(content_withheld, total)}replayed, "
             f"{'they' if total != 1 else 'it'} would not be served from the capsule "
             "(a call replay intercepts gets no reply from it; one it does not "
-            "intercept reaches its server). A strict replay "
+            "intercept reaches its server unless --hermetic blocks it). A strict replay "
             f"refuses to start{', so nothing ran live' if content_withheld > 0 else ''}; "
             "pass --permissive to run it anyway and report "
             f"{'them' if total != 1 else 'it'} (ADR-0319)"

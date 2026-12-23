@@ -188,6 +188,11 @@
           "type": "integer",
           "minimum": 0
         },
+        "model_calls_blocked": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Model calls --permissive let through under a --hermetic sandbox that lets no send out (Landlock backend). Not in model_calls_live. Absent when zero."
+        },
         "model_calls_unconsumed": {
           "type": "integer",
           "minimum": 0

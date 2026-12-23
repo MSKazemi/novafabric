@@ -257,8 +257,8 @@ _PAGES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     ),
     "docs/glossary.md": (("no live call that replay can observe",), ()),
     "docs/concepts.md": (
-        ("records neither a live-call count nor a network count", "IPv4/IPv6"),
-        ("zero live tokens", "zero-token replay"),
+        ("records no network count", "IPv4/IPv6"),
+        ("zero live tokens", "zero-token replay", "records neither a live-call count"),
     ),
     "docs/architecture/explainer.html": (
         ("a model call that replay does not intercept still runs live",),

@@ -1175,6 +1175,8 @@ class ReplayContractReport:
     model_calls_mocked: int = 0
     model_calls_unmatched: int = 0
     model_calls_live: int = 0
+    #: Calls ``--permissive`` let through into a sandbox that lets no send out.
+    model_calls_blocked: int = 0
     model_calls_unconsumed: int = 0
     model_errors_replayed: int = 0
     tool_calls_recorded: int = 0
@@ -1409,6 +1411,8 @@ class ReplayContractReport:
                 out["side_requests_unserved_not_listed"] = (
                     len(self.side_requests_unserved) - MAX_LISTED_SIDE_REQUESTS
                 )
+        if self.model_calls_blocked:
+            out["model_calls_blocked"] = self.model_calls_blocked
         if self.network_connections_capped:
             out["network_connections_capped"] = True
         if self.network_observation_gaps:
@@ -1598,7 +1602,10 @@ def summarize(
                 report.model_errors_replayed += 1
             serving_pids.add(ev.get("pid"))
         elif kind == "model_live":
-            report.model_calls_live += 1
+            if ev.get("blocked"):
+                report.model_calls_blocked += 1
+            else:
+                report.model_calls_live += 1
             serving_pids.add(ev.get("pid"))
         elif kind == "model_covered":
             queue = str(ev.get("queue"))
