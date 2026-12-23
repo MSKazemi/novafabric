@@ -188,7 +188,7 @@ def test_an_unread_body_is_not_read_ahead_and_is_recorded_when_read(
 ) -> None:
     response = _post(base, "/model/qwen.qwen3-32b-v1%3A0/converse", preload_content=False)
     assert _records(tmp_path) == [], "recorded before the client read the body"
-    assert "read" in vars(response), "the response's read was not shadowed"
+    assert type(response).read is not urllib3.HTTPResponse.read, "reads are not copied"
     data = b"".join(response.stream(7))
     assert json.loads(data) == CONVERSE
     (record,) = _records(tmp_path)

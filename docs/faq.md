@@ -298,7 +298,11 @@ GitHub credentials. From pack 0.8.0, new in v0.111.0, it also masks the password
 `scheme://user:password@host` URL, such as a database connection string. Pack 0.9.0 adds PEM
 private keys, JWTs, bearer tokens, Slack, Google API, GitLab and Stripe live keys and
 `access_token` URL values, and recorded commands have the value after `--password`-style
-flags masked. That is why the project says *secret-scanned*, never
+flags masked. A recorded request URL (`endpoint`, the network event `url`) also has the
+value of a credential query parameter (`key`, `api_key`, `api-key`, `apikey`, `token`,
+`access_token`, `sig`, `signature`, `x-goog-api-key` and the AWS `x-amz-` credential,
+security token and signature) replaced with `[REDACTED:url-credential]`, whatever its shape
+(works today). That is why the project says *secret-scanned*, never
 *secret-free*. It does **not** detect:
 
 - passwords outside a URL or a recorded command's secret flag (`password=…` assignments,
