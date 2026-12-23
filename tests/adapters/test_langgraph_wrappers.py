@@ -1,5 +1,7 @@
 """LangGraph runs started through ``with_config`` / ``with_retry`` wrappers,
-``astream_log`` and ``transform`` — one capsule each, with the real outcome.
+``|`` and friends, ``add_node``, the v3 run object, ``astream_log`` and
+``transform`` — one capsule each, with the real outcome. A paused run is
+``partial`` / ``interrupted``.
 
 Runs against the real package and skips when it is absent.
 """
@@ -104,7 +106,136 @@ def test_retried_attempts_share_one_capsule(tmp_path: Path, failures: int, statu
     assert _statuses(tmp_path) == [status]
 
 
-def test_a_derived_runnable_still_composes(tmp_path: Path) -> None:
-    derived = _wrap(tmp_path).with_config({"tags": ["t"]})
-    assert (derived | (lambda state: state["x"])).invoke({"x": 0}) == 1
-    assert ((lambda x: {"x": x}) | derived).invoke(0) == {"x": 1}
+def _parent(node: Any, **compile_kwargs: Any) -> Any:
+    from langgraph.graph import START, StateGraph
+
+    builder = StateGraph(_State)
+    builder.add_node("sub", node)
+    builder.add_edge(START, "sub")
+    return builder.compile(**compile_kwargs)
+
+
+async def _av3(graph: Any) -> Any:
+    run = await graph.astream_events({"x": 0}, version="v3")
+    return await run.output()
+
+
+_COMPOSED = {
+    "pipe": lambda g: (g | (lambda state: state)).invoke({"x": 0}),
+    "rpipe": lambda g: ((lambda x: {"x": x}) | g).invoke(0),
+    "pipe_stream": lambda g: list((g | (lambda state: state)).stream({"x": 0})),
+    "pick": lambda g: g.pick("x").invoke({"x": 0}),
+    "assign": lambda g: g.assign(y=lambda state: 1).invoke({"x": 0}),
+    "map": lambda g: g.map().invoke([{"x": 0}, {"x": 0}]),
+    "as_tool": lambda g: g.as_tool().invoke({"x": 0}),
+    "stream_events_v3": lambda g: g.stream_events({"x": 0}, version="v3").output,
+    "astream_events_v3": lambda g: asyncio.run(_av3(g)),
+    "add_node": lambda g: _parent(g).invoke({"x": 0}),
+    "add_node_derived": lambda g: _parent(g.with_config(tags=["t"])).invoke({"x": 0}),
+    "add_node_retry": lambda g: _parent(_retry(g)).invoke({"x": 0}),
+}
+
+
+@pytest.mark.parametrize("how", sorted(_COMPOSED))
+@pytest.mark.parametrize(("failures", "status"), [(0, "success"), (9, "failure")])
+def test_composed_runs_are_captured_once(
+    tmp_path: Path, how: str, failures: int, status: str
+) -> None:
+    graph = _wrap(tmp_path, failures=failures)
+    if failures:
+        with pytest.raises(ValueError, match="node failed"):
+            _COMPOSED[how](graph)
+    else:
+        _COMPOSED[how](graph)
+    assert _statuses(tmp_path) == [status]
+
+
+def _pausing() -> Any:
+    from langgraph.graph import START, StateGraph
+    from langgraph.types import interrupt
+
+    builder = StateGraph(_State)
+    builder.add_node("ask", lambda state: {"x": interrupt("ok?")})
+    builder.add_edge(START, "ask")
+    return builder
+
+
+def _thread() -> dict:
+    return {"configurable": {"thread_id": "1"}}
+
+
+_PAUSED = {
+    "invoke": lambda g: g.invoke({"x": 0}, _thread()),
+    "invoke_v2": lambda g: g.invoke({"x": 0}, _thread(), version="v2"),
+    "custom_mode": lambda g: list(g.stream({"x": 0}, _thread(), stream_mode="custom")),
+    "break_at_the_pause": lambda g: next(
+        c for c in g.stream({"x": 0}, _thread()) if "__interrupt__" in c
+    ),
+    "astream_events": lambda g: asyncio.run(
+        _adrain(g.astream_events({"x": 0}, _thread(), version="v2"))
+    ),
+    "with_retry": lambda g: _retry(g).invoke({"x": 0}, _thread()),
+    "stream_events_v3": lambda g: g.stream_events({"x": 0}, _thread(), version="v3").output,
+}
+
+
+@pytest.mark.parametrize("how", sorted(_PAUSED))
+def test_a_paused_run_is_partial(tmp_path: Path, how: str) -> None:
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from novafabric.adapters.langgraph import wrap
+
+    graph = wrap(_pausing().compile(checkpointer=InMemorySaver()), data_dir=tmp_path)
+    _PAUSED[how](graph)
+    (manifest,) = [yaml.safe_load(p.read_text()) for p in tmp_path.glob("*/capsule.yaml")]
+    assert manifest["status"] == "partial"
+    assert manifest["metadata"]["partial_reason"] == "interrupted"
+
+
+@pytest.mark.parametrize("derived", [False, True])
+def test_a_wrapped_subgraph_pauses_and_resumes_like_the_raw_one(
+    tmp_path: Path, derived: bool
+) -> None:
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.types import Command
+
+    from novafabric.adapters.langgraph import wrap
+
+    node = wrap(_pausing().compile(), data_dir=tmp_path)
+    if derived:
+        node = node.with_config(tags=["t"])
+    parent = _parent(node, checkpointer=InMemorySaver())
+    parent.invoke({"x": 0}, _thread())
+    assert _statuses(tmp_path) == ["partial"]
+    assert parent.get_state(_thread(), subgraphs=True).tasks[0].state is not None
+    assert "sub:ask" in parent.get_graph(xray=True).nodes
+    assert parent.invoke(Command(resume=5), _thread()) == {"x": 5}
+
+
+def test_the_callers_callbacks_still_run(tmp_path: Path) -> None:
+    from langchain_core.callbacks import BaseCallbackHandler
+
+    started: list[str] = []
+
+    class Handler(BaseCallbackHandler):
+        def on_chain_start(self, *args: Any, **kwargs: Any) -> None:
+            started.append("x")
+
+    _wrap(tmp_path).with_config(callbacks=[Handler()]).invoke({"x": 0})
+    bound = len(started)
+    _wrap(tmp_path).invoke({"x": 0}, {"callbacks": [Handler()]})
+    assert bound and len(started) == 2 * bound
+
+
+def test_public_attributes_are_the_inner_graphs(tmp_path: Path) -> None:
+    from langchain_core.runnables import Runnable
+
+    from novafabric.adapters.langgraph import wrap
+
+    raw = _graph()
+    wrapped = wrap(raw, data_dir=tmp_path)
+    for name in ("name", "nodes", "checkpointer", "builder", "InputType", "config_specs"):
+        assert getattr(wrapped, name) == getattr(raw, name), name
+    for name in ("get_name", "get_graph", "get_input_jsonschema", "get_state"):
+        assert getattr(wrapped, name).__self__ is raw, name
+    assert isinstance(wrapped, Runnable)

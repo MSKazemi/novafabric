@@ -14217,12 +14217,21 @@ too. The capsule is outside the wrapper, so all retry attempts and fallbacks of 
 share one capsule and its `status` is the final outcome. A batch on such a wrapper is one
 capsule. `astream_log` and `transform` record no state transitions.
 
-Not captured: `stream_events`, `astream_events(version="v3")`, chains built from the graph
-with `|`, `pipe`, `pick`, `assign`, `map` or `as_tool`, and every other graph method pass
-straight through with no capsule. The object `wrap` returns is not a LangChain `Runnable`:
-it cannot be piped with `|` or added as a node with `add_node` (both raise `TypeError`).
-To capture a subgraph used as a node, leave it unwrapped and wrap the outer graph. Because the capsule opens on the
-`stream()` call, consume one stream before creating the next: overlapping captures share
+**Composition (experimental).** The wrapper of a compiled graph is a LangChain `Runnable`:
+`|`, `pipe`, `pick`, `assign`, `map`, `as_tool` and `add_node` work with it, and the runs
+they make are captured. A wrapped graph added as a node of an unwrapped graph writes its
+own capsule for that node; the parent still finds it as its subgraph.
+`stream_events(version="v3")` and `astream_events(version="v3")` are captured too. This
+relies on a private LangGraph method; without it, or on a `with_retry` / `with_fallbacks`
+wrapper, the v3 call passes through uncaptured.
+
+**Paused runs (experimental).** A run LangGraph paused (`interrupt()`, `interrupt_before`
+or `interrupt_after`) is `partial` with `metadata.partial_reason: interrupted`, in every
+method above. This needs a LangGraph that reports graph lifecycle callbacks; a streamed
+`__interrupt__` chunk is recognised without them.
+
+Not captured: every graph method not named above passes straight through with no capsule.
+Because the capsule opens on the `stream()` call, consume one stream before creating the next: overlapping captures share
 the process's wire hooks. Each capsule's `metadata.wire_capture` (ADR-0224) records whether
 it overlapped another, and `capture-health.json` counts the calls that could not be given to
 one capture. `capture_node_capsules=` is reserved for
