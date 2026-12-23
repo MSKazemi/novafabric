@@ -14351,9 +14351,14 @@ response also records the task `state` when it has one.
 
 One call is one capsule. For `send_message_streaming` every event is appended and the
 capsule closes at the final one: a message, or a task that is completed, failed,
-canceled, rejected, or waiting for input or authorisation. `status` is `failure` for a
-failed or rejected task and `partial` for a canceled one (`metadata.partial_reason:
-cancelled`). The SDK calls the interceptor for neither a transport error nor a stream
+canceled, rejected, or waiting for input or authorisation. For `send_message` the one
+response is the last, whatever the task's state.
+
+`status` is `success` for a completed task or a message reply, and `failure` for a failed
+or rejected task. Any other task is `partial`, with `metadata.partial_reason`:
+`cancelled` (canceled), `interrupted` (waiting for input or authorisation) or
+`no_final_response` (submitted, working or unspecified). The adapter does not capture
+`get_task`, so the capsule does not learn how such a task ended later. The SDK calls the interceptor for neither a transport error nor a stream
 you stop reading; the capsule is then closed when the calling task ends, as `partial`
 with `partial_reason: no_final_response` (or `cancelled` if the task was cancelled).
 
