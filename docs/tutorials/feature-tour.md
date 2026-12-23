@@ -1256,7 +1256,8 @@ Honest notes on the current implementation:
   `substitution_note`, and the CLI prints a warning. Delivering tool substitutions to the
   workload is **future design** (ADR-0306). The same is recorded for a model call that replay
   still answers as recorded (a generic-wire call's recorded response bytes, a failed call's
-  recorded error), since nothing you substituted was served.
+  recorded error), since nothing you substituted was served, and for an edit of fields replay
+  does not serve, a record it cannot serve, or a call captured without a response.
 - Check-functions are named per-step assertions; failures are reported, never
   swallowed, and a check with `fatal: true` **aborts** the replay (status `aborted`).
 - The output capsule is deliberately *minimal* (manifest + mutated event streams), so
