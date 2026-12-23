@@ -11531,6 +11531,7 @@ def create_app(
     @app.post("/api/ingest-capsule", dependencies=[Depends(verify_token)])
     async def ingest_capsule_endpoint(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         """Index capsule(s) into the runs metadata store — nova ingest-capsule."""
+        from novafabric.registry.runs_cache import RunIdConflictError  # noqa: PLC0415
         from novafabric.serve.capsule_watcher import CapsuleWatcher  # noqa: PLC0415
 
         require_types(body, strings=("run_id",), booleans=("all",))
@@ -11562,7 +11563,10 @@ def create_app(
         try:
             if all_capsules:
                 return {"ok": True, "indexed": watcher.ingest_all()}
-            found, is_new = watcher.ingest_confined(target)
+            try:
+                found, is_new = watcher.ingest_confined(target)
+            except RunIdConflictError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from None
         finally:
             watcher.close()
         if not found:

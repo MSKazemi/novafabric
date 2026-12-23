@@ -89,6 +89,27 @@ def upsert_run(conn: sqlite3.Connection, summary: dict[str, Any]) -> None:
     )
 
 
+class RunIdConflictError(ValueError):
+    """Another capsule still on disk holds the index row of this run_id."""
+
+
+def rival_holder(conn: sqlite3.Connection, run_id: str, capsule_dir: Path) -> Path | None:
+    """The other capsule whose row *capsule_dir* may not take for *run_id*, else ``None``.
+
+    The rule of :func:`index_runs`, for callers that index one capsule: without it
+    any capsule claiming a run_id replaced that run's row.
+    """
+    row = conn.execute(
+        "SELECT capsule_path FROM runs_cache WHERE run_id = ?", (run_id,)
+    ).fetchone()
+    holder = _row_owner(row[0]) if row else None
+    if holder is None or holder == capsule_dir.resolve():
+        return None
+    if capsule_dir.name == run_id and holder.name != run_id:
+        return None  # the run's own capsule takes the row back
+    return holder
+
+
 @dataclass(frozen=True)
 class RunsIndexResult:
     """What one :func:`index_runs` scan did."""

@@ -7437,7 +7437,17 @@ against hostile archives (absolute paths, `..`, links, devices — refused; a
 member that cannot be written, such as a file where an earlier member put a
 directory, fails that capsule with exit 6 and a receipt) and
 staged: members extract to a scratch directory and are atomically renamed into
-place, so a crash never leaves a half-written capsule. After unpack, lineage
+place, so a crash never leaves a half-written capsule. Scratch left under
+`<store>/.import-staging/` by a killed import is removed by the next one; a
+running import holds a lock and is not touched. A leftover with no lock is
+removed once it is a day old, and one from another host is kept (works today). A
+member whose own seal does not verify is `failed` (`broken seal`, exit 6);
+unsealed members import as before, and a seal that verifies says nothing about
+who signed it — use `nova verify` with trust anchors for that (works today). A member with no
+`capsule.yaml` is not a Run Capsule: it is `failed` (exit 6) and not moved into
+the store (works today). A member whose `capsule.yaml` claims a `run_id` another
+capsule already holds does not take that run's index row; the receipt says so
+under `reindex` (works today). After unpack, lineage
 (`lineage.jsonl` → lineage store) and the dashboard `runs_cache` are reindexed
 (the offline query index self-scans and needs no rebuild). Every run —
 including refusals and dry runs — writes an **import receipt** JSON under
@@ -7477,7 +7487,11 @@ Options:
   still refuses.
 - `--capsule-dir PATH` — target store root (default: where `nova capture` writes — `$NOVAFABRIC_CAPSULE_DIR`, else `$NOVAFABRIC_HOME/capsules`).
 - `--dry-run` — verify + classify (would-import / would-skip / collision),
-  write nothing to the store or indexes; the receipt is still written.
+  write nothing to the store or indexes; the receipt is still written. Members
+  are unpacked into the system temporary directory and checked as in a real
+  import, so a member it would refuse is `failed` with the same exit code (works
+  today). A failure only the move into the store can hit (permissions, a full
+  disk there) is not predicted.
 - `--no-reindex` — unpack only; skip lineage + runs-cache updates.
 - `--json` — print the import receipt JSON to stdout.
 
@@ -9846,6 +9860,11 @@ with `nova serve`.
 ```
 nova ingest-capsule [RUN_ID] [OPTIONS]
 ```
+
+One `run_id` has one index row. A capsule whose `capsule.yaml` claims a `run_id`
+that another capsule on disk holds is refused (exit 1; `409` from
+`POST /api/ingest-capsule`), unless its directory is named after that `run_id`
+and the holder's is not (works today).
 
 **Arguments:**
 - `RUN_ID` — Run ID to ingest (required unless `--all` or `--watch`)

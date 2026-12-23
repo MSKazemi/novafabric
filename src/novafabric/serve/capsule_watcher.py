@@ -294,7 +294,11 @@ class WatchdogBackend:
 
         import yaml  # noqa: PLC0415
 
-        from novafabric.registry.runs_cache import upsert_run  # noqa: PLC0415
+        from novafabric.registry.runs_cache import (  # noqa: PLC0415
+            _warn_conflict,
+            rival_holder,
+            upsert_run,
+        )
         from novafabric.serve.capsule_loader import load_manifest_for_index  # noqa: PLC0415
 
         inserted = 0
@@ -342,6 +346,11 @@ class WatchdogBackend:
                     self._keep_pending(p)
                 continue
             except yaml.YAMLError:
+                continue
+            run_id = str(m.get("run_id", p.name))
+            holder = rival_holder(conn, run_id, p)
+            if holder is not None:
+                _warn_conflict(run_id, holder.name, p.name)
                 continue
             upsert_run(conn, _manifest_to_summary(p, m))
             # ADR-0204 (experimental): fail-open content indexing on ingest.
@@ -435,6 +444,9 @@ class CapsuleWatcher:
         - ``(False, False)`` — capsule directory or capsule.yaml not found
         - ``(True, True)``  — found and newly inserted
         - ``(True, False)`` — found and existing row updated
+
+        Raises:
+            RunIdConflictError: another capsule on disk holds this run_id's row.
         """
         p = Path(run_id_or_path)
         if not p.is_absolute():
@@ -483,7 +495,11 @@ class CapsuleWatcher:
     def _index_capsule(self, p: Path) -> tuple[bool, bool]:
         import yaml  # noqa: PLC0415
 
-        from novafabric.registry.runs_cache import upsert_run  # noqa: PLC0415
+        from novafabric.registry.runs_cache import (  # noqa: PLC0415
+            RunIdConflictError,
+            rival_holder,
+            upsert_run,
+        )
         from novafabric.serve.capsule_loader import load_manifest_for_index  # noqa: PLC0415
 
         if not p.exists() or not (p / "capsule.yaml").exists():
@@ -496,6 +512,11 @@ class CapsuleWatcher:
         conn = self._open_conn()
         try:
             run_id = m.get("run_id", p.name)
+            holder = rival_holder(conn, str(run_id), p)
+            if holder is not None:
+                raise RunIdConflictError(
+                    f"run_id {run_id} is already held by capsule {holder.name}; not indexed"
+                )
             is_new = not bool(
                 conn.execute(
                     "SELECT 1 FROM runs_cache WHERE run_id = ?", (run_id,)
