@@ -13,6 +13,7 @@ import os
 import signal
 import socket
 import sys
+import textwrap
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -33,7 +34,13 @@ from novafabric.eval.experiment import ExperimentTarget, TargetKind
 from novafabric.eval.experiment_dataset import load_dataset
 from novafabric.eval.experiment_runner import run_experiment
 from novafabric.evidence.reperformance import verdict_for
-from novafabric.masking import MaskingConfigError, MaskingPipeline, load_project_pipeline
+from novafabric.masking import (
+    MaskingConfigError,
+    MaskingPipeline,
+    _registry,
+    load_project_pipeline,
+)
+from novafabric.replay._dispatcher import _UnhookedImports
 from novafabric.replay._engine import ReplayEngine
 from novafabric.replay._flags import ReplayFlags
 from novafabric.replay._hermetic import (
@@ -66,6 +73,12 @@ _BROKEN = {
 def _configure(project: Path, text: str = _GOOD) -> None:
     (project / ".novafabric").mkdir(parents=True, exist_ok=True)
     (project / ".novafabric" / "masking.yaml").write_text(text)
+
+
+@pytest.fixture(autouse=True)
+def _no_earlier_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A refused import outlives its run by design; not the test that caused it."""
+    monkeypatch.setattr(_registry, "_REFUSED_IMPORTS", set())
 
 
 @pytest.fixture
@@ -886,6 +899,9 @@ def _import_case(
         _module(mods, masks, _masker_source(in_mask=caught.replace("None", "None  # off")))
     elif shape == "caught":
         _module(mods, masks, _masker_source(caught))
+    elif shape == "cached":  # falls back inside mask() and keeps that choice
+        lazy = "global TERM\nif 'TERM' not in globals():\n" + textwrap.indent(caught, "    ")
+        _module(mods, masks, _masker_source(in_mask=lazy))
     else:
         _module(mods, masks, _masker_source(imports))
     monkeypatch.syspath_prepend(str(mods))
@@ -940,6 +956,86 @@ def test_a_masker_import_from_the_capsule_inside_mask_withholds_the_values(
     assert (result_dir / "outputs" / "stdout.txt").read_text() == "[MASKED:plain]\n"
     errors = _proof(result_dir)["masker_errors"]
     assert {e["reason"] for e in errors} == {"raised"}
+
+
+@pytest.mark.parametrize("shape", ["caught", "cached"])
+def test_a_refused_import_stops_the_next_replay_in_the_process(
+    tmp_path: Path, project: Path, monkeypatch: pytest.MonkeyPatch, shape: str
+) -> None:
+    capsule, masks, terms, ran = _import_case(tmp_path, project, monkeypatch, shape)
+    other = _captured(tmp_path, _PRINT_ASSEMBLED)
+
+    first, first_dir = _replay(tmp_path, capsule, mode="mocked")
+    # The masker and what it fell back to are still imported.
+    assert masks in sys.modules
+    second, second_dir = _replay(tmp_path, other, mode="mocked")
+
+    assert _files_holding(first_dir, EMAIL) == []
+    assert second.status == "aborted"
+    assert second.error["type"] == "MaskingPipelineError"
+    assert "refused earlier in this process" in second.error["message"]
+    assert _files_holding(second_dir, EMAIL) == []
+    assert first.replay_id != second.replay_id
+    assert terms not in sys.modules
+    assert not ran.exists()
+
+
+def test_a_pipeline_loaded_before_a_refusal_withholds_after_it(
+    tmp_path: Path, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As for a server whose jobs overlap."""
+    _configure(project)
+    earlier = load_project_pipeline()
+    assert earlier is not None
+    capsule, _masks, _terms, _ran = _import_case(tmp_path, project, monkeypatch, "cached")
+    _replay(tmp_path, capsule, mode="mocked")
+
+    masked, _findings, errors = earlier.mask_mapping(
+        {"note": "nothing to mask"}, "replay_result.yaml", "replay-result", "run"
+    )
+
+    assert masked["note"].startswith("[MASKED:")
+    assert errors
+
+
+def test_looking_for_capsule_modules_runs_no_lazy_module(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, ran = tmp_path / "capsule", tmp_path / "ran"
+    name = f"lazy_{os.urandom(4).hex()}"
+    _module(root, name, f"open({str(ran)!r}, 'w').close()\n")
+    spec = importlib.util.spec_from_file_location(name, root / f"{name}.py")
+    assert spec is not None and spec.loader is not None
+    spec.loader = importlib.util.LazyLoader(spec.loader)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setitem(sys.modules, name, module)
+
+    assert name in _registry._imported_from(root)
+    assert list(_registry._module_files(name))
+    assert not ran.exists()
+
+
+def test_the_guard_answers_a_finder_that_asks_every_other_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Replay's watch for late imports is such a finder; each would ask the other for ever."""
+    tag = os.urandom(4).hex()
+    absent, planted = f"absent_{tag}", f"planted_{tag}"
+    _module(tmp_path / "capsule", planted, "X = 1\n")
+    monkeypatch.syspath_prepend(str(tmp_path / "capsule"))
+    watch = _UnhookedImports({absent, planted}, lambda _name: None)
+    sys.meta_path.insert(0, watch)
+    try:
+        with _registry.import_guard(tmp_path / "capsule") as refused:
+            with pytest.raises(ModuleNotFoundError):
+                importlib.import_module(absent)
+            with pytest.raises(ImportError, match="source capsule"):
+                importlib.import_module(planted)
+    finally:
+        sys.meta_path.remove(watch)
+
+    assert refused == [planted]
 
 
 def test_an_entry_point_registered_by_the_capsule_is_not_used(

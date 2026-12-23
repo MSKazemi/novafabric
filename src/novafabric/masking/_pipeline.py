@@ -46,7 +46,7 @@ from novafabric.capture.secrets import (
     iter_artifact_targets,
 )
 from novafabric.masking._models import UNCHANGED, MaskContext, MaskField
-from novafabric.masking._registry import LoadedMasker, import_guard
+from novafabric.masking._registry import LoadedMasker, import_guard, refused_imports
 
 logger = logging.getLogger(__name__)
 
@@ -157,8 +157,6 @@ class MaskingPipeline:
         self._tenant = tenant
         #: The capsule being replayed: no masker call imports anything from it.
         self._untrusted_root = untrusted_root
-        #: Maskers that tried: not called again (they may have cached a fallback).
-        self._refused: set[str] = set()
         # Keys match_hash; never written anywhere, so a finding cannot be
         # dictionary-reversed or linked to another capture (compliance-privacy-19).
         self._match_key = os.urandom(32)
@@ -168,9 +166,7 @@ class MaskingPipeline:
 
     def fresh(self) -> MaskingPipeline:
         """The same maskers for another capsule, with its own ``match_hash`` key."""
-        other = MaskingPipeline(self._maskers, self._tenant, self._untrusted_root)
-        other._refused = self._refused
-        return other
+        return MaskingPipeline(self._maskers, self._tenant, self._untrusted_root)
 
     # -- public entry point -------------------------------------------------
 
@@ -550,7 +546,8 @@ class MaskingPipeline:
         masker_id = loaded.spec.id
         if masker_id in self._timed_out:
             raise _MaskerTimeout()
-        if masker_id in self._refused:
+        # Process-wide: a masker may have kept what it fell back to without the module.
+        if refused_imports():
             raise _ImportRefused("import refused earlier")
         if self._worker is None:
             self._worker = _DaemonWorker()
@@ -558,13 +555,17 @@ class MaskingPipeline:
             _invoke, loaded.masker, field, value, context, self._untrusted_root
         )
         try:
-            return future.result(timeout=loaded.spec.timeout_ms / 1000.0)
+            result = future.result(timeout=loaded.spec.timeout_ms / 1000.0)
+            # Another thread's refusal may have changed what this call used.
+            if refused_imports():
+                raise _ImportRefused("import refused during the call")
+            return result
         except _ImportRefused:
             logger.warning(
-                "novafabric.masking: masker %r tried to import from the source capsule; "
-                "it is not called again and what it would see is withheld", masker_id,
+                "novafabric.masking: an import from a source capsule was refused; masker %r "
+                "is not called again in this process and what it would see is withheld",
+                masker_id,
             )
-            self._refused.add(masker_id)
             raise
         except TimeoutError:
             if future.done():

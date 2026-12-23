@@ -142,8 +142,13 @@ created on first use), and the CLI and the dashboard show the same withheld valu
   The same holds for what a masker imports: a module found inside the capsule (through a
   link too, or a capsule directory that shares the module's name with `PYTHONPATH=.`) is
   not imported. While the maskers load, that refuses the replay; inside `mask()`, the
-  masker has failed and is not called again, so what it would have seen is withheld.
+  masker has failed, so what it would have seen is withheld.
   This checks imports, not other ways a masker may read or run a file.
+- **One refused import stops masking for the whole process.** A masker may have carried on
+  without the module and kept that choice for later, so after a refusal no masker is loaded
+  or called again in that process: every later replay that has project maskers is refused,
+  and what a masker already loaded would have seen is withheld. In a long-running process
+  (`nova serve`) one such capsule stops those replays until you restart it.
 - **That protects the maskers from the capsule, not from the command.** Without
   `--hermetic` the replayed command runs with your permissions and has full power over the
   project's `.novafabric/`, the masker modules and the helpers they import: it can change

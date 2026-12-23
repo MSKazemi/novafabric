@@ -15,7 +15,8 @@ section: Security
 - **Replay loads nothing from the capsule it replays.** A masking config or masker module inside
   the capsule, or a capsule on the import path, refuses the replay. A module a masker imports is not
   taken from the capsule either; a masker that tries inside `mask()` fails and its values are
-  withheld. The server refuses an uploaded capsule whose `run_id` is `.novafabric`. This protects
+  withheld. After such a refusal no masker is loaded or called again in that process (restart a
+  long-running server). The server refuses an uploaded capsule whose `run_id` is `.novafabric`. This protects
   the maskers from the capsule, not from the replayed command: without `--hermetic` that command can
   change the project's masking files.
 - **`nova diagnose --intervene` no longer refutes a hypothesis because masking failed.** A re-run
