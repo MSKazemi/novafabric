@@ -670,9 +670,16 @@ runners:
 > capsule is an `emptyDir`, so neither the Docker bind-mount nor the SLURM
 > shared-filesystem mechanism transfers (defect B3, `ADR-0272` — see the
 > [decisions index](decisions.md)).
-> As of this release the runner **says so** on stderr and sets
-> `runner_metadata.wire_capture = "unavailable"`, so the gap is visible rather
-> than silent — but it is not yet fixed.
+> **Works today:** the runner says so on stderr and in `capsule.yaml`, for every
+> outcome of the run:
+>
+> | `capsule.yaml` | meaning |
+> |---|---|
+> | `metadata.wire_capture: unavailable` | no capture hooks ran in the pod; a `model_call_count` or `tool_call_count` of `0` does not mean that no call was made |
+> | `metadata.wire_capture_reason` | the same, in words |
+> | `metadata.in_pod_capsule_sync: failed` | nothing was copied back from the pod, so anything written there is not in this capsule |
+>
+> **Planned:** capture inside the pod. It is not implemented.
 >
 > If you need model-call evidence today, use `--runner docker` (fixed in the same
 > release), `--runner slurm`, or `--runner local`.
