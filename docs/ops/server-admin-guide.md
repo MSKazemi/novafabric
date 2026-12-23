@@ -465,7 +465,7 @@ registry schema change with no ROADMAP target).
   whose age (from the manifest's `created_at`; unreadable counts as 0) is inside one refuses
   with 409 `retention_window_active` (bulk: per-item `held`). `nova serve`'s `force=true`
   and `nova capsule delete --force` skip only this check; the `/v0` routes have no override.
-  `nova capsule delete` applies the same longest window to `--age-days`; `nova retention apply
+  `nova capsule delete` applies the same longest window to the smaller of that age and `--age-days`; `nova retention apply
   -r <r>` reads only its own registry's policies. **NovaSeal-sealed
   capsules (`.seal/` present) refuse with 409 `sealed_capsule`** — fail closed: any
   `.seal` entry counts, including a regular file, a dangling symlink or one that cannot be

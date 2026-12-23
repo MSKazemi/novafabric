@@ -39,9 +39,9 @@ def capsule_delete(
     age_days: Optional[int] = typer.Option(  # noqa: UP045
         None,
         "--age-days",
-        help="Age of the capsule in days (used for retention check; default: 0). "
-        "The audit entry records it as age_source=user beside the age computed from "
-        "the manifest's created_at, when readable.",
+        help="Age of the capsule in days (default: 0). The retention check uses the "
+        "smaller of this and the age computed from the manifest's created_at; the "
+        "audit entry records both.",
     ),
     force: bool = typer.Option(
         False,
@@ -143,15 +143,22 @@ def capsule_delete(
                 )
                 raise typer.Exit(code=1)
 
-            # The retention check uses the age the user typed (0 when omitted); the audit
-            # records it as asserted, beside the age the manifest's created_at measures.
+            # The retention check uses the smaller of the typed age (0 when omitted) and
+            # the age the manifest's created_at measures, so a typed number can only
+            # tighten it; an unmeasurable age counts as 0. The audit records both.
             age_source = "user" if age_days is not None else "default"
             asserted_age = age_days if age_days is not None else 0
             computed_age = _computed_age_days(store / capsule_id)
             try:
                 found = core.registry_policies(store)
                 if not force:
-                    core.check_retention_window(store, capsule_id, found, age_days=asserted_age)
+                    core.check_retention_window(
+                        store,
+                        capsule_id,
+                        found,
+                        # None: unmeasurable, which the check reports and counts as 0.
+                        age_days=None if computed_age is None else min(asserted_age, computed_age),
+                    )
             except core.DeleteBlockedError as exc:
                 console.print(
                     f"[red]Deletion blocked:[/red] {escape(str(exc))}"

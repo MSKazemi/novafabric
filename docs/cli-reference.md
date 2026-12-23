@@ -11692,7 +11692,7 @@ so deleted text can remain on free pages of those databases.
 
 Those routes and this command apply the **longest** retention window of **any** registry's
 policy (`retention_window_active`, experimental); the refusal names that registry. The routes
-measure the age from the manifest; this command uses `--age-days`.
+measure the age from the manifest; this command uses the smaller of that and `--age-days`.
 
 ```bash
 nova capsule delete cap-01JXXXXX --registry my-registry
@@ -11703,11 +11703,11 @@ nova capsule delete cap-01JXXXXX --registry my-registry --force
 Options:
 - `--registry TEXT` — required; recorded in the audit entry. It does not choose or shorten
   the retention window: every registry's policy applies
-- `--age-days N` — age of the capsule in days (used for retention window check; default: 0).
-  The value is asserted by the caller, not measured: the `capsule.delete` audit entry records
-  it as `age_days` with `age_source: "user"` (`"default"` when omitted), next to
-  `computed_age_days`, the whole days since the manifest's `created_at` (`null` when the
-  manifest is absent, unreadable, undated or dated in the future)
+- `--age-days N` — age of the capsule in days (default: 0). The retention window check uses
+  the smaller of this and the whole days since the manifest's `created_at`, so a typed number
+  cannot get past a window; an absent, unreadable or future `created_at` counts as 0. The
+  `capsule.delete` audit entry records the typed value as `age_days` with `age_source: "user"`
+  (`"default"` when omitted), next to `computed_age_days` (`null` when not measurable)
 - `--force` — skip the retention-window check **only** (holds, WORM, seals,
   `deletion_mode: prohibited` and unreadable WORM or policy files still refuse)
 - `--capsule-dir PATH` — capsule store (default: `NOVAFABRIC_CAPSULE_DIR`, else

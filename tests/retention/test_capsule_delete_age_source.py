@@ -1,6 +1,6 @@
 """``nova capsule delete --age-days`` is audited as an asserted age, beside the measured one.
 
-The retention window check trusts the age the caller types. The ``capsule.delete``
+The retention window check uses the smaller of the typed and measured ages. The ``capsule.delete``
 audit entry must show what was asserted (``age_days``, ``age_source``) and what the
 manifest's ``created_at`` measures (``computed_age_days``), so a reviewer can tell
 them apart (owner decision A29).
@@ -89,8 +89,8 @@ def test_an_undated_manifest_has_no_computed_age(home: Path) -> None:
     assert details["computed_age_days"] is None
 
 
-def test_the_typed_age_still_drives_the_retention_check(home: Path) -> None:
-    """Behaviour is unchanged: a too-young typed age is refused even if the capsule is old."""
+def test_a_typed_age_can_tighten_the_retention_check(home: Path) -> None:
+    """A too-young typed age is refused even if the capsule is old."""
     cap = _capsule(home, (datetime.now(timezone.utc) - timedelta(days=4000)).isoformat())
     policy = home / "home" / "registries" / "default" / "retention-policy.yaml"
     policy.parent.mkdir(parents=True)
@@ -101,6 +101,24 @@ def test_the_typed_age_still_drives_the_retention_check(home: Path) -> None:
         app, ["capsule", "delete", RUN, "--registry", "default", "--age-days", "1"]
     )
     assert res.exit_code == 1, res.output
+    assert cap.is_dir()
+
+
+@pytest.mark.parametrize("age", [10, None], ids=["young", "undated"])
+def test_a_typed_age_cannot_bypass_the_retention_window(home: Path, age: int | None) -> None:
+    created = (
+        None
+        if age is None
+        else (datetime.now(timezone.utc) - timedelta(days=age, hours=1)).isoformat()
+    )
+    cap = _capsule(home, created)
+    policy = home / "home" / "registries" / "default" / "retention-policy.yaml"
+    policy.parent.mkdir(parents=True)
+    policy.write_text("registry: default\nretention_days: 30\n")
+    args = ["capsule", "delete", RUN, "--registry", "default", "--age-days", "1826"]
+    res = runner.invoke(app, args)
+    assert res.exit_code == 1, res.output
+    assert "retention window" in res.output
     assert cap.is_dir()
 
 

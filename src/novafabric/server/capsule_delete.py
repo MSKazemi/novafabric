@@ -23,7 +23,8 @@ run this pipeline per item, so their semantics cannot drift (serve's
    *window* (``retention_days``) is checked after step 6, against the age from
    the manifest's ``created_at``: every delete applies the longest window of any
    registry (``retention_window_active``; an unreadable age counts as 0; ``nova
-   capsule delete`` takes the age from ``--age-days``). ``nova retention apply -r <r>`` reads
+   capsule delete`` uses the smaller of that age and ``--age-days``).
+   ``nova retention apply -r <r>`` reads
    only its own registry's policies: a sweep is per registry by design;
 6. sealed-capsule refusal — a NovaSeal-sealed capsule (any ``.seal`` entry:
    a directory, or — fail closed — a file, a symlink or an unstattable entry)
@@ -413,7 +414,7 @@ def check_deletable(
     *retention_window* applies every registry's ``retention_days`` to the age
     measured from the manifest's ``created_at``; an age that cannot be measured
     counts as 0 (fail closed). ``False`` is for ``nova capsule delete``, which
-    calls :func:`check_retention_window` itself with ``--age-days``, and for the
+    calls :func:`check_retention_window` itself (with ``--age-days``), and for the
     dashboard's ``force``.
     """
     holds = active_hold_ids(capsule_dir)
