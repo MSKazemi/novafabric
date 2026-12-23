@@ -58,6 +58,10 @@ extraEnv:
   # Pin it to the image user's path, where server.yaml (OIDC) is mounted.
   - name: HOME
     value: /home/nova
+  # With no passwd entry, commands that record who ran them fail unless this is set.
+  # "nova" is what they record under the stock uid.
+  - name: LOGNAME
+    value: nova
   # State that would otherwise default to a path under HOME.
   - name: NOVAFABRIC_AUDIT_LOG_PATH
     value: /data/audit/audit.jsonl
