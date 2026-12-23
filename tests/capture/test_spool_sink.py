@@ -191,3 +191,26 @@ def test_emit_call_events_is_fail_open_on_missing_files(tmp_path: Path) -> None:
     sink.close()
 
     assert _read_envelopes(tmp_path / "spool") == []
+
+
+def test_re_emitted_calls_keep_the_time_of_the_call(tmp_path: Path) -> None:
+    """Every re-emitted call was stamped with the time of re-emission."""
+    called = "2020-01-02T03:04:05+00:00"
+    (tmp_path / "model-calls.jsonl").write_text(
+        json.dumps({"gen_ai.request.model": "m", "status": "success", "started_at": called})
+        + "\n"
+    )
+    # Not a time: the envelope falls back to the emission time and stays valid.
+    (tmp_path / "tool-calls.jsonl").write_text(
+        json.dumps({"tool_name": "t", "status": "success", "started_at": "yesterday"}) + "\n"
+    )
+    sink = SpoolSink(tmp_path / "spool")
+    emit_call_events_from_capsule(sink, tmp_path, run_id=new_ulid(), agent_id="a")
+    sink.close()
+
+    model, tool = _read_envelopes(tmp_path / "spool")
+    assert model["started_at"] == called
+    assert tool["started_at"] != "yesterday"
+    schema = json.loads(_SCHEMA_PATH.read_text())
+    for envelope in (model, tool):
+        jsonschema.validate(envelope, schema)
