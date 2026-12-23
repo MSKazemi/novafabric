@@ -17,6 +17,7 @@ for why the unconditional form is a defect.
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 import time
 from collections.abc import Callable
@@ -24,6 +25,8 @@ from pathlib import Path
 from typing import TypeVar
 
 _T = TypeVar("_T")
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_BUSY_TIMEOUT_MS = 5000
 
@@ -110,7 +113,28 @@ def connect_sqlite(
     return conn
 
 
-def ensure_wal(conn: sqlite3.Connection, *, what: str = "database") -> None:
+def add_column_if_missing(
+    conn: sqlite3.Connection, table: str, column: str, declaration: str
+) -> None:
+    """``ALTER TABLE ADD COLUMN`` that accepts a concurrent opener winning.
+
+    Reading ``PRAGMA table_info`` and then altering is a check-then-write: two
+    processes upgrading one database both see the column missing, and the second
+    ``ALTER`` raises ``duplicate column name``. The column is there, which is all
+    the caller wanted. Every other failure propagates.
+
+    The arguments are identifiers from the calling module, never input.
+    """
+    try:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+    except sqlite3.OperationalError as exc:
+        if "duplicate column name" not in str(exc):
+            raise
+
+
+def ensure_wal(
+    conn: sqlite3.Connection, *, what: str = "database", required: bool = True
+) -> None:
     """Put *conn*'s database into WAL, tolerating a concurrent cold start.
 
     ``PRAGMA journal_mode=WAL`` is a **write** that needs a brief exclusive lock,
@@ -145,6 +169,11 @@ def ensure_wal(conn: sqlite3.Connection, *, what: str = "database") -> None:
     Falling back to the default journal mode is never silent: if WAL cannot be
     established the ``OperationalError`` propagates, because callers that expect
     concurrent readers must not silently get a mode that does not allow them.
+
+    With ``required=False``, a database whose filesystem refuses WAL (SQLite
+    answers with the old mode, without an error) is used in that mode after a
+    warning: a store on a shared filesystem must not stop the user's workload.
+    ``database is locked`` is still retried, and still raises if it persists.
     """
     last_error: sqlite3.OperationalError | None = None
     for attempt in range(WAL_ATTEMPTS):
@@ -153,7 +182,8 @@ def ensure_wal(conn: sqlite3.Connection, *, what: str = "database") -> None:
             # while another connection is mid journal-mode change, so it belongs
             # inside the retry too.
             row = conn.execute("PRAGMA journal_mode").fetchone()
-            if row is not None and str(row[0]).lower() == "wal":
+            # An in-memory database reports "memory" and can have no WAL.
+            if row is not None and str(row[0]).lower() in ("wal", "memory"):
                 return
             # ``PRAGMA journal_mode=WAL`` does NOT raise when it cannot switch.
             # It returns the journal mode that is still in effect, so the result
@@ -164,6 +194,11 @@ def ensure_wal(conn: sqlite3.Connection, *, what: str = "database") -> None:
             row = conn.execute("PRAGMA journal_mode=WAL").fetchone()
             conn.commit()
             if row is not None and str(row[0]).lower() == "wal":
+                return
+            if row is not None and not required:
+                logger.warning(
+                    "%s: WAL mode refused, continuing in %s journal mode", what, row[0]
+                )
                 return
         except sqlite3.OperationalError as exc:
             last_error = exc
