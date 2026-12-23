@@ -90,9 +90,17 @@ def _sha256_file(path: Path) -> str:
 _FAILING_VERDICTS = frozenset({"fail", "failed", "failing", "reject", "rejected", "unsafe"})
 
 
-def _is_failing_verdict(verdict: object) -> bool:
+#: consensus verdicts that say nothing was decided
+_UNDECIDED_VERDICTS = frozenset({"uncertain", "inconclusive", "unknown", "error"})
+
+
+def _first_word(verdict: object) -> str:
     words = str(verdict or "").strip().lower().replace(":", " ").split()
-    return bool(words) and words[0] in _FAILING_VERDICTS
+    return words[0] if words else ""
+
+
+def _is_failing_verdict(verdict: object) -> bool:
+    return _first_word(verdict) in _FAILING_VERDICTS
 
 
 def _subject_digests(statement: dict[str, Any]) -> set[str]:
@@ -676,8 +684,8 @@ class SafetyCaseCompiler:
         # Rule 2: a failing consensus verdict is evidence against the claim.
         if _is_failing_verdict(data.get("consensus_verdict")):
             return _Resolved(ev, BackingState.UNSUPPORTED, confidence=confidence)
-        # Rule 3: no interval, no statistical basis either way.
-        if interval is None:
+        # Rule 3: judges that decided nothing, or no interval: no basis either way.
+        if _first_word(data.get("consensus_verdict")) in _UNDECIDED_VERDICTS or interval is None:
             return _Resolved(ev, BackingState.UNKNOWN, confidence=confidence)
         # Rule 4: SUPPORTED only when the whole interval clears the threshold.
         if interval[0] >= DEFAULT_PASS_THRESHOLD:
@@ -757,7 +765,12 @@ class SafetyCaseCompiler:
         if data is None:
             return None
         bindings = data.get("bindings", [])
-        statuses = [str(b.get("binding_status", "")) for b in bindings if isinstance(b, dict)]
+        if not isinstance(bindings, list):
+            bindings = []
+        # An entry that cannot be read counts as not satisfied, never as absent.
+        statuses = [
+            str(b.get("binding_status", "")) if isinstance(b, dict) else "" for b in bindings
+        ]
         ev = Evidence(
             id=self._next_evidence_id("binding"),
             evidence_kind=EvidenceKind.CRITERION_BINDING,

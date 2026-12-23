@@ -1055,8 +1055,8 @@ spec's `transform` (here `[lower, strip, collapse_whitespace]`, so `"Hello World
 a consistency regression caught without re-running anything.
 
 > **Reality check:** `nova eval offline` exits `0` whenever the check *runs* — a
-> `False` result is a recorded score, not a process failure (a malformed spec exits
-> `2`). Gating happens downstream: `--emit-score` appends the score to
+> `False` result is a recorded score, not a process failure (a malformed spec, or a
+> check with nothing to check, exits `2`). Gating happens downstream: `--emit-score` appends the score to
 > `<capsule>/scores.jsonl`, where it is covered by the capsule Merkle root (any
 > Evidence Bundle built from the capsule detects score tampering), and the
 > significance diff below turns accumulated scores into a CI gate.

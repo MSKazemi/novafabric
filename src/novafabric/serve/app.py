@@ -1059,6 +1059,7 @@ def _cost_report_from_capsules(
     cutoff = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(days=days)
     from novafabric.cost.pricing_catalog import (  # noqa: PLC0415
         load_merged_catalog,
+        tokens_incomplete,
         usd_cost_for_model_call_record,
     )
 
@@ -1111,9 +1112,12 @@ def _cost_report_from_capsules(
                     "tokens_out": 0,
                     "cost_usd": 0.0,
                     "unpriced_calls": 0,
+                    "calls_without_tokens": 0,
                 },
             )
             entry["calls"] += 1
+            # The token sums leave these out (or hold only part of them).
+            entry["calls_without_tokens"] += tokens_incomplete(rec)
             entry["tokens_in"] += tok_in
             entry["tokens_out"] += tok_out
             cost = usd_cost_for_model_call_record(rec, catalog)
@@ -2402,7 +2406,8 @@ def create_app(
                 # ADR-0234 D2: a call whose model had no catalog price
                 # contributed 0.0 to the sum above. Counting them is what makes
                 # "unpriced" distinguishable from "free".
-                " countIf(priced = 0) AS unpriced_calls"
+                " countIf(priced = 0) AS unpriced_calls,"
+                " countIf(tokens_reported = 0) AS calls_without_tokens"
                 " FROM nova.cost_events"
                 f" WHERE run_id IN ({placeholders})"
                 " GROUP BY run_id"
@@ -2423,6 +2428,8 @@ def create_app(
                     # "no price is known", never "this run was free".
                     "cost_is_complete": unpriced == 0,
                 }
+                if len(row) > 6:
+                    costs[row[0]]["calls_without_tokens"] = int(row[6])
             return costs
 
         try:
@@ -4008,7 +4015,12 @@ def create_app(
         from novafabric.lineage._store import LineageStore
 
         store = LineageStore(db_path=db_path)
-        return {"ref": ref, "depth": depth, "ancestors": store.provenance(ref, kind, depth)}
+        return {
+            "ref": ref,
+            "depth": depth,
+            "ancestors": store.provenance(ref, kind, depth),
+            "truncated": store.cut_by_depth(ref, kind, depth),
+        }
 
     @app.get("/api/lineage/blast-radius/{ref:path}", dependencies=[Depends(verify_token)])
     async def lineage_blast_radius(
@@ -4017,7 +4029,12 @@ def create_app(
         from novafabric.lineage._store import LineageStore
 
         store = LineageStore(db_path=db_path)
-        return {"ref": ref, "depth": depth, "descendants": store.blast_radius(ref, kind, depth)}
+        return {
+            "ref": ref,
+            "depth": depth,
+            "descendants": store.blast_radius(ref, kind, depth),
+            "truncated": store.cut_by_depth(ref, kind, depth, downstream=True),
+        }
 
     @app.get("/api/lineage/replay-chain/{run_id}", dependencies=[Depends(verify_token)])
     async def lineage_replay_chain(run_id: str) -> dict[str, Any]:
@@ -8727,12 +8744,14 @@ def create_app(
                 "cost_usd": v["cost_usd"],
                 "calls": v["calls"],
                 "priced": bool(v["priced"]),
+                "calls_without_tokens": int(v.get("calls_without_tokens", 0)),
             }
             for model, v in _by_model_raw.items()
         ]
         unpriced = sorted(r["model_id"] for r in by_model if not r["priced"])
         total_input = sum(v["tokens_in"] for v in _by_model_raw.values())
         total_output = sum(v["tokens_out"] for v in _by_model_raw.values())
+        no_tokens = sum(r["calls_without_tokens"] for r in by_model)
         total_cost = sum(v["cost_usd"] for v in _by_model_raw.values())
         unpriced_calls = sum(int(v["unpriced_calls"]) for v in _by_model_raw.values())
         priced_calls = sum(int(r["calls"]) for r in by_model) - unpriced_calls
@@ -8772,6 +8791,9 @@ def create_app(
                 "input_tokens": total_input,
                 "completion_tokens": total_output,
                 "cost_usd": cost_total,
+                # Additive: non-zero makes the token totals lower bounds.
+                "calls_without_tokens": no_tokens,
+                "tokens_are_lower_bound": bool(no_tokens),
             },
             "by_model": sorted(by_model, key=lambda r: r["cost_usd"], reverse=True),
             "unpriced_models": unpriced,
@@ -11220,6 +11242,7 @@ def create_app(
     async def eval_run_endpoint(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         """Run a standard eval suite against a capsule — nova eval run."""
         from novafabric.evals._loader import load_eval_suite  # noqa: PLC0415
+        from novafabric.evals._metric_checks import metric_problem  # noqa: PLC0415
         from novafabric.evals._seal import broken_seal_finding, not_passed  # noqa: PLC0415
         from novafabric.evals.exceptions import EvalSuiteError  # noqa: PLC0415
 
@@ -11252,12 +11275,19 @@ def create_app(
             raise HTTPException(
                 status_code=500, detail=client_error_text(exc, where="POST /api/eval/run")
             ) from exc
+        findings = [finding.model_dump()] if finding is not None else []
+        problem = metric_problem(result)
+        if problem is not None:
+            findings.append(
+                {"check": "metrics", "reason": "metric_contradiction", "message": problem}
+            )
+            result = result.model_copy(update={"passed": False})
         if finding is not None:
             result = not_passed(result, finding)
         return {
             "ok": True,
             "result": result.model_dump(mode="json"),
-            "findings": [finding.model_dump()] if finding is not None else [],
+            "findings": findings,
         }
 
     @app.get("/api/policy/list", dependencies=[Depends(verify_token)])

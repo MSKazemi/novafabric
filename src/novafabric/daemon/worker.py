@@ -12,11 +12,13 @@ import os
 import select
 import signal
 import socket
+import sys
 import threading
 import time
 from typing import Any
 
 from novafabric._paths import default_capsule_dir
+from novafabric.capture._finalise_guard import EXIT_STATUS_ATTR
 from novafabric.capture.orchestrator import CaptureOrchestrator
 from novafabric.daemon.client import has_project_masking_config
 from novafabric.daemon.protocol import read_frame, recv_fds, write_frame
@@ -124,6 +126,15 @@ def run_worker(conn: socket.socket, request: dict[str, Any]) -> int:  # pragma: 
     orch = CaptureOrchestrator(base_dir=default_capsule_dir())
     try:
         result = orch.run(command)
+    except BaseException as exc:
+        # The client learns its status from this frame only: without it a failed
+        # workload's code was lost and the run read as a dropped connection.
+        code = _failure_status(exc)
+        try:
+            write_frame(conn, {"event": "exit", "code": code})
+        except OSError:  # the client has gone
+            pass
+        return code
     finally:
         done.set()
 
@@ -137,3 +148,14 @@ def run_worker(conn: socket.socket, request: dict[str, Any]) -> int:  # pragma: 
         },
     )
     return process_exit_status(int(result.exit_code))
+
+
+def _failure_status(exc: BaseException) -> int:
+    """The status a direct ``nova capture`` would exit with for *exc*, said on stderr."""
+    if isinstance(exc, KeyboardInterrupt):
+        return 130
+    if isinstance(exc, SystemExit):
+        return exc.code if isinstance(exc.code, int) else 1
+    # The type only: the message of an unexpected error may quote run content.
+    print(f"[novafabric] ✗ nova capture stopped: {type(exc).__name__}", file=sys.stderr, flush=True)
+    return int(getattr(exc, EXIT_STATUS_ATTR, 0)) or 1

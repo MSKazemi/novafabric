@@ -81,7 +81,16 @@ def test_pii_event_times_are_stored_as_utc(tmp_path: Path) -> None:
 
     local = datetime(2026, 1, 31, 12, tzinfo=timezone(timedelta(hours=2)))
     table = LocalPIITable(tmp_path / "pii.parquet")
-    table.append([PIIEvent("r", "t", "d", "email", True, "h", local)])
+    event = PIIEvent(
+        run_id="r",
+        tenant="t",
+        detector="d",
+        pii_type="email",
+        redacted=True,
+        pepper_hash="h",
+        detected_at=local,
+    )
+    table.append(event)
     at = datetime(2026, 1, 31, 10, tzinfo=timezone.utc)
     second = timedelta(seconds=1)
     assert [e.detected_at for e in table.query("t", at - second, at + second)] == [

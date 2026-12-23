@@ -572,18 +572,20 @@ def _pipeline_error(target_ref: str, action: str) -> dict[str, Any]:
     }
 
 
-def _withheld(filename: str) -> str:
-    return f"[novafabric: {filename} withheld — masking failed]\n"
+def _withheld(filename: str, why: str = "masking failed") -> str:
+    return f"[novafabric: {filename} withheld — {why}]\n"
 
 
 def withhold_streams(
-    capsule_dir: Path, targets: list[tuple[str, str]] | None = None
+    capsule_dir: Path,
+    targets: list[tuple[str, str]] | None = None,
+    why: str = "masking failed",
 ) -> list[dict[str, Any]]:
     """Replace every file the maskers were to walk with a marker; one error entry each.
 
-    For a masking step that raised: which files it had finished is not known, so
-    all of *targets* go. A file that cannot be rewritten is removed; one that can
-    be neither raises, and the capsule stays unfinished.
+    For a masking step that raised, or that a capture never reached: which files it
+    had finished is not known, so all of *targets* go. A file that cannot be rewritten
+    is removed; one that can be neither raises, and the capsule stays unfinished.
     """
     errors: list[dict[str, Any]] = []
     for filename, _kind in default_targets(capsule_dir) if targets is None else targets:
@@ -591,7 +593,7 @@ def withhold_streams(
         if not path.is_file() or path.is_symlink():
             continue
         try:
-            _rewrite(capsule_dir, filename, _withheld(filename))
+            _rewrite(capsule_dir, filename, _withheld(filename, why))
         except OSError:
             path.unlink()
         errors.append(_pipeline_error(filename, "drop"))

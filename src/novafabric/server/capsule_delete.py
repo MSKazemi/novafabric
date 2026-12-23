@@ -46,6 +46,7 @@ import secrets
 import shutil
 import sqlite3
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -527,6 +528,7 @@ def execute_delete(
     tenant_id: UUID | None = None,
     actor: str = "system",
     audit_log: AuditLog | None = None,
+    drop_rows: Callable[[], None] | None = None,
 ) -> DeleteOutcome:
     """Remove the capsule and both derived indexes, in a recoverable order.
 
@@ -540,7 +542,9 @@ def execute_delete(
     1. **tombstone** — atomically rename ``capsule_dir/<run_id>`` into
        ``<capsule_dir>/../.deleting/``. The capsule is now invisible to every
        reader. A failure here changes nothing (``delete_failed``).
-    2. **index rows** — runs-cache, then MetadataStore. On any failure the
+    2. **index rows** — runs-cache, then MetadataStore, then *drop_rows* (further
+       derived rows the caller owns, run here so that a refused or failed delete
+       keeps them). On any failure the
        tombstone is renamed back and the runs-cache re-synced, so capsule and
        index agree again (``delete_failed``); if the rename-back itself fails
        the error is ``delete_inconsistent`` and names the tombstone. To stay
@@ -618,6 +622,8 @@ def execute_delete(
             if rid is not None:
                 with store.begin_tenant_context(tenant_id) as ctx:
                     removed_rows = int(ctx.delete_run(rid, tenant_id))
+        if drop_rows is not None:
+            drop_rows()  # last: the steps above can be re-synced, these rows cannot
     except Exception as exc:
         # Mark first (see "Ordering" above): the name must be un-reapable before
         # any step that can fail leaves it as the only copy.

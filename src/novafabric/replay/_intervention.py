@@ -467,7 +467,10 @@ def write_intervention_capsule(
         },
         "redaction_proof_ref": "redaction-proof.json",
     }
-    writer = CapsuleWriter(run_id=result_dir.name, base_dir=result_dir.parent)
+    writer = CapsuleWriter(
+        run_id=result_dir.name, base_dir=result_dir.parent,
+        masked=masking_pipeline is not None,
+    )
     writer.open()
     with unmasked_removed(result_dir, masking_pipeline):
         for record in model_calls:

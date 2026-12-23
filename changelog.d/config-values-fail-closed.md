@@ -11,7 +11,8 @@ section: Security
   `NOVA_TLS_ENABLED` value other than `1/true/yes/on` or `0/false/no/off` stops the server
   (it used to read as false). An unknown `NOVAFABRIC_CAPTURE_WIRE_RESPONSES` value now records no
   wire response bodies.
-- **Upgrade note.** Before upgrading, remove or correct any unknown key in `novaseal.yaml` (until
-  then captures run but are not sealed) and under `tls`, `step_up` or `api_keys` in `server.yaml`, and any near-miss of those names
-  (the server will not start). An unknown `NOVAFABRIC_FAIL_MODE` now means `fail-closed`, not
+- **Upgrade note.** Check `novaseal.yaml` before upgrading. An unknown key in it, which the
+  earlier release ignored, now leaves captures unsealed, with a warning: they still run, so remove
+  or correct the key first. Also remove or correct any unknown key under `tls`, `step_up` or
+  `api_keys` in `server.yaml`, and any near-miss of those names (the server will not start). An unknown `NOVAFABRIC_FAIL_MODE` now means `fail-closed`, not
   `fail-open`, and a bad `NOVAFABRIC_MEDIA_MAX_BYTES` logs a warning.

@@ -102,9 +102,11 @@ def test_aggregate_runs_daily_buckets_and_window(tmp_path: Path) -> None:
     # window filter: only day 2
     only_d2 = aggregate_runs_daily(con, since="2026-07-02")
     assert [b["bucket"] for b in only_d2] == ["2026-07-02"]
-    # until compares on the date prefix (whole day covered)
-    only_d1 = aggregate_runs_daily(con, until="2026-07-01T00:00:00Z")
+    # a bare until date covers its whole day
+    only_d1 = aggregate_runs_daily(con, until="2026-07-01")
     assert [b["bucket"] for b in only_d1] == ["2026-07-01"]
+    # an until time is an instant: midnight is before that day's runs
+    assert aggregate_runs_daily(con, until="2026-07-01T00:00:00Z") == []
     con.close()
 
 

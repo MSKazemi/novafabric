@@ -231,7 +231,10 @@ def write_mocked_replay_capsule(
     # The same finalization as every in-process capsule (main secret scan, manifest
     # redaction, lineage, residual pass, evidence digests, manifest gate, opt-in seal):
     # a replay capsule holds replayed output, so it gets no weaker treatment.
-    writer = CapsuleWriter(run_id=result_dir.name, base_dir=result_dir.parent)
+    writer = CapsuleWriter(
+        run_id=result_dir.name, base_dir=result_dir.parent,
+        masked=masking_pipeline is not None,
+    )
     writer.open()
     with unmasked_removed(result_dir, masking_pipeline):
         for name, data in (("stdout.txt", stdout), ("stderr.txt", stderr)):

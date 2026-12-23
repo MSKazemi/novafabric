@@ -49,6 +49,21 @@ def _format_csv(rows: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def _report_notes(rows: list[dict[str, Any]]) -> list[str]:
+    """What the report's sums leave out."""
+    notes = []
+    if any("unpriced_calls" in r and r["unpriced_calls"] is None for r in rows):
+        notes.append("could not check for unpriced calls; totals may be partial")
+    for key, what in (
+        ("unpriced_calls", "have no price, so total_usd is partial"),
+        ("calls_without_tokens", "have no full token count, so token sums are partial"),
+    ):
+        count = sum(r.get(key) or 0 for r in rows)
+        if count:
+            notes.append(f"{count} call(s) {what}")
+    return notes
+
+
 @app.command("report")
 def cost_report_cmd(
     tenant: str = typer.Option("default", "--tenant", help="Tenant identifier"),
@@ -64,8 +79,9 @@ def cost_report_cmd(
     Breaks down token usage and estimated cost by model, run, and asset.
     Requires NOVA_CLICKHOUSE_URL to be set.
 
-    Unpriced calls are not marked: they add 0.0 to total_usd, so 0.0 does
-    not mean free.
+    Unpriced calls add 0.0 to total_usd, so 0.0 does not mean free. A warning
+    on stderr counts them, and the calls with no full token count; JSON rows
+    carry unpriced_calls and calls_without_tokens.
 
     Scope: single capsule or registry-wide.
 
@@ -102,6 +118,9 @@ def cost_report_cmd(
     except Exception as exc:
         typer.echo(f"ClickHouse query failed: {exc}", err=True)
         raise SystemExit(1) from exc
+
+    for note in _report_notes(rows):
+        typer.echo(f"Warning: {note}", err=True)  # stdout keeps its shape
 
     if fmt == "json":
         typer.echo(json.dumps(rows, default=str))

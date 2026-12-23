@@ -211,7 +211,8 @@ finishes.
 
 The capsule captures **both success and failure**. If your command exits
 non-zero, the capsule is still written with `status: failure`, `exit_code: N`,
-and an `error` block. NovaFabric's own exit code mirrors the wrapped command's
+and an `error` block. A command killed by a signal is recorded with `status:
+aborted` instead. NovaFabric's own exit code mirrors the wrapped command's
 exit code, so it is safe to drop `nova capture` in front of any command in an
 existing pipeline.
 

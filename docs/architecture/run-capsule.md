@@ -119,7 +119,8 @@ line, on `main` (v0.122.0 and earlier pass it).
   are redacted just before `capsule.yaml` is first written, so a capsule that holds data
   and no `capsule.yaml` was never scanned. While it is unfinished its directory is `0700`
   and its four first streams `0600`, when the workload runs as the same user (the local
-  runner); a finished capsule has the usual modes. `nova doctor --recover` redacts it, and
+  runner); a finished capsule has the usual modes. `nova doctor --recover` redacts it
+  (where the run had maskers or `--pii-subject`, it withholds the files instead), and
   leaves alone a run that may still be alive (see
   the [CLI reference](../cli-reference.md#nova-doctor---recover)). Until then the
   evidence, RO-Crate, C2PA and compliance exports refuse it, and so do `nova graph agent`,
@@ -403,7 +404,7 @@ Some optional fields matter for the architecture:
 | `parent_run_id`, `replay_of_run_id`, `replay_mode` | Relationships to other capsules. `replay_of_run_id` becomes a `replayed_from` lineage edge. |
 | `session_id`, `sequence` | Membership in a multi-turn session (experimental) |
 | `facets`, `extensions` | Additive extension points (`slurm`, `kubernetes`, …) that let the format grow without a new top-level format |
-| `exit_code`, `error` | The failure record. A failed run is still a complete capsule. `error.type` is `NonZeroExit` when the workload ran and exited non-zero, and `WorkloadNotStarted` when the runner could not start it (`runner_status: failed_setup`, e.g. `command not found: <argv0>` from `runners/_local.py`), so the record never claims that something exited (`WorkloadNotStarted` is new in v0.105.0). |
+| `exit_code`, `error` | The failure record. A failed run is still a complete capsule. `error.type` is `NonZeroExit` when the workload ran and exited non-zero, `KilledBySignal` when a signal ended it (`WorkloadInterrupted` when `nova capture` itself was interrupted; both have `status: aborted`), and `WorkloadNotStarted` when the runner could not start it (`runner_status: failed_setup`, e.g. `command not found: <argv0>` from `runners/_local.py`), so the record never claims that something exited (`WorkloadNotStarted` is new in v0.105.0). |
 
 ## The redaction proof: `redaction-proof.json`
 

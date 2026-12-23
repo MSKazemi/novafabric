@@ -147,7 +147,9 @@ def index_capsule_lineage(
         edges: list[LineageEdge] = []
         nodes_by_id: dict[str, LineageNode] = {}
 
-        for line in capsule_text.splitlines():
+        # "\n" only: the writer keeps U+2028 raw inside a string, and
+        # str.splitlines would cut the record there.
+        for line in capsule_text.split("\n"):
             line = line.strip()
             if not line:
                 continue

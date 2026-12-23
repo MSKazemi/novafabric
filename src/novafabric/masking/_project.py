@@ -41,6 +41,21 @@ def _project_config_present() -> bool:
     return True
 
 
+def project_maskers_configured() -> bool:
+    """Whether the project config names a masker.
+
+    For a step that cannot run them, such as recovery. A config that cannot be looked
+    up, read or understood counts as yes (fail closed). No masker code is imported.
+    """
+    try:
+        if not _project_config_present():
+            return False
+        config = load_masking_config(PROJECT_MASKING_CONFIG)
+    except Exception:  # noqa: BLE001 — unknown is "configured"
+        return True
+    return config.masking.enabled and bool(config.masking.maskers)
+
+
 def load_project_pipeline(
     config_path: Path | None = None,
     extra_maskers: Sequence[str] = (),

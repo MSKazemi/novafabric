@@ -76,6 +76,16 @@ def _token(first: str, token_class: str, body: str) -> re.Pattern[str]:
     return re.compile(f"(?=[{first}])" + _not_inside(token_class) + body)
 
 
+def _guarded(start: str, token_class: str, body: str) -> re.Pattern[str]:
+    """*body* bounded on the left, tried only where *start* matches.
+
+    *start* must be something every match of *body* begins with, so it changes no
+    match. Without it the look-behinds of the boundary are tried at every position of
+    a capsule, which was most of the time a scan took.
+    """
+    return re.compile(f"(?={start})" + _not_inside(token_class) + body)
+
+
 # Where control sequences were removed, a word may have been joined to the token,
 # so there a removal is a boundary too. A rule with a boundary carries what is
 # needed to check that: ``token`` (character class, length) of a fixed-length
@@ -86,8 +96,9 @@ _AWS_KEY_ID = r"(?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16}"
 # give characters back is linear however many whitespace characters follow a name.
 _GAP_MAX = 4096
 _AWS_NAME = r"(?i:(?:aws[_-]?)?secret[_-]?access[_-]?key|aws[_-]?secret[_-]?key)"
+# A look-ahead first, as in :func:`_guarded`: every name starts with one of the two.
 _AWS_SECRET = (
-    _AWS_NAME
+    r"(?=(?i:[as]))" + _AWS_NAME
     # `name=value`, `name value`, and the two serialized argv forms:
     # `"name", "value"` (JSON) and `- name` / `- value` (YAML).
     + rf"(?:[\s\\\"']{{0,{_GAP_MAX}}}+[:=]{{1,{_GAP_MAX}}}+[\s\\\"']{{0,{_GAP_MAX}}}+"
@@ -117,7 +128,7 @@ _AWS_NAME_RAW = (
     rf"|{_word('aws')}{_SEP}{_word('secret')}{_SEP}{_word('key')})"
 )
 _AWS_LONG_GAP = re.compile(
-    _AWS_NAME_RAW
+    r"(?=[aAsS])" + _AWS_NAME_RAW
     + rf"((?:{SEQUENCE_PATTERN}|[\s\\\"':=,\-]){{{_GAP_MAX + 1},}}+)"
     # The word after the gap, up to the next key name: that name, with its own gap
     # and value, is what the next match (or the pattern) reads.
@@ -180,7 +191,7 @@ _STRIPE = r"(?:sk|rk)_live_[A-Za-z0-9]{16,}"
 # "bearer authentication" has not.
 _TOKEN68 = r"[A-Za-z0-9._~+/\-]"
 _BEARER = (
-    r"(?=[aAbB])(?:(?i:authorization)\\{0,8}[\"']?\s{0,8}[:=,]?\s{0,8}(?:\\{0,8}[\"'])?"
+    r"(?=(?i:authorization|bearer))(?:(?i:authorization)\\{0,8}[\"']?\s{0,8}[:=,]?\s{0,8}(?:\\{0,8}[\"'])?"
     r"(?i:bearer)[ \t]{1,8}(?=" + _TOKEN68 + r"{8})"
     r"|" + _not_inside("[A-Za-z0-9_]") + r"(?i:bearer)[ \t]{1,8}"
     r"(?=" + _TOKEN68 + r"{16})(?=[A-Za-z._~+/\-]{0,256}+[0-9]))"
@@ -230,8 +241,8 @@ _RULES: list[dict[str, Any]] = [
     # account and is half of the credential pair.
     {"id": "aws-access-key-id", "severity": "high",
      "token": ("[A-Za-z0-9]", 20), "body": re.compile(_AWS_KEY_ID),
-     "pattern": re.compile(
-         _not_inside("[A-Za-z0-9]") + _AWS_KEY_ID + r"(?![A-Za-z0-9])"
+     "pattern": _guarded(
+         "A[3KSBC]", "[A-Za-z0-9]", _AWS_KEY_ID + r"(?![A-Za-z0-9])"
      )},
     # The secret access key has no prefix: alone it is any 40-char base64 run, so a
     # bare-value rule would redact digests and ids (the ADR-0261 failure class). It
@@ -247,10 +258,10 @@ _RULES: list[dict[str, Any]] = [
     # for the reason given above the Anthropic rule.
     {"id": "github-token", "severity": "critical",
      "body": re.compile(_GITHUB_TOKEN),
-     "pattern": re.compile(_not_inside("[A-Za-z0-9_]") + _GITHUB_TOKEN)},
+     "pattern": _guarded("gh[pousr]_", "[A-Za-z0-9_]", _GITHUB_TOKEN)},
     {"id": "github-fine-grained-pat", "severity": "critical",
      "body": re.compile(_GITHUB_PAT),
-     "pattern": re.compile(_not_inside("[A-Za-z0-9_]") + _GITHUB_PAT)},
+     "pattern": _guarded("github_pat_", "[A-Za-z0-9_]", _GITHUB_PAT)},
     # Pack 0.9.0. All of these stand before the shape-only rules below: a 32-, 40- or
     # 64-character run inside a key body or a token would be masked first, and the
     # rule for the whole value would then no longer match what is left.
@@ -279,14 +290,14 @@ _RULES: list[dict[str, Any]] = [
     # recall cost is not measurable. Same reasoning as ADR-0125 below.
     {"id": "cohere-api-key", "severity": "high",
      "token": ("[A-Za-z0-9]", 40), "body": re.compile(_COHERE), "shape_only": True,
-     "pattern": re.compile(_not_inside("[A-Za-z0-9]") + _COHERE + r"(?![A-Za-z0-9])")},
+     "pattern": _guarded("[A-Za-z0-9]{40}", "[A-Za-z0-9]", _COHERE + r"(?![A-Za-z0-9])")},
     # False-positive guard (pack 0.2.1, ADR-0125): a bare 64-hex string that is
     # a capsule content address — prefixed "sha256:" (Artifact/MediaPart
     # content_hash) or "outputs/" (content-addressed blob ref) — is NOT a
     # Together API key. Real keys never carry those prefixes.
     {"id": "together-api-key", "severity": "high",
      "token": ("[0-9a-f]", 64), "body": re.compile(_TOGETHER), "shape_only": True,
-     "pattern": re.compile(_not_inside("[0-9a-f]") + _TOGETHER + r"(?![0-9a-f])")},
+     "pattern": _guarded("[0-9a-f]{64}", "[0-9a-f]", _TOGETHER + r"(?![0-9a-f])")},
     # False-positive guard (pack 0.5.0, ADR-0261): a bare 32-character token that
     # is entirely lowercase hex is an MD5 digest, not a Mistral key. Recall cost
     # is (16/62)^32 ~ 4e-19.
@@ -294,7 +305,7 @@ _RULES: list[dict[str, Any]] = [
     # traceback holds. About 5e-12 of all 32-character keys read as one.
     {"id": "mistral-api-key", "severity": "high",
      "token": ("[A-Za-z0-9]", 32), "body": re.compile(_MISTRAL), "shape_only": True,
-     "pattern": re.compile(_not_inside("[A-Za-z0-9]") + _MISTRAL + r"(?![A-Za-z0-9])")},
+     "pattern": _guarded("[A-Za-z0-9]{32}", "[A-Za-z0-9]", _MISTRAL + r"(?![A-Za-z0-9])")},
     # ADR-0261. This rule previously matched a bare UUID. A Pinecone legacy key
     # IS a UUID and a NovaFabric run id IS a UUID: they are structurally
     # identical, so no pattern can separate them, and the old rule therefore
@@ -1727,7 +1738,10 @@ class SecretScannerV0:
         if ref == "model-calls.jsonl":
             content = "\n".join(_shield_line(x, signatures) for x in content.split("\n"))
         findings = self._text_findings(content, kind, ref)
-        content = self._redact_text(content)
+        # No finding means no rule matched, so redacting would scan it all again
+        # to replace nothing.
+        if findings:
+            content = self._redact_text(content)
         for mark, signature in signatures.items():
             content = content.replace(mark, signature)
         redacted = content.encode("utf-8")

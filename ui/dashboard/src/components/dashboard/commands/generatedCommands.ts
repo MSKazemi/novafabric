@@ -3278,7 +3278,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "advisory-snapshot",
         "label": "--advisory-snapshot",
         "type": "text",
-        "hint": "Advisory snapshot for --check-cves, written on a connected machine by scripts/build_advisory_snapshot.py.",
+        "hint": "Advisory snapshot for --check-cves, written on a connected machine by scripts/build_advisory_snapshot.py (in a source checkout, not in the installed package).",
         "flag": "--advisory-snapshot"
       },
       {
@@ -5603,7 +5603,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
     "id": "nova-experiment-compare",
     "name": "nova experiment compare",
     "journey": "debug",
-    "description": "Compare two experiments; exit 3 on a statistically significant regression.",
+    "description": "Compare two experiments; exit 3 on a regression.",
     "fields": [
       {
         "key": "baseline",
@@ -10976,9 +10976,8 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "retention-months",
         "label": "--retention-months",
         "type": "number",
-        "hint": "Minimum Art.17(3)(b) retention window in months (NOVA_AI_ACT_RETENTION_MONTHS). Default 6, the AI Act's log floor (Art. 19(1) / Art. 26(6)). A provider may pass 120 to match the Art. 18(1) documentation period, which is not a log-retention duty.",
-        "flag": "--retention-months",
-        "defaultValue": "6"
+        "hint": "Minimum Art.17(3)(b) retention window in months Default: NOVA_AI_ACT_RETENTION_MONTHS, else 6, the AI Act's log floor (Art. 19(1) / Art. 26(6)). A provider may pass 120 to match the Art. 18(1) documentation period, which is not a log-retention duty.",
+        "flag": "--retention-months"
       },
       {
         "key": "output",
@@ -12894,9 +12893,8 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "retention-months",
         "label": "--retention-months",
         "type": "number",
-        "hint": "Art.17(3)(b) minimum retention window for crypto-shred (ADR-0069).",
-        "flag": "--retention-months",
-        "defaultValue": "6"
+        "hint": "Art.17(3)(b) minimum retention window for crypto-shred (ADR-0069). Default: NOVA_AI_ACT_RETENTION_MONTHS, else 6.",
+        "flag": "--retention-months"
       },
       {
         "key": "include-sealed",
@@ -14430,21 +14428,21 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "max-diff-calls",
         "label": "--max-diff-calls",
         "type": "number",
-        "hint": "Largest comparison GET /api/diff answers, in model-call and tool-call records of both runs together; a larger one is refused with 413. GET /api/runs/{id} holds one run to the --max-diff limits too. Default (or NOVA_SERVE_MAX_DIFF_CALLS): none on a local server, 100000 on a shared server (other bind, OIDC, a listed host or a proxied request). `nova diff` has no limit.",
+        "hint": "Largest comparison GET /api/diff answers, in model-call and tool-call records of both runs together; a larger one is refused with 413. GET /api/runs/{id} holds one run to the --max-diff limits too. Default (or NOVA_SERVE_MAX_DIFF_CALLS): none on a local server, 100000 on a shared server (other bind, OIDC, a listed host or a proxied request). `nova diff` is not held to it.",
         "flag": "--max-diff-calls"
       },
       {
         "key": "max-diff-bytes",
         "label": "--max-diff-bytes",
         "type": "number",
-        "hint": "Largest comparison GET /api/diff answers, in bytes of both runs' model-call and tool-call files (GET /api/runs/{id}: the run's record files); a larger one is refused with 413. A paged read of a run (limit or offset) is refused above ten times this, never answered short. Default (or NOVA_SERVE_MAX_DIFF_BYTES): none on a local server, 60000000 on a shared server (other bind, OIDC, a listed host or a proxied request). `nova diff` has no limit.",
+        "hint": "Largest comparison GET /api/diff answers, in bytes of both runs' model-call and tool-call files (GET /api/runs/{id}: the run's record files); a larger one is refused with 413. A paged read of a run (limit or offset) is refused above ten times this, never answered short. Default (or NOVA_SERVE_MAX_DIFF_BYTES): none on a local server, 60000000 on a shared server (other bind, OIDC, a listed host or a proxied request). `nova diff` is not held to it.",
         "flag": "--max-diff-bytes"
       },
       {
         "key": "max-diff-values",
         "label": "--max-diff-values",
         "type": "number",
-        "hint": "Most values GET /api/diff parses for one comparison (in JSON each { or [ counts two and each , or : one; each YAML value counts eight); more is a 413. Default (or NOVA_SERVE_MAX_DIFF_VALUES): none on a local server, 2400000 on a shared server. `nova diff` has no limit.",
+        "hint": "Most values GET /api/diff parses for one comparison (in JSON each { or [ counts two and each , or : one; each YAML value counts eight); more is a 413. Default (or NOVA_SERVE_MAX_DIFF_VALUES): none on a local server, 2400000 on a shared server. `nova diff` is not held to it.",
         "flag": "--max-diff-values"
       },
       {
@@ -14472,7 +14470,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "max-diff-concurrency",
         "label": "--max-diff-concurrency",
         "type": "number",
-        "hint": "Most GET /api/diff requests answered at once; a further one is refused with 503 and Retry-After. Default (or NOVA_SERVE_MAX_DIFF_CONCURRENCY): none on a loopback bind, 2 on a shared server. `nova diff` has no limit.",
+        "hint": "Most GET /api/diff requests answered at once; a further one is refused with 503 and Retry-After. Default (or NOVA_SERVE_MAX_DIFF_CONCURRENCY): none on a loopback bind, 2 on a shared server. `nova diff` is not held to it.",
         "flag": "--max-diff-concurrency"
       },
       {

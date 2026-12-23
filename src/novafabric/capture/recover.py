@@ -13,8 +13,11 @@ What it promises, each pinned by ``tests/capture/test_unfinished_capsule_recover
   another host, or its workload's process group is still alive -- the capsule is skipped too,
   unless ``legacy=True`` is passed on purpose.
 * **Every file is scanned**: the main pass, then the same residual pass finalize runs. As at
-  finalize, a binary file that holds a secret is dropped, not rewritten. Operator maskers
-  (``--masker``) are not re-applied.
+  finalize, a binary file that holds a secret is dropped, not rewritten.
+* **No file is kept on the built-in rules alone where maskers apply.** Recovery runs no
+  masker: where the run had maskers or ``--pii-subject`` (it left a ``.capture.masked``
+  record beside the capsule), or this project has maskers or a masking config that cannot
+  be read, every file they read is withheld instead.
 * **A raw file is replaced only by a redacted one that is already on disk.** The scanner writes
   each file through ``replace_capsule_file``: a temporary file, ``fsync``, then an atomic
   rename. A failure at any step leaves the raw file as it was, and is reported.
@@ -34,6 +37,7 @@ import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from novafabric._capsule_incomplete import RECOVERED_NAME, holds_unredacted_streams
 from novafabric._safe_path import (
@@ -42,10 +46,14 @@ from novafabric._safe_path import (
     require_path_segment,
 )
 from novafabric.capture import _run_lock
-from novafabric.capture.secrets import SecretScannerV0
+from novafabric.capture.secrets import SecretScannerV0, recompute_chain_hash
 
 REASON = "killed before finalize; streams redacted at recovery"
 FAILED_REASON = "finalize failed; streams redacted when it did"
+#: The same two, where maskers apply and the files were withheld.
+MASKED_REASON = "killed before finalize; files withheld at recovery (maskers configured)"
+MASKED_FAILED_REASON = "finalize failed; files withheld when it did (maskers configured)"
+_WITHHELD_WHY = "capture did not finish with maskers configured"
 PROOF_NAME = "redaction-proof.json"
 
 #: What the command is called in messages.
@@ -61,6 +69,8 @@ class Outcome:
     #: | ``failed``
     status: str
     detail: str = ""
+    #: The files were replaced because maskers apply (also on ``failed``).
+    withheld: bool = False
 
 
 def _store_candidates(store: Path) -> list[tuple[str, Path | None]]:
@@ -151,12 +161,14 @@ def _recover_one(store: Path, run_id: str, capsule: Path, had_lock: bool) -> Out
             "could not lock it: another process holds it, or the store is not writable",
         )
     try:
-        outcome = _redact_capsule(run_id, capsule)
+        outcome = _redact_capsule(run_id, capsule, masked=_masked(store, run_id))
     except BaseException:
         _let_go(store, run_id, fd, keep=had_lock)
         raise
     # A failure leaves the lock as it was found: a "no lock" capsule stays one.
     _let_go(store, run_id, fd, keep=had_lock and outcome.status == "failed")
+    if outcome.status != "failed":  # a failure keeps the record, lock or no lock
+        _run_lock.unmark_masked(store, run_id)
     return outcome
 
 
@@ -167,27 +179,57 @@ def _let_go(store: Path, run_id: str, fd: int | None, *, keep: bool) -> None:
         os.close(fd)
 
 
-def redact_after_failed_finalise(run_id: str, capsule: Path) -> Outcome:
+def redact_after_failed_finalise(
+    run_id: str, capsule: Path, *, masked: bool = False
+) -> Outcome:
     """For the capture itself, which still holds the run's lock: redact before it exits."""
-    return _redact_capsule(run_id, capsule, reason=FAILED_REASON)
+    outcome = _redact_capsule(run_id, capsule, failed=True, masked=masked)
+    if outcome.status != "failed":
+        _run_lock.unmark_masked(capsule.parent, run_id)
+    return outcome
 
 
-def _redact_capsule(run_id: str, capsule: Path, *, reason: str = REASON) -> Outcome:
+def _masked(store: Path, run_id: str) -> bool:
+    """Whether maskers apply to a run: it had them, or this project does.
+
+    The second covers a run that left no record of its own.
+    """
+    from novafabric.masking._project import project_maskers_configured  # noqa: PLC0415
+
+    return _run_lock.is_masked(store, run_id) or project_maskers_configured()
+
+
+def _redact_capsule(
+    run_id: str, capsule: Path, *, failed: bool = False, masked: bool = False
+) -> Outcome:
     # Asked again under the lock: another recovery, or the run itself, may have got there first.
     if (capsule / RECOVERED_NAME).exists():
         return Outcome(run_id, "already")
     if not holds_unredacted_streams(capsule):
         return Outcome(run_id, "finished", "the run finished; nothing was changed")
+    withheld: list[dict[str, Any]] = []
     try:
+        if masked:
+            # Maskers are not run here, and the built-in rules alone would keep what
+            # only they catch. Withheld first, so no later failure leaves it behind.
+            from novafabric.masking._pipeline import withhold_streams  # noqa: PLC0415
+
+            withheld = withhold_streams(capsule, why=_WITHHELD_WHY)
         scanner = SecretScannerV0(capsule, run_id)
-        proof = scanner.residual_scan(scanner.scan_and_redact())
+        proof = scanner.scan_and_redact()
+        if masked:
+            proof["masker_findings"] = []
+            proof["masker_errors"] = withheld
+            proof = recompute_chain_hash(proof)
+        proof = scanner.residual_scan(proof)
         atomic_write_bytes(
             capsule / PROOF_NAME,
             (json.dumps(proof, indent=2, sort_keys=True, default=str) + "\n").encode("utf-8"),
         )
         # The scanner's own fsync-before-rename covers each file; this covers the notes.
         note = {
-            "reason": reason,
+            "reason": (MASKED_FAILED_REASON if failed else MASKED_REASON) if masked
+            else (FAILED_REASON if failed else REASON),
             "run_id": run_id,
             "recovered_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "findings": proof.get("findings_count", {}).get("total", 0),
@@ -199,8 +241,14 @@ def _redact_capsule(run_id: str, capsule: Path, *, reason: str = REASON) -> Outc
         )
         _fsync_dir(capsule)
     except Exception as exc:  # noqa: BLE001 -- any failure keeps the raw files and is reported
-        return Outcome(run_id, "failed", f"{type(exc).__name__}: {exc}")
-    return Outcome(run_id, "recovered", f"{note['findings']} finding(s) redacted")
+        return Outcome(run_id, "failed", f"{type(exc).__name__}: {exc}", bool(withheld))
+    detail = f"{note['findings']} finding(s) redacted"
+    if masked:
+        detail = (
+            f"{len(withheld)} file(s) withheld (maskers are configured and are not "
+            f"run here); {detail}"
+        )
+    return Outcome(run_id, "recovered", detail, bool(withheld))
 
 
 def _fsync_dir(path: Path) -> None:
@@ -220,7 +268,10 @@ def warning_for(store: Path) -> str | None:
     if not waiting:
         return None
     shown = ", ".join(waiting[:3]) + (f" (+{len(waiting) - 3} more)" if len(waiting) > 3 else "")
+    action = "redact them"
+    if any(_masked(store, run_id) for run_id in waiting):
+        action += "; where maskers apply, it withholds the files instead"
     return (
         f"a previous capture was killed before it finished and its streams are not redacted yet "
-        f"({shown}); run `{RECOVER_COMMAND}` to redact them. Nothing was changed."
+        f"({shown}); run `{RECOVER_COMMAND}` to {action}. Nothing was changed."
     )

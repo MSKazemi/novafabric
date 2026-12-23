@@ -253,7 +253,7 @@ def _read_jsonl_counted(capsule_dir: Path, ref: str) -> tuple[list[dict[str, Any
         return [], 0
     out: list[dict[str, Any]] = []
     skipped = 0
-    lines = text.splitlines()
+    lines = text.split("\n")
     check_record_count(lines, capsule_dir / ref)
     for line in lines:
         line = line.strip()

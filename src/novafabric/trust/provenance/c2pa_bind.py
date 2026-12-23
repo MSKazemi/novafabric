@@ -531,6 +531,63 @@ def build_facet(
     )
 
 
+def recheck_facet(
+    capsule_dir: Path,
+    facet: MediaProvenanceFacet,
+    *,
+    manifests: Mapping[str, Any] | None = None,
+) -> tuple[MediaProvenanceFacet, list[str | None]]:
+    """*facet* with every verdict compared again, and why any entry could not be.
+
+    A stored verdict is text in ``capsule.yaml``: it says nothing about the bytes
+    present now. Each entry is rebound from the capsule's media and the manifest
+    with the recorded digest (*manifests* adds to the sidecars). When that cannot
+    be done the binding is not established, and the second value names the reason
+    (``None`` for a compared entry).
+    """
+    documents = {**discover_sidecar_manifests(capsule_dir), **(manifests or {})}
+    media_by_hash: dict[str, dict[str, Any]] = {}
+    for _call_id, media in iter_media_parts(capsule_dir):
+        content_hash = normalise_content_hash(media.get("content_hash"))
+        if content_hash is not None and (
+            content_hash not in media_by_hash or isinstance(media.get("blob_ref"), str)
+        ):
+            media_by_hash[content_hash] = media
+
+    entries: list[MediaProvenanceEntry] = []
+    reasons: list[str | None] = []
+    refused: list[str] = []
+    for recorded in facet.entries:
+        found = media_by_hash.get(recorded.bound_content_hash)
+        document = documents.get(recorded.bound_content_hash)
+        fresh: MediaProvenanceEntry | None = None
+        reason: str | None = None
+        if found is None:
+            reason = "media part not found in the capsule"
+        elif document is None:
+            reason = "manifest not found"
+        else:
+            fresh = bind_manifest(
+                content_hash=recorded.bound_content_hash,
+                document=document,
+                blob_bytes=_blob_bytes_for(capsule_dir, found, refused),
+            )
+            if fresh is None or fresh.manifest_digest != recorded.manifest_digest:
+                fresh, reason = None, "manifest differs from the one recorded"
+            elif (
+                recorded.bound_against == "blob_bytes"
+                and fresh.bound_against != "blob_bytes"
+            ):
+                fresh, reason = None, "stored media bytes not found"
+        if fresh is None:
+            update: dict[str, Any] = {"verified": BindingVerdict(active_manifest_ok=False)}
+        else:
+            update = {"verified": fresh.verified, "bound_against": fresh.bound_against}
+        entries.append(recorded.model_copy(update=update))
+        reasons.append(reason)
+    return facet.model_copy(update={"entries": entries}), reasons
+
+
 def attach_facet(
     capsule: dict[str, Any], facet: MediaProvenanceFacet
 ) -> dict[str, Any]:

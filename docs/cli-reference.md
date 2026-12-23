@@ -384,7 +384,7 @@ Options:
 - **When `--timeout` passes**, the runner stops the job before the capsule is sealed, so it cannot keep writing into it: `local` kills the process group, `docker` removes the container (`docker rm -f`), and `slurm`/`lsf`/`pbs` cancel the job (`scancel`/`bkill`/`qdel`). `runner_metadata` records `cancelled` (and `cancel_error` when the cancel failed). Before, batch jobs and containers ran on after the timeout. For `local` the deadline applies to the workload's own exit: a detached child (`setsid`, a daemon it started) that keeps stdout or stderr open neither stretches the run nor turns a success into a timeout — the capsule records the workload's exit code and notes that later output was not captured (releases up to v0.107.0 waited for the pipes to close, recorded `exit_code: 124`, and could block for the detached child's whole life).
 - **A seal that fails** (a signing profile is configured, but the TSA is unreachable, the Merkle log is locked, or the manifest gate refuses): the capsule is left unsealed with the reason in `metadata.finalization_error` — as adapter and `@agent` capsules already did — and `nova capture` prints `✗ Capsule not sealed: <reason>` after `Capsule written`; the exit code stays the workload's. Releases up to v0.107.0 printed only `✓ Capsule written` and recorded nothing.
 - **Interrupting a capture** (`local` runner): Ctrl-C, or SIGTERM/SIGHUP/SIGQUIT sent to `nova capture` (a scheduler, `kill`, a closing terminal, Ctrl-\), is forwarded to the workload's process group; the workload gets 10 s to exit, then SIGKILL, and `nova capture` exits `130` (Ctrl-C) or `128+signal`. A second Ctrl-C during those 10 s SIGKILLs the workload's group at once and exits `130` without finalising the capsule. Once the workload has stopped, the capsule is finalised as usual — secret scan, redaction proof, `capsule.yaml`, seal if configured — with `status: aborted`, the workload's `exit_code` (130 or 128+signal) and `error.type: WorkloadInterrupted`. A second Ctrl-C during that finalisation abandons it. A signal `nova capture` was started with ignored is not forwarded and stays ignored in the workload: under `nohup nova capture …` a closing terminal's SIGHUP ends neither (releases before this fix forwarded it and stopped the workload). Releases up to v0.107.0 left the workload running unsupervised and the capsule unfinalised, with the streams it had written unscanned.
-- **While the capsule is being written** (after the workload ended): a first SIGTERM, SIGHUP or SIGQUIT waits until the capsule is finished, then `nova capture` exits with the workload's status; a second one ends it at once. If writing fails (a full disk, Ctrl-C), the recorded streams are redacted with the built-in secret rules before it exits. Project maskers that had not run yet are not run then, so a value only a masker catches stays in those files: delete that capsule. When the redaction is impossible too, the capsule stays owner-only without `capsule.yaml` and the `nova doctor --recover` command is printed. On a full disk `nova capture` exits with a failed workload's status, and `1` after a successful one. Runs delegated to the warm capture daemon do not have this yet.
+- **While the capsule is being written** (after the workload ended): a first SIGTERM, SIGHUP or SIGQUIT waits until the capsule is finished, then `nova capture` exits with the workload's status; a second one ends it at once. If writing fails (a full disk, Ctrl-C), the recorded streams are redacted before it exits. With `--masker`, `--masking-config`, `.novafabric/masking.yaml` or `--pii-subject`, the maskers may not have run, so every file they read is withheld (replaced with a marker, or deleted when the marker cannot be written) and the message says so. The same holds for `nova experiment run`, which reads the project's `masking.yaml`. When redacting or withholding is impossible too, the capsule stays owner-only without `capsule.yaml` and the `nova doctor --recover` command is printed. On a full disk `nova capture` exits with a failed workload's status, and `1` after a successful one. Runs delegated to the warm capture daemon behave the same way.
 - **Interrupting a remote capture** (`slurm`, `lsf`, `pbs`, `docker`, `kubernetes`): the same
   Ctrl-C or forwarded signal cancels the job — `scancel`/`bkill`/`qdel`, `docker rm -f`, or
   `kubectl delete job`. A batch scheduler is then polled (at most every 1 s, up to 6 times) until
@@ -542,8 +542,11 @@ A `local` workload ended by a signal makes `nova capture` exit `128+signal` (a
 `SIGKILL` is `137`), as a shell would; the capsule's `exit_code` records it as the
 negative signal number (`-9`), apart from a program that itself exited `137`.
 Such a run, and a batch job its scheduler reports as killed, is recorded
-`status: aborted` with `error.type: KilledBySignal`; releases up to v0.122.0
-recorded `failure`.
+`status: aborted` with `error.type: KilledBySignal`. A run stopped at its deadline
+(`exit_code: 124`) is `aborted` with `error.type: Timeout`. Releases up to v0.122.0
+recorded both as `failure`. For `lsf` (**experimental**: not tested on a live
+cluster), "killed" means `bjobs -o exit_reason` gives a `TERM_*` reason; an exit
+code above 128 alone stays `failure`.
 With `--require-replayable` (experimental), a workload that exited `0` but whose
 capsule is not fully replayable exits `4`, after the capsule is written.
 
@@ -3284,7 +3287,10 @@ Subcommands:
 - `bind` — discover manifests and bind them to media hashes (NF-161/163). Writes nothing
   without `--write`
 - `show` — print the `media_provenance` facet a capsule already carries
-- `verify` — per-entry `active_manifest_ok` / `hard_binding_ok` / `cert_chain_ok`
+- `verify` — per-entry `active_manifest_ok` / `hard_binding_ok` / `cert_chain_ok`, compared
+  again from the capsule (the stored verdict is not repeated). An entry whose media or manifest
+  is missing or changed is not established; pass `--manifest` again for a manifest that was
+  bound from outside the capsule
 - `output` — the NF-163 per-artifact output receipts and their NF-094 cross-link
 - `watermark show` — the NF-162 presence claims; `--bind` reads them from the manifests
 
@@ -5400,6 +5406,9 @@ The document is a JSON object with:
 - `conformance` (optional) — `{entries[]}`, standard/clause mappings
 - `defeaters` (optional) — recorded challenges to nodes
 
+A key that looks like a misspelling of one of these (`defeater`, `Defeaters`) exits
+`2`, because it would be ignored. Other extra keys are allowed.
+
 ```bash
 nova assure-case case.json
 nova assure-case case.json --as-of 2026-06-01T00:00:00Z
@@ -6073,7 +6082,7 @@ Exit codes: `0` (success), `1` (export error).
 
 Report the redaction records indexed for a data subject (GDPR Art.17). HMACs the subject ID with `NOVA_PII_PEPPER`, queries the `RedactionSubjectIndex`, and returns a `redaction_proof_report.json`. It reports what the index says; it does not re-open or re-check any capsule.
 
-With NovaSeal configured and `--output` set, the report is also sealed (`<name>.seal.json`) with the signing intent `authored`: the signer produced this report, nothing more.
+With NovaSeal configured and `--output` set, the report is also sealed (`<name>.seal.json`) with the signing intent `authored`: the signer produced this report, nothing more. A run that writes the report again removes the previous `.seal.json` first, so a report that could not be sealed has no seal beside it.
 
 > **Requires:** `NOVA_PII_PEPPER` environment variable (the same pepper value used during capture). This command will exit 1 if the env var is not set.
 
@@ -8775,6 +8784,10 @@ nova eval offline --capsule ./my-capsule --check metamorphic --spec check-spec.y
 `contract` validates `--field` (default `output`) of each record in `--records-file` (a JSONL file
 inside the capsule, default `tool-calls.jsonl`). `--json` prints the score as JSON.
 
+A check with nothing to check exits **2** and emits no score: `contract` with no records (for example
+a mistyped `--records-file`), `metamorphic` with no two records to compare, or a `--declared-tools`
+value that names no tool.
+
 `--emit-score` appends the resulting score to `<capsule>/scores.jsonl`, so it is covered by the capsule
 Merkle root (see `nova eval score`); a `scores.jsonl` the capsule's seal covers is refused (exit 2),
 and the check without `--emit-score` still runs on it. Because the capsule is already on disk, these checks spend **zero
@@ -9013,12 +9026,15 @@ name/version/`dataset_hash`/`split_hash`) is a hard error, never a silent skew; 
 side only, errored items, and items without the metric are reported unmatched and excluded from the
 SPRT sequences. When **no** item carries the metric on both sides (a mistyped `--metric`, a metric
 only one experiment recorded) the comparison exits `2`: there is no evidence either way, and it is
-not reported as "no regression". The same exit `2` applies when an item the record says was scored
+not reported as "no regression". An item scored in the baseline with no score in the candidate (it
+errored, for example) is a regression: exit `3`, its policy input says `regression_detected: true`,
+and `per_item` shows it with a `baseline` value and a null `candidate`. `run` exits
+`2` when no item was scored, and without `--baseline` when any item errored. The same exit `2` applies when an item the record says was scored
 has no readable score record (its capsule was moved or deleted, or its `scores.jsonl` replaced): the
 item is not quietly dropped from the pairs. The SPRT runs on **boolean** metrics only; a numeric metric reports
-mean and drift in the `numeric`/`drift` blocks and never exits `3`. Exit codes: `0` = no significant
-regression, **`3` = significant regression** (`accept_h1`, boolean metrics), `2` = usage error or
-nothing to compare. The comparison record
+mean and drift in the `numeric`/`drift` blocks and never exits `3` on those. Exit codes: `0` = no significant
+regression, **`3` = regression** (`accept_h1` on a boolean metric, or an item lost by the candidate), `2` = usage
+error or nothing to compare. The comparison record
 (`schemas/experiment-comparison.schema.json`) also renders a `regression_report`-shaped gate input
 for the existing Rego regression gate (ADR-0003/0019) — no new gate engine.
 
@@ -9634,8 +9650,15 @@ nova doctor --recover --legacy
 - Every file is scanned with the built-in secret rules a finished capture uses. A file is replaced only by
   a redacted copy already written to disk; if anything fails the raw files stay, the failure
   is printed and the exit code is **1**. As at capture, a binary file that holds a secret is
-  dropped. No maskers are re-applied, neither those of `--masker` nor those of
-  `.novafabric/masking.yaml`: a value only a masker catches stays in the files.
+  dropped.
+- No masker is run. A capture that had maskers (`--masker`, `--masking-config`,
+  `.novafabric/masking.yaml`) or `--pii-subject` leaves a `.<run_id>.capture.masked` file
+  beside its capsule until it finishes; for such a run recovery **withholds** every file the
+  maskers read instead of keeping it on the built-in rules alone, and says how many. Keep
+  that file with the capsule: a capsule moved to another store without it is only redacted.
+  Recovery also withholds when the directory it is run from has maskers in
+  `.novafabric/masking.yaml`, or a masking config there that cannot be read: this covers a
+  run that left no such file.
 - A run that is still alive is skipped (`running`): `nova capture` and its workload hold a
   lock beside the capsule, and recovery holds it while it works. A run is also `running`
   while any process is left in its workload's process group, such as a child that did not
@@ -10356,7 +10379,7 @@ Options:
 - `--backend TEXT` — `sqlite` (default) or `postgres`, which needs `NOVAFABRIC_POSTGRES_DSN` (otherwise exit `2`)
 - `--host TEXT` — bind address (default from config or `127.0.0.1`)
 - `--port, -p INTEGER` — bind port (default from config or `7433`)
-- `--insecure-no-auth` — disable local-token auth; anonymous admin (ADR-0184). Loopback only unless also passing `--i-know-this-is-public`. Every such start appends a `server.insecure_no_auth` entry to the hash-chained audit log (`NOVAFABRIC_AUDIT_LOG_PATH`); if that entry cannot be written, the server refuses to start. In this mode a request from a web page is refused with 403 (works today): an `Origin` that does not name the host asked, and, on a connection that arrives on a loopback address, a `Host` that is not `localhost`, an IP address or the `--host` name. List any other name a local reverse proxy or sidecar keeps in `Host` in `NOVAFABRIC_SERVER_ALLOWED_HOSTS` (comma-separated, no port)
+- `--insecure-no-auth` — disable local-token auth; anonymous admin (ADR-0184). Loopback only unless also passing `--i-know-this-is-public`. Every such start appends a `server.insecure_no_auth` entry to the hash-chained audit log (`NOVAFABRIC_AUDIT_LOG_PATH`); if that entry cannot be written, the server refuses to start. In this mode a request from a web page is refused with 403 (works today): an `Origin` that does not name the host asked, and, on every connection, a `Host` that is not `localhost`, an IP address or the `--host` name. List every other name that clients, proxies, sidecars or healthchecks use for the server, such as a compose or Kubernetes service name, in `NOVAFABRIC_SERVER_ALLOWED_HOSTS` (comma-separated, no scheme or port)
 - `--i-know-this-is-public` — second confirmation required to combine `--insecure-no-auth` with a non-loopback `--host`
 - `--i-accept-shared-capsule-store` — acknowledge the unpartitioned capsule store and run multiple organizations anyway. Env: `NOVAFABRIC_SERVER_I_ACCEPT_SHARED_CAPSULE_STORE`
 - `--workers, -w INTEGER` — uvicorn worker processes for horizontal scaling (default `1`, **experimental**, v0.98.0). Values `>1` require `--backend postgres` — multiple processes cannot safely share a SQLite file — and launch the app through an import-string factory (`server/factory.py`) so each worker reconstructs its config from the config file and environment
@@ -11541,7 +11564,26 @@ Exits with code 1 if the hold ID is not found or already released.
 
 Delete a capsule: removes the capsule directory and its runs-cache index rows through the
 same governed core as `DELETE /v0/capsules/{run_id}` and the dashboard delete route
-(ADR-0206), and reports success only once the capsule is actually gone.
+(ADR-0206), and reports success only once the capsule is actually gone. A delete that fails
+keeps the capsule together with its lineage, metadata-store and query-cache rows (works today);
+run the command again once the cause is fixed.
+
+The command also removes the run's lineage, local metadata-store and query-cache rows, then
+runs `VACUUM` on those SQLite databases so deleted text does not stay on free pages.
+
+**What is not erased** (experimental). This command and `nova retention apply` do not clear:
+
+- **A PostgreSQL metadata store.** With `NOVAFABRIC_METADATA_BACKEND=postgres` in the
+  command's environment, the command names it, records `not_erased` in the audit log and
+  exits **4**: deleted, but the erasure is incomplete. Delete the run's rows from `runs`,
+  `capsules` and `signatures` yourself. A host without that setting cannot tell that a
+  server elsewhere indexed the run, and exits 0.
+- **Non-SQLite lineage backends** (PostgreSQL, Apache AGE, JanusGraph, KuzuDB). No `nova`
+  command writes a run to them; if your own code did, remove it there. This is not detected.
+
+The server and dashboard delete routes do not run this cleanup: they leave the run's local
+lineage and query-cache rows. The `/v0` routes delete the calling tenant's metadata-store
+rows; the dashboard route leaves metadata-store rows too.
 
 ```bash
 nova capsule delete cap-01JXXXXX --registry my-registry
@@ -11780,7 +11822,9 @@ purge removes the capsule's runs-cache, content-search, lineage, local metadata-
 query-cache rows before its files (if that fails, the capsule is kept and recorded `error`), then
 runs `VACUUM` once on those SQLite databases so deleted text does not stay on free pages (time and
 free disk grow with their size; a database that cannot be scrubbed is named on stderr; a
-PostgreSQL metadata store and non-SQLite lineage backends are not covered; `nova capsule
+PostgreSQL metadata store and non-SQLite lineage backends are not covered, see
+[what is not erased](#nova-capsule-delete-capsule-id), and with a PostgreSQL store configured
+`apply` adds `not_erased` to each purge record and exits 4; `nova capsule
 delete` does the same cleanup, the server delete routes do not); a crypto-shred inside the Art.17(3)(b) window is
 `deferred`. Every decision — including every skip — appends one hash-chained
 `retention.action` audit entry (`schemas/retention-action-record.schema.json`):
@@ -12826,12 +12870,12 @@ price catalog of the process that ingests it (cache reads included, cache writes
 not priced); one with no token usage or no USD price is stored as unpriced. Rows
 already in ClickHouse are not rewritten.
 
-**Limitation: this report does not mark unpriced calls.** Its rows sum `cost_usd`
-by model and date from the `cost_by_model_mv` view, which keeps no priced state,
-and the table, JSON and CSV outputs carry no unpriced count. An unpriced call adds
-`0.0` to `total_usd`: a row with no priced call reads `0.0`, and a row with some is
-a lower bound. Do not read `0.0` as free. With ClickHouse configured, `nova serve`'s
-`GET /api/cost/report` does return `unpriced_calls` and `unpriced_models`.
+**Partial sums (works today).** `--format json` rows carry `unpriced_calls` and
+`calls_without_tokens` (`null` if they could not be read), and every format prints a
+warning on stderr when either is non-zero. An unpriced call adds `0.0` to `total_usd`,
+so do not read `0.0` as free. The table and CSV columns are unchanged. Both counts come
+from `nova.cost_events`; restart `nova serve` once so it adds `tokens_reported`. Rows
+stored earlier read as reported.
 
 **Token usage-type accounting (ADR-0132 — works today).** `nova capture`
 automatically records the full provider-reported token usage breakdown on each

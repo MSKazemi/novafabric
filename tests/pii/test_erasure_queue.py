@@ -93,13 +93,23 @@ def test_sanitize_error_detail_bounds_length() -> None:
 
 @pytest.mark.parametrize(
     ("raw", "expected"),
-    [("", 6), ("12", 12), ("bogus", 6), ("-3", 0)],
+    [("", 6), ("12", 12)],
 )
 def test_retention_months_from_env(
     monkeypatch: pytest.MonkeyPatch, raw: str, expected: int
 ) -> None:
     monkeypatch.setenv(eq.RETENTION_MONTHS_ENV, raw)
     assert eq.retention_months_from_env() == expected
+
+
+@pytest.mark.parametrize("raw", ["bogus", "-3"])
+def test_unreadable_retention_months_is_refused(
+    monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    # A shorter window than the operator meant would destroy a key for good.
+    monkeypatch.setenv(eq.RETENTION_MONTHS_ENV, raw)
+    with pytest.raises(ValueError, match="nothing was erased"):
+        eq.retention_months_from_env()
 
 
 def test_retention_months_default_when_unset(monkeypatch: pytest.MonkeyPatch) -> None:

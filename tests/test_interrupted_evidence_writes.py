@@ -79,3 +79,37 @@ def test_interrupted_proof_seal_write_keeps_the_stored_seal(
     _write_under_a_small_file_limit(lambda: redact._try_seal_proof_report(report, b"{}"))
 
     assert report.with_suffix(".seal.json").read_bytes() == b"old-seal"
+
+
+def test_a_report_that_is_not_sealed_keeps_no_earlier_seal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typer.testing import CliRunner
+
+    from novafabric.cli.main import app
+    from novafabric.compliance.pii.index import RedactionSubjectIndex
+    from novafabric.trust.novaseal import config, envelope
+
+    monkeypatch.setenv("NOVA_PII_PEPPER", "pepper")
+    profile = types.SimpleNamespace(key_path=tmp_path, cert_path=tmp_path)
+    monkeypatch.setattr(config, "load_signing_profile", lambda: profile)
+    monkeypatch.setattr(envelope, "create_envelope", lambda payload, *a, **k: payload)
+    db = tmp_path / "idx.db"
+    with RedactionSubjectIndex(db_path=db):
+        pass
+    report, seal = tmp_path / "proof.json", tmp_path / "proof.seal.json"
+    command = ["subject-proof", "alice", "--db", str(db), "-o", str(report)]
+    assert CliRunner().invoke(app, command).exit_code == 0
+    before = (report.read_bytes(), seal.read_bytes())
+
+    # A report write that stops part way keeps the previous pair.
+    _write_under_a_small_file_limit(lambda: CliRunner().invoke(app, command))
+    assert (report.read_bytes(), seal.read_bytes()) == before
+
+    def _no_signer(*args: object, **kwargs: object) -> bytes:
+        raise RuntimeError("no key")
+
+    monkeypatch.setattr(envelope, "create_envelope", _no_signer)
+    assert CliRunner().invoke(app, command).exit_code == 0
+    assert report.read_bytes() != before[0]
+    assert not seal.exists()

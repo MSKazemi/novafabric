@@ -146,12 +146,20 @@ class ExperimentComparison(BaseModel):
     metric: str = Field(min_length=1)
     per_item: list[ComparisonItem]
     significance: dict[str, Any]
+    #: 3 for a significant regression, or any item scored in the baseline but not
+    #: in the candidate (see :meth:`lost_item_ids`).
     exit_code: Literal[0, 3]
     created_at: str
     score_config: ScoreConfigComparability | None = None
 
+    def lost_item_ids(self) -> list[str]:
+        """Items scored in the baseline that have no score in the candidate."""
+        return [
+            i.item_id for i in self.per_item if i.baseline is not None and i.candidate is None
+        ]
+
     def is_regression(self) -> bool:
-        """True iff the embedded ADR-0080 verdict is a significant regression."""
+        """True for a significant regression, or when baseline-scored items were lost."""
         return self.exit_code != 0
 
     def to_policy_regression_report(self) -> dict[str, Any]:
@@ -168,7 +176,8 @@ class ExperimentComparison(BaseModel):
             "regression_detected": self.is_regression(),
             "summary": (
                 f"experiment comparison on metric {self.metric!r}: "
-                f"SPRT verdict {verdict!r} "
+                f"SPRT verdict {verdict!r}, "
+                f"{len(self.lost_item_ids())} baseline item(s) unscored in the candidate "
                 f"({self.comparison_of.baseline_experiment_id} -> "
                 f"{self.comparison_of.candidate_experiment_id})"
             ),
@@ -365,7 +374,10 @@ def compare_experiments(
             confidence=confidence,
         )
 
-    exit_code: Literal[0, 3] = 3 if diff.exit_code() == 3 else 0
+    # The SPRT sees paired items only, so a candidate that crashed on most items
+    # and passed the rest would otherwise read as "no regression".
+    lost = any(i.baseline is not None and i.candidate is None for i in per_item)
+    exit_code: Literal[0, 3] = 3 if lost or diff.exit_code() == 3 else 0
     return ExperimentComparison(
         comparison_of=ComparisonOf(
             baseline_experiment_id=baseline.experiment_id,

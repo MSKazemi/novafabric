@@ -554,7 +554,7 @@ def _read_jsonl(capsule_dir: Path, name: str, operation: str) -> list[Any]:
 
     text = read_required_capsule_member(capsule_dir / name, operation=operation)
     records: list[Any] = []
-    lines = (text or "").splitlines()
+    lines = (text or "").split("\n")
     check_record_count(lines, capsule_dir / name)
     for line in lines:
         if line.strip():
