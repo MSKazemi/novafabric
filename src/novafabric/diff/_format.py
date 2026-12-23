@@ -8,7 +8,11 @@ from novafabric.diff._first_divergence import format_first_divergence
 from novafabric.diff._report import DiffReport
 
 #: Record file each ``skipped_malformed_lines`` key counts lines of.
-RECORD_FILES = {"model_calls": "model-calls.jsonl", "tool_calls": "tool-calls.jsonl"}
+RECORD_FILES = {
+    "model_calls": "model-calls.jsonl",
+    "tool_calls": "tool-calls.jsonl",
+    "assets": "assets.jsonl",
+}
 
 #: Verdict line when nothing differs but record lines were skipped: "no
 #: differences" is then not established, only "none among what parsed".
@@ -50,7 +54,36 @@ def _no_diff_verdict(report: DiffReport) -> str:
             "No differences found in what could be compared; the content of "
             f"{count} call(s) is not comparable."
         )
+    if report.assets_not_comparable:
+        return (
+            "No differences found in what could be compared; a recorded asset version "
+            "is unresolved."
+        )
     return "No differences found."
+
+
+def asset_not_comparable_messages(report: DiffReport) -> list[str]:
+    """One sentence per asset whose recorded versions could not be compared."""
+    return [
+        f"asset {_shown(name)}: version unresolved, not comparable"
+        for name in report.assets_not_comparable
+    ]
+
+
+def _asset_line(change: dict[str, Any]) -> str:
+    """``name: 1 → 2`` for one ``asset_changes`` entry."""
+    sides = [
+        ", ".join(
+            f"{v['version']} ({v['content_hashes'][0][:19]})" if v["content_hashes"]
+            else str(v["version"])
+            for v in change[side]
+        )
+        or "not recorded"
+        for side in ("before", "after")
+    ]
+    kind = change.get("asset_type")
+    name = f"{kind}:{change['asset_name']}" if kind else change["asset_name"]
+    return f"{name}: {sides[0]} → {sides[1]}"
 
 
 def malformed_line_messages(report: DiffReport) -> list[str]:
@@ -163,6 +196,14 @@ def format_text(report: DiffReport) -> str:
         for ch in report.output_changes:
             lines.append(f"  ~ {_shown(ch.get('path'), PATH_LIMIT)}")
 
+    if report.asset_changes:
+        lines.append("Recorded assets:")
+        for ch in report.asset_changes:
+            lines.append(f"  ~ {_shown(_asset_line(ch), PATH_LIMIT)}")
+    if report.assets_not_comparable:
+        lines.append("Assets not compared:")
+        lines.extend(f"  ? {m}" for m in asset_not_comparable_messages(report))
+
     # DiffReport.has_changes is the one definition of "any difference" — the
     # --assert-no-regressions gate reads it too, so the two cannot disagree.
     malformed = malformed_line_messages(report)
@@ -236,6 +277,9 @@ def format_github_annotations(report: DiffReport) -> str:
     for ch in report.output_changes:
         messages.append(f"Output changed: {ch.get('path')}")
 
+    for ch in report.asset_changes:
+        messages.append(f"Recorded asset {ch['change']}: {_asset_line(ch)}")
+
     lines = [
         f"::{level} title=NovaFabric Diff::{_annotation_data(m)}" for m in messages
     ]
@@ -248,6 +292,10 @@ def format_github_annotations(report: DiffReport) -> str:
     lines.extend(
         f"::warning title=NovaFabric Diff::{_annotation_data(m[:1].upper() + m[1:])}"
         for m in content_not_comparable_messages(report)
+    )
+    lines.extend(
+        f"::warning title=NovaFabric Diff::{_annotation_data(m)}"
+        for m in asset_not_comparable_messages(report)
     )
     lines.extend(
         f"::warning title=NovaFabric Diff::{_annotation_data(m)}"
