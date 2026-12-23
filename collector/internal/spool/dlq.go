@@ -17,6 +17,7 @@ package spool
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -109,7 +110,8 @@ func (d *DLQ) Size() (int64, error) {
 // calls fn for each raw JSON-encoded event.  fn should return nil to
 // continue; returning an error stops replay and that error is returned.
 //
-// Files that cannot be opened are skipped with a warning.
+// A file that cannot be opened is skipped and the rest are still replayed; the returned
+// error then names each skipped file, so nil means every file was replayed.
 func (d *DLQ) Replay(fn func([]byte) error) error {
 	d.mu.Lock()
 	entries, err := os.ReadDir(d.dir)
@@ -119,16 +121,23 @@ func (d *DLQ) Replay(fn func([]byte) error) error {
 		return fmt.Errorf("dlq: replay: read dir %s: %w", d.dir, err)
 	}
 
+	var skipped []error
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
 		}
 		path := filepath.Join(d.dir, entry.Name())
-		if err := replayFile(path, fn); err != nil {
-			return err
+		err := replayFile(path, fn)
+		if errors.Is(err, errFileSkipped) {
+			slog.Warn("dlq: replay: cannot open file; skipping", "path", path, "error", err)
+			skipped = append(skipped, err)
+			continue
+		}
+		if err != nil {
+			return errors.Join(append(skipped, err)...)
 		}
 	}
-	return nil
+	return errors.Join(skipped...)
 }
 
 // Close flushes and closes the current DLQ file.
@@ -187,12 +196,14 @@ func endTornLine(f *os.File) error {
 	return err
 }
 
+// errFileSkipped marks a DLQ file replay could not open, so none of its events were read.
+var errFileSkipped = errors.New("dlq: replay: file skipped")
+
 // replayFile streams events from a single DLQ JSON-lines file.
 func replayFile(path string, fn func([]byte) error) error {
 	f, err := os.Open(path)
 	if err != nil {
-		slog.Warn("dlq: replay: cannot open file; skipping", "path", path, "error", err)
-		return nil
+		return fmt.Errorf("%w: %w", errFileSkipped, err)
 	}
 	defer f.Close()
 

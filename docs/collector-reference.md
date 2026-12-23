@@ -391,7 +391,10 @@ is not shipped in any package; build it yourself (see [Building](#building)).
 | `char *SpoolLastError(void)` | string | The last error message, in a newly allocated C string the caller must `free()`. Safe to call from several threads, but the message is process-wide: with concurrent writers it may belong to another call |
 
 Both writers refuse an event over 1 MiB (`SpoolWrite` returns `-1`, `NovaPySpool`
-raises `EventTooLargeError`), because the forwarder cannot read it. `SpoolWrite`
+raises `EventTooLargeError`), because the forwarder cannot read it. Both also refuse an
+event with an embedded newline (`SpoolWrite` returns `-1`, `NovaPySpool` raises
+`ValueError`), because a segment holds one event per line; one trailing newline is
+accepted. `SpoolWrite`
 enforces no segment-count bound. The pure-Python `NovaPySpool` writer does
 (`max_files`, default 10 000, raises `SpoolFullError`); with the library loaded, that
 bound is not applied.
