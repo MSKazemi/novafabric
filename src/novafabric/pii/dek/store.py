@@ -274,7 +274,7 @@ class DEKStore:
             check_same_thread=False,
             timeout=30,
         )
-        ensure_wal(self._conn, what="DEK database")
+        ensure_wal(self._conn, what="DEK database", required=False)
         self._conn.execute("PRAGMA synchronous=FULL")
         # ADR-0314: a destroyed DEK must not survive in freed pages.
         self._conn.execute("PRAGMA secure_delete=ON")

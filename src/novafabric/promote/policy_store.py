@@ -56,7 +56,7 @@ class PolicyStore:
         refuse_database_in_sealed_capsule(db_path)
         db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = connect_sqlite(str(db_path), check_same_thread=False)
-        ensure_wal(self._conn, what="promotion policy database")
+        ensure_wal(self._conn, what="promotion policy database", required=False)
         self._conn.executescript(_SCHEMA)
         self._conn.commit()
 

@@ -96,7 +96,7 @@ class LocalWal:
             self._db_path = ":memory:"
         self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
         self._conn.execute("PRAGMA busy_timeout=5000")  # wait, don't fail, on lock
-        ensure_wal(self._conn, what="signing WAL")
+        ensure_wal(self._conn, what="signing WAL", required=False)
         self._conn.execute("PRAGMA synchronous=FULL")  # fsync on every commit
         self._conn.executescript(_DDL)
         self._migrate_add_attempts()

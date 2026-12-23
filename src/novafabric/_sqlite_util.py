@@ -17,6 +17,7 @@ for why the unconditional form is a defect.
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 import time
 from collections.abc import Callable
@@ -24,6 +25,8 @@ from pathlib import Path
 from typing import TypeVar
 
 _T = TypeVar("_T")
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_BUSY_TIMEOUT_MS = 5000
 
@@ -129,7 +132,9 @@ def add_column_if_missing(
             raise
 
 
-def ensure_wal(conn: sqlite3.Connection, *, what: str = "database") -> None:
+def ensure_wal(
+    conn: sqlite3.Connection, *, what: str = "database", required: bool = True
+) -> None:
     """Put *conn*'s database into WAL, tolerating a concurrent cold start.
 
     ``PRAGMA journal_mode=WAL`` is a **write** that needs a brief exclusive lock,
@@ -164,6 +169,11 @@ def ensure_wal(conn: sqlite3.Connection, *, what: str = "database") -> None:
     Falling back to the default journal mode is never silent: if WAL cannot be
     established the ``OperationalError`` propagates, because callers that expect
     concurrent readers must not silently get a mode that does not allow them.
+
+    With ``required=False``, a database whose filesystem refuses WAL (SQLite
+    answers with the old mode, without an error) is used in that mode after a
+    warning: a store on a shared filesystem must not stop the user's workload.
+    ``database is locked`` is still retried, and still raises if it persists.
     """
     last_error: sqlite3.OperationalError | None = None
     for attempt in range(WAL_ATTEMPTS):
@@ -184,6 +194,11 @@ def ensure_wal(conn: sqlite3.Connection, *, what: str = "database") -> None:
             row = conn.execute("PRAGMA journal_mode=WAL").fetchone()
             conn.commit()
             if row is not None and str(row[0]).lower() == "wal":
+                return
+            if row is not None and not required:
+                logger.warning(
+                    "%s: WAL mode refused, continuing in %s journal mode", what, row[0]
+                )
                 return
         except sqlite3.OperationalError as exc:
             last_error = exc

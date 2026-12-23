@@ -291,7 +291,7 @@ class ErasureQueue:
         db_path.parent.mkdir(parents=True, exist_ok=True)
         prepare_private_database(db_path)  # 0600 before SQLite writes a byte
         self._conn = sqlite3.connect(str(db_path), check_same_thread=False, timeout=30)
-        ensure_wal(self._conn, what="erasure queue")
+        ensure_wal(self._conn, what="erasure queue", required=False)
         self._conn.execute("PRAGMA synchronous=FULL")
         self._conn.executescript(_DDL)
         self._conn.commit()

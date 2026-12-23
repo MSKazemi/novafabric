@@ -81,6 +81,33 @@ def test_each_store_survives_a_concurrent_cold_start(
         assert _race(lambda: _open_store(store_name, db)) == []
 
 
+@pytest.mark.parametrize(
+    "store_name", ["wal_queue", "promote_policy", "dek", "erasure_queue", "ingest_tracker"]
+)
+def test_a_filesystem_that_refuses_wal_does_not_stop_the_store(
+    store_name: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """SQLite's ``unix-none`` VFS has no shared memory, so it refuses WAL for real."""
+    db = tmp_path / f"{store_name}.db"
+    real_connect = sqlite3.connect
+
+    def connect_without_wal(path: str, *args: object, **kwargs: object) -> sqlite3.Connection:
+        uri = f"{Path(path).as_uri()}?vfs=unix-none"
+        return real_connect(uri, *args, **{**kwargs, "uri": True})  # type: ignore[call-overload]
+
+    monkeypatch.setattr(sqlite3, "connect", connect_without_wal)
+    _open_store(store_name, db)
+    monkeypatch.undo()
+
+    conn = sqlite3.connect(str(db))
+    assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+    conn.close()
+    assert "WAL mode refused" in caplog.text
+
+
 def test_upgrading_an_old_api_key_table_from_many_writers(tmp_path: Path) -> None:
     from novafabric.server import api_keys
 

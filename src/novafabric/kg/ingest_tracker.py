@@ -43,7 +43,7 @@ class IngestTracker:
         refuse_database_in_sealed_capsule(self._db_path)
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = connect_sqlite(str(self._db_path), check_same_thread=False)
-        ensure_wal(self._conn, what="ingest tracker")
+        ensure_wal(self._conn, what="ingest tracker", required=False)
         self._conn.execute(_CREATE_SQL)
         self._conn.commit()
 
