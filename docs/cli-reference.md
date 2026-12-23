@@ -11659,8 +11659,8 @@ purge removes the capsule's runs-cache, content-search, lineage, local metadata-
 query-cache rows before its files (if that fails, the capsule is kept and recorded `error`), then
 runs `VACUUM` once on those SQLite databases so deleted text does not stay on free pages (time and
 free disk grow with their size; a database that cannot be scrubbed is named on stderr; a
-PostgreSQL metadata store, non-SQLite lineage backends and `nova capsule delete` are not
-covered); a crypto-shred inside the Art.17(3)(b) window is
+PostgreSQL metadata store and non-SQLite lineage backends are not covered; `nova capsule
+delete` does the same cleanup, the server delete routes do not); a crypto-shred inside the Art.17(3)(b) window is
 `deferred`. Every decision — including every skip — appends one hash-chained
 `retention.action` audit entry (`schemas/retention-action-record.schema.json`):
 deletion is itself evidence.
