@@ -159,9 +159,11 @@ def _earlier_head_errors(
 ) -> list[str]:
     """Errors for the stored heads of sizes below the current one.
 
-    Every SQLite append has stored the head of its size in the same transaction, so
-    a head that is absent or differs was removed, or the leaves below it changed.
-    Comparing only the newest head misses a rewrite that also replaced that one.
+    Every append stores the head of its size in the same transaction, so a head
+    that is absent or differs was removed, or the leaves below it changed. The one
+    other source is the unlocked Postgres append of v0.107.0 and earlier (see
+    ``_PG_RACE_NOTE``). Comparing only the newest head misses a rewrite that also
+    replaced that one.
     """
     missing: list[int] = []
     wrong: list[int] = []
@@ -1418,6 +1420,13 @@ CREATE TRIGGER reject_leaf_update
 
 _SAMPLE_SIZE = 1_000  # leaves spot-checked in verify_consistency() fast path
 
+#: Added after an earlier-head error on Postgres. It stays an error: nothing stored
+#: says which release wrote a head, so tolerating it would tolerate a rewrite.
+_PG_RACE_NOTE = (
+    "concurrent appends by NovaFabric v0.107.0 or earlier could also leave earlier "
+    "heads missing or different; the log alone cannot tell that from a rewrite"
+)
+
 
 class PostgresMerkleLog:
     """Postgres-backed append-only Merkle log for NovaSeal (Scale-S4).
@@ -1759,7 +1768,8 @@ class PostgresMerkleLog:
         """Verify Merkle log consistency.
 
         Fast path (default): spot-checks up to SAMPLE_SIZE random leaves, then
-        reads all leaf_hashes (not entry_json) to recompute and verify the root.
+        reads all leaf_hashes (not entry_json) to recompute the root of every size
+        and compare each with its stored tree head.
         "Fast" is relative to ``full=True`` only — the root pass is O(N) and
         measures ~1.9 s at 1M entries.  That pass is the guarantee and is never
         sampled (ADR-0268); the former Scale-S4 target of p99 < 200 ms is
@@ -1857,6 +1867,13 @@ class PostgresMerkleLog:
             all_leaf_hashes: list[str] = [row[0] for row in cur.fetchall()]
 
         computed_root = compute_root(all_leaf_hashes, root_version=version)
+
+        with self._conn.cursor() as cur:
+            cur.execute("SELECT tree_size, root_hash FROM nova_seal_tree_heads")
+            heads: dict[int, str] = {int(size): str(root) for size, root in cur.fetchall()}
+        earlier = _earlier_head_errors(heads, all_leaf_hashes, version)
+        if earlier:
+            errors.extend([*earlier, _PG_RACE_NOTE])
 
         with self._conn.cursor() as cur:
             cur.execute(
