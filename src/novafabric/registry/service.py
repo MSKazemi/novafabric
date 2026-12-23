@@ -213,6 +213,10 @@ def register_asset(
     try:
         if spec.dependencies:
             LineageStore.ensure_schema(conn)  # DDL commits, so it runs before the writes
+        git_sha = get_head_sha()  # a subprocess: run it before taking the lock
+        # Lock before the checks, or another writer can take (or ship and remove)
+        # this name@version between them and the insert.
+        conn.execute("BEGIN IMMEDIATE")
         existing = conn.execute(
             "SELECT id FROM assets WHERE name = ? AND version = ?",
             (spec.name, spec.version),
@@ -224,7 +228,6 @@ def register_asset(
         _require_unused_production_version(conn, spec.name, spec.version)
 
         asset_id = str(uuid.uuid4())
-        git_sha = get_head_sha()
         spec_json = spec.model_dump_json()
         created_at = _now()
 
@@ -622,6 +625,41 @@ def _has_passing_eval(
     return row is not None
 
 
+def _unexplained_failures(
+    conn: sqlite3.Connection,
+    asset_id: str,
+    *,
+    p0: float,
+    p1: float,
+    alpha: float,
+    beta: float,
+) -> list[str]:
+    """Suites whose latest result failed and that the SPRT cannot call noise.
+
+    Only ``ACCEPT_H0`` over that suite's own results, newest first, outweighs a
+    newer failure; ``CONTINUE`` is not evidence for the older pass. Judged per
+    suite so another suite's passes cannot dilute the failing one.
+    """
+    from novafabric.eval.significance import SprtVerdict, sprt_bernoulli  # noqa: PLC0415
+
+    failing: list[str] = []
+    for latest in _latest_result_per_suite(conn, asset_id):
+        if latest["passed"]:
+            continue
+        newest_first = [
+            1 if row["passed"] else 0
+            for row in conn.execute(
+                "SELECT passed FROM eval_results WHERE asset_id = ? AND suite_name = ? "
+                "ORDER BY run_at DESC, rowid DESC",
+                (asset_id, latest["suite_name"]),
+            )
+        ]
+        verdict, _ = sprt_bernoulli(newest_first, p0=p0, p1=p1, alpha=alpha, beta=beta)
+        if verdict is not SprtVerdict.ACCEPT_H0:
+            failing.append(latest["suite_name"])
+    return sorted(failing)
+
+
 def _result_score(row: sqlite3.Row) -> float:
     """The numeric score of one result, else 1.0/0.0 from its pass flag."""
     if row["score_json"]:
@@ -757,6 +795,7 @@ def promote_asset(
     sig_beta: float = _SIG_DEFAULT_BETA,
     sig_scores_path: Path | None = None,
     sig_scores_metric: str = "task_pass",
+    expected_asset_id: str | None = None,
 ) -> dict[str, Any]:
     """Move ``name@version`` to *to_status* and return the updated asset record.
 
@@ -765,7 +804,8 @@ def promote_asset(
     parameters, ADR-0080), but not the protected-stage gate of
     :func:`promote_asset_direct`, which single-actor routes must use. *force*
     overrides the policy and eval gates, not the lifecycle check. Promotion is
-    governance metadata only; nothing is deployed.
+    governance metadata only; nothing is deployed. *expected_asset_id* refuses the
+    move when name@version is no longer the registration the caller reviewed.
 
     Raises:
         AssetNotFoundError: no such asset.
@@ -781,6 +821,11 @@ def promote_asset(
         ).fetchone()
         if not row:
             raise AssetNotFoundError(f"Asset '{name}@{version}' not found.")
+        if expected_asset_id is not None and row["id"] != expected_asset_id:
+            raise InvalidLifecycleTransitionError(
+                f"'{name}@{version}' was replaced by a new registration; nothing was "
+                "written. Propose the new content for promotion."
+            )
 
         _check_promote_gates(
             conn,
@@ -948,9 +993,8 @@ def _check_promote_gates(
         row["asset_type"] == AssetType.agent.value
         and to_status in _AGENT_GATE_STATUSES
         and not force
-        # The opt-in significance gate (below) judges the whole recent sequence, so
-        # a single noisy failure must not block there (ADR-0080); without it, each
-        # suite's latest result is the evidence and every one must pass.
+        # The opt-in significance gate judges a newer failure statistically (below);
+        # without it, each suite's latest result is the evidence and every one must pass.
         and not _has_passing_eval(conn, row["id"], latest_only=not significance_gate)
     ):
         raise PromotionBlockedError(
@@ -983,6 +1027,9 @@ def _check_promote_gates(
             observations = boolean_metric_outcomes(
                 scores_at(sig_scores_path), sig_scores_metric
             )
+        failing = _unexplained_failures(
+            conn, row["id"], p0=sig_p0, p1=sig_p1, alpha=sig_alpha, beta=sig_beta
+        )
         blocked, sig_reason = _significant_regression(
             conn,
             row["id"],
@@ -996,6 +1043,13 @@ def _check_promote_gates(
             raise PromotionBlockedError(
                 f"Agent '{name}@{version}' blocked by significance gate: "
                 f"{sig_reason}. Use --force to override."
+            )
+        if failing:
+            raise PromotionBlockedError(
+                f"Agent '{name}@{version}' blocked by significance gate: a newer "
+                f"evaluation failed (suite {', '.join(failing)}) and there are too few "
+                "passing results to call it noise. Evaluate it again, or use --force "
+                "to override."
             )
 
 
@@ -1167,6 +1221,9 @@ def approve_asset(
     conn = get_connection(db_path)
     init_schema(conn)
     try:
+        # Held until the insert: an unregister in between would leave a sign-off
+        # that the next registration of this name@version inherits.
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
             "SELECT id, status FROM assets WHERE name = ? AND version = ?",
             (name, version),
@@ -1992,16 +2049,21 @@ def propose_promotion(
     }
 
 
-def _revert_approval(db_path: Path | None, proposal_id: str) -> None:
-    """Return an approved-but-unexecuted proposal to ``open`` (clears the approval)."""
+def _revert_approval(db_path: Path | None, proposal_id: str, asset_id: str) -> None:
+    """Return an approved-but-unexecuted proposal to ``open`` (clears the approval).
+
+    It is ``superseded`` instead when the registration it was approved for is gone:
+    an open proposal there could never be approved and would block a new one.
+    """
     conn = get_connection(db_path)
     init_schema(conn)
     try:
         conn.execute(
-            "UPDATE promotion_proposals SET state = 'open', approver = NULL, "
-            "approver_key_fp = NULL, approver_sig = NULL, approved_at = NULL "
-            "WHERE proposal_id = ? AND state = 'approved'",
-            (proposal_id,),
+            "UPDATE promotion_proposals SET state = CASE WHEN EXISTS "
+            "(SELECT 1 FROM assets WHERE id = ?) THEN 'open' ELSE 'superseded' END, "
+            "approver = NULL, approver_key_fp = NULL, approver_sig = NULL, "
+            "approved_at = NULL WHERE proposal_id = ? AND state = 'approved'",
+            (asset_id, proposal_id),
         )
         conn.commit()
     finally:
@@ -2059,7 +2121,7 @@ def approve_promotion(
             )
 
         asset_row = conn.execute(
-            "SELECT spec_json FROM assets WHERE name = ? AND version = ?", (name, version)
+            "SELECT id, spec_json FROM assets WHERE name = ? AND version = ?", (name, version)
         ).fetchone()
         if not asset_row:
             raise AssetNotFoundError(f"Asset '{name}@{version}' not found.")
@@ -2143,6 +2205,7 @@ def approve_promotion(
             AssetStatus(to_status),
             actor=checker.identity,
             db_path=db_path,
+            expected_asset_id=asset_row["id"],
         )
     except (PromotionBlockedError, InvalidLifecycleTransitionError, AssetNotFoundError) as exc:
         # The promote gates (policy, agent eval, lifecycle) refused after the
@@ -2150,7 +2213,7 @@ def approve_promotion(
         # to open (it can be approved again once the gate clears) and the log
         # records that the approval took no effect (review
         # replay-lineage-registry-17).
-        _revert_approval(db_path, proposal_id)
+        _revert_approval(db_path, proposal_id, asset_row["id"])
         AuditLog(resolve_audit_log_path()).append(
             event_type=AuditEventType.PROMOTE_APPROVE_REVERTED,
             actor=checker.identity,
