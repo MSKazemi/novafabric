@@ -105,7 +105,7 @@ nova replay 01HXAY7M5JZ8R7K4P9DPBYK2WX --mode forensic
 # 4. Capture again and diff the two runs. Gate CI on behavioural change.
 nova diff 01HXAY7M5JZ8R7K4P9DPBYK2WX 01HXB3K2T7QW9F0M4ZRC8DNV6P --assert-no-regressions
 
-# 5. Trace lineage.
+# 5. Trace lineage. Prints "No results" unless the run declared the assets it consumed.
 nova lineage provenance 01HXAY7M5JZ8R7K4P9DPBYK2WX
 ```
 
