@@ -97,7 +97,11 @@ No tool presents evidence as better than it is:
   return `capture_incomplete` and `capture_tampered`. They are `true` when the manifest records
   that the capture stopped part way, or that the workload tampered with the capsule while it was
   recorded. Both notes live in `metadata`, which is withheld, so without the flags a capture
-  killed half way reads as `status: success`. Only the booleans are returned.
+  killed half way reads as `status: success`. Only the booleans are returned. `replay_support`
+  returns them too whenever `capsule.yaml` can be read, even if another file it needs cannot.
+- The same four tools and `replay_support` return `torn_streams`, the names of the capsule's
+  `.jsonl` streams that end in a partial record: a write was cut short and that record is lost.
+  The field is absent otherwise. It does not change `valid`.
 - The same four tools return `tampered: true` for a capsule whose seal was removed: a `.seal/`
   renamed to a kept-seal directory that no unseal record explains, or one deleted while this host's
   NovaSeal log holds the run's seal. The field is absent otherwise. It is the verdict the exports
@@ -139,7 +143,7 @@ All seven tools are declared `readOnlyHint: true`, `destructiveHint: false`,
 
 | Tool | Arguments | Returns |
 |---|---|---|
-| `list_capsules` | `root` (scope index, optional), `cursor` (optional), `limit` (1–200, default 50) | `capsules`: `{root, capsule, sealed}` per capsule, `count`, `next_cursor` (`null` on the last page) and `skipped_unaddressable`, the number of capsule directories skipped because their name could not be passed back as a `capsule` argument (not valid UTF-8, a control or invisible character, or a name the secret-redaction rules would mask, such as a 64-character hex digest; the other tools still accept that name). `sealed` means a seal is present, not that it verifies. |
+| `list_capsules` | `root` (scope index, optional), `cursor` (optional), `limit` (1–200, default 50) | `capsules`: `{root, capsule, sealed}` per capsule, `count`, `next_cursor` (`null` on the last page) and `skipped_unaddressable`, the number of capsule directories skipped because their name could not be passed back as a `capsule` argument (not valid UTF-8, a control or invisible character, or a name the secret-redaction rules would mask, such as a 64-character hex digest; the other tools still accept that name). `skipped_unreadable` counts the directories whose contents could not be examined (permissions, an I/O error), so whether they are capsules is unknown; it is on `main`, not in v0.122.0 or earlier. `sealed` means a seal is present, not that it verifies. |
 | `get_capsule_summary` | `capsule`, `root` (optional) | Allowlisted manifest fields (`fields`), the names of the fields it withheld (`withheld_fields`), the evidence file names the seal covers (`evidence_files`), `manifest_source`, `sealed`, `capture_incomplete`, `capture_tampered` and, for a removed seal, `tampered`. `signature_checked` is always `false`. |
 | `diff_capsules` | `capsule_a`, `capsule_b`, `root_a` and `root_b` (both optional) | What the two manifests claim, compared. `fields` holds `same` (field names), `different` (both values and `display_identical`), `only_a`, `only_b` and `not_compared` (field names), for the same allowlist the summary uses. `evidence_files` holds `only_a`, `only_b` and `digest_differs` (each `{names, count, truncated}`), `same_count`, and `recorded`: `present`, `absent` or `unusable` for each side. Also `a` and `b` (`root`, `capsule`, `manifest_source`, `sealed`, `capture_incomplete`, `capture_tampered` and, for a removed seal, `tampered`), `basis`, and `signature_checked`, always `false`. |
 | `get_capsule_lineage` | `capsule`, `root` (optional), `cursor` (optional), `limit` (1–200, default 50) | One page of the edges in the capsule's own `lineage.jsonl` (`edges`, and `count`, the number on this page), with only structural fields: `edge_id`, `edge_type`, `direction`, `created_at`, `confidence`, `schema_version`, `capsule_run_id`, `emitter` (`name`, `version`), `source` and `target` (`kind`, `run_id`, `asset_ref`) and `evidence_refs`. Also `withheld_edge_fields` (`{names, count, truncated}`), `skipped_lines`, `next_cursor`, `run_links` (`parent_run_id`, `replay_of_run_id`, `replay_mode`, `session_id` from the manifest), `withheld_run_links`, `lineage_file` (`present`, `absent` or `unusable`), `basis`, `manifest_source`, `sealed`, `seal_check`, `capture_incomplete`, `capture_tampered`, `tampered` for a removed seal, and `signature_checked`, always `false`. |
@@ -300,6 +304,7 @@ A tool call the server refuses returns a normal result with `isError: true` and
 | `bundle_not_found` | No file of that bundle name in scope. |
 | `ambiguous_bundle` | More than one scope directory holds that bundle name. Pass `root`. |
 | `bundle_unreadable` | The bundle is not a regular file, not a usable ZIP bundle or too large, or the configured trust list cannot be used. |
+| `scope_unreadable` | `list_capsules` could not read a scope directory: it was removed, or permissions or an I/O error stop it. On `main`, not in v0.122.0 or earlier. |
 | `response_too_large` | The result would exceed 512 KiB. Ask for a smaller page. |
 | `internal_error` | The tool failed. The exception type is in the result. Its type and code location are on the server's stderr. |
 | `timeout` | The call did not finish within `--call-timeout` seconds. Its result is discarded, never sent late. The tool name and the limit are on the server's stderr. |

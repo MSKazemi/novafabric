@@ -211,7 +211,8 @@ TOOLS: Final[list[dict[str, Any]]] = [
         "description": (
             "List the Run Capsule directories directly under the server's scope "
             "directories, one page at a time. Returns scope index, capsule name and "
-            "whether a seal is present (not whether it verifies)."
+            "whether a seal is present (not whether it verifies). skipped_unreadable "
+            "counts directories that could not be examined."
         ),
         "inputSchema": {
             "type": "object",
@@ -232,8 +233,9 @@ TOOLS: Final[list[dict[str, Any]]] = [
             "call counts, usage totals) and the names of evidence files. Never returns "
             "prompts, responses, tool arguments, the command line, host or paths; "
             "withheld fields are named. capture_incomplete or capture_tampered true "
-            "means the record is not to be trusted as complete; tampered true means its "
-            "seal was removed. Does not verify a seal: use verify_capsule."
+            "means the record is not to be trusted as complete, as does torn_streams (a "
+            "record was cut short); tampered true means its seal was removed. Does not "
+            "verify a seal: use verify_capsule."
         ),
         "inputSchema": {
             "type": "object",
