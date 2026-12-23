@@ -4667,6 +4667,33 @@ same schemas the bundle was built with.
 
 ---
 
+#### Post-quantum signature (experimental)
+
+`--pq-key KEY.pem` also writes `<bundle>.mldsa.json`: a DSSE envelope holding an ML-DSA-65
+(FIPS 204) signature over the SHA-256 of the finished ZIP. It is in addition to the ed25519
+signatures; the ZIP is unchanged, and cosign/Sigstore do not read this file.
+
+```bash
+# Make a key pair. OpenSSL 3.5 or later can do it too: openssl genpkey -algorithm ML-DSA-65
+python - <<'PY'
+import os
+from cryptography.hazmat.primitives import serialization as s
+from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
+key = MLDSA65PrivateKey.generate()
+fd = os.open("mldsa.pem", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+os.write(fd, key.private_bytes(s.Encoding.PEM, s.PrivateFormat.PKCS8, s.NoEncryption()))
+with open("mldsa.pub.pem", "wb") as fh:
+    fh.write(key.public_key().public_bytes(s.Encoding.PEM, s.PublicFormat.SubjectPublicKeyInfo))
+PY
+
+nova export-evidence <capsule> --key key.pem --pq-key mldsa.pem --output evidence.zip
+nova verify evidence.zip --pq-public-key mldsa.pub.pem
+```
+
+Limits: send the `.mldsa.json` file with the ZIP; only `--pq-public-key` notices that it is
+missing. Anything that rewrites the ZIP afterwards invalidates it. `nova serve` verification
+does not read it. The key is a plain PEM file (no passphrase, KMS or rotation).
+
 ### nova export --html \<capsule-dir\>
 
 **experimental** — Shareable single-file offline capsule viewer (ADR-0140).
@@ -4917,6 +4944,7 @@ Options:
 `novaseal.yaml` keys used by verification: `merkle_db` (the sealer's log, opened only if it exists), `previous_merkle_dbs` (this host's retired logs, e.g. the v1 log before an ADR-0313 migration; verify-only, a listed file that does not exist is a config error), `ca_bundle`, `crl_dir` / `crl_strict`, `tsa_ca_certs`. There is no built-in default TSA trust bundle; `tsa_url` anchors nothing.
 
 - `--public-key PATH` — PEM-encoded Ed25519 public key. For an Evidence Bundle ZIP, every attestation must be signed with this key; for an `export-manifest.json` (batch export) it is required.
+- `--pq-public-key PATH` — **experimental.** Evidence Bundle ZIP only. Requires `<bundle>.mldsa.json` beside the ZIP to be an ML-DSA-65 signature by this key over exactly this ZIP. A missing file, a wrong key, a changed ZIP, or an installed `cryptography` without ML-DSA all fail (exit 1). Without the option, a `.mldsa.json` that is present is reported as `NOT CHECKED` and does not change the verdict. `--json` adds `pq_signature` (`checked`, `ok`, `error`) when the option is given or the file is present. See [post-quantum signature](#post-quantum-signature-experimental).
 - `--dest TEXT` — export-manifest verification only: read the exported member blobs from this destination instead of the manifest's recorded one.
 - `--check-redaction FILE` — verify the NovaSeal seal of a `nova subject-proof` report instead of a capsule: `nova verify --check-redaction proof.seal.json proof.json`. The positional argument is the report JSON the seal must cover. Three checks: the DSSE signature verifies; the signed payload is exactly that report, sealed with intent `authored`, or `verified` as earlier releases wrote it (an edited report, or a seal over another document, fails); and the signer is reported as `SELF-ASSERTED` (any self-made key signs a valid envelope) unless `--ca-bundle` is given, which validates the signer chain (`--crl-dir`/`--crl-strict` apply) and fails when it does not reach the bundle. Any other option of `nova verify` is refused (exit 2), as are `--crl-dir`/`--crl-strict` without `--ca-bundle`. Exit `0` valid, `1` a missing seal or a failed check, `2` when the positional is a directory or does not exist. Cannot be combined with `--json`/`--strict` (exit 2). Releases up to v0.107.0 checked only the signature, under the envelope's own key, and ignored the positional.
 

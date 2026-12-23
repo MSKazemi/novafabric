@@ -99,6 +99,16 @@ def verify_cmd(
             ),
         ),
     ] = None,
+    pq_public_key: Annotated[
+        Optional[Path],
+        typer.Option(
+            "--pq-public-key",
+            help=(
+                "Experimental. PEM ML-DSA-65 public key: an Evidence Bundle ZIP must "
+                "have a <bundle>.mldsa.json signed by it, or verification fails."
+            ),
+        ),
+    ] = None,
     dest: Annotated[
         Optional[str],
         typer.Option(
@@ -358,6 +368,7 @@ def verify_cmd(
         "--crl-strict": crl_strict,
         "--seal-config": seal_config_flag,
         "--public-key": public_key is not None,
+        "--pq-public-key": pq_public_key is not None,
         "--ledger-pubkey": ledger_pubkey is not None,
         "--dest": dest is not None,
         "--capsule-id": bool(capsule_id),
@@ -407,6 +418,7 @@ def verify_cmd(
             crl_dir=crl_dir,
             crl_strict=crl_strict,
             public_key=public_key,
+            pq_public_key=pq_public_key,
             json_out=json_out,
         )
         return
@@ -504,7 +516,7 @@ def verify_cmd(
 # refused (exit 2) instead of dropped: a dropped check followed by PASSED reads as the
 # requested check having passed.
 _HONOURS: dict[str, frozenset[str]] = {
-    "bundle": frozenset({"--public-key", "--tsa-ca-bundle"}),
+    "bundle": frozenset({"--public-key", "--pq-public-key", "--tsa-ca-bundle"}),
     "manifest": frozenset({"--public-key", "--dest"}),
     "sigstore": frozenset({"--capsule-id", "--home", "--backend"}),
     "redaction": frozenset({"--ca-bundle"}),
@@ -1572,6 +1584,7 @@ def _verify_evidence_bundle(
     crl_dir: Path | None = None,
     crl_strict: bool = False,
     public_key: Path | None = None,
+    pq_public_key: Path | None = None,
     json_out: bool = False,
 ) -> None:
     """Run the bundle's verification recipe: digests, manifest_hash, signatures, subjects.
@@ -1604,6 +1617,7 @@ def _verify_evidence_bundle(
         load_trusted_public_keys,
         verify_bundle_archive,
     )
+    from novafabric.evidence.pq_signature import sidecar_path, verify_bundle_pq
 
     trusted_pems: list[bytes] = []
     if public_key is not None:
@@ -1671,9 +1685,24 @@ def _verify_evidence_bundle(
             else None
         )
 
+    pq_check = (
+        verify_bundle_pq(bundle_path, pq_public_key) if pq_public_key is not None else None
+    )
+    pq_ok = pq_check is None or pq_check.ok
+    pq_unchecked = pq_check is None and sidecar_path(bundle_path).exists()
+
     if json_out:
-        _emit_json(_bundle_report(outcome, tsa_check, public_key_given=public_key is not None))
-        if not (outcome.ok and (tsa_check is None or tsa_check[0])):
+        report = _bundle_report(outcome, tsa_check, public_key_given=public_key is not None)
+        # Only when asked for or present, so other reports are unchanged.
+        if pq_check is not None or pq_unchecked:
+            report["pq_signature"] = {
+                "checked": pq_check is not None,
+                "ok": pq_check.ok if pq_check is not None else None,
+                "error": pq_check.detail or None if pq_check is not None else None,
+            }
+            report["valid"] = bool(report["valid"] and pq_ok)
+        _emit_json(report)
+        if not report["valid"]:
             raise typer.Exit(code=1)
         return
 
@@ -1739,7 +1768,18 @@ def _verify_evidence_bundle(
             "bundle carries manifest.dsse.tsr, but no TSA trust anchor was given; its time "
             "is not trusted (pass --tsa-ca-bundle)"
         )
-    ok = outcome.ok and tsa_ok
+    if pq_check is not None:
+        _print_check("Post-quantum signature (ML-DSA-65)", pq_check.ok)
+        if not pq_check.ok:
+            console.print(f"    [red]✗[/red] {_archive_text(pq_check.detail)}", soft_wrap=True)
+    elif pq_unchecked:
+        console.print(
+            "  [yellow]⚠[/yellow] Post-quantum signature (ML-DSA-65): [yellow]NOT "
+            "CHECKED[/yellow] — a .mldsa.json file is beside the bundle, but no key was "
+            "given (pass --pq-public-key)",
+            soft_wrap=True,
+        )
+    ok = outcome.ok and tsa_ok and pq_ok
     console.print(
         f"\nartifacts_ok={outcome.digests_ok}, complete={outcome.complete}, "
         f"no_extras={outcome.no_extras}"
