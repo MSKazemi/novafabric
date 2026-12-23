@@ -28,7 +28,9 @@ nova capture python agent.py
 nova validate <run-id>
 nova replay <run-id> --mode forensic
 nova lineage provenance <run-id>
-nova export-evidence ~/.novafabric/capsules/01HX.../ --key key.pem --output evidence.zip
+nova init                      # once: writes the signing key used below
+nova export-evidence ~/.novafabric/capsules/01HX.../ \
+  --key ~/.novafabric/keys/signing_key.pem --output evidence.zip
 ```
 
 The local SQLite registry is created automatically at
@@ -762,9 +764,28 @@ The four built-in roles are:
 | Role | Permissions |
 |---|---|
 | `reader` | Read capsules, assets, lineage, replays |
-| `writer` | Reader + create/upload capsules and assets, export evidence bundles (written only inside the server's evidence directory) |
+| `writer` | Reader + create/upload capsules and assets, export evidence bundles (written only inside the server's evidence directory). It cannot read a bundle back: `GET /v0/evidence/{bundle_id}` and `/download` need `auditor` or `admin` |
 | `admin` | Writer + manage roles, tokens, server config |
 | `auditor` | Read audit logs and evidence bundles; cannot read raw capsule content |
+
+### Export a bundle and download it
+
+The simplest credential that can upload, export and download without being `admin` is an API key
+with two roles (experimental):
+
+```bash
+nova server api-key create --owner ci-bot --roles writer,auditor   # prints the key once
+curl -H "Authorization: Bearer $NOVA_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"run_id": "<run-id>"}' http://127.0.0.1:7433/v0/evidence       # answers bundle_id
+curl -H "Authorization: Bearer $NOVA_API_KEY" -o bundle.zip \
+  http://127.0.0.1:7433/v0/evidence/<bundle-id>/download
+nova verify bundle.zip
+```
+
+Upload a capsule first with `POST /v0/capsules`: a multipart form whose `capsule` field is a ZIP of
+the capsule directory. A `bundle_id` lives in the memory of the server process that built it. It is
+`404` after a restart, on another `--workers` process, and once the same run is exported again;
+export again to get a new one.
 
 ### Assign a role
 

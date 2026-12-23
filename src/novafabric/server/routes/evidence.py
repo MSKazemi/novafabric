@@ -126,13 +126,8 @@ def _export_bundle(
     allow_unsafe_skips = _bool_flag(body, "allow_unsafe_skips")
     require_seal = _bool_flag(body, "require_seal")
     bundle_id = str(uuid.uuid4())
-
-    # Check for an existing bundle for this run_id
-    with _BUNDLES_LOCK:
-        for existing in _BUNDLES.values():
-            if existing["run_id"] == run_id and existing.get("bundle_path"):  # pragma: no cover
-                return _bundle_summary(existing, auth)
-
+    # Every request builds: an earlier bundle of this run says nothing about the
+    # flags of this one or about the capsule as it is now.
     bundle_meta: dict[str, Any] = {
         "bundle_id": bundle_id,
         "run_id": run_id,
@@ -178,6 +173,10 @@ def _export_bundle(
             _BUNDLES[bundle_id]["size_bytes"] = size
             _BUNDLES[bundle_id]["seal_notes"] = builder.seal_notes
             _BUNDLES[bundle_id]["status"] = "completed"
+            # One file per run: an earlier id would now serve this bundle's bytes.
+            for earlier, meta in list(_BUNDLES.items()):
+                if earlier != bundle_id and meta["run_id"] == run_id and meta["bundle_path"]:
+                    del _BUNDLES[earlier]
 
     # A failed export answers with an error and never hands out its bundle_id,
     # so its registry entry could never be read again: drop it rather than keep
