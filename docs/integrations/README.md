@@ -12,6 +12,7 @@ integration's own source of truth and says plainly what it does **not** cover.
 | [MLflow run back-link](mlflow.md) | **experimental** | Record which local capsule belongs to an MLflow run, offline or as two opt-in tags; or create an MLflow run for a finished capsule later. Python API only. |
 | [Langfuse export (OTLP/HTTP)](langfuse.md) | **experimental** | Send one capsule's call metadata, never its content, to Langfuse or another OTLP/HTTP JSON receiver. Optional bounded queue, retry and delivery receipt. Python API only; not yet tested against a running Langfuse. |
 | [Failing runs to regression datasets](regression-datasets.md) | **experimental** | Promote a reviewed failing run into a local, versioned experiment dataset. Python API only. |
+| [NVIDIA Run:ai](runai.md) | **experimental** (offline only, synthetic data) | Sign a statement about one exported Run:ai workload, bind it to a capsule, and try it with a local reference agent. No connector; never run on Run:ai. |
 | [Ray Core](ray-core.md) | **experimental** | Opt-in decorator that writes one capsule per observed execution of a Ray task or actor method. |
 | [Writing a hook plugin](writing-a-hook-plugin.md) | **experimental** | The wire-level capture plugin contract, for instrumenting an SDK NovaFabric does not know about. |
 | [MCP evidence server (stdio)](mcp-evidence-server.md) | **experimental** (new in v0.110.0) | Let an MCP client list, summarize and verify local capsules offline, read-only, within directories you name. No prompt or response content is returned. |

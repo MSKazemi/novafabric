@@ -43,6 +43,8 @@ seal or a symbolic link is refused, and the output may not be inside the capsule
 A version without this option reports a bound statement as `INVALID`. A statement made without
 `--capsule` is unchanged.
 
+To try the chain with a local synthetic agent, see the [Run:ai integration guide](../integrations/runai.md).
+
 ## Input
 
 Each file is one JSON object: `{"workloads": [...]}` and `{"audit_logs": [...]}`, using the
