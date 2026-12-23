@@ -25,6 +25,7 @@ import json
 import logging
 import os
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Union
 
@@ -176,6 +177,17 @@ def _read_acked_seq(spool_dir: Path) -> int | None:
     if isinstance(seq, bool) or not isinstance(seq, int) or not 0 <= seq < _NEVER_ACKED:
         return None
     return seq
+
+
+def _recorded_time(value: Any) -> str | None:
+    """*value* when it is an ISO-8601 time with a zone, else ``None``."""
+    if not isinstance(value, str) or "T" not in value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return value if parsed.tzinfo is not None else None
 
 
 def _new_trace_id() -> str:
@@ -336,8 +348,12 @@ class SpoolSink:
         cluster_id: str | None = None,
         tenant_id: str | None = None,
         payload: dict[str, Any] | None = None,
+        started_at: str | None = None,
     ) -> None:
         """Build a schema-valid EventEnvelope v1 and write it to the spool.
+
+        *started_at* is when a re-emitted call happened; without it the envelope
+        is stamped with the time of emission.
 
         Fail-open: an error never blocks the agent workflow; the dropped event is
         logged as a warning and counted in :attr:`dropped` — review
@@ -360,7 +376,7 @@ class SpoolSink:
                 "agent_id": agent_id,
                 "cluster_id": cluster_id,
                 "tenant_id": tenant_id,
-                "started_at": _utc_now(),
+                "started_at": started_at or _utc_now(),
                 "payload": payload,
                 "payload_hash": None,
             }
@@ -428,6 +444,7 @@ def emit_call_events_from_capsule(
                 run_id=run_id,
                 agent_id=agent_id,
                 global_run_id=global_run_id,
+                started_at=_recorded_time(record.get("started_at")),
                 payload={
                     "model_id": model_id,
                     "provider": record.get("gen_ai.system"),
@@ -465,6 +482,7 @@ def emit_call_events_from_capsule(
                 run_id=run_id,
                 agent_id=agent_id,
                 global_run_id=global_run_id,
+                started_at=_recorded_time(record.get("started_at")),
                 payload={
                     "tool_name": tool_name,
                     "status": record.get("status"),

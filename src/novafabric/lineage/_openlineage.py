@@ -33,7 +33,9 @@ _JOB_TYPE_FACET: dict[str, Any] = {
 
 def _stable_job_name(command: list[str]) -> str:
     slug0 = re.sub(r"[^a-z0-9]+", ".", command[0].lower()).strip(".")
-    if len(command) > 1 and not command[1].startswith("-"):
+    # An argument with whitespace is free text (a prompt, a query), not a
+    # subcommand or script: a job name leaves the host, so it is not put there.
+    if len(command) > 1 and not command[1].startswith("-") and len(command[1].split()) == 1:
         slug1 = re.sub(r"[^a-z0-9]+", ".", command[1].lower()).strip(".")
         return f"{slug0}.{slug1}"
     return slug0
