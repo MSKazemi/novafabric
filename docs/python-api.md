@@ -249,6 +249,7 @@ class CaptureResult:
     sealed: bool | None = None         # was the capsule sealed; None if finalization never ran
     unsealed_reason: str | None = None # why a sealable capsule was not sealed
     replayability: dict[str, Any] | None = None  # the capsule's replayability.json, if written
+    otel_genai_span_count: int | None = None  # spans in otel-genai-spans.json (emit_otel_genai=True)
 ```
 
 `exit_code` alone cannot tell *the workload ran and failed* from *the workload
@@ -494,6 +495,8 @@ class ReplayFlags:
     hermetic: bool = False     # mocked mode only, experimental (ADR-0322): sandbox the replayed process
     hermetic_backend: str = "auto"  # "auto" (bwrap, then Landlock + seccomp) | "bwrap" | "landlock"
 
+    refuse_undeclared: bool = False  # mocked only: refuse a recorded reply asking for a tool with no recorded result
+
     def permits(self, mutation_class: str) -> bool: ...  # does the allow_* ladder let this class run?
     def active_flag_names(self) -> list[str]: ...         # the CLI flags these settings correspond to
     @property
@@ -667,6 +670,8 @@ class ReplayResult:
     replay_capsule_ref: str | None = None  # the replay capsule beside this result (a `nova diff` input)
     # mocked --hermetic only (ADR-0322): how the replayed process tree was isolated
     hermetic: dict | None = None
+    # mocked and intervention (additive, optional): seal state before replay ({"state", "reason"?})
+    capsule_seal: dict[str, str] | None = None
 
     def as_dict(self) -> dict: ...
 ```
@@ -752,6 +757,7 @@ class DiffReport:
     output_changes: list[dict]
     skipped_malformed_lines: dict[str, dict[str, int]]  # {"a"|"b": {"model_calls", "tool_calls"}}
     first_divergence: dict | None = None  # earliest changed/added/removed model or tool call; None if the call streams agree (also a top-level key of `as_dict()`)
+    approximate_alignment: list[str]  # streams too long to align exactly; empty when exact
 
     @property
     def changed_count(self) -> int: ...
