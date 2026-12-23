@@ -50,7 +50,8 @@ REGIME_TEXT: dict[Regime, str] = {
 }
 
 TSR_VERIFY_HINT = (
-    "presence and manifest-digest binding checked; verify the TSA signature with "
+    "presence, manifest-digest binding and the run attestation's digest in the token "
+    "checked; verify the TSA signature with "
     "`openssl ts -verify` (see the bundle README)"
 )
 LOCAL_WORM_REASON = "local SQLite WORM adapter is dev/test only — not true WORM (ADR-0031)"
@@ -108,6 +109,8 @@ class TimestampFacts(BaseModel):
     manifest_tsr_sha256: str | None = None
     tsr_present: bool = False
     tsr_sha256: str | None = None
+    #: The token carries the SHA-256 of this bundle's run attestation.
+    covers_attestation: bool = False
     pki_status: int | None = None
     pki_error: str | None = None
 
@@ -284,6 +287,8 @@ def timestamp_row(bundle: str, ts: TimestampFacts) -> RetentionRow:
         reason_p = f"TimeStampResp could not be parsed: {ts.pki_error}"
     elif ts.pki_status not in _PKI_GRANTED:
         reason_p = f"TSA did not grant a timestamp (PKIStatus={ts.pki_status})"
+    elif not ts.covers_attestation:
+        reason_p = "the token does not carry the digest of attestations/run.intoto.json"
     status: RetentionStatus = "complete" if reason_p is None else "partial"
     return _row(element, status, facts=facts, refs=[ref], reason=reason_p)
 

@@ -6301,7 +6301,8 @@ mode, the legal-hold state from the shared hold store (`nova hold` / `/api/holds
 from the adapter's `lock()` reads as held with no expiry and lists its hold ids — or an S3 / Azure / GCS
 `WormReceipt` supplied via `--worm-receipts`), the **RFC 3161 trusted timestamp as
 actually recorded in each bundle** by `nova export-evidence --timestamp` (reported
-`complete` when the TSR is present and bound to the manifest digest; `missing`
+`complete` when the TSR is present, matches the manifest's digest of it and carries the
+SHA-256 of `attestations/run.intoto.json`; `partial` when it does not; `missing`
 with the reason only when none was obtained), and the hash-chained audit-log
 entries for the run. **It attests posture, never compliance, and makes nothing
 immutable.** The TSR's TSA signature is not re-verified here — use

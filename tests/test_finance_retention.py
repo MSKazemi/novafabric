@@ -44,8 +44,17 @@ from novafabric.compliance.export.provenance import EvidenceSource
 from novafabric.storage._local_worm import LocalWormAdapter
 
 NOW = datetime(2026, 9, 1, tzinfo=UTC)
-TSR_GRANTED = bytes([0x30, 0x05, 0x30, 0x03, 0x02, 0x01, 0x00])
-TSR_REJECTED = bytes([0x30, 0x05, 0x30, 0x03, 0x02, 0x01, 0x02])
+ENVELOPE = b'{"payload":"x"}'
+
+
+def _token(status: int, stamped: bytes = ENVELOPE) -> bytes:
+    """A minimal TimeStampResp: a PKIStatus, then the digest of the stamped bytes."""
+    body = bytes([0x30, 0x03, 0x02, 0x01, status, 0x04, 0x20]) + hashlib.sha256(stamped).digest()
+    return bytes([0x30, len(body)]) + body
+
+
+TSR_GRANTED = _token(0)
+TSR_REJECTED = _token(2)
 TSR_GARBAGE = bytes([0x04, 0x00])
 
 
@@ -68,7 +77,7 @@ def _bundle(
     path = tmp_path / name
     with zipfile.ZipFile(path, "w") as zf:
         zf.writestr("manifest.json", json.dumps(manifest))
-        zf.writestr("attestations/run.intoto.json", b'{"payload":"x"}')
+        zf.writestr("attestations/run.intoto.json", ENVELOPE)
         if tsr is not None:
             zf.writestr("manifest.dsse.tsr", tsr)
     return path
@@ -114,6 +123,7 @@ def test_timestamp_status_ok_without_tsr(tmp_path: Path) -> None:
         (TSR_GRANTED, {"manifest_dsse_tsr_sha256": "0" * 64}, "digest does not match"),
         (TSR_REJECTED, None, "PKIStatus=2"),
         (TSR_GARBAGE, None, "could not be parsed"),
+        (_token(0, b"some other bytes"), None, "does not carry the digest"),
     ],
 )
 def test_timestamp_defects_are_partial(

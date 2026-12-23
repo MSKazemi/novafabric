@@ -43,6 +43,7 @@ from .retention import AuditFacts, BundleFacts, HoldFacts, PolicyFacts, Timestam
 
 _MANIFEST = "manifest.json"
 _TSR = "manifest.dsse.tsr"
+_ATTESTATION = "attestations/run.intoto.json"
 #: Upper bounds on the bundle members read into memory (a manifest or TSR is KiB in practice).
 _MANIFEST_MAX_BYTES = 16 * 1024 * 1024
 _TSR_MAX_BYTES = 1024 * 1024
@@ -351,11 +352,23 @@ def _tsr_facts(zf: zipfile.ZipFile, manifest: dict[str, Any]) -> TimestampFacts:
         pki_error = str(exc)
     return TimestampFacts(
         **base,
+        covers_attestation=_names_attestation(zf, tsr),
         tsr_present=True,
         tsr_sha256="sha256:" + hashlib.sha256(tsr).hexdigest(),
         pki_status=pki_status,
         pki_error=pki_error,
     )
+
+
+def _names_attestation(zf: zipfile.ZipFile, tsr: bytes) -> bool:
+    """Whether *tsr* holds the SHA-256 of the envelope ``--timestamp`` stamps.
+
+    The DER octet string of the message imprint only: the TSA signature is not checked here.
+    """
+    if _ATTESTATION not in zf.namelist():
+        return False
+    digest = hashlib.sha256(_read_member(zf, _ATTESTATION, _MANIFEST_MAX_BYTES)).digest()
+    return b"\x04\x20" + digest in tsr
 
 
 def read_bundle(path: Path) -> tuple[str | None, str, TimestampFacts]:

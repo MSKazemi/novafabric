@@ -19,7 +19,11 @@ from novafabric.cli.main import app
 from novafabric.storage._local_worm import LocalWormAdapter
 
 runner = CliRunner()
-TSR = bytes([0x30, 0x05, 0x30, 0x03, 0x02, 0x01, 0x00])
+ENVELOPE = b'{"payload":"x"}'
+#: A granted TimeStampResp that carries the digest of the run attestation.
+TSR = bytes([0x30, 0x27, 0x30, 0x03, 0x02, 0x01, 0x00, 0x04, 0x20]) + hashlib.sha256(
+    ENVELOPE
+).digest()
 
 
 def _bundle(tmp_path: Path, *, tsr: bool) -> Path:
@@ -34,6 +38,7 @@ def _bundle(tmp_path: Path, *, tsr: bool) -> Path:
     with zipfile.ZipFile(path, "w") as zf:
         zf.writestr("manifest.json", json.dumps(manifest))
         if tsr:
+            zf.writestr("attestations/run.intoto.json", ENVELOPE)
             zf.writestr("manifest.dsse.tsr", TSR)
     return path
 
