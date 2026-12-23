@@ -61,6 +61,7 @@ from typing import Any
 
 from novafabric import _paths
 from novafabric._safe_path import atomic_write_bytes
+from novafabric.capture._line_append import append_line
 
 logger = logging.getLogger(__name__)
 
@@ -559,9 +560,10 @@ def place_hold(
     )
     reg_dir = record.source.parent
     with _ledger_lock(reg_dir):
-        with record.source.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(record.as_dict()) + "\n")
-            f.flush()
+        # A torn last line is ended first: glued to it, this hold would be lost.
+        with record.source.open("a+b") as f:
+            line = (json.dumps(record.as_dict()) + "\n").encode("utf-8")
+            append_line(f, line, name=record.source.name)
             os.fsync(f.fileno())
     _audit(
         "hold.create",
