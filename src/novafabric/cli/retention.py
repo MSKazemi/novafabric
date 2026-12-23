@@ -518,6 +518,8 @@ def plan_cmd(
     capsule_dir: Optional[Path] = typer.Option(  # noqa: UP045
         None,
         "--capsule-dir",
+        exists=True,
+        file_okay=False,
         help="Capsule directory to sweep (default: where `nova capture` writes — "
         "$NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules).",
     ),
@@ -560,6 +562,8 @@ def apply_cmd(
     capsule_dir: Optional[Path] = typer.Option(  # noqa: UP045
         None,
         "--capsule-dir",
+        exists=True,
+        file_okay=False,
         help="Capsule directory to sweep (default: where `nova capture` writes — "
         "$NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules).",
     ),
@@ -699,6 +703,8 @@ def status_cmd(
     capsule_dir: Optional[Path] = typer.Option(  # noqa: UP045
         None,
         "--capsule-dir",
+        exists=True,
+        file_okay=False,
         help="Capsule directory to sweep (default: where `nova capture` writes — "
         "$NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules).",
     ),
