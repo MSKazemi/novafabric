@@ -27,6 +27,7 @@ from novafabric.eval.experiment import (
 )
 from novafabric.eval.experiment_compare import (
     DatasetMismatchError,
+    DuplicateItemError,
     MetricTypeMismatchError,
     NoPairedObservationsError,
     ScoreEvidenceMissingError,
@@ -399,3 +400,16 @@ def test_item_order_does_not_change_the_verdict(tmp_path: Path, reverse: bool) -
     comparison = compare_experiments(baseline, candidate, metric="exact_match")
     assert comparison.significance["sprt"]["verdict"] == "continue"
     assert comparison.exit_code == 0
+
+
+def test_a_repeated_item_id_is_refused(tmp_path: Path) -> None:
+    """The last run must not overwrite an earlier failure of the same item."""
+    baseline = _make_experiment(tmp_path, "base", {"a": True})
+    failed = _make_experiment(tmp_path, "failed", {"a": False})
+    passed = _make_experiment(tmp_path, "passed", {"a": True})
+    candidate = passed.model_copy(update={"runs": [*failed.runs, *passed.runs]})
+    with pytest.raises(DuplicateItemError, match="'a'"):
+        compare_experiments(baseline, candidate, metric="exact_match")
+    with pytest.raises(DuplicateItemError):
+        compare_experiments(candidate, baseline, metric="exact_match")
+    assert compare_experiments(baseline, passed, metric="exact_match").exit_code == 0

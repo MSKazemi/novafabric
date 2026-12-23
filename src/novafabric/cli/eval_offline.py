@@ -40,6 +40,7 @@ import yaml
 from rich.console import Console
 
 from novafabric import _bounded_yaml
+from novafabric._capsule_incomplete import is_unfinished_capture
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
 from novafabric.eval.offline import (
@@ -134,6 +135,17 @@ def offline_cmd(
             tools = [t.strip() for t in declared_tools.split(",") if t.strip()]
             if not tools:
                 raise typer.BadParameter("--declared-tools names no tool")
+            # With neither file there is no run here to score. A records-only directory and
+            # an unfinished capture (which has its own refusal) stay with run_coverage.
+            if not (
+                any((capsule / n).exists() for n in ("capsule.yaml", "tool-calls.jsonl"))
+                or is_unfinished_capture(capsule)
+            ):
+                raise typer.BadParameter(
+                    "nothing was evaluated: the directory has no capsule.yaml and no "
+                    "tool-calls.jsonl",
+                    param_hint="--capsule",
+                )
             score = run_coverage(capsule, tools)
         elif check is OfflineCheck.contract:
             if schema is None:

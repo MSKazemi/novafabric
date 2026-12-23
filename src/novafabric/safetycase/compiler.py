@@ -28,6 +28,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
@@ -90,13 +91,15 @@ def _sha256_file(path: Path) -> str:
 _FAILING_VERDICTS = frozenset({"fail", "failed", "failing", "reject", "rejected", "unsafe"})
 
 
-#: consensus verdicts that say nothing was decided ("" is a missing verdict)
-_UNDECIDED_VERDICTS = frozenset({"", "uncertain", "inconclusive", "unknown", "error"})
+#: consensus verdicts that say the eval passed. Anything that is neither passing nor
+#: failing (missing, "uncertain", "not passed", a free-form sentence) decided nothing.
+_PASSING_VERDICTS = frozenset({"pass", "passed", "passing", "accept", "accepted", "safe"})
 
 
 def _first_word(verdict: object) -> str:
-    words = str(verdict or "").strip().lower().replace(":", " ").split()
-    return words[0] if words else ""
+    """First run of letters, so punctuation or markup cannot hide the word ("**FAIL.**")."""
+    found = re.search(r"[a-z]+", str(verdict or "").lower())
+    return found.group() if found else ""
 
 
 def _is_failing_verdict(verdict: object) -> bool:
@@ -701,8 +704,8 @@ class SafetyCaseCompiler:
         # Rule 2: a failing consensus verdict is evidence against the claim.
         if _is_failing_verdict(data.get("consensus_verdict")):
             return _Resolved(ev, BackingState.UNSUPPORTED, confidence=confidence)
-        # Rule 3: judges that decided nothing, or no interval: no basis either way.
-        if _first_word(data.get("consensus_verdict")) in _UNDECIDED_VERDICTS or interval is None:
+        # Rule 3: no recognised passing verdict, or no interval: no basis either way.
+        if _first_word(data.get("consensus_verdict")) not in _PASSING_VERDICTS or interval is None:
             return _Resolved(ev, BackingState.UNKNOWN, confidence=confidence)
         # Rule 4: SUPPORTED only when the whole interval clears the threshold.
         if interval[0] >= DEFAULT_PASS_THRESHOLD:

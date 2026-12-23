@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
@@ -96,3 +97,31 @@ def test_malformed_exits_two(tmp_path):
     p.write_text("{nope")
     result = runner.invoke(app, ["assure-coverage", str(p)])
     assert result.exit_code == 2
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"id": "G2", "type": "goal", "statement": "g", "supported_by": ["MISSING"]},
+        {"id": "G", "type": "goal", "statement": "again", "supported_by": []},
+    ],
+    ids=["missing-node", "duplicate-id"],
+)
+def test_a_broken_argument_graph_is_refused(tmp_path: Path, extra: dict) -> None:
+    doc = {
+        "case": {
+            "case_id": "c",
+            "nodes": [
+                {"id": "G", "type": "goal", "statement": "g", "supported_by": ["S"]},
+                {"id": "S", "type": "solution", "statement": "s",
+                 "evidence_refs": [{"ref": "capsule://x", "digest": "sha256:aa"}]},
+                extra,
+            ],
+        },
+        "resolvable_digests": ["sha256:aa"],
+    }
+    path = tmp_path / "case.json"
+    path.write_text(json.dumps(doc))
+    result = runner.invoke(app, ["assure-coverage", str(path), "--json"])
+    assert result.exit_code == 2, result.output
+    assert "goals_with_resolvable_leaf" not in result.output
