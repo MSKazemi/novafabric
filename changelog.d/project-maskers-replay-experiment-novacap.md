@@ -9,5 +9,6 @@ section: Security
   `replay_result.yaml`, `nova experiment run` masks every item capsule, and `novacap` runs such a
   directory through `nova capture --no-daemon` instead of the daemon. Upgrade step: a config or masker
   that cannot be loaded now stops these commands with exit 2 before the workload starts; an output
-  stream a masker changed is no longer compared by replay (`not_compared`), and `exact_match` scores
-  the masked output. Framework adapters, the `@agent` decorator and OTLP ingest still run no maskers.
+  stream a masker changed is no longer compared by replay (`not_compared`), and an experiment item
+  whose output a masker changed is not scored (`not_scored: masked_output`, in no pass rate). A server
+  replay uses the server's own config, never one from a capsule or a request. Framework adapters, the `@agent` decorator and OTLP ingest still run no maskers.

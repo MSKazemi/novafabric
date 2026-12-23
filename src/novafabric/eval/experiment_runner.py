@@ -73,6 +73,9 @@ from novafabric.eval.significance import wilson_interval
 
 _log = logging.getLogger(__name__)
 
+#: ``ItemRun.not_scored`` for an item whose output a masker changed.
+NOT_SCORED_MASKED_OUTPUT = "masked_output"
+
 #: Default boolean metric emitted by the built-in exact-match scorer.
 DEFAULT_METRIC = "exact_match"
 
@@ -132,6 +135,18 @@ def _capsule_stdout(capsule_dir: Path) -> str | None:
         return raw.decode("utf-8")
     except UnicodeDecodeError:
         return None
+
+
+def _output_masked(capsule_dir: Path) -> bool:
+    """Whether the scored output may not be what the program printed.
+
+    True when a masker changed or withheld part of stdout, and when the capsule's
+    redaction proof cannot be read, so that cannot be ruled out.
+    """
+    from novafabric.replay._fidelity import load_proof, masker_touched
+
+    proof = load_proof(capsule_dir)
+    return proof is None or masker_touched(proof, "outputs/stdout.txt")
 
 
 def _score_exact_match(capsule_dir: Path, run_id: str, item: DatasetItem, metric: str) -> Score:
@@ -239,8 +254,10 @@ def run_experiment(
     (never silently dropped). ``None`` ⇒ no pin, exactly the pre-P4 behavior.
 
     Each item capsule is masked by the project's ``.novafabric/masking.yaml``
-    (ADR-0135), as ``nova capture`` in the same directory would mask it; the
-    exact-match scorer reads the masked output. A config or masker that cannot be
+    (ADR-0135), as ``nova capture`` in the same directory would mask it. An item
+    whose output a masker changed is not scored (``ItemRun.not_scored``): the
+    expected text cannot be compared with what was stored, so it is neither a pass
+    nor a fail, and no aggregate counts it. A config or masker that cannot be
     loaded raises ``MaskingConfigError`` / ``MaskerRegistrationError`` before any
     item runs.
 
@@ -314,6 +331,18 @@ def run_experiment(
             continue
 
         score_ids: list[str] = []
+        if item.expected is not None and masking is not None and _output_masked(
+            result.capsule_dir
+        ):
+            runs.append(
+                ItemRun(
+                    item_id=item.item_id,
+                    capsule_ref=str(result.capsule_dir),
+                    status=ItemRunStatus.OK,
+                    not_scored=NOT_SCORED_MASKED_OUTPUT,
+                )
+            )
+            continue
         if item.expected is not None:
             try:
                 score = _score_exact_match(result.capsule_dir, result.run_id, item, metric)

@@ -440,7 +440,7 @@ def recorded_stream(
             f"{rel} is absent and the capsule predates ADR-0251 evidence digests, so "
             "an empty stream cannot be told apart from an unrecorded one",
         )
-    if _masker_touched(proof, rel):
+    if masker_touched(proof, rel):
         return StreamDigest(
             None,
             f"operator maskers (ADR-0135) changed {rel} at capture; replay cannot "
@@ -467,7 +467,7 @@ def replayed_stream(
         if raw:
             return StreamDigest(None, f"{rel} was not written to the replay capsule")
         return _digests(b"")
-    if _masker_touched(proof, rel):
+    if masker_touched(proof, rel):
         return StreamDigest(
             None,
             f"operator maskers (ADR-0135) changed {rel} in the replay capsule, so the "
@@ -485,7 +485,7 @@ def _finding_refs(proof: dict[str, Any] | None, key: str) -> set[str]:
     return {str(f.get("target_ref")) for f in items if isinstance(f, dict)}
 
 
-def _masker_touched(proof: dict[str, Any] | None, rel: str) -> bool:
+def masker_touched(proof: dict[str, Any] | None, rel: str) -> bool:
     """Whether a masker rewrote or withheld anything in the stream *rel*.
 
     A finding names the line (``outputs/stdout.txt#L3``), a pipeline failure the file.

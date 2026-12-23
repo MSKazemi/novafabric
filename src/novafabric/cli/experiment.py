@@ -70,6 +70,14 @@ def _print_summary(experiment: Experiment) -> None:
         f"({experiment.dataset_ref.dataset_hash[:19]}…)"
     )
     console.print(f"  items: {ok}/{len(experiment.runs)} ok")
+    not_scored = sum(1 for r in experiment.runs if r.not_scored is not None)
+    if not_scored:
+        console.print(
+            f"  not scored: {not_scored} (a masker changed the output; "
+            "neither pass nor fail)",
+            style="yellow",
+            markup=False,
+        )
     if experiment.score_config_digest is not None:
         console.print(
             f"  score config: {experiment.score_config_ref} ({experiment.score_config_digest})"
@@ -359,6 +367,8 @@ def experiment_show_cmd(
     _print_summary(experiment)
     for run in experiment.runs:
         console.print(f"  {run.item_id}: {run.status.value}  capsule={run.capsule_ref}")
+        if run.not_scored is not None:
+            console.print(f"    not scored: {run.not_scored}", style="yellow", markup=False)
 
 
 @experiment_app.command("compare")

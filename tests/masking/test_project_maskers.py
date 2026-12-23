@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 import yaml
+from jsonschema import Draft202012Validator
 from typer.testing import CliRunner
 
 from novafabric.capture.orchestrator import CaptureOrchestrator
@@ -33,6 +34,7 @@ from novafabric.replay._flags import ReplayFlags
 # Only the configured masker knows this value: no built-in rule redacts an address.
 EMAIL = "alice.smith@example.com"
 MASKED = "[MASKED:email]"
+_EXPERIMENT_SCHEMA = Path(__file__).resolve().parents[2] / "schemas" / "experiment.schema.json"
 
 _GOOD = (
     "masking:\n"
@@ -148,6 +150,24 @@ def test_without_a_config_a_replay_is_unchanged(tmp_path: Path, project: Path) -
     assert EMAIL in (result_dir / "outputs" / "stdout.txt").read_text()
     assert "masker_findings" not in _proof(result_dir)
     assert _stream_checks(result)["stdout_sha256"]["equal"] is True
+
+
+def test_a_config_is_never_taken_from_the_capsule_or_the_work_directory(
+    tmp_path: Path, project: Path
+) -> None:
+    """A server replay passes ``work_dir``: only its own directory's config counts."""
+    capsule = _captured(tmp_path, f"print('mail {EMAIL}')")
+    work = tmp_path / "work"
+    work.mkdir()
+    for elsewhere in (capsule, work):
+        _configure(elsewhere, _BROKEN["invalid-yaml"])
+
+    result = ReplayEngine(
+        capsule_dir=capsule, flags=ReplayFlags(mode="mocked"),
+        base_dir=tmp_path / "replays", work_dir=work,
+    ).run()
+
+    assert result.status == "success", result.error
 
 
 # ── intervention replay ──────────────────────────────────────────────────────
@@ -304,6 +324,48 @@ def test_experiment_capsules_are_masked(tmp_path: Path, project: Path) -> None:
     # One pipeline per capsule: equal values must not link two capsules by hash.
     hashes = [{f["match_hash"] for f in p["masker_findings"]} for p in proofs]
     assert hashes[0].isdisjoint(hashes[1])
+
+
+def test_an_item_whose_output_was_masked_is_not_scored(tmp_path: Path, project: Path) -> None:
+    _configure(project)
+    path = tmp_path / "items.jsonl"
+    rows = [
+        {"item_id": "would-fail", "input": EMAIL, "expected": f"mail {EMAIL}"},
+        {"item_id": "would-pass", "input": EMAIL, "expected": f"mail {MASKED}"},
+        {"item_id": "untouched", "input": "plain", "expected": "mail plain"},
+    ]
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+    cli = CliRunner().invoke(
+        app,
+        ["experiment", "run", "--dataset", str(path), "--target", "stub@1.0.0",
+         "--runs-dir", str(tmp_path / "runs"), "--experiments-dir", str(tmp_path / "exp"),
+         "--", sys.executable, "-c", "print('mail {input}')"],
+    )
+
+    assert cli.exit_code == 0, cli.output
+    assert "not scored: 2" in cli.output
+    (record_path,) = list((tmp_path / "exp").glob("*.json"))
+    record = json.loads(record_path.read_text())
+    schema = json.loads(_EXPERIMENT_SCHEMA.read_text())
+    assert list(Draft202012Validator(schema).iter_errors(record)) == []
+    runs = {r["item_id"]: r for r in record["runs"]}
+    for item_id in ("would-fail", "would-pass"):
+        assert runs[item_id]["status"] == "ok"
+        assert runs[item_id]["score_ids"] == []
+        assert runs[item_id]["not_scored"] == "masked_output"
+        assert not (Path(runs[item_id]["capsule_ref"]) / "scores.jsonl").exists()
+    assert "not_scored" not in runs["untouched"]
+    (aggregate,) = record["aggregate"]
+    assert (aggregate["n"], aggregate["value"]) == (1, 1.0)
+
+    shown = CliRunner().invoke(
+        app,
+        ["experiment", "show", record["experiment_id"], "--experiments-dir",
+         str(tmp_path / "exp")],
+    )
+    assert shown.exit_code == 0, shown.output
+    assert shown.output.count("not scored: masked_output") == 2
 
 
 @pytest.mark.parametrize("broken", list(_BROKEN))
