@@ -460,6 +460,7 @@ lists the codes, comma separated; the codes hold no value from the export.
 | A span names a parent that is not in the export (unless its `flags` say the parent is remote) | Run: `parent_span_missing`. A run split across several exports gives this |
 | A model asked for a tool call and no tool span has that call id (without an id: that tool name) | Run: `tool_outcome_missing`. Tool spans that carry no call id give this too |
 | More requested tool calls in one attribute than ingest reads | Run: `tool_requests_truncated` |
+| A tool call under the Vercel AI SDK `LegacyOpenTelemetry` names (`ai.toolCall.*`, `ai.response.toolCalls`) | No tool call record: ingest does not map these names. Run: `tool_call_not_recorded` |
 | The same span id twice | Both calls are recorded; nothing is removed. Run: `duplicate_span_id` |
 | More than one trace id, or more than one `gen_ai.conversation.id` or `session.id` | **One** capsule holding all of them (by default; see "One capsule per trace" below). Run: `multiple_traces`, `multiple_sessions`. A collector that batches unrelated traces gives this |
 | A span with an end time and no status | `success`: OpenTelemetry leaves the status unset on a normal end. It does **not** show the operation did what it was meant to |

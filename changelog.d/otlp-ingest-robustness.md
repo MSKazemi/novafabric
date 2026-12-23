@@ -12,3 +12,6 @@ section: Fixed
   longer fails the whole batch, a `scopeLogs` or `logRecords` value that is not a list is a 400
   instead of a 500, and a partial line left by an earlier crash or a short write no longer swallows
   the records written after it.
+- **A Vercel AI SDK `LegacyOpenTelemetry` export with a tool call is no longer `success`.** Ingest
+  does not map its `ai.toolCall.*` names, so no tool call record is written; the run is now
+  `partial` with `tool_call_not_recorded`.

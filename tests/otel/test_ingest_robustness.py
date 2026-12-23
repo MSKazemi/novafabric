@@ -124,6 +124,26 @@ def test_many_attribute_keys_are_listed_in_linear_time(monkeypatch: pytest.Monke
     assert comparisons < count * 50
 
 
+@pytest.mark.parametrize(
+    "attrs",
+    [
+        # Vercel AI SDK 7.1.18 ``LegacyOpenTelemetry``: the tool span, and the
+        # model span that asked for the call.
+        {"ai.toolCall.name": {"stringValue": "t"}, "ai.toolCall.id": {"stringValue": "c1"}},
+        {
+            "gen_ai.request.model": {"stringValue": "m"},
+            "ai.response.toolCalls": {"stringValue": '[{"toolCallId":"c1","toolName":"t"}]'},
+        },
+    ],
+    ids=["tool-span", "model-request"],
+)
+def test_a_tool_call_no_record_carries_keeps_the_run_partial(attrs: dict[str, Any]) -> None:
+    model = _span(spanId="b" * 16)
+    result = _ingest(model, _span(attrs))
+    assert result.tool_calls == []
+    assert result.status_reasons == ["tool_call_not_recorded"]
+
+
 @pytest.fixture
 def capsules(tmp_path: Path) -> Path:
     base = tmp_path / "runs"

@@ -284,6 +284,9 @@ _REMOTE_PARENT_FLAGS = 0x300
 OUTCOME_UNKNOWN = "OTLPOutcomeUnknown"
 #: Attributes of a model span that can list the tool calls the model requested.
 _REQUEST_KEYS = ("gen_ai.output.messages", "gen_ai.response.choices")
+#: Vercel AI SDK ``LegacyOpenTelemetry`` keys for a tool call that ran, or that
+#: the model asked for. Ingest maps neither, so no record carries the call.
+_UNMAPPED_TOOL_CALL_PREFIXES = ("ai.toolCall.", "ai.response.toolCalls")
 _FLAT_REQUEST = re.compile(
     r"llm\.output_messages\.(\d+)\.message\.tool_calls\.(\d+)\.tool_call\."
     r"(id|function\.name)"
@@ -741,7 +744,8 @@ class _TraceCheck:
     Every span counts, recorded or not. The reason codes: a span failed or has an
     unknown outcome; a span names a parent the export does not hold; a span id
     repeats; the export mixes traces or sessions, which one capsule cannot keep
-    apart; or a model requested a tool call that no tool span reports.
+    apart; a model requested a tool call that no tool span reports; or a span
+    reports a tool call in attributes ingest does not map.
     """
 
     reasons: set[str] = field(default_factory=set)
@@ -756,6 +760,10 @@ class _TraceCheck:
         if span["error"]:
             self.reasons.add("span_error")
         self.reasons.update(span["unknown"])
+        if _classify(attrs) != "tool" and any(
+            key.startswith(_UNMAPPED_TOOL_CALL_PREFIXES) for key in attrs
+        ):
+            self.reasons.add("tool_call_not_recorded")
         outcome = _guardrail_outcome(span, attrs)
         if outcome == "blocked":
             self.reasons.add("guardrail_blocked")
