@@ -9,6 +9,7 @@ from .worm import (
     HASH_CHUNK_BYTES,
     SHA256_METADATA_KEY,
     IntegrityResult,
+    WormContentMismatchError,
     WormEntry,
     WormReceipt,
     compare_digest_result,
@@ -146,7 +147,13 @@ class S3WormAdapter:
 
     def get(self, capsule_id: str) -> bytes:
         resp = self._client.get_object(Bucket=self._bucket, Key=capsule_id)
-        return resp["Body"].read()  # type: ignore[no-any-return]
+        data: bytes = resp["Body"].read()
+        # Objects stored without the digest (before ``put`` recorded it, or by
+        # another writer) cannot be checked and are returned as they are.
+        stored = (resp.get("Metadata") or {}).get(SHA256_METADATA_KEY)
+        if stored and hashlib.sha256(data).hexdigest() != stored:
+            raise WormContentMismatchError(capsule_id)
+        return data
 
     def lock(self, capsule_id: str, hold_id: str) -> None:
         # S3 legal holds are boolean ON/OFF per object; hold_id is recorded for audit purposes only

@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 
-from .worm import IntegrityResult, WormEntry, WormReceipt
+from .worm import IntegrityResult, WormContentMismatchError, WormEntry, WormReceipt
 
 #: Seconds a read waits for another connection's lock before reporting the
 #: database unreadable (SQLite's own default is 5 s).
@@ -100,11 +100,11 @@ def read_worm_entries(db_path: Path) -> list[WormEntry]:
         raise WormDatabaseUnreadableError(db_path, f"{type(exc).__name__}: {exc}") from exc
 
 
-class WormContentMismatchError(Exception):
-    """The stored bytes no longer match the digest recorded when they were put."""
+class WormContentConflictError(Exception):
+    """A put under an existing id with other bytes. The stored object is unchanged."""
 
     def __init__(self, capsule_id: str) -> None:
-        super().__init__(f"{capsule_id!r}: stored content does not match its recorded sha256")
+        super().__init__(f"{capsule_id!r} is already stored with different content")
         self.capsule_id = capsule_id
 
 
@@ -146,6 +146,15 @@ class LocalWormAdapter:
                 " (capsule_id, data, sha256, locked_until) VALUES (?,?,?,?)",
                 (capsule_id, data, sha, locked_until.isoformat()),
             )
+            stored, stored_until = conn.execute(
+                "SELECT data, locked_until FROM worm_capsules WHERE capsule_id=?",
+                (capsule_id,),
+            ).fetchone()
+        # A receipt states what is stored: other bytes are refused, and a repeated
+        # put reports the first lock date, which it did not extend.
+        if stored != data:
+            raise WormContentConflictError(capsule_id)
+        locked_until = datetime.fromisoformat(stored_until)
         return WormReceipt(
             capsule_id=capsule_id,
             backend_type="local",

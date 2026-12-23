@@ -8,3 +8,9 @@ section: Fixed
   `LocalWormAdapter.get()` raises `WormContentMismatchError` when the stored bytes no longer match
   their recorded sha256. The object capsule store's WAL drain no longer signs or commits a capsule
   whose uploaded object is missing or altered: the row is retried and then dead-lettered.
+  `LocalWormAdapter.put()` raises `WormContentConflictError` for different bytes under an existing
+  id (the stored ones are kept, as before; it used to return a receipt for the new ones), and a
+  repeated put reports the first lock date. The S3 storage adapter's `get()` raises
+  `WormContentMismatchError` when an object differs from its recorded sha256; objects without one
+  are returned as before. The object capsule store no longer reuses a `novaseal.json` that is not a
+  seal of the capsule: it raises `CapsuleIntegrityError` and commits nothing.
