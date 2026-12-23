@@ -829,8 +829,8 @@ Adapters exist for twelve frameworks (the `smolagents` one is new in v0.109.0). 
 | Framework | Entry point | Wraps |
 |---|---|---|
 | LangGraph | `wrap_langgraph(graph)` | a compiled graph |
-| AutoGen | `wrap_autogen(agent)` | an agent (`initiate_chat`, `a_initiate_chat`) |
-| CrewAI | `wrap_crewai(crew)` | a crew (`kickoff`, `kickoff_async`) |
+| AutoGen | `wrap_autogen(agent)` | an agent (`initiate_chat`, `a_initiate_chat`; `run` / `run_iter` and their async twins, with or without a recipient) |
+| CrewAI | `wrap_crewai(crew)` | a crew (`kickoff`, `kickoff_async`, `akickoff`; the `*_for_each*` fan-outs write one capsule per input) |
 | DSPy | `wrap_dspy(program)` | a program (`forward` / `__call__`, `aforward` / `acall`) |
 | LlamaIndex | `wrap_llamaindex(engine)` | a query/chat engine or agent |
 | Pydantic AI | `wrap_pydantic_ai(agent)` | an `Agent` |
