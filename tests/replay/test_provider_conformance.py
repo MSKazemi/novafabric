@@ -134,7 +134,7 @@ def _capture(
 
 def _replay(
     run: Run, into: Path, *, plan: list[dict[str, Any]] | None = None,
-    healthy: tuple[tuple[str, str], ...] = (),
+    healthy: tuple[tuple[str, str], ...] = (), flags: tuple[str, ...] = (),
 ) -> Replay:
     """Replay *run*. The provider has nothing queued unless *healthy* names exchanges."""
     env = dict(run.env)
@@ -143,7 +143,7 @@ def _replay(
     run.provider.queue([load_exchanges(fixture)[name] for fixture, name in healthy])
     with pytest.MonkeyPatch.context() as mp:
         _apply(mp, env)
-        result = runner.invoke(app, ["replay", str(run.capsule), "-o", str(into)])
+        result = runner.invoke(app, ["replay", str(run.capsule), "-o", str(into), *flags])
     (replay_dir,) = list(into.iterdir())
     out = Path(env["AGENT_OUT"])
     observed = json.loads(out.read_text()) if out.exists() else None
@@ -414,12 +414,23 @@ def test_gemini_records_name_the_model_and_usage(gemini_run: Run) -> None:
 def test_gemini_on_an_unregistered_base_url_is_never_reported_faithful(
     provider: LoopbackProvider, tmp_path: Path,
 ) -> None:
-    """Without a registry entry nothing is recorded, so the replayed call really is sent.
-    The provider answers normally here: the workload succeeds, and the verdict still must
-    not say faithful."""
+    """Without a registry entry nothing is recorded, so there is no answer to serve: the
+    call is refused and not sent. Under --permissive it is sent, the provider answers and
+    the workload succeeds, and the verdict still must not say faithful."""
     run = _gemini(tmp_path, provider, ONE_CALL, ["generate"], registry=False)
     assert run.records == []
-    replay = _replay(run, tmp_path / "replays", healthy=(("gemini", "generate"),))
+    refused = _replay(run, tmp_path / "refused")
+    assert refused.live == []
+    assert refused.observed is None
+    assert refused.exit_code != 0
+    assert [d["kind"] for d in refused.result["replay_contract"]["divergences"]] == [
+        "unrecorded_model_call"
+    ]
+    assert refused.result["fidelity"]["verdict"] == "diverged"
+
+    replay = _replay(
+        run, tmp_path / "replays", healthy=(("gemini", "generate"),), flags=("--permissive",)
+    )
     assert len(replay.live) == 1
     assert replay.observed == run.observed
     assert replay.result["model_calls_mocked"] == 0
