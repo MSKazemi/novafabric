@@ -15,6 +15,7 @@ import yaml
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file, read_capsule_file
+from novafabric._record_limit import TooManyRecordsError, check_record_count
 from novafabric.capture.record_roles import logical_model_calls
 from novafabric.diff._align import align_model_calls, align_tool_calls
 from novafabric.diff._first_divergence import StreamComparison, first_divergence
@@ -326,6 +327,13 @@ def _read_jsonl(
     del data  # the lines are copies: the file is not also kept whole
     if budget is not None:
         budget.take_records(sum(1 for raw in lines if raw.strip()))
+    else:
+        try:
+            check_record_count(lines, path)
+        except TooManyRecordsError as exc:
+            raise CapsuleFileError(
+                path, exc.reason, public_reason="holds more records than can be compared"
+            ) from exc
     for index, raw in enumerate(lines):
         lines[index] = b""  # released once parsed, so both are not held at once
         if not raw.strip():
