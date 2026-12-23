@@ -496,6 +496,7 @@ class CaptureOrchestrator:
             run_id=run_id,
             base_dir=self._base_dir,
             private=bool(getattr(self._runner, "same_user", False)),
+            masked=self._masking_pipeline is not None,
         )
         writer.open()
         capsule_dir = writer.capsule_dir
@@ -675,7 +676,9 @@ class CaptureOrchestrator:
         # write raises CapsuleRootChangedError instead of following it.
         if writer.root_identity is not None:
             pin_capsule_root(capsule_dir, writer.root_identity)
-        capsule_to_protect(capsule_dir, run_id, exit_code)
+        capsule_to_protect(
+            capsule_dir, run_id, exit_code, masked=self._masking_pipeline is not None
+        )
         _event_recorder.record_tampered(tamper.health_entries())
 
         if stdout_bytes:
@@ -713,25 +716,8 @@ class CaptureOrchestrator:
         # the scanner walks (structured streams AND artifacts); the manifest and
         # lineage.jsonl, which do not exist yet, are masked where they are
         # produced (below). Absent pipeline ⇒ no masker_* arrays in the proof.
-        if self._masking_pipeline is not None:
-            try:
-                masker_findings, masker_errors = self._masking_pipeline.run(
-                    capsule_dir, run_id=run_id
-                )
-                proof["masker_findings"] = masker_findings
-                proof["masker_errors"] = masker_errors
-                proof = recompute_chain_hash(proof)
-            except Exception:  # noqa: BLE001 — fail-safe: never block capture
-                logger.exception(
-                    "novafabric: masking pipeline failed; built-in redaction "
-                    "already applied, capture continues"
-                )
-        # redaction-proof.json is written once, after the manifest and the
-        # late-written files (lineage.jsonl) are scanned too — see below.
-
-        writer.write_text("replay.yaml", yaml.dump(minimal_replay_policy(), allow_unicode=True))
-
-        working_dir = abbreviate_home(str(cwd), str(Path.home()))
+        # Counted first: a failed masking step withholds the streams, and the calls
+        # still happened.
         model_call_count = count_logical_model_calls_in_file(
             capsule_dir / "model-calls.jsonl"
         )
@@ -741,6 +727,21 @@ class CaptureOrchestrator:
         tool_call_count = sum(
             1 for line in (tool_calls_text or "").splitlines() if line.strip()
         )
+        if self._masking_pipeline is not None:
+            from novafabric.masking._pipeline import run_or_withhold
+
+            masker_findings, masker_errors = run_or_withhold(
+                self._masking_pipeline, capsule_dir, run_id
+            )
+            proof["masker_findings"] = masker_findings
+            proof["masker_errors"] = masker_errors
+            proof = recompute_chain_hash(proof)
+        # redaction-proof.json is written once, after the manifest and the
+        # late-written files (lineage.jsonl) are scanned too — see below.
+
+        writer.write_text("replay.yaml", yaml.dump(minimal_replay_policy(), allow_unicode=True))
+
+        working_dir = abbreviate_home(str(cwd), str(Path.home()))
 
         # ADR-0092 slice C (C0) + ADR-0220 follow-up: re-emit each locally-
         # captured model/tool call as a spool event so `nova kg ingest

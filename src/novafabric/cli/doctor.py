@@ -125,7 +125,8 @@ def doctor_cmd(
         typer.Option(
             "--recover",
             help=(
-                "Redact the streams of a capture that was killed before it finished. "
+                "Redact the streams of a capture that was killed before it finished; where "
+                "maskers apply, withhold its files instead. "
                 "A run that is still alive is never touched; a raw file is replaced only "
                 "by a redacted one already written to disk, and any failure keeps the raw "
                 "file and is reported. Exits 1 if any capsule could not be recovered."
@@ -326,7 +327,8 @@ def _print_recovery(capsules: Optional[Path], *, legacy: bool) -> bool:
         if outcome.status == "failed":
             ok = False
             console.print(
-                f"recover failed {outcome.run_id}{detail} (the raw files were kept)",
+                f"recover failed {outcome.run_id}{detail} "
+                f"({'the files were withheld' if outcome.withheld else 'the raw files were kept'})",
                 style="red", markup=False,
             )
         elif outcome.status == "recovered":

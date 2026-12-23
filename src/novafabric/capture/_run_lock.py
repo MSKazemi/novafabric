@@ -43,6 +43,10 @@ _log = logging.getLogger(__name__)
 #: A run's lock is ``<store>/.<run_id>.capture.lock``.
 LOCK_SUFFIX = ".capture.lock"
 
+#: ``<store>/.<run_id>.capture.masked``: the run was captured with maskers or
+#: ``--pii-subject``. Its own file, so that it exists where there is no flock too.
+MASKED_SUFFIX = ".capture.masked"
+
 #: Written into the lock of a run whose workload is not a child that holds it.
 _DETACHED = b"detached\n"
 
@@ -54,6 +58,27 @@ _RETRY_S = 0.01
 def lock_path(store: Path, run_id: str) -> Path:
     """Where the lock of capsule *run_id* in *store* lives (beside it, never inside)."""
     return store / f".{run_id}{LOCK_SUFFIX}"
+
+
+def _masked_path(store: Path, run_id: str) -> Path:
+    return store / f".{run_id}{MASKED_SUFFIX}"
+
+
+def mark_masked(store: Path, run_id: str) -> None:
+    """Record, before the workload runs, that only the built-in rules are not enough."""
+    with contextlib.suppress(FileExistsError):
+        os.close(os.open(_masked_path(store, run_id), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+
+
+def unmark_masked(store: Path, run_id: str) -> None:
+    """The capsule is finished: forget the record. Never raises."""
+    with contextlib.suppress(OSError):
+        _masked_path(store, run_id).unlink()
+
+
+def is_masked(store: Path, run_id: str) -> bool:
+    """Whether :func:`mark_masked` was called for this unfinished run."""
+    return os.path.lexists(_masked_path(store, run_id))
 
 
 def run_id_of(lock_file: Path) -> str:

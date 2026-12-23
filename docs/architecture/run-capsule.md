@@ -119,7 +119,8 @@ line, on `main` (v0.122.0 and earlier pass it).
   are redacted just before `capsule.yaml` is first written, so a capsule that holds data
   and no `capsule.yaml` was never scanned. While it is unfinished its directory is `0700`
   and its four first streams `0600`, when the workload runs as the same user (the local
-  runner); a finished capsule has the usual modes. `nova doctor --recover` redacts it, and
+  runner); a finished capsule has the usual modes. `nova doctor --recover` redacts it
+  (where the run had maskers or `--pii-subject`, it withholds the files instead), and
   leaves alone a run that may still be alive (see
   the [CLI reference](../cli-reference.md#nova-doctor---recover)). Until then the
   evidence, RO-Crate, C2PA and compliance exports refuse it, and so do `nova graph agent`,
