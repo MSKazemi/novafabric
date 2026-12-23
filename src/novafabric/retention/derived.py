@@ -12,10 +12,8 @@ blocks the filesystem has already released.
 
 from __future__ import annotations
 
-import contextlib
 import logging
 import sqlite3
-from collections.abc import Iterator
 from pathlib import Path
 
 from novafabric._paths import metadata_db_path, registry_db_path
@@ -29,37 +27,41 @@ from novafabric.server import capsule_index
 log = logging.getLogger(__name__)
 
 
-@contextlib.contextmanager
-def _existing(path: Path) -> Iterator[sqlite3.Connection | None]:
-    """A connection that zeroes what it deletes; None when *path* does not exist."""
-    if not path.exists():
-        yield None
-        return
-    conn = connect_sqlite(path)
-    try:
-        conn.execute("PRAGMA secure_delete=ON")
-        yield conn
-        conn.commit()
-    finally:
-        conn.close()
-
-
 def drop_derived_rows(run_id: str, capsule_path: Path) -> None:
     """Remove the run's rows from every local derived store that exists.
 
-    Raises on any failure, so the caller keeps the capsule and can retry.
+    Raises on any failure, so the caller keeps the capsule and can retry. Nothing
+    is committed until every store has taken its delete, so a store that refuses
+    leaves the rows in the others too.
     """
-    with _existing(registry_db_path()) as conn:
-        if conn is not None:
-            ensure_runs_cache(conn)
-            capsule_index.remove_run(conn, run_id)
-            remove_run_lineage(conn, run_id)
-    with _existing(metadata_db_path()) as conn:
-        if conn is not None:
-            remove_run_rows(conn, run_id)
-    with _existing(cache_db_path()) as conn:
-        if conn is not None:
-            forget_capsule(conn, capsule_path)
+    paths = (registry_db_path(), metadata_db_path(), cache_db_path())
+    opened: dict[Path, sqlite3.Connection] = {}  # one per file, or we block ourselves
+
+    def _existing(path: Path) -> sqlite3.Connection | None:
+        """A connection that zeroes what it deletes; None when *path* does not exist."""
+        if not path.exists():
+            return None
+        key = path.resolve()
+        if key not in opened:
+            opened[key] = connect_sqlite(path)
+            opened[key].execute("PRAGMA secure_delete=ON")
+        return opened[key]
+
+    try:
+        registry, metadata, cache = (_existing(path) for path in paths)
+        if registry is not None:
+            ensure_runs_cache(registry)
+            capsule_index.remove_run(registry, run_id)
+            remove_run_lineage(registry, run_id)
+        if metadata is not None:
+            remove_run_rows(metadata, run_id)
+        if cache is not None:
+            forget_capsule(cache, capsule_path)
+        for conn in opened.values():
+            conn.commit()
+    finally:
+        for conn in opened.values():
+            conn.close()  # discards whatever was not committed
 
 
 def _scrub_one(path: Path) -> None:

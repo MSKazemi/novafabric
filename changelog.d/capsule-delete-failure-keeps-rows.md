@@ -1,0 +1,7 @@
+---
+section: Fixed
+---
+
+- **A failed `nova capsule delete` keeps the capsule's index rows (works today).** A delete that
+  could not finish kept the capsule but could already have removed its lineage, metadata-store
+  and query-cache rows. They are now removed only as part of a delete that goes through.

@@ -52,6 +52,7 @@ def test_a_cross_site_upload_is_refused(tmp_path: Path) -> None:
         {},
         {"Host": "localhost:7433"},
         {"Host": "192.0.2.7:7433"},
+        {"Host": "[2001:db8::7]:7433"},
         {"Origin": "http://127.0.0.1:7433"},
     ],
 )
@@ -67,9 +68,24 @@ def test_a_listed_name_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     assert client.get("/v0/assets", headers=headers).status_code == 200
 
 
-def test_a_network_connection_keeps_its_host_name(tmp_path: Path) -> None:
-    client = _client(tmp_path, base_url="http://nova-server:7433", insecure_no_auth=True)
-    assert client.get("/v0/assets").status_code == 200
+@pytest.mark.parametrize("address", ["10.1.2.3", "172.18.0.2", "nova-server"])
+def test_a_network_connection_is_held_to_the_same_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, address: str
+) -> None:
+    client = _client(tmp_path, base_url=f"http://{address}:7433", insecure_no_auth=True)
+    named = {"Host": "nova.example.test:7433", "Origin": "http://nova.example.test:7433"}
+    assert client.get("/v0/assets", headers=named).status_code == 403
+    for literal in ("127.0.0.1:7433", "localhost:7433", "10.1.2.3:7433"):
+        assert client.get("/v0/assets", headers={"Host": literal}).status_code == 200
+    monkeypatch.setenv(ALLOWED_HOSTS_ENV, "nova.example.test")
+    client = _client(tmp_path, base_url=f"http://{address}:7433", insecure_no_auth=True)
+    assert client.get("/v0/assets", headers=named).status_code == 200
+
+
+@pytest.mark.parametrize("host", ["[nova.example.test]", "[2001:db8::7]evil", "[2001:db8::7"])
+def test_a_malformed_bracketed_host_is_refused(tmp_path: Path, host: str) -> None:
+    client = _client(tmp_path, insecure_no_auth=True)
+    assert client.get("/v0/assets", headers={"Host": host}).status_code == 403
 
 
 def test_with_authentication_on_nothing_changes(tmp_path: Path) -> None:

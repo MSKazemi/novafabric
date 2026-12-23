@@ -6,10 +6,9 @@ upload needs no preflight), or, after rebinding its own name to this machine, wi
 any request and its answer. With authentication on, a page has no token to send and
 this guard is not installed.
 
-``Origin``, when sent, must name the host asked. ``Host`` is checked for a
-connection that arrived on a loopback address, the one a rebound name reaches: it
-must be a loopback name, an IP address (which cannot be rebound), the bind host, or
-a name listed in :data:`ALLOWED_HOSTS_ENV`.
+``Origin``, when sent, must name the host asked. ``Host`` is checked on every
+connection: it must be a loopback name, an IP address, the bind host, or a name
+listed in :data:`ALLOWED_HOSTS_ENV`.
 """
 
 from __future__ import annotations
@@ -50,19 +49,21 @@ def _is_ip(value: str) -> bool:
     return True
 
 
-def _arrived_on_loopback(scope: Scope) -> bool:
-    server = scope.get("server")
-    if not server:
-        return False
-    host = str(server[0])
-    return _is_ip(host) and ipaddress.ip_address(host).is_loopback
+def _is_port(suffix: str) -> bool:
+    """True for what may follow a host: nothing, or ``:<digits>``."""
+    return not suffix or (suffix.startswith(":") and suffix[1:].isdigit())
 
 
 def _host_allowed(hosts: list[str], allowed: frozenset[str]) -> bool:
     if is_allowed_host(hosts, allowed):
         return True
+    if len(hosts) != 1:
+        return False
     # An IPv6 literal is bracketed; anything else ends at the port.
-    return len(hosts) == 1 and _is_ip(hosts[0].partition(":")[0])
+    if hosts[0].startswith("["):
+        address, closed, port = hosts[0][1:].partition("]")
+        return bool(closed) and ":" in address and _is_ip(address) and _is_port(port)
+    return _is_ip(hosts[0].partition(":")[0])
 
 
 class BrowserGuardMiddleware:
@@ -77,7 +78,7 @@ class BrowserGuardMiddleware:
     def _refusal(self, scope: Scope) -> str | None:
         headers = Headers(scope=scope)
         hosts = headers.getlist("host")
-        if _arrived_on_loopback(scope) and not _host_allowed(hosts, self.hosts):
+        if not _host_allowed(hosts, self.hosts):
             return f"Host not allowed (see {ALLOWED_HOSTS_ENV})"
         if scope["path"].rstrip("/").endswith(_CROSS_ORIGIN_PATH):
             return None
