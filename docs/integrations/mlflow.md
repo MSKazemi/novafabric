@@ -29,6 +29,9 @@ write_receipt(receipt, "link-receipt.json", capsule_dir=capsule)
 Publishing needs `mlflow` installed (`pip install mlflow`); NovaFabric does not depend on it.
 `MLFLOW_TRACKING_URI` is not read: you name the destination.
 
+To see these calls without an MLflow server, run the
+[offline demo](../../examples/mlflow-demo/README.md). It uses a simulated MLflow.
+
 ## What leaves the machine
 
 For `link_run`, only two tags: `novafabric.capsule.digest` and `novafabric.capsule.run_id`. No capsule files,
