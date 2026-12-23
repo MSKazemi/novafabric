@@ -382,11 +382,14 @@ def test_value_redaction_covers_every_prefixed_capsule_secret_rule() -> None:
     assert redact_line("postgres://u:hunter2pw@db/n") == "postgres://u:[REDACTED]@db/n"
     # Stripped by the bundle's line rules (ruleset v5): PEM body, JWT, Bearer, URL query.
     covered |= {"private-key", "jwt", "bearer-token", "url-access-token"}
+    # A token alone as URL userinfo (ruleset v10) is a line rule too.
+    covered.add("url-token-userinfo")
     for line in (
         "-----BEGIN " + "PRIVATE KEY-----\nMIIEsynthetic0NOTREAL",
         "eyJ" + "hbGciOiJub25l.eyJ" + "zdWIiOiJmYWtl.NOTREALsignature",
         "Bearer " + "NOTREAL0token1value",
         "https://h/cb?access_token=" + "NOTREAL0token1value",
+        "https://" + "NOTREAL0token1value2abc" + "@h/repo.git",
     ):
         assert "NOTREAL" not in redact_line(line) and "[REDACTED]" in redact_line(line)
     for rule in _RULES:

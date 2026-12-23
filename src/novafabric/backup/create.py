@@ -116,11 +116,35 @@ class BackupLinkError(BackupCreateError, CapsuleLinkError):
 
 
 
-def _skip_denied(dirname: str) -> Callable[[str], bool]:
+def _skip_denied(dirname: str, omitted: list[str]) -> Callable[[str], bool]:
     def skip(rel: str) -> bool:
-        return is_denied(PurePosixPath(dirname) / rel)
+        path = PurePosixPath(dirname) / rel
+        if not is_denied(path):
+            return False
+        omitted.append(str(path))
+        return True
 
     return skip
+
+
+#: Names the coverage row lists before it only counts.
+_NAMED_OMISSIONS = 10
+
+
+def _omitted_row(omitted: list[str]) -> CoverageEntry:
+    """Say which capsule files the deny-filter kept out: a restore will not have them."""
+    names = ", ".join(sorted(omitted)[:_NAMED_OMISSIONS])
+    more = len(omitted) - _NAMED_OMISSIONS
+    return CoverageEntry(
+        component="capsule-files-excluded",
+        status="excluded",
+        detail=(
+            f"{len(omitted)} file(s) in the capsule store are NOT in this set, because "
+            "their names mark keys or secrets (*.pem, *.key, .env, server token files, "
+            "anything under keys/); a restore will not bring them back, so keep your "
+            f"own copy: {names}" + (f" and {more} more" if more > 0 else "")
+        ),
+    )
 
 
 class PgDumpNotFoundError(BackupCreateError):
@@ -160,11 +184,13 @@ def is_denied(rel_path: PurePosixPath | str, *, allow_keys: bool = False) -> boo
     return any(name.endswith(suffix) for suffix in _DENY_SUFFIXES)
 
 
-def _copy_capsules(src_dir: Path, dest_dir: Path, arc_dir: str) -> list[str]:
+def _copy_capsules(
+    src_dir: Path, dest_dir: Path, arc_dir: str, omitted: list[str]
+) -> list[str]:
     """Copy one capsule store into the stage; one that cannot be read fails the backup."""
     try:
         return copy_tree_files(
-            src_dir, dest_dir, skip=_skip_denied(arc_dir), error=BackupLinkError
+            src_dir, dest_dir, skip=_skip_denied(arc_dir, omitted), error=BackupLinkError
         )
     except OSError as exc:
         raise BackupCreateError(f"Cannot read the capsule store {src_dir}: {exc}") from exc
@@ -297,6 +323,7 @@ def create_backup(
         # Manifest-only sets carry NO capsule blobs (ADR-0181 D2): the WORM
         # bucket is the durability layer, the listing below is the proof.
         capsule_members = 0
+        omitted_files: list[str] = []
         capsule_dirs = _CAPSULE_DIRS if manifest_profile != PROFILE_MANIFEST_ONLY else ()
         for dirname in capsule_dirs:
             src_dir = home / dirname
@@ -304,7 +331,7 @@ def create_backup(
                 continue
             # Never follow a link: rglob + copyfile put the target of a planted
             # capsules/<id>/inputs/x -> ~/.ssh/id_rsa into the set (ADR-0011 Am. 2).
-            for rel_in_dir in _copy_capsules(src_dir, stage / dirname, dirname):
+            for rel_in_dir in _copy_capsules(src_dir, stage / dirname, dirname, omitted_files):
                 rel = PurePosixPath(dirname) / rel_in_dir
                 members.append(_member(stage / rel, str(rel), kind="blob", role="capsules"))
                 capsule_members += 1
@@ -319,7 +346,7 @@ def create_backup(
             # the home — the Docker layout. Archived under external/capsule-dir/ and
             # restored by the same rule on the target (resolve_origin_root).
             for rel_in_dir in _copy_capsules(
-                external_capsules, stage / CAPSULE_DIR_ARC, CAPSULE_DIR_ARC
+                external_capsules, stage / CAPSULE_DIR_ARC, CAPSULE_DIR_ARC, omitted_files
             ):
                 rel = PurePosixPath(CAPSULE_DIR_ARC) / rel_in_dir
                 members.append(
@@ -351,6 +378,8 @@ def create_backup(
                     detail=capsule_detail or "no capsule directories",
                 )
             )
+            if omitted_files:
+                coverage.append(_omitted_row(omitted_files))
             omitted = _unarchived_sibling_store(home, external_capsules)
             if omitted is not None:
                 coverage.append(

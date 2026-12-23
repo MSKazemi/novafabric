@@ -249,8 +249,8 @@ def test_scan_offset_mode_and_cursor_precedence(tmp_path: Path) -> None:
 
 
 def test_yaml_timestamps_list_the_same_with_and_without_the_index(tmp_path: Path) -> None:
-    # Unquoted, YAML reads these as datetime and date: not JSON, and not sortable
-    # with the quoted one.
+    # Unquoted, plain YAML reads these as datetime and date: not JSON, and not sortable
+    # with the quoted one. A capsule manifest keeps each as the text written.
     values = {
         "quoted": '"2026-01-04T00:00:00+00:00"',
         "unquoted": "2026-01-03T23:00:00Z",
@@ -274,7 +274,7 @@ def test_yaml_timestamps_list_the_same_with_and_without_the_index(tmp_path: Path
         for path in (tmp_path / "empty.db", db)
     )
 
-    want = ["2026-01-04T00:00:00+00:00", "2026-01-03T23:00:00+00:00", "2026-01-02"]
+    want = ["2026-01-04T00:00:00+00:00", "2026-01-03T23:00:00Z", "2026-01-02"]
     for client in (scan, index):
         for path, field in _PATHS:
             assert [r["created_at"] for r in _page(client, path)[field]] == want

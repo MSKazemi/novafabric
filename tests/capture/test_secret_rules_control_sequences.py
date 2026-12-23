@@ -371,6 +371,7 @@ _SAMPLES = {
     "pinecone-api-key": ("", "pcsk_" + ALNUM40),
     "mistral-api-key": ("", ALNUM32),
     "url-password": ("redis://u:", ALNUM40[:30]),
+    "url-token-userinfo": ("https://", ALNUM40[:30]),
     "private-key": ("-----BEGIN " + "PRIVATE KEY-----\n", "MIIEv" + ALNUM40),
     "jwt": ("", "eyJ" + ALNUM40[:12] + ".eyJ" + ALNUM40[12:24] + "." + ALNUM40[:28]),
     "slack-token": ("", "xox" + "b-000000000000-" + ALNUM40[:24]),
@@ -397,7 +398,7 @@ def test_every_rule_through_every_sequence() -> None:
     assert set(_SAMPLES) == {rule["id"] for rule in _RULES}
     failures = []
     for rule_id, (context, value) in _SAMPLES.items():
-        tail = "@h/0" if rule_id == "url-password" else ""
+        tail = "@h/0" if rule_id in ("url-password", "url-token-userinfo") else ""
         for sequence in _SEQUENCES:
             # A shape-only key is not joined across a cursor movement.
             parted = rule_id in _SHAPE_ONLY and sequence == "\x1b[5C"

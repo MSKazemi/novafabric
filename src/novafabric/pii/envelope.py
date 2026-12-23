@@ -397,7 +397,9 @@ def decode_text(data: bytes) -> tuple[str, str] | None:
     utf16 = utf16_encoding(data)
     if utf16 is not None:
         try:
-            return data.decode(utf16), utf16
+            # Not final: a stray trailing byte (or half a pair) does not make the
+            # file binary. It is left out of the text; see ``utf16_tail``.
+            return codecs.getincrementaldecoder(utf16)().decode(data), utf16
         except UnicodeDecodeError:
             pass  # not UTF-16 past the sample
     if b"\x00" in data:
@@ -406,6 +408,11 @@ def decode_text(data: bytes) -> tuple[str, str] | None:
         return data.decode("utf-8"), "utf-8"
     except UnicodeDecodeError:
         return data.decode("latin-1"), "latin-1"
+
+
+def utf16_tail(data: bytes, text: str, encoding: str) -> bytes:
+    """The bytes of *data* after *text* that a UTF-16 rewrite must keep."""
+    return data[len(text.encode(encoding)) :] if encoding.startswith("utf-16") else b""
 
 
 def read_capsule_file(
