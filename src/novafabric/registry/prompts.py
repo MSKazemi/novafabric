@@ -68,6 +68,39 @@ class PromptRegistrationError(Exception):
     """A new prompt version could not be written (retry budget exhausted)."""
 
 
+class PromptIntegrityError(PromptNotFoundError):
+    """A stored prompt version's content does not match its recorded hash.
+
+    A subclass of :class:`PromptNotFoundError`: the version the hash names is not
+    there, so every surface that refuses a missing version refuses this too.
+    """
+
+
+def require_content_hash(record: dict[str, Any]) -> None:
+    """Refuse a record whose ``content_hash`` is not the hash of its content.
+
+    The hash is what a capsule pins, so it is recomputed before the content is
+    handed out under it rather than trusted from the stored row.
+
+    Raises:
+        PromptIntegrityError: the content and the recorded hash differ, or the
+            content cannot be hashed.
+    """
+    try:
+        actual = compute_content_hash(
+            record["template"], record.get("variables"), record.get("config")
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        actual = f"not computable ({type(exc).__name__})"
+    if actual != record.get("content_hash"):
+        raise PromptIntegrityError(
+            f"Prompt '{record.get('prompt_id')}@{record.get('version')}' failed its "
+            f"integrity check: the registry records {record.get('content_hash')} but "
+            f"the stored content hashes to {actual}. The registry row was changed "
+            "after it was registered."
+        )
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -174,7 +207,10 @@ def register_prompt_version(
         rows: list[tuple[int, sqlite3.Row]],
     ) -> dict[str, Any] | None:
         records = (_record_from_row(row) for _, row in rows)
-        return next((r for r in records if r.get("content_hash") == content_hash), None)
+        found = next((r for r in records if r.get("content_hash") == content_hash), None)
+        if found is not None:
+            require_content_hash(found)
+        return found
 
     try:
         if found := already_registered(_prompt_version_rows(conn, prompt_id)):
@@ -273,11 +309,11 @@ def get_prompt_version(
         rows = _prompt_version_rows(conn, prompt_id)
         if not rows:
             raise PromptNotFoundError(f"Prompt '{prompt_id}' not found.")
-        if version is None:
-            return _record_from_row(rows[-1][1])
-        for v, row in rows:
-            if v == version:
-                return _record_from_row(row)
+        for v, row in reversed(rows):
+            if version is None or v == version:
+                record = _record_from_row(row)
+                require_content_hash(record)
+                return record
         raise PromptNotFoundError(f"Prompt '{prompt_id}@{version}' not found.")
     finally:
         conn.close()

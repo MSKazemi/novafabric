@@ -434,6 +434,15 @@ def _label_target(
             f"{current['asset_type'] or 'different'} asset, not a "
             f"{asset_type} asset."
         )
+    if (
+        _asset_version_row(conn, asset_name, current["target_version"], asset_type)
+        is None
+    ):
+        # History is append-only, so a pointer outlives `nova unregister`.
+        raise LabelNotFoundError(
+            f"Label '{label}' on '{asset_name}' points at version "
+            f"'{current['target_version']}', which is no longer registered."
+        )
     return _row_to_record(current)
 
 
@@ -565,6 +574,23 @@ def resolve_asset_ref_read_only(
         reader.close()
 
 
+def _require_content_match(row: sqlite3.Row, ref: str) -> None:
+    """Recompute a managed prompt's ``content_hash`` before a capsule pins it."""
+    # Lazy import: prompts pulls in the composition spec, which labels do not need.
+    from novafabric.registry.prompts import (  # noqa: PLC0415
+        PromptIntegrityError,
+        require_content_hash,
+    )
+
+    spec: dict[str, Any] = json.loads(row["spec_json"])
+    if "template" not in spec:
+        return  # not an ADR-0112 prompt: there is no canonical body to hash
+    try:
+        require_content_hash(spec)
+    except PromptIntegrityError as exc:
+        raise UnresolvableRefError(f"Reference {ref!r} does not resolve: {exc}") from exc
+
+
 def _resolve(conn: sqlite3.Connection, ref: str) -> dict[str, Any]:
     asset_type, asset_name, selector = parse_asset_ref(ref)
     resolved_at = _now()
@@ -576,6 +602,7 @@ def _resolve(conn: sqlite3.Connection, ref: str) -> dict[str, Any]:
                 f"Asset '{asset_name}@{selector}' has no content_hash; "
                 "the capsule freeze requires a content-addressed asset."
             )
+        _require_content_match(version_row, ref)
         return ResolvedAssetRef(
             schema_version="0.1.0",
             asset_type=asset_type,
@@ -593,7 +620,8 @@ def _resolve(conn: sqlite3.Connection, ref: str) -> dict[str, Any]:
     except (LabelNotFoundError, ValueError) as exc:
         raise UnresolvableRefError(
             f"Reference {ref!r} does not resolve: '{selector}' is neither an "
-            f"existing version nor a set label of '{asset_type}:{asset_name}'."
+            f"existing version nor a set label of '{asset_type}:{asset_name}' "
+            f"({exc})"
         ) from exc
     if pointer["content_hash"] is None:
         raise UnresolvableRefError(
@@ -601,6 +629,15 @@ def _resolve(conn: sqlite3.Connection, ref: str) -> dict[str, Any]:
             f"'{pointer['target_version']}' which has no content_hash; "
             "the capsule freeze requires a content-addressed asset."
         )
+    target = _asset_version_row(conn, asset_name, pointer["target_version"], asset_type)
+    assert target is not None  # _label_target refuses a missing target
+    if _content_hash(target) != pointer["content_hash"]:
+        raise UnresolvableRefError(
+            f"Label '{selector}' on '{asset_name}' was moved to content "
+            f"{pointer['content_hash']}, but version '{pointer['target_version']}' "
+            f"now records {_content_hash(target)}."
+        )
+    _require_content_match(target, ref)
     return ResolvedAssetRef(
         schema_version="0.1.0",
         asset_type=asset_type,
