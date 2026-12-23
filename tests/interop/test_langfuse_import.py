@@ -92,6 +92,7 @@ class Server:
 
 
 def read(server: Server, base_url: str = BASE_URL, **kwargs: Any) -> lf.ObservationRead:
+    kwargs.setdefault("allowed_hosts", [HOST, "localhost"])
     return read_observations(
         base_url,
         public_key=PUBLIC_KEY,
@@ -451,6 +452,10 @@ def test_a_private_address_can_be_allowed_for_a_self_hosted_server(
         "100.100.100.200",
         "192.0.0.192",
         "fd00:ec2::254",
+        "fd00:ec2::254%eth0",
+        "fd00:ec2::23",
+        "fd20:ce::254",
+        "fd00:c1::a9fe:a9fe",
         "::ffff:169.254.169.254",
         "0.0.0.0",
         "224.0.0.1",
@@ -471,13 +476,18 @@ def test_allowing_private_hosts_never_allows_metadata_or_loopback_names(
 def test_a_non_public_address_literal_is_refused(base_url: str) -> None:
     server = Server(page())
 
-    assert error_code(lambda: read(server, base_url=base_url)) == "unsafe_host"
+    hosts = [httpx.URL(base_url).host]
+
+    assert error_code(lambda: read(server, base_url, allowed_hosts=hosts)) == "unsafe_host"
+    assert server.requests == []
 
 
 def test_an_unresolvable_name_is_refused() -> None:
     server = Server(page())
+    url, hosts = "https://no.such.test", ["no.such.test"]
 
-    assert error_code(lambda: read(server, base_url="https://no.such.test")) == "unsafe_host"
+    assert error_code(lambda: read(server, url, allowed_hosts=hosts)) == "unsafe_host"
+    assert server.requests == []
 
 
 def test_the_connection_goes_to_the_checked_address_under_the_original_name() -> None:
@@ -495,6 +505,52 @@ def test_plain_http_to_this_machine_is_allowed() -> None:
     server = Server(page(observation("a")))
 
     assert read(server, base_url="http://localhost:3000").complete
+
+
+def test_the_allowlist_is_a_required_argument() -> None:
+    server = Server(page())
+
+    with pytest.raises(TypeError, match="allowed_hosts"):
+        read_observations(  # type: ignore[call-arg]
+            BASE_URL,
+            public_key=PUBLIC_KEY,
+            secret_key=SECRET_KEY,
+            trace_id=TRACE,
+            transport=server.transport,
+        )
+
+    assert server.requests == []
+
+
+@pytest.mark.parametrize(
+    "allowed", [[], ["other.example.test"], ["example.test"], [f"{HOST}:443"], HOST]
+)
+def test_a_host_off_the_allowlist_is_not_looked_up_or_sent_a_key(
+    allowed: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def looked_up(*args: Any, **kwargs: Any) -> list[Any]:
+        raise AssertionError("an unlisted host was resolved")
+
+    monkeypatch.setattr(socket, "getaddrinfo", looked_up)
+    server = Server(page())
+
+    assert error_code(lambda: read(server, allowed_hosts=allowed)) == "unsafe_host"
+    assert server.requests == []
+
+
+def test_this_machine_must_be_listed_too() -> None:
+    server = Server(page())
+
+    call = lambda: read(server, "http://localhost:3000", allowed_hosts=[HOST])  # noqa: E731
+
+    assert error_code(call) == "unsafe_host"
+    assert server.requests == []
+
+
+def test_the_allowlist_ignores_case() -> None:
+    server = Server(page(observation("a")))
+
+    assert read(server, allowed_hosts={HOST.upper()}).complete
 
 
 # ── into the generic importer ────────────────────────────────────────────────
