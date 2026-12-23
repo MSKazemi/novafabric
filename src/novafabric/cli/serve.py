@@ -87,6 +87,8 @@ def serve_cmd(
         int,
         typer.Option(
             "--port",
+            min=0,
+            max=65535,
             help="TCP port for the HTTP server.",
         ),
     ] = 4321,
@@ -94,6 +96,7 @@ def serve_cmd(
         Path | None,
         typer.Option(
             "--capsule-dir",
+            file_okay=False,
             help=(
                 "Directory of capsules to browse. Defaults to where `nova capture` "
                 "writes: $NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules."
@@ -104,6 +107,7 @@ def serve_cmd(
         Path | None,
         typer.Option(
             "--db-path",
+            dir_okay=False,
             help="Registry/lineage SQLite path. Defaults to $NOVAFABRIC_DB_PATH, "
                  "else $NOVAFABRIC_HOME/registry.db (~/.novafabric/registry.db when "
                  "NOVAFABRIC_HOME is unset). The startup panel prints the resolved path.",

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from tests.seal.test_uncovered_evidence import _seal
+from seal.test_uncovered_evidence import _seal
 
 from novafabric.capture import _run_lock
 from novafabric.capture._ulid import new_ulid

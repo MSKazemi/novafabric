@@ -205,9 +205,10 @@ def _proof_pair_lock(directory: Path) -> Iterator[None]:
 def _write_proof_report(report_path: Path, data: bytes) -> None:
     """Replace the report, never leaving the seal of an earlier report beside it.
 
-    The old seal is removed first, so a kill at any point leaves a report that is
-    unsealed or sealed by its own seal. A failed report write puts it back. A pipe
-    or device (``/dev/stdout``) is written as is.
+    The old seal is moved aside first, so a kill at any point leaves a report that
+    is unsealed or sealed by its own seal. A failed report write moves it back,
+    which writes no data and so also works on a full disk. A pipe or device
+    (``/dev/stdout``) is written as is.
     """
     if report_path.exists() and not report_path.is_file():
         report_path.write_bytes(data)
@@ -215,19 +216,21 @@ def _write_proof_report(report_path: Path, data: bytes) -> None:
     from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
 
     seal_path = report_path.with_suffix(".seal.json")
-    old_seal = None
+    aside = None
     if seal_path.is_file():
         check_export_target(seal_path)
-        old_seal = seal_path.read_bytes()
-        seal_path.unlink()
+        aside = seal_path.with_name(f".nf-seal-{os.getpid()}.old")
+        os.replace(seal_path, aside)
         fsync_dir(seal_path.parent)
     try:
         # Resolved, so a linked --output keeps its link and the target is replaced.
         atomic_write_bytes(report_path.resolve(), data, mode=None)
     except BaseException:
-        if old_seal is not None:
-            atomic_write_bytes(seal_path, old_seal, mode=None)
+        if aside is not None:
+            os.replace(aside, seal_path)
         raise
+    if aside is not None:
+        aside.unlink(missing_ok=True)
 
 
 def _try_seal_proof_report(report_path: Path, proof_bytes: bytes) -> None:

@@ -19,6 +19,10 @@ A consumer whose stream does not exist fails with
 
 from __future__ import annotations
 
+import logging
+
+logger = logging.getLogger(__name__)
+
 #: JetStream stream holding evidence events (the spool forwarder's default).
 DEFAULT_EVIDENCE_STREAM = "NOVA_EVIDENCE"
 
@@ -43,6 +47,14 @@ def stream_not_found_message(stream: str, detail: str | None = None) -> str:
         "NOVA_NATS_STREAM=nova-evidence; otherwise create the stream with that name, "
         "or on a single NATS server start the spool forwarder with --create-stream."
     )
+
+
+async def log_nats_error(exc: Exception) -> None:
+    """``error_cb`` for nats-py, whose default logs a traceback per failed attempt.
+
+    Only the class name: the message of a connect error can name the server URL.
+    """
+    logger.warning("NATS error: %s", type(exc).__name__)
 
 
 class EvidenceStreamNotFoundError(RuntimeError):

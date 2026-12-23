@@ -9,10 +9,10 @@ import json
 from pathlib import Path
 
 import pytest
-from tests.retention.test_sweep_keeps_data import _PURGE, _setup
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
+from retention.test_sweep_keeps_data import _PURGE, _setup
 
 _APPLY = ["retention", "apply", "-r", "prod", "--yes", "--json"]
 _STORE = "postgresql-metadata-store"

@@ -102,6 +102,7 @@ def api_proxy_cmd(
         float,
         typer.Option(
             "--upstream-timeout",
+            min=0.001,
             help=(
                 "Timeout in seconds for each upstream read (not the whole call). "
                 "Connecting gives up after at most 5s per address."
@@ -163,8 +164,12 @@ def api_proxy_cmd(
     resolved_span = span_id or os.environ.get("NOVAFABRIC_SPAN_ID") or ("0" * 16)
 
     # CapsuleWriter.open() handles mkdir + touch idempotently.
-    writer = proxy_writer(cap_dir)
-    writer.open()
+    try:
+        writer = proxy_writer(cap_dir)
+        writer.open()
+    except (OSError, ValueError) as exc:
+        typer.echo(f"Error: cannot open capsule {cap_dir}: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
 
     if auto_allocated:
         _console.print(

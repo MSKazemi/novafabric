@@ -77,6 +77,8 @@ def test_eval_offline_score_name_from_spec(tmp_path: Path) -> None:
     capsule = tmp_path / "capsule"
     capsule.mkdir()
     (capsule / "capsule.yaml").write_text("run_id: r1\n")
+    # Two equivalent records, so the check has something to compare.
+    (capsule / "tool-calls.jsonl").write_text('{"input": "a", "output": "b"}\n' * 2)
     spec = tmp_path / "spec.yaml"
     spec.write_text(f"name: '{TAG}'\ntransform: lower\ninvariant: equal\n")
     output = _run(

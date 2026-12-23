@@ -8168,7 +8168,9 @@ paths:
 
         entry with a null ``capsule_id`` and ``write_error``: a response never names
 
-        a capsule that was not written. The request is a 500 if none was written.
+        a capsule that was not written. Its spans are counted in
+
+        ``partialSuccess.rejectedSpans``. The request is a 500 if none was written.
 
 
         By default, OTLP ingest keeps span structure and keyed digests and
