@@ -1461,7 +1461,9 @@ document omits `GET /livez`, `GET /readyz` and `GET /metrics` (registered with
   `nova server usage export` as an attachment — `text/csv; charset=utf-8; header=present`
   (RFC 4180, formula-injection-safe cells) or `application/x-ndjson`, filename
   `nova-usage-<from>_<to>.<ext>`. Admin/auditor see every workspace; any other principal only
-  its membership workspaces (filtered, not 403). Bad period/format or a range wider than 120
+  its membership workspaces (filtered, not 403); a workspace slug used by more than one
+  organization is shown to admin/auditor only, on this route and on `GET /v0/usage`, because
+  usage is metered by slug. Bad period/format or a range wider than 120
   periods → `400` error envelope (`invalid_period` / `invalid_period_range` /
   `invalid_format`). Read-only (registry opened `mode=ro`, membership lookup included); a
   locked/unreadable registry → `503` (`usage_store_unavailable`), never an empty 200; not
