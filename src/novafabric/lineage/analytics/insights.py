@@ -110,6 +110,13 @@ class InsightsReport:
                     f"{cost:.4f} USD" if isinstance(cost, float)
                     else f"{h.get('estimated_tokens', '?')} tokens"
                 )
+                missing = h.get("calls_without_usage")
+                if missing and not isinstance(cost, float):
+                    detail = (
+                        "tokens unknown"
+                        if missing == h.get("calls")
+                        else f"at least {detail} ({missing} call(s) reported none)"
+                    )
                 lines.append(f"- {label}: {detail}")
         else:
             lines.append(f"({self.cost_note})")
@@ -169,12 +176,20 @@ def _cost_from_duckdb(path: Path) -> tuple[list[dict[str, Any]] | None, str]:
         return None, f"cost source {path} ignored (duckdb extra not installed)"
     try:
         conn = duckdb.connect(str(path), read_only=True)
+        columns = {row[0] for row in conn.execute("DESCRIBE capsule_events").fetchall()}
+        # A database from before the column cannot say which calls had no count.
+        without = (
+            "COUNT(*) FILTER (WHERE usage_reported IS FALSE)"
+            if "usage_reported" in columns
+            else "NULL"
+        )
         rows = conn.execute(
-            """
+            f"""
             SELECT model,
                    COUNT(*) AS calls,
                    COALESCE(SUM(tokens_in), 0) + COALESCE(SUM(tokens_out), 0)
-                       AS estimated_tokens
+                       AS estimated_tokens,
+                   {without} AS calls_without_usage
             FROM capsule_events
             WHERE event_type = 'model_call' AND model IS NOT NULL AND model != ''
             GROUP BY model
@@ -189,8 +204,14 @@ def _cost_from_duckdb(path: Path) -> tuple[list[dict[str, Any]] | None, str]:
     if not rows:
         return None, f"cost source {path} holds no model_call events"
     hotspots = [
-        {"model": model, "calls": int(calls), "estimated_tokens": int(tokens)}
-        for model, calls, tokens in rows
+        {
+            "model": model,
+            "calls": int(calls),
+            "estimated_tokens": int(tokens),
+            # Non-zero: estimated_tokens is a lower bound. None: not known.
+            "calls_without_usage": None if missing is None else int(missing),
+        }
+        for model, calls, tokens, missing in rows
     ]
     return hotspots, f"cost aggregated from {path}"
 

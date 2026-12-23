@@ -466,6 +466,23 @@ def usage_incomplete(record: Mapping[str, Any]) -> bool:
     )
 
 
+def tokens_incomplete(record: Mapping[str, Any]) -> bool:
+    """Whether a sum of this record's input and output tokens would be short."""
+    if usage_incomplete(record):
+        return True
+    block = record.get("nova.usage")
+    block = block if isinstance(block, Mapping) else {}
+    missing = [
+        name
+        for name in ("input_tokens", "output_tokens")
+        if _as_count(block.get(name)) is None
+        and _as_count(record.get(f"gen_ai.usage.{name}")) is None
+    ]
+    total = _as_count(block.get("total_tokens"))
+    # An embeddings reply has no output count: its total is its input.
+    return bool(missing) and (total is None or total != _as_count(block.get("input_tokens")))
+
+
 def recorded_cost(record: Mapping[str, Any]) -> tuple[int | float, str] | None:
     """``(amount, currency)`` of a record's ``nova.cost`` block, if it has one.
 

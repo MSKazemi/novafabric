@@ -19,3 +19,9 @@ section: Fixed
 - **`nova cost estimate` and `nova session show` say when a total is partial.** New
   `unpriced_calls` (estimate `--format json`) and `cost_unpriced_calls` (session `--json`
   `stats`), and a `partial` note in the text output.
+- **Token sums say when calls are missing from them.** New `calls_without_tokens` in
+  `/api/cost/report` (and `tokens_are_lower_bound` in its totals), `/api/runs/cost-summary` results and
+  `nova cost report` rows, and `calls_without_usage` in `nova lineage insights` hotspots.
+- **`nova cost report` marks unpriced calls**: `unpriced_calls` per JSON row and a warning on
+  stderr. The table and CSV columns are unchanged. The ClickHouse table gains a
+  `tokens_reported` column, added when `nova serve` starts; rows stored earlier read as reported.

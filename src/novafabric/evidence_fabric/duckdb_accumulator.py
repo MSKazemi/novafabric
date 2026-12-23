@@ -338,7 +338,7 @@ class DuckDBAccumulator:
 
         Returns:
             ``{model: {"calls", "estimated_tokens", "tokens_in", "tokens_out",
-            "cost_usd", "unpriced_calls", "priced"}}``
+            "cost_usd", "unpriced_calls", "priced", "calls_without_tokens"}}``
         """
         # A price is linear in the token counts, so the calls that need an
         # estimate are priced from their per-model sums.
@@ -359,7 +359,8 @@ class DuckDBAccumulator:
                 ) AS to_estimate,
                 SUM(tokens_in) FILTER (WHERE cost_recorded IS NOT TRUE) AS est_in,
                 SUM(tokens_out) FILTER (WHERE cost_recorded IS NOT TRUE) AS est_out,
-                SUM(cached_tokens) FILTER (WHERE cost_recorded IS NOT TRUE) AS est_cached
+                SUM(cached_tokens) FILTER (WHERE cost_recorded IS NOT TRUE) AS est_cached,
+                COUNT(*) FILTER (WHERE usage_reported IS FALSE) AS without_tokens
             FROM capsule_events
             WHERE tenant = ?
               AND event_type = 'model_call'
@@ -379,6 +380,7 @@ class DuckDBAccumulator:
         for (
             model, calls, tok_in, tok_out, unusable, recorded_usd,
             without_usage, to_estimate, est_in, est_out, est_cached,
+            without_tokens,
         ) in result:
             cost = float(recorded_usd or 0.0)
             unpriced = int(unusable) + int(without_usage)
@@ -406,6 +408,7 @@ class DuckDBAccumulator:
                 "cost_usd": round(cost, 6),
                 "unpriced_calls": unpriced,
                 "priced": not unpriced,
+                "calls_without_tokens": int(without_tokens),
             }
         return report
 
