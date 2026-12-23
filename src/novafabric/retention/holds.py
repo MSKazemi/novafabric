@@ -132,7 +132,8 @@ def legacy_cli_holds_root() -> Path:
 
 def capsule_base_holds_root(capsule_dir: Path) -> Path:
     """Where ``POST /api/holds`` wrote before unification: ``<capsule_dir>/../registries``."""
-    return capsule_dir.parent / "registries"
+    # abspath first: ``Path(".").parent`` is ``.``, not the directory above the store.
+    return Path(os.path.abspath(capsule_dir)).parent / "registries"
 
 
 def hold_roots(extra_roots: Iterable[Path] = ()) -> list[Path]:
