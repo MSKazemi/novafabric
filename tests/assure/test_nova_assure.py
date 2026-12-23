@@ -135,6 +135,12 @@ class TestAssuranceModels:
         report = AssuranceReport(run_id="TEST", capsule_path="/tmp/y", results=results)
         assert report.overall_status == CheckStatus.PASS
 
+    def test_a_checker_with_no_checks_does_not_pass(self, tmp_path: Path) -> None:
+        (tmp_path / "capsule.yaml").write_text("run_id: TEST\n")
+        report = AssuranceChecker(checks=[]).check_all(tmp_path)
+        assert report.results == []
+        assert report.overall_status == CheckStatus.FAIL
+
 
 # ---------------------------------------------------------------------------
 # TestOWASPChecks

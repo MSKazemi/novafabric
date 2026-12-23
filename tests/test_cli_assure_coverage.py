@@ -84,6 +84,13 @@ def test_missing_file_exits_two(tmp_path):
     assert result.exit_code == 2
 
 
+def test_a_mistyped_document_key_is_refused_not_ignored(tmp_path):
+    doc = {"case": _DOC["case"], "defeater": _DOC["defeaters"]}
+    result = runner.invoke(app, ["assure-coverage", str(_write(tmp_path, doc))])
+    assert result.exit_code == 2, result.output
+    assert "defeater" in result.output
+
+
 def test_malformed_exits_two(tmp_path):
     p = tmp_path / "bad.json"
     p.write_text("{nope")

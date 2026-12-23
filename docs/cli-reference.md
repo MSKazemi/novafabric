@@ -5481,7 +5481,8 @@ Options:
 - `--as-of TEXT` — ISO-8601 instant to evaluate currency at (required if the document carries a currency ledger; never inferred from the system clock)
 - `--json` — emit the coverage report as JSON
 
-Exit codes: `0` (coverage report rendered), `2` (missing or malformed input).
+Exit codes: `0` (coverage report rendered), `2` (missing or malformed input, or a
+misspelled document key such as `defeater`).
 
 ---
 

@@ -90,8 +90,8 @@ def _sha256_file(path: Path) -> str:
 _FAILING_VERDICTS = frozenset({"fail", "failed", "failing", "reject", "rejected", "unsafe"})
 
 
-#: consensus verdicts that say nothing was decided
-_UNDECIDED_VERDICTS = frozenset({"uncertain", "inconclusive", "unknown", "error"})
+#: consensus verdicts that say nothing was decided ("" is a missing verdict)
+_UNDECIDED_VERDICTS = frozenset({"", "uncertain", "inconclusive", "unknown", "error"})
 
 
 def _first_word(verdict: object) -> str:
