@@ -800,6 +800,12 @@ and sent from memory.
 capsule files, the cost report then computes no total and says which limit, and the seed leaves out
 that run's model calls and names it in `errors`.
 
+**Lineage routes** *(works today)*. `POST /api/kg/{detect,attack-path,blast-radius}` and
+`GET /api/lineage/{run_id}/emit-openlineage` load one run's `lineage.jsonl` whole. On a shared
+server, or a local one with any `--max-diff-*` limit set, a file over the record-file limits is
+answered **413** and no graph or event is built from part of it. `emit-openlineage` also holds
+`capsule.yaml` to the manifest limit. The `nova` command line has no such limit.
+
 **Audit routes** *(works today)*. `GET /api/compliance/audit/coverage` and
 `POST /api/compliance/audit/{report,bundle}` read each record stream a line at a time. On a shared
 server, or a local one with any `--max-diff-*` limit set, one record (or a
