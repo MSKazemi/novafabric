@@ -94,6 +94,7 @@ unverifiable-other-version`` (``nova verify --strict`` fails on it):
 
 from __future__ import annotations
 
+import difflib
 import os
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -303,6 +304,31 @@ def load_signing_profile() -> Optional[SigningProfile]:
     return None
 
 
+#: Every key a ``novaseal.yaml`` can carry, for any profile.
+CONFIG_KEYS = frozenset({
+    "profile", "key_path", "cert_path", "kms_key_id", "aws_region", "vault_url",
+    "key_name", "key_version_name", "tsa_url", "tsa_urls", "tsa_ca_certs",
+    "merkle_db", "previous_merkle_dbs", "ca_bundle", "crl_dir", "crl_strict",
+})
+
+
+def unknown_seal_keys(raw: dict[str, Any]) -> list[str]:
+    """The keys of *raw* that nothing reads, sorted."""
+    return sorted(str(key) for key in raw if key not in CONFIG_KEYS)
+
+
+def _refuse_unknown_keys(raw: dict[str, Any], path: Path) -> None:
+    """A misspelt ``crl_strct`` or ``ca_bundel`` left its check switched off."""
+    unknown = unknown_seal_keys(raw)
+    if not unknown:
+        return
+    named = ", ".join(
+        f"{key!r} (did you mean {difflib.get_close_matches(key, CONFIG_KEYS, 1, 0)[0]!r}?)"
+        for key in unknown
+    )
+    raise SealConfigError(f"unknown key in {path}: {named}")
+
+
 def _parse_profile(path: Path) -> SigningProfile:
     if yaml is None:  # pragma: no cover
         raise SealConfigError("PyYAML is required for novaseal config parsing")
@@ -310,6 +336,7 @@ def _parse_profile(path: Path) -> SigningProfile:
         raw = _bounded_yaml.safe_load(f)
     if not isinstance(raw, dict):
         raise SealConfigError(f"novaseal.yaml must be a YAML mapping: {path}")
+    _refuse_unknown_keys(raw, path)
     previous_merkle_dbs = _parse_previous_merkle_dbs(raw)
     return replace(_profile_from_raw(raw), previous_merkle_dbs=previous_merkle_dbs)
 

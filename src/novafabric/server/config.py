@@ -8,6 +8,7 @@ they must be supplied via env vars only.
 
 from __future__ import annotations
 
+import difflib
 import ipaddress
 import logging
 import os
@@ -1006,6 +1007,24 @@ def yaml_secret_keys(raw: Mapping[Any, Any]) -> list[str]:
     return sorted(k for k in _YAML_SECRET_KEYS if k in raw)
 
 
+#: Blocks where an unknown key is refused: ignoring one leaves a protection off.
+_STRICT_BLOCKS = ("tls", "step_up", "api_keys")
+
+
+def refused_config_keys(raw: Mapping[Any, Any]) -> list[str]:
+    """One line for each unknown key in a block that must be spelt right."""
+    refused: list[str] = []
+    for path in unknown_config_keys(raw):
+        block, _, key = path.partition(".")
+        if block not in _STRICT_BLOCKS or not key:
+            continue
+        model = _model_in(ServerConfig.model_fields[block].annotation)
+        assert model is not None  # every strict block is a model
+        closest = difflib.get_close_matches(key, list(model[1].model_fields), 1, 0)[0]
+        refused.append(f"{path} (did you mean {block}.{closest}?)")
+    return refused
+
+
 def _warn_ignored(source: Path, raw: Mapping[Any, Any]) -> None:
     unknown = unknown_config_keys(raw)
     if unknown:
@@ -1043,9 +1062,11 @@ def load_config(config_path: Path | None = None, *, strict: bool = False) -> Ser
     location is optional either way: a missing default file means defaults plus
     environment, unchanged.
 
-    Keys no config field reads, and secret keys that must come from the
-    environment, are logged as a warning naming each key path (never a value):
-    see :func:`unknown_config_keys`. They are still ignored, as before.
+    An unknown key under ``tls``, ``step_up`` or ``api_keys`` raises
+    :class:`ServerConfigFileError`. Other keys no config field reads, and secret
+    keys that must come from the environment, are logged as a warning naming each
+    key path (never a value): see :func:`unknown_config_keys`. They are still
+    ignored, as before.
     """
     if strict and config_path is not None:
         path = config_path
@@ -1058,6 +1079,10 @@ def load_config(config_path: Path | None = None, *, strict: bool = False) -> Ser
     if isinstance(raw, Mapping):
         # Warn, do not refuse: an unknown key is ignored today and refusing it now
         # would stop servers whose files carry a stray key (review server item 1).
+        if refused := refused_config_keys(raw):
+            raise ServerConfigFileError(
+                f"server config {path}: unknown key(s): {', '.join(refused)}"
+            )
         _warn_ignored(path, raw)
     # Strip secret keys that must not come from YAML
     for secret_key in _YAML_SECRET_KEYS:
