@@ -30,6 +30,7 @@ from novafabric._capsule_incomplete import (
     capture_incomplete_note,
     manifest_marks_incomplete,
 )
+from novafabric._time_bounds import stored_time
 from novafabric.capsule._manifest_write import is_sealed
 from novafabric.capsule._unseal import has_kept_seal
 from novafabric.capture.record_roles import split_model_calls
@@ -401,17 +402,21 @@ def summarize_manifest(capsule_dir: Path, m: dict[str, Any]) -> dict[str, Any]:
 
 
 def _summary_fields(capsule_dir: Path, m: dict[str, Any]) -> dict[str, Any]:
+    run_id = m.get("run_id", capsule_dir.name)
+    created_at = stored_time(m.get("created_at"))
     return {
-        "run_id": m.get("run_id", capsule_dir.name),
+        # Text, as the index stores it: a bare number here broke the text search.
+        "run_id": None if run_id is None else str(run_id),
         "status": m.get("status"),
-        "created_at": m.get("created_at"),
-        "finished_at": m.get("finished_at"),
+        # A list or mapping is no time: one such capsule broke the sort of every list.
+        "created_at": created_at if isinstance(created_at, str) else None,
+        "finished_at": stored_time(m.get("finished_at")),
         "duration_ms": m.get("duration_ms"),
         "exit_code": m.get("exit_code"),
         "model_call_count": m.get("model_call_count", 0),
         "tool_call_count": m.get("tool_call_count", 0),
         "mutating_tool_count": m.get("mutating_tool_count", 0),
-        "command": m.get("command", []),
+        "command": [str(t) for t in c] if isinstance(c := m.get("command", []), list) else c,
         "novafabric_version": m.get("novafabric_version"),
         "capsule_path": str(capsule_dir.resolve()),
     }

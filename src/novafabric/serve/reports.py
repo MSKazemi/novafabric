@@ -293,9 +293,9 @@ def report_run_history_page(
     agent: str | None = None,
     db_path: Path | None = None,
     limit: int = 1000,
-    after: tuple[str, str] | None = None,
+    after: tuple[str | None, str] | None = None,
     seals: SealListing | None = None,
-) -> tuple[list[str], list[dict[str, Any]], tuple[str, str] | None, int | None]:
+) -> tuple[list[str], list[dict[str, Any]], tuple[str | None, str] | None, int | None]:
     """Keyset-paged run history (ADR-0199 rule 2).
 
     Returns ``(columns, rows, next_after, total)``. ``next_after`` is the
@@ -323,11 +323,27 @@ def report_run_history_page(
     finally:
         con.close()
     cols, rows = _run_history_table(raw, seals)
-    next_after: tuple[str, str] | None = None
+    next_after: tuple[str | None, str] | None = None
     if len(raw) == limit and raw:
         last = raw[-1]
-        next_after = (str(last.get("created_at") or ""), str(last.get("run_id") or ""))
+        # None stays None: the index reads "" as a time before every other, so
+        # the undated runs already returned would be returned again.
+        created_at = last.get("created_at")
+        next_after = (
+            None if created_at is None else str(created_at),
+            str(last.get("run_id") or ""),
+        )
     return cols, rows, next_after, total
+
+
+class RunHistoryPagingError(RuntimeError):
+    """A page of the run-history export did not move past the page before it."""
+
+
+def _keyset_order(position: tuple[str | None, str]) -> tuple[bool, str, str]:
+    """A keyset position as the index orders it; a page moves to a smaller one."""
+    created_at, run_id = position
+    return created_at is not None, created_at or "", run_id
 
 
 def iter_run_history_csv(
@@ -342,7 +358,7 @@ def iter_run_history_csv(
 ) -> Any:
     """Yield the run-history CSV in keyset pages — bounded memory at any size."""
     header_written = False
-    after: tuple[str, str] | None = None
+    after: tuple[str | None, str] | None = None
     # The header goes out before later pages are verified, so a stream always
     # carries the seal column.
     columns = [*RUN_HISTORY_COLS, SEAL_INVALID_FIELD]
@@ -357,6 +373,7 @@ def iter_run_history_csv(
         return
     con.close()
     while True:
+        previous = after
         _cols, rows, after, _total = report_run_history_page(
             capsule_dir,
             from_ts,
@@ -368,6 +385,12 @@ def iter_run_history_csv(
             after=after,
             seals=seals,
         )
+        if previous and after and _keyset_order(after) >= _keyset_order(previous):
+            # Raise, so the download fails: going on could stream for ever, and
+            # ending here would pass a cut file off as the whole history.
+            raise RunHistoryPagingError(
+                "run-history export stopped: the next page did not move past the last one"
+            )
         chunk = rows_to_csv(columns, rows)
         if header_written:
             # rows_to_csv repeats the header; strip it on later pages.

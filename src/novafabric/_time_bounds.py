@@ -35,6 +35,20 @@ def _is_date(value: str) -> bool:
     return True
 
 
+def stored_time(value: object) -> object:
+    """A manifest timestamp as the run lists and the runs index hold it.
+
+    YAML reads an unquoted timestamp as a ``datetime`` or ``date`` (or a bare
+    number), which JSON cannot write and cannot be compared with the text of a
+    quoted one. Any other value is returned unchanged.
+    """
+    if isinstance(value, date):  # a datetime is a date
+        return value.isoformat()
+    if isinstance(value, int | float):
+        return str(value)
+    return value
+
+
 def lower_bound(value: str) -> str:
     """Text for ``stored >= bound``."""
     if _is_date(value):

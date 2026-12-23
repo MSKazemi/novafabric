@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from novafabric._time_bounds import lower_bound, upper_bound
+from novafabric._time_bounds import lower_bound, stored_time, upper_bound
 
 logger = logging.getLogger(__name__)
 
@@ -75,8 +75,8 @@ def upsert_run(conn: sqlite3.Connection, summary: dict[str, Any]) -> None:
         (
             summary.get("run_id"),
             summary.get("status"),
-            summary.get("created_at"),
-            summary.get("finished_at"),
+            stored_time(summary.get("created_at")),
+            stored_time(summary.get("finished_at")),
             summary.get("duration_ms"),
             summary.get("exit_code"),
             summary.get("model_call_count", 0),
@@ -285,8 +285,8 @@ def index_runs(
                 (
                     run_id,
                     m.get("status"),
-                    m.get("created_at"),
-                    m.get("finished_at"),
+                    stored_time(m.get("created_at")),
+                    stored_time(m.get("finished_at")),
                     m.get("duration_ms"),
                     m.get("exit_code"),
                     m.get("model_call_count", 0),
