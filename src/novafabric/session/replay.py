@@ -44,6 +44,7 @@ composed session attestation (P4), and the session-wide cost ceiling.
 from __future__ import annotations
 
 import hashlib
+import shlex
 import json
 from collections.abc import Mapping
 from datetime import datetime, timezone
@@ -230,6 +231,16 @@ def _refused_turn(
     )
 
 
+def _for_session(message: str, capsule_dir: str) -> str:
+    """Point the engine's ``pass --permissive`` advice at a command that has it.
+
+    The engine's refusals are written for ``nova replay``; ``nova session replay``
+    has no ``--permissive``, so the turn has to be replayed on its own.
+    """
+    command = f"nova replay {shlex.quote(str(Path(capsule_dir).resolve()))}"
+    return message.replace("pass --permissive", f"run `{command}` with --permissive")
+
+
 def _replay_turn(
     resolved: ResolvedMember, mode: SessionReplayMode, base_dir: Path
 ) -> TurnReplayResult:
@@ -273,7 +284,7 @@ def _replay_turn(
         return _refused_turn(resolved, mode, f"exact-mode refusal: {reasons}")
     if result.status == "aborted":
         message = (result.error or {}).get("message", "replay aborted")
-        return _refused_turn(resolved, mode, str(message))
+        return _refused_turn(resolved, mode, _for_session(str(message), resolved.capsule_dir))
     if result.status == "success":
         return TurnReplayResult(
             sequence=member.sequence,
@@ -291,7 +302,10 @@ def _replay_turn(
         effective_mode=mode,
         status="diverged",
         replay_capsule_id=result.replay_id,
-        divergence={"kind": "replay_failed", "detail": str(message)},
+        divergence={
+            "kind": "replay_failed",
+            "detail": _for_session(str(message), resolved.capsule_dir),
+        },
     )
 
 
