@@ -73,14 +73,30 @@ const maxCommitAttempts = 64
 //export SpoolWrite
 func SpoolWrite(spoolDir *C.char, eventJSON *C.char, eventLen C.int) C.int {
 	dir := C.GoString(spoolDir)
-	data := C.GoBytes(unsafe.Pointer(eventJSON), eventLen)
-	if err := writeSegment(dir, data); err != nil {
+	err := checkEventLen(int(eventLen))
+	if err == nil {
+		err = writeSegment(dir, C.GoBytes(unsafe.Pointer(eventJSON), eventLen))
+	}
+	if err != nil {
 		errMu.Lock()
 		lastError = err.Error()
 		errMu.Unlock()
 		return -1
 	}
 	return 0
+}
+
+// checkEventLen refuses a length before the event is copied. C.GoBytes panics on a negative
+// one, which kills the process that loaded this library. One byte over the limit is the
+// trailing newline CheckEvent removes.
+func checkEventLen(n int) error {
+	if n < 0 {
+		return fmt.Errorf("SpoolWrite: negative event length %d", n)
+	}
+	if n > spool.MaxEventBytes+1 {
+		return spool.ErrEventTooLarge
+	}
+	return nil
 }
 
 // writeSegment commits one event as a new segment, never replacing another.

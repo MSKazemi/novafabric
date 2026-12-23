@@ -58,3 +58,18 @@ func TestASequenceDrainedWhileTheWriterHeldItIsNotReused(t *testing.T) {
 		t.Fatalf("header sequence = %d, want 1", raw[4])
 	}
 }
+
+// C.GoBytes panics on a negative length, taking the host process down with it.
+func TestABadEventLengthIsRefusedBeforeTheCopy(t *testing.T) {
+	if err := checkEventLen(-1); err == nil {
+		t.Fatal("want an error for a negative length")
+	}
+	if err := checkEventLen(spool.MaxEventBytes + 2); !errors.Is(err, spool.ErrEventTooLarge) {
+		t.Fatalf("want ErrEventTooLarge, got %v", err)
+	}
+	for _, n := range []int{0, 1, spool.MaxEventBytes + 1} {
+		if err := checkEventLen(n); err != nil {
+			t.Fatalf("length %d: %v", n, err)
+		}
+	}
+}

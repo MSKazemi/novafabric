@@ -10,6 +10,8 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/MSKazemi/novafabric/collector/internal/spool"
 )
 
 // startDomainServer is a JetStream server with the given domain and, when
@@ -85,8 +87,8 @@ func TestPublisherCreatesNoStreamByDefault(t *testing.T) {
 	assert.ErrorIs(t, err, jetstream.ErrStreamNotFound)
 }
 
-// The largest event the spool accepts does not fit a NATS message once the
-// headers are added. It must fail, not be dropped: the guide says so.
+// A 1 MiB event does not fit a NATS message once the headers are added. It must
+// fail, not be dropped.
 func TestPublishRefusesAnEventOverThePayloadLimit(t *testing.T) {
 	url := startDomainServer(t, "nova-hub", "HUB")
 	pub, err := NewNATSPublisher(NATSConfig{URL: url, Stream: "HUB", Domain: "nova-hub"})
@@ -113,4 +115,15 @@ func TestAPublishWithoutAnAcknowledgementFails(t *testing.T) {
 	err = pub.Publish("hub.evidence.run", []byte(`{"run_id":"run"}`))
 
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+// Every event a spool writer accepts must still fit a NATS message with the publish headers,
+// or the forwarder stops at it for good.
+func TestPublishAcceptsTheLargestEventTheSpoolAccepts(t *testing.T) {
+	url := startDomainServer(t, "nova-hub", "HUB")
+	pub, err := NewNATSPublisher(NATSConfig{URL: url, Stream: "HUB", Domain: "nova-hub"})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pub.Close() })
+
+	assert.NoError(t, pub.Publish("hub.evidence.run", make([]byte, spool.MaxEventBytes)))
 }

@@ -124,9 +124,10 @@ _MAX_CHECKPOINT_BYTES = 64 * 1024
 _NEVER_ACKED = 2**63
 
 
-#: Largest event the Go reader accepts (``spool.MaxEventBytes``). It skips a longer
-#: line and acknowledges past it.
-MAX_EVENT_BYTES = 1 << 20
+#: Largest event a writer accepts (``spool.MaxEventBytes``): NATS' default 1 MiB payload
+#: limit less 4 KiB for the publish headers. The forwarder cannot send a larger one and
+#: stops at it.
+MAX_EVENT_BYTES = (1 << 20) - (4 << 10)
 
 
 class EventTooLargeError(OSError):
@@ -430,7 +431,7 @@ class NovaPySpool:
             raise ValueError("event_json has an embedded newline; a spool line is one event")
         if len(line) > MAX_EVENT_BYTES:
             raise EventTooLargeError(
-                f"event is over {MAX_EVENT_BYTES} bytes; the forwarder could not read it"
+                f"event is over {MAX_EVENT_BYTES} bytes; the forwarder could not send it"
             )
         self._backend.write(event_json)
 

@@ -38,13 +38,19 @@ import (
 // cannot free enough space.
 var ErrBackpressure = fmt.Errorf("spool: backpressure — spool full, event dropped")
 
-// MaxEventBytes is the largest single event a Write accepts, and the largest line the
-// readers (spool and DLQ replay) will scan. It is explicit because bufio.Scanner's default
-// token limit is 64 KiB: a longer line made the whole segment unreadable and the checkpoint
-// then advanced past it (review go-collector-ts-packages-06). 1 MiB is far above any
-// envelope; NATS' default max_payload is also 1 MiB, so a larger event could not be
-// forwarded anyway.
-const MaxEventBytes = 1 << 20
+// maxLineBytes is the largest line the readers (spool and DLQ replay) will scan. It is
+// explicit because bufio.Scanner's default token limit is 64 KiB: a longer line made the
+// whole segment unreadable and the checkpoint then advanced past it (review
+// go-collector-ts-packages-06).
+const maxLineBytes = 1 << 20
+
+// publishHeadroom is what a writer leaves free below NATS' default max_payload (1 MiB) for
+// the headers the forwarder adds, which the server counts as payload. An event without that
+// room was spooled but never published, and the forwarder stopped at it on every restart.
+const publishHeadroom = 4 << 10
+
+// MaxEventBytes is the largest single event a Write accepts.
+const MaxEventBytes = maxLineBytes - publishHeadroom
 
 // ErrEventTooLarge is returned by Write for an event over MaxEventBytes. The event is not
 // spooled; the writer can count the rejection.
@@ -68,10 +74,10 @@ func CheckEvent(eventJSON []byte) ([]byte, error) {
 	return eventJSON, nil
 }
 
-// newEventScanner returns a line scanner that accepts lines up to MaxEventBytes.
+// newEventScanner returns a line scanner that accepts lines up to maxLineBytes.
 func newEventScanner(r io.Reader) *bufio.Scanner {
 	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 64<<10), MaxEventBytes+1)
+	sc.Buffer(make([]byte, 0, 64<<10), maxLineBytes+1)
 	return sc
 }
 
@@ -353,7 +359,7 @@ const unreadableSuffix = ".unreadable"
 // s.mu.
 //
 // Only a segment whose content this reader cannot take (a header it does not know, a line
-// over MaxEventBytes) is set aside: reading it again would not help. An error from opening
+// over maxLineBytes) is set aside: reading it again would not help. An error from opening
 // or reading the file (permissions, a failing disk) says nothing about the content, so the
 // file stays a segment, the checkpoint does not pass it, and the error is returned.
 func (s *Spool) handleUnreadableLocked(segPath string, readErr error) error {
