@@ -108,7 +108,7 @@ export const REPLAY_MODES: readonly ReplayModeContract[] = [
     executesWorkload: true,
     sideEffecting: true,
     executes:
-      'Re-runs the recorded command in a subprocess (600 s timeout) and serves recorded model responses and recorded results of intercepted tools from the capsule. Fail-closed: any divergence fails the replay. Refused before anything runs when the capsule has no command to re-run, records a model or tool call on a surface replay cannot serve, or has a replay.yaml override replay cannot enforce.',
+      'Re-runs the recorded command in a subprocess (600 s timeout) and serves recorded model responses and recorded results of intercepted tools from the capsule. Fail-closed: any divergence fails the replay, and a model request with no recorded answer is not sent. Refused before anything runs when the capsule has no command to re-run, records a model or tool call on a surface replay cannot serve, or has a replay.yaml override replay cannot enforce.',
     tools:
       'Intercepted tools (MCP call_tool, record.tool functions, wrapped framework tools) are served from the capsule. Every other tool — HTTP, shell, files, undeclared functions — RUNS LIVE.',
     network:
@@ -146,10 +146,10 @@ export const REPLAY_MODES: readonly ReplayModeContract[] = [
     executesWorkload: true,
     sideEffecting: true,
     executes:
-      'Substitutes one recorded event (from the InterventionSpec file) and re-runs everything downstream under mocked semantics, then writes a counterfactual capsule you can diff. A capsule with no command to re-run gets the counterfactual streams without a re-run.',
+      'Substitutes one recorded event (from the InterventionSpec file) and re-runs everything downstream under mocked semantics, then writes a counterfactual capsule you can diff. A model request with no recorded answer is refused and fails the intervention. A capsule with no command to re-run gets the counterfactual streams without a re-run.',
     tools:
-      'A substituted model response reaches the re-run; a substituted tool result does not — tools RUN LIVE.',
-    network: 'Reachable. An intervention result records no network count.',
+      'A substituted model response reaches the re-run where replay can serve it (the result says when it did not); a substituted tool result does not — tools RUN LIVE.',
+    network: 'Reachable, not blocked. An intervention result records no network count, only whether a connection was observed or a child process went unobserved.',
     writes:
       'Whatever the re-run workload and its live tools write, plus the replay result and a counterfactual capsule.',
     maturity: 'experimental',

@@ -627,7 +627,7 @@ const CURATED_COMMANDS: readonly CommandDef[] = [
     id: 'nova-audit-bundle',
     name: 'nova audit bundle',
     journey: 'audit',
-    description: 'Export a signed audit bundle ZIP from a capsule and compliance profile — suitable for regulatory submission.',
+    description: 'Export a ZIP with the audit report and the contributing capsule files for a compliance profile. The ZIP is not signed and is not a compliance verdict.',
     fields: [
       { key: 'capsule-path', label: 'capsule-path', type: 'text', required: true, positional: true, hint: 'Path to the capsule directory.' },
       { key: 'profile', label: '--profile', type: 'select', options: ['nist-ai-rmf', 'eu-ai-act-high-risk', 'gdpr', 'soc2-type2', 'iso42001', 'scientific-reproducibility'], defaultValue: 'nist-ai-rmf', hint: 'Compliance profile to bundle.' },
@@ -815,7 +815,7 @@ const CURATED_COMMANDS: readonly CommandDef[] = [
     id: 'nova-capsule-delete',
     name: 'nova capsule delete',
     journey: 'infra',
-    description: 'Delete a Run Capsule from disk and its lineage entries from the store. Blocked by any active legal hold on the registry.',
+    description: 'Delete a Run Capsule from disk and its lineage entries from the store. Refused while any legal hold is active, a WORM lock or NovaSeal seal protects it, a retention policy prohibits deletion or cannot be read, or it is inside the longest retention window of any registry.',
     fields: [
       { key: 'run-id', label: 'run-id', type: 'text', required: true, positional: true, hint: 'The run_id of the capsule to delete.' },
       { key: 'force', label: '--force', type: 'toggle', hint: 'Skip confirmation prompt. Use with caution — deletion is irreversible.' },

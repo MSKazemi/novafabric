@@ -118,7 +118,7 @@ describe('mode contracts', () => {
     const line = servabilityLine(permissive, refusing);
     expect(line).toMatch(/1 recorded model call is not servable/);
     expect(line).toMatch(/unsupported surface runs LIVE/);
-    expect(line).toMatch(/no recorded response gets an empty reply/);
+    expect(line).toMatch(/no recorded response left gets an empty reply/);
     expect(line).toMatch(/does not say which/);
     expect(servabilityLine(strict, null)).toMatch(/^Unknown/);
     const none = { ...refusing, replayable: 'none' as const, reexecution: { reexecutable: false, source: null, guard: null } };

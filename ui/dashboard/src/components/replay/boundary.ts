@@ -45,19 +45,19 @@ export const REPLAY_BOUNDARIES: Record<WorkspaceModeId | 'dry-run', ReplayBounda
     blocked: NO_WORKLOAD,
   },
   mocked: {
-    live: 'The captured command, every tool replay does not intercept (HTTP, shell, files, undeclared functions), and a model call the capsule never recorded that goes through a client replay does not intercept (that one fails the replay after it was sent).',
+    live: 'The captured command, every tool replay does not intercept (HTTP, shell, files, undeclared functions), and a model request made where replay does not intercept it (urllib.request, http.client, grpcio, a child process without the replay environment): it is not refused, and only an observed connection past loopback fails the replay, after the fact.',
     recorded: 'Recorded model responses on supported surfaces, and recorded results of matched intercepted tools.',
-    blocked: 'An intercepted call with no matching recording is refused. A capsule that records a call replay cannot serve is refused before anything runs. The network and file writes are not blocked.',
+    blocked: 'A model request with no recorded answer that replay intercepts is refused and not sent, and so is an intercepted tool call with no matching recording. A capsule that records a call replay cannot serve is refused before anything runs. The network and file writes are not blocked.',
   },
   'mocked-permissive': {
-    live: 'The captured command, every tool replay does not intercept, model calls on surfaces replay does not serve or intercept, and an unmatched intercepted tool declared with mutation class "none".',
-    recorded: 'Matched model responses and intercepted tool results. A supported model call with no recorded response gets an empty reply.',
+    live: 'The captured command, every tool replay does not intercept, model calls on surfaces replay does not serve or intercept, other model requests with no recorded answer, and an unmatched intercepted tool declared with mutation class "none".',
+    recorded: 'Matched model responses and intercepted tool results. A served SDK call with no recorded response left gets an empty reply.',
     blocked: 'Other unmatched intercepted tool calls (no --allow-* flag is set), and unmatched calls to a tool replay.yaml marks allow: false. The network and file writes are not blocked.',
   },
   intervention: {
-    live: 'The captured command, its tools (a substituted tool result does not reach the re-run), and model calls on surfaces replay does not intercept.',
-    recorded: 'Recorded model responses on supported surfaces, including the substituted one.',
-    blocked: 'Do not rely on anything being blocked: it runs permissively. The network is not blocked.',
+    live: 'The captured command, its tools (a substituted tool result does not reach the re-run), and model requests replay does not intercept.',
+    recorded: 'Recorded model responses on supported surfaces, with the substituted one where replay can serve it; the result says when the workload did not receive it.',
+    blocked: 'A model request with no recorded answer that replay intercepts (no response left, an unsupported model surface, another POST to a model API) is refused, not sent, and fails the intervention. Tool calls and the network are not blocked, and replay.yaml overrides are not enforced.',
   },
 };
 

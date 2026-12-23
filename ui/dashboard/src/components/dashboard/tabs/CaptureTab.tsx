@@ -72,7 +72,7 @@ export default function CaptureTab() {
         <div className="space-y-2 text-sm">
           <CmdRow cmd="nova capture python your_agent.py" desc="wrap a Python script and record every model + tool call" />
           <CmdRow cmd="nova capture --runner docker python your_agent.py" desc="capture inside a container (Docker runner)" />
-          <CmdRow cmd="nova capture --runner kubernetes python your_agent.py" desc="capture on a Kubernetes pod (requires kubeconfig)" />
+          <CmdRow cmd="nova capture --runner kubernetes python your_agent.py" desc="run on a Kubernetes pod (requires kubeconfig); model and tool calls in the pod are not captured yet" />
           <CmdRow cmd="nova capture --runner slurm sbatch job.sh" desc="capture a Slurm batch job (sitecustomize injected on compute nodes)" />
           <CmdRow cmd="nova mcp-proxy &lt;upstream-mcp-server&gt;" desc="record MCP tool exchanges into the active capsule" />
           <CmdRow cmd="nova api-proxy --upstream-url https://api.openai.com" desc="record LLM API calls from non-Python clients (HTTP proxy, port 8877)" />

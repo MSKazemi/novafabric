@@ -44,7 +44,7 @@ export function servabilityLine(mode: ReplayModeContract, summary: Replayability
     // supported surface whose response was never recorded (gets an empty reply); the
     // report does not split them, so neither is claimed.
     return notServable > 0
-      ? `Would start. ${notServable} recorded model call${notServable === 1 ? ' is' : 's are'} not servable: if the workload makes ${notServable === 1 ? 'it' : 'them'}, a call on an unsupported surface runs LIVE and one on a supported surface with no recorded response gets an empty reply. The report does not say which applies.`
+      ? `Would start. ${notServable} recorded model call${notServable === 1 ? ' is' : 's are'} not servable: if the workload makes ${notServable === 1 ? 'it' : 'them'}, a call on an unsupported surface runs LIVE, as does an unanswered request made outside the model SDKs, and a supported SDK call with no recorded response left gets an empty reply. The report does not say which applies.`
       : 'Would start; divergences are reported instead of failing the replay.';
   }
   if (summary.strict_mocked === 'refuse') {

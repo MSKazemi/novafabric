@@ -534,9 +534,9 @@ URL (`view=replay-modes`), so a link opens on the same report.
   on the server, not that it failed. A 401 or 403 reads "refused by the server (HTTP 401/403)",
   never "failed". A semantic result with no score shows *No score* and the server's reason,
   never 0% or a consistency verdict.
-- **Mocked — permissive** follows `nova replay --help`: a model call with no recorded
-  response gets an empty reply, unsupported model surfaces and model requests with no recorded
-  answer run live. The report's
+- **Mocked — permissive** follows `nova replay --help`: a supported SDK call with no
+  recorded response left gets an empty reply, unsupported model surfaces and other model requests
+  with no recorded answer run live. The report's
   *not servable* count covers both cases and does not split them, so the card names both.
 - **Reload and Back** — a replay result shown after a run action is held by the open page
   only: a reload, or leaving the page and coming back, does not restore it or start the
