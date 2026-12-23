@@ -1,0 +1,432 @@
+"""Verify a complete Evidence Bundle offline with tools NovaFabric did not write.
+
+NovaFabric only *produces* the bundle here. Every check uses ``unzip``, ``sha256sum``,
+``jq``, ``openssl`` and the ``securesystemslib`` DSSE implementation, never
+``novafabric.evidence.bundle_verify``; the constants are written out so that a producer
+that drifts from them fails.
+
+The checks are split on purpose. ``STOCK`` checks hand the bundle's bytes to a tool as
+they are. ``RECIPE`` checks need knowledge of NovaFabric's layout (the bundle README's
+recipe): stock tools can hash the pieces but cannot know what to hash. The capsule root
+is a Merkle tree no stock tool computes, so it is code in this file.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import shutil
+import subprocess
+import sys
+import warnings
+import zipfile
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import pytest
+from cryptography.hazmat.primitives import serialization
+from securesystemslib.dsse import Envelope
+from securesystemslib.exceptions import VerificationError
+from securesystemslib.signer import SSlibKey  # type: ignore[attr-defined]
+
+
+def _have_tools() -> bool:
+    if not all(shutil.which(t) for t in ("unzip", "sha256sum", "jq", "openssl")):
+        return False
+    # LibreSSL has no `pkeyutl -rawin`, which Ed25519 needs.
+    return subprocess.run(["openssl", "version"], capture_output=True).stdout.startswith(
+        b"OpenSSL 3"
+    )
+
+
+pytestmark = pytest.mark.skipif(
+    not _have_tools(), reason="needs unzip, sha256sum, jq and OpenSSL 3"
+)
+
+_PREDICATE = "https://novafabric.io/"
+_MEMBERS_ENVELOPE = "attestations/bundle.intoto.json"
+_MEMBERS_FILES = (_MEMBERS_ENVELOPE, "signatures/bundle.sig", "signatures/bundle.cert")
+STOCK = frozenset({"archive", "artifact-digests", "signatures", "dsse-library"})
+
+
+# -- stock tool wrappers -----------------------------------------------------------
+
+
+def _run(*argv: str, stdin: bytes = b"", cwd: Path | None = None) -> bytes:
+    return subprocess.run(argv, input=stdin, cwd=cwd, capture_output=True, check=True).stdout
+
+
+def _sha256(data: bytes) -> str:
+    return _run("sha256sum", stdin=data).split()[0].decode()
+
+
+def _jq(program: str, data: bytes) -> bytes:
+    # -a escapes non-ASCII as \uXXXX, which the producer does and the recipe does not say.
+    return _run("jq", "-acSj", program, stdin=data)
+
+
+def _spki_sha256(public_pem: bytes) -> str:
+    return _sha256(_run("openssl", "pkey", "-pubin", "-outform", "DER", stdin=public_pem))
+
+
+def _pae(payload_type: str, payload: bytes) -> bytes:
+    kind = payload_type.encode()
+    return b"DSSEv1 %d %s %d %s" % (len(kind), kind, len(payload), payload)
+
+
+def _openssl_verifies(work: Path, public_pem: bytes, message: bytes, sig: bytes) -> bool:
+    (work / "key.pem").write_bytes(public_pem)
+    (work / "message").write_bytes(message)
+    (work / "signature").write_bytes(sig)
+    done = subprocess.run(
+        ["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", "key.pem",
+         "-rawin", "-in", "message", "-sigfile", "signature"],
+        cwd=work,
+        capture_output=True,
+    )
+    return done.returncode == 0
+
+
+def _library_verifies(envelope: dict[str, object], public_pem: bytes) -> bool:
+    parsed = Envelope.from_dict(json.loads(json.dumps(envelope)))  # from_dict consumes it
+    public_key = serialization.load_pem_public_key(public_pem)
+    keyid = next(iter(parsed.signatures))
+    try:
+        parsed.verify([SSlibKey.from_crypto(public_key, keyid=keyid)], 1)
+    except VerificationError:
+        return False
+    return True
+
+
+# -- format knowledge: not something a stock tool can supply ------------------------
+
+
+def _capsule_root(root: Path) -> str:
+    """README step 5. No stock tool builds this tree."""
+    leaves = []
+    for path in sorted((p for p in root.rglob("*") if p.is_file()),
+                       key=lambda p: p.relative_to(root).parts):
+        name = path.relative_to(root).as_posix().encode()
+        content = hashlib.sha256(path.read_bytes()).digest()
+        leaves.append(hashlib.sha256(
+            b"\x02" + len(name).to_bytes(4, "big") + name + content).digest())
+
+    def node(level: list[bytes]) -> bytes:
+        if len(level) == 1:
+            return level[0]
+        split = 1
+        while split * 2 < len(level):
+            split *= 2
+        return hashlib.sha256(b"\x01" + node(level[:split]) + node(level[split:])).digest()
+
+    return node(leaves).hex()
+
+
+@dataclass
+class Result:
+    failed: set[str] = field(default_factory=set)
+    integrity: str = "VALID"  # VALID | INVALID | UNREADABLE
+    trust: str = "UNANCHORED"  # UNANCHORED | PINNED | UNTRUSTED
+
+
+def verify(bundle: Path, work: Path, pin: str | None = None) -> Result:
+    """*pin* is the SHA-256 of the signer's SPKI DER, obtained outside the bundle."""
+    result = Result()
+    tree = work / "tree"
+    tree.mkdir(parents=True)
+    try:
+        names = [n for n in _run("unzip", "-Z1", str(bundle)).decode().splitlines()
+                 if not n.endswith("/")]
+        # -n keeps the first of two same-named entries instead of prompting.
+        _run("unzip", "-qq", "-n", str(bundle), "-d", str(tree))
+    except subprocess.CalledProcessError:
+        result.integrity = "UNREADABLE"
+        return result
+
+    def check(name: str, ok: bool) -> None:
+        if not ok:
+            result.failed.add(name)
+
+    try:
+        _checks(tree, work, names, pin, result, check)
+    except (OSError, KeyError, ValueError, subprocess.CalledProcessError):
+        # A file the recipe needs is missing or does not parse: never VALID.
+        result.failed.add("structure")
+    if result.failed:
+        result.integrity = "INVALID"
+    return result
+
+
+def _checks(
+    tree: Path,
+    work: Path,
+    names: list[str],
+    pin: str | None,
+    result: Result,
+    check: Callable[[str, bool], None],
+) -> None:
+    raw = (tree / "manifest.json").read_bytes()
+    manifest = json.loads(raw)
+
+    check("archive", len(names) == len(set(names)))
+
+    # STOCK: sha256sum --check over the manifest's own list.
+    listing = "".join(
+        f"{a['sha256'].removeprefix('sha256:')}  {a['path']}\n" for a in manifest["artifacts"]
+    )
+    done = subprocess.run(["sha256sum", "--check", "--strict", "--quiet", "-"],
+                          input=listing.encode(), cwd=tree, capture_output=True)
+    check("artifact-digests", done.returncode == 0)
+
+    # STOCK: every envelope, with openssl and with securesystemslib.
+    statements: dict[str, dict[str, Any]] = {}
+    signers: set[str] = set()
+    signatures = {s["envelope_path"]: s for s in manifest["signatures"]}
+    for attestation in manifest["attestations"]:
+        path = attestation["path"]
+        entry = signatures[path]
+        envelope = json.loads((tree / path).read_bytes())
+        payload = base64.b64decode(envelope["payload"])
+        public_pem = (tree / entry["certificate_path"]).read_bytes()
+        sig = (tree / entry["signature_path"]).read_bytes()
+        check("signatures", sig == base64.b64decode(envelope["signatures"][0]["sig"])
+              and _openssl_verifies(work, public_pem,
+                                    _pae(envelope["payloadType"], payload), sig))
+        check("dsse-library", _library_verifies(envelope, public_pem))
+        statements[path] = json.loads(payload)
+        signers.add(_spki_sha256(public_pem))
+
+    # EVERY certificate must be the pinned one: an attacker can re-sign a single
+    # statement with their own key and leave the others alone.
+    if pin is not None:
+        result.trust = "PINNED" if signers == {pin} else "UNTRUSTED"
+    check("one-signer", len(signers) == 1)
+
+    # RECIPE from here on.
+    check("manifest-hash", manifest["manifest_hash"]
+          == "sha256:" + _sha256(_jq("del(.manifest_hash)", raw)))
+    present = {p.relative_to(tree).as_posix() for p in tree.rglob("*") if p.is_file()}
+    listed = {a["path"] for a in manifest["artifacts"]}
+    check("no-unlisted-file", present == listed | {"manifest.json"})
+
+    root = _capsule_root(tree / "run-capsule")
+    seen: set[str] = set()
+    for attestation in manifest["attestations"]:
+        statement = statements[attestation["path"]]
+        kind = statement["predicateType"].removeprefix(_PREDICATE)
+        seen.add(kind)
+        members = statement["predicate"].get("members")
+        if kind == "runcapsule/v0":
+            want = root
+            check("capsule-root", statement["predicate"]["capsule_hash"]
+                  == manifest["subject"]["capsule_hash"] == "sha256:" + root)
+        elif kind == "redaction-proof/v0":
+            proof = (tree / "run-capsule/redaction-proof.json").read_bytes()
+            want = _jq(".chain_hash", proof).decode().strip('"').removeprefix("sha256:")
+        elif kind == "lineage/v0":
+            want = _sha256((tree / "lineage-subgraph/edges.jsonl").read_bytes())
+        elif kind == "energy-receipts/v0":
+            want = _sha256((tree / "run-capsule/energy-receipts.jsonl").read_bytes())
+        elif kind == "evidence-bundle-members/v0":
+            want = _sha256(_jq(".", json.dumps(members).encode()))
+        else:
+            check("known-predicate", False)
+            continue
+        digests = [s["digest"]["sha256"] for s in statement["subject"]]
+        check("subjects", digests == [want]
+              and attestation["subject_hashes"] in ([want], ["sha256:" + want]))
+    check("required-statements", {"runcapsule/v0", "lineage/v0",
+                                  "evidence-bundle-members/v0"} <= seen)
+
+    predicate = statements[_MEMBERS_ENVELOPE]["predicate"]
+    check("members", predicate["members"] == {
+        name: "sha256:" + _sha256((tree / name).read_bytes())
+        for name in present - {"manifest.json", *_MEMBERS_FILES}
+    })
+    own = json.dumps(list(_MEMBERS_FILES))
+    core = _jq(
+        f"""{own} as $own | del(.manifest_hash)
+        | .artifacts |= map(select(.path | IN($own[]) | not))
+        | .attestations |= map(select(.path | IN($own[]) | not))
+        | .signatures |= map(select(.envelope_path | IN($own[]) | not))""", raw)
+    check("manifest-core", predicate["manifest_core_sha256"] == "sha256:" + _sha256(core))
+
+
+# -- the bundle and its mutations ---------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def produced(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, str]:
+    """One synthetic, model-free bundle and the signer pin taken from the key file."""
+    from novafabric.capture.orchestrator import CaptureOrchestrator
+    from novafabric.evidence.bundle import EvidenceBundleBuilder
+    from novafabric.evidence.signing import LocalSigner, generate_keypair
+
+    base = tmp_path_factory.mktemp("independent")
+    capsule = CaptureOrchestrator(base_dir=base / "runs").run(
+        command=[sys.executable, "-c", "print('synthetic model-free run')"]
+    ).capsule_dir
+    private, public = generate_keypair(base / "keys")
+    out = base / "bundle.zip"
+    EvidenceBundleBuilder(capsule, LocalSigner(private), out).build()
+    return out, _spki_sha256(public.read_bytes())
+
+
+Files = dict[str, bytes]
+
+
+def _read(bundle: Path) -> Files:
+    with zipfile.ZipFile(bundle) as zf:
+        return {n: zf.read(n) for n in zf.namelist()}
+
+
+def _write(out: Path, files: Files) -> Path:
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, data in files.items():
+            zf.writestr(name, data)
+    return out
+
+
+def _flip(files: Files, name: str) -> None:
+    files[name] = bytes([files[name][0] ^ 1]) + files[name][1:]
+
+
+def _edit_manifest(files: Files, *, rehash: bool, run_id: str | None = None,
+                   redigest: str | None = None) -> None:
+    manifest = json.loads(files["manifest.json"])
+    if run_id is not None:
+        manifest["subject"]["run_id"] = run_id
+    for artifact in manifest["artifacts"]:
+        if redigest is not None and artifact["path"] == redigest:
+            artifact["sha256"] = "sha256:" + hashlib.sha256(files[redigest]).hexdigest()
+    if rehash:
+        del manifest["manifest_hash"]
+        canonical = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
+        manifest["manifest_hash"] = "sha256:" + hashlib.sha256(canonical).hexdigest()
+    files["manifest.json"] = json.dumps(manifest, indent=2).encode()
+
+
+def _other_public_key(work: Path) -> bytes:
+    _run("openssl", "genpkey", "-algorithm", "ed25519", "-out", "other.key", cwd=work)
+    return _run("openssl", "pkey", "-in", "other.key", "-pubout", cwd=work)
+
+
+def _mutate(case: str, files: Files, work: Path) -> None:
+    member = "run-capsule/trace.jsonl"
+    if case == "member-edited":
+        _flip(files, member)
+    elif case == "member-deleted":
+        del files["run-capsule/env.lock"]
+    elif case == "file-added":
+        files["run-capsule/extra.txt"] = b"unlisted"
+    elif case in ("signature-flipped", "signature-flipped-rehashed"):
+        _flip(files, "signatures/run.sig")
+        if case.endswith("rehashed"):
+            _edit_manifest(files, rehash=True, redigest="signatures/run.sig")
+    elif case in ("key-swapped", "key-swapped-rehashed"):
+        files["signatures/run.cert"] = _other_public_key(work)
+        if case.endswith("rehashed"):
+            _edit_manifest(files, rehash=True, redigest="signatures/run.cert")
+    elif case == "manifest-edited":
+        _edit_manifest(files, rehash=False, run_id="FORGED")
+    elif case == "manifest-edited-rehashed":
+        _edit_manifest(files, rehash=True, run_id="FORGED")
+    elif case == "member-edited-rehashed":
+        _flip(files, member)
+        _edit_manifest(files, rehash=True, redigest=member)
+    elif case == "statement-stripped":
+        del files["signatures/run.sig"]
+        del files["attestations/run.intoto.json"]
+    elif case == "lineage-replaced":
+        files["lineage-subgraph/edges.jsonl"] = b'{"forged":1}\n'
+        _edit_manifest(files, rehash=True, redigest="lineage-subgraph/edges.jsonl")
+
+
+def test_the_intact_bundle_verifies_against_an_external_pin(
+    produced: tuple[Path, str], tmp_path: Path
+) -> None:
+    bundle, pin = produced
+    assert verify(bundle, tmp_path, pin) == Result(set(), "VALID", "PINNED")
+
+
+def test_without_a_pin_the_signer_is_unanchored(
+    produced: tuple[Path, str], tmp_path: Path
+) -> None:
+    assert verify(produced[0], tmp_path) == Result(set(), "VALID", "UNANCHORED")
+
+
+def test_a_wrong_pin_is_untrusted_not_invalid(
+    produced: tuple[Path, str], tmp_path: Path
+) -> None:
+    assert verify(produced[0], tmp_path, "0" * 64) == Result(set(), "VALID", "UNTRUSTED")
+
+
+@pytest.mark.parametrize("case", [
+    "member-edited", "member-deleted", "file-added", "signature-flipped",
+    "signature-flipped-rehashed", "key-swapped", "key-swapped-rehashed",
+    "manifest-edited", "manifest-edited-rehashed", "member-edited-rehashed",
+    "statement-stripped", "lineage-replaced",
+])
+def test_a_tampered_bundle_is_never_valid(
+    case: str, produced: tuple[Path, str], tmp_path: Path
+) -> None:
+    bundle, pin = produced
+    files = _read(bundle)
+    _mutate(case, files, tmp_path)
+    assert verify(_write(tmp_path / "bad.zip", files), tmp_path, pin).integrity == "INVALID"
+
+
+def test_a_duplicate_entry_is_invalid(produced: tuple[Path, str], tmp_path: Path) -> None:
+    bad = Path(shutil.copy(produced[0], tmp_path / "dup.zip"))
+    with zipfile.ZipFile(bad, "a") as zf, warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # zipfile warns about the duplicate we want
+        zf.writestr("run-capsule/trace.jsonl", b"second reading")
+    assert "archive" in verify(bad, tmp_path, produced[1]).failed
+
+
+def test_a_truncated_archive_is_unreadable(
+    produced: tuple[Path, str], tmp_path: Path
+) -> None:
+    data = produced[0].read_bytes()
+    bad = tmp_path / "cut.zip"
+    bad.write_bytes(data[: len(data) // 2])
+    assert verify(bad, tmp_path, produced[1]).integrity == "UNREADABLE"
+
+
+@pytest.mark.parametrize("case", ["file-added", "manifest-edited-rehashed"])
+def test_stock_checks_alone_do_not_detect(
+    case: str, produced: tuple[Path, str], tmp_path: Path
+) -> None:
+    """The limit of the claim: these pass every stock check; only the recipe sees them."""
+    bundle, pin = produced
+    files = _read(bundle)
+    _mutate(case, files, tmp_path)
+    result = verify(_write(tmp_path / "bad.zip", files), tmp_path, pin)
+    assert result.failed and not result.failed & STOCK
+
+
+def test_a_statement_re_signed_with_another_key_is_untrusted(
+    produced: tuple[Path, str], tmp_path: Path
+) -> None:
+    """Every signature verifies; only comparing every certificate to the pin fails."""
+    bundle, pin = produced
+    files = _read(bundle)
+    public = _other_public_key(tmp_path)
+    envelope = json.loads(files["attestations/lineage.intoto.json"])
+    (tmp_path / "pae").write_bytes(
+        _pae(envelope["payloadType"], base64.b64decode(envelope["payload"])))
+    _run("openssl", "pkeyutl", "-sign", "-inkey", "other.key", "-rawin", "-in", "pae",
+         "-out", "new.sig", cwd=tmp_path)
+    sig = (tmp_path / "new.sig").read_bytes()
+    envelope["signatures"][0]["sig"] = base64.b64encode(sig).decode()
+    files["attestations/lineage.intoto.json"] = json.dumps(envelope).encode()
+    files["signatures/lineage.sig"] = sig
+    files["signatures/lineage.cert"] = public
+
+    result = verify(_write(tmp_path / "bad.zip", files), tmp_path, pin)
+    assert result.trust == "UNTRUSTED"
+    assert not result.failed & {"signatures", "dsse-library"}
+    assert "one-signer" in result.failed
