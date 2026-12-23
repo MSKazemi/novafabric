@@ -2244,7 +2244,8 @@ nova diagnose run-xyz --capsule-dir ./capsules --intervene --output json
 - `REFUTED` — the re-execution still failed after the intervention.
 - `INCONCLUSIVE` — the flip is not measurable; the reason is always recorded (no
   hypothesis, the original run did not fail, the hypothesis class is not auto-mappable,
-  the capsule has no re-executable command, or the replay aborted).
+  the capsule has no re-executable command, the replay aborted, or the command succeeded
+  but the replay's own capsule could not be masked and was removed).
 
 The auto-mappable subset in this slice is **model-call hypotheses only**: the corrective
 edit clears the error signal at the implicated model call via a `mutate_payload`

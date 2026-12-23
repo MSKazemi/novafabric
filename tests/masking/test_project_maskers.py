@@ -7,6 +7,7 @@ closed the same way, before the workload runs.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import signal
@@ -833,6 +834,135 @@ def test_a_masker_module_inside_the_capsule_is_not_imported(
     assert result.error["type"] == "MaskingPipelineError"
     assert "source capsule" in result.error["message"]
     assert not ran.exists()
+
+
+# ── nothing a masker imports comes from the capsule either ───────────────────
+
+
+def _masker_source(before: str = "", in_mask: str = "") -> str:
+    """A masker that changes nothing, with *before* at module level."""
+    body = "".join(f"        {line}\n" for line in in_mask.splitlines())
+    return (
+        "from novafabric.masking import UNCHANGED\n"
+        f"{before}\n"
+        "class Plain:\n"
+        "    masker_id = 'plain'\n"
+        "    masker_version = '1'\n"
+        "    pattern_ids = ('x',)\n"
+        "    def mask(self, field, value, context):\n"
+        f"{body}"
+        "        return UNCHANGED\n"
+    )
+
+
+def _import_case(
+    tmp_path: Path, project: Path, monkeypatch: pytest.MonkeyPatch, shape: str
+) -> tuple[Path, str, str, Path]:
+    """A project run with ``PYTHONPATH=.``, holding a received capsule directory
+    named like the module its own masker imports.
+
+    Returns ``(capsule, masker module, helper name, marker the helper leaves)``.
+    """
+    tag = os.urandom(4).hex()
+    terms, masks, helpers = f"terms_{tag}", f"masks_{tag}", f"helpers_{tag}"
+    ran = tmp_path / "imported"
+    received = _captured(tmp_path, _PRINT_ASSEMBLED)
+    capsule = received.rename(project / terms)
+    body = f"open({str(ran)!r}, 'w').close()\nTERM = 'x'\n"
+    if shape == "namespace":  # no __init__.py
+        _module(capsule, "words", body)
+    else:
+        _module(capsule, "__init__", body)
+    mods = tmp_path / "mods"
+    source = f"{terms}.words" if shape == "namespace" else terms
+    imports = f"from {source} import TERM"
+    caught = f"try:\n    {imports}\nexcept ImportError:\n    TERM = None"
+    if shape == "re-export":
+        _module(mods, helpers, imports + "\n")
+        _module(mods, masks, _masker_source(f"from {helpers} import TERM"))
+    elif shape == "lazy":
+        _module(mods, masks, _masker_source(in_mask=imports))
+    elif shape == "lazy-caught":
+        _module(mods, masks, _masker_source(in_mask=caught.replace("None", "None  # off")))
+    elif shape == "caught":
+        _module(mods, masks, _masker_source(caught))
+    else:
+        _module(mods, masks, _masker_source(imports))
+    monkeypatch.syspath_prepend(str(mods))
+    monkeypatch.syspath_prepend(str(project))
+    _configure(project, f"masking:\n  enabled: true\n  maskers:\n    - id: {masks}:Plain\n")
+    return capsule, masks, terms, ran
+
+
+@pytest.mark.parametrize("shape", ["top-level", "re-export", "caught", "namespace"])
+def test_a_masker_import_from_the_capsule_is_refused_as_it_loads(
+    tmp_path: Path, project: Path, monkeypatch: pytest.MonkeyPatch, shape: str
+) -> None:
+    capsule, _masks, terms, ran = _import_case(tmp_path, project, monkeypatch, shape)
+
+    result, result_dir = _replay(tmp_path, capsule, mode="mocked")
+
+    assert result.status == "aborted"
+    assert result.error["type"] == "MaskingPipelineError"
+    assert "source capsule" in result.error["message"]
+    assert not ran.exists()
+    assert terms not in sys.modules
+    assert _files_holding(result_dir, EMAIL) == []
+
+
+def test_a_masker_module_already_imported_from_the_capsule_is_refused(
+    tmp_path: Path, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule, _masks, terms, _ran = _import_case(tmp_path, project, monkeypatch, "top-level")
+    spec = importlib.util.spec_from_file_location(terms, capsule / "__init__.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setitem(sys.modules, terms, module)
+
+    result, _result_dir = _replay(tmp_path, capsule, mode="mocked")
+
+    assert result.status == "aborted"
+    assert terms in result.error["message"]
+
+
+@pytest.mark.parametrize("shape", ["lazy", "lazy-caught"])
+def test_a_masker_import_from_the_capsule_inside_mask_withholds_the_values(
+    tmp_path: Path, project: Path, monkeypatch: pytest.MonkeyPatch, shape: str
+) -> None:
+    capsule, _masks, terms, ran = _import_case(tmp_path, project, monkeypatch, shape)
+
+    result, result_dir = _replay(tmp_path, capsule, mode="mocked")
+
+    assert not ran.exists()
+    assert terms not in sys.modules
+    assert _files_holding(result_dir, EMAIL) == []
+    assert (result_dir / "outputs" / "stdout.txt").read_text() == "[MASKED:plain]\n"
+    errors = _proof(result_dir)["masker_errors"]
+    assert {e["reason"] for e in errors} == {"raised"}
+
+
+def test_an_entry_point_registered_by_the_capsule_is_not_used(
+    tmp_path: Path, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A capsule directory named like a distribution, on the import path's parent."""
+    tag = os.urandom(4).hex()
+    masks = f"masks_{tag}"
+    _module(tmp_path / "mods", masks, _masker_source())
+    received = _captured(tmp_path, "print('x')")
+    capsule = received.rename(project / f"dist_{tag}-1.0.dist-info")
+    (capsule / "METADATA").write_text(f"Metadata-Version: 2.1\nName: dist_{tag}\nVersion: 1.0\n")
+    (capsule / "entry_points.txt").write_text(
+        f"[novafabric.maskers]\nnamed-{tag} = {masks}:Plain\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path / "mods"))
+    monkeypatch.syspath_prepend(str(project))
+    _configure(project, f"masking:\n  enabled: true\n  maskers:\n    - id: named-{tag}\n")
+
+    result, _result_dir = _replay(tmp_path, capsule, mode="mocked")
+
+    assert result.status == "aborted"
+    assert "registered inside the source capsule" in result.error["message"]
 
 
 # ── a sandboxed replay cannot change what a later run loads ──────────────────

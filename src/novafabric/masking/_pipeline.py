@@ -46,7 +46,7 @@ from novafabric.capture.secrets import (
     iter_artifact_targets,
 )
 from novafabric.masking._models import UNCHANGED, MaskContext, MaskField
-from novafabric.masking._registry import LoadedMasker
+from novafabric.masking._registry import LoadedMasker, import_guard
 
 logger = logging.getLogger(__name__)
 
@@ -110,33 +110,55 @@ class _MaskerRaised(Exception):
         self.detail = detail
 
 
-def _invoke(masker: Any, field: MaskField, value: str, context: MaskContext) -> Any:
+class _ImportRefused(_MaskerRaised):
+    """A masker asked for a module from the capsule being replayed."""
+
+
+def _invoke(
+    masker: Any, field: MaskField, value: str, context: MaskContext, untrusted_root: Path | None
+) -> Any:
     """One masker call, on the worker thread.
 
     Whatever its code raises -- ``SystemExit`` and ``KeyboardInterrupt`` included --
     becomes a plain failure here. A signal reaches only the main thread, so an
     interrupt seen there is a real one. A result is reduced to ``UNCHANGED``, a plain
     ``str`` or ``None``: none of the masker's own methods runs on the main thread.
+
+    Nothing is imported from *untrusted_root*; a masker that tries has failed,
+    whatever it then returns.
     """
-    try:
-        result = masker.mask(field, value, context)
-        if result is UNCHANGED:
-            return result
-        return str.__str__(result) if isinstance(result, str) else None
-    except BaseException as exc:  # noqa: BLE001 — fail closed, never end the process
+    with import_guard(untrusted_root) as refused:
         try:
-            detail = repr(exc)
-        except BaseException:  # noqa: BLE001
-            detail = "unprintable"
-        raise _MaskerRaised(detail) from None
+            result = masker.mask(field, value, context)
+            if result is not UNCHANGED:
+                result = str.__str__(result) if isinstance(result, str) else None
+        except BaseException as exc:  # noqa: BLE001 — fail closed, never end the process
+            if not refused:
+                try:
+                    detail = repr(exc)
+                except BaseException:  # noqa: BLE001
+                    detail = "unprintable"
+                raise _MaskerRaised(detail) from None
+    if refused:
+        raise _ImportRefused(f"import refused: {refused}")
+    return result
 
 
 class MaskingPipeline:
     """Ordered chain of operator-registered maskers (ADR-0135 D3–D5)."""
 
-    def __init__(self, maskers: list[LoadedMasker], tenant: str = "local") -> None:
+    def __init__(
+        self,
+        maskers: list[LoadedMasker],
+        tenant: str = "local",
+        untrusted_root: Path | None = None,
+    ) -> None:
         self._maskers = list(maskers)
         self._tenant = tenant
+        #: The capsule being replayed: no masker call imports anything from it.
+        self._untrusted_root = untrusted_root
+        #: Maskers that tried: not called again (they may have cached a fallback).
+        self._refused: set[str] = set()
         # Keys match_hash; never written anywhere, so a finding cannot be
         # dictionary-reversed or linked to another capture (compliance-privacy-19).
         self._match_key = os.urandom(32)
@@ -146,7 +168,9 @@ class MaskingPipeline:
 
     def fresh(self) -> MaskingPipeline:
         """The same maskers for another capsule, with its own ``match_hash`` key."""
-        return MaskingPipeline(self._maskers, self._tenant)
+        other = MaskingPipeline(self._maskers, self._tenant, self._untrusted_root)
+        other._refused = self._refused
+        return other
 
     # -- public entry point -------------------------------------------------
 
@@ -526,11 +550,22 @@ class MaskingPipeline:
         masker_id = loaded.spec.id
         if masker_id in self._timed_out:
             raise _MaskerTimeout()
+        if masker_id in self._refused:
+            raise _ImportRefused("import refused earlier")
         if self._worker is None:
             self._worker = _DaemonWorker()
-        future = self._worker.submit(_invoke, loaded.masker, field, value, context)
+        future = self._worker.submit(
+            _invoke, loaded.masker, field, value, context, self._untrusted_root
+        )
         try:
             return future.result(timeout=loaded.spec.timeout_ms / 1000.0)
+        except _ImportRefused:
+            logger.warning(
+                "novafabric.masking: masker %r tried to import from the source capsule; "
+                "it is not called again and what it would see is withheld", masker_id,
+            )
+            self._refused.add(masker_id)
+            raise
         except TimeoutError:
             if future.done():
                 raise  # it finished as the budget ran out → reason "raised"

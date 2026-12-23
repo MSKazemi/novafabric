@@ -65,8 +65,9 @@ def load_project_pipeline(
     """The pipeline for *config_path* (default: the project config); ``None`` if none.
 
     *extra_maskers* are appended with default bounds (``nova capture --masker``).
-    Neither the config nor a masker module is taken from *untrusted_root* (the
-    capsule being replayed): loading either one runs its code.
+    Neither the config, a masker module nor anything a masker imports, as it loads
+    or later in ``mask()``, is taken from *untrusted_root* (the capsule being
+    replayed): loading any of them runs its code.
 
     Raises:
         MaskingConfigError: the config cannot be looked up, read or validated.
@@ -87,4 +88,4 @@ def load_project_pipeline(
     specs.extend(MaskerSpec(id=name) for name in extra_maskers)
     if not specs:
         return None
-    return MaskingPipeline(load_maskers(specs, untrusted_root))
+    return MaskingPipeline(load_maskers(specs, untrusted_root), untrusted_root=untrusted_root)

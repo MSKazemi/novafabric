@@ -139,6 +139,16 @@ created on first use), and the CLI and the dashboard show the same withheld valu
   unusable (a directory, a dangling or looping link, an unreadable `.novafabric/`).
 - **Nothing is loaded from the capsule:** a config or masker module inside the capsule
   being replayed, or a capsule directory on the process's import path, refuses the replay.
+  The same holds for what a masker imports: a module found inside the capsule (through a
+  link too, or a capsule directory that shares the module's name with `PYTHONPATH=.`) is
+  not imported. While the maskers load, that refuses the replay; inside `mask()`, the
+  masker has failed and is not called again, so what it would have seen is withheld.
+  This checks imports, not other ways a masker may read or run a file.
+- **That protects the maskers from the capsule, not from the command.** Without
+  `--hermetic` the replayed command runs with your permissions and has full power over the
+  project's `.novafabric/`, the masker modules and the helpers they import: it can change
+  what a helper imported inside `mask()` does in this replay, and what every later run
+  loads. Replay a capsule you did not record only with `--hermetic`.
 - **What masking does not cover in a replay:** the replayed command's raw output streams
   are written first and masked while the capsule is finalized. Ctrl-C in between removes
   them; a replay process that is killed outright (`SIGKILL`, a power cut) leaves them
@@ -1735,7 +1745,9 @@ outputs, replay without `--hermetic`.
 - **Project maskers** (ADR-0135): the replayed command cannot change what masks this replay,
   or what a later run in the directory loads. Its `.novafabric/`, the masker modules and the
   modules they import are copied with the rest, so a masker that imports a module only while
-  it masks still gets the original.
+  it masks still gets the original. Under Landlock this covers content and names only: the
+  command can still change the permissions, ownership and timestamps of the originals (see
+  below), for example so that a later run can no longer read them.
 
 **Under Landlock** every TCP connect and bind is denied, loopback included (so a
 server the workload starts inside is not reachable either), and seccomp denies UDP,

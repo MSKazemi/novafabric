@@ -20,11 +20,16 @@ masking.
 from __future__ import annotations
 
 import logging
+import os
 import sys
+import threading
 from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from importlib import import_module, metadata
+from importlib.machinery import ModuleSpec
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 from novafabric.masking._models import MaskerProtocol, MaskerSpec
@@ -61,6 +66,83 @@ def inside(path: str | Path, root: Path) -> bool:
     return Path(path).absolute().is_relative_to(real) or Path(path).resolve().is_relative_to(real)
 
 
+def _code_paths(origin: object, has_location: bool, locations: Any) -> Iterator[str]:
+    """Where a module's code, and that of its submodules, comes from."""
+    if isinstance(origin, str) and (has_location or os.path.isabs(origin)):
+        yield origin
+    yield from (entry for entry in locations or () if isinstance(entry, str))
+
+
+class _CapsuleImportGuard:
+    """A ``sys.meta_path`` entry that refuses a module found under *root*.
+
+    It asks the finders after it where a module would come from, as the import
+    system would, and raises when that is under *root*. It never supplies one.
+    """
+
+    def __init__(self, root: Path) -> None:
+        self._root = root
+        #: Names refused so far. A masker can catch the ImportError and carry on
+        #: without what it asked for, so the caller reads this as well.
+        self.refused: list[str] = []
+
+    def find_spec(
+        self, name: str, path: Sequence[str] | None = None, target: ModuleType | None = None
+    ) -> ModuleSpec | None:
+        for finder in list(sys.meta_path):
+            if isinstance(finder, _CapsuleImportGuard):
+                continue
+            find = getattr(finder, "find_spec", None)
+            spec = None if find is None else find(name, path, target)
+            if spec is None:
+                continue
+            files = _code_paths(spec.origin, spec.has_location, spec.submodule_search_locations)
+            if any(inside(file, self._root) for file in files):
+                self.refused.append(name)
+                raise ImportError(
+                    f"module {name!r} is inside the source capsule; refusing to import it",
+                    name=name,
+                )
+            break
+        return None
+
+
+_META_PATH_LOCK = threading.Lock()
+
+
+@contextmanager
+def import_guard(root: Path | None) -> Iterator[list[str]]:
+    """Refuse imports from *root* while the block runs; yields the names refused."""
+    if root is None:
+        yield []
+        return
+    guard = _CapsuleImportGuard(root)
+    # A new list, never an edit in place: another thread may be walking the old one.
+    with _META_PATH_LOCK:
+        sys.meta_path = [guard, *sys.meta_path]
+    try:
+        yield guard.refused
+    finally:
+        with _META_PATH_LOCK:
+            sys.meta_path = [finder for finder in sys.meta_path if finder is not guard]
+
+
+def _imported_from(root: Path) -> list[str]:
+    """Modules already imported from *root*: no finder is asked about those again."""
+    found: list[str] = []
+    for name, module in list(sys.modules.items()):
+        # The dict, not getattr: a lazy module imports itself on attribute access.
+        attrs = getattr(module, "__dict__", {})
+        try:
+            locations = list(attrs.get("__path__") or ())
+        except Exception:  # noqa: BLE001 — some packages fake a __path__ that raises
+            locations = []
+        files = _code_paths(attrs.get("__file__"), True, locations)
+        if any(inside(file, root) for file in files):
+            found.append(name)
+    return found
+
+
 def _module_files(module_name: str) -> Iterator[str]:
     """The files importing *module_name* would execute, found without importing it."""
     search: list[str] | None = None
@@ -72,6 +154,8 @@ def _module_files(module_name: str) -> Iterator[str]:
             # The import system's own search; `importlib.util.find_spec` would
             # import the parent package first.
             for finder in sys.meta_path:
+                if isinstance(finder, _CapsuleImportGuard):
+                    continue
                 find = getattr(finder, "find_spec", None)
                 spec = None if find is None else find(name, search)
                 if spec is not None:
@@ -115,6 +199,13 @@ def _load_entry_point(name: str, untrusted_root: Path | None = None) -> Any | No
     for ep in eps:
         if ep.name == name:
             if untrusted_root is not None:
+                # A received directory named like a distribution can register one.
+                registered = getattr(ep.dist, "_path", None)
+                if registered is not None and inside(str(registered), untrusted_root):
+                    raise MaskerRegistrationError(
+                        f"masker entry point {name!r} is registered inside the source "
+                        "capsule; refusing to load it"
+                    )
                 _refuse_untrusted(ep.module, untrusted_root)
             try:
                 return ep.load()
@@ -225,18 +316,31 @@ def resolve_masker(spec: MaskerSpec, untrusted_root: Path | None = None) -> Mask
 def load_maskers(
     specs: list[MaskerSpec], untrusted_root: Path | None = None
 ) -> list[LoadedMasker]:
-    """Resolve every configured masker, preserving declared order."""
+    """Resolve every configured masker, preserving declared order.
+
+    With *untrusted_root* set, neither a masker nor anything it imports may come
+    from there.
+    """
     loaded: list[LoadedMasker] = []
-    for spec in specs:
-        try:
-            masker = resolve_masker(spec, untrusted_root)
-            loaded.append(LoadedMasker(masker=masker, spec=spec))
-        except (MaskerRegistrationError, KeyboardInterrupt):
-            raise
-        except BaseException as exc:
-            # Its code runs on import, on construction and on each attribute read; an
-            # exit raised there must not end the command as if it had succeeded.
+    with import_guard(untrusted_root) as refused:
+        for spec in specs:
+            try:
+                masker = resolve_masker(spec, untrusted_root)
+                loaded.append(LoadedMasker(masker=masker, spec=spec))
+            except (MaskerRegistrationError, KeyboardInterrupt):
+                raise
+            except BaseException as exc:
+                # Its code runs on import, on construction and on each attribute read;
+                # an exit raised there must not end the command as if it had succeeded.
+                raise MaskerRegistrationError(
+                    f"masker {spec.id!r} failed to load: {type(exc).__name__}: {exc}"
+                ) from exc
+    if untrusted_root is not None:
+        # A refusal the masker caught, or a module that was imported before.
+        planted = sorted({*refused, *_imported_from(untrusted_root)})
+        if planted:
             raise MaskerRegistrationError(
-                f"masker {spec.id!r} failed to load: {type(exc).__name__}: {exc}"
-            ) from exc
+                "the maskers would use code from the source capsule, module(s) "
+                f"{', '.join(map(repr, planted))}; refusing to run them"
+            )
     return loaded

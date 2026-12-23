@@ -174,7 +174,7 @@ def _verify_step(
     once. Never raises for an unverifiable/unflippable step; that is always an
     ``INCONCLUSIVE`` or ``REFUTED`` verdict with the reason recorded.
     """
-    from novafabric.replay._engine import ReplayEngine
+    from novafabric.replay._engine import MASKING_ERROR_TYPE, ReplayEngine
     from novafabric.replay._flags import ReplayFlags
     from novafabric.replay._intervention import InterventionError, InterventionSpec
 
@@ -228,6 +228,7 @@ def _verify_step(
         "exit_code": result.exit_code,
     }
     intervened = str(base_dir / result.replay_id)
+    error_type = (result.error or {}).get("type")
 
     if result.status == "aborted":
         message = (result.error or {}).get("message", "replay aborted")
@@ -241,6 +242,15 @@ def _verify_step(
         return _inconclusive(
             "capsule has no re-executable command; the outcome flip is not "
             "measurable under mocked semantics",
+            intervention=intervention_meta,
+            counterfactual=counterfactual,
+            intervened=intervened,
+        )
+    if error_type == MASKING_ERROR_TYPE and result.exit_code == 0:
+        # The command succeeded; the replay is a failure because its own capsule
+        # could not be masked. That says nothing about the hypothesis either way.
+        return _inconclusive(
+            (result.error or {}).get("message", error_type),
             intervention=intervention_meta,
             counterfactual=counterfactual,
             intervened=intervened,

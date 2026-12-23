@@ -13,8 +13,16 @@ section: Security
   whose output a masker changed is not scored (`not_scored: masked_output`, in no pass rate). A server
   replay uses the server's own config, never one from a capsule or a request. Framework adapters, the `@agent` decorator and OTLP ingest still run no maskers.
 - **Replay loads nothing from the capsule it replays.** A masking config or masker module inside
-  the capsule, or a capsule on the import path, refuses the replay. The server refuses an uploaded
-  capsule whose `run_id` is `.novafabric`.
+  the capsule, or a capsule on the import path, refuses the replay. A module a masker imports is not
+  taken from the capsule either; a masker that tries inside `mask()` fails and its values are
+  withheld. The server refuses an uploaded capsule whose `run_id` is `.novafabric`. This protects
+  the maskers from the capsule, not from the replayed command: without `--hermetic` that command can
+  change the project's masking files.
+- **`nova diagnose --intervene` no longer refutes a hypothesis because masking failed.** A re-run
+  whose command succeeds but whose capsule could not be masked is now `INCONCLUSIVE`.
+- **Recovery and unfinished experiment runs follow the project's maskers.** `nova experiment run`
+  withholds the files when a capture cannot finish masking, and `nova doctor --recover` also
+  withholds when run from a directory whose masking config names a masker or cannot be read.
 - **A failed masking step no longer leaves unmasked files.** When the masking step itself failed,
   `nova capture` and `nova experiment run` logged it and kept the files with only the built-in
   secret rules applied (releases v0.59.0 to v0.121.0). Those files are now replaced by a
