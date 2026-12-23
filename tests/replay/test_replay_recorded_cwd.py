@@ -37,7 +37,7 @@ class _Unsandboxed:
         return dict(env)
 
     def describe(self, writable=()):  # type: ignore[no-untyped-def]
-        return None
+        return {"enabled": True, "mechanism": self.mechanism}
 
 
 def _adapter_capsule(tmp_path: Path, recorded: Path) -> Path:
