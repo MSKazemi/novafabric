@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+from collections.abc import Callable
 from typing import Any
 
 INTOTO_STATEMENT_TYPE = "https://in-toto.io/Statement/v1"
@@ -109,16 +110,24 @@ def dsse_sign(statement: dict[str, Any], signer: Any) -> dict[str, Any]:
     return dsse_sign_payload(payload, DSSE_PAYLOAD_TYPE, signer)
 
 
-def dsse_verify(envelope: dict[str, Any], verify_fn: Any) -> dict[str, Any]:
+def dsse_verify(
+    envelope: dict[str, Any],
+    verify_fn: Any,
+    *,
+    check_payload: Callable[[bytes], None] | None = None,
+) -> dict[str, Any]:
     """Verify a DSSE envelope and return the decoded statement.
 
     `verify_fn(pae_bytes, signature_bytes) -> bool` must perform the actual
-    cryptographic check. Raises ValueError on signature failure.
+    cryptographic check. `check_payload` sees the verified payload before it is parsed
+    and raises to refuse it. Raises ValueError on signature failure.
     """
     payload = base64.b64decode(envelope["payload"])
     pae = dsse_pae(envelope["payloadType"], payload)
     sig = base64.b64decode(envelope["signatures"][0]["sig"])
     if not verify_fn(pae, sig):
         raise ValueError("DSSE signature verification failed")
+    if check_payload is not None:
+        check_payload(payload)
     statement: dict[str, Any] = json.loads(payload)
     return statement

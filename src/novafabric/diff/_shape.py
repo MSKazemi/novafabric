@@ -35,24 +35,39 @@ class TooDeepError(Exception):
     """The text nests more deeply than the limit."""
 
 
-def scan_json_line(line: bytes, max_values: int, max_depth: int) -> int:
+class UnbalancedError(Exception):
+    """The text closes a bracket that it never opened."""
+
+
+def scan_json_line(
+    line: bytes, max_values: int, max_depth: int, *, refuse_unbalanced: bool = False
+) -> int:
     """What the parsed size of *line* follows, from its punctuation outside strings.
 
-    Each ``{`` and ``[`` counts :data:`CONTAINER_UNITS`, each ``,`` and ``:`` one.
+    Each ``{`` and ``[`` counts :data:`CONTAINER_UNITS`, each ``,`` and ``:`` one. The
+    scan itself is bounded too: closers and strings count nothing, and JSON has at most
+    two tokens a unit and one, so a text with more is refused. What is returned is at
+    least half the tokens, so that a total over many texts pays for scanning each.
 
     Raises:
         TooManyValuesError: they come to more than *max_values*.
         TooDeepError: brackets are open more than *max_depth* deep.
+        UnbalancedError: with *refuse_unbalanced*, more brackets close than are open.
     """
     if b"\\" in line:
         line = line.replace(b"\\\\", b"").replace(b'\\"', b"")
-    values = depth = 0
-    for match in _TOKEN.finditer(line):
+    values = depth = tokens = 0
+    most_tokens = 2 * max_values + 1
+    for tokens, match in enumerate(_TOKEN.finditer(line), 1):
+        if tokens > most_tokens:
+            raise TooManyValuesError
         first = line[match.start()]
         if first == _QUOTE:
             continue
         if first in _CLOSERS:
             depth -= 1
+            if depth < 0 and refuse_unbalanced:
+                raise UnbalancedError
             continue
         if first in _OPENERS:
             values += CONTAINER_UNITS
@@ -63,7 +78,7 @@ def scan_json_line(line: bytes, max_values: int, max_depth: int) -> int:
             values += 1
         if values > max_values:
             raise TooManyValuesError
-    return values
+    return max(values, tokens // 2)
 
 
 def scan_yaml(text: str, max_values: int, max_depth: int) -> int:

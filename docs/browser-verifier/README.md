@@ -76,6 +76,8 @@ It does **not** check RFC 3161 timestamps, Sigstore or Rekor entries, certificat
 revocation, NovaSeal seals inside the capsule copy, custody or admissibility blocks, JSON
 Schema conformance, or whether the captured content is true. Use `nova verify` for timestamps.
 
+It applies the [parse limits](../cli-reference.md) of `nova verify`.
+
 It refuses, as NOT VERIFIED, what `nova verify` may accept: bundles over 256 MiB, ZIP64
 archives, compression other than store or deflate, non-integer numbers in hashed JSON,
 unfamiliar ZIP name encodings, and a `capsule.yaml` in a form it does not read.
