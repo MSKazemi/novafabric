@@ -46,6 +46,57 @@ def jittered_sleep(poll_interval: float, *, jitter: float = _JITTER) -> None:
     time.sleep(poll_interval * factor)
 
 
+#: How long a runner waits for a batch job when nothing says how long it may take.
+DEFAULT_WAIT_S = 3600.0
+
+
+def wait_timeout_s(timeout_s: float | None, requested_s: float | None) -> float:
+    """How long to wait for a batch job before cancelling it.
+
+    An explicit ``--timeout`` is the deadline. Without one, a time limit the user
+    asked the scheduler for extends the default, which then covers the queue wait:
+    a job must not be cancelled inside the time it was granted.
+    """
+    if timeout_s is not None:
+        return timeout_s
+    return DEFAULT_WAIT_S + (requested_s or 0.0)
+
+
+def _clock_s(text: str, units: tuple[int, ...]) -> float | None:
+    """Seconds in colon-separated *text* whose fields count *units*; else ``None``."""
+    fields = text.split(":")
+    if len(fields) != len(units) or not all(f.strip().isdigit() for f in fields):
+        return None
+    return float(sum(int(f) * unit for f, unit in zip(fields, units, strict=True)))
+
+
+def slurm_time_s(text: str) -> float | None:
+    """A Slurm ``--time`` in seconds: ``M``, ``M:S``, ``H:M:S``, ``D-H[:M[:S]]``.
+
+    ``inf`` for no limit, ``None`` for a value this cannot read.
+    """
+    text = text.strip().lower()
+    if text in ("unlimited", "infinite", "-1", "0"):
+        return float("inf")
+    days, dash, rest = text.rpartition("-")
+    if dash:
+        clock = _clock_s(rest, (3600, 60, 1)[: rest.count(":") + 1])
+        return int(days) * 86400 + clock if days.isdigit() and clock is not None else None
+    by_count: dict[int, tuple[int, ...]] = {0: (60,), 1: (60, 1), 2: (3600, 60, 1)}
+    return _clock_s(text, by_count.get(text.count(":"), ()))
+
+
+def lsf_walltime_s(text: str) -> float | None:
+    """An LSF ``-W`` limit, ``[H:]M[/host]``, in seconds; ``None`` if unreadable."""
+    text = text.partition("/")[0]
+    return _clock_s(text, (3600, 60) if ":" in text else (60,))
+
+
+def pbs_walltime_s(text: str) -> float | None:
+    """A PBS walltime, ``[[H:]M:]S``, in seconds; ``None`` if unreadable."""
+    return _clock_s(text, (3600, 60, 1)[-(text.count(":") + 1) :])
+
+
 def cancel_after_deadline(
     job_id: str,
     *,

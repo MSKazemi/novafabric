@@ -443,11 +443,20 @@ class KubernetesRunner:
                 capture_output=True, timeout=30,
             )
         except subprocess.TimeoutExpired as exc:
+            # The API server may have created the Job all the same: not "never
+            # started". "NotFound" is not proof either, so only a delete that
+            # succeeded counts as cancelled.
+            deleted = self._delete_job(job_name, namespace)
             return RunnerJobResult(
-                exit_code=127, runner_status="failed_setup",
+                exit_code=124, runner_status="timeout",
                 stderr=scrub(exc.stderr or b""),
-                runner_error=f"`kubectl apply` timed out: {exc}",
-                runner_metadata={"image": image, "namespace": namespace, "job_name": job_name},
+                runner_error=f"`kubectl apply` timed out: {exc}; the job may have started" + (
+                    "" if deleted["cancelled"] else
+                    f"; job {job_name} could not be deleted and may still be running"
+                ),
+                runner_metadata={
+                    "image": image, "namespace": namespace, "job_name": job_name, **deleted,
+                },
             )
         except OSError as exc:
             return RunnerJobResult(

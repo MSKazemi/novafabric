@@ -476,7 +476,7 @@ Pass via `--runner-option key=value` on the CLI or via `.novafabric/runners.yaml
 | `partition` | yes | SLURM partition (queue) to submit to |
 | `account` | no | SLURM account / project (`--account`) |
 | `qos` | no | Quality of service (`--qos`) |
-| `time` | no | Wall-clock limit, e.g. `"01:00:00"` (`--time`). If unset, derived from `--timeout` |
+| `time` | no | Wall-clock limit, e.g. `"01:00:00"` (`--time`). If unset, derived from `--timeout`. With `--timeout` unset, the runner waits 3600 s plus this value before cancelling |
 | `nodes` | no | Number of nodes (`--nodes`). Default 1 |
 | `gres` | no | Generic resources, e.g. `"gpu:a100:1"` (`--gres`) |
 | `mem` | no | Memory request, e.g. `"16G"` (`--mem`) |
