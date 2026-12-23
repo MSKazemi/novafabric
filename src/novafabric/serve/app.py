@@ -1159,6 +1159,7 @@ def create_app(
     max_diff_manifest_bytes: int | None = None,
     allowed_hosts: Sequence[str] | None = None,
     browser_sessions: BrowserSessions | None = None,
+    hold_store: Path | None = None,
 ) -> FastAPI:
     """Build the FastAPI app. Pure factory; no side effects beyond app creation.
 
@@ -1189,6 +1190,10 @@ def create_app(
     caller that mounts the site itself passes the directory it mounts, or the
     dashboard's inline scripts are blocked by the browser.
     """
+    # The capsule store as the operator wrote it. ``nova serve`` hands over a
+    # resolved ``capsule_dir``, which drops a store link, and the legal holds
+    # beside that link's target must still be found when its storage goes away.
+    hold_store = hold_store or capsule_dir
 
     _db_path = db_path  # capture for lifespan closure
 
@@ -4622,7 +4627,7 @@ def create_app(
     # The router carries the same paths/auth/behavior; serve injects its
     # shared-token dependency, server/ can mount it behind OIDC/RBAC.
 
-    app.include_router(build_holds_router(verify_token, capsule_dir=capsule_dir))
+    app.include_router(build_holds_router(verify_token, capsule_dir=hold_store))
 
     # ---------- analytics summary (dashboard analytics slice) ----------
     # New route group per the ADR-0183 freeze: lands as a router, not inline.
@@ -8291,7 +8296,7 @@ def create_app(
                 queue,
                 record,
                 home=home,
-                hold_roots=capsule_base_holds_roots(capsule_dir),
+                hold_roots=capsule_base_holds_roots(hold_store),
             )
         finally:
             queue.close()
@@ -11102,7 +11107,7 @@ def create_app(
                 subject_id,
                 capsule_ids,
                 retention_months,
-                hold_roots=capsule_base_holds_roots(capsule_dir),
+                hold_roots=capsule_base_holds_roots(hold_store),
             )
             # Every outcome is recorded, as `nova pii erase` does (review serve-04).
             # The DEK may already be gone, so a failed append is reported, not raised.

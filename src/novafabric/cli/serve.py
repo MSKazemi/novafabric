@@ -394,16 +394,8 @@ def serve_cmd(
         raise typer.Exit(code=1)
 
     # Resolve directories
-    requested = capsule_dir or default_capsule_dir()
-    # A store link whose storage is away is kept as written: resolving it drops
-    # the link, and the legal holds kept beside its target would read as none.
-    from novafabric.retention.holds import unresolved_link_on_path  # noqa: PLC0415
-
-    resolved_capsule_dir = (
-        requested.resolve()
-        if unresolved_link_on_path(requested) is None
-        else requested.absolute()
-    )
+    requested = (capsule_dir or default_capsule_dir()).absolute()
+    resolved_capsule_dir = requested.resolve()
     if not resolved_capsule_dir.exists():
         # Not fatal — user might want to browse the registry alone.
         console.print(
@@ -482,6 +474,7 @@ def serve_cmd(
         app = create_app(
             token=token,
             capsule_dir=resolved_capsule_dir,
+            hold_store=requested,
             # Resolve here so every router sees the file the panel prints; a bare None
             # makes the runs-index routes report "index does not exist yet" forever.
             db_path=db_path or _registry_db_path(),

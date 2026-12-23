@@ -136,9 +136,10 @@ def capsule_base_holds_roots(capsule_dir: Path) -> tuple[Path, ...]:
     A store can be spelled so that "beside" means different directories (``.``,
     ``..`` after a link), and a protection missed lets a delete through, so
     every reading is searched: as written, as text, and as the filesystem
-    resolves it. Nothing inside a reachable store is searched: capsules live
-    there, and a capsule must never act as a hold. A store link whose storage is
-    away is the exception, so that it is refused rather than read as "no hold".
+    resolves it. Capsules live inside the store and must never act as a hold, so
+    nothing inside it is searched, with two exceptions that only ever refuse: a
+    store link whose storage is away, and a store written as ``.``, for which
+    "beside" as written is the store itself.
     """
     stores = [capsule_dir, Path(os.path.abspath(capsule_dir))]
     try:

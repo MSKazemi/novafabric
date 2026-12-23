@@ -7,6 +7,7 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
 from novafabric.backup import create_backup, restore_backup
 from novafabric.backup.restore import _active_hold_ids
@@ -14,6 +15,7 @@ from novafabric.pii.dek import DEKStore
 from novafabric.pii.erasure_audit import audit_erasure
 from novafabric.registry.store import get_connection, init_schema
 from novafabric.retention.holds import active_hold_ids, capsule_base_holds_roots
+from novafabric.serve.app import create_app
 
 
 @pytest.mark.parametrize("written", [".", "sub/.."])
@@ -136,5 +138,41 @@ def test_restore_keeps_a_held_key_when_it_moves_the_store_link_aside(
 
     step = next(s for s in result.steps if s.name == "crypto-shred-replay")
     assert not step.ok, step.detail
+    with sqlite3.connect(home / "dek.db") as db:
+        assert db.execute("select count(*) from data_subject_deks").fetchone()[0] == 1
+
+
+def test_serve_refuses_erasure_when_the_store_goes_away_while_it_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(home))
+    monkeypatch.chdir(tmp_path)
+    disk = tmp_path / "mnt" / "x"
+    (disk / "capsules").mkdir(parents=True)
+    (tmp_path / "srv").mkdir()
+    store = tmp_path / "srv" / "capsules"
+    store.symlink_to(disk / "capsules")
+    _hold(disk / "registries", "hold-on-disk")
+    deks = DEKStore(home / "dek.db")
+    deks.get_or_create_dek("subj")
+    deks.close()
+    app = create_app(
+        token="t",
+        capsule_dir=store.resolve(),  # as ``nova serve`` passes it
+        hold_store=store,
+        db_path=home / "registry.db",
+    )
+    client = TestClient(app, base_url="http://127.0.0.1")
+    (tmp_path / "mnt").rename(tmp_path / "mnt-away")
+
+    response = client.post(
+        "/api/compliance/pii/erase",
+        headers={"Authorization": "Bearer t"},
+        json={"subject_id": "subj", "retention_months": 0},
+    )
+
+    assert response.status_code == 409, response.text
     with sqlite3.connect(home / "dek.db") as db:
         assert db.execute("select count(*) from data_subject_deks").fetchone()[0] == 1
