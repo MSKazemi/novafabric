@@ -167,6 +167,23 @@ def node_from_edge_dict(node_dict: dict[str, Any]) -> LineageNode:
     )
 
 
+def endpoint_ref(node_dict: dict[str, Any]) -> str:
+    """The ref of an edge endpoint: its own ``ref``, else the canonical one.
+
+    A captured endpoint has no ``ref``; its identity is its ``run_id``,
+    ``asset_ref`` or ``artifact_ref``.
+    """
+    return str(node_dict.get("ref") or node_ref_from_edge_dict(node_dict))
+
+
+def endpoint_node_id(node_dict: dict[str, Any]) -> str:
+    """The node id of an edge endpoint: its own ``node_id``, else derived."""
+    return str(
+        node_dict.get("node_id")
+        or node_id_for(str(node_dict.get("kind", "")), endpoint_ref(node_dict))
+    )
+
+
 @dataclass
 class LineageEdge:
     edge_type: str

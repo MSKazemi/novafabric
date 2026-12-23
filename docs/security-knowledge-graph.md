@@ -153,6 +153,13 @@ nova kg blast-radius ~/.novafabric/capsules/01HXAY7M --entity artifact:report.md
 `--downstream` is the default. Both print a table of affected entities
 (`kind`, `ref`).
 
+Entities of captured lineage are written as `nova lineage` shows them: `run:<run_id>`,
+`asset:local:<name>@<version>`, `artifact:artifact:<run_id>:<path>`. Traversal follows each edge in
+the direction it was recorded. Captured edges point from the dependent side to what it depends on
+(`consumed`: run → asset; `produced_by`: artifact → run; `replayed_from`: replay → original), so for
+them `--upstream` lists what depends on the entity and `--downstream` what it depends on.
+An entity the lineage does not name is stated as such, never reported as "no blast radius".
+
 ---
 
 ## Status & limitations

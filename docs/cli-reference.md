@@ -3683,7 +3683,8 @@ nova lineage blast-radius my-model --edge-type contains,replayed_from
 nova lineage replay-chain <run-id> [--output text|json]
 ```
 
-Show the replay chain back to the original captured run.
+Show the replay chain back to the original captured run. A run id the lineage graph does not hold
+is warned about on stderr; the exit code stays `0` (works today).
 
 ### nova lineage time-travel
 
@@ -3728,6 +3729,9 @@ loudly at the whole-graph read bound instead of silently truncating.
 ```bash
 nova lineage root-cause <run-id> [--depth N] [--capsule-dir DIR] [--output text|json]
 ```
+
+When the graph goes on beyond `--depth`, the report's notes say that those nodes were not ranked
+(works today).
 
 Walk the failed run's upstream provenance and rank suspect nodes with bounded additive
 signals: error evidence (cues shared with ADR-0084), recency decay, an edge-confidence
@@ -13829,9 +13833,11 @@ Each request builds its own temporary graph from the capsule's lineage, queries 
 a worker process of the same kind, one request at a time, and removes it. A worker
 that dies or stops responding fails only its own request, with `503` and `KG
 unavailable: the graph query gave no result: <reason>`; nothing is paused and the next
-request is tried. A query the graph engine refuses (for example a `max_depth` it does
-not accept) answers `500` with `Knowledge graph query failed: …`. Neither is ever
-answered as "no path" or an empty list.
+request is tried. A query the graph engine refuses answers `500` with `Knowledge graph
+query failed: …`. Neither is ever answered as "no path" or an empty list. A `max_depth`
+outside `1`–`30` is answered `422`. So that an empty answer is not misread, `attack-path`
+returns `unknown_entities` (the specs the lineage does not name) and `blast-radius`
+returns `entity_known` and `truncated` (the depth left entities out) (works today).
 
 The dashboard's KG reads open the store read-only, with the same fallback as
 [`nova kg status`](#nova-kg-status). Init and ingest, auto-ingest included, open it
@@ -14003,7 +14009,12 @@ nova kg attack-path CAPSULE_DIR --from KIND:REF --to KIND:REF [--max-depth N]
 | `CAPSULE_DIR` | Capsule directory whose `lineage.jsonl` builds the SPKG graph. |
 | `--from KIND:REF` | Source entity, e.g. `run:attacker`. Required. |
 | `--to KIND:REF` | Target entity, e.g. `dataset:aws_credentials`. Required. |
-| `--max-depth N` | Maximum path length to search (default: `6`). |
+| `--max-depth N` | Maximum path length to search, `1`–`30` (default: `6`). |
+
+A path follows edges in the direction they were recorded; entities are written as for
+[`nova kg blast-radius`](#nova-kg-blast-radius). An entity the lineage does not name, or a capsule
+with no lineage edges, is stated as such (exit `0`) and not reported as "no path". A `CAPSULE_DIR`
+that is not a directory exits `2` (works today).
 
 ```bash
 nova kg attack-path ~/.novafabric/capsules/01HXAY7M \
@@ -14032,7 +14043,17 @@ nova kg blast-radius CAPSULE_DIR --entity KIND:REF [--downstream|--upstream] [--
 | `CAPSULE_DIR` | Capsule directory whose `lineage.jsonl` builds the SPKG graph. |
 | `--entity KIND:REF` | Entity to analyse, e.g. `model:poisoned-model`. Required. |
 | `--downstream / --upstream` | `--downstream` (default): what this entity affects (blast radius, UC3). `--upstream`: what influenced it (provenance). |
-| `--max-depth N` | Maximum traversal depth (default: `6`). |
+| `--max-depth N` | Maximum traversal depth, `1`–`30` (default: `6`). |
+
+Entities of captured lineage are written as `nova lineage` shows them: `run:<run_id>`,
+`asset:local:<name>@<version>`, `artifact:artifact:<run_id>:<path>`. Traversal follows each edge in
+the direction it was recorded. Captured edges point from the dependent side to what it depends on
+(`consumed`: run → asset; `produced_by`: artifact → run; `replayed_from`: replay → original), so for
+them `--upstream` lists what depends on the entity and `--downstream` what it depends on.
+
+An entity the lineage does not name, or a capsule with no lineage edges, is stated as such (exit
+`0`). A `CAPSULE_DIR` that is not a directory exits `2`. When the depth leaves entities out, a
+warning goes to stderr (works today).
 
 ```bash
 # What did the poisoned model touch? (downstream / impact)

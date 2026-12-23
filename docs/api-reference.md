@@ -979,12 +979,12 @@ quoted or unquoted; one with no timezone offset is a gap (works today). Each sou
 
 | Method | Path | Summary |
 |---|---|---|
-| `GET` | `/api/lineage/blast-radius/{ref:path}` | lineage blast radius |
+| `GET` | `/api/lineage/blast-radius/{ref:path}` | Nodes that depend on a ref. A bare `name@version` means the local asset. `known` is `false` when the ref is not in the graph, so an empty `descendants` list is not mistaken for "nothing depends on it". |
 | `GET` | `/api/lineage/edges` | Return lineage edges (newest-first). Powers the dashboard's full-DAG view. Keyset `cursor`/`next_cursor` over `(created_at, edge_id)`, plus true `total` and `truncated` (ADR-0199 B2). |
 | `POST` | `/api/lineage/export-prov` | Export W3C PROV-JSON lineage document for a capsule. |
 | `POST` | `/api/lineage/import` | Import capsule lineage events into the store — mirrors `nova lineage import`. A capsule whose lineage cannot be imported gives `"ok": false` and is named in `invalid_runs`; the others are still imported. |
-| `GET` | `/api/lineage/provenance/{ref:path}` | lineage provenance |
-| `GET` | `/api/lineage/replay-chain/{run_id}` | lineage replay chain |
+| `GET` | `/api/lineage/provenance/{ref:path}` | What a ref was derived from. Bare refs and `known` as for blast radius. |
+| `GET` | `/api/lineage/replay-chain/{run_id}` | The runs a run was replayed from. `known` is `false` when the run is not in the graph. |
 | `GET` | `/api/lineage/time-travel/{ref:path}` | Lineage edges near a node as of `at`. A bare `name@version` means the local asset. `known` is `false` when the ref is not in the graph, so an empty `ancestors` list is not mistaken for "no edges". |
 | `GET` | `/api/lineage/{run_id}/emit-openlineage` | Return OpenLineage events for a capsule as JSON (nova lineage emit-openlineage). A capsule that cannot be exported answers `ok: false` with the reason in `error`. |
 
@@ -1109,7 +1109,9 @@ Both routes bind to the served capsule's content (review cli-b-01): a bypass sig
 The routes that read or write the knowledge graph store run in a worker process and answer
 `503` with `KG unavailable: <reason>` when it cannot be used ([details](cli-reference.md)).
 `attack-path` and `blast-radius` query a temporary graph in a worker of their own: a job
-that dies answers `503`, one that raises answers `500`, never an empty result.
+that dies answers `503`, one that raises answers `500`, never an empty result. `max_depth` is
+`1`–`30` (else `422`). `attack-path` returns `unknown_entities`; `blast-radius` returns
+`entity_known` and `truncated`, so an empty or short answer says why (works today).
 
 ## Assurance & MCP  (3)
 
