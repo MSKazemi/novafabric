@@ -169,8 +169,8 @@ does not get the service's environment, and the capsules are beside the home, in
 `/var/lib/novafabric/capsules`. Name both, or the set has no capsules:
 
 ```bash
-sudo install -d -o novafabric -g novafabric -m 0700 /var/lib/novafabric/backups
-sudo -u novafabric env HOME=/var/lib/novafabric \
+sudo install -d --owner=novafabric --group=novafabric --mode=0700 /var/lib/novafabric/backups
+sudo --user=novafabric env HOME=/var/lib/novafabric \
   NOVAFABRIC_HOME=/var/lib/novafabric/home \
   NOVAFABRIC_CAPSULE_DIR=/var/lib/novafabric/capsules \
   /opt/novafabric/venv/bin/nova backup create -o /var/lib/novafabric/backups/

@@ -91,8 +91,8 @@ clone, so a plugin file that exists only in a working tree fails CI rather than 
 
 **Experimental, read-only.** `novafabric-audit` and `novafabric-debug` answer from the
 evidence server's tools `list_capsules`, `get_capsule_summary`, `diff_capsules`,
-`get_capsule_lineage`, `verify_capsule` and `verify_bundle` (a server older than v0.111.0 lacks
-`diff_capsules` and `get_capsule_lineage`, and `verify_bundle` is newer still;
+`get_capsule_lineage`, `verify_capsule`, `verify_bundle` and `replay_support` (a server older than v0.111.0 lacks
+`diff_capsules` and `get_capsule_lineage`, and `verify_bundle` and `replay_support` are newer still;
 the skills use only the tools the server lists). They need that server registered, which
 the skills offer but never do unasked; the CLI fallback is `nova validate` and `nova verify`,
 which change no capsule but may send events or a seal-failure alert you have configured.

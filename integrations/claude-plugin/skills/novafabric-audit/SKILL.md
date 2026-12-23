@@ -12,9 +12,9 @@ result fields may still change.
 
 ## Tools you may use
 
-Use only these six read-only MCP tools (NovaFabric v0.110.0 has these three listed in
+Use only these seven read-only MCP tools (NovaFabric v0.110.0 has these three listed in
 `tools/list`: `list_capsules`, `get_capsule_summary` and `verify_capsule`; v0.111.0 adds
-`diff_capsules` and `get_capsule_lineage`; `verify_bundle` is newer still; use only the tools
+`diff_capsules` and `get_capsule_lineage`; `verify_bundle` and `replay_support` are newer still; use only the tools
 the server actually lists). If the server is not registered, say so and offer
 the setup in the `novafabric-instrument` skill (step 8); do not register it unasked.
 Claude Code names them `mcp__<server name>__<tool>`, for example
@@ -28,6 +28,7 @@ Claude Code names them `mcp__<server name>__<tool>`, for example
 | `get_capsule_lineage` | `capsule`, `root`, `cursor`, `limit` | read the capsule's own lineage edges and run links (structure only); verifies no seal |
 | `verify_capsule` | `capsule`, `root` | check the seal offline; only `valid: true` means it checked out |
 | `verify_bundle` | `bundle`, `root` | check one Evidence Bundle `.zip` in a scope directory offline; without an operator trust list, `valid: true` does not show who signed it |
+| `replay_support` | `capsule`, `root` | see which replay modes are blocked, unknown or have no known blocker, with reason codes; runs nothing, and "no known blocker" is not a promise that a replay reproduces |
 
 `capsule` is the directory name exactly as `list_capsules` returned it. Without the MCP
 server, the CLI equivalents are `nova validate <capsule-dir>` and `nova verify <capsule-dir>`:
@@ -54,7 +55,7 @@ check tell the user it may notify whatever their event or alert settings point a
 - `get_capsule_lineage` shows only the lineage recorded inside the capsule, never the registry's
   cross-run lineage, and leaves out free-form blocks and any value not of its field's form,
   naming each in `withheld_edge_fields`.
-- There is no MCP tool for cross-run lineage, replay, export or a content-level diff. Say "unsupported
+- There is no MCP tool for cross-run lineage, running a replay, export or a content-level diff. Say "unsupported
   here" instead of approximating one with another tool.
 
 ## Flags that lower what you may say

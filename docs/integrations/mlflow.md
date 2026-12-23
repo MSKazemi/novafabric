@@ -28,7 +28,7 @@ only; **not available** is not built. "Since" is the first release that has it;
 | [Import MLflow traces over OTLP](#importing-mlflow-traces-over-otlp) into a capsule | experimental | 0.59.0 | Never run |
 | [Run lookup](#checking-that-a-run-id-exists): does a run ID exist (`lookup_run`) | experimental | unreleased | Stand-in client |
 | [Score provenance receipts](#score-provenance-receipts) (`score_receipt`) | experimental | unreleased | Stand-in client |
-| A `nova` command for MLflow, or a `novafabric[mlflow]` extra | not available | — | — |
+| A `nova` command for MLflow, or an `mlflow` extra of the `novafabric` package | not available | — | — |
 
 NovaFabric sends no metrics, parameters, models or artifacts to MLflow and writes no feedback back.
 `import_feedback` imports human feedback only, never expectations or model-judge scores; a score
@@ -275,7 +275,7 @@ Without it, no role is recorded. A role added or changed after the first import 
 **Status: experimental.** MLflow is read only when you import, so import the trace again to record a
 withdrawal. A feedback from an earlier import of this trace that is now deleted, or invalid with no
 human override in its place, gets a new line with `"withdrawn": true` that supersedes it. The
-earlier line is not changed. Neither line counts in aggregates, reports or gates; `nova score list`
+earlier line is not changed. Neither line counts in aggregates, reports or gates; `nova eval score list`
 shows both. `nova experiment` comparisons refuse an item whose recorded score was withdrawn. The
 record's time is the import time: it does not say when, or by whom, it was withdrawn in MLflow.
 A correction you made yourself with `--supersedes` is not withdrawn.
