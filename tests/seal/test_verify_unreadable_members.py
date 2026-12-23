@@ -336,7 +336,9 @@ def test_a_deeply_nested_redaction_proof_is_reported(tmp_path: Path) -> None:
     )
 
     _assert_refused(result)
-    assert "cannot read the signed content (RecursionError" in " ".join(result.output.split())
+    assert "cannot read the signed content (ValueError: the JSON is nested too deeply" in " ".join(
+        result.output.split()
+    )
 
 
 @pytest.mark.parametrize("bomb", ["manifest.dsse.tsr", "attestations/run.intoto.json"])
