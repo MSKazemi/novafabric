@@ -46,6 +46,7 @@ from novafabric.eval.offline import (
     CapsuleRecordError,
     ContractSchemaError,
     MetamorphicSpecError,
+    NothingEvaluatedError,
     run_contract,
     run_coverage,
     run_metamorphic_spec,
@@ -131,13 +132,21 @@ def offline_cmd(
             if not declared_tools:
                 raise typer.BadParameter("coverage requires --declared-tools")
             tools = [t.strip() for t in declared_tools.split(",") if t.strip()]
+            if not tools:
+                raise typer.BadParameter("--declared-tools names no tool")
             score = run_coverage(capsule, tools)
         elif check is OfflineCheck.contract:
             if schema is None:
                 raise typer.BadParameter("contract requires --schema")
             schema_obj = _load_schema(schema)
             try:
-                score = run_contract(capsule, schema_obj, field=field, records_file=records_file)
+                score = run_contract(
+                    capsule,
+                    schema_obj,
+                    field=field,
+                    records_file=records_file,
+                    require_evidence=True,
+                )
             except ContractSchemaError as exc:
                 raise typer.BadParameter(str(exc), param_hint="--schema") from exc
         else:  # metamorphic
@@ -145,10 +154,10 @@ def offline_cmd(
                 raise typer.BadParameter("metamorphic requires --spec")
             spec_obj = _load_spec(spec)
             try:
-                score = run_metamorphic_spec(capsule, spec_obj)
+                score = run_metamorphic_spec(capsule, spec_obj, require_evidence=True)
             except MetamorphicSpecError as exc:
                 raise typer.BadParameter(str(exc)) from exc
-    except CapsuleRecordError as exc:
+    except (CapsuleRecordError, NothingEvaluatedError) as exc:
         raise typer.BadParameter(str(exc), param_hint="--capsule") from exc
 
     if as_json:

@@ -115,6 +115,24 @@ def _print_comparison(comparison: ExperimentComparison, as_json: bool) -> None:
         console.print(f"score config: [{style}]{label}[/{style}] — {pin.message}")
 
 
+def _enforce_scored(comparison: ExperimentComparison) -> None:
+    """A "no regression" that skips items the candidate lost exits 2 instead.
+
+    The SPRT sees paired items only, so a candidate that crashed on most items
+    and passed the rest would otherwise clear the gate.
+    """
+    lost = [
+        item.item_id
+        for item in comparison.per_item
+        if item.baseline is not None and item.candidate is None
+    ]
+    if comparison.exit_code == 0 and lost:
+        _fail(
+            f"{len(lost)} item(s) scored in the baseline have no score in the candidate "
+            f"(first: {escape(lost[0])}), so this is not a pass"
+        )
+
+
 def _enforce_comparable(comparison: ExperimentComparison, require: bool) -> None:
     """With ``--require-comparable``, anything but a shared pinned digest exits 2."""
     pin = comparison.score_config
@@ -290,6 +308,9 @@ def experiment_run_cmd(
             typer.echo(f"Experiment error: item {item_id}: score not stored: {why}", err=True)
         raise typer.Exit(code=2)
 
+    if experiment.runs and all(r.status.value == "error" for r in experiment.runs):
+        _fail(f"all {len(experiment.runs)} item(s) errored, so nothing was evaluated")
+
     if baseline_exp is not None:
         try:
             comparison = compare_experiments(baseline_exp, experiment, metric=metric)
@@ -297,6 +318,7 @@ def experiment_run_cmd(
             _fail(str(exc))
         _print_comparison(comparison, as_json=False)
         _enforce_comparable(comparison, require_comparable)
+        _enforce_scored(comparison)
         if comparison.exit_code != 0:
             raise typer.Exit(code=comparison.exit_code)
 
@@ -388,7 +410,9 @@ def experiment_compare_cmd(
     Per-item alignment by ``item_id``; the verdict is produced verbatim by the
     existing ADR-0080 significance gate. Comparing experiments over different
     pinned datasets is a hard error, and so is a metric no item carries on both
-    sides (exit 2 — no evidence is not "no regression"), or an item recorded as
+    sides (exit 2 — no evidence is not "no regression"), an item scored in the
+    baseline but not in the candidate when no regression was found (exit 2), or
+    an item recorded as
     scored whose score is no longer in its capsule (exit 2). Only a boolean
     metric can exit 3; a numeric one reports mean and drift.
 
@@ -420,5 +444,6 @@ def experiment_compare_cmd(
         out.write_text(comparison.model_dump_json(indent=2) + "\n", encoding="utf-8")
     _print_comparison(comparison, as_json)
     _enforce_comparable(comparison, require_comparable)
+    _enforce_scored(comparison)
     if comparison.exit_code != 0:
         raise typer.Exit(code=comparison.exit_code)
