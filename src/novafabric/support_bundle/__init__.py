@@ -38,6 +38,7 @@ import hashlib
 import json
 import tarfile
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -68,6 +69,8 @@ __all__ = [
     "LOCAL_SCRUB_VERSION",
     "MANIFEST_TEXT_MEMBER",
     "REDACTION_RULESET_VERSION",
+    "BundleNotWritten",
+    "PlannedMember",
     "SupportBundleResult",
     "build_support_bundle",
     "collect_recent_logs",
@@ -145,6 +148,23 @@ _ABSENT_REASONS: dict[str, str] = {
 
 
 @dataclass(frozen=True)
+class PlannedMember:
+    """One file about to be packed, as shown to the user before writing."""
+
+    name: str
+    size_bytes: int
+    placeholders: dict[str, int]
+
+
+class BundleNotWritten(Exception):
+    """The review callback declined; no archive was written."""
+
+
+#: Sees the exact files about to be packed; ``False`` stops the write.
+Review = Callable[[list[PlannedMember]], bool]
+
+
+@dataclass(frozen=True)
 class SupportBundleResult:
     """Outcome of :func:`build_support_bundle`."""
 
@@ -161,6 +181,7 @@ def build_support_bundle(
     staging_dir: Path | None = None,
     identity: LocalIdentity | None = None,
     created_at: datetime | None = None,
+    review: Review | None = None,
 ) -> SupportBundleResult:
     """Build a redacted diagnostics tarball at *output_path*.
 
@@ -174,7 +195,9 @@ def build_support_bundle(
     by default they are read from the running process. ``created_at`` fixes
     the bundle time (default: now, UTC); it is recorded in both manifests and
     stamped on every archive entry, so two builds from the same inputs at the
-    same ``created_at`` are byte-identical.
+    same ``created_at`` are byte-identical. ``review`` is called once with the files
+    about to be packed, before *output_path* is touched; if it returns ``False``,
+    :class:`BundleNotWritten` is raised.
     """
     from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
 
@@ -183,11 +206,13 @@ def build_support_bundle(
     when = (created_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
     if staging_dir is not None:
         return _build_in(
-            staging_dir, output_path, log_window_hours, config_path, resolved_identity, when
+            staging_dir, output_path, log_window_hours, config_path, resolved_identity, when,
+            review,
         )
     with tempfile.TemporaryDirectory(prefix="nova-support-bundle-") as tmp:
         return _build_in(
-            Path(tmp), output_path, log_window_hours, config_path, resolved_identity, when
+            Path(tmp), output_path, log_window_hours, config_path, resolved_identity, when,
+            review,
         )
 
 
@@ -198,6 +223,7 @@ def _build_in(
     config_path: Path | None,
     identity: LocalIdentity,
     when: datetime,
+    review: Review | None,
 ) -> SupportBundleResult:
     staging.mkdir(parents=True, exist_ok=True)
     created_at = when.isoformat()
@@ -263,6 +289,15 @@ def _build_in(
     }
     manifest_bytes = _write_json(staging / "manifest.json", manifest)
     manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
+
+    if review is not None:
+        planned = [
+            PlannedMember(name, *_member_details((staging / name).read_bytes()))
+            for name in allowed
+            if (staging / name).exists()
+        ]
+        if not review(planned):
+            raise BundleNotWritten
 
     # Deny-by-default assembly: only allowlisted names leave the staging dir.
     # The gzip header gets the bundle time and no file name (gzip would
