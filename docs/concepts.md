@@ -855,8 +855,10 @@ names one captured model or tool call and a substitute outcome for it; the
 engine re-executes everything downstream of that point under mocked
 semantics and writes a diffable capsule hard-marked
 `replay_mode: intervention`, never mistakable for a real run. Recorded model
-responses are served on the supported surfaces, but a call replay does not intercept
-runs live, and the result records neither a live-call count nor a network count.
+responses are served on the supported surfaces. A model call with no recorded answer is
+refused and the intervention fails (`--permissive` sends it); the
+[documented gaps](architecture/replay-modes.md#the-mocked-replay-contract-adr-0300-adr-0304)
+still run live, and the result records no network count.
 Only a substituted
 **model** response reaches the re-executed workload: intervention installs no
 tool dispatcher, so tools run live and a substituted **tool** result changes the

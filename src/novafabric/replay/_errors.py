@@ -71,6 +71,13 @@ class ReplayWireRequestMismatchError(ReplayDivergenceError):
     kind = "wire_request_mismatch"
 
 
+class ReplayUnrecordedModelCallError(ReplayDivergenceError):
+    """A model request the capsule holds no answer for (``_unrecorded_model_call``).
+    Refused before it is sent; under ``--permissive`` it is reported and sent."""
+
+    kind = "unrecorded_model_call"
+
+
 class ReplayHubLookupUnservedError(ReplayDivergenceError):
     """A lookup of a model on the Hugging Face Hub (``GET https://huggingface.co/api/models/<id>``)
     in a replay of a capsule that recorded Hugging Face model calls. The capsule holds no

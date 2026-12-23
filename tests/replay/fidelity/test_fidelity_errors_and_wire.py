@@ -60,10 +60,15 @@ def test_a_recording_without_the_last_reply_is_not_faithful(corpus: Corpus, sid:
 @pytest.mark.parametrize("sid", list(_REGISTERED))
 def test_a_call_around_the_seam_is_seen(corpus: Corpus, sid: str) -> None:
     score = corpus.harness.replay(
-        corpus.captured(sid), extra={"FIDELITY_FORCE_LIVE_MODEL": "1"}, name=f"force-live-{sid}"
+        corpus.captured(sid),
+        "--permissive",  # a strict replay refuses the call
+        extra={"FIDELITY_FORCE_LIVE_MODEL": "1"},
+        name=f"force-live-{sid}",
     )
     _record(corpus, f"force-live:{sid}", score)
-    assert score.replay.model_hits == 1
+    # S24: the call around the seam leaves its record unconsumed, so the next wire request
+    # does not match the head of the queue and ``--permissive`` sends that one too.
+    assert score.replay.model_hits == (2 if sid == "S24" else 1)
     assert score.verdict in {"live-reported", "live-unreported"}, score.verdict
 
 

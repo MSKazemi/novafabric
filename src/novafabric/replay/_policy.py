@@ -44,6 +44,11 @@ TOOL_POLICY_ENV = "NOVAFABRIC_REPLAY_TOOL_POLICY_PATH"
 #: tool dispatcher is missing, so a failed install stops the process.
 INSTALL_REQUIRED_ENV = "NOVAFABRIC_REPLAY_INSTALL_REQUIRED"
 
+#: Set for a replay that sends no model request it has no answer for although its
+#: divergence policy is ``warn`` (an intervention without ``--permissive``).
+LIVE_MODEL_CALLS_ENV = "NOVAFABRIC_REPLAY_LIVE_MODEL_CALLS"
+LIVE_MODEL_CALLS_REFUSE = "refuse"
+
 #: What a dispatcher does with one intercepted call.
 ToolAction = Literal["serve", "live", "refuse"]
 

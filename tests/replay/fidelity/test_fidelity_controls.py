@@ -67,8 +67,12 @@ def test_deleting_one_recorded_model_response_is_not_scored_faithful(corpus: Cor
 
 
 def test_a_live_canary_call_is_scored_not_faithful(corpus: Corpus) -> None:
+    # ``--permissive``: a strict replay refuses the call, and this control needs it sent.
     score = corpus.harness.replay(
-        corpus.captured("S1"), extra={"FIDELITY_FORCE_LIVE_MODEL": "1"}, name="force-live"
+        corpus.captured("S1"),
+        "--permissive",
+        extra={"FIDELITY_FORCE_LIVE_MODEL": "1"},
+        name="force-live",
     )
     _record(corpus, "force-live", score)
     assert score.replay.model_hits >= 1
@@ -135,7 +139,10 @@ def test_a_live_canary_call_on_each_call_shape_is_scored_not_faithful(
     corpus: Corpus, sid: str
 ) -> None:
     score = corpus.harness.replay(
-        corpus.captured(sid), extra={"FIDELITY_FORCE_LIVE_MODEL": "1"}, name=f"force-live-{sid}"
+        corpus.captured(sid),
+        "--permissive",  # a strict replay refuses the call
+        extra={"FIDELITY_FORCE_LIVE_MODEL": "1"},
+        name=f"force-live-{sid}",
     )
     _record(corpus, f"force-live:{sid}", score)
     assert score.replay.model_hits >= 1
@@ -164,11 +171,15 @@ def test_an_extra_live_call_after_every_recorded_call_is_served_is_not_faithful(
     """Both recorded calls are served; one more goes out and its answer is discarded.
 
     Unlike ``force-live`` this never leaves a recorded call unconsumed and never changes the
-    outcome, so only the transport oracle can tell it from the unperturbed S1 replay.
+    outcome, so only the transport oracle can tell it from the unperturbed S1 replay. Run with
+    ``--permissive``: a strict replay refuses the extra call (below).
     """
     captured = corpus.captured("S1")
     score = corpus.harness.replay(
-        captured, extra={"FIDELITY_EXTRA_LIVE_MODEL": "1"}, name="extra-live-call"
+        captured,
+        "--permissive",
+        extra={"FIDELITY_EXTRA_LIVE_MODEL": "1"},
+        name="extra-live-call",
     )
     _record(corpus, "extra-live-call", score)
     # 1. executed
@@ -198,15 +209,18 @@ def test_the_report_admits_the_extra_live_call_and_is_not_faithful(corpus: Corpu
     that no seam served (``unrecorded_model_call``).
 
     Every recorded call was served and one more went out below the SDK. The report now
-    agrees with the transport oracle: one live model call, the strict divergence, a verdict
-    that is not ``faithful``. Scored from the report's own counters the verdict no longer
-    flips -- the report reads the run the way the oracle does.
+    agrees with the transport oracle: one live model call, the divergence naming it, a
+    verdict that is not ``faithful``. Scored from the report's own counters the verdict no
+    longer flips -- the report reads the run the way the oracle does.
     """
     score = corpus.harness.replay(
-        corpus.captured("S1"), extra={"FIDELITY_EXTRA_LIVE_MODEL": "1"}, name="extra-live-e7"
+        corpus.captured("S1"),
+        "--permissive",
+        extra={"FIDELITY_EXTRA_LIVE_MODEL": "1"},
+        name="extra-live-e7",
     )
     assert score.replay.live["model"] == 1
-    assert score.report["status"] == "failure"
+    assert score.report["status"] == "success"
     assert score.report["fidelity_verdict"] not in ("faithful", None), score.report
     assert score.report["model_calls_live"] == 1
     assert score.report["divergences"] == ["unrecorded_model_call"]
@@ -218,6 +232,20 @@ def test_the_report_admits_the_extra_live_call_and_is_not_faithful(corpus: Corpu
     }
     assert score.verdict == "live-reported"
     assert score_from_report_only(score) == "live-reported" == score.verdict
+
+
+def test_a_strict_replay_does_not_send_the_extra_call(corpus: Corpus) -> None:
+    """The oracle's side of the refusal: the same workload, strict, and nothing arrives."""
+    captured = corpus.captured("S1")
+    score = corpus.harness.replay(
+        captured, extra={"FIDELITY_EXTRA_LIVE_MODEL": "1"}, name="extra-refused"
+    )
+    assert score.replay.model_hits == 0
+    assert score.replay.live == {"model": 0, "tool": 0, "network": 0, "side_effects": 0}
+    assert score.report["status"] == "failure"
+    assert score.report["model_calls_live"] == 0
+    assert score.report["divergences"] == ["unrecorded_model_call"]
+    assert score.verdict == "diverged"
 
 
 def test_the_unperturbed_replay_of_the_same_capsule_is_the_faithful_counterpart(

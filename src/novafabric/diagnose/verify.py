@@ -159,6 +159,26 @@ def synthesize_intervention_payload(
     )
 
 
+def _unfit_for_a_verdict(meta: dict[str, Any]) -> str | None:
+    """Why the re-run of an intervention replay proves nothing either way, or ``None``."""
+    if meta.get("model_calls_live"):
+        return (
+            f"the re-execution made {meta['model_calls_live']} live model call(s), so its "
+            "outcome is not an effect of the substitution alone"
+        )
+    if meta.get("model_calls_refused"):
+        return (
+            f"{meta['model_calls_refused']} model call(s) with no recorded answer were "
+            "refused and not sent, so the re-execution did not run to a comparable outcome"
+        )
+    if meta.get("replay_observed") is not True:
+        return (
+            "the re-executed process was not observed by the replay dispatcher, so live "
+            "model calls cannot be ruled out"
+        )
+    return None
+
+
 def _verify_step(
     capsule_dir: Path,
     step: StepAttribution,
@@ -241,6 +261,16 @@ def _verify_step(
         return _inconclusive(
             "capsule has no re-executable command; the outcome flip is not "
             "measurable under mocked semantics",
+            intervention=intervention_meta,
+            counterfactual=counterfactual,
+            intervened=intervened,
+        )
+    # CONFIRMED and REFUTED both say what the workload did with replayed answers:
+    # neither holds when a model call was refused, sent live or not observed.
+    unfit = _unfit_for_a_verdict(result.intervention or {})
+    if unfit is not None:
+        return _inconclusive(
+            unfit,
             intervention=intervention_meta,
             counterfactual=counterfactual,
             intervened=intervened,

@@ -65,6 +65,7 @@ from novafabric.replay._errors import (
     ToolSurfaceNotServedError,
     UnknownReplayModeError,
 )
+from novafabric.replay._event_log_integrity import incomplete_divergence
 from novafabric.replay._fidelity import compute_fidelity, load_proof, recorded_file_signatures
 from novafabric.replay._fidelity import not_run as fidelity_not_run
 from novafabric.replay._flags import REPLAY_MODES, ReplayFlags
@@ -82,7 +83,13 @@ from novafabric.replay._hermetic import (
     server_env,
 )
 from novafabric.replay._launched_program import LaunchedProgram, launched_program_problem
-from novafabric.replay._policy import INSTALL_REQUIRED_ENV, TOOL_POLICY_ENV, PolicyEvaluator
+from novafabric.replay._policy import (
+    INSTALL_REQUIRED_ENV,
+    LIVE_MODEL_CALLS_ENV,
+    LIVE_MODEL_CALLS_REFUSE,
+    TOOL_POLICY_ENV,
+    PolicyEvaluator,
+)
 from novafabric.replay._reach import Reach
 from novafabric.replay._replay_capsule import (
     REPLAY_CAPSULE_FILE,
@@ -115,6 +122,7 @@ from novafabric.replay._servability import (
     refused_surfaces,
     system_of,
 )
+from novafabric.replay._unrecorded_model_call import UNRECORDED_MODEL_CALL
 
 #: Written as ``sitecustomize.py`` into the replayed process (ADR-0300). If the
 #: replayed interpreter cannot even import novafabric (e.g. a different venv),
@@ -144,7 +152,8 @@ _MOCK_HOOK_LOADER = textwrap.dedent(f"""\
                 except OSError:
                     pass
             if (_os.environ.get("NOVAFABRIC_REPLAY_DIVERGENCE_POLICY") != "warn"
-                    or _os.environ.get("{INSTALL_REQUIRED_ENV}") == "1"):
+                    or _os.environ.get("{INSTALL_REQUIRED_ENV}") == "1"
+                    or _os.environ.get("{LIVE_MODEL_CALLS_ENV}") == "{LIVE_MODEL_CALLS_REFUSE}"):
                 _os._exit({REPLAY_DISPATCHER_UNAVAILABLE_EXIT})
         else:
             _nf_install()
@@ -160,6 +169,38 @@ _MOCK_HOOK_LOADER = textwrap.dedent(f"""\
 
 #: Name of the stdlib-only observer's copy in the replay site directory.
 _CHILD_OBSERVER_MODULE = "_nf_child_observer"
+
+
+#: Most distinct refused or sent model requests an intervention result describes.
+MAX_LISTED_MODEL_CALL_MESSAGES = 20
+
+
+def _account_live_calls(
+    meta: dict[str, Any], events: list[dict[str, Any]]
+) -> dict[str, Any] | None:
+    """Record on an intervention what its re-run did about model calls, and return the
+    error of the first call it refused. ``replay_observed`` is true only for a complete
+    event log with the dispatcher installed: otherwise a zero count says nothing.
+    Under its ``warn`` policy only a refusal is reported with policy ``fail``."""
+    refused = [
+        e for e in events if e.get("event") == "divergence" and e.get("policy") == "fail"
+    ]
+    meta["model_calls_live"] = sum(e.get("event") == "model_live" for e in events)
+    meta["model_calls_refused"] = len(refused)
+    meta["replay_observed"] = (
+        any(e.get("event") == "installed" for e in events)
+        and incomplete_divergence(events) is None
+    )
+    reported = refused + [
+        e for e in events
+        if e.get("event") == "divergence" and e.get("kind") == UNRECORDED_MODEL_CALL
+    ]
+    meta["model_call_messages"] = list(
+        dict.fromkeys(str(e.get("message", "")) for e in reported)
+    )[:MAX_LISTED_MODEL_CALL_MESSAGES]
+    if not refused:
+        return None
+    return {"type": "ReplayDivergence", "message": str(refused[0].get("message", ""))}
 
 
 def write_replay_site(site_dir: Path) -> None:
@@ -637,6 +678,7 @@ class ReplayEngine:
             return result
 
         exit_code: int | None = None
+        refusal: dict[str, Any] | None = None
         not_reexecuted = not_reexecutable_reason(manifest)
         if not_reexecuted is None:
             plan = require_reexecution_plan(manifest, "intervention")
@@ -644,6 +686,9 @@ class ReplayEngine:
                 plan.command, mutated_model_calls, plan=plan
             )
             status = "success" if exit_code == 0 else "failure"
+            refusal = _account_live_calls(intervention_meta, self._replay_events)
+            if refusal is not None:  # even if the workload caught it and exited 0
+                status, run_error = "failure", refusal
         else:
             # No re-executable command (an empty command, an otel-import or a
             # framework-adapter `@framework:name` label): never spawn it --
@@ -1454,9 +1499,9 @@ class ReplayEngine:
         The second element is ``None`` for an ordinary exit (the code says it
         all) and a populated error for a timeout or a launch failure, where the
         exit code alone would misdescribe what happened. The dispatchers' event
-        log is discarded; ``_run_replay_subprocess`` returns it.
+        log is kept in ``_replay_events``.
         """
-        code, error, _events, _outputs = self._run_replay_subprocess(
+        code, error, self._replay_events, _outputs = self._run_replay_subprocess(
             command, model_calls, tool_calls, divergence_policy=divergence_policy,
             plan=plan,
         )
@@ -1534,6 +1579,7 @@ class ReplayEngine:
             env["NOVAFABRIC_REPLAY_DIVERGENCE_POLICY"] = divergence_policy
             env["NOVAFABRIC_REPLAY_MODE"] = "mocked"
             env.pop(REQUEST_CHANGES_ENV, None)
+            env.pop(LIVE_MODEL_CALLS_ENV, None)  # only this replay's flags decide
             # ADR-0319: every Python process of the replayed tree
             # reports in to the same event log; the one started here is `root`.
             env[OBSERVE_ENV] = str(events_path)
@@ -1548,6 +1594,10 @@ class ReplayEngine:
             # changes what is sent on purpose.
             if flags.mode == "mocked" and not flags.allow_request_changes:
                 env[REQUEST_CHANGES_ENV] = REQUEST_CHANGES_FAIL
+            # An intervention tolerates divergences, but sends a model request with no
+            # recorded answer only under --permissive (mocked: the policy decides).
+            if flags.mode == "intervention" and not flags.permissive:
+                env[LIVE_MODEL_CALLS_ENV] = LIVE_MODEL_CALLS_REFUSE
             if flags.mode == "mocked" and flags.refuse_undeclared:
                 env[REFUSE_UNDECLARED_ENV] = "1"
             else:  # an inherited value never switches the refusal on

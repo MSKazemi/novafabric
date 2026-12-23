@@ -138,7 +138,7 @@ The first two rows are the replay modes, the last three the capsule checks. With
 | Mode | Executes the command? | What it does | Maturity |
 |---|---|---|---|
 | `mocked` (default) | **Yes**, in a subprocess, with a 600 s timeout | Re-runs `capsule.yaml:command` (a capsule with no command to re-run is refused up front — see [which capsules each mode accepts](#which-capsules-each-mode-accepts)). A `sitecustomize.py` installs `replay/_dispatcher.py:MockModelDispatcher` (recorded responses for the supported model surfaces — sync or async, streamed or not — one queue per API surface) and `MockToolDispatcher` (recorded MCP `ClientSession.call_tool` results, and — experimental, ADR-0306 — results of functions declared with `record.tool`, both matched one-to-one). **Fail-closed** on divergence; `--permissive` only reports. Tools on other surfaces run live; the connections replay can observe are reported, not blocked — and in a strict replay an observed connection past loopback (IPv4/IPv6 `connect` on a Python socket) fails the replay (`unserved_network`, below). See [the mocked-replay contract](#the-mocked-replay-contract-adr-0300-adr-0304) and the [support matrix](#support-matrix). | works today (Python workloads, supported surfaces only) — the MCP, async/streamed and error serving shipped in v0.105.0 (error serving is experimental); see *Release scope* above |
-| `intervention` | **Yes**, under mocked semantics — not when the capsule has no command to re-run or a fatal check fails | Needs `--intervention-file spec.yaml`. Substitutes one recorded model or tool event as the `InterventionSpec` describes (`replay/_intervention.py`), re-runs everything downstream with the recorded model responses served on the supported surfaces. It runs permissively and does not rule out live calls: a model call on a surface replay does not intercept runs live, and the intervention result records neither a live-call count nor a network count (a substituted **model** response reaches the re-run; a substituted **tool** result does not — tools run live, and the result records `intervention.substitution_delivered_to_workload: false`), and writes a minimal counterfactual capsule (`capsule.yaml` with `replay_mode: intervention` and `replay_of_run_id`, plus the call streams), so you can `nova diff` it against the original. The checks, in `replay_result.yaml` and in that `capsule.yaml`, hold keyed digests of the compared values, not the values (see [What the result keeps of content](#what-the-result-keeps-of-content)); at capture level `forensic` or `air_gapped` the `detail` of each check states them, with the secret rules applied. The check itself is decided on the recorded values. The rest of `replay_result.yaml`, in every mode, is written with the secret rules that have a recognisable shape or key name applied (not the bare-hex and bare-alphanumeric ones), so a key in a file name or an error message is masked there; the file still holds tool names and error text. That capsule gets capture's secret scan, with its `redaction-proof.json`, so a secret in a substitution is masked in the files (the re-run workload is still given the value as written); if the scan fails, the capsule is not kept. | experimental (ADR-0086) |
+| `intervention` | **Yes**, under mocked semantics — not when the capsule has no command to re-run or a fatal check fails | Needs `--intervention-file spec.yaml`. Substitutes one recorded model or tool event as the `InterventionSpec` describes (`replay/_intervention.py`), re-runs everything downstream with the recorded model responses served on the supported surfaces. Changed requests and tool calls are not divergences here, but a model call with no recorded answer is refused and the intervention fails, so its outcome is never read from a live reply; `--permissive` sends it, and the checks then judge a run that reached a live model. The result records `model_calls_live`, `model_calls_refused`, `replay_observed` and the messages, and `nova diagnose` reads any of those as inconclusive. [What is not detected](#the-mocked-replay-contract-adr-0300-adr-0304) applies (a substituted **model** response reaches the re-run; a substituted **tool** result does not — tools run live, and the result records `intervention.substitution_delivered_to_workload: false`), and writes a minimal counterfactual capsule (`capsule.yaml` with `replay_mode: intervention` and `replay_of_run_id`, plus the call streams), so you can `nova diff` it against the original. The checks, in `replay_result.yaml` and in that `capsule.yaml`, hold keyed digests of the compared values, not the values (see [What the result keeps of content](#what-the-result-keeps-of-content)); at capture level `forensic` or `air_gapped` the `detail` of each check states them, with the secret rules applied. The check itself is decided on the recorded values. The rest of `replay_result.yaml`, in every mode, is written with the secret rules that have a recognisable shape or key name applied (not the bare-hex and bare-alphanumeric ones), so a key in a file name or an error message is masked there; the file still holds tool names and error text. That capsule gets capture's secret scan, with its `redaction-proof.json`, so a secret in a substitution is masked in the files (the re-run workload is still given the value as written); if the scan fails, the capsule is not kept. | experimental (ADR-0086) |
 | `forensic` | No | Read-only inspection. Reports call counts, environment warnings and schema drift. | works today |
 | `semantic` | No | Scores how similar the recorded model responses within the capsule are to one another: the mean pairwise `difflib.SequenceMatcher` ratio, from 0.0 to 1.0. This is a **text** similarity, not a judgment of meaning, and no live model is called. | works today |
 | `exact` | No | An **eligibility check** for byte-exact replay. It requires a command to re-run, `env.lock` mode `deterministic` and a `gen_ai.request.seed` on every model call, and refuses if there is any tool-schema drift. Reports `exact_eligible` and `exact_reasons`. | works today |
@@ -514,38 +514,53 @@ consuming it (`FormData`, a file, an iterator). `ClientSession.ws_connect` is no
 served. Capsules recorded earlier, or without the opt-in, hold no `aiohttp` responses:
 re-capture with it to replay them.
 
-**A model call the capture never recorded** (**experimental**). A request no seam claims
-reaches the workload's transport unchanged. When it is a `POST` to a `host:port` the
-capsule recorded a model call to (the records' `endpoint`), or to a host the URL registry
-classifies as a provider the capsule recorded calls for (the Anthropic hook records no
-`endpoint`, so `api.anthropic.com` is known only this way), not a metadata request and not
-already counted above the seam, replay counts it in `model_calls_live` (named in the replay
-capsule with the surface `HTTP request to a recorded model host`), so the `live_calls` check
-fails and the verdict is never `faithful`. A strict replay also records the divergence
-`unrecorded_model_call` and fails; `--permissive` counts it only. The request is not
-refused, as an `unserved_network` attempt is not, so the workload runs as it would. This
-closes a gap where a workload made every recorded call, then one more to the same host
-through an `httpx.MockTransport` or a loopback server — no socket past loopback, outcome
-unchanged — and the replay read `success` and `faithful`. A missing call is unchanged:
-`model_calls_unconsumed`. An extra call through the SDK method was already refused
-(`model_queue_exhausted`). Hosts are compared exactly, as `host:port` with case, a trailing
-dot and punycode normalised; a registry entry must be the request's host, never a substring of
-the URL, so a look-alike host (`api.anthropic.com.proxy.example`) or a host in the query string
-does not count. The rule is per host, not per path: any `POST` to such a host counts (an
-Ollama `/api/pull` or an OpenAI `/v1/files` upload too), except metadata and control-plane
-requests (Ollama `/api/tags`, `/api/show`, `/api/version`, `/api/ps`; the Bedrock control
-plane). A user URL-registry entry is used as a host only: a `substring` entry with a path
-(`proxy.example/openai`) or a leading dot (`.example.com`) names no host here, so a request
-it alone classifies is not counted. Limits:
+**A model call with no recorded answer is not sent** (**experimental**). A strict `mocked`
+replay, with or without `--require-faithful`, `--refuse-undeclared` or
+`--allow-request-changes`, and an `intervention` replay refuse such a call before it leaves
+the process, and fail; `--permissive` sends it, prints it and records it. On the served
+surfaces that is the existing refusal (`model_queue_exhausted`, `wire_request_mismatch`,
+`unsupported_surface`). Below them, a request no seam claims is judged at the last Python
+method before the network — `httpx`/`httpx2` transports, `aiohttp`
+`ClientSession._request`, `urllib3` `HTTPConnectionPool.urlopen` (which `requests` sends
+through). A `POST` there is the divergence `unrecorded_model_call`, is refused
+(`ReplayUnrecordedModelCallError`, naming host and matched path suffix only) and, under
+`--permissive`, is counted in `model_calls_live` and listed in the replay capsule, when
+either holds:
 
-- counted: requests to a host named by a recorded call, or to a host of a provider the
-  capsule recorded;
-- not counted: an Anthropic client with a custom `base_url` or a loopback host the capsule
-  did not record, clients other than `httpx` and `aiohttp` (`requests`, `urllib3`), `GET`
-  requests, and a redirect from an unrecorded first hop (each hop is judged on its own; the
-  hop to a recorded host is counted);
-- an in-process stand-in that answers below the SDK method replay replaced cannot be seen: it
-  reaches no transport at all.
+- its path ends in `/chat/completions`, `/completions`, `/responses`, `/embeddings`,
+  `/messages`, `:generateContent` or `:streamGenerateContent` (case, percent-encoding and a
+  trailing slash do not matter), on **any** host: loopback, a proxy, a base URL the URL
+  registry does not list;
+- it goes to a `host:port` the capsule recorded a model call to (the records' `endpoint`),
+  or to a host the URL registry classifies as a provider the capsule recorded calls for (the
+  Anthropic hook records no `endpoint`, so `api.anthropic.com` is known only this way), on any
+  path except metadata and control-plane requests (Ollama `/api/tags`, `/api/show`,
+  `/api/version`, `/api/ps`; the Bedrock control plane).
+
+Before this the request ran, and one to a host the engine did not know read `success`. The
+first rule is a fail-closed choice: a `POST` to such a path that runs no model (an
+application's own `/messages` route, an `httpx.MockTransport`, a `TestClient`) is refused as
+well, and `--permissive` is the way to send it. Hosts are compared exactly, as `host:port`
+with case, a trailing dot and punycode normalised; a registry entry must be the request's
+host, never a substring of the URL, so a look-alike host (`api.anthropic.com.proxy.example`)
+or a host in the query string does not count. A user URL-registry entry is used as a host
+only: a `substring` entry with a path (`proxy.example/openai`) or a leading dot
+(`.example.com`) names no host here. A missing call is unchanged:
+`model_calls_unconsumed`.
+
+**What is not detected**, and still leaves the process:
+
+- a `POST` to any other path on a host the capsule recorded no call to (Ollama `/api/chat`,
+  `/api/generate`, `/api/embed`; Bedrock `invoke` and `converse`; Cohere `/v2/chat`; rerank
+  and image endpoints);
+- `GET` requests and WebSockets;
+- `urllib.request`, `http.client`, `urllib3`'s `HTTPConnection.request` without a pool,
+  `pycurl`, `grpcio` and other native transports;
+- programs that are not Python, and child processes started without the replay's environment
+  or with `python -S` / `-I`;
+- an `aiohttp` redirect, followed below the patched method;
+- an in-process stand-in that answers below the SDK method replay replaced: it reaches no
+  transport at all.
 
 **An incomplete event log** (**experimental**). Replay scores a run from the event log the
 replayed process writes, and a write never raises into the workload. Each line carries its
@@ -815,6 +830,7 @@ that diverged, instead of fabricating a reply or reaching the network (except
 | `model_queue_exhausted` | more calls to an API surface than were recorded (`provider`, `surface`, `call_index`, `recorded_queue_length` reported) |
 | `provider_mismatch` | the same, while another surface's recordings are unconsumed (e.g. a Chat Completions recording, replayed through the Responses API) |
 | `order_mismatch` | a call reaches a different API surface than the recording did at that position (`surface`, `expected_surface`) |
+| `unrecorded_model_call` | a model request the capsule holds no answer for ([which requests](#the-mocked-replay-contract-adr-0300-adr-0304)); strict replay refuses it and nothing reaches the network, `--permissive` sends it, prints it and counts it |
 | `wire_request_mismatch` | a request to a registry model host differs from the generic-wire record at the head of its queue: another method, `gen_ai.system`, path or canonical query/body (ADR-0324; names method, system and path, never the request text); strict replay refuses it and nothing reaches the network, `--permissive` runs it live and counts it |
 | `adapter_run_count_mismatch` | an adapter capsule's re-run made more or fewer adapter runs than the capsule recorded (`replay_contract.adapter_runs_expected` / `adapter_runs_observed`) |
 | `unsupported_surface` | `chat.completions.parse`, `responses.parse`, legacy completions, Anthropic `beta.messages`, `messages.stream()` when the capsule recorded no `messages.stream()` call, `with_raw_response` / `with_streaming_response` |
@@ -850,7 +866,8 @@ always `unknown`, so it needs `--allow-unknown-mutation`. The class a capsule
 records is never used to permit anything. *(Changed in v0.105.0, ADR-0306 Q3:
 before, `--permissive` alone ran every unmatched MCP call live.)* `intervention`
 always uses `warn` and installs no tool dispatcher, because a counterfactual is
-expected to diverge.
+expected to diverge; a model call with no recorded answer is still refused there
+unless `--permissive`.
 
 **Tool-result echo check** (ADR-0306 D10, slice 4 — **experimental**,
 since v0.106.0). A function the workload runs for the model without declaring it is
@@ -921,7 +938,7 @@ used to permit anything.
 | `replay_contract.network_observation_coverage` / `child_processes_network_observed` / `child_processes_unobserved` | whether the processes of the tree reported in (ADR-0319, works today, new in v0.109.0). This is process coverage, not connection coverage: it never says that every connection was seen. `child_processes_network_observed` children reported their own connections; `child_processes_unobserved` (= spawned − observed) did not -- non-Python programs (`bash`, `curl`, `ssh`, `git`), Python started with `-I`/`-E`, or a child started through `os.posix_spawn`/`os.execve` with an explicit environment. `network_observation_coverage` is `complete` when no started child is unobserved (the capsule's own command, when it is not Python, is not counted among them), `partial` when one is (then `network_connections_live` is a **lower bound** and `nova replay` says so), `none` when no observer was installed. An unobserved child makes the fidelity verdict `diverged` (`live_calls`); an observed one does not by itself. `network_observation_coverage` is also `partial` when an observed process **loaded** a native transport -- see `network_observation_gaps` below |
 | `replay_contract.network_observation_gaps` | **experimental**, additive, absent when empty. The native transports (`grpc` = `grpcio`, `uvloop`, `curl_cffi`, `primp`, `pycurl`, `pyreqwest`, `rnet`, `smithy_http.aio.crt`) an observed process loaded, and `unix_socket` when it made an AF_UNIX connection or sent a datagram to an AF_UNIX address (a local proxy can forward to a provider; the connection is not an IP destination, so it is named, not counted). They are not seen by the connect observer, so `network_connections_live` is a lower bound for that run. *Loaded*, not proven used: the observer sees the import (or the module already in `sys.modules`, or one present at interpreter exit), never a connection, and a process that leaves through `os._exit` before importing it is not seen. `nova replay` prints the gap next to the fidelity verdict. `--hermetic` blocks native transports too, because the sandbox is kernel-level (works today, tested with a loopback oracle on both the `bwrap` and Landlock backends). NovaFabric's own capture, OTel exporter and client modules load none of these transports, so a gap names the workload's own transport, never ours (works today, tested). **Reported (works today):** the fidelity verdict and `model_calls_live` are unchanged by it, so the run can read `faithful`; `nova replay --require-faithful` exits 4 for such a run, with the reason printed (**experimental**, as for any `partial` coverage; no new flag and no new verdict value) |
 | `replay_contract.child_processes_spawned` / `child_processes_argv0` | processes the replayed Python process started (ADR-0319, `replay/_process_observer.py:ProcessObserver`, a CPython audit hook on `subprocess.Popen`, `os.system`, `os.posix_spawn`, `os.fork`/`os.forkpty` and `os.exec`), with the distinct program basenames (first 10; never arguments or environment). Their file activity is **not observed**; their network activity is observed when they report in (row below), and `nova replay` warns about those that did not. Report-only: never a divergence. `child_processes_observed: false` means the hook was not installed (e.g. a non-Python command); `child_processes_capped: true` marks a lower bound after 10,000. A process started from C code that bypasses these calls is not seen. A started system `uname` that meets the probe rule (below, under what `faithful` covers) is counted in the optional `child_processes_read_only_probes` instead of here |
-| `intervention` | for `--mode intervention`: the spec, `matched_event_index`, the check outcomes, `downstream_reexecuted` (and `downstream_not_reexecuted_reason`), and `substitution_delivered_to_workload` with a `substitution_note` when it is `false` |
+| `intervention` | for `--mode intervention`: the spec, `matched_event_index`, the check outcomes, `downstream_reexecuted` (and `downstream_not_reexecuted_reason`), and `substitution_delivered_to_workload` with a `substitution_note` when it is `false`; **experimental**, when the command was re-run: `model_calls_live`, `model_calls_refused`, `replay_observed` (the dispatcher reported in) and `model_call_messages` (first 20) |
 | `fidelity` | `mocked` only, **experimental** (ADR-0321): outcome equivalence with the recorded run — `verdict` (`faithful`, `diverged`, `failed`, `not_compared`), the optional `recorded_call_substitution_exercised` (see [below](#fidelity-verdict-adr-0321-experimental)), `normalization` (the volatile-token rule set the normalised checks used: `volatile-ids/1`; `none` when nothing was compared), and one `{name, equal, recorded, replayed, note?, normalizer?, differences?, advisory?}` per check; see [Fidelity verdict](#fidelity-verdict-adr-0321-experimental) |
 | `replay_capsule_ref` | `mocked` only (ADR-0321): `capsule.yaml`, the replay capsule beside the result, for `nova diff` |
 | `capsule_seal` | every mode, **experimental** (ADR-0332): `{state, reason?}` — see [The seal check](#the-seal-check-experimental) |

@@ -1547,7 +1547,7 @@ Options:
 - `--allow-unknown-mutation` — rung for tools with `unknown` mutation class (implies every lower rung). **Every MCP call counts as `unknown`**, whatever class the capsule recorded, so this is the rung MCP calls need
 - **Policy gate.** Any of the three write-permitting rungs (`--allow-mutating`, `--allow-external-side-effects`, `--allow-unknown-mutation`), alone or combined, triggers the audited `replay_mutating` policy check before the replay starts, in every mode and with `--dry-run`. A deny, or a policy-engine error, refuses the replay before anything runs. `--allow-readonly` and no flag are not gated. *Since v0.106.0:* up to v0.105.0 only `--allow-mutating` triggered the check.
 - The four rungs drive the `--dry-run` report. In a `mocked` replay they gate the intercepted tool surfaces (MCP `call_tool`, `record.tool`, Google ADK tools through the tool plugin, and OpenAI Agents function tools and LangChain tools through their `wrap_tools`) in two places only — ADR-0306, experimental: under `--permissive` an unmatched call runs live only if its class is permitted (`none` always is; a `record.tool` call uses its declared class, an ADK tool the class `make_tool_plugin` declares, an Agents SDK or LangChain tool the class its `wrap_tools` declares, a LangChain or Agents SDK tool not passed through `wrap_tools` `unknown`), and a `replay.yaml` `allow: true` override re-executes a tool only if its class is permitted. They never stop a tool replay does not intercept.
-- `--permissive` — `mocked` mode only (ADR-0300): do **not** fail on divergence. A model call with no recorded response gets an empty reply with a warning (the pre-ADR-0300 behaviour), unsupported model surfaces run **live**, an unmatched MCP, `record.tool`, ADK, Agents SDK or LangChain tool call runs live only if a ladder flag permits its mutation class — `--allow-unknown-mutation` for MCP, the declared class for `record.tool`, ADK, Agents SDK and LangChain tools — and never when `replay.yaml` says `allow: false` (otherwise it is refused and counted in `replay_contract.tool_calls_refused`), and unconsumed recordings are only reported. *Changed in v0.105.0 (ADR-0306 Q3):* `--permissive` alone used to run every unmatched MCP call live. Every divergence is still recorded in `replay_result.yaml` (`divergence_reason`, `replay_contract.divergences`) and `--permissive` is listed in `policy_flags_used`. Exit 1 with any other mode.
+- `--permissive` — `mocked` and `intervention` (ADR-0300): do **not** fail on divergence, and **send** a model call that has no recorded answer instead of refusing it (each one is printed and counted). On a served SDK surface whose recordings are exhausted it gets an empty reply with a warning (the pre-ADR-0300 behaviour), unsupported model surfaces run **live**, an unmatched MCP, `record.tool`, ADK, Agents SDK or LangChain tool call runs live only if a ladder flag permits its mutation class — `--allow-unknown-mutation` for MCP, the declared class for `record.tool`, ADK, Agents SDK and LangChain tools — and never when `replay.yaml` says `allow: false` (otherwise it is refused and counted in `replay_contract.tool_calls_refused`), and unconsumed recordings are only reported. *Changed in v0.105.0 (ADR-0306 Q3):* `--permissive` alone used to run every unmatched MCP call live. Every divergence is still recorded in `replay_result.yaml` (`divergence_reason`, `replay_contract.divergences`) and `--permissive` is listed in `policy_flags_used`. Exit 1 with any other mode than `mocked` and `intervention`; in `intervention`, which gates no tool, it only lets model calls be sent.
 - `--refuse-undeclared` — `mocked` mode only, **experimental**, opt-in: a recorded model reply that asks for a function the capsule holds no result for is refused before the reply is served, so that function never runs. The replay ends `status: aborted` with `error.type: UndeclaredToolRefused` (exit `2`), naming the call. It covers the OpenAI Chat Completions, OpenAI Responses and Anthropic Messages SDKs. Default off: such a function runs live, as before. It permits no tool and is listed in `policy_flags_used`. Exit 1 with any other mode. See [undeclared functions](architecture/replay-modes.md#undeclared-functions-experimental).
 - `--allow-request-changes` — `mocked` mode only, **experimental**: a replayed model request whose model or messages differ from the recorded one is only reported (advisory `model_request_content` check and a `warning:` line). Without it such a request is the divergence `model_request_mismatch`: the recorded response is served, and the replay ends `status: failure` (exit `1`, verdict `diverged`). Messages that differ only in text written like a date or a time of day are noted (`request changed: time values only`), not failed — a heuristic. Use it when you changed a prompt or model on purpose. It permits no tool and is listed in `policy_flags_used`. Exit 1 with any other mode. See [changed model requests](architecture/replay-modes.md#changed-model-requests-experimental).
 - `--require-faithful` — `mocked` mode only, **experimental** (ADR-0321): exit `4` unless the replay's `fidelity.verdict` is `faithful` and `replay_contract.network_observation_coverage` is not `partial` (the verdict means: it replays the recorded exit code, stdout — RFC 4122 UUIDs masked —, every file effect of the recorded run and the call sequence, with no divergence and no live call that replay can observe, in a launched Python process replay observed, with something beyond the exit code compared — see [what `faithful` covers](architecture/replay-modes.md#what-faithful-covers-the-supported-scope); raw stdout and stderr bytes are advisory; anything required that was not compared, such as a file a served tool wrote or a capsule with no file-effects record, is `not_compared`), and exit `0` when it is — also for a faithful replay of a run that failed at capture. A `partial` coverage (a child that could not report in, or a loaded native transport such as `grpc` or `uvloop`) exits `4` even under a `faithful` verdict, with the reason printed, because the live-call count is then a lower bound; this gate is opt-in and the verdict value is unchanged. It replaces the replay's own exit code; a replay refused before it ran keeps its refusal code. Exit 1 with any other mode.
@@ -1571,7 +1571,7 @@ Options:
 | `mocked` | Yes (Python workloads) | From the capsule: OpenAI `chat.completions` and Responses API, Anthropic `messages` — sync or async, streamed or not. Experimental: Ollama `/api/chat` and `/api/generate`; AWS Bedrock `Converse` / `ConverseStream`; a call sent through `httpx` or `requests` to a model host in the URL registry, from its recorded response bytes (for example Hugging Face Inference, Google Gemini, Google Vertex AI, Mistral, raw HTTP to OpenAI or Anthropic, and OpenAI-compatible local servers added with a registry override). Experimental: the Anthropic `messages.stream()` helper, from a capsule that recorded its calls (an older capsule: refused). `parse`, legacy completions, `with_raw_response`: refused (live with `--permissive`). A capsule recording a model call none of these serves (its response was not recorded): refused before spawning (`ModelSurfaceNotServable`; live and reported with `--permissive`) | MCP `ClientSession.call_tool`: from the capsule, unmatched calls refused (live with `--permissive` only with `--allow-unknown-mutation`). Functions declared with `novafabric.capture.record.tool` (experimental, ADR-0306): from the capsule before the body runs, unmatched or unservable calls refused (live with `--permissive` only if an `--allow-*` flag permits the declared mutation class). Every other tool: **live** | Replay result with served/unmatched counters and any divergence |
 | `semantic` | No | No | No | Similarity score (0–1.0) across model call responses |
 | `exact` | No | No | No | Eligibility check: deterministic env + seeded calls |
-| `intervention` | Yes | Substituted + recorded (warn on divergence) | **Live** (no tool dispatcher) | Counterfactual capsule marked `replay_mode: intervention` (experimental, ADR-0086) |
+| `intervention` | Yes | Substituted + recorded; an unanswered model call is refused (sent with `--permissive`) | **Live** (no tool dispatcher) | Counterfactual capsule marked `replay_mode: intervention` (experimental, ADR-0086) |
 
 `mocked` is **fail-closed** (ADR-0300): an extra model call, a provider or order
 mismatch, an unsupported model surface, an unmatched MCP or `record.tool` call, a
@@ -1717,30 +1717,45 @@ answer for. A strict replay refuses it before any connection is opened: the dive
 in `replay_contract.side_requests_unserved` (informational, status unchanged). See
 [Hugging Face](integrations/huggingface.md).
 
-**A model call the capture never recorded** (experimental). A `POST` sent through an `httpx`/`httpx2`
-client to a `host:port` the capsule recorded a model call to, or to a host the URL registry classifies
-as a provider the capsule recorded calls for (`api.anthropic.com` for a capsule of Anthropic calls,
-whose records name no endpoint), which no seam served from the capsule
-(for example one more request below the SDK after every recorded call was served), is counted in
-`replay_contract.model_calls_live`, so the fidelity verdict is never `faithful` and
-`--require-faithful` exits `4`. In a strict replay it is also the divergence `unrecorded_model_call`
-and the replay fails; `--permissive` counts it only. The request still runs: the check does not
-change what the workload sees. Hosts are compared exactly (`host:port`, case, a trailing dot and
-punycode normalised), never as a substring of the URL. The rule is per host, not per path: any `POST`
-to such a host counts (an Ollama `/api/pull` or an OpenAI `/v1/files` upload too), except metadata and
-control-plane requests (Ollama `/api/tags`, `/api/show`, `/api/version`, `/api/ps`; the Bedrock control
-plane). Limits:
+**A model call with no recorded answer is not sent** (experimental). A `mocked` replay (with or
+without `--require-faithful`, `--refuse-undeclared` or `--allow-request-changes`) and an
+`intervention` replay refuse it before it leaves the process: the workload gets an exception, the
+divergence `unrecorded_model_call` (or `wire_request_mismatch`, `unsupported_surface`,
+`model_queue_exhausted`) is recorded, and the replay fails. `--permissive` sends it, prints it
+(`✗ sent live (--permissive): N model call(s)`), lists the divergence and counts it in
+`replay_contract.model_calls_live`, so the run is never `faithful`.
 
-- counted: requests to a host named by a recorded call, or to a host of a provider the capsule
-  recorded;
-- not counted: an Anthropic client with a custom `base_url` or a loopback host the capsule did not
-  record (its recorded calls name no host; a non-loopback request is still `unserved_network`),
-  clients other than `httpx` and `aiohttp` (`requests`, `urllib3`), `GET` requests, and a redirect from
-  an unrecorded first hop (each hop is judged on its own; the hop to a recorded host is counted);
-- an in-process stand-in that answers below the SDK method replay replaced cannot be seen: it
-  reaches no transport at all.
+Besides the served model surfaces, this covers a `POST` that replay does not serve, sent through
+`httpx`/`httpx2`, `aiohttp`, or `urllib3` (which carries `requests`), when:
 
-Before this, such a replay read `status: success`, `model_calls_live: 0` and `faithful`.
+- its path ends in `/chat/completions`, `/completions`, `/responses`, `/embeddings`, `/messages`,
+  `:generateContent` or `:streamGenerateContent`, on **any** host, loopback and through
+  `HTTP_PROXY` included; or
+- it goes to a `host:port` the capsule recorded a model call to, or to a host the URL registry
+  classifies as a provider the capsule recorded calls for, on any path except metadata and
+  control-plane requests (Ollama `/api/tags`, `/api/show`, `/api/version`, `/api/ps`; the Bedrock
+  control plane).
+
+The path alone decides the first rule, so a `POST` to such a path that runs no model (an
+application's own `/messages` endpoint, or a call into an `httpx.MockTransport` or a
+`TestClient`) is refused too; `--permissive` sends it.
+
+**What is not detected** — these still leave the process:
+
+- a `POST` to any other path on a host the capsule recorded no call to (for example Ollama
+  `/api/chat`, a Bedrock `invoke`, Cohere `/v2/chat`);
+- `GET` requests and WebSockets;
+- clients other than those above: `urllib.request`, `http.client`, `urllib3`'s
+  `HTTPConnection.request` without a pool, `pycurl`, `grpcio` and other native transports;
+- programs that are not Python, and child processes started without the replay's environment or
+  with `python -S` / `-I`;
+- an `aiohttp` redirect (it is followed below the patched method);
+- an in-process stand-in that answers below the SDK method replay replaced: it reaches no
+  transport at all.
+
+In a strict replay, one of these that reaches a destination past loopback is still seen as a
+network connection and fails the run afterwards (`unserved_network`); to loopback it is only
+counted. An `intervention` replay reports neither. `--hermetic` blocks at the kernel instead.
 
 **An incomplete replay event log** (experimental). The replayed process writes what replay did to an
 event log, and never lets a failed write reach the workload. Each line now carries its writer and a
@@ -10977,7 +10992,7 @@ failed).
 | `NOVAFABRIC_REPLAY_EVENTS_PATH` | — | JSON-lines event log the replay dispatchers append to (served, refused, divergences); read back by the engine for the replay result. Set automatically. |
 | `NOVAFABRIC_REPLAY_OBSERVE_EVENTS_PATH`, `NOVAFABRIC_REPLAY_OBSERVER_ROLE` | — | Given to a Python child process of a mocked replay whose environment dropped the replay's variables (an MCP stdio server): where its observe-only bootstrap reports its connections, child processes and file writes, and its role. It serves nothing. Set automatically; **experimental** (ADR-0319). |
 | `NOVAFABRIC_CAPTURE_OBSERVE_CAPSULE_DIR`, `NOVAFABRIC_CAPTURE_SITE_DIR` | — | Given by `nova capture` (local runner) to a Python child process whose environment dropped the capture's variables: the capsule its observe-only bootstrap hands its file writes to (for `file-effects.json`), and the bootstrap's site directory. It records no model or tool calls and no network events. Set automatically; **experimental** (ADR-0321 amendment). |
-| `NOVAFABRIC_REPLAY_DIVERGENCE_POLICY` | `fail` | `fail` (raise and fail the replay on divergence) or `warn` (`--permissive`; intervention mode). Set automatically by `nova replay`. |
+| `NOVAFABRIC_REPLAY_DIVERGENCE_POLICY` | `fail` | `fail` (raise and fail the replay on divergence) or `warn` (`--permissive`; intervention mode, which still refuses a model call with no recorded answer unless `--permissive`). Set automatically by `nova replay`. |
 | `NOVAFABRIC_EVIDENCE_DIR` | `$NOVAFABRIC_HOME/evidence` | Override directory for compliance evidence bundles (cap-001/002/004/005). Used by `nova assure` and serve endpoints. A bundle is not written to it when it is inside a sealed capsule. |
 | `NOVAFABRIC_TOOL_PERMISSION_DB_PATH` | — | SQLite path for the tool-permission policy DB. Defaults to in-memory when unset (permissions are not persisted across restarts). |
 | `NOVAFABRIC_GAIA_OCI_IMAGE` | — | OCI image reference for the GAIA eval container. **Required to run the suite, no default:** NovaFabric publishes no eval image, so set this to an image you built or host. Unset, the run fails before Docker starts and names this variable (ADR-0308). |
