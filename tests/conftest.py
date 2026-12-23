@@ -180,6 +180,11 @@ def pytest_configure(config: pytest.Config) -> None:
     )
     config.addinivalue_line(
         "markers",
+        "bwrap_e2e: runs a real bubblewrap sandbox. CI's integration job runs these "
+        "as root and fails on a skip.",
+    )
+    config.addinivalue_line(
+        "markers",
         "container: needs a live Docker daemon (testcontainers, or the docker "
         "CLI). Applied automatically to any test whose fixture closure includes "
         "a container fixture; deselect with -m 'not container' (what `make "

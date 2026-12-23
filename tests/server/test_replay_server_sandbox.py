@@ -6,7 +6,8 @@ keeps the host read-only; where it cannot start the replay is refused, never run
 unisolated. With the switch off nothing here changes.
 
 Two kinds of test, and the difference matters. ``needs_bwrap`` tests check the isolation
-itself and are **skipped where bubblewrap cannot start** (the test VMs among them).
+itself and are **skipped where bubblewrap cannot start** (the test VMs among them);
+CI's ``integration`` job runs them as root, where a skip fails.
 The others use a stand-in that confines nothing and check the server's wiring.
 """
 
@@ -125,9 +126,13 @@ def _bwrap_unavailable() -> str | None:
 
 
 _NO_BWRAP = _bwrap_unavailable()
-needs_bwrap = pytest.mark.skipif(
+_skip_without_bwrap = pytest.mark.skipif(
     _NO_BWRAP is not None, reason=f"bubblewrap cannot start here ({_NO_BWRAP})"
 )
+
+
+def needs_bwrap(test: Any) -> Any:
+    return pytest.mark.bwrap_e2e(_skip_without_bwrap(test))
 
 
 @pytest.fixture

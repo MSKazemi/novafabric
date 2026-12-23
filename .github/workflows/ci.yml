@@ -962,6 +962,19 @@ jobs:
             -p no:cacheprovider --junitxml="$RUNNER_TEMP/hermetic.xml"
           python3 scripts/ci_test_report.py require-ran "$RUNNER_TEMP/hermetic.xml"
 
+      - name: Other bwrap end-to-end tests (a skip fails)
+        # The sandbox tests outside test_hermetic_replay.py, which also skip on the
+        # `unit` runners. Root for the same reason as above.
+        run: |
+          sudo env "PATH=$PATH" PYTHONDONTWRITEBYTECODE=1 \
+            .venv/bin/python -m pytest -m bwrap_e2e -v -rs -p no:cacheprovider \
+            tests/masking/test_project_maskers.py \
+            tests/replay/test_native_transport_gap.py \
+            tests/replay/test_replay_result_no_follow.py \
+            tests/server/test_replay_server_sandbox.py \
+            --junitxml="$RUNNER_TEMP/bwrap-e2e.xml"
+          python3 scripts/ci_test_report.py require-ran "$RUNNER_TEMP/bwrap-e2e.xml"
+
   # --------------------------------------------------------------------------
   # TypeScript SDK (packages/nova-sdk-ts, ADR-0194). Here, not in a path-filtered
   # workflow of its own, so that ci-ok waits for it: src/types.gen.ts is generated

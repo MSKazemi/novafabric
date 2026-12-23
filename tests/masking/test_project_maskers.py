@@ -1076,7 +1076,7 @@ def _unavailable(backend: str) -> str | None:
     return None
 
 
-@pytest.fixture(params=["landlock", "bwrap"])
+@pytest.fixture(params=["landlock", pytest.param("bwrap", marks=pytest.mark.bwrap_e2e)])
 def backend(request: pytest.FixtureRequest) -> str:
     reason = _unavailable(request.param)
     if reason:
