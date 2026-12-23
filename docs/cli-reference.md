@@ -12462,7 +12462,11 @@ model-call record as an additive, optional `nova.usage` block — `cached_tokens
 `audio_input_tokens`/`audio_output_tokens`, `image_input_tokens`/`image_output_tokens`,
 `total_tokens`, plus an open `extra` map for provider usage types NovaFabric does
 not yet name. Values are copied verbatim from the provider payload (never
-re-tokenized locally); an absent field means *not reported*, never zero. At
+re-tokenized locally); an absent field means *not reported*, never zero. The
+older `gen_ai.usage.input_tokens` and `gen_ai.usage.output_tokens` fields differ:
+a captured call's record always holds them, so they read 0 when the provider sent
+nothing, while `nova.usage` omits the count. The Ollama and Bedrock hooks write no
+`nova.usage`, so on their records a 0 does not show whether a count was sent. At
 capsule finalize the per-type sums are rolled up into an optional `usage_totals`
 block in `capsule.yaml` — all offline, no server required. A `model-calls.jsonl`
 line that is not valid JSON, or a count that is negative, not an integer or past the
