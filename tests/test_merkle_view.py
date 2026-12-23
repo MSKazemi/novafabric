@@ -9,6 +9,8 @@ root byte-for-byte; this projection never reimplements the hashing.
 """
 from __future__ import annotations
 
+import pytest
+
 from novafabric.trust.merkle_view import (
     NodeType,
     ProofNode,
@@ -86,6 +88,11 @@ def test_empty_tree_has_no_nodes():
     tree = build_proof_tree([])
     assert tree.nodes == []
     assert tree.computed_root is None
+
+
+def test_sealed_root_without_leaves_is_refused():
+    with pytest.raises(ValueError, match="no leaf hashes"):
+        build_proof_tree([], sealed_root="ff" * 32)
 
 
 def test_proofnode_never_carries_a_value():
