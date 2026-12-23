@@ -102,6 +102,18 @@ class TestInferLoggingEventTypes:
         types = infer_logging_event_types(meta, d)
         assert "output_record" not in types
 
+    @pytest.mark.parametrize(
+        "body", [b"not json\n", b"\x00\xff\n", b"[1]\n", b'{"model": "m']
+    )
+    def test_no_output_record_for_unparseable_model_calls(
+        self, tmp_path: Path, body: bytes
+    ) -> None:
+        d = _make_capsule(tmp_path, "run-008", "2024-01-01T00:00:00Z")
+        (d / "model-calls.jsonl").write_bytes(body)
+        assert "output_record" not in infer_logging_event_types({}, d)
+        (d / "model-calls.jsonl").write_bytes(body + b'\n{"model": "m"}\n')
+        assert "output_record" in infer_logging_event_types({}, d)
+
     def test_human_review_event_detected(self, tmp_path: Path) -> None:
         d = _make_capsule(tmp_path, "run-004", "2024-01-01T00:00:00Z")
         (d / "tool-calls.jsonl").write_text(

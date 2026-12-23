@@ -37,6 +37,7 @@ backing state.
 from __future__ import annotations
 
 import json
+import re
 from typing import Literal
 
 from novafabric.safetycase.models import (
@@ -139,6 +140,26 @@ def _contest_text(claim: Claim) -> str | None:
     return reason or None
 
 
+# Case text (statements, reasons, ids, paths) comes from a file anyone may have written.
+_HTML_OPENER = re.compile(r"<(?=[A-Za-z/!?])")
+#: What makes a line a heading, quote, row, list item, rule or fence when it starts one.
+_BLOCK_OPENER = re.compile(r"^(?=#|>|\||=|```|~~~|___|[-+*](?:\s|[-*]|$))")
+_ORDERED_OPENER = re.compile(r"^(\d+)(?=[.)](?:\s|$))")
+
+
+def _document(lines: list[str]) -> str:
+    """Join *lines*, holding each to one line so case text cannot add Markdown of its own."""
+    return "\n".join(
+        _HTML_OPENER.sub("&lt;", " ".join(line.splitlines())) for line in lines
+    )
+
+
+def _paragraph(text: str) -> str:
+    """*text* where it starts a line of its own: it must stay a paragraph."""
+    flat = " ".join(text.splitlines()).strip()
+    return _ORDERED_OPENER.sub(r"\1\\", _BLOCK_OPENER.sub(r"\\", flat))
+
+
 # --- json --------------------------------------------------------------------
 
 
@@ -169,7 +190,7 @@ def _render_markdown(case: SafetyCase) -> str:
         if reason:
             lines.append(f"  - contest reason: {reason}")
         lines.extend(_evidence_lines(claim, index))
-    return "\n".join(lines)
+    return _document(lines)
 
 
 # --- annex-iv ----------------------------------------------------------------
@@ -194,7 +215,7 @@ def _render_annex_iv(case: SafetyCase) -> str:
     if root is not None:
         lines.append(f"## Subject claim — {root.backing_state.value}")
         lines.append("")
-        lines.append(root.statement)
+        lines.append(_paragraph(root.statement))
         root_reason = _contest_text(root)
         if root_reason:
             lines.append("")
@@ -212,7 +233,7 @@ def _render_annex_iv(case: SafetyCase) -> str:
             f"### {n}. {claim.id} — {claim.backing_state.value}"
         )
         lines.append("")
-        lines.append(claim.statement)
+        lines.append(_paragraph(claim.statement))
         if _is_contestable(claim.backing_state):
             lines.append("")
             lines.append(f"> {claim.backing_state.value}: {_contest_text(claim)}")
@@ -229,7 +250,7 @@ def _render_annex_iv(case: SafetyCase) -> str:
     lines.append("## Residual risk")
     lines.append("")
     lines.append(_residual_risk_line(case.residual_risk))
-    return "\n".join(lines).rstrip() + "\n"
+    return _document(lines).rstrip() + "\n"
 
 
 # --- nist-rmf ----------------------------------------------------------------
@@ -289,4 +310,4 @@ def _render_nist_rmf(case: SafetyCase) -> str:
     lines.append("## Residual risk")
     lines.append("")
     lines.append(_residual_risk_line(case.residual_risk))
-    return "\n".join(lines).rstrip() + "\n"
+    return _document(lines).rstrip() + "\n"
