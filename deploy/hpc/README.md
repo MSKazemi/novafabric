@@ -300,7 +300,7 @@ export PATH
 set -a; . /etc/nats/epilog.env; set +a
 NOVAFABRIC_SPOOL_FORWARDER=/opt/novafabric/bin/novafabric-spool-forwarder
 export NOVAFABRIC_SPOOL_FORWARDER
-exec /opt/novafabric/hpc/epilog.sh
+exec /opt/novafabric/bin/epilog.sh
 ```
 
 **Limit:** the prolog creates the job's spool owned by root, so an unprivileged job cannot write
@@ -401,6 +401,13 @@ it. A backup taken on nats-server 2.15.3 does not restore on 2.14 or older.
 | `NOVASEAL_KMS_ENDPOINT` | _(required in prod)_ | NovaSeal KMS gRPC endpoint for batch signing. |
 | `NOVAFABRIC_KMS_LOCAL_WAL` | `0` | Set to `1` for local dev mode (file-based WAL instead of KMS). **Dev-only; not for production.** |
 | `NOVAFABRIC_ENV` | `hpc` | Runtime environment label written to `novafabric-job.conf`. |
+| `NOVAFABRIC_ENV_FILE` | `/etc/novafabric/env` | Settings file that `prolog.sh` and `epilog.sh` source when it exists. |
+
+Slurm passes the prolog and epilog none of your variables, so put them in
+`/etc/novafabric/env` (root-owned, shell syntax, no secrets). The Ansible playbook writes
+that file; a value in it overrides one already set in the environment. A file with a syntax
+error is reported on stderr and ignored. **Experimental:** the playbook has not been run
+against a real cluster.
 
 ---
 
