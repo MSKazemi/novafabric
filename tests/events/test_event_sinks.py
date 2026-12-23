@@ -147,14 +147,14 @@ def test_failed_delivery_never_logs_or_returns_the_webhook_url(
 
     from novafabric.events.sinks import WebhookSink
 
-    def fail(url: str, **_kw: object) -> httpx.Response:
-        request = httpx.Request("POST", url)
+    def fail(_client: object, request: httpx.Request, **_kw: object) -> httpx.Response:
+        url = request.url
         response = httpx.Response(404, request=request)
         raise httpx.HTTPStatusError(
             f"Client error '404 Not Found' for url '{url}'", request=request, response=response
         )
 
-    monkeypatch.setattr(httpx, "post", fail)
+    monkeypatch.setattr(httpx.Client, "send", fail)
     with caplog.at_level(logging.WARNING, logger="novafabric.events.sinks"):
         result = WebhookSink(_SLACK, max_retries=0, backoff_s=0).deliver({"k": "v"})
     assert result.ok is False

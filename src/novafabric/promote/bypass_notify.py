@@ -20,7 +20,6 @@ import http.client
 import json
 import logging
 import os
-import socket
 import threading
 import urllib.error
 import urllib.request
@@ -30,6 +29,7 @@ from pathlib import Path
 from typing import Protocol
 from urllib.parse import urlsplit
 
+from novafabric._socket_deadline import DeadlineSockets
 from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.capture._line_append import append_to_log
 
@@ -146,50 +146,6 @@ class FileBypassNotifier:
 # ---------------------------------------------------------------------------
 
 
-class _DeadlineSockets:
-    """The sockets one webhook delivery opened, so a watchdog can cut them off.
-
-    ``urllib``'s ``timeout`` bounds each socket operation, not the request: a peer
-    that sends one byte inside every timeout window holds the caller indefinitely
-    (review r6 measured 24 s against a 5 s timeout). When the total deadline
-    passes, the watchdog shuts down every socket the delivery opened, which
-    unblocks the pending read.
-    """
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._sockets: list[socket.socket] = []
-        self._expired = False
-
-    def register(self, sock: socket.socket | None) -> None:
-        if sock is None:
-            return
-        with self._lock:
-            self._sockets.append(sock)
-            expired = self._expired
-        if expired:  # connected after the deadline fired: cut it off at once
-            _shutdown(sock)
-
-    def expire(self) -> None:
-        with self._lock:
-            self._expired = True
-            sockets = list(self._sockets)
-        for sock in sockets:
-            _shutdown(sock)
-
-    @property
-    def expired(self) -> bool:
-        with self._lock:
-            return self._expired
-
-
-def _shutdown(sock: socket.socket) -> None:
-    try:
-        sock.shutdown(socket.SHUT_RDWR)
-    except OSError:
-        pass  # already closed or never connected
-
-
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Refuse every redirect, so a 3xx reaches the caller as an ``HTTPError``.
 
@@ -211,7 +167,7 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _deadline_opener(sockets: _DeadlineSockets) -> urllib.request.OpenerDirector:
+def _deadline_opener(sockets: DeadlineSockets) -> urllib.request.OpenerDirector:
     """An opener whose HTTP(S) connections register their socket with *sockets*.
 
     Built on the stock handlers, so proxies (``HTTP(S)_PROXY``) behave exactly as
@@ -278,7 +234,7 @@ class WebhookBypassNotifier:
             headers={"Content-Type": "application/json"},
         )
         deadline_exceeded = f"webhook {origin}: deadline of {self._timeout:g}s exceeded"
-        sockets = _DeadlineSockets()
+        sockets = DeadlineSockets()
         watchdog = threading.Timer(self._timeout, sockets.expire)
         watchdog.daemon = True
         watchdog.start()
