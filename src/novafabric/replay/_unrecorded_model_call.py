@@ -22,6 +22,10 @@ that was not already counted above the seam (``handled_upstream``), when either
   Ollama ``/api/pull``, an OpenAI ``/v1/files`` upload too), except metadata and
   control-plane requests.
 
+A body that is one bare JSON-RPC 2.0 message is left alone on ``/messages`` and on a
+recorded host (:func:`json_rpc_exempts`): MCP's SSE transport posts its handshake to
+``/messages/``, and a client whose POST is refused there waits for a reply for good.
+
 Both are the ``unrecorded_model_call`` divergence. Under the strict policy the request
 is refused; under ``--permissive`` (``warn``) it runs and is counted in
 ``model_calls_live``. Hosts are compared exactly, as ``host:port`` in one spelling (lower
@@ -42,15 +46,17 @@ Limits -- none of these is seen, so such a request is still sent:
 * an ``aiohttp`` redirect: it is followed below the patched method, so only the first
   URL is judged;
 * an in-process stand-in that answers below the SDK method replay replaced reaches no
-  transport at all (and sends nothing).
+  transport at all (and sends nothing);
+* any method but ``POST``, and a JSON-RPC message that makes a server run a model.
 
 ``--hermetic`` blocks the network for all of them. Pure functions; no import-time IO.
 """
 
 from __future__ import annotations
 
+import json
 import posixpath
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
@@ -61,6 +67,8 @@ __all__ = [
     "MODEL_API_SURFACE",
     "UNRECORDED_MODEL_CALL",
     "UNRECORDED_MODEL_SURFACE",
+    "is_json_rpc_message",
+    "json_rpc_exempts",
     "model_api_path",
     "model_host",
     "recorded_model_hosts",
@@ -86,6 +94,39 @@ MODEL_API_PATHS = (
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
+#: All a JSON-RPC 2.0 message holds at its top level. A model request holds something
+#: else (``model``, ``messages``, ``input``, ``contents`` ...), so it never passes as one.
+_JSON_RPC_MEMBERS = frozenset({"jsonrpc", "id", "method", "params", "result", "error"})
+
+
+def is_json_rpc_message(body: Any) -> bool:
+    """*body* (bytes or text) is one JSON-RPC 2.0 message and nothing else."""
+    if isinstance(body, memoryview):
+        body = bytes(body)
+    if not isinstance(body, (bytes, bytearray, str)):
+        return False
+    try:
+        message = json.loads(body)
+    except (ValueError, RecursionError):
+        return False
+    return (
+        isinstance(message, dict)
+        and message.get("jsonrpc") == "2.0"
+        and message.keys() <= _JSON_RPC_MEMBERS
+        and any(member in message for member in ("method", "result", "error"))
+    )
+
+
+def json_rpc_exempts(path: str | None, read_body: Callable[[], Any]) -> bool:
+    """The rule leaves this request alone: a bare JSON-RPC message on ``/messages`` or
+    to a recorded host (*path* ``None``). A body that cannot be read is judged."""
+    if path not in (None, "/messages"):
+        return False
+    try:
+        return is_json_rpc_message(read_body())
+    except Exception:  # noqa: BLE001 -- e.g. a streaming body nobody has read
+        return False
+
 
 def _canonical_host(host: str) -> str:
     """*host* as one spelling: lower case, no trailing dot, IDNA (punycode) labels. An
@@ -101,8 +142,8 @@ def _canonical_host(host: str) -> str:
 
 def model_api_path(url: Any) -> str | None:
     """The :data:`MODEL_API_PATHS` entry the path of *url* ends in, or ``None``. Case,
-    percent-encoding, dot segments, a trailing slash and a URL ``urlsplit`` refuses do
-    not hide one.
+    percent-encoding, dot segments, a ``;`` parameter, a trailing slash and a URL
+    ``urlsplit`` refuses do not hide one.
     Only the matched entry is returned: a path can hold a token."""
     if not isinstance(url, str):
         return None
@@ -111,7 +152,8 @@ def model_api_path(url: Any) -> str | None:
     except ValueError:
         path = url.split("?", 1)[0].split("#", 1)[0]
     # Decoded first, then "." and ".." resolved: what a server that normalises routes.
-    path = posixpath.normpath(unquote(path)).lower()
+    segments = (segment.split(";", 1)[0] for segment in unquote(path).split("/"))
+    path = posixpath.normpath("/".join(segments)).lower()
     for known in MODEL_API_PATHS:
         if path.endswith(known.lower()):
             return known

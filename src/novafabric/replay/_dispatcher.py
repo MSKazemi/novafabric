@@ -205,6 +205,7 @@ from novafabric.replay._tool_call_outcomes import AFTER_DIVERGENCE
 from novafabric.replay._unrecorded_model_call import (
     MODEL_API_SURFACE,
     UNRECORDED_MODEL_SURFACE,
+    json_rpc_exempts,
     model_api_path,
     model_host,
     recorded_model_hosts,
@@ -1509,8 +1510,11 @@ class MockModelDispatcher:
             str(getattr(request, "method", "") or ""), url
         ):
             return HUB_SIDE_REQUEST_TARGET
-        if self._count_unserved_live(url) or self._count_unrecorded_live(
-            str(getattr(request, "method", "") or ""), url
+        def sent() -> Any:  # raises for a streaming body, which is then judged
+            return request.content
+
+        if self._count_unserved_live(url, sent) or self._count_unrecorded_live(
+            str(getattr(request, "method", "") or ""), url, sent
         ):
             return COUNTED_LIVE
         return None
@@ -1662,8 +1666,12 @@ class MockModelDispatcher:
             return None
         url = full_url(session, str_or_url, kwargs.get("params"))
         if is_websocket(kwargs) or not self._wire_claims(url):
-            if not self._count_unserved_live(url):
-                self._count_unrecorded_live(method, url)
+            def sent() -> Any:
+                readable, body = request_body(session, kwargs)
+                return body if readable else None
+
+            if not self._count_unserved_live(url, sent):
+                self._count_unrecorded_live(method, url, sent)
             return None
         readable, body = request_body(session, kwargs)
         # A body that cannot be read matches no recorded request.
@@ -1707,8 +1715,12 @@ class MockModelDispatcher:
                         sent_to = _urllib3_url(pool, str(url))
                     except Exception:  # noqa: BLE001 -- the path is still judged
                         sent_to = str(url)
-                    if not dispatcher._count_unserved_live(sent_to):
-                        dispatcher._count_unrecorded_live(str(method or ""), sent_to)
+                    def sent() -> Any:
+                        named = _urlopen_arguments(original, pool, method, url, args, kwargs)
+                        return named.get("body")
+
+                    if not dispatcher._count_unserved_live(sent_to, sent):
+                        dispatcher._count_unrecorded_live(str(method or ""), sent_to, sent)
                 return original(pool, method, url, *args, **kwargs)
             queue, full_url = target
             named = _urlopen_arguments(original, pool, method, url, args, kwargs)
@@ -1761,7 +1773,9 @@ class MockModelDispatcher:
         except Exception:  # noqa: BLE001 -- an unclassifiable request is not claimed
             return False
 
-    def _count_unserved_live(self, url: str) -> bool:
+    def _count_unserved_live(
+        self, url: str, sent: Callable[[], Any] = lambda: None
+    ) -> bool:
         """Count a request no seam serves as a live model call when it goes to a
         ``gen_ai.system`` whose recorded calls replay cannot serve (ADR-0319): a
         generic-wire record captured without its response, an Ollama ``/api/embed``.
@@ -1781,6 +1795,8 @@ class MockModelDispatcher:
             ):
                 return False
         except Exception:  # noqa: BLE001 -- the path is judged next
+            return False
+        if json_rpc_exempts(model_api_path(url), sent):
             return False
         self._send_unanswered(GENERIC_WIRE_QUEUE, system=system)
         return True
@@ -1811,12 +1827,15 @@ class MockModelDispatcher:
             fields["blocked"] = True
         self._events.emit("model_live", **fields)
 
-    def _count_unrecorded_live(self, method: str, url: str) -> bool:
+    def _count_unrecorded_live(
+        self, method: str, url: str, sent: Callable[[], Any] = lambda: None
+    ) -> bool:
         """The rule for a POST no seam served (``_unrecorded_model_call``): one to a
         model-API path, or to a host the capsule or the URL registry ties to a
         recorded provider, is the divergence ``unrecorded_model_call``. It is refused
         (raises, nothing is sent) unless ``--permissive``, which prints it, counts it
-        live and lets it run. Whether it was counted."""
+        live and lets it run. Whether it was counted. *sent* reads the request body,
+        only when the rule would otherwise apply (:func:`json_rpc_exempts`)."""
         if is_handled_upstream() or method.upper() != "POST":
             return False
         path = model_api_path(url)
@@ -1834,7 +1853,7 @@ class MockModelDispatcher:
                 return False
         except Exception:  # noqa: BLE001 -- the path alone still decides
             system = None
-        if system is None and path is None:
+        if (system is None and path is None) or json_rpc_exempts(path, sent):
             return False
         divergence = unrecorded_model_call_divergence(
             divergence_policy=self._live_policy, host=host or "an unreadable host",

@@ -1757,8 +1757,9 @@ Besides the served model surfaces, this covers a `POST` that replay does not ser
   control-plane requests (Ollama `/api/tags`, `/api/show`, `/api/version`, `/api/ps`; the Bedrock
   control plane).
 
-The path is read as a server would resolve it: percent-encoding and `.` / `..` segments do not
-hide it. A client's own transport is judged twice over: the request handed to it, and whatever it
+The path is read as a server would resolve it: percent-encoding, `.` / `..` segments and a `;`
+parameter do not hide it. A body that is one bare JSON-RPC 2.0 message is not judged on
+`/messages` or on a recorded host: MCP's SSE transport posts there. A client's own transport is judged twice over: the request handed to it, and whatever it
 really sends underneath (an in-process app, a rewritten URL).
 
 The path alone decides the first rule, so a `POST` to such a path that runs no model (an

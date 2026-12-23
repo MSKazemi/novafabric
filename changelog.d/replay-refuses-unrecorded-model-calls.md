@@ -10,7 +10,8 @@ section: Changed
   `POST` through `httpx`, `aiohttp`, `urllib3` or `requests` to a path ending
   `/chat/completions`, `/completions`, `/responses`, `/embeddings`, `/messages`,
   `:generateContent` or `:streamGenerateContent` on any host (loopback and `HTTP_PROXY`
-  included), or to a host of a recorded model call. **To send such calls as before, add
+  included), or to a host of a recorded model call; a bare JSON-RPC 2.0 message on `/messages`
+  or to such a host (an MCP SSE handshake) is not a model request and is left alone. **To send such calls as before, add
   `--permissive`** (now also accepted with `--mode intervention`): each one is printed and
   counted. With `--hermetic` on the Landlock backend nothing can be sent, so it is reported as
   blocked and counted in the new `replay_contract.model_calls_blocked`, not as live; the
