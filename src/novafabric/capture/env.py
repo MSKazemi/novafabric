@@ -465,12 +465,18 @@ def capture_environment(
     lock_file_hash: str | None = None
     if lock_kind != "none":
         lock_path = cwd / lock_kind
-        if lock_path.exists():
+        if lock_path.is_file():
             # The whole raw file, streamed: hashing only the first 64 KiB made two
             # different uv.lock files (this repo's is 1.3 MB) hash the same
             # (review capture-runners-11). For a UTF-8 lock under 64 KiB the value
             # is unchanged.
-            lock_file_hash = sha256_file_prefixed(lock_path)
+            try:
+                lock_file_hash = sha256_file_prefixed(lock_path)
+            except OSError as exc:  # unreadable: the run is still recorded
+                best_effort_reasons.append({
+                    "kind": "other",
+                    "detail": f"{lock_kind} could not be read ({type(exc).__name__})",
+                })
             if lock_kind != "uv.lock":
                 # ADR-0007: only uv.lock is hash-pinned for exact replay; the others
                 # are accepted "with a best-effort downgrade note".
@@ -480,6 +486,7 @@ def capture_environment(
                               "needs one (ADR-0007)",
                 })
         else:
+            # Missing, or not a file (a directory, or a FIFO that would block the read).
             lock_kind = "none"
             lock_file_hash = None
             if not best_effort_reasons:

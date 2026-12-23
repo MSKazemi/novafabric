@@ -149,8 +149,10 @@ def _collect(
     return stdout, stderr, metadata
 
 #: Signals that end ``nova capture`` and are forwarded to the workload's process group.
+#: SIGQUIT (Ctrl-\\) is one: the workload has its own session, so the terminal does not
+#: reach it, and it ran on when the default action killed ``nova capture``.
 _FORWARDED_SIGNALS = tuple(
-    sig for sig in (getattr(signal, "SIGTERM", None), getattr(signal, "SIGHUP", None)) if sig
+    sig for name in ("SIGTERM", "SIGHUP", "SIGQUIT") if (sig := getattr(signal, name, None))
 )
 
 
@@ -389,7 +391,19 @@ class LocalRunner:
         them open can neither stretch the run nor turn a success into a timeout
         (review capture-runners-10).
         """
-        drains = (_Drain(proc.stdout, "stdout"), _Drain(proc.stderr, "stderr"))
+        try:
+            drains = (_Drain(proc.stdout, "stdout"), _Drain(proc.stderr, "stderr"))
+        except Exception as exc:  # e.g. "can't start new thread"
+            # The workload is already running: stop it, and do not say it never started.
+            _signal_group(pgid, signal.SIGKILL)
+            _reap(proc)
+            reason = f"capture could not read the workload's output ({exc}); it was stopped"
+            return RunnerJobResult(
+                exit_code=proc.returncode or 1,  # lost output is never a success
+                runner_status="killed",
+                stderr=f"[novafabric] {reason}".encode(),
+                runner_error=reason,
+            )
         try:
             target.attach(pgid)  # delivers a signal that arrived during the spawn
             try:
@@ -447,6 +461,7 @@ class LocalRunner:
 
             timeout = spec.timeout_s if spec.timeout_s is not None else DEFAULT_TIMEOUT_S
 
+            result: RunnerJobResult | None = None
             try:
                 # start_new_session=True creates a new process group so that
                 # on timeout we can kill the entire tree (agent + any SSH/tool
@@ -463,7 +478,18 @@ class LocalRunner:
                     pgid = proc.pid  # start_new_session: the child leads its own group
                     for fd in spec.inherit_fds:  # the run's lock
                         record_group(fd, pgid)
-                    return self._supervise(proc, pgid, target, timeout)
+                    result = self._supervise(proc, pgid, target, timeout)
+                return result
+            except (KeyboardInterrupt, SystemExit) as exc:
+                # A signal recorded after the last check is raised on leaving the block,
+                # when the workload has already ended: hand over what was collected, or
+                # the capsule is left unfinalised.
+                if result is not None:
+                    attach_interrupted_result(exc, interrupted_job_result(
+                        exc, stdout=result.stdout, stderr=result.stderr,
+                        runner_metadata=result.runner_metadata,
+                    ))
+                raise
             except FileNotFoundError as exc:
                 # The commonest first-run mistake is a mistyped command name.
                 # Say so in plain words when argv[0] really does not resolve on
