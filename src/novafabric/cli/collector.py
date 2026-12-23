@@ -75,6 +75,10 @@ def collector_rebuild_cmd(
     """
     from novafabric.evidence_fabric.rebuild import OffsetReplayRebuilder, RebuildError
 
+    if target.exists() and not target.is_dir():
+        console.print(f"[red]✗[/red] --target is not a directory: {safe(target)}", soft_wrap=True)
+        raise typer.Exit(code=2)
+
     rebuilder = OffsetReplayRebuilder(
         nats_url=nats_url, stream=stream, subject=subject
     )

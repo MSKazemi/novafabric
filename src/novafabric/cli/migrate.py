@@ -12,6 +12,8 @@ Exit codes
 
 from __future__ import annotations
 
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import Annotated, Optional
 
@@ -21,6 +23,7 @@ from rich.table import Table
 
 from novafabric import _paths as _nf_paths
 from novafabric._dsn import redact_dsn
+from novafabric.cli._markup import safe
 from novafabric.storage._migration import MigrationSummary, run_migration
 
 console = Console()
@@ -90,6 +93,10 @@ def migrate_to_postgres_cmd(
         console.print(f"[red]Error:[/red] Source database not found: {source}")
         raise typer.Exit(code=2)
 
+    if (problem := _source_problem(source)) is not None:
+        console.print(f"[red]Error:[/red] {safe(problem)}", soft_wrap=True)
+        raise typer.Exit(code=2)
+
     if dry_run:
         console.print(
             f"[bold]Dry run[/bold] — reading from [cyan]{source}[/cyan] "
@@ -121,6 +128,23 @@ def migrate_to_postgres_cmd(
         console.print(f"\n[dim]Migration log written to:[/dim] {log}")
 
     raise typer.Exit(code=summary.exit_code())
+
+
+def _source_problem(source: Path) -> str | None:
+    """Why *source* cannot be migrated, read-only; None when it holds a registry table."""
+    if not source.is_file():
+        return f"Source database is not a file: {source}"
+    try:
+        with closing(sqlite3.connect(f"{source.resolve().as_uri()}?mode=ro", uri=True)) as conn:
+            tables = {
+                row[0]
+                for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+            }
+    except sqlite3.Error as exc:
+        return f"Source database cannot be read: {source} ({exc})"
+    if not tables:
+        return f"Source database holds no tables, so there is nothing to migrate: {source}"
+    return None
 
 
 # ── Formatting helpers ────────────────────────────────────────────────────────
