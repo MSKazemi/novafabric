@@ -34,6 +34,7 @@ from novafabric._capsule_fs import (
     read_capsule_member_or_none,
     read_required_capsule_member,
 )
+from novafabric._capsule_manifest import CapsuleManifestError
 from novafabric.compliance.capture_coverage import (
     NOT_CAPTURED_REASON,
     TOOL_PERMISSION_EVENTS_FILE,
@@ -515,4 +516,7 @@ class NISTAIRMFReporter:
 
         from novafabric import _bounded_yaml  # noqa: PLC0415
 
-        return _bounded_yaml.safe_load(text) or {}
+        manifest = _bounded_yaml.safe_load(text) or {}
+        if not isinstance(manifest, dict):
+            raise CapsuleManifestError("capsule.yaml is not a mapping", rel="capsule.yaml")
+        return manifest

@@ -13270,13 +13270,15 @@ nova kg init --path /data/nova/kg/nova_kg.kuzu
 ### nova kg status
 
 Show KG store health, total edge count, and **per-type node counts** in a Rich text
-panel. A store whose counts cannot be read (for example a mistyped `--path`, which
-has no schema) is reported as `error` with the reason, and the command exits 1.
+panel. A store whose counts cannot be read (for example one with no schema) is reported
+as `error` with the reason, and the command exits 1.
 
 `nova kg status`, `nova kg query` and `nova kg audit` open an existing store
 read-only, so they leave its files unchanged. If Kuzu refuses a read-only open for
 a reason other than another process holding the lock, they open the store for
-writing instead. A path with no store yet is still created.
+writing instead. A `--path` (or `NOVA_KG_PATH`) with no store is an error (exit 1) and
+nothing is created. With the default path and no graph yet, `nova kg audit` says there
+is nothing to audit and exits 0, while `status` and `query` create an empty store.
 
 ```
 nova kg status [--path PATH]

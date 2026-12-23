@@ -232,13 +232,13 @@ class TestEmptyDir:
         )
         assert result.exit_code == 0, result.output
 
-    def test_nonexistent_capsule_dir_exits_zero(self, tmp_path: Path) -> None:
-        """A non-existent capsule directory should exit 0 with no errors."""
+    def test_nonexistent_capsule_dir_is_an_error(self, tmp_path: Path) -> None:
+        """A named capsule directory that does not exist is an error, not a success."""
         result = runner.invoke(
             app,
             ["migrate-schema", "--capsule-dir", str(tmp_path / "does-not-exist")],
         )
-        assert result.exit_code == 0, result.output
+        assert result.exit_code == 2, result.output
 
 
 # ---------------------------------------------------------------------------
