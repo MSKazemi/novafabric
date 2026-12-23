@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -54,3 +55,30 @@ def test_readers_treat_aborted_as_a_failed_run() -> None:
     assert "aborted" in _RUN_FAILURES
     assert _terminal_event_type({"status": "aborted", "exit_code": -9}) == "FAIL"
     assert _terminal_event_type({"status": "aborted"}) == "FAIL"
+
+
+def test_timeout_and_lsf_kill_are_aborted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.runners._lsf import LSFRunner
+
+    manifest = yaml.safe_load(
+        (
+            CaptureOrchestrator(base_dir=tmp_path / "runs")
+            .run(["sleep", "30"], timeout_s=1)
+            .capsule_dir
+            / "capsule.yaml"
+        ).read_text()
+    )
+    assert manifest["status"] == "aborted"
+    assert manifest["exit_code"] == 124
+    assert manifest["error"]["type"] == "Timeout"
+
+    def reason(text: str) -> str | None:
+        done = subprocess.CompletedProcess([], 0, stdout=text.encode())
+        monkeypatch.setattr(subprocess, "run", lambda *a, **k: done)
+        return LSFRunner()._kill_reason("7")
+
+    assert reason("TERM_MEMLIMIT: job killed after reaching LSF memory usage limit\n")
+    assert reason("-\n") is None
+    assert reason("TERM_CWD_NOTEXIST\n") is None

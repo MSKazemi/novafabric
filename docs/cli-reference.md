@@ -542,8 +542,11 @@ A `local` workload ended by a signal makes `nova capture` exit `128+signal` (a
 `SIGKILL` is `137`), as a shell would; the capsule's `exit_code` records it as the
 negative signal number (`-9`), apart from a program that itself exited `137`.
 Such a run, and a batch job its scheduler reports as killed, is recorded
-`status: aborted` with `error.type: KilledBySignal`; releases up to v0.122.0
-recorded `failure`.
+`status: aborted` with `error.type: KilledBySignal`. A run stopped at its deadline
+(`exit_code: 124`) is `aborted` with `error.type: Timeout`. Releases up to v0.122.0
+recorded both as `failure`. For `lsf` (**experimental**: not tested on a live
+cluster), "killed" means `bjobs -o exit_reason` gives a `TERM_*` reason; an exit
+code above 128 alone stays `failure`.
 With `--require-replayable` (experimental), a workload that exited `0` but whose
 capsule is not fully replayable exits `4`, after the capsule is written.
 
