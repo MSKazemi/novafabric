@@ -480,7 +480,7 @@ operation name the schema does not list (`generate_content`, say) is kept as sen
 | `working_directory` | A fixed NovaFabric placeholder, `(otlp-import)`. The directory the agent ran in is unknown |
 | `mutating_tool_count` | Always `0`. Ingest does not decide whether a tool changes anything, so `0` is **not** evidence that none did |
 | `command`, `inputs`, `outputs` | Empty because an import carries none, not because the run had none |
-| `created_at`, `finished_at`, `duration_ms` | From the earliest start and latest end of the mapped calls. With no start time, `created_at` is the ingest time; with no end time, `finished_at` equals `created_at`; `duration_ms` is then `0` |
+| `created_at`, `finished_at`, `duration_ms` | From the earliest start and latest end of the mapped calls. With no start time, `created_at` is the earliest end time, or the ingest time if there is none either; with no end time, `finished_at` equals `created_at`; `duration_ms` is then `0` |
 | the record in `trace.jsonl`, named by `trace_root_span_id` | A root span **NovaFabric makes itself**, named `novafabric.otlp_ingest`, to record the import. It is not a span from the export: its `status` is `error` when the run is `partial` and `ok` when it is `success`, and its attributes are the capture level and the span counts |
 
 **Unavailable** (not recorded, and not guessed): the command line and process output, span
@@ -497,6 +497,7 @@ lists the codes, comma separated; the codes hold no value from the export.
 |---|---|
 | Any span, recorded or not, with status `ERROR` or an `error.type` attribute | A recorded call is `error`. Run: `span_error`. The run is `partial`, not `failed`, because the export does not say whether the agent recovered |
 | A span with no usable end time, an end before its start, or a status code OTLP does not define (including `true`, `2.0` and `null`) | A model call is `partial`, a tool call `error` (its schema has no `partial`), both with `error.type: OTLPOutcomeUnknown`. Run: `span_end_missing`, `span_end_before_start`, `span_status_unrecognised` |
+| A `startTimeUnixNano` or `endTimeUnixNano` that is not a whole number of nanoseconds a date can hold (text, a fraction, `true`, negative, out of range). Absent, `null` and `0` mean unset, not malformed | That time is not recorded. Run: `span_start_invalid`, `span_end_invalid`. A malformed end also makes the call `partial` or `error`, as above |
 | A span with `novafabric.outcome: partial` (written by `--emit-otel-genai`) | A model call is `partial`, a tool call `error`. Run: `span_partial`. The attribute never makes a span successful |
 | A span names a parent that is not in the export (unless its `flags` say the parent is remote) | Run: `parent_span_missing`. A run split across several exports gives this |
 | A model asked for a tool call and no tool span has that call id (without an id: that tool name) | Run: `tool_outcome_missing`. Tool spans that carry no call id give this too |
@@ -594,6 +595,11 @@ Content attributes are stored only at `NOVA_CAPTURE_LEVEL=forensic` or `air_gapp
 only when the export carries them. The usual secret scan runs before the capsule is
 finalized and rewrites matches, so a stored value can differ from the export; it is not a
 general PII filter.
+
+Both OTLP routes accept `Content-Encoding: gzip` (**experimental**), which many exporters
+send by default. The 16 MiB cap applies to the bytes sent and to the decompressed bytes
+(413 past either). A gzip body must be a single member (400 otherwise), and any other
+encoding is a 415 that names it.
 
 Standalone OTLP *logs* (`resourceLogs`) are ingested by `POST /api/otlp/v1/logs`
 (**experimental**, ADR-0293; OTLP/JSON, or OTLP/protobuf with the `otlp` extra). They are

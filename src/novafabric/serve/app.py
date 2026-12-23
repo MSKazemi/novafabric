@@ -4260,11 +4260,11 @@ def create_app(
             ingest_otlp_protobuf_by_trace,
             split_traces_enabled,
         )
-        from novafabric.serve.body_limits import read_body_capped  # noqa: PLC0415
+        from novafabric.serve.body_limits import read_otlp_body  # noqa: PLC0415
         from novafabric.serve.otlp_content_audit import record_content_stored  # noqa: PLC0415
 
         # Same 16 MiB bound as /api/otlp/v1/logs; read bounded, 413 past it.
-        body = await read_body_capped(request, genai_ingest.MAX_OTLP_TRACES_BYTES)
+        body = await read_otlp_body(request, genai_ingest.MAX_OTLP_TRACES_BYTES)
         content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
         split = split_traces_enabled()
         try:

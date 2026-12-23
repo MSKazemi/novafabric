@@ -483,6 +483,26 @@ def _iso(nanos: int) -> str | None:
     return None if dt is None else dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
+def _span_time(value: Any) -> tuple[int, bool]:
+    """A span's ``*TimeUnixNano`` as ``(nanos, malformed)``.
+
+    Absent, ``null`` and 0 (the protobuf default) are unset. Anything else that is
+    not a time a date can hold is malformed: it gives no time, and is reported.
+    """
+    if value is None:
+        return 0, False
+    # type(), not isinstance: True would read as one nanosecond after 1970.
+    if type(value) is str and len(value) <= 20 and value.isascii() and value.isdigit():
+        nanos = int(value)
+    elif type(value) is int or (type(value) is float and value.is_integer()):
+        nanos = int(value)
+    else:
+        return 0, True
+    if nanos == 0:
+        return 0, False
+    return (0, True) if utc_from_nanos(nanos) is None else (nanos, False)
+
+
 def _status_recognised(status: Any) -> bool:
     """True when *status* is absent, unset or carries a code OTLP defines."""
     if status is None:
@@ -502,7 +522,9 @@ def _is_error(status: Any) -> bool:
     return status.get("code") in (2, "2", "STATUS_CODE_ERROR")
 
 
-def _unknown_outcome(status: Any, start: int, end: int, declared: Any) -> list[str]:
+def _unknown_outcome(
+    status: Any, start: int, end: int, declared: Any, *, end_malformed: bool
+) -> list[str]:
     """Reason codes for why a span does not say how its operation ended.
 
     *declared* is the span's :data:`OUTCOME_ATTR` value, if any. It can only
@@ -513,7 +535,9 @@ def _unknown_outcome(status: Any, start: int, end: int, declared: Any) -> list[s
         reasons.append("span_partial")
     if not _status_recognised(status) or declared not in (None, "partial", "success"):
         reasons.append("span_status_unrecognised")
-    if utc_from_nanos(end) is None:
+    if end_malformed:
+        reasons.append("span_end_invalid")
+    elif utc_from_nanos(end) is None:
         reasons.append("span_end_missing")
     elif end < start:
         reasons.append("span_end_before_start")
@@ -594,6 +618,7 @@ def parse_otlp_json(payload: Any) -> list[dict[str, Any]]:
     Pure function. Each returned dict has ``name``, ``trace_id``, ``span_id``,
     ``parent_span_id``, ``start_unix_nano``, ``end_unix_nano``, ``flags``,
     ``error`` (status ``ERROR`` or an ``error.type`` attribute), ``status_error``,
+    ``start_malformed`` (see :func:`_span_time`),
     ``unknown`` (reason codes, see :func:`_unknown_outcome`), ``status_message``,
     a decoded ``attributes`` mapping and ``events`` (the
     severity-bearing view of the span's events, see :func:`_parse_events`).
@@ -620,8 +645,8 @@ def parse_otlp_json(payload: Any) -> list[dict[str, Any]]:
                     raise OTLPIngestError("each span must be an object")
                 status = raw.get("status")
                 attributes = _decode_attributes(raw.get("attributes"))
-                start = _to_nanos(raw.get("startTimeUnixNano"))
-                end = _to_nanos(raw.get("endTimeUnixNano"))
+                start, start_malformed = _span_time(raw.get("startTimeUnixNano"))
+                end, end_malformed = _span_time(raw.get("endTimeUnixNano"))
                 status_error = _is_error(status)
                 spans.append({
                     "name": _span_text(raw.get("name")),
@@ -630,12 +655,15 @@ def parse_otlp_json(payload: Any) -> list[dict[str, Any]]:
                     "parent_span_id": _span_text(raw.get("parentSpanId")) or None,
                     "start_unix_nano": start,
                     "end_unix_nano": end,
+                    # Says nothing about the outcome, so not part of ``unknown``.
+                    "start_malformed": start_malformed,
                     "flags": _to_nanos(raw.get("flags")),
                     # OTel sets error.type on an operation that ended in an error.
                     "error": status_error or bool(attributes.get("error.type")),
                     "status_error": status_error,
                     "unknown": _unknown_outcome(
-                        status, start, end, attributes.get(OUTCOME_ATTR)
+                        status, start, end, attributes.get(OUTCOME_ATTR),
+                        end_malformed=end_malformed,
                     ),
                     "status_message": (
                         _span_text(status.get("message")) if isinstance(status, dict) else ""
@@ -834,6 +862,8 @@ class _TraceCheck:
         if span["error"]:
             self.reasons.add("span_error")
         self.reasons.update(span["unknown"])
+        if span["start_malformed"]:
+            self.reasons.add("span_start_invalid")
         if _classify(attrs) != "tool" and any(
             key.startswith(_UNMAPPED_TOOL_CALL_PREFIXES) for key in attrs
         ):
@@ -1485,7 +1515,8 @@ def write_ingest_capsule_finalized(
     starts = sorted(e["started_at"] for e in events if "started_at" in e)
     ends = sorted(e["finished_at"] for e in events if "finished_at" in e)
     now = _now()
-    created_at = starts[0] if starts else now
+    # With no start, the earliest end: the ingest time would follow the finish.
+    created_at = starts[0] if starts else ends[0] if ends else now
     finished_at = ends[-1] if ends else created_at
     duration_ms = 0
     start_dt, end_dt = _parse_iso(created_at), _parse_iso(finished_at)
