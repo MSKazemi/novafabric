@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 from ulid import ULID
 
-from novafabric._capsule_fs import read_capsule_member_or_none
+from novafabric._capsule_fs import open_capsule_member_or_none
 from novafabric.compliance.capture_coverage import evidence_is_uncaptured, not_captured_note
 from novafabric.trust.novaseal.capsule_verify import PRE_DIGEST_SEAL_NOTE
 
@@ -48,37 +48,58 @@ log = logging.getLogger(__name__)
 
 # Each evidence type maps to a callable that takes the capsule dir and returns
 # True if evidence of that type is present.
-_EvidenceChecker = Callable[[Path], bool]
+_EvidenceChecker = Callable[[Path, "int | None"], bool]
 
 
-def _records(capsule_dir: Path, name: str) -> Iterator[dict[str, Any]]:
+class AuditRecordTooLargeError(Exception):
+    """A record, or the PII manifest, is over the reader's ``max_record_bytes``."""
+
+    def __init__(self, name: str, limit: int) -> None:
+        super().__init__(f"a record of {name} is over {limit} bytes")
+        self.name = name
+        self.limit = limit
+
+
+def _records(
+    capsule_dir: Path, name: str, max_record_bytes: int | None = None
+) -> Iterator[dict[str, Any]]:
     """The non-empty JSON objects of a capsule stream. A link is never followed.
 
-    A file's size says nothing: torn or garbage lines are not evidence.
+    A file's size says nothing: torn or garbage lines are not evidence. The file is
+    read a line at a time, so only one record is held.
+
+    Raises:
+        AuditRecordTooLargeError: a line is over *max_record_bytes*.
     """
-    text = read_capsule_member_or_none(capsule_dir / name, operation="compliance export")
-    for line in (text or "").splitlines():
-        try:
-            record = json.loads(line)
-        except (ValueError, RecursionError):
-            continue
-        if isinstance(record, dict) and record:
-            yield record
+    handle = open_capsule_member_or_none(capsule_dir / name, operation="compliance export")
+    if handle is None:
+        return
+    with handle:
+        most = -1 if max_record_bytes is None else max_record_bytes + 1
+        while line := handle.readline(most):
+            if len(line) == most and not line.endswith(b"\n"):
+                raise AuditRecordTooLargeError(name, most - 1)
+            try:
+                record = json.loads(line.decode("utf-8", errors="replace"))
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(record, dict) and record:
+                yield record
 
 
-def _has_record(capsule_dir: Path, name: str) -> bool:
-    return next(_records(capsule_dir, name), None) is not None
+def _has_record(capsule_dir: Path, name: str, max_record_bytes: int | None) -> bool:
+    return next(_records(capsule_dir, name, max_record_bytes), None) is not None
 
 
-def _check_model_calls(capsule_dir: Path) -> bool:
-    return _has_record(capsule_dir, "model-calls.jsonl")
+def _check_model_calls(capsule_dir: Path, max_record_bytes: int | None) -> bool:
+    return _has_record(capsule_dir, "model-calls.jsonl", max_record_bytes)
 
 
-def _check_tool_permissions(capsule_dir: Path) -> bool:
-    return _has_record(capsule_dir, "tool-permission-events.jsonl")
+def _check_tool_permissions(capsule_dir: Path, max_record_bytes: int | None) -> bool:
+    return _has_record(capsule_dir, "tool-permission-events.jsonl", max_record_bytes)
 
 
-def _check_pii_scan(capsule_dir: Path) -> bool:
+def _check_pii_scan(capsule_dir: Path, max_record_bytes: int | None = None) -> bool:
     """The ``--pii-subject`` stage's ``redaction_manifest.json``, parsed (compliance-privacy-04).
 
     Every capture writes ``redaction-proof.json`` — the *secret* scanner's proof — so
@@ -87,28 +108,31 @@ def _check_pii_scan(capsule_dir: Path) -> bool:
     """
     from novafabric.compliance.pii.manifest import RedactionManifest  # noqa: PLC0415
 
-    text = read_capsule_member_or_none(
-        capsule_dir / "redaction_manifest.json", operation="compliance export"
-    )
-    if text is None:
+    name = "redaction_manifest.json"
+    handle = open_capsule_member_or_none(capsule_dir / name, operation="compliance export")
+    if handle is None:
         return False
+    with handle:
+        data = handle.read(-1 if max_record_bytes is None else max_record_bytes + 1)
+    if max_record_bytes is not None and len(data) > max_record_bytes:
+        raise AuditRecordTooLargeError(name, max_record_bytes)
     try:
-        RedactionManifest.model_validate_json(text)
+        RedactionManifest.model_validate_json(data.decode("utf-8", errors="replace"))
     except ValueError:
         return False
     return True
 
 
-def _check_policy_events(capsule_dir: Path) -> bool:
+def _check_policy_events(capsule_dir: Path, max_record_bytes: int | None) -> bool:
     """Policy events: a deny decision or a policy record in tool-permission-events.jsonl."""
     return any(
         record.get("decision") in ("deny", "denied", "block", "blocked")
         or record.get("event_type") in ("policy_decision", "policy_event")
-        for record in _records(capsule_dir, "tool-permission-events.jsonl")
+        for record in _records(capsule_dir, "tool-permission-events.jsonl", max_record_bytes)
     )
 
 
-def _check_seal_signature(capsule_dir: Path) -> bool:
+def _check_seal_signature(capsule_dir: Path, max_record_bytes: int | None) -> bool:
     """A NovaSeal seal that verifies — never the existence of a file (review cli-a-03)."""
     from novafabric.trust.novaseal.capsule_verify import capsule_seal_verifies  # noqa: PLC0415
 
@@ -228,13 +252,13 @@ def sealing_configured() -> bool:
         return True
 
 
-def _check_tool_calls(capsule_dir: Path) -> bool:
+def _check_tool_calls(capsule_dir: Path, max_record_bytes: int | None) -> bool:
     """At least one recorded tool call (capture creates the file empty for every run)."""
-    return _has_record(capsule_dir, "tool-calls.jsonl")
+    return _has_record(capsule_dir, "tool-calls.jsonl", max_record_bytes)
 
 
-def _check_lineage(capsule_dir: Path) -> bool:
-    return _has_record(capsule_dir, "lineage.jsonl")
+def _check_lineage(capsule_dir: Path, max_record_bytes: int | None) -> bool:
+    return _has_record(capsule_dir, "lineage.jsonl", max_record_bytes)
 
 
 _EVIDENCE_CHECKERS: dict[str, _EvidenceChecker] = {
@@ -262,14 +286,18 @@ _EVIDENCE_SOURCES: dict[str, str] = {
 }
 
 
-def _has_evidence(capsule_dir: Path, evidence_type: str) -> bool:
+def _has_evidence(
+    capsule_dir: Path, evidence_type: str, max_record_bytes: int | None = None
+) -> bool:
     """Return True if *capsule_dir* contains evidence of *evidence_type*."""
     checker = _EVIDENCE_CHECKERS.get(evidence_type)
     if checker is None:
         log.warning("Unknown evidence type %r — treating as absent", evidence_type)
         return False
     try:
-        return checker(capsule_dir)
+        return checker(capsule_dir, max_record_bytes)
+    except AuditRecordTooLargeError:
+        raise  # "absent" would be a score of a record nobody read
     except Exception:
         log.debug(
             "Evidence check failed for %r in %s", evidence_type, capsule_dir, exc_info=True
@@ -297,6 +325,8 @@ class AuditEngine:
             when sealing is configured on this host (:func:`sealing_configured`).
             Otherwise the files of an unsealed capsule are scored and reported as
             integrity not established. Optional; additive.
+        max_record_bytes: Refuse, with :class:`AuditRecordTooLargeError`, a record
+            over this many bytes rather than hold it. Optional; additive.
     """
 
     def __init__(
@@ -307,6 +337,7 @@ class AuditEngine:
         *,
         capsule_paths: Sequence[Path] | None = None,
         require_seal: bool = False,
+        max_record_bytes: int | None = None,
     ) -> None:
         self._data_dir = data_dir
         self._profile = profile
@@ -317,6 +348,7 @@ class AuditEngine:
         #: Scanned capsules whose seal predates per-file digests; filled by :meth:`scan`.
         self._undigested: frozenset[Path] = frozenset()
         self._require_seal = require_seal
+        self._max_record_bytes = max_record_bytes
         #: Scanned capsules with no ``.seal`` / a broken one; filled by :meth:`scan`.
         self._unsealed: frozenset[Path] = frozenset()
         self._broken: frozenset[Path] = frozenset()
@@ -453,7 +485,7 @@ class AuditEngine:
             or source in self._uncovered.get(capsule_dir, frozenset())
         ):
             return False
-        return _has_evidence(capsule_dir, req.evidence_type)
+        return _has_evidence(capsule_dir, req.evidence_type, self._max_record_bytes)
 
     def _sealed_evidence(self, capsule_dir: Path, req: EvidenceRequirement) -> bool:
         """*req* is met by a file that a verifying seal covers."""
@@ -468,7 +500,8 @@ class AuditEngine:
         return [
             cd
             for cd in capsule_dirs
-            if _has_evidence(cd, req.evidence_type) and not self._sealed_evidence(cd, req)
+            if _has_evidence(cd, req.evidence_type, self._max_record_bytes)
+            and not self._sealed_evidence(cd, req)
         ]
 
     def _missing_description(

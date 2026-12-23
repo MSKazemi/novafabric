@@ -203,6 +203,15 @@ def rocrate_too_large_detail(limit: int, found: int) -> str:
     )
 
 
+def audit_bundle_too_large_detail(limit: int, found: int) -> str:
+    """What a 413 says when the files an audit bundle would carry are over the byte limit."""
+    return (
+        f"Not done: the run files this audit bundle would carry are {found:,} bytes, above "
+        f"the API limit of {limit:,} bytes (nova serve --max-diff-bytes, or "
+        f"{ENV_MAX_DIFF_BYTES}). `nova audit bundle` has no such limit."
+    )
+
+
 def whole_file_detail(measure: str, limit: int, name: str) -> str:
     """What is said of one capsule file that is over a read limit."""
     option, env = {
