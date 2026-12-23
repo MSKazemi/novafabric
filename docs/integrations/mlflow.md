@@ -256,3 +256,34 @@ the [OTLP exporter](langfuse.md#what-leaves-the-machine).
   that does report it gives `status="partial"` with `rejected_spans`.
 - Not done: the trace is not read back, no export receipt is written, and sending twice is not
   detected.
+
+## Score provenance receipts
+
+**Status: experimental.** Python API only; there is no `nova` command for it.
+
+`score_receipt` records which scores one MLflow trace had, next to the digest of a capsule you name.
+`check_score_receipt` reads the trace again later. Both only read; the capsule is not modified.
+
+```python
+from novafabric.interop.mlflow_scores import check_score_receipt, score_receipt
+
+receipt = score_receipt(
+    "path/to/capsule",
+    "<mlflow-trace-id>",
+    tracking_uri="http://127.0.0.1:5000",
+    scorer_versions={"correct": "v3"},  # what you ran; omitted means "unknown"
+    dataset_revision="<revision>",
+)
+print(check_score_receipt(receipt, tracking_uri="http://127.0.0.1:5000").state)
+```
+
+- MLflow feedback records no scorer version, dataset or split. They are what you declare, or
+  `unknown`. A source left at MLflow's `default` is an `unknown` scorer.
+- Every score has the grade `imported_unverified`. A model judge is not calibrated by being imported.
+- A score with no span id is a trace-level score; a span is never inferred.
+- Booleans and numbers are kept. Text values and human reviewers are kept as keyed digests at every
+  capture level; rationales only count towards the change check. Expectations are not included.
+- The check returns `current`, `stale` (changed, missing or added scores) or `unverifiable` (for
+  example, another installation's digest key). It never updates the receipt.
+- The receipt is unsigned and returned to you, not written anywhere. It does not show that the trace
+  and the capsule describe the same execution.
