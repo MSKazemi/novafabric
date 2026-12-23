@@ -15,13 +15,16 @@ import pytest
 import yaml
 from cryptography.hazmat.primitives import serialization
 
+import novafabric.registry.prompts as prompts
 import novafabric.registry.protected_labels as pl
 import novafabric.registry.service as service
 import novafabric.trust.keyring as kr
 from novafabric.registry.labels import label_history
 from novafabric.registry.prompts import register_prompt_version
-from novafabric.registry.store import get_connection
+from novafabric.registry.signers import approval_payload, proposal_payload
+from novafabric.registry.store import get_connection, spec_digest
 from novafabric.spec.models import AssetStatus
+from novafabric.spec.validator import validate_spec
 
 
 @pytest.fixture(autouse=True)
@@ -210,3 +213,148 @@ def test_unregister_still_refuses_a_staging_version(db_path: Path) -> None:
     with pytest.raises(service.UnregisterBlockedError):
         service.unregister_asset("triage", "1", actor="alice", db_path=db_path)
     assert _status(db_path, "1") == "staging"
+
+
+def _model_spec(tmp_path: Path, description: str = "first") -> tuple[Any, Path]:
+    fixture = Path(__file__).parent / "fixtures" / "valid_model.yaml"
+    body = yaml.safe_load(fixture.read_text(encoding="utf-8"))
+    body.update(name="ranker", version="v1.0.0", description=description)
+    path = tmp_path / f"model-{description}.yaml"
+    path.write_text(yaml.safe_dump(body), encoding="utf-8")
+    return validate_spec(path), path
+
+
+def test_two_concurrent_registrations_give_one_duplicate_error(
+    tmp_path: Path, db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec, path = _model_spec(tmp_path)
+    finish = _interleave(
+        monkeypatch,
+        service,
+        "_require_unused_production_version",
+        lambda: service.register_asset(spec, path, db_path=db_path),
+    )
+    outcome: list[Any] = []
+    try:
+        outcome.append(service.register_asset(spec, path, db_path=db_path))
+    except Exception as exc:
+        outcome.append(exc)
+    outcome += finish()
+
+    errors = [o for o in outcome if isinstance(o, Exception)]
+    assert [type(e) for e in errors] == [service.DuplicateAssetError], outcome
+
+
+def test_register_cannot_reuse_a_version_that_reached_production_meanwhile(
+    tmp_path: Path, db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec, path = _model_spec(tmp_path)
+
+    def ship_and_remove() -> None:
+        service.register_asset(spec, path, db_path=db_path)
+        for status in (
+            AssetStatus.staging,
+            AssetStatus.production,
+        ):
+            service.promote_asset("ranker", "v1.0.0", status, actor="bob", db_path=db_path)
+        service.unregister_asset("ranker", "v1.0.0", actor="bob", force=True, db_path=db_path)
+
+    finish = _interleave(monkeypatch, service, "get_head_sha", ship_and_remove)
+    with pytest.raises(service.DuplicateAssetError):
+        service.register_asset(spec, path, db_path=db_path)
+    assert finish() == [None]
+
+
+def test_concurrent_identical_prompt_registrations_make_one_version(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def add() -> tuple[dict[str, Any], bool]:
+        return register_prompt_version(prompt_id="triage", template="v3", db_path=db_path)
+
+    finish = _interleave(monkeypatch, prompts, "_next_prompt_version", add)
+    record, created = add()
+    ((other, other_created),) = finish()
+
+    assert created is True and other_created is False
+    assert other["version"] == record["version"]
+
+
+def test_approve_leaves_no_sign_off_on_an_asset_unregistered_meanwhile(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conn = get_connection(db_path)
+    conn.execute("UPDATE assets SET status = 'pending_approval' WHERE version = '1'")
+    conn.commit()
+    conn.close()
+    finish = _interleave(
+        monkeypatch,
+        service,
+        "_now",
+        lambda: service.unregister_asset(
+            "triage", "1", actor="bob", force=True, db_path=db_path
+        ),
+    )
+    service.approve_asset("triage", "1", approver="alice", db_path=db_path)
+    finish()
+
+    conn = get_connection(db_path)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM approvals").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def _propose_and_sign(db_path: Path, name: str, version: str) -> Callable[[], Any]:
+    """Alice proposes ``name@version`` for staging; the result is bob's approval call."""
+    (key_a, fp_a), (key_b, fp_b) = kr.ensure_keypair("alice"), kr.ensure_keypair("bob")
+    pid = service.new_proposal_id()
+    digest = spec_digest(service.get_asset(name, version, db_path=db_path)["spec_json"])
+    maker_sig = base64.b64encode(
+        key_a.sign(
+            proposal_payload(
+                proposal_id=pid, name=name, version=version,
+                to_status="staging", spec_sha256=digest,
+            )
+        )
+    ).decode()
+    service.propose_promotion(
+        name, version, AssetStatus.staging, "alice", fp_a, maker_sig,
+        db_path=db_path, proposal_id=pid,
+    )
+    checker_sig = base64.b64encode(
+        key_b.sign(
+            approval_payload(
+                proposal_id=pid, name=name, version=version, to_status="staging",
+                proposer_sig=maker_sig, spec_sha256=digest,
+            )
+        )
+    ).decode()
+    return lambda: service.approve_promotion(
+        name, version, "bob", fp_b, checker_sig, db_path=db_path
+    )
+
+
+def test_an_approval_never_promotes_content_registered_after_it_was_checked(
+    tmp_path: Path, db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec, path = _model_spec(tmp_path)
+    service.register_asset(spec, path, db_path=db_path)
+    service.promote_asset(
+        "ranker", "v1.0.0", AssetStatus.validated, actor="ci", db_path=db_path
+    )
+    approve = _propose_and_sign(db_path, "ranker", "v1.0.0")
+    swapped, swapped_path = _model_spec(tmp_path, "second")
+
+    def swap() -> None:
+        service.unregister_asset("ranker", "v1.0.0", actor="bob", db_path=db_path)
+        service.register_asset(swapped, swapped_path, db_path=db_path)
+        service.promote_asset(
+            "ranker", "v1.0.0", AssetStatus.validated, actor="ci", db_path=db_path
+        )
+
+    finish = _interleave(monkeypatch, service, "promote_asset", swap)
+    with pytest.raises(service.InvalidLifecycleTransitionError, match="replaced"):
+        approve()
+    assert finish() == [None]
+    assert service.get_asset("ranker", "v1.0.0", db_path=db_path)["status"] == "validated"
+    assert service.get_open_proposal("ranker", "v1.0.0", db_path=db_path) is None

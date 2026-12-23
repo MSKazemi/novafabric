@@ -7816,7 +7816,10 @@ recent pass/fail eval sequence, **newest result first** (up to 200 results, or t
 `--scores-file` from the last to the first), stops at its first verdict, and **only** blocks on a statistically significant
 regression (`ACCEPT_H1`). Noise (`ACCEPT_H0`) and inconclusive evidence
 (`CONTINUE`, too few runs) do **not** block, so a single-run dip cannot fire the
-gate. Default hypotheses are `p0=0.9, p1=0.7, alpha=0.05, beta=0.05` (overridable
+gate. It does not let an older pass outweigh a newer failure on too little
+evidence: when a suite's latest result failed, that suite's own results must reach
+`ACCEPT_H0` (with the defaults, 17 passes before one failure), else the promotion
+is blocked. Default hypotheses are `p0=0.9, p1=0.7, alpha=0.05, beta=0.05` (overridable
 via the `promote_asset()` API). The flag is opt-in: omitting it preserves the
 default single-passing-eval behavior. `--force` bypasses it.
 

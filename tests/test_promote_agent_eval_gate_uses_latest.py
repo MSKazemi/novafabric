@@ -96,3 +96,23 @@ def test_the_significance_gate_keeps_judging_the_whole_sequence(
     asset_id = _register_agent(tmp_db, fixtures_dir)
     _seed_eval_sequence(tmp_db, asset_id, [1] * 29 + [0])
     assert _promote(tmp_db, significance_gate=True)["status"] == "staging"
+
+
+@pytest.mark.parametrize(
+    "results",
+    [
+        [("smoke", 1), ("smoke", 0)],
+        [("smoke", 1)] * 5 + [("smoke", 0)],
+        # Another suite's passes must not dilute the failing suite's evidence.
+        [("safety", 1), ("safety", 0)] + [("smoke", 1)] * 40,
+    ],
+)
+def test_the_significance_gate_does_not_clear_an_unproven_newer_failure(
+    tmp_db: Path, fixtures_dir: Path, results: list[tuple[str, int]]
+) -> None:
+    # Too few passes for the SPRT to call the newer failure noise: opting into the
+    # significance gate must not accept what the default gate refuses on an old pass.
+    asset_id = _register_agent(tmp_db, fixtures_dir)
+    _seed_suites(tmp_db, asset_id, results)
+    with pytest.raises(PromotionBlockedError, match="newer evaluation failed"):
+        _promote(tmp_db, significance_gate=True)

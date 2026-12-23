@@ -170,22 +170,35 @@ def register_prompt_version(
     content_hash = compute_content_hash(template, variables, config)
     conn = get_connection(db_path)
     init_schema(conn)
+    def already_registered(
+        rows: list[tuple[int, sqlite3.Row]],
+    ) -> dict[str, Any] | None:
+        records = (_record_from_row(row) for _, row in rows)
+        return next((r for r in records if r.get("content_hash") == content_hash), None)
+
     try:
-        existing = _prompt_version_rows(conn, prompt_id)
-        for _, row in existing:
-            record = _record_from_row(row)
-            if record.get("content_hash") == content_hash:
-                return record, False
+        if found := already_registered(_prompt_version_rows(conn, prompt_id)):
+            return found, False
 
         composition: list[CompositionRef] = []
         if has_composition_refs(template):
             # Lazy import: registry.composition builds on this module.
             from novafabric.registry.composition import validate_composition
 
+            # Before the lock: it reads through connections of its own.
             composition = validate_composition(template, db_path=db_path)
+
+        # Lock, then look again: both this and the production-history check below
+        # decide whether the insert may happen.
+        conn.execute("BEGIN IMMEDIATE")
+        existing = _prompt_version_rows(conn, prompt_id)
+        if found := already_registered(existing):
+            return found, False
 
         next_version = _next_prompt_version(conn, prompt_id, existing)
         for _ in range(_REGISTER_RETRIES):
+            if not conn.in_transaction:  # a retry rolled the lock back
+                conn.execute("BEGIN IMMEDIATE")
             _require_unused_production_version(conn, prompt_id, str(next_version))
             asset = PromptAsset(
                 prompt_id=prompt_id,
