@@ -555,6 +555,12 @@ class ObjectCapsuleStore:
         ``max_wal_attempts``).
         """
         try:
+            # The row may be old: committing over a lost or damaged object would
+            # list a capsule that no read can return. Checked before signing so
+            # nothing enters the Merkle log for it.
+            observed = compute_sha256(self._adapter.get_object(entry.capsule_uri))
+            if observed != entry.capsule_sha256:
+                raise CapsuleIntegrityError(entry.capsule_uri, entry.capsule_sha256, observed)
             leaf = self._novaseal.sign(entry.capsule_sha256)
             novaseal_payload = json.dumps({
                 "capsule_sha256": entry.capsule_sha256,

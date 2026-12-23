@@ -1,0 +1,10 @@
+---
+section: Fixed
+---
+
+- **Damaged stored bytes are no longer accepted as a capsule.** `nova export-blob` now checks an
+  already-present blob before skipping it and writes a damaged one again (under `--worm` it is
+  reported as unprotected, as before); it used to sign a manifest whose batch could not verify.
+  `LocalWormAdapter.get()` raises `WormContentMismatchError` when the stored bytes no longer match
+  their recorded sha256. The object capsule store's WAL drain no longer signs or commits a capsule
+  whose uploaded object is missing or altered: the row is retried and then dead-lettered.

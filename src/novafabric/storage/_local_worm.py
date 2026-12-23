@@ -100,6 +100,14 @@ def read_worm_entries(db_path: Path) -> list[WormEntry]:
         raise WormDatabaseUnreadableError(db_path, f"{type(exc).__name__}: {exc}") from exc
 
 
+class WormContentMismatchError(Exception):
+    """The stored bytes no longer match the digest recorded when they were put."""
+
+    def __init__(self, capsule_id: str) -> None:
+        super().__init__(f"{capsule_id!r}: stored content does not match its recorded sha256")
+        self.capsule_id = capsule_id
+
+
 _CREATE_SQL = """
 CREATE TABLE IF NOT EXISTS worm_capsules (
     capsule_id TEXT PRIMARY KEY,
@@ -148,11 +156,14 @@ class LocalWormAdapter:
     def get(self, capsule_id: str) -> bytes:
         with self._conn() as conn:
             row = conn.execute(
-                "SELECT data FROM worm_capsules WHERE capsule_id=?", (capsule_id,)
+                "SELECT data, sha256 FROM worm_capsules WHERE capsule_id=?", (capsule_id,)
             ).fetchone()
         if row is None:
             raise KeyError(capsule_id)
-        return cast(bytes, row[0])
+        data = cast(bytes, row[0])
+        if hashlib.sha256(data).hexdigest() != row[1]:
+            raise WormContentMismatchError(capsule_id)
+        return data
 
     def lock(self, capsule_id: str, hold_id: str) -> None:
         if "," in hold_id:

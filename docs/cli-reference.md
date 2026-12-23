@@ -7404,8 +7404,9 @@ selected explicitly (`--capsule`, repeatable) or by scanning the capsule directo
 with an optional `created_at` time range (`--since`/`--until`, inclusive); the
 selection is frozen at export start (a batch is a snapshot). Each member is packed
 deterministically and written **content-addressed** under `objects/<sha256>` at the
-destination — already-present blobs are skipped, so re-runs are **idempotent** and an
-interrupted export **resumes**. The Ed25519/DSSE-signed `export-manifest.json`
+destination — an already-present blob whose bytes match its name is skipped, so re-runs are
+**idempotent** and an interrupted export **resumes**. A damaged one is written again
+(under `--worm` it is not replaced; it is reported as unprotected). The Ed25519/DSSE-signed `export-manifest.json`
 (validates against `schemas/export-manifest.schema.json`) is written **last** as the
 atomic completion marker: it lists every member's `capsule_id`, `content_hash`, and
 `size`, plus a `batch_digest` over the sorted member list, so a recipient can verify

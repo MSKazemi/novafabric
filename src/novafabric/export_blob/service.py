@@ -529,9 +529,10 @@ def export_batch(
 ) -> ExportResult:
     """Write the frozen member set content-addressed, then the signed manifest last.
 
-    Idempotent and resumable (spec §Export 2/4): blobs whose CAS address already
-    exists at *dest* are skipped, and the manifest — the completion marker — is
-    the final object written. Source capsules are never mutated.
+    Idempotent and resumable (spec §Export 2/4): a blob already at *dest* whose
+    bytes match its CAS address is skipped (a damaged one is written again, except
+    under *worm*, where it is reported in ``unlocked``), and the manifest — the
+    completion marker — is the final object written. Source capsules are never mutated.
 
     Under *worm*, a skipped blob is checked and locked in place. If any cannot
     be, they are returned in ``unlocked``, listed under the manifest's
@@ -620,12 +621,19 @@ def export_batch(
     unlocked: dict[str, str] = {}
     for content_hash, data in sorted(payloads.items()):
         if dest.blob_exists(content_hash):
-            skipped += 1
             if worm is not None:
-                reason = dest.lock_blob(content_hash)
+                skipped += 1
+                reason = dest.lock_blob(content_hash)  # checks the bytes itself
                 if reason is not None:
                     unlocked[content_hash] = reason
-            continue
+                continue
+            # The name alone proves nothing: a truncated or altered blob skipped
+            # here would be signed into a manifest that can never verify.
+            present = dest.get_blob(content_hash)
+            if present is not None and "sha256:" + compute_sha256(present) == content_hash:
+                skipped += 1
+                continue
+            log.warning("blob %s at the destination is damaged; writing it again", content_hash)
         dest.put_blob(content_hash, data, worm=worm is not None)
         written += 1
 

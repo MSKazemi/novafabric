@@ -5,7 +5,7 @@ import sqlite3
 
 import pytest
 
-from novafabric.storage._local_worm import LocalWormAdapter
+from novafabric.storage._local_worm import LocalWormAdapter, WormContentMismatchError
 from novafabric.storage.worm import IntegrityResult, WormAdapter
 
 
@@ -90,3 +90,15 @@ def test_lock_rejects_comma_in_hold_id(tmp_path):
     a.put("cap1", b"data", retention_days=30)
     with pytest.raises(ValueError, match="commas"):
         a.lock("cap1", "hold,evil")
+
+
+def test_get_refuses_content_that_no_longer_matches_its_digest(tmp_path):
+    db = tmp_path / "worm.db"
+    adapter = LocalWormAdapter(db)
+    adapter.put("cap1", b"hello", retention_days=30)
+    adapter.put("cap2", b"intact", retention_days=30)
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE worm_capsules SET data=? WHERE capsule_id='cap1'", (b"hellx",))
+    with pytest.raises(WormContentMismatchError):
+        adapter.get("cap1")
+    assert adapter.get("cap2") == b"intact"
