@@ -2,8 +2,9 @@
 
 One outbound mechanism: `ops.*` events ride the existing emitter/sinks — this
 module adds only the alert-specific bounding (per-rule dedup window over a
-bounded map, per-endpoint severity routing, per-endpoint event-type allowlist)
-and the hash-chained delivery audit trail. There is **no second dispatcher**.
+bounded map, a short retry hold after a failed delivery, per-endpoint severity
+routing, per-endpoint event-type allowlist) and the hash-chained delivery audit
+trail. There is **no second dispatcher**.
 
 Strictly opt-in: with no ``NOVA_ALERTS_*`` configuration the router is a
 byte-identical no-op — nothing is emitted (not even to a configured
@@ -23,8 +24,10 @@ Environment variables (following the ``NOVA_EVENTS_*`` conventions)
     Comma-separated allowlist of ``ops.*`` event types every endpoint
     accepts. Default: all six. Non-``ops.*`` names are ignored with a warning.
 ``NOVA_ALERTS_DEDUP_WINDOW_S``
-    Dedup window in seconds — at most one delivery per (event type, subject,
-    window). Default 300.
+    Dedup window in seconds — at most one delivery per (endpoint, event type,
+    subject, window). Default 300. Only a delivery that succeeded starts the
+    window; after a failed one the same alert is sent to that endpoint again by
+    the next emission at least 60 s later (or the window, if shorter).
 ``NOVA_ALERTS_DEDUP_MAX_ENTRIES``
     Bound on the in-process dedup map (oldest-entry eviction above it — the
     ADR-0179 bucket-map discipline). Default 10000; a value below 1 counts as 1.
@@ -43,6 +46,7 @@ Environment variables (following the ``NOVA_EVENTS_*`` conventions)
 from __future__ import annotations
 
 import logging
+import math
 import os
 import threading
 import time
@@ -111,6 +115,10 @@ _ENV_EVENTS_SIGN_KEYID = "NOVA_EVENTS_SIGN_KEYID"
 
 DEFAULT_DEDUP_WINDOW_S = 300.0
 DEFAULT_DEDUP_MAX_ENTRIES = 10_000
+#: How long a failed delivery holds back the same alert to the same endpoint (never
+#: longer than the dedup window): without it, every emission against a dead endpoint
+#: would pay the full retry ladder again, on the caller's thread for some sources.
+FAILED_RETRY_HOLD_S = 60.0
 DEFAULT_MIN_SEVERITY = EventSeverity.WARNING
 
 #: The curated, closed `ops.*` family (ADR-0192 D1).
@@ -308,9 +316,10 @@ class AlertRouter:
     ) -> None:
         self._config = config
         self._clock = clock
-        # (event_type, subject_ref) -> monotonic time of the last delivery.
+        # (event_type, subject_ref) -> {endpoint_id: monotonic time until which
+        # that endpoint is not sent this alert again}.
         # Bounded, oldest-evicted — the ADR-0179 bucket-map discipline.
-        self._dedup: OrderedDict[tuple[str, str], float] = OrderedDict()
+        self._dedup: OrderedDict[tuple[str, str], dict[str, float]] = OrderedDict()
         self._lock = threading.Lock()
         self._sinks: dict[str, WebhookSink] = {
             ep.endpoint_id: WebhookSink(
@@ -351,31 +360,43 @@ class AlertRouter:
         ]
         if not matching:
             return
-        if self._suppressed(type_value, event.subject.ref):
+        key = (type_value, event.subject.ref)
+        due = self._claim(key, matching)
+        if not due:
             return
-        # Every alert endpoint is outbound: local-only payload keys (#276) are
-        # stripped before signing. The audit entry below still records them.
-        record = strip_local_only(sanitize_record(event.to_record()))
-        if self._config.sign_secret:
-            record = sign_record(
-                record, self._config.sign_secret, self._config.sign_keyid
-            )
-        for endpoint in matching:
-            try:
-                result = self._deliver(endpoint, record)
-            except Exception as exc:  # noqa: BLE001 — one endpoint never costs the others
-                # An endpoint that cannot render or send this event (e.g. a
-                # record that cannot be encoded) used to abort the loop: every
-                # later endpoint lost the alert and none got an audit entry.
-                logger.warning(
-                    "ops alert to endpoint %s not sent: %s",
-                    endpoint.endpoint_id,
-                    type(exc).__name__,
+        unsettled = {ep.endpoint_id for ep in due}
+        try:
+            # Every alert endpoint is outbound: local-only payload keys (#276) are
+            # stripped before signing. The audit entry below still records them.
+            record = strip_local_only(sanitize_record(event.to_record()))
+            if self._config.sign_secret:
+                record = sign_record(
+                    record, self._config.sign_secret, self._config.sign_keyid
                 )
-                result = DeliveryResult(
-                    ok=False, attempts=0, error=f"not sent: {type(exc).__name__}"
-                )
-            self._audit_attempt(endpoint, event, result)
+            for endpoint in due:
+                try:
+                    result = self._deliver(endpoint, record)
+                except Exception as exc:  # noqa: BLE001 — one endpoint never costs the others
+                    # An endpoint that cannot render or send this event (e.g. a
+                    # record that cannot be encoded) used to abort the loop: every
+                    # later endpoint lost the alert and none got an audit entry.
+                    logger.warning(
+                        "ops alert to endpoint %s not sent: %s",
+                        endpoint.endpoint_id,
+                        type(exc).__name__,
+                    )
+                    result = DeliveryResult(
+                        ok=False, attempts=0, error=f"not sent: {type(exc).__name__}"
+                    )
+                # A partly delivered alert reached someone: sending it again
+                # soon would repeat it to them.
+                self._settle(key, endpoint.endpoint_id, result.ok or result.partial)
+                unsettled.discard(endpoint.endpoint_id)
+                self._audit_attempt(endpoint, event, result)
+        finally:
+            # Nothing was sent to these (the record could not be prepared).
+            for endpoint_id in unsettled:
+                self._settle(key, endpoint_id, delivered=False)
 
     def _deliver(
         self, endpoint: AlertEndpoint, record: dict[str, Any]
@@ -407,16 +428,25 @@ class AlertRouter:
             )
         return self._sinks[endpoint.endpoint_id].deliver(record)
 
-    def _suppressed(self, type_value: str, subject_ref: str) -> bool:
-        """At most one delivery per (event type, subject, window)."""
-        key = (type_value, subject_ref)
+    def _claim(
+        self, key: tuple[str, str], matching: list[AlertEndpoint]
+    ) -> list[AlertEndpoint]:
+        """The endpoints this alert is to be sent to now, marked as taken.
+
+        The mark is set before delivery so that concurrent emitters of one alert
+        do not all send it; :meth:`_settle` shortens it if the delivery fails.
+        It expires by itself, so an interrupted delivery cannot mute an alert.
+        """
         now = self._clock()
         with self._lock:
-            last = self._dedup.get(key)
-            if last is not None and (now - last) < self._config.dedup_window_s:
-                self._dedup.move_to_end(key)
-                return True
-            self._dedup[key] = now
+            holds = self._dedup.get(key, {})
+            due = [
+                ep for ep in matching
+                if not now < holds.get(ep.endpoint_id, -math.inf)
+            ]
+            for endpoint in due:
+                holds[endpoint.endpoint_id] = now + self._config.dedup_window_s
+            self._dedup[key] = holds
             self._dedup.move_to_end(key)
             # At least one entry: a bound below 1 (NOVA_ALERTS_DEDUP_MAX_ENTRIES=-1)
             # emptied the map and then popped from it, so every alert raised
@@ -424,7 +454,19 @@ class AlertRouter:
             bound = max(1, self._config.dedup_max_entries)
             while len(self._dedup) > bound:
                 self._dedup.popitem(last=False)  # evict oldest
-            return False
+        return due
+
+    def _settle(
+        self, key: tuple[str, str], endpoint_id: str, delivered: bool
+    ) -> None:
+        """Start the dedup window after a delivery, or the retry hold after a failure."""
+        window = self._config.dedup_window_s
+        hold = window if delivered else min(window, FAILED_RETRY_HOLD_S)
+        now = self._clock()
+        with self._lock:
+            holds = self._dedup.get(key)
+            if holds is not None:  # None: evicted while the delivery was running
+                holds[endpoint_id] = now + hold
 
     def _audit_attempt(
         self,
