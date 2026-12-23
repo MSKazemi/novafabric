@@ -8,7 +8,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const exportEvidence = vi.fn(async () => ({ ok: true, bundle_path: 'b.zip', size_bytes: 1 }));
-const exportSystemCard = vi.fn(async (run_id: string) => ({ ok: true, run_id }));
+const exportSystemCard = vi.fn(async (run_id: string): Promise<Record<string, unknown>> => ({ ok: true, run_id }));
 
 vi.mock('@/lib/api', () => ({
   api: {
@@ -73,7 +73,7 @@ describe('system card export preview', () => {
     expect(dialog).toHaveTextContent('$NOVAFABRIC_HOME/keys/ed25519.pem');
     expect(dialog).toHaveTextContent('not the Evidence Bundle signing key');
     expect(dialog).toHaveTextContent('one is created now and kept, also when the card then cannot be built');
-    expect(dialog).toHaveTextContent('writes no card file, and this page does not keep the card');
+    expect(dialog).toHaveTextContent('writes no card file. This page offers the signed card and the public key for download');
     expect(dialog).toHaveTextContent('The attempt is recorded in the dashboard audit log, also when it is refused or fails');
     expect(dialog).toHaveTextContent('nova export-system-card CAPSULE_DIR --output system-card.intoto.json');
 
@@ -85,6 +85,38 @@ describe('system card export preview', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Sign card' }));
     await waitFor(() => expect(exportSystemCard).toHaveBeenCalledWith('RUN1'));
     expect(exportSystemCard).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers the signed card, the public key and the verify command', async () => {
+    const sealed = { payload: 'cGF5bG9hZA==', signatures: [{ sig: 'c2ln' }] };
+    const pem = '-----BEGIN PUBLIC KEY-----\nabc\n-----END PUBLIC KEY-----\n';
+    exportSystemCard.mockResolvedValueOnce({ ok: true, run_id: 'RUN1', sealed, public_key_pem: pem });
+    const saved: Array<[string, Blob]> = [];
+    let blob = new Blob();
+    URL.createObjectURL = vi.fn((b: Blob) => {
+      blob = b;
+      return 'blob:x';
+    });
+    URL.revokeObjectURL = vi.fn();
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      saved.push([this.download, blob]);
+    });
+    window.history.replaceState({}, '', '/dashboard?tab=storage&run_id=RUN1');
+    render(<StorageTab />);
+    expect(screen.queryByRole('button', { name: 'Download signed card' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Export system card' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Sign card' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Download signed card' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Download public key' }));
+
+    expect(saved.map(([name]) => name)).toEqual(['system-card-RUN1.intoto.json', 'system-card-RUN1.pub.pem']);
+    expect(JSON.parse(await saved[0][1].text())).toEqual(sealed);
+    expect(await saved[1][1].text()).toBe(pem);
+    expect(
+      screen.getByText('nova verify-envelope system-card-RUN1.intoto.json --key system-card-RUN1.pub.pem'),
+    ).toBeInTheDocument();
+    click.mockRestore();
   });
 });
 

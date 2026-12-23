@@ -643,7 +643,7 @@ and counts the records as rejected (`partialSuccess`).
 | `GET` | `/api/runs/{run_id}/children` | Return parent capsule metadata + list of child capsule summaries. A sealed capsule's `status` and `exit_code` come from its signed payload (`.seal/manifest.dsse`), never from an unsealed `capsule.yaml`/`capsule.json` beside it. |
 | `GET` | `/api/runs/{run_id}/diagnose` | Attribute a failed run to its most likely responsible step. |
 | `GET` | `/api/runs/{run_id}/energy` | Energy-Anchored Action Receipts + conservation for a run (ADR-0093). |
-| `POST` | `/api/runs/{run_id}/export-system-card` | Generate and SEAL an auto-generated system/audit card. |
+| `POST` | `/api/runs/{run_id}/export-system-card` | Generate and SEAL an auto-generated system/audit card. A signed answer holds `card`, the DSSE envelope `sealed`, and `public_key_pem`, the public key that [`nova verify-envelope`](./cli-reference.md#nova-verify-envelope-envelopejson---key-pem) checks it with; the server writes no card file. |
 | `GET` | `/api/runs/{run_id}/file/{filepath:path}` | get run file |
 | `GET` | `/api/runs/{run_id}/forensics-timeline` | Reconstruct a deterministic forensics timeline from a run's sealed capsule (ADR-0155 D1; see note below). |
 | `GET` | `/api/runs/{run_id}/ledger` | Adversary-anchored ledger verification status (ADR-0094). |

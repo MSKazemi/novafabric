@@ -12,7 +12,9 @@ import { useUrlState } from '../../../lib/useUrlState';
 import TabShell from './TabShell';
 import ActionButton from '../../ui/ActionButton';
 import LoadError from '../../ui/LoadError';
+import CopyButton from '../../ui/CopyButton';
 import DataTable, { type Column } from '../../ui/DataTable';
+import { downloadBlob } from '../dashboards/model';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import { collectorFreshnessText } from '../../../lib/collectorFreshness';
 
@@ -35,11 +37,29 @@ function SystemCardEffects({ runId }: { runId: string }) {
       <ul className="list-disc pl-4">
         <li>It signs with <code className="font-mono">$NOVAFABRIC_HOME/keys/ed25519.pem</code>, not the Evidence Bundle signing key.</li>
         <li>If that key does not exist, one is created now and kept, also when the card then cannot be built.</li>
-        <li>The server writes no card file, and this page does not keep the card.</li>
+        <li>The server writes no card file. This page offers the signed card and the public key for download until you leave it.</li>
         <li>The attempt is recorded in the dashboard audit log, also when it is refused or fails.</li>
       </ul>
-      <p>To get the signed card as a file: <code className="font-mono break-all">nova export-system-card CAPSULE_DIR --output system-card.intoto.json</code></p>
+      <p>Or write it from the command line: <code className="font-mono break-all">nova export-system-card CAPSULE_DIR --output system-card.intoto.json</code></p>
     </>
+  );
+}
+
+/** The server keeps no card file, so the signed card and its public key are saved from here. */
+function SignedCardFiles({ runId, sealed, publicKey }: { runId: string; sealed: unknown; publicKey: string }) {
+  const card = `system-card-${runId}.intoto.json`;
+  const key = `system-card-${runId}.pub.pem`;
+  const verify = `nova verify-envelope ${card} --key ${key}`;
+  const save = (name: string, text: string) => downloadBlob(new Blob([text]), name);
+  return (
+    <div className="space-y-1 text-xs text-[var(--color-text-muted)]">
+      <div className="flex flex-wrap items-center gap-2">
+        <ActionButton size="sm" onClick={() => save(card, JSON.stringify(sealed, null, 2))}>Download signed card</ActionButton>
+        <ActionButton size="sm" onClick={() => save(key, publicKey)}>Download public key</ActionButton>
+      </div>
+      <p>Verify with: <code className="font-mono break-all">{verify}</code> <CopyButton text={verify} /></p>
+      <p>A pass shows the card is unchanged since this key signed it, not who holds the key.</p>
+    </div>
   );
 }
 
@@ -83,6 +103,7 @@ export default function StorageTab() {
   ];
 
   const rid = runId.trim();
+  const signed = systemCard.result;
   const freshness = collector?.detected
     ? collectorFreshnessText(collector.stale, collector.age_seconds)
     : null;
@@ -185,6 +206,9 @@ export default function StorageTab() {
             Export system card
           </ActionButton>
         </div>
+        {signed?.ok && signed.public_key_pem && (
+          <SignedCardFiles runId={signed.run_id} sealed={signed.sealed} publicKey={signed.public_key_pem} />
+        )}
         {inspect.result && (
           <pre className="whitespace-pre-wrap font-mono text-[10px] text-[var(--color-text-muted)] bg-[var(--color-bg-sunken)] rounded p-2 max-h-48 overflow-auto">{JSON.stringify(inspect.result, null, 2)}</pre>
         )}

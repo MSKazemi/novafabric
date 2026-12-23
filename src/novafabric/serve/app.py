@@ -12862,7 +12862,12 @@ def create_app(
             _audit(error)
             return {"ok": False, "run_id": run_id, "error": error}
         _audit()
-        return {"ok": True, "run_id": run_id, "card": card, "sealed": sealed}
+        # Without the public half the card cannot be checked elsewhere. It is derived from
+        # the key that just signed, never read back from a file in the key directory.
+        return {
+            "ok": True, "run_id": run_id, "card": card, "sealed": sealed,
+            "public_key_pem": signer.public_pem.decode(),
+        }
 
     # ---------- Rebuild metadata DB (nova rebuild-metadata-db, FR-04) ----------
 

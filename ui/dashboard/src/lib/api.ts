@@ -2882,7 +2882,7 @@ export const api = {
 
   // nova export-system-card (ADR-0085)
   exportSystemCard: (run_id: string) =>
-    postJson<{ ok: boolean; run_id: string; card?: Record<string, unknown>; sealed?: Record<string, unknown>; error?: string }>(
+    postJson<{ ok: boolean; run_id: string; card?: Record<string, unknown>; sealed?: Record<string, unknown>; public_key_pem?: string; error?: string }>(
       `/api/runs/${encodeURIComponent(run_id)}/export-system-card`, {},
     ),
 
