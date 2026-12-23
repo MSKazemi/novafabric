@@ -19,14 +19,14 @@ from typing import Any
 import httpx
 import pytest
 import yaml
+
+from novafabric.interop import langfuse_import as lf
 from novafabric.interop.langfuse_import import (
     LangfuseImportError,
     ReadLimits,
     map_observations,
     read_observations,
 )
-
-from novafabric.interop import langfuse_import as lf
 from novafabric.otel.genai_ingest import write_ingest_capsule_finalized
 
 # Built from two pieces so that no key-shaped literal is committed.
@@ -295,7 +295,7 @@ def test_a_malformed_reply_is_refused(body: bytes) -> None:
 
 
 def test_a_compressed_reply_is_refused_before_it_is_expanded() -> None:
-    server = Server(httpx.Response(200, content=b"x", headers={"content-encoding": "br"}))
+    server = Server(httpx.Response(200, content=b"x", headers={"content-encoding": "x-compressed"}))
 
     assert error_code(lambda: read(server)) == "invalid_response"
 
