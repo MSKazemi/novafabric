@@ -12,6 +12,7 @@ The others use a stand-in that confines nothing and check the server's wiring.
 
 from __future__ import annotations
 
+import builtins
 import hashlib
 import json
 import os
@@ -744,3 +745,33 @@ def test_the_replay_capsule_s_env_lock_describes_the_command_not_the_server(
     written = b"".join(p.read_bytes() for p in capsule.rglob("*") if p.is_file())
     assert b"server-only" not in written
     assert hashlib.sha256(secret.read_bytes()).hexdigest().encode() not in written
+
+
+@pytest.mark.parametrize("recorded", [b"pin=4821\n", None])
+def test_the_server_does_not_look_into_a_program_the_command_cannot_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorded: bytes | None
+) -> None:
+    _standin_sandbox.install(monkeypatch)
+    secret = tmp_path / "server-data" / "secret"
+    secret.parent.mkdir()
+    if recorded is not None:
+        secret.write_bytes(recorded)
+    manifest_path = tmp_path / "runs" / RUN_ID / "capsule.yaml"
+    manifest = yaml.safe_load(manifest_path.read_text())
+    manifest["command"] = [str(secret)]
+    manifest_path.write_text(yaml.safe_dump(manifest))
+    opened: list[str] = []
+    real_open = builtins.open
+
+    def spy(path: Any, *args: Any, **kwargs: Any) -> Any:
+        opened.append(str(path))
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", spy)
+
+    replay_id, store = _admin_mocked(tmp_path)
+
+    job = store.get(replay_id)
+    assert job.result is not None
+    assert str(secret) not in opened
+    assert "could not be read" in json.dumps(job.result["report"])
