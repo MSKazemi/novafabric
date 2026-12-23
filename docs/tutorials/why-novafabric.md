@@ -61,7 +61,7 @@ schema-valid, secret-scanned record of what capture observed, written on both su
 | **Run Capsule** | The unit of capture: a ULID-named directory holding what NovaFabric recorded about one execution | v0.2 |
 | **Replay** | Re-execute a capsule under control (`mocked`; `intervention` experimental), or check it without executing (`forensic`, `exact`, `semantic`) | v0.3 |
 | **Lineage** | A directed provenance graph (SQLite) derived from capsules: `provenance`, `blast-radius`, `replay-chain`, `time-travel` | v0.4 |
-| **Evidence Bundle** | A signed, self-contained ZIP an auditor can verify offline with only `sha256sum` + an ed25519 verifier | v0.5 |
+| **Evidence Bundle** | A signed, self-contained ZIP an auditor can verify offline: digests and signatures with `sha256sum` + an ed25519 verifier, the full check with `nova verify` | v0.5 |
 
 Cryptographic sealing is part of the Evidence Bundle / trust layer, not a sixth
 primitive, and sealing is opt-in. Two journeys branch from the Run Capsule:
@@ -283,9 +283,9 @@ nova export-evidence capsules/01KRB4F7… --output bundle.zip --key ed25519.pem
 
 This produces a signed, self-contained ZIP: a copy of the capsule, its lineage edges, the JSON schemas, Ed25519-signed in-toto DSSE attestations, and a `manifest.json` with a SHA-256 for every file plus the verification recipe
 ([full list](../architecture/sealing-and-verification.md#what-is-in-the-bundle)).
-The key property: it is verifiable with only `sha256sum` plus an ed25519 verifier —
-**no NovaFabric runtime required** — so an auditor can check the signature and read the
-exact chain of events entirely offline.
+The key property: `sha256sum` plus an ed25519 verifier check its file digests and
+signatures with no NovaFabric runtime, so an auditor can read the recorded chain of events
+entirely offline. `nova verify` runs the full check, which also finds added files.
 
 > **Scope caveat (honest):** an Evidence Bundle attests that a capsule is *unmodified
 > since signing*. It does not certify regulatory compliance or vouch for the content
@@ -406,7 +406,7 @@ The system earns its value the first time you hit one of these:
 | "Why did this agent output change?" | `nova diff` | Structured, aligned comparison in seconds |
 | "Which runs must I re-validate after a data update?" | `nova lineage blast-radius` | Exact downstream set, not "everything is suspect" |
 | "Can I reproduce this result from months ago?" | `nova replay --mode forensic` | Read-only inspection of the stored inputs (re-run them with `--mode mocked`) |
-| "Prove to the auditor what happened." | `nova export-evidence` | Signed ZIP, verifiable offline with `sha256sum` + a verifier |
+| "Prove to the auditor what happened." | `nova export-evidence` | Signed ZIP, verifiable offline with `nova verify`; stock tools check digests and signatures |
 
 Without NovaFabric, each of those questions costs hours of forensic work — if it's
 answerable at all.

@@ -38,7 +38,8 @@ inventoried, never as unchanged.
 - **Gaps:** missing or unknown control coverage, expected third-party reports that are not
   there, failures without an open remediation, and dropped failing cases.
 - **Unknown or not comparable:** missing sections or values, a different standard or
-  control-map version (controls are then not compared), results no bundle backs, a bundle
+  control-map version (controls are then not compared), a control ID that only one cycle lists
+  (`not_comparable`, never reported as added, removed or unchanged), results no bundle backs, a bundle
   reused from the earlier cycle and overlapping periods.
 
 No comparison is returned if either manifest or any bundle fails verification, a signer is

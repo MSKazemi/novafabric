@@ -44,6 +44,8 @@ source you trust, not from whoever sent you the bundle.</p>
   const MAX_TOTAL_BYTES = 256 * 1024 * 1024;
   const MAX_MANIFEST_BYTES = 64 * 1024 * 1024;
   const MAX_MEMBERS = 100000;
+  const MAX_ATTESTATIONS = 20000;
+  const MAX_KEY_MEMBER_BYTES = 64 * 1024;
   const MAX_KEYS = 256;
   const MAX_DEPTH = 200;
   const MEMBERS_ENVELOPE = "attestations/bundle.intoto.json";
@@ -796,6 +798,18 @@ source you trust, not from whoever sent you the bundle.</p>
       attestations = [];
     }
     if (!attestations.length) r.errors.push("the bundle lists no attestations");
+    if (attestations.length > MAX_ATTESTATIONS) {
+      r.errors.push(`the bundle lists ${attestations.length} attestations (limit ${MAX_ATTESTATIONS})`);
+      attestations = [];
+    }
+    const listedPaths = new Set();
+    const keyMember = (name) => {
+      const data = read(name);
+      if (data.length > MAX_KEY_MEMBER_BYTES) {
+        throw new Invalid(`${name} is larger than ${MAX_KEY_MEMBER_BYTES} bytes`);
+      }
+      return data;
+    };
     const byEnvelope = new Map();
     for (const s of asList(get(manifest, "signatures"))) {
       if (typeof get(s, "envelope_path") === "string") byEnvelope.set(get(s, "envelope_path"), s);
@@ -816,6 +830,11 @@ source you trust, not from whoever sent you the bundle.</p>
         r.errors.push("an attestation entry is not an object with a string path");
         continue;
       }
+      if (listedPaths.has(path)) {
+        r.errors.push(`attestation path is listed more than once: ${path}`);
+        continue;
+      }
+      listedPaths.add(path);
       const sig = byEnvelope.get(path);
       if (!sig) { r.unsigned.push(path); continue; }
       const certPath = get(sig, "certificate_path");
@@ -831,11 +850,11 @@ source you trust, not from whoever sent you the bundle.</p>
         const type = get(envelope, "payloadType");
         if (typeof type !== "string") throw new Invalid("envelope has no payloadType");
         const payload = base64(get(envelope, "payload"));
-        const cert = await certificateKey(read(certPath));
+        const cert = await certificateKey(keyMember(certPath));
         const good = await subtle().verify({ name: "Ed25519" }, cert.key, signature, pae(type, payload));
         if (!good) throw new Invalid("DSSE signature verification failed");
         if (truthy(detached)) {
-          if (typeof detached !== "string" || !names.has(detached) || !equalBytes(read(detached), signature)) {
+          if (typeof detached !== "string" || !names.has(detached) || !equalBytes(keyMember(detached), signature)) {
             throw new Invalid("detached signature differs from the envelope signature");
           }
         }

@@ -30,7 +30,9 @@ from typing import Any
 #: v6 adds the ``ticket`` query parameter (the single-use evidence-download ticket
 #: of ``nova serve``) to the URL-query credentials.
 #: v7 adds Google API keys, GitLab tokens and Stripe live keys as value patterns.
-REDACTION_RULESET_VERSION = "v7"
+#: v8 redacts a quoted value under a secret-like key to its closing quote, not
+#: only to its first space.
+REDACTION_RULESET_VERSION = "v8"
 
 #: Placeholder written in place of any redacted value.
 REDACTED = "[REDACTED]"
@@ -68,7 +70,11 @@ _LINE_SECRET_RE = re.compile(
     + r"""))                                   # ... that contains a deny fragment
         [A-Za-z0-9_.\-]*+                      # the whole key
         ["']?\s*[=:]\s*                        # separator
-    )(["']?)([^\s"',;]+)""",
+    )(?:                                       # a quoted value runs to its closing
+        (")(?=[^\s,;"'])(?:[^"\\\r\n]|\\.)++      # quote (or the end of the line when
+      | (')(?=[^\s,;"'])(?:[^'\\\r\n]|\\.)++      # it was cut off), a bare one to the
+      | [^\s"',;]++                             # first space or delimiter
+    )""",
     re.IGNORECASE | re.VERBOSE,
 )
 
@@ -277,7 +283,8 @@ def redact_line(line: str) -> str:
     Ruleset v5: a PEM private-key body, the whole value of an ``Authorization``
     or cookie header, ``Bearer <token>``, ``Basic <base64>``, a JSON Web Token,
     signature and token parameters in a URL query, and the password of
-    ``curl -u user:password``. Ruleset v6: the ``ticket`` query parameter. The header rule
+    ``curl -u user:password``. Ruleset v6: the ``ticket`` query parameter. Ruleset v8:
+    a quoted value under a secret-like key is redacted to its closing quote. The header rule
     runs before the key-driven rule, which would otherwise redact only the
     scheme word (``Bearer``) and keep the credential after it.
     """
@@ -287,7 +294,9 @@ def redact_line(line: str) -> str:
     line = _BASIC_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
     line = _QUERY_SECRET_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
     line = _CLI_USER_PASSWORD_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
-    line = _LINE_SECRET_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", line)
+    line = _LINE_SECRET_RE.sub(
+        lambda m: f"{m.group(1)}{m.group(2) or m.group(3) or ''}{REDACTED}", line
+    )
     line = _URL_USERINFO_RE.sub(lambda m: f"{m.group(1)}{REDACTED}@", line)
     line = _JWT_RE.sub(REDACTED, line)
     return _VALUE_SECRET_RE.sub(REDACTED, line)

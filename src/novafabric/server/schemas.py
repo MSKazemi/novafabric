@@ -229,6 +229,13 @@ class CapsuleSummary(BaseModel):
     )
 
 
+class CapsuleFinding(BaseModel):
+    """A problem the server found while reading a capsule."""
+
+    code: str = Field(description="Machine-readable code, such as ``seal_invalid``.")
+    message: str
+
+
 class CapsuleDetail(CapsuleSummary):
     """A single run capsule, with the manifest fields the list view omits."""
 
@@ -238,6 +245,10 @@ class CapsuleDetail(CapsuleSummary):
     tool_call_count: int | None = None
     mutating_tool_count: int | None = None
     capture_mode: str | None = None
+    findings: list[CapsuleFinding] | None = Field(
+        default=None,
+        description="Present with seal_invalid: why the capsule's seal does not verify.",
+    )
 
 
 class CapsuleListResponse(PaginationMeta):
@@ -311,6 +322,7 @@ __all__ = [
     "AssetSummary",
     "BundleSummary",
     "CapsuleDetail",
+    "CapsuleFinding",
     "CapsuleListResponse",
     "CapsuleSummary",
     "ErrorDetail",

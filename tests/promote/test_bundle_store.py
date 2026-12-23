@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -171,3 +172,34 @@ def test_put_bypass_refuses_an_unsafe_capsule_id_before_staging_or_auditing(
 
 def test_unsafe_bundle_id_error_is_a_value_error() -> None:
     assert issubclass(UnsafeBundleIdError, ValueError)
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork and RLIMIT_FSIZE")
+def test_failed_approval_rewrite_keeps_the_stored_approval(
+    local_bundle_store: PromoteBundleStore,
+) -> None:
+    """A write that stops part way must not leave a truncated approval behind."""
+    import multiprocessing
+    import resource
+    import signal
+
+    proposal = local_bundle_store.put_proposal(CAPSULE_ID, FAKE_ENVELOPE)
+    local_bundle_store.put_approval(CAPSULE_ID, FAKE_ENVELOPE, proposal)
+
+    def _rewrite_with_a_small_file_limit() -> None:
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (16, 16))
+        try:
+            local_bundle_store.put_approval(CAPSULE_ID, b"x" * 4096, proposal)
+        except OSError:
+            os._exit(7)
+        os._exit(0)
+
+    child = multiprocessing.get_context("fork").Process(
+        target=_rewrite_with_a_small_file_limit
+    )
+    child.start()
+    child.join(timeout=30)
+
+    assert child.exitcode == 7
+    assert local_bundle_store.get_approval(CAPSULE_ID, proposal) == FAKE_ENVELOPE

@@ -67,4 +67,23 @@ describe("otlpTraceEndpoint (ADR-0177 ingest config helper)", () => {
 
     expect(requests).toHaveLength(0);
   });
+
+  it("targets a separate nova serve with its own token only", async () => {
+    const client = new NovaFabricClient({
+      baseUrl: "https://nova.example.com/v0",
+      token: "server-" + "token",
+    });
+
+    const withToken = await client.otlpTraceEndpoint({
+      url: "https://serve.example.com/",
+      token: async () => "serve-" + "token",
+    });
+    expect(withToken.url).toBe("https://serve.example.com/api/otlp/v1/traces");
+    expect(withToken.headers).toEqual({ Authorization: "Bearer serve-token" });
+
+    const without = await client.otlpTraceEndpoint({
+      url: "https://serve.example.com",
+    });
+    expect(without.headers).toEqual({});
+  });
 });

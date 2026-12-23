@@ -104,6 +104,10 @@ def usage_reconcile_cmd(
     from novafabric._paths import default_capsule_dir
     from novafabric.server.usage_reconcile import ReconciliationError, reconcile
 
+    # A missing store measures as zero, and --apply would book that as drift.
+    if capsule_dir is not None and not capsule_dir.is_dir():
+        typer.echo(f"--capsule-dir is not a directory: {capsule_dir}", err=True)
+        raise typer.Exit(code=1)
     cfg, resolved_db = _load(config, db_path)
     try:
         result = reconcile(

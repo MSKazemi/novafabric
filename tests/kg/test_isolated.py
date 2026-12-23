@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import logging
+import subprocess
 import sys
 import threading
 import time
@@ -11,6 +13,7 @@ from typing import Any
 import pytest
 
 from novafabric.kg.isolated import (
+    WORKER_COMMAND,
     IsolatedKG,
     KGBusyError,
     KGOpError,
@@ -89,6 +92,35 @@ def test_a_crash_while_closing_does_not_blame_the_last_capsule(tmp_path: Path) -
     with pytest.raises(KGUnavailableError, match="while closing the store") as raised:
         kg.call(tmp_path / "g.kuzu", "ingest", {"dirs": []})
     assert "01CAPSULE" not in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("code", "dumped"),
+    [("import ctypes; ctypes.string_at(0)", True), ("pass", False)],
+)
+def test_a_segfaulting_worker_writes_its_stack_to_stderr(code: str, dumped: bool) -> None:
+    """The worker's interpreter options, running *code* in place of the worker."""
+    options = WORKER_COMMAND[: WORKER_COMMAND.index("-m")]
+    done = subprocess.run(
+        [*options, "-c", code], capture_output=True, text=True, timeout=60, check=False
+    )
+    assert ("Fatal Python error: Segmentation fault" in done.stderr) is dumped
+
+
+@pytest.mark.parametrize("present", [True, False])
+def test_a_failed_worker_records_the_size_of_the_store_files(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, present: bool
+) -> None:
+    path = tmp_path / "g.kuzu"
+    if present:
+        path.write_bytes(b"x" * 7)
+        (tmp_path / "g.kuzu.wal").write_bytes(b"x" * 3)
+    kg, _ = _fake(tmp_path, "os.kill(os.getpid(), signal.SIGSEGV)\n")
+    with caplog.at_level(logging.ERROR, logger="novafabric.kg.isolated"):
+        with pytest.raises(KGUnavailableError):
+            kg.call(path, "status")
+    expected = "g.kuzu 7 bytes, g.kuzu.wal 3 bytes." if present else "failure: none."
+    assert expected in caplog.text
 
 
 def _crash_while_closing_first(spawned: Path) -> str:

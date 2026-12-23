@@ -727,7 +727,7 @@ const CURATED_COMMANDS: readonly CommandDef[] = [
     id: 'nova-aibom-generate',
     name: 'nova aibom generate',
     journey: 'audit',
-    description: 'Generate CycloneDX 1.7 AI-BOMs for one or all capsules — per-deployment automation for EU CRA compliance. Skips capsules that already have an aibom.json unless --force.',
+    description: 'Generate CycloneDX 1.7 AI-BOMs for one or all capsules — per-deployment input to EU CRA SBOM work, not a compliance verdict. Skips capsules that already have an aibom.json unless --force.',
     fields: [
       { key: 'capsule-dir', label: 'capsule-dir', type: 'text', positional: true, hint: 'A single capsule directory to generate an AIBOM for. Omit and use --all to batch-process every capsule.' },
       { key: 'all', label: '--all', type: 'toggle', hint: 'Generate aibom.json for every capsule under --capsules-dir that does not already have one.' },

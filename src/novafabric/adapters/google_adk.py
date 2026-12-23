@@ -32,6 +32,7 @@ from novafabric.capture.hooks._lifecycle import finaliser_safe
 from novafabric.capture.process_invocation import attach_facet, begin_adapter_run
 from novafabric.capture.record import _error_message
 from novafabric.capture.record_roles import count_logical_model_calls_in_file
+from novafabric.capture.secrets import cut_after_redaction
 from novafabric.capture.teardown import TeardownSteps, novafabric_version, open_capsule_writer
 
 _log = logging.getLogger(__name__)
@@ -334,7 +335,7 @@ class NovaAdkPlugin:
         if error is not None:
             manifest["error"] = {
                 "type": type(error).__name__,
-                "message": _error_message(str(error)[:500], writer),
+                "message": _error_message(cut_after_redaction(str(error), 500), writer),
                 "traceback_ref": None,
             }
         attach_facet(manifest, run.invocation)

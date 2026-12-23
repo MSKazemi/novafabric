@@ -97,7 +97,11 @@ No tool presents evidence as better than it is:
   return `capture_incomplete` and `capture_tampered`. They are `true` when the manifest records
   that the capture stopped part way, or that the workload tampered with the capsule while it was
   recorded. Both notes live in `metadata`, which is withheld, so without the flags a capture
-  killed half way reads as `status: success`. Only the booleans are returned.
+  killed half way reads as `status: success`. Only the booleans are returned. `replay_support`
+  returns them too whenever `capsule.yaml` can be read, even if another file it needs cannot.
+- The same four tools and `replay_support` return `torn_streams`, the names of the capsule's
+  `.jsonl` streams that end in a partial record: a write was cut short and that record is lost.
+  The field is absent otherwise. It does not change `valid`.
 - The same four tools return `tampered: true` for a capsule whose seal was removed: a `.seal/`
   renamed to a kept-seal directory that no unseal record explains, or one deleted while this host's
   NovaSeal log holds the run's seal. The field is absent otherwise. It is the verdict the exports
@@ -123,7 +127,7 @@ No tool presents evidence as better than it is:
   | `missing` | the seal records the file, and it is gone or unusable | none |
   | `not_covered` | the file was added after sealing | none |
   | `seal_invalid` | there is a `.seal` without a signed manifest (run links are withheld too) | none |
-  | `seal_removed` | the seal was removed and no record explains it (run links are withheld too) | none |
+  | `seal_removed` | no seal, and no record explains its absence: tampering or damage (run links are withheld too) | none |
 
   `match` covers this one file and a self-asserted signer. The rest of the capsule is checked
   by `verify_capsule` only.
@@ -132,20 +136,44 @@ No tool presents evidence as better than it is:
 
 **Two tools and one option are new in v0.111.0.** v0.110.0 has three tools: `list_capsules`, `get_capsule_summary` and `verify_capsule`. `diff_capsules`, `get_capsule_lineage` and `--call-timeout` first ship in v0.111.0.
 
-All five tools are declared `readOnlyHint: true`, `destructiveHint: false`,
+`verify_bundle` and `replay_support` are new after v0.122.0. The server now has seven tools.
+
+All seven tools are declared `readOnlyHint: true`, `destructiveHint: false`,
 `idempotentHint: true`, `openWorldHint: false`, and accept no arguments other than the ones listed.
 
 | Tool | Arguments | Returns |
 |---|---|---|
-| `list_capsules` | `root` (scope index, optional), `cursor` (optional), `limit` (1–200, default 50) | `capsules`: `{root, capsule, sealed}` per capsule, `count`, `next_cursor` (`null` on the last page) and `skipped_unaddressable`, the number of capsule directories skipped because their name could not be passed back as a `capsule` argument (not valid UTF-8, a control or invisible character, or a name the secret-redaction rules would mask, such as a 64-character hex digest; the other tools still accept that name). `sealed` means a seal is present, not that it verifies. |
+| `list_capsules` | `root` (scope index, optional), `cursor` (optional), `limit` (1–200, default 50) | `capsules`: `{root, capsule, sealed}` per capsule, `count`, `next_cursor` (`null` on the last page) and `skipped_unaddressable`, the number of capsule directories skipped because their name could not be passed back as a `capsule` argument (not valid UTF-8, a control or invisible character, or a name the secret-redaction rules would mask, such as a 64-character hex digest; the other tools still accept that name). `skipped_unreadable` counts the directories whose contents could not be examined (permissions, an I/O error), so whether they are capsules is unknown; it is on `main`, not in v0.122.0 or earlier. `sealed` means a seal is present, not that it verifies. |
 | `get_capsule_summary` | `capsule`, `root` (optional) | Allowlisted manifest fields (`fields`), the names of the fields it withheld (`withheld_fields`), the evidence file names the seal covers (`evidence_files`), `manifest_source`, `sealed`, `capture_incomplete`, `capture_tampered` and, for a removed seal, `tampered`. `signature_checked` is always `false`. |
 | `diff_capsules` | `capsule_a`, `capsule_b`, `root_a` and `root_b` (both optional) | What the two manifests claim, compared. `fields` holds `same` (field names), `different` (both values and `display_identical`), `only_a`, `only_b` and `not_compared` (field names), for the same allowlist the summary uses. `evidence_files` holds `only_a`, `only_b` and `digest_differs` (each `{names, count, truncated}`), `same_count`, and `recorded`: `present`, `absent` or `unusable` for each side. Also `a` and `b` (`root`, `capsule`, `manifest_source`, `sealed`, `capture_incomplete`, `capture_tampered` and, for a removed seal, `tampered`), `basis`, and `signature_checked`, always `false`. |
 | `get_capsule_lineage` | `capsule`, `root` (optional), `cursor` (optional), `limit` (1–200, default 50) | One page of the edges in the capsule's own `lineage.jsonl` (`edges`, and `count`, the number on this page), with only structural fields: `edge_id`, `edge_type`, `direction`, `created_at`, `confidence`, `schema_version`, `capsule_run_id`, `emitter` (`name`, `version`), `source` and `target` (`kind`, `run_id`, `asset_ref`) and `evidence_refs`. Also `withheld_edge_fields` (`{names, count, truncated}`), `skipped_lines`, `next_cursor`, `run_links` (`parent_run_id`, `replay_of_run_id`, `replay_mode`, `session_id` from the manifest), `withheld_run_links`, `lineage_file` (`present`, `absent` or `unusable`), `basis`, `manifest_source`, `sealed`, `seal_check`, `capture_incomplete`, `capture_tampered`, `tampered` for a removed seal, and `signature_checked`, always `false`. |
 | `verify_capsule` | `capsule`, `root` (optional) | `valid`, `sealed`, `signature_ok`, `capsule_binding_ok`, `capsule_id_ok`, `timestamp_ok`, `timestamp_trust`, `log_inclusion`, `identity_trust`, `unanchored_claims`, `errors`, `verification_level`, which says what was checked, `not_covered_by_seal`, `completeness`, `capture_incomplete`, `capture_tampered` and, for a removed seal, `tampered`. |
+| `verify_bundle` | `bundle`, `root` (optional) | `valid`, `signer_trust` (`anchored`, `untrusted`, `unanchored` or `none`), `signer_fingerprints`, `run_ids` (runs a verified statement signs), `signature_ok`, `manifest_hash_ok`, `artifacts_ok`, `complete` (no listed artifact is missing), `no_extras`, `subjects_ok`, `attestations_verified`, `members_signed`, `unsigned_members` (`{names, count, truncated}`), `seal_notes`, `timestamp_ok`, `errors`, `errors_truncated`, `verification_level`, and `completeness`, always `not_checked`. |
+| `replay_support` | `capsule`, `root` (optional) | **Experimental.** `modes`: for each of `forensic`, `semantic`, `exact`, `mocked` and `intervention`, a `status` (`blocked`, `unknown` or `no_known_blocker`), `blockers` (a `code`, and where it applies `count`, `guard`, `file` or `lifted_by`), `notes` and `reexecutes_workload`. Also `seal` (`state`, `reason`), `executed`, always `false`, `basis`, and `tampered` for a removed seal. |
 
 `capsule` is the capsule's directory name exactly as `list_capsules` returns it. `root` is the
 index of a `--scope` directory in the order you gave them. You need `root` only when two scope
 directories hold a capsule of the same name.
+
+`bundle` is the file name of an Evidence Bundle (`nova export-evidence`) that sits directly in a
+scope directory: one path segment ending in `.zip`, never a link. The check is the one
+`nova verify <bundle>.zip` runs, offline. If an operator trust list is configured
+(`NOVAFABRIC_EVIDENCE_TRUSTED_KEYS`, or `evidence-trusted-keys.pem` under `NOVAFABRIC_HOME`), the
+server reads it, although it is outside the scope, and a bundle signed by another key is not valid.
+Without one, `valid: true` shows that the bundle is consistent, not who made it. No TSA trust chain
+is checked. Files over 1 GiB are refused.
+
+`replay_support` answers "what would `nova replay` refuse up front?" for each mode, with default
+flags. It runs no command and writes no replay result. It calls the checks the replay engine
+calls, on `capsule.yaml`, `replay.yaml`, `env.lock` and the two call streams (16 MiB and 50,000
+records at most; past that every mode is `unknown`), and returns codes and counts, never the
+engine's messages, which quote the command line and tool names. `no_known_blocker` does not mean a
+replay would succeed or match: the policy gate, `--environment`, `--hermetic`,
+`--refuse-undeclared`, the program and its dependencies are not checked. For an adapter capsule
+whose entry file would have to be compared with its recorded digest, `mocked` and `exact` are
+`unknown`, because the server reads no file a capsule names. Its seal check is `nova replay`'s own,
+so it reads this host's NovaSeal configuration and log. When a file it needs cannot be read,
+`modes` holds only `status` and `blockers`.
 
 A sealed capsule's summary is read from the signed payload in `.seal/manifest.dsse`, not from
 `capsule.yaml`, so an edited `capsule.yaml` cannot change it, and it is returned only when the
@@ -247,7 +275,9 @@ reasons in `errors`.
   string `"[value omitted: too large to summarize]"`, never cut part-way.
 - **Read only.** The server does not open any file for writing or start a subprocess. The one
   thing it reads outside the scope is this host's configured NovaSeal log, opened read-only and
-  only for a capsule with no `.seal/` (see `tampered`, above); it opens no other database. It uses
+  only for a capsule with no `.seal/` (see `tampered`, above), and by `replay_support`, whose seal
+  check also reads this host's NovaSeal configuration; it opens no other database.
+  `verify_bundle` also reads the operator's evidence trust list, if one is configured. It uses
   the network only if that log is configured as Postgres (experimental). A test runs it as a
   process and checks that the scope directory and an isolated `HOME` are unchanged afterwards.
 
@@ -266,11 +296,15 @@ A tool call the server refuses returns a normal result with `isError: true` and
 
 | `code` | Meaning |
 |---|---|
-| `invalid_argument` | An argument has the wrong type or range, is unknown, or a `capsule` is not one path segment. |
-| `outside_scope` | The capsule entry is a symbolic link or resolves outside its scope directory. |
+| `invalid_argument` | An argument has the wrong type or range, is unknown, a `capsule` is not one path segment, or a `bundle` is not a `.zip` file name. |
+| `outside_scope` | The capsule entry or bundle file is a symbolic link or resolves outside its scope directory. |
 | `capsule_not_found` | No capsule directory of that name in scope. |
 | `ambiguous_capsule` | More than one scope directory holds that name. Pass `root`. |
 | `capsule_unreadable` | The signed manifest's signature does not verify, or the manifest is present but unusable: a link, a special file such as a FIFO, over 16 MiB, not valid UTF-8, JSON or YAML, nested too deeply to parse, or not a mapping. |
+| `bundle_not_found` | No file of that bundle name in scope. |
+| `ambiguous_bundle` | More than one scope directory holds that bundle name. Pass `root`. |
+| `bundle_unreadable` | The bundle is not a regular file, not a usable ZIP bundle or too large, or the configured trust list cannot be used. |
+| `scope_unreadable` | `list_capsules` could not read a scope directory: it was removed, or permissions or an I/O error stop it. On `main`, not in v0.122.0 or earlier. |
 | `response_too_large` | The result would exceed 512 KiB. Ask for a smaller page. |
 | `internal_error` | The tool failed. The exception type is in the result. Its type and code location are on the server's stderr. |
 | `timeout` | The call did not finish within `--call-timeout` seconds. Its result is discarded, never sent late. The tool name and the limit are on the server's stderr. |

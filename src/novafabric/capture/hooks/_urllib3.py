@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import functools
 import json
+import threading
 import time
 import weakref
 from collections.abc import Callable, Iterator
@@ -63,12 +64,21 @@ from novafabric.capture.hooks._otel_genai import (
     extract_request_attributes,
     safe_response_size,
 )
-from novafabric.capture.hooks._sdk_streams import CaptureBinding, _StreamState
+from novafabric.capture.hooks._sdk_streams import (
+    CaptureBinding,
+    ResponseNotRead,
+    _StreamState,
+)
 from novafabric.capture.hooks._url_registry import (
     UrlRegistry,
     load_url_registry,
 )
-from novafabric.capture.record_roles import stamp_wire_record
+from novafabric.capture.hooks._wire_body import (
+    BODY_NOT_READ,
+    WireBodySink,
+    mark_read_error,
+)
+from novafabric.capture.record_roles import current_sdk_call_id, stamp_wire_record
 
 if TYPE_CHECKING:
     from novafabric.capture.capsule import CapsuleWriter
@@ -267,7 +277,11 @@ class Urllib3Hook:
             system = self._registry.gen_ai_system(full_url)
             surface = bedrock_surface(full_url, system)
             if surface is None:
-                self._write_plain(full_url, body, system, status_code, started, duration_ms)
+                if not self._defer_plain_record(
+                    full_url, body, system, response, status_code, started, t0
+                ):
+                    self._write_plain(
+                        full_url, body, system, status_code, started, duration_ms)
             elif not self._defer_bedrock_record(
                 surface, full_url, body, response, status_code, started, t0
             ):
@@ -310,7 +324,7 @@ class Urllib3Hook:
 
     def _write_plain(
         self, full_url: str, body: dict[str, Any], system: str, status_code: int,
-        started: str, duration_ms: int,
+        started: str, duration_ms: int, *, stream_error: BaseException | None = None,
     ) -> None:
         record = self._envelope(status_code, started, duration_ms)
         record.update(extract_request_attributes(body, url=full_url, gen_ai_system=system))
@@ -319,7 +333,23 @@ class Urllib3Hook:
             record["gen_ai.request.model"] = record["gen_ai.response.model"] = parsed[0]
         if is_invoke(full_url, system):
             record.setdefault("extensions", {})[RESPONSE_NOT_RECORDED_EXT] = INVOKE_NOT_RECORDED
+        if stream_error is not None:
+            mark_read_error(record, stream_error)
         get_current_writer(self._writer).append_model_call(stamp_wire_record(record))
+
+    def _defer_plain_record(
+        self, full_url: str, body: dict[str, Any], system: str, response: Any,
+        status_code: int, started: str, t0: float | None,
+    ) -> bool:
+        """Record an unread response when the workload's read ends, so that a body
+        that breaks is not recorded as a success. No byte of it is kept."""
+        def write(duration_ms: int, error: BaseException | None) -> None:
+            with fail_open(_LIBRARY, MODEL_CALLS_STREAM):
+                self._write_plain(full_url, body, system, status_code, started,
+                                  duration_ms, stream_error=error)
+
+        return _defer_until_read(
+            response, status_code, t0, write, CaptureBinding.capture(self.is_live))
 
     def _write_bedrock(
         self, surface: str, full_url: str, body: dict[str, Any], status_code: int,
@@ -359,6 +389,10 @@ class Urllib3Hook:
             )
             apply_response(record, surface, None, headers=kept_headers,
                            http_error=http_error_of(status_code, headers, error_body))
+        elif isinstance(read_error, ResponseNotRead):
+            apply_response(record, surface, None, headers=kept_headers,
+                           not_recorded=BODY_NOT_READ)
+            mark_read_error(record, read_error)
         elif sink is None:
             apply_response(record, surface, None, headers=kept_headers,
                            not_recorded="the response body was not read")
@@ -423,12 +457,41 @@ class Urllib3Hook:
                     read_error=error,
                 )
 
-        state = _StreamState(_SinkBox(sink), done, CaptureBinding.capture(self.is_live))
+        state = _StreamState(
+            _SinkBox(sink), done, CaptureBinding.capture(self.is_live), owed=True)
         return _shadow_body_reads(response, feed, state.finish)
 
 
 def response_status_missing(status_code: int) -> bool:
     return status_code == 0 or status_code == 599
+
+
+def _defer_until_read(
+    response: Any,
+    status_code: int,
+    t0: float | None,
+    write: Callable[[int, BaseException | None], None],
+    binding: CaptureBinding,
+) -> bool:
+    """Call ``write(duration_ms, read_error)`` when the read of *response* ends.
+
+    For a record that keeps none of the body. False to record now: an SDK call's
+    transport record, an error status, a body already read, or a response whose
+    methods are not ours to shadow."""
+    if response is None or not 0 < status_code < 400 or current_sdk_call_id() is not None:
+        return False
+    if _buffered_body(response) is not None or not _can_shadow(response):
+        return False
+    start_t = t0 if t0 is not None else time.monotonic()
+
+    def done(
+        _folded: Any, _count: int, _first_ms: int | None, _complete: bool,
+        error: BaseException | None = None,
+    ) -> None:
+        write(int((time.monotonic() - start_t) * 1000), error)
+
+    state = _StreamState(WireBodySink(not_recorded="not kept"), done, binding, owed=True)
+    return _shadow_body_reads(response, state.add, state.finish)
 
 
 class _SinkBox:
@@ -466,6 +529,18 @@ def _content_encoding(response: Any) -> str:
 _SHADOWED = ("read", "read1", "read_chunked", "stream", "close")
 
 
+def _can_shadow(response: Any) -> bool:
+    """Asked before a ``_StreamState`` is made: one that is never finished would
+    leave its capture reading as incomplete. An object with no read method has no
+    read to wait for."""
+    if not any(hasattr(type(response), name) for name in _SHADOWED[:-1]):
+        return False
+    try:
+        return not any(name in vars(response) for name in _SHADOWED)
+    except TypeError:
+        return False
+
+
 def _shadow_body_reads(
     response: Any,
     feed: Callable[[Any], None],
@@ -490,6 +565,7 @@ def _shadow_body_reads(
     if any(name in vars(response) for name in _SHADOWED):
         return False  # already shadowed (or patched by someone else): leave it
     ref = weakref.ref(response)
+    readers: list[int] = []  # the threads inside a read of this body
 
     def _end(exc: BaseException | None = None, *, exhausted: bool = False) -> None:
         try:
@@ -515,12 +591,21 @@ def _shadow_body_reads(
     def _amount(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
         return args[0] if args else kwargs.get("amt")
 
-    def read(*args: Any, **kwargs: Any) -> Any:
+    def _reading(call: Callable[[], Any]) -> Any:
+        readers.append(threading.get_ident())
         try:
-            data = cls.read(ref(), *args, **kwargs)
+            return call()
         except Exception as exc:
             _end(exc)
             raise
+        except BaseException:
+            _end()
+            raise
+        finally:
+            readers.remove(threading.get_ident())
+
+    def read(*args: Any, **kwargs: Any) -> Any:
+        data = _reading(lambda: cls.read(ref(), *args, **kwargs))
         _mode(args, kwargs)
         _copy(data)
         amt = _amount(args, kwargs)
@@ -529,11 +614,7 @@ def _shadow_body_reads(
         return data
 
     def read1(*args: Any, **kwargs: Any) -> Any:
-        try:
-            data = cls.read1(ref(), *args, **kwargs)
-        except Exception as exc:
-            _end(exc)
-            raise
+        data = _reading(lambda: cls.read1(ref(), *args, **kwargs))
         _mode(args, kwargs)
         _copy(data)
         if not data and _amount(args, kwargs) != 0:
@@ -541,14 +622,12 @@ def _shadow_body_reads(
         return data
 
     def read_chunked(*args: Any, **kwargs: Any) -> Iterator[Any]:
-        try:
-            for chunk in cls.read_chunked(ref(), *args, **kwargs):
-                _mode(args, kwargs)
-                _copy(chunk)
-                yield chunk
-        except Exception as exc:
-            _end(exc)
-            raise
+        chunks = cls.read_chunked(ref(), *args, **kwargs)
+        done = object()
+        while (chunk := _reading(lambda: next(chunks, done))) is not done:
+            _mode(args, kwargs)
+            _copy(chunk)
+            yield chunk
         _end(exhausted=True)
 
     def stream(*args: Any, **kwargs: Any) -> Iterator[Any]:
@@ -556,7 +635,11 @@ def _shadow_body_reads(
         _end(exhausted=True)
 
     def close() -> Any:
-        _end()
+        # urllib3 closes a response from inside a read that fails, before the
+        # exception reaches the caller: that read's outcome ends the record then.
+        if threading.get_ident() not in readers:
+            # ``io.IOBase`` closes a response nobody holds any more, and says so.
+            _end(ResponseNotRead() if getattr(ref(), "_finalizing", False) else None)
         return cls.close(ref())
 
     try:
@@ -564,7 +647,8 @@ def _shadow_body_reads(
                               ("stream", stream), ("close", close)):
             if hasattr(cls, name):
                 setattr(response, name, wrapper)
-        weakref.finalize(response, _end)
+        # Not at exit: a response still held then was not read (``end_open_reads``).
+        weakref.finalize(response, _end, ResponseNotRead()).atexit = False
     except (AttributeError, TypeError):
         for name in _SHADOWED:
             vars(response).pop(name, None)

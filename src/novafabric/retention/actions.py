@@ -43,6 +43,7 @@ from novafabric.pii.dek import (
     ErasureHeldReceipt,
     ErasureReceipt,
 )
+from novafabric.retention.derived import drop_derived_rows, scrub
 from novafabric.retention.models import (
     Decision,
     PlannedDecision,
@@ -134,12 +135,16 @@ class SweepExecutor:
         self._shred_unreadable: list[str] = []
         self._shred_due: set[str] = set()
         self._shredded_this_pass: dict[str, str] = {}
+        self._purged = False
+        #: Databases the last pass could not scrub after a purge (see ``derived.scrub``).
+        self.scrub_failures: list[str] = []
 
     def _registry_hold_check(self, decision: PlannedDecision) -> str | None:
-        """Default re-check: active holds on this registry, read fresh."""
+        """Default re-check: active holds, read fresh (any registry's for a purge)."""
         from novafabric.retention.holds import active_hold_ids  # noqa: PLC0415
 
-        ids = active_hold_ids(self._registry, extra_roots=self._hold_roots)
+        registry = None if decision.action is RetentionAction.PURGE else self._registry
+        ids = active_hold_ids(registry, extra_roots=self._hold_roots)
         return f"legal_hold_active: {', '.join(ids)}" if ids else None
 
     # ------------------------------------------------------------------
@@ -187,6 +192,8 @@ class SweepExecutor:
         }
         records: list[RetentionActionRecord] = []
         applied_count = 0
+        self._purged = False
+        self.scrub_failures = []
         for decision in plan:
             if decision.decision is Decision.DUE:
                 if limit is not None and applied_count >= limit:
@@ -201,6 +208,8 @@ class SweepExecutor:
                     resource_id=record.item_id,
                     details=record.model_dump(mode="json", exclude_none=True),
                 )
+        if self._purged:
+            self.scrub_failures = scrub()
         return records
 
     # ------------------------------------------------------------------
@@ -346,6 +355,10 @@ class SweepExecutor:
                     decision, SweepOutcome.SKIPPED, reason="seal_root_digest_unavailable"
                 )
         score_keys = keys_removed_with(path)
+        # Before the bytes: a failure here keeps the capsule for the next sweep
+        # instead of leaving its text in the search index.
+        drop_derived_rows(decision.item.item_id, path)
+        self._purged = True
         shutil.rmtree(path)
         remove_stored_scores(score_keys)
         return self._record(decision, SweepOutcome.APPLIED, seal_root_digest=seal_digest)

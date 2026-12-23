@@ -20,6 +20,7 @@ package spool
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -48,6 +49,24 @@ const MaxEventBytes = 1 << 20
 // ErrEventTooLarge is returned by Write for an event over MaxEventBytes. The event is not
 // spooled; the writer can count the rejection.
 var ErrEventTooLarge = fmt.Errorf("spool: event exceeds %d bytes, rejected", MaxEventBytes)
+
+// ErrEmbeddedNewline is returned for an event with a newline inside it. A segment holds one
+// event per line, so the reader would deliver it as several broken events.
+var ErrEmbeddedNewline = errors.New("spool: event has an embedded newline, rejected")
+
+// CheckEvent returns eventJSON as a writer may store it: one trailing newline is removed
+// (the writer adds its own), and an event that is too large or still holds a newline is
+// refused.
+func CheckEvent(eventJSON []byte) ([]byte, error) {
+	eventJSON = bytes.TrimSuffix(eventJSON, []byte("\n"))
+	if len(eventJSON) > MaxEventBytes {
+		return nil, ErrEventTooLarge
+	}
+	if bytes.IndexByte(eventJSON, '\n') >= 0 {
+		return nil, ErrEmbeddedNewline
+	}
+	return eventJSON, nil
+}
 
 // newEventScanner returns a line scanner that accepts lines up to MaxEventBytes.
 func newEventScanner(r io.Reader) *bufio.Scanner {
@@ -152,8 +171,13 @@ func NewSpool(dir string, maxBytes int64, metrics SpoolMetrics) (*Spool, error) 
 	// Find the first segment that has NOT been fully acknowledged.
 	// If no segment has ever been acknowledged (fresh spool), start from 0.
 	readIdx := 0
+	var readOffset int64
 	if cp.HasAcked() {
 		for i, seg := range segments {
+			if partlyAcked(seg, cp) {
+				readIdx, readOffset = i, cp.LastAckOffset()
+				break
+			}
 			if seqFromPath(seg) > cp.LastAckSeq() {
 				readIdx = i
 				break
@@ -173,6 +197,7 @@ func NewSpool(dir string, maxBytes int64, metrics SpoolMetrics) (*Spool, error) 
 		metrics:      metrics,
 		readSegments: segments,
 		readIdx:      readIdx,
+		readOffset:   readOffset,
 	}, nil
 }
 
@@ -212,9 +237,12 @@ func (s *Spool) routeToDLQ(eventJSON []byte, reason string) {
 // is full, the event is written to the DLQ and ErrBackpressure is still
 // returned so the caller knows the primary path was bypassed.  Without a DLQ
 // the event is silently dropped (legacy behaviour).
+//
+// An event CheckEvent refuses is not spooled and does not reach the DLQ.
 func (s *Spool) Write(eventJSON []byte) error {
-	if len(eventJSON) > MaxEventBytes {
-		return ErrEventTooLarge
+	eventJSON, err := CheckEvent(eventJSON)
+	if err != nil {
+		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

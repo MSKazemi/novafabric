@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import functools
 import inspect
+import logging
 import time
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
@@ -53,6 +54,7 @@ from typing import Any, Protocol, TypeVar, overload
 from novafabric.capture._tool_codec import MUTATION_CLASSES
 from novafabric.capture.event_recorder import get_current_recorder
 from novafabric.capture.run_settings import run_settings
+from novafabric.capture.secrets import cut_after_redaction
 from novafabric.policies.capture_level import PAYLOAD_LEVELS
 
 __all__ = [
@@ -66,7 +68,10 @@ __all__ = [
     "vector_retrieval",
     "wrap_retriever",
     "tool",
+    "asset",
 ]
+
+logger = logging.getLogger(__name__)
 
 _R = TypeVar("_R", bound=Sequence[Any])
 _F = TypeVar("_F", bound=Callable[..., Any])
@@ -330,7 +335,7 @@ def _documents_from(result: Any) -> list[dict[str, Any]]:
             content = _first_str(_attr_get, content_keys)
         docs.append({
             "document_id": doc_id or f"doc-{i}",
-            "content": content[:_MAX_DOC_CONTENT_CHARS] if content else None,
+            "content": cut_after_redaction(content, _MAX_DOC_CONTENT_CHARS) if content else None,
         })
     return docs
 
@@ -575,3 +580,48 @@ def tool(
     if fn is not None:
         return decorate(fn)
     return decorate
+
+
+def asset(ref: str) -> dict[str, Any] | None:
+    """Record which registry version *ref* is right now, into ``assets.jsonl`` (experimental).
+
+    *ref* is ``<asset_type>:<asset_name>@<label-or-version>``, for example
+    ``prompt:triage@production``. Call it where the run loads the asset: a label
+    moves later, the recorded version and content hash do not. Returns the
+    ADR-0113 ``resolved-asset-ref`` record, or ``None`` outside a capture and
+    when *ref* does not resolve; an unresolved reference is recorded with
+    ``resolved_version: "unknown"``. No asset content is recorded, and nothing
+    is raised. The registry is only read: no schema init, no write, no file
+    created beside it.
+    """
+    recorder = get_current_recorder()
+    if recorder is None:
+        return None
+    # Imported here: an instrumented program outside capture needs no registry.
+    from novafabric.registry import labels, store  # noqa: PLC0415
+
+    try:
+        _, name, _ = labels.parse_asset_ref(ref)
+    except Exception:  # noqa: BLE001 — capture must never block the workload
+        # Not quoted: a string passed here by mistake may be prompt text.
+        logger.warning("record.asset: not an <type>:<name>@<selector> reference; not recorded")
+        return None
+    try:
+        resolution, status = labels.resolve_asset_ref_read_only(
+            ref, db_path=store.get_db_path()
+        )
+        version = resolution["resolved_version"]
+        line: dict[str, Any] = {
+            # The version, never the label: lineage keys its `consumed` edge on this.
+            "asset_ref": f"{name}@{version}",
+            "registry": "local",
+            "status_at_consumption": status,
+            "resolution": resolution,
+        }
+    except Exception as exc:  # noqa: BLE001 — capture must never block the workload
+        logger.warning("record.asset: %r not resolved (%s)", ref, type(exc).__name__)
+        resolution = None
+        # No `asset_ref`: an alias must not become a lineage node.
+        line = {"requested_ref": ref, "registry": "local", "resolved_version": "unknown"}
+    recorder.record_asset(line)
+    return resolution

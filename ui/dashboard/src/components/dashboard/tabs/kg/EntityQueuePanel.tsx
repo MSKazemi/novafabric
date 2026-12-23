@@ -12,13 +12,20 @@ export default function EntityQueuePanel() {
   const [approveInputs, setApproveInputs] = useState<Record<string, string>>({});
   const [actionResult, setActionResult] = useState<string | null>(null);
 
+  const [loadError, setLoadError] = useState<string | null>(null);
+
   const load = useCallback(async () => {
     setLoading(true);
     setActionResult(null);
+    setLoadError(null);
     try {
       const [statsR, listR] = await Promise.all([api.kgEntityQueueStats(), api.kgEntityQueueList()]);
       setStats(statsR);
       setItems(listR.items);
+    } catch (e) {
+      setStats(null);
+      setItems([]);
+      setLoadError((e as Error).message);
     } finally {
       setLoading(false);
     }
@@ -73,7 +80,12 @@ export default function EntityQueuePanel() {
       {actionResult && (
         <p className="text-[10px] font-mono text-[var(--color-text-muted)]">{actionResult}</p>
       )}
-      {!stats && !loading && (
+      {loadError !== null && (
+        <p role="alert" className="text-[10px] font-mono text-[var(--color-status-failure)]">
+          Could not load the queue: {loadError}
+        </p>
+      )}
+      {!stats && !loading && loadError === null && (
         <p className="text-xs text-[var(--color-text-faint)]">Click Refresh to load queue.</p>
       )}
       {items.length > 0 && (

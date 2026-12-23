@@ -44,6 +44,18 @@
       },
       "description": "Aggregate change counts across all sections."
     },
+    "trust": {
+      "type": "object",
+      "description": "The seal check and capture flags of each capsule (a, b): seal_check, seal_reason, capture_incomplete, capture_tampered. Present only when a side fails its seal check or carries a capture flag. Optional.",
+      "additionalProperties": true
+    },
+    "trust_warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "One line per problem in trust, naming the capsule. Present only together with trust. Optional."
+    },
     "has_changes": {
       "type": "boolean",
       "description": "True on any changed, added or removed entry: the property nova diff --assert-no-regressions gates on (ADR-0303). Optional."

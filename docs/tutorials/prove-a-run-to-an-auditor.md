@@ -47,7 +47,7 @@ sequenceDiagram
     Eng->>Nova: nova export-evidence --key signing_key.pem
     Nova-->>Eng: Evidence Bundle (ZIP)
     Eng->>Aud: hand over the bundle
-    Note over Aud: sha256sum + Ed25519,<br/>no NovaFabric needed
+    Note over Aud: digests + signatures: stock tools<br/>full check: nova verify
 ```
 
 ## 0. Once: give NovaFabric a signing key

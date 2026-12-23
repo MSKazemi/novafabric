@@ -12,7 +12,7 @@
    "exercised": "Python API, OpenTelemetry file sink (gen_ai, openinference, full projections); one synthetic scenario without a model",
    "fixture": "nemo-relay-0.11.3",
    "test": "tests/otel/test_nemo_relay_interop.py",
-   "gaps": ["unfinished tool call absent", "approval marks not read", "gen_ai projection does not mark guardrail spans, so a refusal is not seen there", "full projection imports nothing", "producer version not exported"]
+   "gaps": ["unfinished tool call: in none of the OTLP projections, so nothing to import", "refused tool call: no tool span or call id is exported, so only a guardrail record naming the target", "marks (approval, rejection) not read: span events with application-chosen names and data", "gen_ai projection does not mark guardrail spans, so a refusal is not seen there", "full projection imports nothing: it has only nemo_relay.* attributes", "producer version not exported", "rejection reason not copied: free text"]
   },
   {
    "source": "NeMo Relay",
@@ -32,7 +32,7 @@
    "exercised": "OpenTelemetry tracing adapter with the library's fake model: allowed, refused and content-capture requests; OTLP/protobuf serialisation, not sent over HTTP by the producer",
    "fixture": "nemoguardrails-0.25.0",
    "test": "tests/otel/test_nvidia_interop.py",
-   "gaps": ["only rails that blocked or failed are recorded; passing rails and action spans are only counted", "content on span events not imported at any capture level"]
+   "gaps": ["only rails that blocked or failed are recorded; passing rails and action spans are only counted: rail.stop false is not a pass verdict, and an action span is a step, not a verdict", "content on span events not imported or digested at any capture level: one rendered string each, not role-tagged messages"]
   },
   {
    "source": "NeMo Guardrails (IORails engine)",
@@ -42,7 +42,7 @@
    "exercised": "one allowed request with generate_async against a stub OpenAI-compatible server on loopback; the synchronous generate call emits no spans",
    "fixture": "nemoguardrails-0.25.0",
    "test": "tests/otel/test_nvidia_interop.py",
-   "gaps": ["passing rails and action spans are only counted", "refusal and content capture not exercised on this engine"]
+   "gaps": ["passing rails and action spans are only counted: the engine writes rail.stop only on a block, and an action span is not a verdict", "refusal and content capture not exercised on this engine"]
   },
   {
    "source": "NeMo Agent Toolkit",

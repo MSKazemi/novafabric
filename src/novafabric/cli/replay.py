@@ -9,6 +9,7 @@ import typer
 from rich.console import Console
 from rich.markup import escape
 
+from novafabric._capsule_manifest import CapsuleManifestError
 from novafabric._paths import default_replays_dir
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
 from novafabric.replay._engine import ReplayEngine
@@ -205,7 +206,8 @@ def replay_cmd(
                 "mocked mode only, experimental, Linux (ADR-0322): run the replayed "
                 "process tree in a sandbox -- no network beyond its own "
                 "loopback (host services included), host filesystem read-only except "
-                "the working directory and a temporary directory of the replay; served "
+                "a private copy of the working directory (discarded afterwards, the "
+                "directory itself is not written) and a temporary directory of the replay; served "
                 "model/tool calls still work. Uses bubblewrap (host socket dirs "
                 "masked) or, where user namespaces are restricted (stock Ubuntu "
                 "24.04), Landlock + seccomp (no TCP at all, loopback included; no "
@@ -485,6 +487,9 @@ def replay_cmd(
     except ReplayEnvironmentMismatchError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=EXIT_ENVIRONMENT_MISMATCH) from exc
+    except CapsuleManifestError as exc:
+        typer.echo(f"cannot replay: {exc}. Repair or re-capture the capsule (exit 2).", err=True)
+        raise typer.Exit(code=2) from exc
     except InterventionError as exc:
         console.print(f"[red]✗ Intervention error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc

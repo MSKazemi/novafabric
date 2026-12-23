@@ -2,6 +2,7 @@
 // (dashboard-modernization split).
 import { useEffect, useState } from 'react';
 import { api } from '../../../../lib/api';
+import { OBJECT_STORE_LIMIT } from '../../../../lib/metricLimits';
 import LoadError from '../../../ui/LoadError';
 import { BADGE_COLOR, StatRow } from './badges';
 
@@ -109,9 +110,7 @@ export default function ObjectStoreCard() {
             <StatRow label="Backend" value={stats.backend_type} />
             <StatRow label="Chunks" value={stats.total_chunks != null ? stats.total_chunks.toLocaleString() : 'N/A'} />
             <StatRow label="Total size" value={stats.total_size_bytes != null ? formatBytes(stats.total_size_bytes) : 'N/A'} />
-            <StatRow label="WORM score" value={stats.worm_score != null ? String(stats.worm_score) : 'N/A'} />
-            <StatRow label="Chain head" value={stats.manifest_chain_head ?? 'N/A'} />
-            <StatRow label="put_capsule p99" value={stats.last_put_p99_ms != null ? `${stats.last_put_p99_ms} ms` : 'N/A'} />
+            <p className="col-span-2 text-[11px] text-[var(--color-text-faint)]">{OBJECT_STORE_LIMIT}</p>
             {stats.error && (
               <div className="col-span-2 text-[10px] text-[var(--color-status-pending)]">{stats.error}</div>
             )}

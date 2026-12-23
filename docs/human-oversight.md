@@ -64,6 +64,7 @@ receipt = build_decision_context(
     "t2", items, decision="approve", reason="risk_within_tolerance",
     decided_by="human:fp:9f2c4a1b7e0d5638",
 )
+# `capsule` is the manifest as a dict (parsed capsule.yaml); nothing is written to disk
 outcome = record_decision_context(capsule, receipt)   # never raises
 capsule = outcome.capsule                             # unchanged if outcome.recorded is False
 ```

@@ -32,6 +32,8 @@ export type AssetSummary = components["schemas"]["AssetSummary"];
 export type AssetDetail = components["schemas"]["AssetDetail"];
 export type AssetListResponse = components["schemas"]["AssetListResponse"];
 export type CapsuleSummary = components["schemas"]["CapsuleSummary"];
+/** A problem the server found while reading a capsule, sent with `seal_invalid`. */
+export type CapsuleFinding = components["schemas"]["CapsuleFinding"];
 export type CapsuleDetail = components["schemas"]["CapsuleDetail"];
 export type CapsuleListResponse = components["schemas"]["CapsuleListResponse"];
 /**
@@ -90,6 +92,23 @@ export interface NovaFabricClientOptions {
    * {@link ServerBusyError}): 3 by default and at most; `1` switches retrying off.
    */
   busyMaxAttempts?: number;
+  /**
+   * Default deadline of every call, in milliseconds; none when omitted. See
+   * {@link RequestOptions.timeoutMs}.
+   */
+  timeoutMs?: number;
+}
+
+/** Per-call limits, the last argument of every method that sends a request. */
+export interface RequestOptions {
+  /** Aborting it rejects the call with the signal's `reason`. */
+  signal?: AbortSignal;
+  /**
+   * Deadline for the whole call: token provider, every try, the waits between
+   * them and the body. Past it the call rejects with a `TimeoutError`. A request
+   * already sent may still take effect on the server.
+   */
+  timeoutMs?: number;
 }
 
 /** Per-response metadata surfaced alongside every decoded body. */
@@ -125,6 +144,14 @@ export interface OtlpEndpoint {
   headers: Record<string, string>;
 }
 
+/** Where an OTLP ingest runs when it is not the host behind `baseUrl`. */
+export interface OtlpServeTarget {
+  /** Root URL of the `nova serve` instance, without `/api` or `/v0`. */
+  url: string;
+  /** That instance's own token; the client's `/v0` token is never sent to it. */
+  token?: string | TokenProvider;
+}
+
 // ---------------------------------------------------------------------------
 // Error type
 // ---------------------------------------------------------------------------
@@ -132,13 +159,17 @@ export interface OtlpEndpoint {
 /**
  * Typed error thrown for every non-2xx response, mapped from the standard
  * error envelope (`{"error": {"code", "message", "details?"}}`). Falls back
- * to code `"unknown_error"` when the body is not a valid envelope.
+ * to code `"unknown_error"` when the body is not a valid envelope; a
+ * framework `{"detail": ...}` body still supplies the message and
+ * `details.detail`.
  */
 export class NovaFabricApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly details: Record<string, unknown> | undefined;
   readonly meta: ResponseMeta;
+  /** Seconds the answer's `Retry-After` asked the caller to wait, when it did. */
+  readonly retryAfter: number | undefined;
 
   constructor(args: {
     status: number;
@@ -146,6 +177,7 @@ export class NovaFabricApiError extends Error {
     message: string;
     details?: Record<string, unknown> | undefined;
     meta: ResponseMeta;
+    retryAfter?: number | undefined;
   }) {
     super(args.message);
     this.name = "NovaFabricApiError";
@@ -153,6 +185,7 @@ export class NovaFabricApiError extends Error {
     this.code = args.code;
     this.details = args.details;
     this.meta = args.meta;
+    this.retryAfter = args.retryAfter;
   }
 }
 
@@ -163,19 +196,41 @@ export class NovaFabricApiError extends Error {
 export class ServerBusyError extends NovaFabricApiError {
   /** How often the client sent the request. */
   readonly attempts: number;
-  /** Seconds the last answer asked the caller to wait, when it did. */
-  readonly retryAfter: number | undefined;
 
-  constructor(
-    refusal: NovaFabricApiError,
-    attempts: number,
-    retryAfter: number | undefined,
-  ) {
+  constructor(refusal: NovaFabricApiError, attempts: number) {
     super(refusal);
     this.name = "ServerBusyError";
     this.attempts = attempts;
-    this.retryAfter = retryAfter;
   }
+}
+
+/**
+ * The `detail` of a body the web framework answered itself (a 422 for a query
+ * parameter out of range, a 404 for an unknown route), which is not the error
+ * envelope. A 422 item echoes the rejected input, so only the location, message
+ * and type are kept: errors get logged.
+ */
+function frameworkDetail(
+  body: unknown,
+): { text: string; detail: unknown } | undefined {
+  if (typeof body !== "object" || body === null || !("detail" in body)) {
+    return undefined;
+  }
+  const { detail } = body as { detail: unknown };
+  if (typeof detail === "string") return { text: detail, detail };
+  if (!Array.isArray(detail)) return undefined;
+  const items: { loc: unknown[]; msg: string; type: unknown }[] = [];
+  for (const item of detail as unknown[]) {
+    if (typeof item !== "object" || item === null) continue;
+    const { loc, msg, type } = item as Record<string, unknown>;
+    if (typeof msg !== "string") continue;
+    items.push({ loc: Array.isArray(loc) ? loc : [], msg, type });
+  }
+  if (items.length === 0) return undefined;
+  const text = items
+    .map(({ loc, msg }) => (loc.length > 0 ? `${loc.join(".")}: ${msg}` : msg))
+    .join("; ");
+  return { text, detail: items };
 }
 
 // ---------------------------------------------------------------------------
@@ -195,25 +250,94 @@ function isAdmissionBusy(response: Response): boolean {
   );
 }
 
-/** `Retry-After` in seconds, within [0, 30]; `undefined` when unusable. */
+/** `Retry-After` in seconds, not below 0; `undefined` when unusable. */
 function parseRetryAfter(value: string | null): number | undefined {
   const text = value?.trim() ?? "";
   let seconds: number;
   if (/^-?\d+(\.\d+)?$/.test(text)) seconds = Number(text);
   else if (HTTP_DATE.test(text)) seconds = (Date.parse(text) - Date.now()) / 1000;
   else return undefined;
-  if (Number.isNaN(seconds)) return undefined;
-  return Math.min(RETRY_AFTER_CAP_S, Math.max(0, seconds));
+  if (!Number.isFinite(seconds)) return undefined;
+  return Math.max(0, seconds);
 }
 
 /**
- * Wait before try `retry + 2`. `Retry-After` is the least the server asked for;
- * full jitter adds to it, so that callers turned away together do not all come
- * back together.
+ * Wait before try `retry + 2`. `Retry-After` is the least the server asked for,
+ * up to 30 s; full jitter adds to it, so that callers turned away together do
+ * not all come back together.
  */
 function busyDelayMs(retry: number, retryAfter: number | undefined): number {
   const jitter = Math.random() * BACKOFF_BASE_S * 2 ** retry;
-  return ((retryAfter ?? 0) + jitter) * 1000;
+  return (Math.min(RETRY_AFTER_CAP_S, retryAfter ?? 0) + jitter) * 1000;
+}
+
+// ---------------------------------------------------------------------------
+// Deadline and abort
+// ---------------------------------------------------------------------------
+
+/** The longest delay `setTimeout` keeps; a longer one fires at once. */
+const TIMEOUT_MAX_MS = 2_147_483_647;
+
+function checkTimeout(timeoutMs: number | undefined): number | undefined {
+  if (timeoutMs === undefined) return undefined;
+  if (timeoutMs > 0 && timeoutMs <= TIMEOUT_MAX_MS) return timeoutMs;
+  throw new TypeError(
+    `timeoutMs must be above 0 and at most ${TIMEOUT_MAX_MS}, got ${timeoutMs}`,
+  );
+}
+
+/** A wait that an abort ends, so that its timer does not outlive the call. */
+function sleep(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+  });
+}
+
+/**
+ * Run `work` under the caller's signal and deadline. It is raced against the
+ * abort rather than left to `fetch`, which covers neither the token provider nor
+ * an injected fetch that ignores the signal. `AbortSignal.any` needs Node 20.
+ */
+async function bounded<T>(
+  signal: AbortSignal | undefined,
+  timeoutMs: number | undefined,
+  work: (signal: AbortSignal | undefined) => Promise<T>,
+): Promise<T> {
+  if (signal === undefined && timeoutMs === undefined) return work(undefined);
+  signal?.throwIfAborted();
+  const controller = new AbortController();
+  const forward = (): void => controller.abort(signal?.reason);
+  signal?.addEventListener("abort", forward, { once: true });
+  const timer =
+    timeoutMs === undefined
+      ? undefined
+      : setTimeout(() => {
+          const text = `NovaFabric request timed out after ${timeoutMs} ms`;
+          controller.abort(new DOMException(text, "TimeoutError"));
+        }, timeoutMs);
+  const aborted = new Promise<never>((_resolve, reject) => {
+    controller.signal.addEventListener("abort", () => reject(controller.signal.reason), {
+      once: true,
+    });
+  });
+  try {
+    return await Promise.race([work(controller.signal), aborted]);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", forward);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -258,6 +382,12 @@ export interface ListAssetsParams {
 
 type QueryValue = string | number | undefined;
 
+interface SendOptions {
+  query?: Record<string, QueryValue>;
+  body?: unknown;
+  options?: RequestOptions | undefined;
+}
+
 // ---------------------------------------------------------------------------
 // Client
 // ---------------------------------------------------------------------------
@@ -278,6 +408,7 @@ export class NovaFabricClient {
   private readonly token: string | TokenProvider | undefined;
   private readonly fetchImpl: typeof globalThis.fetch;
   private readonly busyMaxAttempts: number;
+  private readonly timeoutMs: number | undefined;
 
   constructor(options: NovaFabricClientOptions) {
     if (typeof options?.baseUrl !== "string" || options.baseUrl.length === 0) {
@@ -294,42 +425,50 @@ export class NovaFabricClient {
     // `>= 1` is false for NaN, which then means no retry.
     this.busyMaxAttempts =
       attempts >= 1 ? Math.min(Math.floor(attempts), BUSY_MAX_ATTEMPTS) : 1;
+    this.timeoutMs = checkTimeout(options.timeoutMs);
   }
 
   // ------------------------------ capsules -------------------------------
 
   /** GET /capsules/{run_id} — capsule detail by run ID. */
-  async getCapsule(runId: string): Promise<ApiResult<CapsuleDetail>> {
+  async getCapsule(
+    runId: string,
+    options?: RequestOptions,
+  ): Promise<ApiResult<CapsuleDetail>> {
     return this.request<CapsuleDetail>(
       "GET",
       `/capsules/${encodeURIComponent(runId)}`,
       "GET /capsules/{run_id}",
+      { options },
     );
   }
 
   /** GET /capsules — one page of capsule summaries (cursor pagination). */
   async listCapsules(
     params: ListCapsulesParams = {},
+    options?: RequestOptions,
   ): Promise<ApiResult<CapsuleListResponse>> {
     return this.request<CapsuleListResponse>("GET", "/capsules", "GET /capsules", {
-      limit: params.limit,
-      cursor: params.cursor,
+      query: { limit: params.limit, cursor: params.cursor },
+      options,
     });
   }
 
   /**
    * Async iterator over ALL capsules, walking `next_cursor` pages lazily.
-   * Each page is fetched only as iteration reaches it.
+   * Each page is fetched only as iteration reaches it. `timeoutMs` limits each
+   * page on its own; `signal` ends the walk.
    */
   async *iterateCapsules(
     params: ListCapsulesParams = {},
+    options?: RequestOptions,
   ): AsyncGenerator<CapsuleSummary, void, undefined> {
     let cursor = params.cursor;
     for (;;) {
       const pageParams: ListCapsulesParams = {};
       if (params.limit !== undefined) pageParams.limit = params.limit;
       if (cursor !== undefined) pageParams.cursor = cursor;
-      const { data } = await this.listCapsules(pageParams);
+      const { data } = await this.listCapsules(pageParams, options);
       for (const item of data.items) yield item;
       if (data.next_cursor === null || data.next_cursor === undefined) return;
       cursor = data.next_cursor;
@@ -339,23 +478,31 @@ export class NovaFabricClient {
   // ------------------------------- assets --------------------------------
 
   /** GET /assets/{id} — asset detail by registry UUID. */
-  async getAsset(id: string): Promise<ApiResult<AssetDetail>> {
+  async getAsset(
+    id: string,
+    options?: RequestOptions,
+  ): Promise<ApiResult<AssetDetail>> {
     return this.request<AssetDetail>(
       "GET",
       `/assets/${encodeURIComponent(id)}`,
       "GET /assets/{id}",
+      { options },
     );
   }
 
   /** GET /assets — one page of asset summaries (cursor pagination). */
   async listAssets(
     params: ListAssetsParams = {},
+    options?: RequestOptions,
   ): Promise<ApiResult<AssetListResponse>> {
     return this.request<AssetListResponse>("GET", "/assets", "GET /assets", {
-      limit: params.limit,
-      cursor: params.cursor,
-      asset_type: params.asset_type,
-      status: params.status,
+      query: {
+        limit: params.limit,
+        cursor: params.cursor,
+        asset_type: params.asset_type,
+        status: params.status,
+      },
+      options,
     });
   }
 
@@ -376,19 +523,21 @@ export class NovaFabricClient {
   async submitScore(
     runId: string,
     score: ScoreSubmission,
+    options?: RequestOptions,
   ): Promise<ApiResult<ScoreSubmissionResponse | null>> {
-    const { response, meta } = await this.send(
+    return this.send(
       "POST",
       `/capsules/${encodeURIComponent(runId)}/scores`,
       "POST /capsules/{run_id}/scores",
-      { body: score },
+      { body: score, options },
+      // 201 = the appended score record; 200 = an idempotent replay with the stored
+      // record (review go-collector-ts-packages-12: the body was discarded and, under
+      // undici, left unread, holding the connection). Read it either way.
+      async (response) => {
+        const text = await response.text();
+        return text.trim() ? (JSON.parse(text) as ScoreSubmissionResponse) : null;
+      },
     );
-    // 201 = the appended score record; 200 = an idempotent replay with the stored record
-    // (review go-collector-ts-packages-12: the body was discarded and, under undici, left
-    // unread, holding the connection). Read it either way.
-    const text = await response.text();
-    const data = text.trim() ? (JSON.parse(text) as ScoreSubmissionResponse) : null;
-    return { data, meta };
   }
 
   // ------------------------------ evidence -------------------------------
@@ -401,12 +550,12 @@ export class NovaFabricClient {
    */
   async exportEvidence(
     request: EvidenceExportRequest,
+    options?: RequestOptions,
   ): Promise<ApiResult<BundleSummary>> {
-    const { response, meta } = await this.send("POST", "/evidence", "POST /evidence", {
+    return this.request<BundleSummary>("POST", "/evidence", "POST /evidence", {
       body: request,
+      options,
     });
-    const data = (await response.json()) as BundleSummary;
-    return { data, meta };
   }
 
   /**
@@ -414,11 +563,15 @@ export class NovaFabricClient {
    * `auditor` role). Poll this after {@link exportEvidence} to learn when the
    * bundle is on disk (`bundle_path` set, `size_bytes` > 0).
    */
-  async getEvidenceBundle(bundleId: string): Promise<ApiResult<BundleSummary>> {
+  async getEvidenceBundle(
+    bundleId: string,
+    options?: RequestOptions,
+  ): Promise<ApiResult<BundleSummary>> {
     return this.request<BundleSummary>(
       "GET",
       `/evidence/${encodeURIComponent(bundleId)}`,
       "GET /evidence/{bundle_id}",
+      { options },
     );
   }
 
@@ -430,14 +583,15 @@ export class NovaFabricClient {
    */
   async downloadEvidenceBundle(
     bundleId: string,
+    options?: RequestOptions,
   ): Promise<ApiResult<Uint8Array>> {
-    const { response, meta } = await this.send(
+    return this.send(
       "GET",
       `/evidence/${encodeURIComponent(bundleId)}/download`,
       "GET /evidence/{bundle_id}/download",
+      { options },
+      async (response) => new Uint8Array(await response.arrayBuffer()),
     );
-    const data = new Uint8Array(await response.arrayBuffer());
-    return { data, meta };
   }
 
   // -------------------------------- OTLP ---------------------------------
@@ -447,49 +601,80 @@ export class NovaFabricClient {
    * deployment's OTLP ingest (ADR-0177 / ADR-0098). Configuration help only —
    * the SDK does NOT encode or send OTLP itself.
    *
-   * The ingest lives on the deployment's serve/server surface at
-   * `/api/otlp/v1/traces` (NOT under the `/v0` API prefix), so the URL is
-   * derived by stripping a trailing `/v0` segment from `baseUrl`. The returned
-   * `headers` carry the bearer token when one was configured; the exporter sets
-   * its own `Content-Type`.
+   * The ingest is `POST /api/otlp/v1/traces` on `nova serve`, which checks its
+   * own token. `nova server` (the `/v0` API) has no such route, so pass `serve`.
+   * Without it the URL is `baseUrl` less a trailing `/v0`, with the client's
+   * token: right only when that host is `nova serve` itself, or a proxy that
+   * routes the path there. The exporter sets its own `Content-Type`.
    *
    * Example (bring your own exporter):
    * ```ts
-   * const { url, headers } = await client.otlpTraceEndpoint();
+   * const { url, headers } = await client.otlpTraceEndpoint({
+   *   url: "https://serve.example.com",
+   *   token: serveToken,
+   * });
    * const exporter = new OTLPTraceExporter({ url, headers });
    * ```
    */
-  async otlpTraceEndpoint(): Promise<OtlpEndpoint> {
-    const root = this.baseUrl.replace(/\/v0$/, "");
+  async otlpTraceEndpoint(serve?: OtlpServeTarget): Promise<OtlpEndpoint> {
+    const root =
+      serve === undefined
+        ? this.baseUrl.replace(/\/v0$/, "")
+        : stripTrailingSlashes(serve.url);
     const url = `${root}/api/otlp/v1/traces`;
     const headers: Record<string, string> = {};
-    const auth = await this.authHeader();
+    const auth = await this.authHeader(
+      serve === undefined ? this.token : serve.token,
+    );
     if (auth !== undefined) headers["Authorization"] = auth;
     return { url, headers };
   }
 
   // ------------------------------ internals ------------------------------
 
-  private async authHeader(): Promise<string | undefined> {
-    if (this.token === undefined) return undefined;
-    const raw = typeof this.token === "function" ? await this.token() : this.token;
+  private async authHeader(
+    token: string | TokenProvider | undefined,
+  ): Promise<string | undefined> {
+    if (token === undefined) return undefined;
+    const raw = typeof token === "function" ? await token() : token;
     return `Bearer ${raw}`;
   }
 
   /**
    * Shared request core: builds the URL, applies auth + optional JSON body,
    * surfaces deprecation headers, and throws a typed error on any non-2xx.
-   * Returns the raw `Response` so callers decode the body as their contract
-   * requires (a JSON page, or an empty idempotent-replay 200).
+   * `decode` reads the body as the caller's contract requires (a JSON page, or
+   * an empty idempotent-replay 200), still under the call's deadline.
    *
    * The only retry is of a request the server says no handler saw. The body is
    * a string, so each try sends all of it.
    */
-  private async send(
+  private async send<T>(
     method: string,
     path: string,
     endpoint: string,
-    opts: { query?: Record<string, QueryValue>; body?: unknown } = {},
+    opts: SendOptions,
+    decode: (response: Response) => Promise<T>,
+  ): Promise<ApiResult<T>> {
+    const timeoutMs = checkTimeout(opts.options?.timeoutMs) ?? this.timeoutMs;
+    return bounded(opts.options?.signal, timeoutMs, async (signal) => {
+      const { response, meta } = await this.exchange(
+        method,
+        path,
+        endpoint,
+        opts,
+        signal,
+      );
+      return { data: await decode(response), meta };
+    });
+  }
+
+  private async exchange(
+    method: string,
+    path: string,
+    endpoint: string,
+    opts: SendOptions,
+    signal: AbortSignal | undefined,
   ): Promise<{ response: Response; meta: ResponseMeta }> {
     const search = new URLSearchParams();
     if (opts.query !== undefined) {
@@ -501,7 +686,7 @@ export class NovaFabricClient {
     const url = `${this.baseUrl}${path}${qs.length > 0 ? `?${qs}` : ""}`;
 
     const headers = new Headers({ Accept: "application/json" });
-    const auth = await this.authHeader();
+    const auth = await this.authHeader(this.token);
     if (auth !== undefined) headers.set("Authorization", auth);
 
     const init: RequestInit = { method, headers };
@@ -509,6 +694,9 @@ export class NovaFabricClient {
       headers.set("Content-Type", "application/json");
       init.body = JSON.stringify(opts.body);
     }
+    if (signal !== undefined) init.signal = signal;
+    // A token that arrives after the call gave up must not still send the request.
+    signal?.throwIfAborted();
 
     let response = await this.fetchImpl(url, init);
     let attempts = 1;
@@ -517,7 +705,7 @@ export class NovaFabricClient {
       // Read the refusal, or it holds its connection.
       await response.arrayBuffer().catch(() => undefined);
       const delay = busyDelayMs(attempts - 1, retryAfter);
-      await new Promise((resolve) => setTimeout(resolve, delay));
+      await sleep(delay, signal);
       response = await this.fetchImpl(url, init);
       attempts += 1;
     }
@@ -532,8 +720,7 @@ export class NovaFabricClient {
     if (!response.ok) {
       const error = await this.toApiError(response, meta);
       if (!isAdmissionBusy(response)) throw error;
-      const retryAfter = parseRetryAfter(response.headers.get("retry-after"));
-      throw new ServerBusyError(error, attempts, retryAfter);
+      throw new ServerBusyError(error, attempts);
     }
     return { response, meta };
   }
@@ -542,12 +729,15 @@ export class NovaFabricClient {
     method: string,
     path: string,
     endpoint: string,
-    query?: Record<string, QueryValue>,
+    opts: SendOptions = {},
   ): Promise<ApiResult<T>> {
-    const opts = query === undefined ? {} : { query };
-    const { response, meta } = await this.send(method, path, endpoint, opts);
-    const data = (await response.json()) as T;
-    return { data, meta };
+    return this.send(
+      method,
+      path,
+      endpoint,
+      opts,
+      async (response) => (await response.json()) as T,
+    );
   }
 
   private async toApiError(
@@ -555,6 +745,7 @@ export class NovaFabricClient {
     meta: ResponseMeta,
   ): Promise<NovaFabricApiError> {
     let envelope: ErrorEnvelope | undefined;
+    let framework: ReturnType<typeof frameworkDetail>;
     try {
       const body: unknown = await response.json();
       if (
@@ -567,10 +758,13 @@ export class NovaFabricClient {
         typeof (body as ErrorEnvelope).error.message === "string"
       ) {
         envelope = body as ErrorEnvelope;
+      } else {
+        framework = frameworkDetail(body);
       }
     } catch {
       // Non-JSON error body — fall through to the generic error below.
     }
+    const retryAfter = parseRetryAfter(response.headers.get("retry-after"));
     if (envelope !== undefined) {
       return new NovaFabricApiError({
         status: response.status,
@@ -578,13 +772,17 @@ export class NovaFabricClient {
         message: envelope.error.message,
         details: envelope.error.details,
         meta,
+        retryAfter,
       });
     }
+    const status = `HTTP ${response.status} ${response.statusText || ""}`.trim();
     return new NovaFabricApiError({
       status: response.status,
       code: "unknown_error",
-      message: `HTTP ${response.status} ${response.statusText || ""}`.trim(),
+      message: framework === undefined ? status : `${status}: ${framework.text}`,
+      details: framework && { detail: framework.detail },
       meta,
+      retryAfter,
     });
   }
 }

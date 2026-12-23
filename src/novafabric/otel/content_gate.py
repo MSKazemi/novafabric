@@ -49,7 +49,8 @@ can pass the mode explicitly; there is no per-request switch on the HTTP route,
 so an exporter cannot raise what a server keeps.
 
 Span and agent names are identifiers and are kept in both modes, bounded to
-:data:`MAX_NAME_CHARS` characters.
+:data:`MAX_NAME_CHARS` characters. A name that has to be cut is redacted first:
+part of a secret matches no rule.
 
 Apart from reading the key (:func:`resolve_digester`), everything here is a pure
 function over decoded attribute values.
@@ -74,6 +75,7 @@ from novafabric.capture.content_digest import (
     digest_key_id,
     keyed_digest,
 )
+from novafabric.otel.content_bridge import redact_text
 from novafabric.policies.capture_level import PAYLOAD_LEVELS, CaptureLevelPolicy
 
 __all__ = [
@@ -299,7 +301,12 @@ def resolve_digester(key: bytes | None = None) -> ContentDigester:
 
 
 def bound_name(name: str) -> str:
-    """*name* cut to :data:`MAX_NAME_CHARS` characters (the last one becomes ``…``)."""
+    """*name* cut to :data:`MAX_NAME_CHARS` characters (the last one becomes ``…``).
+
+    A longer name is redacted whole before the cut.
+    """
+    if len(name) > MAX_NAME_CHARS:
+        name = redact_text(name)
     if len(name) <= MAX_NAME_CHARS:
         return name
     return name[: MAX_NAME_CHARS - 1] + "…"

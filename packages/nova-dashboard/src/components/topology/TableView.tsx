@@ -9,6 +9,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { ClusterRow } from "../../views/treemap.js";
 import {
   filterClusters,
+  MAX_DRAWN_CLUSTERS,
   sortClusters,
   type SortDir,
   type SortKey,
@@ -28,7 +29,8 @@ const COLUMNS: Array<{ key: SortKey; label: string }> = [
 ];
 
 export function TableView({ token, onSelectCluster }: Props): React.ReactElement {
-  const [rows, setRows] = useState<ClusterRow[]>([]);
+  // null until the list has been read: an unread list is not an empty one.
+  const [rows, setRows] = useState<ClusterRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [sortKey, setSortKey] = useState<SortKey>("agent_count");
@@ -40,12 +42,15 @@ export function TableView({ token, onSelectCluster }: Props): React.ReactElement
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         return r.json();
       })
-      .then((data) => setRows(data as ClusterRow[]))
+      .then((data: unknown) => {
+        if (!Array.isArray(data)) throw new Error("cluster list is not a list");
+        setRows(data as ClusterRow[]);
+      })
       .catch((e: unknown) => setError(String(e)));
   }, [token]);
 
   const view = useMemo(
-    () => sortClusters(filterClusters(rows, query), sortKey, sortDir),
+    () => sortClusters(filterClusters(rows ?? [], query), sortKey, sortDir),
     [rows, query, sortKey, sortDir],
   );
 
@@ -77,7 +82,11 @@ export function TableView({ token, onSelectCluster }: Props): React.ReactElement
           onChange={(e) => setQuery(e.target.value)}
           style={{ padding: "4px 8px", fontFamily: "monospace", fontSize: 12, width: 220, border: "1px solid #e5e7eb", borderRadius: 4 }}
         />
-        <span style={{ marginLeft: 12, color: "#6b7280" }}>{view.length} clusters</span>
+        <span style={{ marginLeft: 12, color: "#6b7280" }}>
+          {rows === null ? (error ? "cluster list not loaded" : "loading…") : `${view.length} clusters`}
+          {view.length > MAX_DRAWN_CLUSTERS &&
+            ` — showing the first ${MAX_DRAWN_CLUSTERS}; sort or filter to reach the rest`}
+        </span>
       </div>
       {error && <div style={{ padding: 16, color: "#e55" }}>{error}</div>}
       <table style={{ borderCollapse: "collapse", width: "100%" }}>
@@ -92,7 +101,7 @@ export function TableView({ token, onSelectCluster }: Props): React.ReactElement
           </tr>
         </thead>
         <tbody>
-          {view.map((r) => (
+          {view.slice(0, MAX_DRAWN_CLUSTERS).map((r) => (
             <tr
               key={r.cluster_id}
               style={{ cursor: "pointer" }}

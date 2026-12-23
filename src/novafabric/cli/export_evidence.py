@@ -786,8 +786,9 @@ def export_ropa_cmd(
 ) -> None:
     """Export a GDPR Art.30 Records of Processing Activities entry from a capsule.
 
-    Generates a RoPA entry documenting data processing activities in a run,
-    as required by GDPR Article 30.
+    Generates a draft RoPA entry from the data processing recorded in one run,
+    for the record GDPR Article 30 requires. Review and complete it: it is not
+    by itself a complete Article 30 record.
 
     Scope: single capsule.
 
@@ -852,8 +853,9 @@ def export_aibom_cmd(
     """Export a CycloneDX 1.7 AI Bill of Materials from a capsule.
 
     Generates an AI-SBOM describing all AI components (models, datasets,
-    tools) used in the run. Required for EU Cyber Resilience Act (CRA)
-    compliance (deadline September 2026).
+    tools) used in the run. It can be an input to EU Cyber Resilience Act
+    (CRA) SBOM work (duties apply from 2027-12-11); it covers one run, not a
+    product, and does not by itself establish compliance.
 
     Scope: single capsule.
 
@@ -885,6 +887,25 @@ def export_aibom_cmd(
 # ---------------------------------------------------------------------------
 # cap-009: NIST AI RMF 1.0 quantitative risk report export
 # ---------------------------------------------------------------------------
+
+
+def _require_manifest(capsule_dir: Path) -> None:
+    """Raise unless *capsule_dir* holds a manifest that reads as a mapping.
+
+    Without one there is no run to report on, and a proof would still be written.
+    The seal is not checked here: a report over a broken seal says so itself.
+    """
+    from novafabric._capsule_fs import read_required_capsule_member
+    from novafabric._capsule_manifest import MANIFEST_NAMES
+
+    for name in MANIFEST_NAMES:
+        text = read_required_capsule_member(capsule_dir / name, operation="compliance export")
+        if text is None:
+            continue
+        if isinstance(_bounded_yaml.safe_load(text), dict):
+            return
+        break
+    raise ValueError(f"no readable capsule manifest in {capsule_dir}")
 
 
 # ---------------------------------------------------------------------------
@@ -936,9 +957,13 @@ def export_hipaa_proof_cmd(
 
     exporter = HIPAASafeHarborExporter()
     try:
+        _require_manifest(capsule_dir)
         proof = exporter.build_proof(capsule_dir)
     except Exception as exc:
-        console.print(f"[red]✗[/red] HIPAA Safe Harbor proof export failed: {exc}")
+        console.print(
+            f"[red]✗[/red] HIPAA Safe Harbor proof export failed: {escape(str(exc))}",
+            soft_wrap=True,
+        )
         raise typer.Exit(code=1) from exc
 
     try:

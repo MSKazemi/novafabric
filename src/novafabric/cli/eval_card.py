@@ -41,6 +41,7 @@ from typing import Annotated
 import typer
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from pydantic import ValidationError
 from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
@@ -207,7 +208,7 @@ def card_sign(
     out: Annotated[Path | None, typer.Option(help="Signed card out (default: overwrite).")] = None,
 ) -> None:
     """Sign a card with the local Ed25519 keyring and print its digest."""
-    card = EvalCard.model_validate_json(card_file.read_text(encoding="utf-8"))
+    card = _load_card(card_file)
     private_key, fingerprint = ensure_keypair(identity)
     signed = sign_card(card, private_key, key_id=fingerprint)
     target = out or card_file
@@ -227,7 +228,7 @@ def card_register(
     card_file: Annotated[Path, typer.Argument(help="Path to a signed card JSON file.")],
 ) -> None:
     """Register a signed card into the eval-card registry."""
-    card = EvalCard.model_validate_json(card_file.read_text(encoding="utf-8"))
+    card = _load_card(card_file)
     try:
         digest = register_card(card)
     except EvalCardError as exc:
@@ -249,6 +250,15 @@ def card_show(
         raise typer.Exit(code=1) from exc
     emit_json(card.model_dump_json(exclude_none=True))
     err_console.print(f"digest={card_digest(card)}")
+
+
+def _load_card(card_file: Path) -> EvalCard:
+    try:
+        return EvalCard.model_validate_json(card_file.read_text(encoding="utf-8"))
+    except ValidationError as exc:
+        raise typer.BadParameter(
+            f"{card_file} is not an eval card ({exc.error_count()} validation error(s))"
+        ) from exc
 
 
 def _load_pinned_key(path: Path) -> Ed25519PublicKey:
@@ -506,6 +516,11 @@ def score_list(
     """List Scores in a scores.jsonl file (or a capsule's score log)."""
     if capsule is None and scores_file is not None and names_capsule_log(scores_file):
         capsule = scores_file.parent
+    # An absent log in an existing capsule is empty; a path that is not there is a mistake.
+    if capsule is not None and not capsule.is_dir():
+        raise typer.BadParameter(f"not a capsule directory: {capsule}")
+    if capsule is None and scores_file is not None and not scores_file.exists():
+        raise typer.BadParameter(f"no such scores file: {scores_file}")
     try:
         # --capsule names a capsule; a typed file may be a capsule's own log.
         scores = (
@@ -528,7 +543,8 @@ def score_list(
     for col in ("score_id", "name", "value", "type", "source", "eval_card_digest"):
         table.add_column(col, overflow="fold")
     for s in scores:
+        value = f"{s.value} (withdrawal)" if s.withdrawn else str(s.value)
         table.add_row(
-            s.score_id, s.name, str(s.value), s.value_type.value, s.source.value, s.eval_card_digest
+            s.score_id, s.name, value, s.value_type.value, s.source.value, s.eval_card_digest
         )
     err_console.print(table)

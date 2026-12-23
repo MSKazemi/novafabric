@@ -16,6 +16,7 @@ from rich.markup import escape
 
 from novafabric._capsule_fs import CapsuleRootChangedError
 from novafabric._paths import default_capsule_dir
+from novafabric.capture._finalise_guard import EXIT_STATUS_ATTR
 from novafabric.capture.deployment_env import InvalidDeploymentEnvironmentError
 from novafabric.capture.orchestrator import (
     OTEL_GENAI_SPANS_REF,
@@ -243,8 +244,9 @@ def capture_cmd(
             "--mark-provenance",
             help=(
                 "Write a C2PA synthetic-content provenance marker (c2pa-manifest.json) "
-                "into the capsule when the run produces model output. Satisfies the "
-                "EU AI Act Art.50 machine-readable AI-generated-content disclosure. "
+                "into the capsule when the run produces model output. It records an "
+                "EU AI Act Art.50 disclosure as evidence; it does not mark the output "
+                "itself or by itself meet Art.50. "
                 "The marker is sealed with the capsule when NovaSeal is configured."
             ),
         ),
@@ -515,6 +517,16 @@ def capture_cmd(
         options_dict[key] = value
 
     require_statuses = _parse_status_list(require_asset_status)
+    # A requirement that cannot be checked must not read as met.
+    if (require_asset_status is not None or require_registered) and not asset_ref:
+        raise typer.BadParameter(
+            "--require-asset-status and --require-registered need --asset",
+            param_hint="'--asset'",
+        )
+    if require_asset_status is not None and not require_statuses:
+        raise typer.BadParameter(
+            "must name at least one status", param_hint="'--require-asset-status'"
+        )
     warn_statuses = _parse_status_list(warn_if_asset_status)
 
     # Resolve registry DB path from env (same path used by the registry CLI).
@@ -593,7 +605,9 @@ def capture_cmd(
             "it. Free space and capture again.",
             soft_wrap=True,
         )
-        raise typer.Exit(code=1) from exc
+        # A workload that failed keeps its own status; one that succeeded must not
+        # read as a successful capture.
+        raise typer.Exit(code=getattr(exc, EXIT_STATUS_ATTR, 0) or 1) from exc
 
     status_icon = "[green]✓[/green]" if result.exit_code == 0 else "[red]✗[/red]"
     if result.runner_status == "failed_setup":

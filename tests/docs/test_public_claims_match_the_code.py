@@ -361,3 +361,64 @@ def test_the_langchain_text_does_not_offer_mocked_replay_for_either_provider(rel
         r"(Both|either)[^.]{0,60}package[^.]{0,120}`with_raw_response`[^.]{0,140}refuses to start",
         text,
     ), rel
+
+
+#: Where the help and package text about regulations and the product category is written.
+REGULATORY_SURFACES: tuple[str, ...] = (
+    "src/novafabric/cli/aibom.py",
+    "src/novafabric/cli/capture.py",
+    "src/novafabric/cli/export_c2pa.py",
+    "src/novafabric/cli/export_evidence.py",
+    "src/novafabric/evidence/c2pa_exporter.py",
+    "docs/cli-reference.md",
+    "docs/README.md",
+    "docs/user-guide.md",
+    "deploy/helm/novafabric/Chart.yaml",
+    "ui/dashboard/src/components/dashboard/commands/commandRegistry.ts",
+    "ui/dashboard/src/components/dashboard/commands/generatedCommands.ts",
+)
+
+#: An export is an input to a legal duty, never the thing that meets it.
+UNSUPPORTED_REGULATORY: dict[str, re.Pattern[str]] = {
+    "an export said to satisfy or be required by the AI Act": re.compile(
+        r"(?:satisfies|required\s+(?:by|for))\s+(?:the\s+)?EU\s+AI\s+Act", re.I
+    ),
+    "an AI BOM said to be required for CRA compliance": re.compile(
+        r"required\s+(?:for|by\s+the)\s+EU\s+Cyber\s+Resilience|for\s+EU\s+CRA\s+compliance",
+        re.I,
+    ),
+    "a superseded CRA deadline": re.compile(r"deadline\s+September\s+2026", re.I),
+    "the old product category": re.compile(r"replayable\s+AI\s+infrastructure", re.I),
+}
+
+
+def _joined(text: str) -> str:
+    """One line, with adjacent string literals merged, so a wrapped claim is still found."""
+    return " ".join(re.sub(r'"\s*\n\s*"', "", text).split())
+
+
+def test_help_and_package_text_make_no_unsupported_regulatory_claim() -> None:
+    offenders = [
+        f"{rel}: {label}"
+        for rel in REGULATORY_SURFACES
+        for label, pattern in UNSUPPORTED_REGULATORY.items()
+        if pattern.search(_joined((REPO / rel).read_text(encoding="utf-8")))
+    ]
+    assert not offenders, "\n".join(offenders)
+
+
+def test_the_regulatory_patterns_catch_what_shipped_and_allow_scoped_wording() -> None:
+    shipped = {
+        "an export said to satisfy or be required by the AI Act": 'Satisfies the "\n "EU AI Act',
+        "an AI BOM said to be required for CRA compliance": (
+            "Required for EU Cyber Resilience Act (CRA)\n    compliance"
+        ),
+        "a superseded CRA deadline": "compliance (deadline September 2026).",
+        "the old product category": "NovaFabric — replayable AI infrastructure.",
+    }
+    assert set(shipped) == set(UNSUPPORTED_REGULATORY)
+    for label, phrase in shipped.items():
+        assert UNSUPPORTED_REGULATORY[label].search(_joined(phrase)), label
+    scoped = "can support EU AI Act Art.50 work; reporting duties apply from 2026-09-11"
+    for label, pattern in UNSUPPORTED_REGULATORY.items():
+        assert not pattern.search(scoped), label

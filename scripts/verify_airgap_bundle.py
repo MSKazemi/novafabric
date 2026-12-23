@@ -22,6 +22,13 @@ What it checks (ADR-0249; the format is ``novafabric.export_blob.airgap``):
 4. when the bundle carries ``SHA256SUMS``, that it agrees line for line with
    the signed manifest.
 
+A bundle built without the image, chart or docs site is validly signed too.
+``--require-complete`` also refuses a bundle whose signed manifest lacks any of:
+the NovaFabric wheel, ``requirements.txt``, ``bundle-info.json``,
+``SHA256SUMS``, an image, a chart or the docs site. It checks that each is
+listed, not that the wheelhouse holds every dependency (``pip --require-hashes``
+does that at install).
+
 With ``--extract-to DIR`` the members are written into a fresh staging
 directory while they are hashed, and the directory is renamed to ``DIR``
 only when every check passed: what you then install is exactly the bytes
@@ -63,6 +70,17 @@ ENVELOPE_NAME = "airgap-manifest.dsse.json"
 PAYLOAD_TYPE = "application/vnd.novafabric.airgap-manifest+json"
 MANIFEST_KIND = "novafabric-airgap-bundle"
 SUMS_NAME = "SHA256SUMS"
+# What --require-complete asks for: (what to call it, member path pattern), in
+# the builder's closure layout.
+COMPLETE_PARTS = (
+    ("NovaFabric wheel", r"wheels/novafabric-[^/]+\.whl"),
+    ("hashed requirements", r"requirements\.txt"),
+    ("dependency manifest", r"bundle-info\.json"),
+    ("checksum list", SUMS_NAME),
+    ("container image", r"images/[^/]+\.tar"),
+    ("Helm chart", r"charts/[^/]+\.tgz"),
+    ("docs site", r"site/docs/index\.html"),
+)
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -276,6 +294,7 @@ def verify_bundle(
     public_key_pem: bytes | None,
     extract_to: Path | None = None,
     backend: str = "auto",
+    require_complete: bool = False,
 ) -> Report:
     """Verify *bundle*; every failure is collected and named (an auditor wants
     the whole list). ``public_key_pem=None`` means integrity only."""
@@ -405,6 +424,11 @@ def verify_bundle(
                     continue
                 report.members_verified += 1
 
+            if require_complete:
+                for what, pattern in COMPLETE_PARTS:
+                    if not any(re.fullmatch(pattern, path) for path in listed):
+                        report.errors.append(f"incomplete bundle: no {what}")
+
             # 4. SHA256SUMS (closure bundles) must agree with the signed manifest.
             if SUMS_NAME in listed and SUMS_NAME in by_name and not report.errors:
                 text = _read_small(tar, by_name[SUMS_NAME]).decode("utf-8", "replace")
@@ -510,6 +534,12 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         help="write the verified members to this new directory (must not exist)",
     )
+    parser.add_argument(
+        "--require-complete",
+        action="store_true",
+        help="also refuse a bundle without the wheel, requirements, dependency manifest, "
+        "checksums, image, chart and docs site",
+    )
     args = parser.parse_args(argv)
 
     if not args.bundle.is_file():
@@ -521,7 +551,12 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(f"--extract-to: parent {args.extract_to.parent} is not a directory")
     public_pem = None if args.integrity_only else args.public_key.read_bytes()
 
-    report = verify_bundle(args.bundle, public_key_pem=public_pem, extract_to=args.extract_to)
+    report = verify_bundle(
+        args.bundle,
+        public_key_pem=public_pem,
+        extract_to=args.extract_to,
+        require_complete=args.require_complete,
+    )
     for warning in report.warnings:
         print(f"WARNING: {warning}", file=sys.stderr)
     if not report.ok:

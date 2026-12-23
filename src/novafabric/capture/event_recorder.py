@@ -1063,6 +1063,10 @@ class EventRecorder:
             # counted (review capture-runners-06).
             self._note_drop("file_events.jsonl")
 
+    def record_asset(self, record: dict[str, Any]) -> None:
+        """Append an asset resolution to ``assets.jsonl``. Fail-open."""
+        self._append("assets.jsonl", record)
+
     def record_network_event(
         self,
         method: str,

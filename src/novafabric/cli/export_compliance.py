@@ -189,7 +189,8 @@ def iso42001_cmd(
         if ref is None:
             raise typer.BadParameter(f"{capsule} is not a capsule directory (no capsule.yaml)")
         if verdict.reason == "seal_removed":
-            raise typer.BadParameter(str(CapsuleSealInvalidError(capsule, verdict.reason)))
+            refusal = CapsuleSealInvalidError(capsule, verdict.reason, verdict.detail)
+            raise typer.BadParameter(str(refusal))
         if seal == "invalid":
             raise typer.BadParameter(
                 f"{capsule}: the capsule carries a .seal that failed seal verification "

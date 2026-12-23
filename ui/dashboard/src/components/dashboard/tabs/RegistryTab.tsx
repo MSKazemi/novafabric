@@ -98,19 +98,25 @@ export default function RegistryTab({
 
   // C-2 — suggestion engine (empty-state list + register-modal quick-picks)
   const [suggestions, setSuggestions] = useState<RegistrationSuggestion[] | null>(null);
+  // Set when the read failed: `suggestions` is then null, so it never reads as "none".
+  const [suggestionsError, setSuggestionsError] = useState<string | null>(null);
   const [suggestionDraftOpen, setSuggestionDraftOpen] = useState<RegistrationSuggestion | null>(null);
   const [suggestionRegisterBusy, setSuggestionRegisterBusy] = useState(false);
   const registerGate = useActionAvailability(FEATURE_CAPABILITY.assetRegister);
   // Quick-pick suggestions shown inside the Register dialog
   const [registerSuggestions, setRegisterSuggestions] = useState<RegistrationSuggestion[]>([]);
 
+  const loadSuggestions = useCallback(() => {
+    api.getSuggestions(10)
+      .then((r) => { setSuggestions(r.suggestions); setSuggestionsError(null); })
+      .catch((e) => { setSuggestions(null); setSuggestionsError((e as Error).message); });
+  }, []);
+
   // Fetch suggestions whenever assets list changes
   useEffect(() => {
     if (assets === null) return;
-    api.getSuggestions(10)
-      .then((r) => setSuggestions(r.suggestions))
-      .catch(() => setSuggestions([]));
-  }, [assets]);
+    loadSuggestions();
+  }, [assets, loadSuggestions]);
 
   // Build a map of assetName → sorted versions (from all assets, not just visible).
   // Computed here (before early returns) so the action callbacks can reference it.
@@ -254,6 +260,7 @@ export default function RegistryTab({
       {adapted.length === 0 ? (
         <SuggestionsEmptyState
           suggestions={suggestions}
+          error={suggestionsError}
           onDraftOpen={setSuggestionDraftOpen}
           onRegisterOpen={() => actions.setRegisterOpen(true)}
         />
@@ -344,11 +351,8 @@ export default function RegistryTab({
       {/* Suggest register panel */}
       <SuggestRegisterPanel
         suggestions={suggestions}
-        onRefresh={() => {
-          api.getSuggestions(10)
-            .then((r) => setSuggestions(r.suggestions))
-            .catch(() => setSuggestions([]));
-        }}
+        error={suggestionsError}
+        onRefresh={loadSuggestions}
       />
 
       {/* Asset report panel */}

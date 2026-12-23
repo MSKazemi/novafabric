@@ -4,6 +4,7 @@ import importlib
 import importlib.util
 import logging
 import os
+import sys
 import threading
 import uuid
 from typing import TYPE_CHECKING, Any
@@ -846,6 +847,7 @@ def uninstall_all(token: str | None = None) -> bool:
     else:
         capture = _lifecycle.get(token)
         closing = [] if capture is None else [capture]
+    _end_open_reads(closing)
     for capture in closing:
         _close_capture(capture)
     with _LAYER_LOCK as held:
@@ -883,6 +885,17 @@ def uninstall_all(token: str | None = None) -> bool:
             return False
         _remove_layer()
         return True
+
+
+def _end_open_reads(closing: list[_lifecycle.LiveCapture]) -> None:
+    """Write the records of the responses still unread, while their capsules take them."""
+    streams = sys.modules.get("novafabric.capture.hooks._sdk_streams")
+    if streams is None or not closing:  # not imported: no hook has a read open
+        return
+    try:
+        streams.end_open_reads(closing)
+    except Exception as exc:  # noqa: BLE001 -- a release never fails the workload
+        _log.warning("capture: could not record the unread responses (%s)", type(exc).__name__)
 
 
 def _close_capture(capture: _lifecycle.LiveCapture) -> None:

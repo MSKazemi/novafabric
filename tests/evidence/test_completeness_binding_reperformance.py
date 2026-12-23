@@ -31,6 +31,7 @@ from novafabric.evidence.reperformance import (
     verdict_for,
 )
 from novafabric.evidence.signing import LocalSigner, generate_keypair, verify_with_pem
+from novafabric.otel.genai_ingest import ingest_otlp_json, write_ingest_capsule
 from novafabric.replay._result import ReplayResult
 
 
@@ -94,6 +95,34 @@ class TestCompleteness:
         statement = dsse_verify(envelope, verify_fn)
         assert statement["predicateType"] == COMPLETENESS_PREDICATE_TYPE
         assert statement["predicate"]["event_counts"]["model-calls.jsonl"] == 2
+
+    def test_otlp_import_reports_its_recorded_level(
+        self, tmp_path: Path, signer: LocalSigner
+    ) -> None:
+        span = {
+            "traceId": "a" * 32,
+            "spanId": "b" * 16,
+            "name": "chat m",
+            "attributes": [
+                {"key": "gen_ai.operation.name", "value": {"stringValue": "chat"}},
+                {"key": "gen_ai.request.model", "value": {"stringValue": "m"}},
+            ],
+        }
+        payload = {"resourceSpans": [{"scopeSpans": [{"spans": [span]}]}]}
+        capsule = write_ingest_capsule(ingest_otlp_json(payload), tmp_path / "runs")
+
+        a = compute_completeness(capsule, run_id=capsule.name)
+        assert a.capture_level == "ingested-otlp"
+
+        # An assertion signed before the level was read says "unknown"; it is
+        # checked as signed, not recomputed, so it still verifies.
+        older = a.model_copy(update={"capture_level": "unknown"})
+        for assertion in (a, older):
+            statement = dsse_verify(
+                attest_completeness(capsule, assertion, signer),
+                lambda pae, sig: verify_with_pem(signer.public_pem, pae, sig),
+            )
+            assert statement["predicate"]["capture_level"] == assertion.capture_level
 
     def test_tampered_envelope_rejected(
         self, tmp_path: Path, signer: LocalSigner

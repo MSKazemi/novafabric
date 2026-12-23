@@ -266,6 +266,11 @@ def _run_value(run: ItemRun, metric: str) -> tuple[float | None, ScoreValueType 
             f"metric {metric!r} is categorical in {scores_path}; "
             "only boolean/numeric metrics are comparable"
         )
+    # Dropping a withdrawn item from the pairs would let the gate pass on the rest.
+    if any(s.withdrawn and s.score_id in wanted and s.name == metric for s in scores):
+        raise ScoreEvidenceMissingError(
+            f"item {run.item_id!r}: its {metric!r} score in {scores_path} was withdrawn"
+        )
     return None, None
 
 

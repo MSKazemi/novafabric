@@ -33,6 +33,7 @@ on:
       - license-policy
       - Nightly scale & concurrency gates
       - npm-audit
+      - Optional integrations
       - pip-audit
       - Verify published release
     types: [completed]

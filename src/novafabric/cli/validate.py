@@ -29,6 +29,7 @@ from novafabric._capsule_incomplete import (
     torn_stream_message,
     unparseable_whole_lines,
 )
+from novafabric._oneline import visible
 from novafabric.cli._capsule_ref import (
     AmbiguousCapsuleRefError,
     CapsuleRefError,
@@ -148,7 +149,7 @@ def _capture_tamper_error(capsule_dir: Path) -> str | None:
         return None
     return (
         f"capsule.yaml: capture recorded tampering by the workload "
-        f"(metadata.capture_tampered: {value}); see capture-health.json"
+        f"(metadata.capture_tampered: {visible(value)}); see capture-health.json"
     )
 
 

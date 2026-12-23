@@ -9,7 +9,7 @@ Run it as::
 
 An MCP client (an IDE assistant, an agent host) starts this process and talks
 newline-delimited JSON-RPC 2.0 over its stdin/stdout, the MCP stdio transport.
-It offers five tools, all implemented in :mod:`novafabric.mcp.evidence_tools`:
+It offers seven tools, all implemented in :mod:`novafabric.mcp.evidence_tools`:
 
 * ``list_capsules`` — the capsules directly under the scope directories, paged;
 * ``get_capsule_summary`` — allowlisted manifest fields of one capsule;
@@ -18,7 +18,11 @@ It offers five tools, all implemented in :mod:`novafabric.mcp.evidence_tools`:
 * ``get_capsule_lineage`` — one capsule's own lineage edges (structural fields
   only, paged) and its run links; the registry lineage store is not read;
 * ``verify_capsule`` — offline seal verification of one capsule, from the
-  capsule alone.
+  capsule alone;
+* ``verify_bundle`` — offline verification of one Evidence Bundle ``.zip`` in a
+  scope directory;
+* ``replay_support`` — which ``nova replay`` modes have no known blocker for one
+  capsule, and why the others do; executes nothing.
 
 This is **not** ``nova mcp-proxy`` (a recording proxy between a client and
 another MCP server) and it is not advertised by the SEP-1649 Server Card that
@@ -88,6 +92,8 @@ from dataclasses import dataclass, field
 from typing import Any, BinaryIO, Final
 
 from novafabric.mcp.evidence_tools import (
+    BUNDLE_VERIFICATION_LEVEL,
+    REPLAY_SUPPORT_BASIS,
     VERIFICATION_LEVEL,
     EvidenceScope,
     EvidenceToolError,
@@ -205,7 +211,8 @@ TOOLS: Final[list[dict[str, Any]]] = [
         "description": (
             "List the Run Capsule directories directly under the server's scope "
             "directories, one page at a time. Returns scope index, capsule name and "
-            "whether a seal is present (not whether it verifies)."
+            "whether a seal is present (not whether it verifies). skipped_unreadable "
+            "counts directories that could not be examined."
         ),
         "inputSchema": {
             "type": "object",
@@ -226,8 +233,9 @@ TOOLS: Final[list[dict[str, Any]]] = [
             "call counts, usage totals) and the names of evidence files. Never returns "
             "prompts, responses, tool arguments, the command line, host or paths; "
             "withheld fields are named. capture_incomplete or capture_tampered true "
-            "means the record is not to be trusted as complete; tampered true means its "
-            "seal was removed. Does not verify a seal: use verify_capsule."
+            "means the record is not to be trusted as complete, as does torn_streams (a "
+            "record was cut short); tampered true means its seal was removed. Does not "
+            "verify a seal: use verify_capsule."
         ),
         "inputSchema": {
             "type": "object",
@@ -303,6 +311,46 @@ TOOLS: Final[list[dict[str, Any]]] = [
         },
         "annotations": _READ_ONLY,
     },
+    {
+        "name": "verify_bundle",
+        "title": "Verify one Evidence Bundle offline",
+        "description": (
+            "Verify one Evidence Bundle .zip that sits directly in a scope directory. "
+            "Scope of the check: " + BUNDLE_VERIFICATION_LEVEL + ". valid is true only "
+            "when every check passed; with signer_trust unanchored it shows the bundle "
+            "is consistent, not who made it."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "bundle": {
+                    "type": "string",
+                    "description": "File name of the .zip, one path segment.",
+                },
+                "root": _CAPSULE_ARGS["root"],
+            },
+            "required": ["bundle"],
+            "additionalProperties": False,
+        },
+        "annotations": _READ_ONLY,
+    },
+    {
+        "name": "replay_support",
+        "title": "Report one capsule's replay support",
+        "description": (
+            "Report, per nova replay mode, whether it is blocked, unknown or has "
+            "no_known_blocker for one capsule, with reason codes. Scope: "
+            + REPLAY_SUPPORT_BASIS
+            + "."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": _CAPSULE_ARGS,
+            "required": ["capsule"],
+            "additionalProperties": False,
+        },
+        "annotations": _READ_ONLY,
+    },
 ]
 
 _TOOL_ARGS: Final[dict[str, frozenset[str]]] = {
@@ -311,13 +359,16 @@ _TOOL_ARGS: Final[dict[str, frozenset[str]]] = {
     "diff_capsules": frozenset({"capsule_a", "capsule_b", "root_a", "root_b"}),
     "get_capsule_lineage": frozenset({"capsule", "root", "cursor", "limit"}),
     "verify_capsule": frozenset({"capsule", "root"}),
+    "verify_bundle": frozenset({"bundle", "root"}),
+    "replay_support": frozenset({"capsule", "root"}),
 }
 
 _INSTRUCTIONS: Final[str] = (
     "Read-only access to NovaFabric Run Capsules in the directories the operator "
     "allowed. 'root' is the index of a scope directory in the order the operator "
     "gave them. No tool returns prompt or response content. A summary is not a "
-    "verification; only verify_capsule with valid=true says the seal checked out."
+    "verification; only verify_capsule with valid=true says the seal checked out, "
+    "and only verify_bundle speaks for an Evidence Bundle."
 )
 
 
@@ -620,6 +671,14 @@ class EvidenceServer:
                     arguments.get("root"),
                     arguments.get("cursor"),
                     arguments.get("limit"),
+                )
+            elif name == "replay_support":
+                outcome.payload = self._scope.replay_support(
+                    arguments.get("capsule"), arguments.get("root")
+                )
+            elif name == "verify_bundle":
+                outcome.payload = self._scope.verify_bundle(
+                    arguments.get("bundle"), arguments.get("root")
                 )
             else:
                 outcome.payload = self._scope.verify_capsule(

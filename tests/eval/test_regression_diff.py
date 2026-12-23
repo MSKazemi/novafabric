@@ -17,10 +17,12 @@
 from __future__ import annotations
 
 import json
+import random
 from pathlib import Path
 from typing import Any, Sequence
 
 import jsonschema
+import pytest
 
 from novafabric.eval.regression_diff import (
     DiffExit,
@@ -175,3 +177,37 @@ def test_roundtrip() -> None:
     diff = significance_diff(_outcomes(47, 50), _outcomes(38, 50))
     again = SignificanceDiff.model_validate_json(diff.model_dump_json())
     assert again == diff
+
+
+# ── order independence ───────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("passes", "n", "verdict"), [(38, 50, "accept_h1"), (6, 10, "continue"), (45, 50, "accept_h0")]
+)
+def test_verdict_and_llr_ignore_candidate_order(passes: int, n: int, verdict: str) -> None:
+    rng = random.Random(0)
+    outcomes = _outcomes(passes, n)
+    seen = set()
+    for _ in range(200):
+        rng.shuffle(outcomes)
+        sprt = significance_diff([1], outcomes).sprt
+        seen.add((sprt.verdict.value, sprt.llr))
+    assert len(seen) == 1
+    assert seen.pop()[0] == verdict
+
+
+def test_time_ordered_stops_at_the_first_boundary() -> None:
+    newest_bad = [0] * 5 + [1] * 100
+    assert significance_diff([1], newest_bad, time_ordered=True).is_regression()
+    assert not significance_diff([1], newest_bad).is_regression()
+
+
+@pytest.mark.parametrize(
+    ("baseline", "candidate"), [([1], [1, 2]), ([1], [2, 0, 0]), ([2, 0, 0], [1])]
+)
+def test_unordered_still_rejects_a_non_binary_outcome(
+    baseline: list[int], candidate: list[int]
+) -> None:
+    with pytest.raises(ValueError, match="0 or 1"):
+        significance_diff(baseline, candidate)

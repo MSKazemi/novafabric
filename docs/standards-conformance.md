@@ -40,8 +40,10 @@ are the part of the system that must keep working offline in five years.
 | **C2PA** | v2.3 content credentials | Provenance manifest for generated media, emitted as **unsigned** JSON (signing deferred) | `nova export-c2pa <capsule-dir>` | experimental |
 | **BagIt** | RFC 8493, SHA-256 manifests | Packages every regular file of one capsule as the bag payload, with `manifest-sha256.txt`, `tagmanifest-sha256.txt` and a `verify.sh` script. Refuses a capsule holding a symbolic link (exit 1) or one whose `.seal` fails verification (exit 2); nothing is written | `nova export-examiner bagit <capsule-id> --data-dir <capsule-dir> --output-dir <dir>`, then any BagIt validator | experimental |
 
-**Why this section matters most.** An Evidence Bundle is designed to be verifiable with
-`sha256sum` and an ed25519 verifier — **no NovaFabric installation required**. If you can
+**Why this section matters most.** An Evidence Bundle is designed so that stock tools can do part of
+the check: `sha256sum` and an ed25519 verifier cover the listed files' digests and the signatures.
+The rest (no added files, the manifest fields, the capsule root) needs the bundle's recipe or
+`nova verify` ([matrix](standards-evidence-matrix.md#independent-check-of-a-complete-evidence-bundle)). If you can
 only check our evidence with our tool, it is not evidence. That constraint is what forced
 the choices above toward boring, widely-implemented formats.
 

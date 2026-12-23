@@ -18,6 +18,7 @@ import yaml
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_required_capsule_member
+from novafabric._capsule_manifest import CapsuleManifestError
 from novafabric._paths import default_replays_dir
 from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
 from novafabric.capsule._manifest_write import sealed_capsule_containing
@@ -75,6 +76,7 @@ from novafabric.replay._hermetic import (
     ConnectTrace,
     HermeticSandbox,
     HermeticUnavailableError,
+    LandlockSandbox,
     Sandbox,
     check_recorded_directory,
     check_writable,
@@ -124,6 +126,12 @@ from novafabric.replay._servability import (
     system_of,
 )
 from novafabric.replay._unrecorded_model_call import UNRECORDED_MODEL_CALL
+from novafabric.replay._workspace import (
+    Workspace,
+    WorkspaceError,
+    copy_workspace,
+    relocate_events,
+)
 
 #: Written as ``sitecustomize.py`` into the replayed process (ADR-0300). If the
 #: replayed interpreter cannot even import novafabric (e.g. a different venv),
@@ -145,11 +153,21 @@ _MOCK_HOOK_LOADER = textwrap.dedent(f"""\
                 _events = ""
             if _events:
                 try:
-                    with open(_events, "a", encoding="utf-8") as _fh:
-                        _fh.write(_json.dumps({{
-                            "event": "install_failed", "pid": _os.getpid(),
-                            "error": type(_e).__name__ + ": " + str(_e),
-                        }}) + "\\n")
+                    _line = (_json.dumps({{
+                        "event": "install_failed", "pid": _os.getpid(),
+                        "error": type(_e).__name__ + ": " + str(_e),
+                    }}) + "\\n").encode("utf-8")
+                    try:
+                        _fh = open(_events, "a+b")
+                    except PermissionError:
+                        _fh = open(_events, "ab")
+                    with _fh:
+                        # A killed writer's partial line stays on a line of its own.
+                        if _fh.readable() and _fh.seek(0, _os.SEEK_END):
+                            _fh.seek(-1, _os.SEEK_END)
+                            if _fh.read(1) != b"\\n":
+                                _line = b"\\n" + _line
+                        _fh.write(_line)
                 except OSError:
                     pass
             if (_os.environ.get("NOVAFABRIC_REPLAY_DIVERGENCE_POLICY") != "warn"
@@ -334,7 +352,21 @@ def _load_capsule(capsule_dir: Path) -> dict[str, Any]:
     text = read_required_capsule_member(capsule_dir / "capsule.yaml", operation="nova replay")
     if text is None:
         raise ValueError(f"capsule.yaml not found in {capsule_dir}")
-    return _bounded_yaml.safe_load(text) or {}
+    try:
+        manifest = _bounded_yaml.safe_load(text)
+    except _bounded_yaml.YamlLimitError:
+        raise
+    except (yaml.YAMLError, ValueError, RecursionError) as exc:
+        mark = getattr(exc, "problem_mark", None)
+        where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
+        raise CapsuleManifestError(
+            f"{capsule_dir / 'capsule.yaml'}: not valid YAML{where}", rel="capsule.yaml"
+        ) from exc
+    if not isinstance(manifest, dict):
+        raise CapsuleManifestError(
+            f"{capsule_dir / 'capsule.yaml'}: not a mapping", rel="capsule.yaml"
+        )
+    return manifest
 
 
 def _load_replay_policy(capsule_dir: Path) -> dict[str, Any]:
@@ -361,6 +393,54 @@ def _load_env_lock(capsule_dir: Path) -> Any:
     except (yaml.YAMLError, ValueError):
         return text
     return {} if value is None else value
+
+
+def exact_findings(
+    env_lock: dict[str, Any],
+    model_calls: list[dict[str, Any]],
+    schema_drift: list[dict[str, Any]] | None,
+    manifest: dict[str, Any] | None,
+) -> list[tuple[str, str]]:
+    """Why a capsule is not eligible for ``--mode exact``, as ``(code, message)``.
+
+    Empty when it is. Pure, so a caller that must not write a replay result (the
+    MCP ``replay_support`` tool) applies the same rules as the engine.
+    """
+    findings: list[tuple[str, str]] = []
+    # A byte-exact re-run needs something to re-run.
+    not_reexecuted = None if manifest is None else not_reexecutable_reason(manifest)
+    if not_reexecuted is not None:
+        findings.append((
+            "no_reexecutable_command",
+            f"{not_reexecuted} — exact replay needs a re-runnable command",
+        ))
+    # "mode" is the canonical field name (environment.schema.json).
+    # Old capsules (pre-v0.2) may omit it; treat as "best-effort".
+    env_mode = env_lock.get("mode") or env_lock.get("lock_mode") or "best-effort"
+    if env_mode != "deterministic":
+        findings.append((
+            "env_lock_not_deterministic",
+            f"env.lock mode is '{env_mode}' — exact replay requires mode=deterministic",
+        ))
+    for mc in model_calls:
+        # Records use flat OTel-GenAI keys; the seed is gen_ai.request.seed.
+        if mc.get("gen_ai.request.seed") in (None, ""):
+            findings.append((
+                "model_call_without_seed",
+                f"model_call {str(mc.get('model_call_id') or '?')[:10]} has no seed — "
+                "exact reproduction of remote LLM responses is not guaranteed",
+            ))
+            break  # one warning is enough to flag the issue
+    # ADR-0128: a stored tool result that no longer conforms to its
+    # declared schema is a hard refusal in exact mode (fail-closed).
+    for finding in schema_drift or []:
+        tool_call_id = str(finding.get("tool_call_id") or "?")
+        findings.append((
+            "schema_drift",
+            f"tool_call {tool_call_id[:10]} does not conform to its declared "
+            "schema_ref — schema drift blocks exact replay (ADR-0128)",
+        ))
+    return findings
 
 
 class ReplayEngine:
@@ -415,6 +495,7 @@ class ReplayEngine:
         Raises:
             UnknownReplayModeError: ``flags.mode`` is not a replay mode.
             ValueError: the capsule has no ``capsule.yaml``.
+            CapsuleManifestError: ``capsule.yaml`` is not a YAML mapping.
             ReplayEnvironmentMismatchError: ``flags.required_environment`` is set
                 and the capsule recorded another deployment environment, or none.
             PolicyDeniedError: a write-permitting flag is set and the
@@ -940,9 +1021,13 @@ class ReplayEngine:
                         f"Hermetic (ADR-0322): {sandbox.label()} preflight passed; the "
                         "replayed process tree would run with no network beyond its own "
                         "loopback (none at all under landlock) and a read-only filesystem "
-                        f"except the working directory ({self._work_dir or Path.cwd()}) "
-                        "and the replay's "
-                        "temporary directory.\n"
+                        + (
+                            f"except the working directory ({self._work_dir}) "
+                            if self._work_dir is not None else
+                            f"except a private copy of the working directory ({Path.cwd()}), "
+                            "discarded afterwards, "
+                        )
+                        + "and the replay's temporary directory.\n"
                     )
         elif self._flags.mode == "intervention":
             reason = not_reexecutable_reason(manifest)
@@ -1053,43 +1138,17 @@ class ReplayEngine:
         replay_id = new_ulid()
         result_dir = self._base_dir / replay_id
 
-        reasons: list[str] = []
-        # A byte-exact re-run needs something to re-run.
-        not_reexecuted = None if manifest is None else not_reexecutable_reason(manifest)
-        if not_reexecuted is not None:
-            reasons.append(f"{not_reexecuted} — exact replay needs a re-runnable command")
-        # "mode" is the canonical field name (environment.schema.json).
-        # Old capsules (pre-v0.2) may omit it; treat as "best-effort".
-        env_mode = env_lock.get("mode") or env_lock.get("lock_mode") or "best-effort"
-        if env_mode != "deterministic":
-            reasons.append(
-                f"env.lock mode is '{env_mode}' — "
-                "exact replay requires mode=deterministic"
-            )
-
+        reasons = [
+            message
+            for _code, message in exact_findings(env_lock, model_calls, schema_drift, manifest)
+        ]
+        # Requests that carry inputs to hash, counted up to the first call with no seed.
         hash_count = 0
         for mc in model_calls:
-            # Records use flat OTel-GenAI keys; the request is the set of
-            # gen_ai.request.* attributes, and the seed is gen_ai.request.seed.
-            # hash_count is the number of requests that carry inputs to hash; a
-            # digest computed and thrown away verified nothing, so none is kept.
             if any(k.startswith("gen_ai.request.") for k in mc):
                 hash_count += 1
             if mc.get("gen_ai.request.seed") in (None, ""):
-                reasons.append(
-                    f"model_call {mc.get('model_call_id', '?')[:10]} has no seed — "
-                    "exact reproduction of remote LLM responses is not guaranteed"
-                )
-                break  # one warning is enough to flag the issue
-
-        # ADR-0128: a stored tool result that no longer conforms to its
-        # declared schema is a hard refusal in exact mode (fail-closed).
-        for finding in schema_drift or []:
-            tool_call_id = str(finding.get("tool_call_id") or "?")
-            reasons.append(
-                f"tool_call {tool_call_id[:10]} does not conform to its declared "
-                "schema_ref — schema drift blocks exact replay (ADR-0128)"
-            )
+                break
 
         eligible = len(reasons) == 0
 
@@ -1280,6 +1339,10 @@ class ReplayEngine:
         # created only after it has exited.
         scratch: tempfile.TemporaryDirectory[str] | None = None
         writable: list[tuple[str, Path]] = []
+        # ADR-0322 D4: the caller's directory is copied, and the copy is what the
+        # command can write. Its parent stays unwritable, so it cannot be swapped.
+        copy_dir: tempfile.TemporaryDirectory[str] | None = None
+        workspace: Workspace | None = None
         if self._flags.hermetic:
             scratch = tempfile.TemporaryDirectory(
                 prefix="nf_replay_", ignore_cleanup_errors=True
@@ -1294,8 +1357,15 @@ class ReplayEngine:
                     [path for _role, path in writable],
                     runtime_dir=os.environ.get("XDG_RUNTIME_DIR"),
                 )
+                if self._work_dir is None:  # a server's directory is already its own
+                    copy_dir = tempfile.TemporaryDirectory(
+                        prefix="nf_workspace_", ignore_cleanup_errors=True
+                    )
+                    workspace = self._copy_workspace(writable[0][1], Path(copy_dir.name))
             except HermeticUnavailableError as exc:
                 scratch.cleanup()
+                if copy_dir is not None:
+                    copy_dir.cleanup()
                 refused = ReplayResult(
                     replay_id=replay_id,
                     replay_of_run_id=run_id,
@@ -1320,9 +1390,13 @@ class ReplayEngine:
         # ADR-0321: how the recorded files are before anything runs, so that a file
         # left as the capture wrote it is not read as written by the replay.
         files_cwd = self._work_dir or Path.cwd()
+        if workspace is not None:
+            files_cwd = workspace.root
         # A sandboxed or service replay: what the capsule or the command names is
         # read only inside the command's working directory (`_reach.py`).
         confined_to = writable[0][1] if writable else self._work_dir  # writable: hermetic
+        if workspace is not None:
+            confined_to = workspace.root
         reach = None if confined_to is None else Reach(confined_to)
         files_before = recorded_file_signatures(
             self._capsule_dir, manifest, cwd=files_cwd, home=Path.home(), reach=reach
@@ -1337,6 +1411,7 @@ class ReplayEngine:
                 sandbox=sandbox,
                 writable=[path for _role, path in writable],
                 plan=plan,
+                sources=None if workspace is None else {writable[0][1]: workspace.root},
             )
         finally:
             if scratch is not None:
@@ -1426,12 +1501,15 @@ class ReplayEngine:
         # The replay capsule's last file: the engine hands this to the capsule
         # writer, which calls it before the capsule is sealed.
         def _finish(replay_capsule: Path | None) -> ReplayResult:
+            file_events = events
+            if workspace is not None:  # bwrap shows the copy at the source's path
+                file_events = relocate_events(events, writable[0][1], workspace.root)
             fidelity = compute_fidelity(
                 capsule_dir=self._capsule_dir,
                 manifest=manifest,
                 model_calls=model_calls,
                 tool_calls=tool_calls,
-                events=events,
+                events=file_events,
                 report=report,
                 exit_code=exit_code,
                 run_error=run_error,
@@ -1459,7 +1537,7 @@ class ReplayEngine:
                 schema_drift=schema_drift or None,
                 fidelity=fidelity.as_dict(self._content),
                 replay_capsule_ref=REPLAY_CAPSULE_FILE,
-                hermetic=self._hermetic_block(sandbox, writable),
+                hermetic=self._hermetic_block(sandbox, writable, workspace),
                 capsule_seal=self._source_seal,
                 **_contract_fields(report),
             )
@@ -1471,7 +1549,7 @@ class ReplayEngine:
             write_replay_result(result, result_dir)
             return result
 
-        return write_mocked_replay_capsule(
+        written = write_mocked_replay_capsule(
             result_dir=result_dir,
             replay_id=replay_id,
             source_run_id=run_id,
@@ -1490,6 +1568,21 @@ class ReplayEngine:
                 None if self._work_dir is None else server_env(os.environ, self._work_dir)
             ),
         )
+        if copy_dir is not None:  # read by the fidelity check above, then discarded
+            copy_dir.cleanup()
+        return written
+
+    @staticmethod
+    def _copy_workspace(source: Path, into: Path) -> Workspace:
+        try:
+            return copy_workspace(source, into / "tree")
+        except WorkspaceError as exc:
+            raise HermeticUnavailableError(
+                "workspace",
+                f"--hermetic cannot isolate this replay: the working directory {source} "
+                f"cannot be copied ({exc}). Nothing was run. Run the replay from a "
+                "directory that holds only the workload.",
+            ) from exc
 
     def _run_mocked_subprocess(
         self,
@@ -1525,6 +1618,7 @@ class ReplayEngine:
         sandbox: Sandbox | None = None,
         writable: list[Path] | None = None,
         plan: ReexecutionPlan | None = None,
+        sources: dict[Path, Path] | None = None,
     ) -> tuple[
         int, dict[str, Any] | None, list[dict[str, Any]], tuple[bytes, bytes] | None
     ]:
@@ -1538,7 +1632,8 @@ class ReplayEngine:
         (ADR-0306 D8); ``install_required`` stops the process if the
         dispatchers cannot be installed even under ``--permissive``.
         ``sandbox`` (ADR-0322) runs the command confined, where only ``writable``
-        (the working directory and the replay's temporary directory) can be written;
+        (the working directory and the replay's temporary directory) can be written --
+        a directory in ``sources`` is replaced by its private copy;
         the temp dir holding the queues and the event log is then created inside the
         last of them, so it needs no bind of its own.
         A *plan*
@@ -1635,7 +1730,13 @@ class ReplayEngine:
             if sandbox is not None:
                 env = sandbox.environment(env, Path(tmp))
                 binds = writable or [Path(tmp)]
-                command = sandbox.wrap(command, writable=binds, cwd=spawn_cwd or Path.cwd())
+                run_in = (spawn_cwd or Path.cwd()).resolve()
+                if sources:
+                    command = sandbox.wrap(command, writable=binds, cwd=run_in, sources=sources)
+                    if isinstance(sandbox, LandlockSandbox) and run_in in sources:
+                        env["PWD"] = str(sources[run_in])
+                else:
+                    command = sandbox.wrap(command, writable=binds, cwd=spawn_cwd or Path.cwd())
                 # ADR-0367: strace outside the bubblewrap sandbox counts its failed connects.
                 if isinstance(sandbox, HermeticSandbox):
                     trace = sandbox.trace_connects(command, writable=binds)
@@ -1653,16 +1754,29 @@ class ReplayEngine:
             return code, error, read_events(events_path), outputs
 
     def _hermetic_block(
-        self, sandbox: Sandbox | None, writable: list[tuple[str, Path]]
+        self,
+        sandbox: Sandbox | None,
+        writable: list[tuple[str, Path]],
+        workspace: Workspace | None = None,
     ) -> dict[str, Any] | None:
         """The result's ``hermetic`` block; only bwrap can carry strace's count (ADR-0367)."""
         if sandbox is None:
             return None
         if isinstance(sandbox, HermeticSandbox):
-            return sandbox.describe(
+            block = sandbox.describe(
                 writable, connections_blocked=getattr(self, "_connections_blocked", None)
             )
-        return sandbox.describe(writable)
+        else:
+            block = sandbox.describe(writable)
+        if workspace is not None:
+            files_written, files_removed = workspace.changes()
+            block.update(
+                working_directory_mode="copy-on-write",
+                files_written_in_overlay=files_written,
+                files_removed_in_overlay=files_removed,
+                files_not_copied=workspace.skipped,
+            )
+        return block
 
     def _select_sandbox(self) -> Sandbox:
         """The backend ``--hermetic-backend`` names. With a ``work_dir`` (the server)

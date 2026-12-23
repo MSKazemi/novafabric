@@ -1,0 +1,237 @@
+"""Report-only evaluation gate that weighs the evidence behind a comparison (experimental).
+
+It adds no engine of its own: the seal verdict is the one the exports act on, and the
+comparison is :func:`~novafabric.eval.experiment_compare.compare_experiments`. What it
+adds is the rule that a score counts only as far as the evidence under it does, so
+"no regression found" is never reported as a pass when something could not be checked.
+
+The report is advice. Nothing here writes, promotes or blocks.
+"""
+
+from __future__ import annotations
+
+from enum import Enum
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from novafabric._capsule_incomplete import manifest_marks_incomplete
+from novafabric.compliance.export._seal_guard import seal_verdict
+from novafabric.eval.experiment import Experiment, ExperimentError, load_experiment
+from novafabric.eval.experiment_compare import _with_corrections, compare_experiments
+from novafabric.eval.score_store import capsule_scores
+from novafabric.eval.scores import SCORES_FILENAME, effective_scores, read_scores
+
+#: Seal reasons that say the capsule was altered. Every other failure to verify says only
+#: that it could not be checked, which is UNKNOWN rather than FAIL.
+_TAMPER_REASONS = frozenset(
+    {
+        "capsule_id_mismatch",
+        "capture_tampered",
+        "certificate_not_bound",
+        "evidence_modified",
+        "log_integrity_failed",
+        "seal_is_a_link",
+        "seal_not_a_directory",
+        "seal_removed",
+        "signature_invalid",
+        "signing_intent_mismatch",
+        "special_entry",
+    }
+)
+
+
+class GateVerdict(str, Enum):
+    PASS_CANDIDATE = "PASS_CANDIDATE"
+    FAIL = "FAIL"
+    UNKNOWN = "UNKNOWN"
+
+
+class Finding(BaseModel):
+    """One reason the verdict is not (or could not be) a pass."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    code: str
+    detail: str
+    effect: Literal["fail", "unknown"] = "unknown"
+    evidence_ref: str | None = None
+
+
+class EvidenceGateReport(BaseModel):
+    """The decision report. ``enforced`` is always false."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["report-only"] = "report-only"
+    enforced: Literal[False] = False
+    verdict: GateVerdict
+    metric: str
+    direction: str
+    thresholds: dict[str, float]
+    baseline: str
+    candidate: str
+    findings: list[Finding] = Field(default_factory=list)
+    #: Capsules checked, with the seal reason of each (``valid`` when it verified).
+    capsules: dict[str, str] = Field(default_factory=dict)
+    significance: dict[str, Any] | None = None
+
+
+def _check_side(
+    experiment: Experiment,
+    *,
+    metric: str,
+    accept_unsigned_scores: bool,
+    capsules: dict[str, str],
+    findings: list[Finding],
+) -> None:
+    """Add a finding for every way *experiment*'s capsules fall short as evidence."""
+
+    def add(code: str, detail: str, ref: str, *, fail: bool = False) -> None:
+        effect: Literal["fail", "unknown"] = "fail" if fail else "unknown"
+        findings.append(Finding(code=code, detail=detail, effect=effect, evidence_ref=ref))
+
+    if experiment.status != "finalized":
+        add(
+            "experiment_not_finalized",
+            "the record has no checked content hash",
+            experiment.experiment_id,
+        )
+    for run in experiment.runs:
+        ref = run.capsule_ref
+        directory = Path(ref)
+        if run.status.value != "ok" or not run.score_ids:
+            add("item_not_scored", f"item {run.item_id!r} errored or was not evaluated", ref)
+        if not directory.is_dir():
+            add("capsule_missing", f"item {run.item_id!r}: no capsule directory", ref)
+            continue
+        # must_cover also turns a seal that signs no file digests into "unbound".
+        seal = seal_verdict(directory, (SCORES_FILENAME,))
+        capsules[ref] = seal.reason
+        if seal.coverage == "invalid":
+            tampered = seal.reason in _TAMPER_REASONS
+            add(
+                "capsule_tampered" if tampered else "seal_unverifiable",
+                f"seal check: {seal.reason}",
+                ref,
+                fail=tampered,
+            )
+            continue
+        if seal.coverage != "bound":
+            add(
+                "seal_missing" if seal.coverage == "absent" else "seal_incomplete",
+                f"seal check: {seal.reason}",
+                ref,
+            )
+        if manifest_marks_incomplete(directory):
+            add("capture_incomplete", "the capture stopped before it finished", ref)
+        if accept_unsigned_scores or not run.score_ids:
+            continue
+        sealed = {s.score_id for s in read_scores(directory / SCORES_FILENAME, capsule_member=True)}
+        scores = capsule_scores(directory)
+        wanted = _with_corrections(set(run.score_ids), scores)
+        if any(
+            s.score_id in wanted and s.name == metric and s.score_id not in sealed
+            for s in effective_scores(scores)
+        ):
+            add("score_unsigned", "the score is in the score store, which no seal covers", ref)
+
+
+def evaluate_evidence_gate(
+    baseline: str,
+    candidate: str,
+    *,
+    metric: str,
+    direction: str,
+    experiments_dir: Path | None = None,
+    p0: float = 0.9,
+    p1: float = 0.7,
+    alpha: float = 0.05,
+    beta: float = 0.05,
+    accept_unsigned_scores: bool = False,
+) -> EvidenceGateReport:
+    """Report PASS_CANDIDATE, FAIL or UNKNOWN for *candidate* against *baseline*.
+
+    Never raises for bad or missing evidence: that is an UNKNOWN with a finding.
+    Altered capsules give FAIL. Any other gap gives UNKNOWN whatever the scores say.
+    """
+    findings: list[Finding] = []
+    capsules: dict[str, str] = {}
+    significance: dict[str, Any] | None = None
+
+    def add(code: str, detail: str) -> None:
+        findings.append(Finding(code=code, detail=detail))
+
+    try:
+        sides: list[Experiment] = []
+        for label, ref in (("baseline", baseline), ("candidate", candidate)):
+            try:
+                sides.append(load_experiment(ref, experiments_dir))
+            except ExperimentError as exc:
+                add(f"{label}_unavailable", str(exc))
+        for experiment in sides:
+            _check_side(
+                experiment,
+                metric=metric,
+                accept_unsigned_scores=accept_unsigned_scores,
+                capsules=capsules,
+                findings=findings,
+            )
+        if len(sides) == 2:
+            base, cand = sides
+            if base.experiment_id == cand.experiment_id:
+                add("no_baseline", "baseline and candidate are the same experiment")
+            if {r.item_id for r in base.runs} != {r.item_id for r in cand.runs}:
+                add("items_differ", "the two experiments did not run the same items")
+            comparison = compare_experiments(
+                base, cand, metric=metric, p0=p0, p1=p1, alpha=alpha, beta=beta
+            )
+            significance = comparison.significance
+            if comparison.score_config and comparison.score_config.comparable is False:
+                add("score_config_differs", comparison.score_config.message)
+            _judge(comparison.significance, direction=direction, p0=p0, findings=findings)
+    except Exception as exc:  # noqa: BLE001 - report-only: any failure is "not known"
+        add("evaluation_error", f"{type(exc).__name__}: {exc}")
+
+    if any(f.effect == "fail" for f in findings):
+        verdict = GateVerdict.FAIL
+    elif findings or significance is None:
+        verdict = GateVerdict.UNKNOWN
+    else:
+        verdict = GateVerdict.PASS_CANDIDATE
+    return EvidenceGateReport(
+        verdict=verdict,
+        metric=metric,
+        direction=direction,
+        thresholds={"p0": p0, "p1": p1, "alpha": alpha, "beta": beta},
+        baseline=baseline,
+        candidate=candidate,
+        findings=findings,
+        capsules=capsules,
+        significance=significance,
+    )
+
+
+def _judge(
+    significance: dict[str, Any], *, direction: str, p0: float, findings: list[Finding]
+) -> None:
+    """Turn the gate's statistics into findings; no finding means the scores support a pass."""
+
+    def add(code: str, detail: str, *, fail: bool = False) -> None:
+        findings.append(Finding(code=code, detail=detail, effect="fail" if fail else "unknown"))
+
+    side = significance["candidate"]
+    # The SPRT reads True as "passed", and only booleans reach a verdict: a numeric metric
+    # carries no outcomes, and a lower-is-better one would read more harm as better.
+    if direction != "higher-better":
+        add("direction_unsupported", "only higher-better boolean metrics are judged")
+    elif side["n"] == 0:
+        add("numeric_metric_unsupported", "only boolean metrics are judged")
+    elif significance["sprt"]["verdict"] == "accept_h1":
+        add("regression", "significant regression (SPRT accept_h1)", fail=True)
+    elif significance["sprt"]["verdict"] != "accept_h0":
+        add("inconclusive", f"{side['n']} paired item(s) are too few to decide")
+    # accept_h0 only says the rate is nearer p0 than p1; a pass needs p0 itself.
+    elif side["successes"] / side["n"] < p0:
+        add("below_threshold", f"observed pass rate {side['successes']}/{side['n']} is below p0")

@@ -1653,7 +1653,7 @@ consults only the `<key-stem>-tokens.db` beside its own
 (`--expires-in`) either way; a service account's token also stops working at
 once when the account is disabled (`POST /v0/service-accounts/{id}/disable`),
 which also records the token minted at creation in that server's revocation
-registry.
+registry. API keys whose owner is `svc:<name>` of that account are refused too.
 
 ### Precedence
 

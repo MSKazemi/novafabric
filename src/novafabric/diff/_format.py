@@ -39,6 +39,11 @@ def _no_diff_verdict(report: DiffReport) -> str:
     """The verdict line when nothing differs among what was compared."""
     if report.malformed_line_count or report.approximate_without_changes:
         return NO_DIFF_INCOMPLETE
+    if report.incomplete_captures:
+        return (
+            "No differences found in what was captured; a capture did not finish, "
+            "so the comparison is incomplete."
+        )
     count = report.content_not_comparable_count
     if count:
         return (

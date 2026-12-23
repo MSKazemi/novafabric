@@ -298,14 +298,18 @@ def read_env() -> CapsuleEnvConfig:
 
     # Fail mode
     fail_mode = FailMode.fail_open
-    raw_fail = os.environ.get("NOVAFABRIC_FAIL_MODE", "fail-open")
-    try:
-        fail_mode = FailMode(raw_fail)
-    except ValueError:
-        warnings.append(
-            f"NOVAFABRIC_FAIL_MODE={raw_fail!r} is not fail-open|fail-closed; "
-            "defaulting to fail-open."
-        )
+    raw_fail = os.environ.get("NOVAFABRIC_FAIL_MODE", "")
+    if raw_fail:
+        try:
+            fail_mode = FailMode(raw_fail)
+        except ValueError:
+            # Never raise: this runs inside the workload. Whoever set the variable
+            # meant to choose, so an unreadable choice gets the strict mode.
+            fail_mode = FailMode.fail_closed
+            warnings.append(
+                f"NOVAFABRIC_FAIL_MODE={raw_fail[:32]!r} is not fail-open|fail-closed; "
+                "using fail-closed."
+            )
 
     # Pending parent timeout
     pending_parent_timeout_s = 86400.0

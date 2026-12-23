@@ -37,6 +37,15 @@ class _UnparsableManifest(Exception):
     """``capsule.yaml`` was read and is not a YAML mapping."""
 
 
+#: The finding when the manifest cannot say which run this is: a failure, but no claim
+#: that a seal was removed. A message worded from ``seal_removed`` alone must check it.
+CANNOT_TELL_SEALED = (
+    "capsule.yaml cannot be parsed, so it cannot be told whether this run was "
+    "sealed: the NovaSeal log holds seals, .seal/ is not here and no unseal record "
+    "explains it. This capsule is damaged or tampered with, not merely unsealed."
+)
+
+
 class RunLog(Protocol):
     """The part of a Merkle log this check reads."""
 
@@ -117,11 +126,7 @@ def removed_seal_finding(capsule_dir: Path, log: RunLog) -> str | None:
     except _UnparsableManifest:
         if not log.names_a_run():
             return None
-        return (
-            "capsule.yaml cannot be parsed, so it cannot be told whether this run was "
-            "sealed: the NovaSeal log holds seals, .seal/ is not here and no unseal record "
-            "explains it. This capsule is damaged or tampered with, not merely unsealed."
-        )
+        return CANNOT_TELL_SEALED
     if manifest is None:
         return None
     run_id = manifest.get("run_id")

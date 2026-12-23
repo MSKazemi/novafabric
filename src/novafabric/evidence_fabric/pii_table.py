@@ -68,6 +68,13 @@ class PIIEvent(BaseModel):
     model_config = {"frozen": True}
 
 
+def _naive_utc(moment: datetime) -> datetime:
+    """*moment* as naive UTC, as the Parquet column holds it; naive is already UTC."""
+    if moment.tzinfo is None:
+        return moment
+    return moment.astimezone(timezone.utc).replace(tzinfo=None)
+
+
 class LocalPIITable:
     """Parquet-backed PII event log with an Iceberg-compatible metadata sidecar.
 
@@ -147,10 +154,7 @@ class LocalPIITable:
                 ),
                 "detected_at": pa.array(
                     [
-                        e.detected_at.replace(tzinfo=None)
-                        if e.detected_at.tzinfo is not None
-                        else e.detected_at
-                        for e in events
+                        _naive_utc(e.detected_at) for e in events
                     ],
                     type=pa.timestamp("us"),
                 ),
@@ -248,8 +252,8 @@ class LocalPIITable:
 
         # Convert to Python dicts for filtering (avoids a DuckDB dependency).
         results: list[PIIEvent] = []
-        start_naive = start.replace(tzinfo=None) if start.tzinfo else start
-        end_naive = end.replace(tzinfo=None) if end.tzinfo else end
+        start_naive = _naive_utc(start)
+        end_naive = _naive_utc(end)
 
         for batch in table.to_batches():
             for i in range(batch.num_rows):

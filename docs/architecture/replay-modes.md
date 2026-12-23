@@ -457,7 +457,9 @@ finalize-time secret scanner redacts them like every other value. They are store
 every capture level, exactly like OpenAI responses; `NOVAFABRIC_CAPTURE_WIRE_RESPONSES=off`
 stores none. Not recorded (the record says why in
 `io.novafabric.response_not_recorded`, and a strict replay refuses it, ADR-0319): a
-request that raised before a response, a streamed body in an encoding capture cannot
+request that raised before a response, a body whose read raised part-way (the record is
+`status: "error"`), a body still unread when capture ended (`status: "partial"`),
+a streamed body in an encoding capture cannot
 decode (`gzip`/`deflate` are decompressed, and over `httpx`/`httpx2` `br`/`zstd` are
 decoded with the client library's own decoder; all are served as plain text), a
 body that is not UTF-8 text, a body over 8 MiB or 65 536 chunks.
@@ -1453,6 +1455,13 @@ longer exists. Edit the rows, not this table.
 instead of letting the call reach the network; with `--permissive` it runs live
 and is counted in `replay_contract.model_calls_live`.
 
+**No vendor API has been live-validated.** "Served" and "works today" describe tests run
+offline, against stand-ins, loopback providers and local servers. In particular, the
+OpenAI-compatible and Gemini REST conformance tests
+(`tests/replay/test_provider_conformance.py`) use synthetic payloads written to the public
+API shapes: nothing was recorded from, or checked against, Mistral, DeepSeek, Qwen or
+Google. Check capture and replay against your own provider before relying on them.
+
 <!-- BEGIN GENERATED: replay-support-matrix (scripts/gen_replay_support_matrix.py) -->
 
 | Provider / API surface | Capture | Mocked replay | Streaming | Async | Status | Evidence |
@@ -1549,8 +1558,9 @@ These limits are stated so you can rely on the parts that do work:
   only when captured with `NOVA_CAPTURE_LEVEL=forensic`; at any other level the call is
   recorded request-only and refused. Registry model calls made over `urllib3` directly
   (botocore `InvokeModel`) are recorded request-only and refused; gRPC clients are not
-  recorded at all. Token counts and the finish reason are read from Anthropic Messages
-  and OpenAI Chat Completions shaped responses; the reported model is not parsed.
+  recorded at all. The reported model and token counts are read from Anthropic Messages,
+  OpenAI Chat Completions and Gemini `generateContent` shaped responses, the finish reason
+  from the first two.
   Binary bodies (e.g. the AWS event stream) and `br`/`zstd` streams read over `httpx`
   are not recorded. A capsule recorded before ADR-0324 holds no
   response for these calls: re-capture to replay them. LiteLLM is not tested (not
@@ -1695,15 +1705,13 @@ describe the bwrap backend; how Landlock differs follows them:
   [the server administration guide](../ops/server-admin-guide.md)).
 - **Filesystem:** the host tree is read-only; `/run`, `/tmp`, `/var/tmp` and
   `$XDG_RUNTIME_DIR` are empty (host Unix sockets such as Docker's and D-Bus's live
-  there). Two directories are writable: the working directory `nova replay` runs in
-  (the workload's outputs, such as `output/*.json`, are written there **for real** --
-  they reach the host) and a temporary directory for the replay's own queues and
+  there). Two places are writable: a private copy of the working directory `nova replay`
+  runs in (see [the working directory](#the-working-directory-is-a-private-copy) below)
+  and a temporary directory for the replay's own queues and
   event log. The replay result directory is not writable: it is created after the
   command has exited. A write anywhere else fails
   with `EROFS` (or `ENOENT` under a masked directory). There is no flag to make more
-  writable. **Everything under the directory you run the replay from is writable**,
-  including capsules or a `registry.db` kept there: run it from a directory that
-  holds only the workload, not from your home directory. A server replay
+  writable. A server replay
   (`POST /v0/replays`, mode `mocked`) runs each job in a new empty directory
   instead, which is removed when the job ends. A working directory that would undo the protection -- `/`, a masked
   directory or one of its ancestors, anything under `/run` -- is refused
@@ -1720,10 +1728,36 @@ describe the bwrap backend; how Landlock differs follows them:
   namespace, killed with the replay; `SSH_AUTH_SOCK`, `DBUS_SESSION_BUS_ADDRESS` and
   `DOCKER_HOST` are not passed in.
 
+#### The working directory is a private copy
+
+Under `nova replay --hermetic` the command never writes to the directory you run it from.
+Before the command starts, that directory is copied to a temporary directory, and the
+command works on the copy. What it writes, such as `output/*.json`, is **discarded** when
+the replay ends; the fidelity file checks read the copy first, and the result records how
+much changed (`hermetic.working_directory_mode: copy-on-write`,
+`files_written_in_overlay`, `files_removed_in_overlay`, `files_not_copied`). To keep the
+outputs, replay without `--hermetic`.
+
+- Under bubblewrap the copy is mounted at the directory's own path, so relative and
+  absolute paths both reach it. Under Landlock nothing can be mounted: the command starts
+  *inside* the copy, at another path. A write to an absolute path into the original fails
+  (`EACCES`), an absolute read returns the original file, and a relative path leading out
+  of the directory (`../data`) does not find what is beside the original.
+- Symbolic links are copied as links, never followed: a link that points outside the
+  directory still leads to a read-only file. A hard link becomes a separate file, so
+  writing it changes nothing elsewhere. Sockets, pipes, devices and unreadable entries are
+  left out (`files_not_copied`).
+- The copy costs time and disk space. A directory with more than 100,000 files and
+  directories or more than 2 GiB of file content, one that holds the temporary directory
+  (`TMPDIR`), or one that cannot be copied is refused before anything runs (`check:
+  workspace`, exit 5): run the replay from a directory that holds only the workload. A
+  dry run does not measure the directory.
+- A server replay makes no copy: its job already has a new, empty directory.
+
 **Under Landlock** every TCP connect and bind is denied, loopback included (so a
 server the workload starts inside is not reachable either), and seccomp denies UDP,
 raw, ICMP, SCTP, MPTCP and Unix socket creation, `listen()`, TCP Fast Open sends and
-`io_uring_setup`. Writing, creating and removing files outside the working directory
+`io_uring_setup`. Writing, creating and removing files outside the copy of the working directory
 and the temporary directory fail. **Metadata changes are not blocked**: the command can
 still change the permissions, ownership, timestamps and extended attributes of any file
 its user could change, anywhere on the host. Host `/tmp` and `/run` stay readable
@@ -1800,8 +1834,8 @@ bubblewrap cannot start, its end-to-end tests are skipped, so a green test run b
 does not show that they ran: read the skip count. The pytest header of a run names its
 kernel (`kernel: Linux …`).
 
-Not yet (planned, ADR-0322): a copy-on-write overlay of the working directory (so a replay's
-writes there do not touch the real files), and a fidelity `isolation` check. Under
+Not yet (planned, ADR-0322): keeping the files a replay wrote, and a fidelity
+`isolation` check. Under
 bwrap, a Unix socket under a path that stays visible (for example in `$HOME` or the
 working directory) remains connectable.
 

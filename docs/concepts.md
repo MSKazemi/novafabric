@@ -53,7 +53,7 @@ Evidence Bundle / trust layer, not a sixth primitive.
 | 2 | **Run Capsule** | The fundamental unit of capture: a ULID-named directory holding what NovaFabric recorded about one execution | v0.2 |
 | 3 | **Replay** | Re-execute a capsule with external calls controlled (two replay modes), or check it without executing (three capsule checks) | v0.3 |
 | 4 | **Lineage** | A directed provenance graph (SQLite cache) with mechanical edge types and OpenLineage emission | v0.4 |
-| 5 | **Evidence Bundle** | A signed, self-contained ZIP an auditor can verify offline with only `sha256sum` + an ed25519 verifier | v0.4 |
+| 5 | **Evidence Bundle** | A signed, self-contained ZIP an auditor can verify offline: digests and signatures with `sha256sum` + an ed25519 verifier, the full check with `nova verify` | v0.4 |
 
 The design invariant behind all five: **the capsule is the source of truth.** The
 run index and the lineage edges that capture wrote are derived from capsules and
@@ -416,7 +416,7 @@ records. See [Model-call record roles](architecture/run-capsule.md#model-call-re
 
 **A hook never changes what the call does (works today; ADR-0021).** In particular:
 
-- **Streamed responses are never read by capture.** A wire hook records the call when
+- **Streamed responses are never read by capture.** A wire hook does its part when
   the response object comes back — for `requests.post(..., stream=True)`,
   `httpx` `client.stream(...)` / `send(..., stream=True)`, an `aiohttp` response or a
   `urllib3` `preload_content=False` response, that is when the headers arrive, before
@@ -428,9 +428,35 @@ records. See [Model-call record roles](architecture/run-capsule.md#model-call-re
   endless stream). Before this fix the `requests` hook read `response.content` to size
   the event, which drained a streamed body inside `Session.send`, so `send` returned
   only when the stream ended — never, for an endless one.
-  A registry model call whose response is recorded (generic wire) has its model-call record
+  A call made outside an SDK call whose body is still unread has its model-call record
   written when the workload's read ends instead; its network event is still written at the
-  headers.
+  headers. That is how a broken stream is recorded as one (below).
+- **A response still unread when capture ends is `partial`.** A response the workload never
+  read, or read only in part, and neither closed nor dropped, is recorded when its capture
+  ends (or when the `nova capture` child exits): `status: "partial"` (an HTTP error stays
+  `error`), no failure of the stream,
+  `io.novafabric.response_not_recorded` saying the body was not read to its end, and no
+  response body, so replay does not serve it. A response dropped unread or
+  partly read, without a `close`, is recorded the same way when Python collects it. So is one
+  read to its last byte without the read that reports the end. A process that is killed by a
+  signal or leaves through `os._exit` runs no exit handler: these records are lost.
+- **A stream that breaks part-way is a failed call.** When reading a response body raises,
+  the record says `status: "error"` with an `error` block naming the exception and
+  `io.novafabric.stream_failed: true`, whatever the HTTP status was. This holds for
+  `httpx`/`httpx2`, `requests`, `urllib3` and `aiohttp`, also when the body is not stored.
+  (Ollama and Bedrock records keep their own `error` block and may not carry the marker.)
+  A workload that stops reading early, or cancels its own task, is not a provider error.
+  Not covered:
+  - `urllib.request` calls (only counted) and `http.client` used directly (not seen);
+  - gRPC and websocket clients;
+  - the per-attempt transport records under an OpenAI or Anthropic SDK call: they keep the
+    HTTP status, and the SDK's own record carries the failure;
+  - a body with neither `Content-Length` nor chunked framing, or `urllib3` 1.x without
+    `enforce_content_length`: a cut cannot be told from the end;
+  - a body read around the client library's read methods, and an `aiohttp` response whose
+    reader capture cannot observe (part of it read before capture saw it);
+  - `urllib3` calls that `urllib3` itself retried or redirected inside one `urlopen`: only
+    the attempt that returned the response is marked.
 - **Work before the call is fail-open too.** Deciding whether a request is a model
   call (building its URL, the URL-registry lookup) cannot stop the request: if it
   fails, the request is sent unrecorded and the loss is counted
@@ -574,6 +600,11 @@ took. The field reference is the packaged JSON Schema,
 `src/novafabric/schemas/model-call.schema.json`; record roles and how the records
 are counted are in [Run Capsule anatomy](architecture/run-capsule.md#model-call-record-roles).
 
+For a call made through an SDK, `gen_ai.system` names the client family, not the
+vendor behind it: the `openai` SDK pointed at a third-party or self-hosted
+OpenAI-compatible server records `openai`. The server that was actually called is in
+`endpoint`.
+
 This format is stable across providers and is the basis for two things:
 
 - **`nova diff` call alignment** — aligned model calls are compared field by
@@ -614,7 +645,7 @@ Before a capsule is finalized, `SecretScannerV0` scans every capsule file agains
 `gitleaks-core-v0` rule pack — LLM provider keys (Anthropic, OpenAI, HuggingFace,
 Replicate, Langfuse, and others), since v0.105.0 AWS and GitHub credentials, and since
 v0.111.0 the password in a `user:password@` URL, and private keys, JWTs, bearer tokens and
-more vendor tokens (27 rules in pack 0.9.0). Detected
+more vendor tokens (27 rules in pack 0.9.1). Detected
 values are redacted in-place as `[REDACTED:rule-id]`. The scan is pattern-based: formats it does not detect (passwords
 outside a URL, keys without a known shape, …) are listed in
 [the Run Capsule reference](architecture/run-capsule.md). In one field, the `signature` of an
@@ -1151,7 +1182,7 @@ All six statuses in plain language:
 | `development` | Work in progress. Default when registered. No constraints. |
 | `validated` | A label you set with `nova promote direct` once your own checks pass. NovaFabric does not run `nova validate` or any other check to grant it. |
 | `pending_approval` | Waiting for a human sign-off. `nova approve` records an approval only for an asset in this state; promoting out of it does not itself require one, so enforce the sign-off with a policy or with `nova promote propose` + `nova promote approve`. |
-| `staging` | Cleared for pre-production use. **Agents require a passing eval to reach here:** the agent's most recent eval must have passed (an earlier pass does not clear a later failure). |
+| `staging` | Cleared for pre-production use. **Agents require a passing eval to reach here:** the most recent result of every eval suite it ran must be a pass (an earlier pass does not clear a later failure, and one passing suite does not clear a failing one). |
 | `production` | Live. **Agents require a passing eval to reach here** (same rule). |
 | `archived` | Retired. No further promotion possible. Capsules and lineage are still readable. |
 
@@ -1377,9 +1408,11 @@ built by `nova export-evidence` that embeds
 
 ([full list](architecture/sealing-and-verification.md#what-is-in-the-bundle)).
 
-Its defining property is **offline verifiability**: a recipient can verify it
-with only `sha256sum` plus an ed25519 verifier — **no NovaFabric runtime
-required**. That is what makes the capsule a durable, portable artifact you own
+Its defining property is **offline verifiability**: with `sha256sum` plus an ed25519 verifier,
+and no NovaFabric runtime, a recipient can check the listed files' digests and the signatures.
+That alone does not show that no file was added or that the manifest is unedited:
+`nova verify bundle.zip` does (so does the bundle's full recipe, which needs some code), and
+`nova verify` on `run-capsule/` checks the capsule's own seal. That is what makes the capsule a durable, portable artifact you own
 rather than a row in someone else's database. A capsule missing its
 `redaction-proof.json` cannot be exported (see
 [Secret Scanning and Redaction](#secret-scanning-and-redaction)).

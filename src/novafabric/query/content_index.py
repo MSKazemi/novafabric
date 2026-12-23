@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Iterator
 
 from novafabric._capsule_fs import open_capsule_member_or_none
+from novafabric._time_bounds import lower_bound, upper_bound
 from novafabric.capture.secrets import SCAN_TARGETS
 
 logger = logging.getLogger(__name__)
@@ -825,10 +826,10 @@ def _run_filters(
     params: list[Any] = []
     if since:
         where.append("r.created_at >= ?")
-        params.append(since)
+        params.append(lower_bound(since))
     if until:
         where.append("r.created_at <= ?")
-        params.append(until)
+        params.append(upper_bound(until))
     if status and status != "all":
         where.append("r.status = ?")
         params.append(status)

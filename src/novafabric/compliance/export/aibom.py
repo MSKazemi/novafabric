@@ -20,7 +20,8 @@ parameters, and evaluation results.
 CycloneDX 1.7 additions over 1.6:
   - ``metadata.tools`` is now an object ``{components: [...]}`` (was an array in ≤1.4)
   - ``metadata.lifecycles`` documents the BOM phase (``post-build`` for completed runs)
-  - ``modelCard.limitations`` documents known model restrictions (relevant for CRA Art.9)
+  - ``modelCard.considerations.technicalLimitations`` documents known model restrictions
+    (relevant for CRA Art.9)
   - ``components`` can include ``type: "data"`` entries for datasets via ``lineage_datasets``
 
 No CycloneDX SDK dependency — the format is plain JSON per the ECMA-424 2nd Edition spec.
@@ -30,10 +31,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from pydantic import BaseModel, Field
 
@@ -54,6 +57,8 @@ TLP_MARKERS = frozenset(
     {"TLP:CLEAR", "TLP:GREEN", "TLP:AMBER", "TLP:AMBER+STRICT", "TLP:RED"}
 )
 
+_SHA256_HEX = re.compile(r"[0-9a-fA-F]{64}")
+
 
 class AIBOMComponent(BaseModel):
     """A CycloneDX 1.7 component entry for an AI system element."""
@@ -68,8 +73,7 @@ class AIBOMComponent(BaseModel):
     model_card: dict[str, Any] | None = None
     # CycloneDX 1.7 / NF-056 additive fields (emitted only when populated).
     hashes: list[dict[str, str]] = Field(default_factory=list)
-    external_references: list[dict[str, str]] = Field(default_factory=list)
-    citations: list[dict[str, Any]] = Field(default_factory=list)
+    external_references: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class AIBOMDocument(BaseModel):
@@ -84,6 +88,24 @@ class AIBOMDocument(BaseModel):
     capsule_id: str = ""
     run_id: str = ""
     generated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+def _sha256_hashes(digest: Any) -> list[dict[str, str]]:
+    """``hashes[]`` for *digest*, or nothing when it is not a SHA-256.
+
+    The 1.7 schema rejects any other ``content``, and labelling one SHA-256 would be false.
+    """
+    value = str(digest or "").removeprefix("sha256:")
+    if not _SHA256_HEX.fullmatch(value):
+        return []
+    return [{"alg": "SHA-256", "content": value.lower()}]
+
+
+def _as_strings(value: Any) -> list[str]:
+    """A manifest note as a list: a bare string is one entry, not one per character."""
+    if not value:
+        return []
+    return [str(item) for item in value] if isinstance(value, list) else [str(value)]
 
 
 # ---------------------------------------------------------------------------
@@ -113,7 +135,8 @@ class AIBOMExporter:
         Args:
             capsule_dir: Path to an unpacked capsule directory.
             citations: NF-056 R4 — bind each model/dataset component to the source
-                capsule/evidence digest (and an ADR-0097 inclusion proof when present).
+                capsule/evidence digest (and an ADR-0097 inclusion proof when present)
+                as an ``evidence`` external reference.
             tlp: NF-056 R5 — a TLP 2.0 distribution marker recorded in
                 ``metadata.properties`` (``novafabric:tlp``). Must be one of
                 :data:`TLP_MARKERS`.
@@ -155,11 +178,14 @@ class AIBOMExporter:
         # The manifest keys are still honoured first, so callers that synthesise a
         # manifest keep their exact previous output.
         model_card = self._build_model_card(manifest, capsule_dir)
-        model_hashes = self._model_hashes(manifest) if citations else []
-        model_citations = (
-            self._citations(capsule_digest, run_id, "outputs/model", inclusion_proof)
-            if citations
-            else []
+        recorded_model_digest = (
+            manifest.get("model_digest")
+            or manifest.get("model_sha256")
+            or manifest.get("model_hash")
+        ) if citations else None
+        model_hashes = _sha256_hashes(recorded_model_digest)
+        model_evidence = self._evidence_refs(
+            capsule_digest, run_id, "outputs/model", inclusion_proof
         )
 
         model_specs = self._model_specs(manifest, capsule_dir)
@@ -179,6 +205,10 @@ class AIBOMExporter:
                 model_props.append(
                     {"name": "nova:model_call_count", "value": str(spec["call_count"])}
                 )
+            if recorded_model_digest and not model_hashes:
+                model_props.append(
+                    {"name": "nova:recorded_model_digest", "value": str(recorded_model_digest)}
+                )
             components.append(
                 AIBOMComponent(
                     type="machine-learning-model",
@@ -192,8 +222,8 @@ class AIBOMExporter:
                         self._model_card_ref(spec["name"], spec["version"], model_card_ref)
                         if model_card_ref
                         else []
-                    ),
-                    citations=model_citations,
+                    )
+                    + model_evidence,
                 )
             )
 
@@ -239,20 +269,14 @@ class AIBOMExporter:
                 ds_type = "" if isinstance(ds, str) else ds.get("type", "")
                 ds_props = [{"name": "nova:dataset_type", "value": ds_type}] if ds_type else []
                 ds_hash = "" if isinstance(ds, str) else str(ds.get("hash", ""))
-                ds_hashes = (
-                    [{"alg": "SHA-256", "content": ds_hash.removeprefix("sha256:")}]
-                    if citations and ds_hash
-                    else []
-                )
-                ds_citations = (
-                    self._citations(
-                        f"sha256:{ds_hash.removeprefix('sha256:')}" if ds_hash else capsule_digest,
-                        run_id,
-                        f"datasets/{ds_name}",
-                        inclusion_proof,
-                    )
-                    if citations
-                    else []
+                ds_hashes = _sha256_hashes(ds_hash) if citations else []
+                if citations and ds_hash and not ds_hashes:
+                    ds_props.append({"name": "nova:recorded_digest", "value": ds_hash})
+                ds_evidence = self._evidence_refs(
+                    ds_hashes[0]["content"] if ds_hashes else capsule_digest,
+                    run_id,
+                    f"datasets/{ds_name}",
+                    inclusion_proof,
                 )
                 components.append(
                     AIBOMComponent(
@@ -262,7 +286,7 @@ class AIBOMExporter:
                         description=f"Dataset referenced in run {run_id}",
                         properties=ds_props,
                         hashes=ds_hashes,
-                        citations=ds_citations,
+                        external_references=ds_evidence,
                     )
                 )
 
@@ -497,23 +521,21 @@ class AIBOMExporter:
             except Exception:
                 pass
 
-        # Considerations from capsule metadata.
+        # Considerations from capsule metadata. The 1.7 modelCard objects are
+        # closed (``additionalProperties: false``), so only schema keys go here.
         considerations: dict[str, Any] = {}
-        if manifest.get("safety_notes"):
-            considerations["safetyRisks"] = manifest["safety_notes"]
+        limitations = _as_strings(manifest.get("limitations"))
+        if limitations:
+            considerations["technicalLimitations"] = limitations
+        risks = _as_strings(manifest.get("safety_notes"))
+        if risks:
+            considerations["ethicalConsiderations"] = [{"name": risk} for risk in risks]
         if manifest.get("bias_notes"):
             considerations["fairnessAssessments"] = [
-                {"groupAtRisk": "see_capsule", "benefits": manifest["bias_notes"]}
+                {"groupAtRisk": "see_capsule", "benefits": str(manifest["bias_notes"])}
             ]
         if considerations:
             card["considerations"] = considerations
-
-        # CycloneDX 1.7 limitations — known restrictions (CRA Art.9 disclosure).
-        raw_lims = manifest.get("limitations", [])
-        if raw_lims:
-            card["limitations"] = [
-                lim if isinstance(lim, str) else str(lim) for lim in raw_lims
-            ]
 
         return card if card else None
 
@@ -530,17 +552,6 @@ class AIBOMExporter:
             return proof
         return None
 
-    def _model_hashes(self, manifest: dict[str, Any]) -> list[dict[str, str]]:
-        """SHA-256 model hash (NF-056 R2) — emitted only when a digest is recorded."""
-        digest = (
-            manifest.get("model_digest")
-            or manifest.get("model_sha256")
-            or manifest.get("model_hash")
-        )
-        if not digest:
-            return []
-        return [{"alg": "SHA-256", "content": str(digest).removeprefix("sha256:")}]
-
     def _model_card_ref(
         self, model_name: str, model_version: str, ref: str
     ) -> list[dict[str, str]]:
@@ -552,28 +563,40 @@ class AIBOMExporter:
             url = ref
         return [{"type": "model-card", "url": url}]
 
-    def _citations(
+    def _evidence_refs(
         self,
         digest: str | None,
         run_id: str,
         location_suffix: str,
         inclusion_proof: dict[str, Any] | None,
     ) -> list[dict[str, Any]]:
-        """Verifiable-provenance citation binding a component to evidence (NF-056 R4)."""
+        """``evidence`` external reference binding a component to evidence (NF-056 R4)."""
         if not digest:
             return []
-        citation: dict[str, Any] = {
-            "content": digest,
-            "location": f"capsule://{run_id}/{location_suffix}",
+        reference: dict[str, Any] = {
+            "type": "evidence",
+            # ``url`` is an IRI reference, so a space in a name is escaped.
+            "url": f"capsule://{quote(f'{run_id}/{location_suffix}')}",
+            "hashes": _sha256_hashes(digest),
         }
         if inclusion_proof:
-            citation["evidence"] = {
-                "log": inclusion_proof.get("log", "novafabric-tlog"),
-                "treeSize": inclusion_proof.get("tree_size")
+            log_fields = {
+                "nova:log": inclusion_proof.get("log", "novafabric-tlog"),
+                "nova:log_tree_size": inclusion_proof.get("tree_size")
                 or inclusion_proof.get("treeSize"),
-                "proof": inclusion_proof.get("proof") or inclusion_proof.get("proof_uri"),
+                "nova:log_proof": inclusion_proof.get("proof")
+                or inclusion_proof.get("proof_uri"),
             }
-        return [citation]
+            # A CycloneDX property value is a string.
+            reference["properties"] = [
+                {
+                    "name": name,
+                    "value": value if isinstance(value, str) else json.dumps(value, default=str),
+                }
+                for name, value in log_fields.items()
+                if value is not None
+            ]
+        return [reference]
 
     @staticmethod
     def validate(payload: dict[str, Any]) -> list[str]:
@@ -613,9 +636,13 @@ class AIBOMExporter:
                 for h in comp.get("hashes", []):
                     if h.get("alg") not in {"SHA-256", "SHA-512", "SHA-384"}:
                         errors.append(f"component {ref}: unsupported hash alg {h.get('alg')!r}")
-            for cite in comp.get("citations", []):
-                if not cite.get("content"):
-                    errors.append(f"component {ref}: citation missing 'content' digest")
+            for external in comp.get("externalReferences", []):
+                if (
+                    external.get("type") == "evidence"
+                    and str(external.get("url", "")).startswith("capsule://")
+                    and not external.get("hashes")
+                ):
+                    errors.append(f"component {ref}: evidence reference has no digest")
         return errors
 
     def _component_to_cdx(self, comp: AIBOMComponent) -> dict[str, Any]:
@@ -638,6 +665,4 @@ class AIBOMExporter:
             out["properties"] = comp.properties
         if comp.model_card:
             out["modelCard"] = comp.model_card
-        if comp.citations:
-            out["citations"] = comp.citations
         return out

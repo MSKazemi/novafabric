@@ -15,9 +15,10 @@
 
 A ``window`` is either an ISO-8601 duration (``P1825D``) measured from the
 item's ``created_at``, or an absolute RFC 3339 date (``2031-01-01``).
-Calendar components are approximated deterministically: 1 year = 365 days,
-1 month = 30 days (documented in ``the private design/spec/retention-scheduler-v0.md``).
-All computation is UTC.
+Years and months are calendar years and months, counted the same way as the PII
+erasure gate and the EU AI Act Art. 12 floor
+(:func:`~novafabric.compliance._retention.retention_ends`); the rest of the
+duration is added after them. All computation is UTC.
 
 A duration too large for :class:`~datetime.timedelta` is a :class:`WindowParseError`.
 A due date past the last representable instant (``created_at`` plus a long window
@@ -29,6 +30,8 @@ from __future__ import annotations
 
 import re
 from datetime import date, datetime, timedelta, timezone
+
+from novafabric.compliance._retention import retention_ends
 
 _DURATION_RE = re.compile(
     r"^P(?!\Z)(?:(?P<years>[0-9]+)Y)?(?:(?P<months>[0-9]+)M)?(?:(?P<weeks>[0-9]+)W)?"
@@ -48,7 +51,9 @@ class WindowParseError(ValueError):
 def parse_iso_duration(value: str) -> timedelta:
     """Parse an ISO-8601 duration (``P30D``, ``P1Y6M``, ``PT12H``) into a timedelta.
 
-    Years are approximated as 365 days and months as 30 days.
+    Years count as 365 days and months as 30 days here, because a
+    :class:`~datetime.timedelta` has no calendar. Use this to validate a
+    duration; :func:`compute_due_at` counts calendar years and months.
 
     Raises:
         WindowParseError: if *value* is not a valid non-empty ISO-8601 duration,
@@ -114,9 +119,13 @@ def compute_due_at(window: str, created_at: datetime) -> datetime:
     """
     parsed = parse_window(window)
     if isinstance(parsed, timedelta):
+        match = _DURATION_RE.match(window)
+        assert match is not None  # parse_window accepted it as a duration
+        years, months = int(match["years"] or 0), int(match["months"] or 0)
+        rest = parsed - timedelta(days=years * 365 + months * 30)
         try:
-            return _as_utc(created_at) + parsed
-        except OverflowError:
+            return retention_ends(_as_utc(created_at), years * 12 + months) + rest
+        except (OverflowError, ValueError):  # past datetime.max
             return NEVER_DUE
     return datetime(parsed.year, parsed.month, parsed.day, tzinfo=timezone.utc)
 

@@ -288,10 +288,9 @@ class DuckDBAccumulator:
             rows["tokens_out"].append(tokens_out)
             cached = _cached_tokens(ev)
             rows["cached_tokens"].append(cached)
+            # 0/0 alone is how "no usage" is written, not a measured free call.
             rows["usage_reported"].append(
-                cached is not None
-                or ev.get("tokens_in") is not None
-                or ev.get("tokens_out") is not None
+                cached is not None or bool(tokens_in or tokens_out)
             )
             recorded = recorded_cost(ev) is not None
             rows["cost_recorded"].append(recorded)

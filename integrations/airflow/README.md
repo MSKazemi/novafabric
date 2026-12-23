@@ -61,6 +61,36 @@ hide the failed command.
 you accept; without it any signer passes. Sealing must already be configured on
 the capturing worker (`nova seal init`).
 
+## Correlation receipts
+
+*Status: experimental.* Pass `receipt_root="/mnt/receipts"` to
+`NovaCaptureOperator` to also write, for each capsule, a small JSON file outside
+the capsule: the task attempt, the capsule run id, its path under `capsule_root`
+and its digest. `receipt_root` must already exist, on a file system with hard
+links. A receipt that cannot be written is logged and the task goes on.
+
+```python
+from novafabric_airflow import receipts
+
+found = receipts.load("/mnt/receipts", dag_id="agent_with_evidence",
+                      dag_run_id=run_id, task_id="run_agent", map_index=-1)
+for receipt in found.receipts:
+    state = receipts.check_receipt(receipt, "/mnt/capsules")
+```
+
+- **Source trust.** A receipt is unsigned. The task identity and the digest in it
+  are `self-reported`. `check_receipt` returns `verified` only when the capsule on
+  disk has that digest, `mismatch` when it does not, and `unavailable` when it
+  cannot be read. `verified` is not a seal or signer check, and it never applies
+  to the task identity: whoever can write the store can forge a receipt.
+- **Duplicates** of the same attempt and capsule leave the first file unchanged.
+- **Order.** Receipts are listed by try number, whatever order they arrived in.
+  Two capsules for one try are both kept and named in `conflicting_tries`.
+- **Rejected files.** `rejected` counts malformed or misfiled files anywhere in
+  the store. A receipt that was removed is not detected.
+- Not covered: a delivery gate on receipts, an Airflow deployment or tenant
+  namespace, and task-loop occurrence.
+
 ## Limits
 
 - Without `require_seal`, the check is structural and does **not** detect edited

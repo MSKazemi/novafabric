@@ -44,6 +44,8 @@ from novafabric.capture.hooks._wire_body import (
     WireBodySink,
     content_encoding,
     mark_generic,
+    mark_read_error,
+    read_failure_reason,
     recording_off_reason,
     records_body,
 )
@@ -181,8 +183,11 @@ class RequestsHook:
                 dedicated=bedrock_surface(url, system) is not None,
             )
             if not generic:
-                self._write_record(prepared_request, url, body, status_code, started,
-                                   duration_ms)
+                if not self._defer_request_only_record(
+                    prepared_request, url, body, response, status_code, started, t0
+                ):
+                    self._write_record(prepared_request, url, body, status_code, started,
+                                       duration_ms)
             elif not self._defer_wire_record(
                 prepared_request, url, body, response, status_code, started, t0
             ):
@@ -214,6 +219,7 @@ class RequestsHook:
     def _write_record(
         self, prepared_request: Any, url: str, body: dict[str, Any], status_code: int,
         started: str, duration_ms: int, *, wire: dict[str, Any] | None = None,
+        stream_error: BaseException | None = None,
     ) -> None:
         """One model-call record; ``wire`` (ADR-0324): ``apply_response`` keywords of a
         generic-wire call, whose record also carries the match key."""
@@ -232,34 +238,54 @@ class RequestsHook:
             mark_generic(record, str(getattr(prepared_request, "method", "") or ""), url,
                          getattr(prepared_request, "body", None))
             apply_wire_response(record, status=status_code, **wire)
+        if stream_error is not None:
+            mark_read_error(record, stream_error)
         get_current_writer(self._writer).append_model_call(stamp_wire_record(record))
+
+    def _defer_request_only_record(
+        self, prepared_request: Any, url: str, body: dict[str, Any], response: Any,
+        status_code: int, started: str, t0: float | None,
+    ) -> bool:
+        """A call whose response requests does not copy: record it when the read of a
+        ``stream=True`` body ends, so that a body that breaks is not a success."""
+        from novafabric.capture.hooks._urllib3 import _defer_until_read
+
+        def write(duration_ms: int, error: BaseException | None) -> None:
+            with fail_open(_LIBRARY, MODEL_CALLS_STREAM):
+                self._write_record(prepared_request, url, body, status_code, started,
+                                   duration_ms, stream_error=error)
+
+        if isinstance(getattr(response, "_content", None), (bytes, bytearray)):
+            return False
+        return _defer_until_read(
+            getattr(response, "raw", None), status_code, t0, write, CaptureBinding.capture())
 
     def _defer_wire_record(
         self, prepared_request: Any, url: str, body: dict[str, Any], response: Any,
         status_code: int, started: str, t0: float | None,
     ) -> bool:
-        """Copy a ``stream=True`` body as the workload reads it; record when the read ends.
+        """Watch a ``stream=True`` body as the workload reads it; record when the read ends.
 
         True when the record is now deferred; False to record now (no response, a body
-        already read, recording off, a content encoding, or a raw body whose reads cannot
-        be shadowed)."""
-        from novafabric.capture.hooks._urllib3 import _shadow_body_reads
+        already read, or a raw body whose reads cannot be shadowed). A body that is not
+        kept (recording off, a content encoding capture does not decode) is watched all
+        the same: the read can still fail."""
+        from novafabric.capture.hooks._urllib3 import _can_shadow, _shadow_body_reads
 
-        if response is None or recording_off_reason() is not None:
+        if response is None:
             return False
         if isinstance(vars(response).get("_content"), (bytes, bytearray)):
             return False
         raw = getattr(response, "raw", None)
-        if raw is None:
+        if raw is None or not _can_shadow(raw):
             return False
         headers = getattr(response, "headers", None)
         # urllib3 inflates what the workload asks it to decode (br/zstd when installed).
         sink = WireBodySink(
             encoding=content_encoding(headers),
             library_decodes=getattr(raw, "CONTENT_DECODERS", ()),
+            not_recorded=recording_off_reason(),
         )
-        if sink.not_recorded is not None:
-            return False
         start_t = t0 if t0 is not None else time.monotonic()
         reason = str(getattr(response, "reason", "") or "")
 
@@ -274,14 +300,12 @@ class RequestsHook:
                     wire={
                         "reason": reason, "headers": headers, "sink": folded,
                         "streamed": True, "complete": complete,
-                        "not_recorded": (
-                            f"the response stream failed part-way ({type(error).__name__})"
-                            if error is not None else None
-                        ),
+                        "not_recorded": read_failure_reason(error),
                     },
+                    stream_error=error,
                 )
 
-        state = _StreamState(sink, done, CaptureBinding.capture())
+        state = _StreamState(sink, done, CaptureBinding.capture(), owed=True)
         return _shadow_body_reads(
             raw, state.add, state.finish,
             decoding=lambda flag: setattr(sink, "decoded", flag),

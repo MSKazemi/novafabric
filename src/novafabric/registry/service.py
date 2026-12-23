@@ -195,19 +195,24 @@ def register_asset(
 ) -> dict[str, Any]:
     """Register *spec* as a new asset version, always in ``development``.
 
-    Writes the assets row and a ``register`` row in ``asset_status_history`` bound to
-    the new asset id and spec digest, in one transaction. *actor* is recorded as the
-    history row's ``changed_by``.
+    Writes the assets row, a ``register`` row in ``asset_status_history`` bound to
+    the new asset id and spec digest, and one ``depends_on`` lineage edge per declared
+    dependency, in one transaction. *actor* is recorded as the history row's
+    ``changed_by``.
 
     Raises:
         RegistrationStatusError: the spec declares a status other than development.
         VersionReuseError: name@version was in production before.
         DuplicateAssetError: name@version is already registered.
     """
+    from novafabric.lineage._store import LineageStore
+
     _require_registration_status(spec)
     conn = get_connection(db_path)
     init_schema(conn)
     try:
+        if spec.dependencies:
+            LineageStore.ensure_schema(conn)  # DDL commits, so it runs before the writes
         existing = conn.execute(
             "SELECT id FROM assets WHERE name = ? AND version = ?",
             (spec.name, spec.version),
@@ -253,42 +258,33 @@ def register_asset(
             asset_id=asset_id,
             spec_sha256=spec_digest(spec_json),
         )
+        # C-1.3 — record declared dependency lineage edges
+        _record_declared_deps(conn, spec.name, spec.version, spec.dependencies)
         conn.commit()
         row = conn.execute(
             "SELECT * FROM assets WHERE id = ?", (asset_id,)
         ).fetchone()
-        result = _row_to_dict(row)
-
-        # C-1.3 — record declared dependency lineage edges
-        if spec.dependencies:
-            _record_declared_deps(
-                asset_name=spec.name,
-                asset_version=spec.version,
-                dependencies=spec.dependencies,
-                db_path=db_path,
-            )
-
-        return result
+        return _row_to_dict(row)
     finally:
         conn.close()
 
 
 def _record_declared_deps(
+    conn: sqlite3.Connection,
     asset_name: str,
     asset_version: str,
     dependencies: list[str],
-    db_path: Path | None = None,
 ) -> None:
     """Write DEPENDS_ON lineage edges for every declared dependency.
 
     Each edge runs: asset(name@version) --[depends_on]--> asset(dep_ref).
     Edges use confidence=``declared`` and a synthetic capsule_run_id so
     ``blast_radius`` traversal works without a real run being present.
+    The caller commits.
     """
     from novafabric.lineage._store import LineageStore
     from novafabric.lineage._types import LineageEdge
 
-    store = LineageStore(db_path)
     asset_ref = f"{asset_name}@{asset_version}"
     # Synthetic capsule_run_id encodes the registration event so it is
     # stable but recognisable as non-run provenance.
@@ -311,7 +307,7 @@ def _record_declared_deps(
             capsule_run_id=synthetic_run_id,
             facets={"dependency_kind": "declared"},
         )
-        store.insert_edge(edge)
+        LineageStore.insert_edge_uncommitted(conn, edge)
 
 
 def record_asset_consumption(
@@ -590,22 +586,35 @@ def eval_verdict_sha256(asset_id: str, db_path: Path | None = None) -> str | Non
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def _latest_result_per_suite(conn: sqlite3.Connection, asset_id: str) -> list[sqlite3.Row]:
+    """The newest ``eval_results`` row of each suite the asset has been evaluated by.
+
+    An eval run writes one row per declared suite, so the newest row alone is only
+    the last suite: a later passing suite would hide an earlier failing one.
+    """
+    latest: dict[str, sqlite3.Row] = {}
+    for row in conn.execute(
+        "SELECT suite_name, passed, score_json FROM eval_results WHERE asset_id = ? "
+        "ORDER BY run_at DESC, rowid DESC",
+        (asset_id,),
+    ):
+        latest.setdefault(row["suite_name"], row)
+    return list(latest.values())
+
+
 def _has_passing_eval(
     conn: sqlite3.Connection, asset_id: str, *, latest_only: bool = False
 ) -> bool:
     """Whether the agent has a passing eval for the promote gate.
 
-    ``latest_only`` requires the MOST RECENT eval to be a pass. Without it any
-    historical pass counts, so an agent that passed once and then failed its last
-    ten evals still cleared the gate (review replay-lineage-registry-13).
+    ``latest_only`` requires the MOST RECENT result of EVERY suite to be a pass.
+    Without it any historical pass counts, so an agent that passed once and then
+    failed its last ten evals still cleared the gate (review
+    replay-lineage-registry-13).
     """
     if latest_only:
-        row = conn.execute(
-            "SELECT passed FROM eval_results WHERE asset_id = ? "
-            "ORDER BY run_at DESC, rowid DESC LIMIT 1",
-            (asset_id,),
-        ).fetchone()
-        return row is not None and bool(row[0])
+        rows = _latest_result_per_suite(conn, asset_id)
+        return bool(rows) and all(row["passed"] for row in rows)
     row = conn.execute(
         "SELECT id FROM eval_results WHERE asset_id = ? AND passed = 1 LIMIT 1",
         (asset_id,),
@@ -613,19 +622,8 @@ def _has_passing_eval(
     return row is not None
 
 
-def _latest_eval_score(conn: sqlite3.Connection, asset_id: str) -> float | None:
-    """Numeric score of the most recent eval run, for the OPA promote gate.
-
-    Falls back to 1.0/0.0 from the pass flag when score_json carries no
-    numeric score. None when the asset has never been evaluated.
-    """
-    row = conn.execute(
-        "SELECT passed, score_json FROM eval_results "
-        "WHERE asset_id = ? ORDER BY run_at DESC LIMIT 1",
-        (asset_id,),
-    ).fetchone()
-    if row is None:
-        return None
+def _result_score(row: sqlite3.Row) -> float:
+    """The numeric score of one result, else 1.0/0.0 from its pass flag."""
     if row["score_json"]:
         try:
             parsed = json.loads(row["score_json"])
@@ -638,6 +636,16 @@ def _latest_eval_score(conn: sqlite3.Connection, asset_id: str) -> float | None:
             if isinstance(score, (int, float)) and not isinstance(score, bool):
                 return float(score)
     return 1.0 if row["passed"] else 0.0
+
+
+def _latest_eval_score(conn: sqlite3.Connection, asset_id: str) -> float | None:
+    """The lowest score among each suite's most recent result, for the OPA promote gate.
+
+    A suite that failed without a numeric score counts as 0.0. None when the asset
+    has never been evaluated.
+    """
+    rows = _latest_result_per_suite(conn, asset_id)
+    return min((_result_score(row) for row in rows), default=None)
 
 
 # Default SPRT hypotheses / error budgets for the opt-in significance gate
@@ -659,7 +667,7 @@ def _recent_eval_sequence(
     """
     rows = conn.execute(
         "SELECT passed FROM eval_results WHERE asset_id = ? "
-        "ORDER BY run_at DESC LIMIT ?",
+        "ORDER BY run_at DESC, rowid DESC LIMIT ?",
         (asset_id, limit),
     ).fetchall()
     # rows are newest-first; reverse to chronological for the sequential test.
@@ -677,7 +685,9 @@ def _significant_regression(
 ) -> tuple[bool, str]:
     """Decide whether the recent eval sequence shows a *significant* regression.
 
-    Runs the Wald SPRT (ADR-0080) over the recent pass/fail sequence. Returns
+    Runs the Wald SPRT (ADR-0080) over the recent pass/fail sequence, **newest
+    first**: the test stops at its first boundary, so reading oldest first let a
+    run of old passes decide before any later failure was seen. Returns
     ``(blocked, reason)``: ``blocked`` is True only for ``ACCEPT_H1`` (a
     statistically significant regression). ``ACCEPT_H0`` (no regression) and
     ``CONTINUE`` (inconclusive — defer) never block, so a noisy single-run dip
@@ -689,7 +699,9 @@ def _significant_regression(
     # evidence-grade Score sequence read from a capsule's scores.jsonl (NF-007).
     if observations is None:
         observations = _recent_eval_sequence(conn, asset_id)
-    verdict, llr = sprt_bernoulli(observations, p0=p0, p1=p1, alpha=alpha, beta=beta)
+    verdict, llr = sprt_bernoulli(
+        observations[::-1], p0=p0, p1=p1, alpha=alpha, beta=beta
+    )
     if verdict is SprtVerdict.ACCEPT_H1:
         return True, (
             f"statistically significant regression: SPRT verdict={verdict.value} "
@@ -788,17 +800,25 @@ def promote_asset(
 
         forced = int(force and row["asset_type"] == AssetType.agent.value)
         promoted_at = _now()
-        conn.execute(
+        # The gates judged the row read above; write only if it is still that row
+        # in that status, or a concurrent change would be silently overwritten.
+        cur = conn.execute(
             """
             UPDATE assets
             SET status = ?,
                 promoted_at = ?,
                 promoted_by = ?,
                 forced_promotion = ?
-            WHERE name = ? AND version = ?
+            WHERE id = ? AND status = ?
             """,
-            (to_status.value, promoted_at, actor, forced, name, version),
+            (to_status.value, promoted_at, actor, forced, row["id"], row["status"]),
         )
+        if cur.rowcount != 1:
+            conn.rollback()
+            raise InvalidLifecycleTransitionError(
+                f"'{name}@{version}' changed while it was being promoted to "
+                f"{to_status.value}; nothing was written. Check its status and retry."
+            )
         record_status_change(
             conn,
             asset_name=name,
@@ -929,13 +949,17 @@ def _check_promote_gates(
         and to_status in _AGENT_GATE_STATUSES
         and not force
         # The opt-in significance gate (below) judges the whole recent sequence, so
-        # a single noisy failure must not block there (ADR-0080); without it, the
-        # latest eval is the evidence and it must pass.
+        # a single noisy failure must not block there (ADR-0080); without it, each
+        # suite's latest result is the evidence and every one must pass.
         and not _has_passing_eval(conn, row["id"], latest_only=not significance_gate)
     ):
         raise PromotionBlockedError(
             f"Agent '{name}@{version}' has no passing evaluation"
-            + ("" if significance_gate else " (its most recent evaluation must pass)")
+            + (
+                ""
+                if significance_gate
+                else " (its most recent evaluation must pass, in every suite)"
+            )
             + f". Run `nova eval agent {name}@{version}` first, or use --force to override."
         )
 
@@ -1419,39 +1443,47 @@ def rollback_asset(
 
         conn.execute("BEGIN EXCLUSIVE")
         try:
-            conn.execute(
+            # Both rows were read before the transaction. If either has changed,
+            # archiving one without restoring the other would leave no production
+            # version, so both writes must land or neither.
+            archived = conn.execute(
                 """
                 UPDATE assets
                 SET status = ?,
                     promoted_at = ?,
                     promoted_by = ?
-                WHERE name = ? AND version = ?
+                WHERE id = ? AND status = ?
                 """,
                 (
                     AssetStatus.archived.value,
                     rolled_back_at,
                     actor,
-                    name,
-                    current_version,
+                    prod_row["id"],
+                    prod_row["status"],
                 ),
             )
-            conn.execute(
+            restored = conn.execute(
                 """
                 UPDATE assets
                 SET status = ?,
                     promoted_at = ?,
                     promoted_by = ?,
                     forced_promotion = 0
-                WHERE name = ? AND version = ?
+                WHERE id = ? AND status = ?
                 """,
                 (
                     AssetStatus.production.value,
                     rolled_back_at,
                     actor,
-                    name,
-                    target_version,
+                    target_row["id"],
+                    target_row["status"],
                 ),
             )
+            if archived.rowcount != 1 or restored.rowcount != 1:
+                raise RollbackError(
+                    f"'{name}@{current_version}' or '{name}@{target_version}' changed "
+                    "during the rollback; nothing was written. Check their status and retry."
+                )
             record_status_change(
                 conn,
                 asset_name=name,

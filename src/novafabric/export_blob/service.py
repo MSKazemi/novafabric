@@ -30,7 +30,7 @@ import tarfile
 import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timezone
 from enum import Enum
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -118,7 +118,13 @@ def _now_rfc3339() -> str:
     )
 
 
-def _parse_ts(value: str) -> datetime | None:
+def _parse_ts(value: str, *, end_of_day: bool = False) -> datetime | None:
+    """*value* in UTC, or ``None``. ``end_of_day`` reads a bare date as its last instant."""
+    if end_of_day:
+        try:
+            return datetime.combine(date.fromisoformat(value), time.max, tzinfo=timezone.utc)
+        except ValueError:
+            pass
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
@@ -250,7 +256,7 @@ def select_capsules(
     since_ts = _parse_ts(since) if since else None
     if since and since_ts is None:
         raise ExportSelectionError(f"invalid --since timestamp: {since!r}")
-    until_ts = _parse_ts(until) if until else None
+    until_ts = _parse_ts(until, end_of_day=True) if until else None
     if until and until_ts is None:
         raise ExportSelectionError(f"invalid --until timestamp: {until!r}")
 

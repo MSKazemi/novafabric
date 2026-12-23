@@ -1,7 +1,8 @@
 """Adversary-Anchored Accountability Ledger (ADR-0094, capability A).
 
-A per-stream sidecar hash-chain layer plus a multi-stream, forward-securely
-signed, externally anchored checkpoint, composed entirely from already-accepted
+A per-stream sidecar hash-chain layer plus a multi-stream signed, externally
+anchorable checkpoint (forward-secure only with the ADR-0089 ratchet signer; the CLI
+signs with static PEM keys), composed entirely from already-accepted
 NovaSeal primitives (ADR-0089 ratchet, ADR-0041 Merkle log, ADR-0070/0071
 external anchors). The ``.jsonl`` evidence streams are never modified — the
 chains are sidecars at ``capsule_dir/.ledger/<stream>.chain.json`` (additive

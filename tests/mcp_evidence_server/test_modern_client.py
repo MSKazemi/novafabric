@@ -100,7 +100,7 @@ def test_the_official_2x_client_negotiates_both_eras(
     assert out["auto"]["version"] == "2026-07-28"
     assert out["legacy"]["version"] == "2025-11-25"
     for session in out.values():
-        assert len(session["tools"]) == 5
+        assert len(session["tools"]) == 7
         assert session["valid"] is True
         assert session["refused"] == [True, "invalid_argument"]
     assert snapshot(runs) == before

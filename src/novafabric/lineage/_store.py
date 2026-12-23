@@ -89,6 +89,36 @@ CREATE INDEX IF NOT EXISTS lineage_nodes_kind_ref ON lineage_nodes(kind, ref);
 """
 
 
+def remove_run_lineage(conn: sqlite3.Connection, run_id: str) -> None:
+    """Remove what the purged run *run_id* put in the lineage graph. No commit.
+
+    Its edges go, then every node left without an edge that no other run
+    introduced. Edges other capsules recorded stay, with the nodes they use.
+    No-op on a database without lineage tables.
+    """
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'lineage_edges'").fetchone():
+        return
+    rows = conn.execute(
+        "SELECT source_id FROM lineage_edges WHERE capsule_run_id = :run "
+        "UNION SELECT target_id FROM lineage_edges WHERE capsule_run_id = :run "
+        "UNION SELECT node_id FROM lineage_nodes WHERE first_seen_capsule_run_id = :run",
+        {"run": run_id},
+    ).fetchall()
+    conn.execute("DELETE FROM lineage_edges WHERE capsule_run_id = ?", (run_id,))
+    conn.executemany(
+        "DELETE FROM lineage_nodes WHERE node_id = :node "
+        "AND (first_seen_capsule_run_id IS NULL OR first_seen_capsule_run_id = :run) "
+        "AND NOT EXISTS (SELECT 1 FROM lineage_edges WHERE source_id = :node) "
+        "AND NOT EXISTS (SELECT 1 FROM lineage_edges WHERE target_id = :node)",
+        [{"node": row[0], "run": run_id} for row in rows],
+    )
+    conn.execute(
+        "UPDATE lineage_nodes SET first_seen_capsule_run_id = NULL "
+        "WHERE first_seen_capsule_run_id = ?",
+        (run_id,),
+    )
+
+
 class LineageGraphTooLargeError(RuntimeError):
     """Raised when a whole-graph read would exceed its explicit bound (ADR-0212).
 
@@ -391,42 +421,52 @@ class LineageStore:
 
     def insert_edge(self, edge: LineageEdge) -> None:
         """Persist *edge* and its implied nodes idempotently using ``INSERT OR IGNORE``."""
+        with self._conn:
+            self.insert_edge_uncommitted(self._conn, edge)
+
+    @staticmethod
+    def ensure_schema(conn: sqlite3.Connection) -> None:
+        """Create the lineage tables on *conn*. Commits any open transaction."""
+        conn.executescript(_DDL)
+
+    @staticmethod
+    def insert_edge_uncommitted(conn: sqlite3.Connection, edge: LineageEdge) -> None:
+        """:meth:`insert_edge` on the caller's connection; the caller commits."""
         src_node = _make_node_from_edge_dict(edge.source)
         tgt_node = _make_node_from_edge_dict(edge.target)
-        with self._conn:
-            for node in {src_node.node_id: src_node, tgt_node.node_id: tgt_node}.values():
-                self._conn.execute(
-                    """
-                    INSERT OR IGNORE INTO lineage_nodes
-                        (node_id, kind, ref, first_seen_capsule_run_id, payload)
-                    VALUES (?, ?, ?, ?, ?)
-                    """,
-                    (
-                        node.node_id,
-                        node.kind,
-                        node.ref,
-                        node.first_seen_capsule_run_id,
-                        json.dumps(node.payload),
-                    ),
-                )
-            self._conn.execute(
+        for node in {src_node.node_id: src_node, tgt_node.node_id: tgt_node}.values():
+            conn.execute(
                 """
-                INSERT OR IGNORE INTO lineage_edges
-                    (edge_id, edge_type, source_id, target_id,
-                     capsule_run_id, confidence, created_at, payload)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT OR IGNORE INTO lineage_nodes
+                    (node_id, kind, ref, first_seen_capsule_run_id, payload)
+                VALUES (?, ?, ?, ?, ?)
                 """,
                 (
-                    edge.edge_id,
-                    edge.edge_type,
-                    src_node.node_id,
-                    tgt_node.node_id,
-                    edge.capsule_run_id,
-                    edge.confidence,
-                    edge.created_at,
-                    json.dumps(edge.as_dict()),
+                    node.node_id,
+                    node.kind,
+                    node.ref,
+                    node.first_seen_capsule_run_id,
+                    json.dumps(node.payload),
                 ),
             )
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO lineage_edges
+                (edge_id, edge_type, source_id, target_id,
+                 capsule_run_id, confidence, created_at, payload)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                edge.edge_id,
+                edge.edge_type,
+                src_node.node_id,
+                tgt_node.node_id,
+                edge.capsule_run_id,
+                edge.confidence,
+                edge.created_at,
+                json.dumps(edge.as_dict()),
+            ),
+        )
 
     def build_hot_index(self, max_nodes: int = 100_000) -> Any:
         """Construct an optional hot in-memory impact index from this store.

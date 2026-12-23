@@ -540,7 +540,10 @@ def emit_openlineage_cmd(
             raise typer.Exit(code=1)
 
     from novafabric.lineage._ol_transport import emit_to
-    from novafabric.lineage._openlineage import build_events_from_capsule
+    from novafabric.lineage._openlineage import (
+        build_events_from_capsule,
+        unexportable_reason,
+    )
 
     effective_facets = with_facets or otel_correlation
     delivered = 0
@@ -551,7 +554,10 @@ def emit_openlineage_cmd(
             with_otel_correlation=otel_correlation,
         )
         if not events:
-            console.print(f"[yellow]![/yellow] skipped {capsule_dir.name} (no capsule.yaml)")
+            console.print(
+                f"[yellow]![/yellow] skipped {capsule_dir.name} "
+                f"({unexportable_reason(capsule_dir)})"
+            )
             continue
         try:
             emit_to(events, target)

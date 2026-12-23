@@ -65,7 +65,7 @@ original bytes back. Otherwise the archive is synthesised from the scores and th
 ## Versions and limits
 
 Log format version 2 only; mapping version `1.0.0`. Archives are bounded (512 MiB on disk, 1 GiB
-uncompressed, 256 MiB per member). Zstandard-compressed members need Python 3.14, or
+uncompressed, 256 MiB per member), and a member nested more than 512 levels is refused. Zstandard-compressed members need Python 3.14, or
 `pip install 'novafabric[ocs-compress]'`.
 
 Foreign scores are not NovaFabric evaluations: importing and signing a log shows what the file

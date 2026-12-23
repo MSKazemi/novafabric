@@ -40,13 +40,14 @@ import os
 import sqlite3
 import threading
 from collections.abc import Iterable
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 from pydantic import BaseModel, Field
 
 from novafabric import _paths as _nf_paths
 from novafabric._sqlite_util import refuse_database_in_sealed_capsule
+from novafabric.compliance._retention import retention_ends
 from novafabric.pii._private_sqlite import prepare_private_database
 
 logger = logging.getLogger(__name__)
@@ -484,7 +485,7 @@ class DEKStore:
                 )
 
             created_at = datetime.fromisoformat(row[3])
-            retention_cutoff = created_at + timedelta(days=retention_months * 30)
+            retention_cutoff = retention_ends(created_at, retention_months)
 
             if now < retention_cutoff:
                 # Within retention window — defer erasure.

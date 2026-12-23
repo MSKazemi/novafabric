@@ -59,16 +59,22 @@ export default function AgentQueryPanel({ runIds }: { runIds: string[] }) {
   const [tools, setTools] = useState<ToolEdge[]>([]);
   const [mcpServers, setMcpServers] = useState<MCPServerEdge[]>([]);
 
+  // The agent the shown edges came from: "none recorded" is said only after a
+  // successful query for the ID still in the field.
+  const [resultFor, setResultFor] = useState('');
+
   const run = useCallback(async () => {
     const id = agentId.trim();
     if (!id) return;
     setLoading(true);
     setError(null);
+    setResultFor('');
     try {
       const res = await api.kgAgentEdges(id);
       setModels(res.models);
       setTools(res.tools);
       setMcpServers(res.mcp_servers ?? []);
+      setResultFor(id);
     } catch (e) {
       setError((e as Error).message);
       setModels([]);
@@ -124,7 +130,7 @@ export default function AgentQueryPanel({ runIds }: { runIds: string[] }) {
         </div>
       )}
 
-      {(models.length > 0 || tools.length > 0 || mcpServers.length > 0 || !loading) && agentId.trim() && (
+      {resultFor !== '' && resultFor === agentId.trim() && (
         <div className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] divide-y divide-[var(--color-border)]">
           <EdgeTable<ModelEdge>
             title="model_id"

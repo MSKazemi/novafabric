@@ -10,8 +10,9 @@ The replayed command -- and every process it starts -- runs under bubblewrap
 * **filesystem**: the host tree bound read-only; ``/run``, ``/tmp``, ``/var/tmp``
   and ``$XDG_RUNTIME_DIR`` masked with empty tmpfs (host Unix sockets such as the
   Docker and D-Bus sockets live there); writable -- bound read-write after the
-  masks -- are exactly the replayed process's working directory (a workload writes
-  its outputs there) and a temporary directory holding the replay's dispatcher
+  masks -- are exactly the replayed process's working directory (under
+  ``nova replay`` a private copy of it, see below) and a temporary directory
+  holding the replay's dispatcher
   queues and event log (never the result directory). A writable
   directory that would undo the read-only host or a mask (``/``, a masked
   directory or one of its ancestors, or anything under ``/run`` /
@@ -53,8 +54,10 @@ Under bwrap, ``strace`` outside the sandbox counts the refused ``connect()`` cal
 (ADR-0367; a blocked UDP ``sendto`` is not counted). Without it, and under Landlock,
 ``counting`` is ``"none"`` and the count ``null``, never 0.
 
-Not implemented (ADR-0322 slices to come): a copy-on-write overlay of the working
-directory (writes there reach the host). Under bwrap a Unix socket under a path that
+``nova replay --hermetic`` gives the command a private copy of the working directory
+(``_workspace.py``): writes there are discarded and the caller's directory is never
+written. A server replay has its own throw-away job directory and makes no copy. Under
+bwrap a Unix socket under a path that
 stays visible (for example in ``$HOME`` or the working directory) remains connectable.
 """
 
@@ -377,11 +380,13 @@ def build_argv(
     runtime_dir: str | None,
     is_dir: Callable[[str], bool] = os.path.isdir,
     readable: Sequence[Path] | None = None,
+    sources: Mapping[Path, Path] | None = None,
 ) -> list[str]:
     """The ``bwrap`` command line that runs *command* hermetically (pure).
 
     With *readable*, the sandbox's root is empty and holds only those paths (and the
-    *writable* ones) instead of the whole host, and is read-only.
+    *writable* ones) instead of the whole host, and is read-only. A *writable* path in
+    *sources* is bound from its source (the private copy), never from itself.
     """
     host = ["--ro-bind", "/", "/"] if readable is None else []
     argv = [bwrap, *NAMESPACE_ARGS, *host, "--dev", "/dev", "--proc", "/proc"]
@@ -391,7 +396,7 @@ def build_argv(
     for path in readable or ():
         argv += ["--ro-bind", str(path), str(path)]
     for path in writable:
-        argv += ["--bind", str(path), str(path)]
+        argv += ["--bind", str((sources or {}).get(path, path)), str(path)]
     if readable is not None:
         argv += ["--remount-ro", "/"]  # last: the mount points above are made in it
     argv += ["--chdir", str(cwd), "--", *command]
@@ -423,10 +428,14 @@ class HermeticSandbox:
     #: What the command may read (:func:`confine_reads`); ``None``: the whole host.
     readable: tuple[Path, ...] | None = None
 
-    def wrap(self, command: Sequence[str], *, writable: Sequence[Path], cwd: Path) -> list[str]:
+    def wrap(
+        self, command: Sequence[str], *, writable: Sequence[Path], cwd: Path,
+        sources: Mapping[Path, Path] | None = None,
+    ) -> list[str]:
         return build_argv(
             self.bwrap, command, writable=writable, cwd=cwd,
             runtime_dir=os.environ.get("XDG_RUNTIME_DIR"), readable=self.readable,
+            sources=sources,
         )
 
     @property
@@ -617,12 +626,19 @@ class LandlockSandbox:
     def mechanism(self) -> str:
         return LANDLOCK
 
-    def wrap(self, command: Sequence[str], *, writable: Sequence[Path], cwd: Path) -> list[str]:
-        """``python -I -S _landlock_exec.py --write D... --chdir CWD -- CMD`` (pure)."""
+    def wrap(
+        self, command: Sequence[str], *, writable: Sequence[Path], cwd: Path,
+        sources: Mapping[Path, Path] | None = None,
+    ) -> list[str]:
+        """``python -I -S _landlock_exec.py --write D... --chdir CWD -- CMD`` (pure).
+
+        Landlock cannot mount: a path in *sources* is replaced by its source, both as
+        a writable directory and as *cwd*, and stays read-only itself."""
+        replaced = sources or {}
         argv = [self.python, "-I", "-S", self.launcher]
         for path in writable:
-            argv += ["--write", str(path)]
-        return [*argv, "--chdir", str(cwd), "--", *command]
+            argv += ["--write", str(replaced.get(path, path))]
+        return [*argv, "--chdir", str(replaced.get(cwd, cwd)), "--", *command]
 
     def environment(self, env: Mapping[str, str], tmp_dir: Path) -> dict[str, str]:
         """Host socket variables dropped; ``TMPDIR`` inside the writable temp dir

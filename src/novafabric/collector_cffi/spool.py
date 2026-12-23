@@ -419,12 +419,16 @@ class NovaPySpool:
                 segments are present (an :class:`OSError`).
             EventTooLargeError: the event is over :data:`MAX_EVENT_BYTES`
                 (an :class:`OSError`).
-            ValueError: If ``event_json`` is empty.
+            ValueError: If ``event_json`` is empty, or has a newline anywhere but
+                at its end.
         """
         if not event_json:
             raise ValueError("event_json must be non-empty")
         data = event_json.encode("utf-8") if isinstance(event_json, str) else event_json
-        if len(data.removesuffix(b"\n")) > MAX_EVENT_BYTES:
+        line = data.removesuffix(b"\n")
+        if b"\n" in line:
+            raise ValueError("event_json has an embedded newline; a spool line is one event")
+        if len(line) > MAX_EVENT_BYTES:
             raise EventTooLargeError(
                 f"event is over {MAX_EVENT_BYTES} bytes; the forwarder could not read it"
             )

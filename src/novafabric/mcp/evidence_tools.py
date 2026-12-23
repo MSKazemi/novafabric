@@ -1,6 +1,6 @@
 """Read-only evidence lookups over an explicit capsule-directory scope (issue #244).
 
-**Experimental.** These are the five tools the stdio MCP evidence server
+**Experimental.** These are the seven tools the stdio MCP evidence server
 (:mod:`novafabric.mcp.evidence_server`) exposes. They are plain functions over an
 :class:`EvidenceScope`, with no protocol code in them, so the safety rules can
 be tested without a client.
@@ -17,12 +17,17 @@ The rules every tool follows:
   must resolve directly inside the scope directory
   (:func:`novafabric._safe_path.safe_child`). Files inside the capsule are read
   only through :mod:`novafabric._capsule_fs`, which never follows a link.
+* **A bundle = one ``.zip`` file directly in a scope directory**, named by its
+  file name under the same one-segment rule and opened without following a link.
 * **Read only.** Nothing here opens a file for writing or runs a subprocess.
   Verification is :func:`novafabric.trust.novaseal.capsule_verify.verify_capsule`
   with no NovaSeal profile: the capsule alone, the same check ``nova verify`` runs
   on a machine without ``novaseal.yaml``. The one read outside the scope is the
   host's configured NovaSeal log, opened read-only and only for a capsule with no
-  ``.seal``: without it a deleted seal would read as never made. No other database
+  ``.seal``: without it a deleted seal would read as never made. ``verify_bundle``
+  also reads the operator's evidence trust list, if one is configured. ``replay_support``
+  applies ``nova replay``'s own seal check, which reads this host's NovaSeal
+  configuration and log. No other database
   is opened, and the network is used only if that log is configured as Postgres.
 * **No content.** No tool returns prompt, response, tool-argument or tool-result
   content. The summary returns an allowlist of manifest fields
@@ -31,7 +36,8 @@ The rules every tool follows:
   directories' absolute paths replaced by ``<scope N>`` *before* it is
   length-capped, so a cap never cuts a secret or a path in two.
 * **Never better than it is.** Every tool that describes a capsule says when its
-  capture stopped part way or recorded tampering, and when its seal was removed
+  capture stopped part way or recorded tampering, when a record stream ends in a
+  partial record, and when its seal was removed
   (:func:`_removed_seal`) or holds no signed manifest (:func:`_unsigned_seal`). A
   sealed manifest whose DSSE signature does not verify is refused, and lineage bytes
   that are not the ones the seal signed are not returned (:data:`SEAL_CHECKS`).
@@ -58,13 +64,18 @@ import stat
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, BinaryIO, Final
 
+import yaml
+
+from novafabric import _bounded_yaml
 from novafabric._bounded_yaml import YamlLimitError
 from novafabric._capsule_fs import (
     CapsuleEntryError,
+    CapsuleFileTooLargeError,
+    CapsuleLinkError,
     is_capsule_regular_file,
-    iter_capsule_dirs,
+    open_capsule_file,
     read_capsule_file,
 )
 from novafabric._capsule_incomplete import (
@@ -73,6 +84,7 @@ from novafabric._capsule_incomplete import (
     incomplete_capsule_kind,
     incomplete_capsule_message,
     manifest_marks_incomplete,
+    torn_jsonl_streams,
 )
 from novafabric._capsule_manifest import (
     SEALED_ENVELOPE,
@@ -90,6 +102,8 @@ from novafabric._safe_path import (
 )
 
 __all__ = [
+    "BUNDLE_VERIFICATION_LEVEL",
+    "REPLAY_SUPPORT_BASIS",
     "ERROR_CODES",
     "MAX_SCOPE_ROOTS",
     "SUMMARY_FIELDS",
@@ -171,6 +185,39 @@ VERIFICATION_LEVEL: Final[str] = (
     "from one never made"
 )
 
+#: What ``verify_bundle`` checks, stated in every bundle result.
+BUNDLE_VERIFICATION_LEVEL: Final[str] = (
+    "offline, from the bundle alone, as nova verify checks a bundle: artifact digests, "
+    "manifest hash, DSSE signatures and signed subjects, and the RFC 3161 token's hash "
+    "if present; no TSA chain is checked; signers are checked against the operator's "
+    "evidence trust list only when one is configured (see signer_trust)"
+)
+#: Largest bundle file ``verify_bundle`` opens (the verifier's inflation bound too).
+MAX_BUNDLE_BYTES: Final[int] = 1024 * 1024 * 1024
+#: ``(records, bytes, values, depth, manifest bytes)`` a capsule copy inside a bundle
+#: may hold in a file the verifier parses whole.
+_BUNDLE_PARSE_LIMITS: Final[tuple[int, int, int, int, int]] = (
+    1_000_000, 64 * 1024 * 1024, 2_000_000, 100, 16 * 1024 * 1024
+)
+
+#: What ``replay_support`` reads, stated in every result.
+REPLAY_SUPPORT_BASIS: Final[str] = (
+    "nova replay's up-front refusals with default flags, read from the capsule and this "
+    "host's NovaSeal configuration; nothing is executed. no_known_blocker is not a "
+    "prediction that a replay would succeed or match. Not checked: the replay policy "
+    "gate and --allow-* flags, --environment, --hermetic, --refuse-undeclared, whether "
+    "the program and its dependencies exist on the replay host, and any entry file "
+    "a capsule names"
+)
+#: Largest capsule file ``replay_support`` reads, and most records per call stream.
+#: Past either the answer is ``unknown``, never a guess from part of the file.
+MAX_REPLAY_FILE_BYTES: Final[int] = 16 * 1024 * 1024
+MAX_REPLAY_RECORDS: Final[int] = 50_000
+#: ``nova replay``'s modes, in the order ``replay_support`` reports them.
+_REPLAY_MODES: Final[tuple[str, ...]] = (
+    "forensic", "semantic", "exact", "mocked", "intervention",
+)
+
 #: What ``diff_capsules`` compares, stated in every diff result.
 DIFF_BASIS: Final[str] = (
     "what the two manifests claim: the summary fields and the evidence file digests; "
@@ -195,7 +242,7 @@ SEAL_CHECKS: Final[dict[str, str]] = {
     "missing": "the seal records the file, and it is gone or unusable",
     "not_covered": "the file was added after sealing",
     "seal_invalid": "there is a .seal without a signed manifest",
-    "seal_removed": "the seal was removed and no record explains it (tampering)",
+    "seal_removed": "no seal, and no record explains its absence (tampering or damage)",
 }
 SHOWN_SEAL_CHECKS: Final[frozenset[str]] = frozenset({"unsealed", "match", "no_digests"})
 #: Manifest fields that link this run to others, returned by ``get_capsule_lineage``.
@@ -249,6 +296,10 @@ OUTSIDE_SCOPE: Final[str] = "outside_scope"
 CAPSULE_NOT_FOUND: Final[str] = "capsule_not_found"
 AMBIGUOUS_CAPSULE: Final[str] = "ambiguous_capsule"
 CAPSULE_UNREADABLE: Final[str] = "capsule_unreadable"
+BUNDLE_NOT_FOUND: Final[str] = "bundle_not_found"
+AMBIGUOUS_BUNDLE: Final[str] = "ambiguous_bundle"
+BUNDLE_UNREADABLE: Final[str] = "bundle_unreadable"
+SCOPE_UNREADABLE: Final[str] = "scope_unreadable"
 
 #: Every ``EvidenceToolError.code`` (the server adds ``response_too_large`` and
 #: ``internal_error``).
@@ -258,6 +309,10 @@ ERROR_CODES: Final[tuple[str, ...]] = (
     CAPSULE_NOT_FOUND,
     AMBIGUOUS_CAPSULE,
     CAPSULE_UNREADABLE,
+    BUNDLE_NOT_FOUND,
+    AMBIGUOUS_BUNDLE,
+    BUNDLE_UNREADABLE,
+    SCOPE_UNREADABLE,
 )
 
 _OPERATION: Final[str] = "the MCP evidence server"
@@ -265,6 +320,10 @@ _TRUNCATED: Final[str] = "…[truncated]"
 #: Returned in place of a whole manifest value over :data:`MAX_NODES` or
 #: :data:`MAX_TEXT_CHARS`; never a part-way cut of it.
 TOO_LARGE: Final[str] = "[value omitted: too large to summarize]"
+#: Returned in place of an integer too long to print. A YAML hex literal gets past
+#: Python's digit limit when parsed and then cannot be turned into JSON.
+HUGE_NUMBER: Final[str] = "[number too large]"
+_MAX_INT_BITS: Final[int] = 4096
 
 
 class ScopeError(ValueError):
@@ -318,7 +377,17 @@ def _bounded(value: Any) -> Any:
         return TOO_LARGE
 
 
+def _text(value: object) -> str:
+    """``str(value)``, except for an integer too long to print."""
+    if isinstance(value, int) and value.bit_length() > _MAX_INT_BITS:
+        return HUGE_NUMBER
+    return str(value)
+
+
 def _walk(value: Any, depth: int, budget: _Budget) -> Any:
+    if isinstance(value, int) and value.bit_length() > _MAX_INT_BITS:
+        budget.spend()
+        return HUGE_NUMBER
     if value is None or isinstance(value, bool | int):
         budget.spend()
         return value
@@ -338,7 +407,7 @@ def _walk(value: Any, depth: int, budget: _Budget) -> Any:
         budget.spend()
         out: dict[str, Any] = {}
         for key, item in itertools.islice(value.items(), MAX_ITEMS):
-            text = str(key)
+            text = _text(key)
             budget.spend(len(text))
             out[text] = _walk(item, depth + 1, budget)
         return out
@@ -366,7 +435,9 @@ def _fingerprint(value: Any) -> str | None:
             raise _OverBudget
         if node is None or isinstance(node, bool | int | float):
             budget.spend()
-            token = f"{type(node).__name__}:{node!r}"
+            # hex, unlike repr, has no digit limit.
+            shown = hex(node) if type(node) is int else repr(node)
+            token = f"{type(node).__name__}:{shown}"
         elif isinstance(node, str):
             budget.spend(len(node))
             token = "str:" + node
@@ -627,10 +698,21 @@ def _unsigned_seal(directory: Path) -> bool:
         return True
 
 
-def _tampered_flag(directory: Path) -> dict[str, bool]:
-    """``tampered: true`` for a removed seal or one with no signed manifest; else absent."""
-    tampered = _unsigned_seal(directory) or _removed_seal(directory) is not None
-    return {"tampered": True} if tampered else {}
+def _tampered_flag(directory: Path) -> dict[str, Any]:
+    """What the directory itself says against it; a key is absent when there is nothing.
+
+    ``tampered: true`` for a removed seal or one with no signed manifest.
+    ``torn_streams`` names the record streams that end in a partial record: a
+    write was cut short and that record is lost, as ``nova validate``, ``replay``
+    and ``diff`` report.
+    """
+    flags: dict[str, Any] = {}
+    if _unsigned_seal(directory) or _removed_seal(directory) is not None:
+        flags["tampered"] = True
+    torn = torn_jsonl_streams(directory)
+    if torn:
+        flags["torn_streams"] = torn
+    return flags
 
 
 def _capture_flags(manifest: dict[str, Any]) -> dict[str, bool]:
@@ -669,6 +751,243 @@ def _lineage_seal_check(
     entry = digests["lineage.jsonl"]
     actual = "sha256:" + hashlib.sha256(data).hexdigest()
     return "match" if isinstance(entry, dict) and entry.get("sha256") == actual else "modified"
+
+
+class _ReplayInput(Exception):
+    """A file replay reads that ``replay_support`` cannot use: ``(code, file name)``."""
+
+    def __init__(self, code: str, name: str) -> None:
+        super().__init__(code)
+        self.code = code
+        self.name = name
+
+
+def _replay_file(directory: Path, name: str) -> str | None:
+    """The text of one capsule file replay reads, bounded; None when absent."""
+    try:
+        data = read_capsule_file(
+            directory, name, max_bytes=MAX_REPLAY_FILE_BYTES, operation=_OPERATION
+        )
+        return data.decode("utf-8")
+    except FileNotFoundError:
+        return None
+    except CapsuleFileTooLargeError:
+        raise _ReplayInput("input_too_large", name) from None
+    except (CapsuleEntryError, OSError, ValueError):
+        raise _ReplayInput("required_file_unusable", name) from None
+
+
+def _replay_yaml(name: str, text: str) -> Any:
+    try:
+        return _bounded_yaml.safe_load(text)
+    except YamlLimitError:
+        raise _ReplayInput("input_too_large", name) from None
+    except (yaml.YAMLError, ValueError, RecursionError):
+        raise _ReplayInput("required_file_unusable", name) from None
+
+
+def _replay_mapping(directory: Path, name: str) -> dict[str, Any] | None:
+    text = _replay_file(directory, name)
+    if text is None:
+        return None
+    value = _replay_yaml(name, text) or {}
+    if not isinstance(value, dict):
+        raise _ReplayInput("required_file_unusable", name)
+    return value
+
+
+def _replay_records(directory: Path, name: str) -> list[dict[str, Any]]:
+    """The records of one call stream. An unparseable line is passed over, as
+    ``nova replay`` does; a line that is JSON but no object is unusable."""
+    records: list[dict[str, Any]] = []
+    for line in (_replay_file(directory, name) or "").splitlines():
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        except (ValueError, RecursionError):
+            raise _ReplayInput("required_file_unusable", name) from None
+        if not isinstance(record, dict):
+            raise _ReplayInput("required_file_unusable", name)
+        if len(records) == MAX_REPLAY_RECORDS:
+            raise _ReplayInput("input_too_large", name)
+        records.append(record)
+    return records
+
+
+def _response_texts(model_calls: list[dict[str, Any]]) -> int:
+    """How many recorded model calls hold a response ``--mode semantic`` would score."""
+    count = 0
+    for record in model_calls:
+        choices = record.get("gen_ai.response.choices")
+        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+            message = choices[0].get("message")
+            count += isinstance(message, dict)
+    return count
+
+
+def _replay_modes(directory: Path, seal_invalid: bool) -> dict[str, Any]:
+    """Per mode, what stops ``nova replay`` up front. Codes and counts only.
+
+    Calls the checks the engine calls, in the engine's order, and writes nothing.
+    No message of theirs is returned: they quote the command line and tool names.
+    """
+    from novafabric.capture.record_roles import logical_model_calls  # noqa: PLC0415
+    from novafabric.capture.schema_validation import revalidate_tool_calls  # noqa: PLC0415
+    from novafabric.replay._contract import (  # noqa: PLC0415
+        interceptable_tool_calls,
+        not_served_tool_calls,
+    )
+    from novafabric.replay._echo_recovery import (  # noqa: PLC0415
+        recover_tool_results_from_echo,
+    )
+    from novafabric.replay._engine import _withheld_refusal, exact_findings  # noqa: PLC0415
+    from novafabric.replay._errors import CapsuleNotReplayableError  # noqa: PLC0415
+    from novafabric.replay._flags import ReplayFlags  # noqa: PLC0415
+    from novafabric.replay._policy import (  # noqa: PLC0415
+        PolicyEvaluator,
+        ReplayPolicyMalformedError,
+    )
+    from novafabric.replay._replayability import (  # noqa: PLC0415
+        entry_files_unread,
+        require_reexecution_plan,
+    )
+    from novafabric.replay._servability import not_servable_by_system  # noqa: PLC0415
+
+    manifest = _replay_mapping(directory, "capsule.yaml")
+    if manifest is None:
+        raise _ReplayInput("required_file_missing", "capsule.yaml")
+    policy = _replay_mapping(directory, "replay.yaml") or {}
+    lock_text = _replay_file(directory, "env.lock")
+    env_lock = None if lock_text is None else _replay_yaml("env.lock", lock_text)
+    recorded = _replay_records(directory, "model-calls.jsonl")
+    model_calls = logical_model_calls(recorded)
+    tool_calls = _replay_records(directory, "tool-calls.jsonl")
+
+    modes: dict[str, dict[str, Any]] = {
+        name: {"blockers": [], "notes": []} for name in _REPLAY_MODES
+    }
+
+    def block(mode: str, code: str, **detail: Any) -> None:
+        modes[mode]["blockers"].append({"code": code, **detail})
+
+    if seal_invalid:
+        block("mocked", "capsule_seal_invalid")
+        block("intervention", "capsule_seal_invalid")
+    if _response_texts(model_calls) < 2:
+        modes["semantic"]["notes"].append("no_score_fewer_than_two_responses")
+
+    drift = revalidate_tool_calls(tool_calls, directory)
+    with entry_files_unread():
+        for code, _message in exact_findings(
+            env_lock if isinstance(env_lock, dict) else {}, model_calls, drift, manifest
+        ):
+            if not any(b["code"] == code for b in modes["exact"]["blockers"]):
+                block("exact", code)
+        guard: str | None = None
+        reexecutes = True
+        try:
+            require_reexecution_plan(manifest, "mocked")
+        except CapsuleNotReplayableError as exc:
+            reexecutes, guard = False, exc.guard
+    # A server reads no file a capsule names, so this one guard cannot be decided here.
+    undecided = guard == "entry_not_verifiable"
+    if not reexecutes:
+        detail = {} if guard is None else {"guard": guard}
+        if undecided:
+            modes["mocked"]["notes"].append("entry_file_not_checked")
+        else:
+            block("mocked", "no_reexecutable_command", **detail)
+        modes["intervention"]["notes"].append(
+            "entry_file_not_checked" if undecided else "workload_not_reexecuted"
+        )
+    modes["intervention"]["notes"].append("needs_intervention_file")
+    if undecided:
+        modes["exact"]["blockers"] = [
+            b for b in modes["exact"]["blockers"] if b["code"] != "no_reexecutable_command"
+        ]
+        modes["exact"]["notes"].append("entry_file_not_checked")
+    if _withheld_refusal(recorded, tool_calls) is not None:
+        block("intervention", "content_withheld")
+
+    served = recover_tool_results_from_echo(tool_calls, recorded)
+    try:
+        evaluator = PolicyEvaluator(policy, ReplayFlags(mode="mocked"))
+    except ReplayPolicyMalformedError:
+        block("mocked", "replay_policy_malformed")
+    else:
+        coverage = evaluator.coverage(served)
+        unservable = not_servable_by_system(recorded, coverage)
+        if unservable:
+            block(
+                "mocked",
+                "model_call_not_servable",
+                count=sum(int(v.get("count", 0)) for v in unservable.values()),
+                lifted_by="--permissive",
+            )
+        withheld = _withheld_refusal(recorded, interceptable_tool_calls(served), coverage)
+        if withheld is not None:
+            block("mocked", "content_withheld")
+        not_served = not_served_tool_calls(served, coverage)
+        if not_served:
+            block("mocked", "tool_surface_not_served", lifted_by="--permissive")
+        unenforceable = evaluator.unenforceable_overrides(served)
+        if unenforceable:
+            block(
+                "mocked",
+                "tool_override_unenforceable",
+                count=len(unenforceable),
+                lifted_by="--permissive",
+            )
+
+    for name, mode in modes.items():
+        mode["status"] = (
+            "blocked"
+            if mode["blockers"]
+            else "unknown"
+            if undecided and name in ("mocked", "exact")
+            else "no_known_blocker"
+        )
+        mode["reexecutes_workload"] = name == "mocked" or (
+            name == "intervention" and reexecutes
+        )
+    return modes
+
+
+def _scope_directories(root: Path, index: int) -> list[Path]:
+    """The real directories directly under scope *root*, sorted.
+
+    Raises ``scope_unreadable`` when the scope cannot be listed or its entries
+    cannot be examined: an empty answer would read as "no capsules".
+    """
+    found: list[Path] = []
+    try:
+        for entry in sorted(root.iterdir()):
+            try:
+                mode = entry.lstat().st_mode
+            except FileNotFoundError:
+                continue  # removed since it was listed
+            if stat.S_ISDIR(mode):
+                found.append(entry)
+    except OSError as exc:  # the type only: the text holds the host path
+        raise EvidenceToolError(
+            SCOPE_UNREADABLE, f"scope {index} cannot be read ({type(exc).__name__})"
+        ) from None
+    return found
+
+
+def _marker_unreadable(directory: Path) -> bool:
+    """True when a capsule marker cannot be examined, so "not a capsule" is unknown."""
+    for marker in CAPSULE_MARKERS:
+        try:
+            (directory / marker).lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            return True
+    return False
 
 
 def _int_arg(name: str, value: object, *, default: int, low: int, high: int) -> int:
@@ -810,6 +1129,9 @@ class EvidenceScope:
         not be named either, and a cursor built from the masked text would
         resume the next page at the wrong place, skipping or repeating
         capsules.
+
+        A directory whose markers cannot be examined is counted in
+        ``skipped_unreadable``; a scope that cannot be read is an error.
         """
         from novafabric.capture.secrets import redact_secrets_in_text  # noqa: PLC0415
 
@@ -819,12 +1141,16 @@ class EvidenceScope:
         items: list[dict[str, Any]] = []
         next_cursor: str | None = None
         skipped = 0
+        unreadable = 0
         for index in indices:
             if index < start_index:
                 continue
-            for directory in iter_capsule_dirs(self.roots[index], markers=CAPSULE_MARKERS):
+            for directory in _scope_directories(self.roots[index], index):
                 name = directory.name
                 if index == start_index and after is not None and name <= after:
+                    continue
+                if not self._is_capsule(directory):
+                    unreadable += _marker_unreadable(directory)
                     continue
                 if not is_safe_path_segment(name) or redact_secrets_in_text(name) != name:
                     skipped += 1
@@ -850,6 +1176,7 @@ class EvidenceScope:
                 "count": len(items),
                 "next_cursor": next_cursor,
                 "skipped_unaddressable": skipped,
+                "skipped_unreadable": unreadable,
             }
         )
 
@@ -859,7 +1186,9 @@ class EvidenceScope:
         if not isinstance(cursor, str) or "/" not in cursor:
             raise EvidenceToolError(INVALID_ARGUMENT, "cursor is not one this server returned")
         head, _, name = cursor.partition("/")
-        if not head.isdigit() or not name or int(head) not in indices:
+        # Compared as text: int() raises on "²" (which isdigit accepts) and on
+        # a digit string past Python's conversion limit.
+        if not name or head not in {str(index) for index in indices}:
             raise EvidenceToolError(INVALID_ARGUMENT, "cursor is not one this server returned")
         return int(head), name
 
@@ -870,12 +1199,12 @@ class EvidenceScope:
         data = manifest.data
         fields = {key: _bounded(data[key]) for key in SUMMARY_FIELDS if key in data}
         withheld = sorted(
-            str(key) for key in data if key not in SUMMARY_FIELDS and key != "evidence_digests"
+            _text(key) for key in data if key not in SUMMARY_FIELDS and key != "evidence_digests"
         )
         digests = data.get("evidence_digests")
         evidence_files: dict[str, Any] | None = None
         if isinstance(digests, dict):
-            names = sorted(str(key) for key in digests)
+            names = sorted(_text(key) for key in digests)
             evidence_files = {
                 "count": len(names),
                 "names": names[:MAX_ITEMS],
@@ -1124,6 +1453,47 @@ class EvidenceScope:
             raise EvidenceToolError(INVALID_ARGUMENT, "cursor is not one this server returned")
         return int(match.group(1))
 
+    def replay_support(self, capsule: object, root: object = None) -> dict[str, Any]:
+        """Which ``nova replay`` modes have no known blocker. Executes nothing.
+
+        ``status`` per mode is ``blocked``, ``unknown`` or ``no_known_blocker``;
+        the last says only that no up-front refusal was found.
+        """
+        from novafabric.replay._capsule_seal import read_capsule_seal  # noqa: PLC0415
+
+        index, directory = self.resolve(capsule, root)
+        if not is_capsule_regular_file(directory, ".seal/manifest.dsse") and os.path.lexists(
+            directory / ".seal"
+        ):
+            seal = {"state": "invalid"}  # emptied or linked: nothing is opened through it
+        else:
+            seal = read_capsule_seal(directory).as_dict()
+        flags: dict[str, bool] = {}
+        try:
+            # Read first: another file being unusable must not drop these flags.
+            manifest = _replay_mapping(directory, "capsule.yaml")
+            if manifest is not None:
+                flags = _capture_flags(manifest)
+            modes = _replay_modes(directory, seal["state"] == "invalid")
+        except _ReplayInput as exc:
+            status = "unknown" if exc.code == "input_too_large" else "blocked"
+            modes = {
+                name: {"status": status, "blockers": [{"code": exc.code, "file": exc.name}]}
+                for name in _REPLAY_MODES
+            }
+        return self._clean(
+            {
+                "root": index,
+                "capsule": directory.name,
+                "basis": REPLAY_SUPPORT_BASIS,
+                "executed": False,
+                "seal": seal,
+                **flags,
+                **_tampered_flag(directory),
+                "modes": modes,
+            }
+        )
+
     def verify_capsule(self, capsule: object, root: object = None) -> dict[str, Any]:
         """Verify one capsule offline, from the capsule alone. Fails closed."""
         index, directory = self.resolve(capsule, root)
@@ -1210,6 +1580,86 @@ class EvidenceScope:
                 "unanchored_claims": _bounded(report.strict_claims()),
                 # First line only: a parser error goes on to quote the file it
                 # could not parse, which can hold the command line or the host.
+                "errors": [str(e).split("\n", 1)[0] for e in errors[:MAX_ERRORS]],
+                "errors_truncated": len(errors) > MAX_ERRORS,
+            }
+        )
+
+    def _open_bundle(self, bundle: object, root: object) -> tuple[int, str, BinaryIO]:
+        """The ``(scope index, file name, handle)`` of the bundle named *bundle*."""
+        if not (
+            isinstance(bundle, str)
+            and is_safe_path_segment(bundle)
+            and bundle.endswith(".zip")
+        ):
+            raise EvidenceToolError(
+                INVALID_ARGUMENT, "bundle must be the name of a .zip file directly in scope"
+            )
+        found = [i for i in self._root_indices(root) if os.path.lexists(self.roots[i] / bundle)]
+        if not found:
+            raise EvidenceToolError(BUNDLE_NOT_FOUND, f"no bundle named {bundle!r} in scope")
+        if len(found) > 1:
+            raise EvidenceToolError(
+                AMBIGUOUS_BUNDLE, f"bundle {bundle!r} exists in scopes {found}; pass root"
+            )
+        try:
+            handle = open_capsule_file(self.roots[found[0]], bundle, operation=_OPERATION)
+        except CapsuleLinkError:
+            raise EvidenceToolError(
+                OUTSIDE_SCOPE, f"bundle {bundle!r} is a symbolic link; it is not followed"
+            ) from None
+        except (CapsuleEntryError, OSError):
+            raise EvidenceToolError(
+                BUNDLE_UNREADABLE, f"bundle {bundle!r} is not a readable regular file"
+            ) from None
+        return found[0], bundle, handle
+
+    def verify_bundle(self, bundle: object, root: object = None) -> dict[str, Any]:
+        """Verify one Evidence Bundle offline, with the ``nova verify`` recipe. Fails closed."""
+        from novafabric.diff._engine import ReadLimits  # noqa: PLC0415
+        from novafabric.serve.evidence_verify import (  # noqa: PLC0415
+            evidence_trust_anchors,
+            verify_bundle_handle,
+        )
+
+        index, name, handle = self._open_bundle(bundle, root)
+        with handle:
+            if os.fstat(handle.fileno()).st_size > MAX_BUNDLE_BYTES:
+                raise EvidenceToolError(
+                    BUNDLE_UNREADABLE, f"the bundle is larger than {MAX_BUNDLE_BYTES} bytes"
+                )
+            try:
+                anchors = evidence_trust_anchors()
+            except Exception:  # noqa: BLE001 - a broken anchor is never "no anchor"
+                raise EvidenceToolError(
+                    BUNDLE_UNREADABLE, "the operator's evidence trust list cannot be used"
+                ) from None
+            try:
+                check = verify_bundle_handle(
+                    handle,
+                    trusted_public_pems=anchors,
+                    tsa_chain_check=lambda _token, _data: None,
+                    proof_limits=ReadLimits(*_BUNDLE_PARSE_LIMITS),
+                )
+            except Exception as exc:  # noqa: BLE001 - hostile input: type only, no content
+                raise EvidenceToolError(
+                    BUNDLE_UNREADABLE,
+                    f"the bundle cannot be verified ({type(exc).__name__})",
+                ) from None
+        report = check.fields()
+        unsigned = _name_list(sorted(report.pop("unsigned_members")))
+        errors = [*check.outcome.problems(), *check.timestamp_errors]
+        return self._clean(
+            {
+                "root": index,
+                "bundle": name,
+                "verification_level": BUNDLE_VERIFICATION_LEVEL,
+                "valid": check.ok,
+                # Signed records can be whole while the capture was not.
+                "completeness": "not_checked",
+                **{key: _bounded(value) for key, value in report.items()},
+                "unsigned_members": unsigned,
+                # First line only: a parser error goes on to quote the file.
                 "errors": [str(e).split("\n", 1)[0] for e in errors[:MAX_ERRORS]],
                 "errors_truncated": len(errors) > MAX_ERRORS,
             }

@@ -35,7 +35,7 @@ func evictOldest(dir string, cp *Checkpoint, m SpoolMetrics) error {
 				continue
 			}
 			path := filepath.Join(dir, e.Name())
-			if seqFromPath(path) <= cp.LastAckSeq() {
+			if seqFromPath(path) <= cp.LastAckSeq() && !partlyAcked(path, cp) {
 				candidates = append(candidates, path)
 			}
 		}

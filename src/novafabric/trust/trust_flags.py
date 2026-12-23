@@ -16,6 +16,7 @@ import yaml
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file
 from novafabric._capsule_incomplete import incomplete_capsule_kind
+from novafabric._oneline import visible
 
 #: ``verified``: a seal is there and holds. ``absent``: no seal, so nothing was checked
 #: against one. ``invalid``: a seal is there (or was removed) and fails.
@@ -38,7 +39,7 @@ class CaptureFlags:
         if self.capture_tampered is not None:
             found.append(
                 "capture_tampered: the capture recorded tampering by the workload "
-                f"({self.capture_tampered})"
+                f"({visible(self.capture_tampered)})"
             )
         return found
 
@@ -96,6 +97,19 @@ def capsule_trust_flags(capsule_dir: Path) -> TrustFlags:
         seal_reason=verdict.reason if check == "invalid" else None,
         capture=capture_flags(capsule_dir),
     )
+
+
+def pair_trust(
+    dir_a: Path, dir_b: Path, label_a: str, label_b: str
+) -> dict[str, Any]:
+    """The additive fields of a comparison; empty when neither side has a problem."""
+    block: dict[str, Any] = {}
+    warnings: list[str] = []
+    for side, capsule_dir, label in (("a", dir_a, label_a), ("b", dir_b, label_b)):
+        flags = capsule_trust_flags(capsule_dir)
+        block[side] = {**flags.fields(), "seal_reason": flags.seal_reason}
+        warnings.extend(f"{visible(label)}: {problem}" for problem in flags.problems())
+    return {"trust": block, "trust_warnings": warnings} if warnings else {}
 
 
 def _tampered(capsule_dir: Path) -> str | None:

@@ -53,11 +53,14 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
+import stat
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from novafabric._json_depth import NestingTooDeepError, check_nesting
 from novafabric.capture.secrets import redact_json_strings, redact_secrets_in_text
 from novafabric.compliance.export._seal_guard import sealed_export
 from novafabric.eval.score_store import capsule_scores as scores_of_capsule
@@ -76,6 +79,9 @@ SUPPORTED_LOG_VERSIONS: tuple[int, ...] = (2,)
 
 #: Reverse-DNS extension namespace for preserved Inspect-only data (spec R3).
 INSPECT_EXTENSION_NS = "org.inspect"
+
+#: Largest JSON log that is read; it is held in memory and parsed whole.
+MAX_JSON_LOG_BYTES = 256 * 1024 * 1024
 
 #: Capsule-relative path of the import record written by ``nova eval import-inspect``.
 IMPORT_RECORD_PATH = Path("extensions") / INSPECT_EXTENSION_NS / "import.json"
@@ -248,17 +254,36 @@ def import_inspect_log(path: str | Path) -> InspectImportResult:
     """Import an Inspect AI JSON eval log's scores as NovaFabric ``Score`` records.
 
     Raises :class:`FileNotFoundError` when *path* does not exist and
-    :class:`InspectLogError` when it is not a parseable Inspect JSON log at a
-    supported (pinned) log version.
+    :class:`InspectLogError` when it is not a regular file of at most
+    ``MAX_JSON_LOG_BYTES`` holding a parseable, boundedly nested Inspect JSON
+    log at a supported (pinned) log version.
     """
     p = Path(path)
     if not p.exists():
         raise FileNotFoundError(f"Inspect log not found: {p}")
     try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        data = json.loads(read_log_bytes(p, MAX_JSON_LOG_BYTES).decode("utf-8"))
+        check_nesting(data)
+    except NestingTooDeepError as exc:
+        raise InspectLogError(f"{p}: {exc}") from exc
+    except (ValueError, RecursionError) as exc:
         raise InspectLogError(f"{p}: not valid JSON: {exc}") from exc
     return import_inspect_data(data, str(p))
+
+
+def read_log_bytes(path: Path, limit: int) -> bytes:
+    """Read an untrusted log: a regular file of at most *limit* bytes."""
+    if not path.is_file():  # before open: a directory or device is not a log
+        raise InspectLogError(f"{path} is not a regular file")
+    # Non-blocking and re-checked: the path can be swapped for a FIFO meanwhile.
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise InspectLogError(f"{path} is not a regular file")
+        data = handle.read(limit + 1)
+    if len(data) > limit:
+        raise InspectLogError(f"{path} is larger than {limit} bytes")
+    return data
 
 
 def import_inspect_data(data: Any, label: str) -> InspectImportResult:
@@ -332,6 +357,9 @@ def import_inspect_data(data: Any, label: str) -> InspectImportResult:
         epoch = sample.get("epoch", 1)
         subject = _digest({"task": provenance.task, "sample_id": sample_id, "epoch": epoch})
         sample_scores = sample.get("scores")
+        if sample_scores is not None and not isinstance(sample_scores, dict):
+            # Not the shape Inspect writes; it may hold anything, so name it only.
+            omitted.append(f"samples[{idx}].scores")
         if isinstance(sample_scores, dict):
             for raw_scorer, record in sample_scores.items():
                 scorer = score_name(raw_scorer)

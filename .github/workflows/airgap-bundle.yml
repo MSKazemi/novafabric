@@ -221,7 +221,8 @@ jobs:
           SH
           chmod +x "$RUNNER_TEMP/verify-offline"
           "$RUNNER_TEMP/verify-offline" verify_airgap_bundle.py --bundle "$B" \
-            --public-key "$RUNNER_TEMP/airgap-keys/ed25519.pub.pem" --extract-to "$W/nova-airgap"
+            --public-key "$RUNNER_TEMP/airgap-keys/ed25519.pub.pem" --extract-to "$W/nova-airgap" \
+            --require-complete
           (cd "$W/nova-airgap" && sha256sum --check --quiet SHA256SUMS)
           # The docs name the PEM header and the console has a key placeholder, so match
           # the signing key's own bytes in every member, and an armoured private key that

@@ -46,6 +46,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from novafabric._sqlite_snapshot import NoWriteReader
 from novafabric.capture._ulid import new_ulid
 from novafabric.registry.store import get_connection, init_schema
 from novafabric.spec.asset_labels import (
@@ -291,8 +292,16 @@ def set_label(
     try:
         # ADR-0114: a protected label never moves via direct set. Lazy import
         # avoids a module cycle (protected_labels builds on this module).
-        from novafabric.registry.protected_labels import active_protection
+        from novafabric.registry.protected_labels import (
+            active_protection,
+            ensure_protected_schema,
+        )
 
+        ensure_protected_schema(conn)  # DDL commits, so it runs before BEGIN
+        # One writer from the first read to the insert, so ``previous_version``
+        # is the pointer this move actually replaces. Closing without a commit
+        # (refusal, no-op) rolls back.
+        conn.execute("BEGIN IMMEDIATE")
         protection = active_protection(conn, asset_name, label)
         if protection is not None:
             raise ProtectedLabelError(
@@ -393,29 +402,39 @@ def get_label(
     validate_label_name(label)
     conn = _open(db_path)
     try:
-        if label == RESERVED_LABEL_LATEST:
-            row = _latest_version_row(conn, asset_name, asset_type)
-            if row is None:
-                raise LabelNotFoundError(
-                    f"Asset '{asset_name}' has no registered versions, "
-                    "so 'latest' does not resolve."
-                )
-            return _latest_record(row, asset_name)
-        current = _current_pointer_row(conn, asset_name, label)
-        if current is None:
-            raise LabelNotFoundError(
-                f"Label '{label}' has never been set on asset '{asset_name}'."
-            )
-        if not _pointer_matches_type(conn, current, asset_type):
-            raise LabelNotFoundError(
-                f"Label '{label}' on '{asset_name}' points at version "
-                f"'{current['target_version']}', which is a "
-                f"{current['asset_type'] or 'different'} asset, not a "
-                f"{asset_type} asset."
-            )
-        return _row_to_record(current)
+        return _label_target(conn, asset_name, label, asset_type)
     finally:
         conn.close()
+
+
+def _label_target(
+    conn: sqlite3.Connection,
+    asset_name: str,
+    label: str,
+    asset_type: str | None,
+) -> dict[str, Any]:
+    validate_label_name(label)
+    if label == RESERVED_LABEL_LATEST:
+        row = _latest_version_row(conn, asset_name, asset_type)
+        if row is None:
+            raise LabelNotFoundError(
+                f"Asset '{asset_name}' has no registered versions, "
+                "so 'latest' does not resolve."
+            )
+        return _latest_record(row, asset_name)
+    current = _current_pointer_row(conn, asset_name, label)
+    if current is None:
+        raise LabelNotFoundError(
+            f"Label '{label}' has never been set on asset '{asset_name}'."
+        )
+    if not _pointer_matches_type(conn, current, asset_type):
+        raise LabelNotFoundError(
+            f"Label '{label}' on '{asset_name}' points at version "
+            f"'{current['target_version']}', which is a "
+            f"{current['asset_type'] or 'different'} asset, not a "
+            f"{asset_type} asset."
+        )
+    return _row_to_record(current)
 
 
 def list_labels(
@@ -506,36 +525,71 @@ def resolve_asset_ref(
     otherwise the selector is resolved through the label layer
     (fail-closed when neither resolves).
     """
-    asset_type, asset_name, selector = parse_asset_ref(ref)
     conn = _open(db_path)
     try:
-        resolved_at = _now()
-        version_row = _asset_version_row(conn, asset_name, selector, asset_type)
-        if version_row is not None:
-            content_hash = _content_hash(version_row)
-            if content_hash is None:
-                raise UnresolvableRefError(
-                    f"Asset '{asset_name}@{selector}' has no content_hash; "
-                    "the capsule freeze requires a content-addressed asset."
-                )
-            return ResolvedAssetRef(
-                schema_version="0.1.0",
-                asset_type=asset_type,
-                asset_name=asset_name,
-                requested_ref=ref,
-                resolved_via="explicit-version",
-                resolved_label=None,
-                resolved_version=selector,
-                resolved_content_hash=content_hash,
-                resolved_at=resolved_at,
-            ).model_dump(mode="json")
+        return _resolve(conn, ref)
     finally:
         conn.close()
 
-    try:
-        pointer = get_label(
-            asset_name, selector, asset_type=asset_type, db_path=db_path
+
+def resolve_asset_ref_read_only(
+    ref: str,
+    *,
+    db_path: Path,
+) -> tuple[dict[str, Any], str]:
+    """:func:`resolve_asset_ref` plus the version's status, writing no file.
+
+    For use inside a captured workload: no schema init or migration, and no
+    ``-wal``/``-shm`` created beside the registry.
+
+    Raises:
+        UnresolvableRefError: *ref* does not resolve.
+        OSError, sqlite3.Error: the registry cannot be read this way.
+    """
+    asset_type, asset_name, _ = parse_asset_ref(ref)
+    reader = NoWriteReader(db_path)
+
+    def query(conn: sqlite3.Connection) -> tuple[dict[str, Any], str]:
+        conn.row_factory = sqlite3.Row
+        resolution = _resolve(conn, ref)
+        row = _asset_version_row(
+            conn, asset_name, resolution["resolved_version"], asset_type
         )
+        if row is None:
+            raise UnresolvableRefError(f"Reference {ref!r} names a missing version.")
+        return resolution, str(row["status"])
+
+    try:
+        return reader.read(query)
+    finally:
+        reader.close()
+
+
+def _resolve(conn: sqlite3.Connection, ref: str) -> dict[str, Any]:
+    asset_type, asset_name, selector = parse_asset_ref(ref)
+    resolved_at = _now()
+    version_row = _asset_version_row(conn, asset_name, selector, asset_type)
+    if version_row is not None:
+        content_hash = _content_hash(version_row)
+        if content_hash is None:
+            raise UnresolvableRefError(
+                f"Asset '{asset_name}@{selector}' has no content_hash; "
+                "the capsule freeze requires a content-addressed asset."
+            )
+        return ResolvedAssetRef(
+            schema_version="0.1.0",
+            asset_type=asset_type,
+            asset_name=asset_name,
+            requested_ref=ref,
+            resolved_via="explicit-version",
+            resolved_label=None,
+            resolved_version=selector,
+            resolved_content_hash=content_hash,
+            resolved_at=resolved_at,
+        ).model_dump(mode="json")
+
+    try:
+        pointer = _label_target(conn, asset_name, selector, asset_type)
     except (LabelNotFoundError, ValueError) as exc:
         raise UnresolvableRefError(
             f"Reference {ref!r} does not resolve: '{selector}' is neither an "

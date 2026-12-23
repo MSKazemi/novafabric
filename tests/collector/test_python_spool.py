@@ -61,6 +61,17 @@ class TestNovaPySpoolPurePython:
         spool.write('{"event_type": "run.end"}')
         assert _count_events(tmp_path) == 1
 
+    def test_write_refuses_embedded_newline(self, tmp_path: Path) -> None:
+        spool = NovaPySpool(tmp_path)
+        with pytest.raises(ValueError, match="embedded newline"):
+            spool.write(b'{"a":\n1}')
+        assert list(tmp_path.glob("*.jsonl")) == []
+
+    def test_write_accepts_one_trailing_newline(self, tmp_path: Path) -> None:
+        spool = NovaPySpool(tmp_path)
+        spool.write(b'{"a":1}\n')
+        assert _count_events(tmp_path) == 1
+
     def test_multiple_writes_all_committed(self, tmp_path: Path) -> None:
         spool = NovaPySpool(tmp_path)
         for i in range(10):

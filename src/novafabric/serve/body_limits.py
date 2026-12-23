@@ -10,29 +10,38 @@ before the first chunk is read.
 :class:`BodyLimitMiddleware` applies the same two checks to every other route,
 whose body the framework reads for it. Its cap is ``NOVA_SERVE_MAX_BODY_BYTES``
 (default 16 MiB); the OTLP routes are exempt and keep their own.
+
+The OTLP routes read through :func:`read_otlp_body`, which also takes
+``Content-Encoding: gzip`` and applies the cap to the decompressed bytes.
 """
 
 from __future__ import annotations
 
 import os
+import zlib
 from collections.abc import Callable
 from typing import Protocol
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 from starlette.datastructures import Headers
 from starlette.responses import Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 __all__ = [
+    "BODY_HOLD_SCOPE_KEY",
     "BodyLimitMiddleware",
     "BodyTooLargeError",
     "declared_over",
     "max_body_bytes",
     "read_body_capped",
+    "read_otlp_body",
 ]
 
 _DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024
+#: ASGI scope key under which the in-flight body budget takes bytes a route made
+#: from the body (decompression), which it cannot count on the wire.
+BODY_HOLD_SCOPE_KEY = "novafabric.hold_body_bytes"
 #: Routes that read their own body through :func:`read_body_capped`.
 _OWN_CAP_PATHS = frozenset({"/api/otlp/v1/traces", "/api/otlp/v1/logs"})
 
@@ -84,6 +93,48 @@ async def read_body_capped(request: _StreamingRequest, limit: int) -> bytes:
         if len(buf) > limit:
             raise BodyTooLargeError(limit)
     return bytes(buf)
+
+
+async def read_otlp_body(request: Request, limit: int) -> bytes:
+    """Return an OTLP request body, gunzipped when it says ``Content-Encoding: gzip``.
+
+    *limit* bounds the bytes on the wire and, separately, the decompressed bytes:
+    a few kilobytes of gzip can expand a thousandfold. Raises 413 past either,
+    415 for an encoding that is not decoded and 400 for a broken gzip body.
+    """
+    encoding = ", ".join(request.headers.getlist("content-encoding")).strip().lower()
+    if encoding in ("", "identity"):
+        return await read_body_capped(request, limit)
+    if encoding not in ("gzip", "x-gzip"):
+        raise HTTPException(
+            status_code=415,
+            detail=f"unsupported Content-Encoding {encoding[:64]!r}; send gzip or none",
+            headers={"Accept-Encoding": "gzip"},
+        )
+    # No await from here to the hold, so at most one expanded body is uncounted.
+    body = _gunzip_capped(await read_body_capped(request, limit), limit)
+    hold = request.scope.get(BODY_HOLD_SCOPE_KEY)
+    if hold is not None:
+        hold(len(body))
+    return body
+
+
+def _gunzip_capped(data: bytes, limit: int) -> bytes:
+    """Decompress one gzip member, never producing more than ``limit + 1`` bytes."""
+    decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    try:
+        body = decoder.decompress(data, limit + 1)
+    except zlib.error as exc:
+        raise HTTPException(status_code=400, detail="invalid gzip body") from exc
+    if len(body) > limit:
+        raise BodyTooLargeError(limit)
+    # One member only, as exporters send: walking members copies the rest each time.
+    if not decoder.eof or decoder.unused_data:
+        raise HTTPException(
+            status_code=400,
+            detail="invalid gzip body: truncated, or data after the first gzip member",
+        )
+    return body
 
 
 def declared_over(value: str | None, limit: int) -> bool:

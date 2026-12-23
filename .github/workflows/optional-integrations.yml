@@ -1,0 +1,110 @@
+name: Optional integrations
+
+# Status: experimental. The tests that need the real Ray, MLflow or smolagents skip
+# everywhere else, because uv.lock does not hold those libraries (all Apache-2.0). This
+# workflow installs their latest stable releases over the locked environment and runs
+# exactly those tests. It is not a required check and gates nothing.
+#
+# A skip fails the job: here a skip means the test did not see the library. Tests that
+# always skip for the real smolagents agent, by design, are deselected by name.
+# A run that selects no test fails too (pytest exit status 5).
+# tests/docs/test_optional_integrations_workflow.py keeps the selection complete.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * 3"  # Wednesdays 05:17 UTC
+
+permissions:
+  contents: read
+
+concurrency:
+  group: optional-integrations-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  real-library:
+    name: ${{ matrix.suite }}
+    runs-on: ubuntu-24.04
+    if: github.repository == 'MSKazemi/novafabric'
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: ray
+            package: ray
+            path: tests/adapters/test_ray_core_adapter.py
+            select: test_live_
+          - suite: mlflow
+            package: mlflow
+            path: tests/interop/test_mlflow_link.py
+            select: against_a_real_local_mlflow
+          - suite: mlflow-sync
+            package: mlflow
+            path: tests/interop/test_mlflow_sync.py
+            select: against_a_real_local_mlflow
+          - suite: mlflow-lookup
+            package: mlflow
+            path: tests/adapters/test_mlflow_run_lookup.py
+            select: real
+          - suite: smolagents
+            package: smolagents
+            path: tests/adapters/test_smolagents.py
+            select: real
+            deselect: >-
+              test_each_run_of_a_reused_agent_is_its_own_capsule
+              test_a_final_answer_that_happens_to_be_a_generator_is_not_mistaken_for_a_stream
+              test_the_nested_agent_is_left_clean_for_its_own_next_run
+              test_a_nested_run_that_raises_still_releases_the_open_capsule
+              test_a_nested_stream_run_keeps_its_old_behaviour
+              test_a_nested_run_inside_a_streamed_run_records_into_the_open_capsule
+              test_a_nested_run_of_the_same_agent_from_a_callback_joins_the_open_capsule
+              test_a_run_that_exhausts_max_steps_is_tagged_so_success_is_not_read_as_solved
+              test_planning_steps_are_recorded
+          - suite: smolagents-example
+            package: smolagents
+            path: tests/test_example_smolagents_capture.py
+            select: when_smolagents_is_installed
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"  # keep equal to the uv stage in deploy/docker/Dockerfile
+          python-version: "3.12"  # the requires-python floor, as in every other job
+
+      - name: Sync dependencies
+        run: uv sync --frozen --all-extras
+
+      # Unpinned on purpose: the weekly run is what notices a new release that breaks us.
+      - name: Install the latest stable library
+        env:
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          uv pip install --python .venv/bin/python --upgrade "$PACKAGE"
+          uv pip show --python .venv/bin/python "$PACKAGE"
+
+      # .venv/bin/python, not `uv run`: `uv run` would sync the environment back to the
+      # lock, and Ray copies a `uv run` driver's command into its workers.
+      - name: Run the real-library tests (no skips allowed)
+        env:
+          TEST_PATH: ${{ matrix.path }}
+          SELECT: ${{ matrix.select }}
+          DESELECT: ${{ matrix.deselect }}
+          RAY_USAGE_STATS_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          args=()
+          for name in $DESELECT; do args+=(--deselect "$TEST_PATH::$name[real]"); done
+          .venv/bin/python -m pytest -v -rsx -p no:cacheprovider "$TEST_PATH" -k "$SELECT" \
+            "${args[@]}" | tee "$RUNNER_TEMP/pytest.log"
+          if grep -qE '[0-9]+ (skipped|xfailed|xpassed)' "$RUNNER_TEMP/pytest.log"; then
+            echo "::error::every selected test must run; one was skipped or xfailed"
+            exit 1
+          fi

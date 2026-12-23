@@ -131,6 +131,9 @@ services:
     environment:
       NOVAFABRIC_HOME: /data/nova
       NOVAFABRIC_EVIDENCE_DIR: /data/capsules/evidence
+      # The store the dashboard serves. It is outside NOVAFABRIC_HOME, so without this
+      # `nova backup create` in this container writes a set with no capsules in it.
+      NOVAFABRIC_CAPSULE_DIR: /data/capsules
       # Everything nova writes outside its volumes defaulted to the read-only root (and to
       # /home/nova, which the image does not create): keep it on the data volume. TMPDIR
       # holds evidence bundles being verified (up to 1 GiB), too big for a RAM tmpfs.

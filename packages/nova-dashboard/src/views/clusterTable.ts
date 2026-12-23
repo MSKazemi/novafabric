@@ -10,6 +10,9 @@ import type { ClusterRow } from "./treemap.js";
 export type SortKey = "cluster_id" | "agent_count" | "inter_cluster_edges";
 export type SortDir = "asc" | "desc";
 
+/** Most table rows or treemap cells drawn at once: one DOM node each would freeze the page. */
+export const MAX_DRAWN_CLUSTERS = 500;
+
 /** Return a new array sorted by `key` in `dir`. Stable on ties (by cluster_id asc). */
 export function sortClusters(
   rows: ClusterRow[],

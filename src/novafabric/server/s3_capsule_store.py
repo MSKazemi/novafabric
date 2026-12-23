@@ -601,6 +601,9 @@ def build_s3_capsule_store(config: CapsuleStoreConfig, staging_dir: Path) -> S3C
     objects = NovaObjectStore(bucket=config.bucket, client_options=_CLIENT_OPTIONS)
     # The configured endpoint only: NOVA_S3_ENDPOINT_URL does not redirect a server.
     objects.endpoint_url = config.endpoint_url
+    # Likewise NOVA_S3_*_KEY: keys given to the client override the AWS chain for the
+    # life of the process, so renewed credentials would never be picked up.
+    objects.access_key = objects.secret_key = None
     objects._get_client()  # a missing boto3 says so, not "store unavailable"
     store = S3CapsuleStore(
         objects,

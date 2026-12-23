@@ -352,7 +352,8 @@ anything — if the library is installed, the hook fires:
 URL classification uses a **vendored registry** of known LLM provider hostnames
 (OpenAI, Anthropic, Cohere, Together, Mistral, Replicate, the Hugging Face
 Inference Providers router and Inference Endpoints, Google Gemini and Vertex AI,
-AWS Bedrock, and Ollama on `localhost:11434`). To cover private endpoints, supply
+AWS Bedrock, and Ollama on `localhost:11434`). Being listed is not a live validation: no
+vendor API has been live-validated ([replay support matrix](architecture/replay-modes.md#support-matrix)). To cover private endpoints, supply
 `~/.novafabric/url_registry.yaml`: it **replaces** the vendored registry rather than
 extending it, so copy in the provider entries you still need. Third-party plugins can also register hooks via the
 `novafabric.hooks` entry-point group.
@@ -563,9 +564,10 @@ gates are disabled; the bundle is still written.
 An Evidence Bundle is a signed, self-contained ZIP: a copy of the capsule, its
 lineage edges, the JSON schemas, **Ed25519**-signed in-toto DSSE attestations, and
 a `manifest.json` with a SHA-256 for every file plus the verification recipe
-([full list](architecture/sealing-and-verification.md#what-is-in-the-bundle)). Its defining property is that it is verifiable
-with **only `sha256sum` plus an ed25519 verifier — no NovaFabric runtime
-required**, so an auditor can check it offline, air-gapped, years later.
+([full list](architecture/sealing-and-verification.md#what-is-in-the-bundle)). An auditor can check it offline,
+air-gapped, years later: `sha256sum` plus an ed25519 verifier check the listed files' digests and
+the signatures with no NovaFabric runtime. That alone does not show that no file was added or the
+manifest edited; `nova verify bundle.zip` does.
 
 A capsule can only be exported if its secret scan ran and produced a
 `redaction-proof.json` (Step 5) — you cannot ship evidence that was never

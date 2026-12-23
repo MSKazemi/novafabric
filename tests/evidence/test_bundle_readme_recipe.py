@@ -100,3 +100,10 @@ def test_readme_step4_names_each_subject_source() -> None:
     assert "subject_hashes" in step4
     # The old, wrong universal claim is gone.
     assert "each statement's subject digest matches" not in VERIFIER_INSTRUCTIONS.replace("\n", " ")
+
+
+def test_readme_says_where_a_carried_file_is() -> None:
+    step4 = " ".join(VERIFIER_INSTRUCTIONS.split("  4.", 1)[1].split("  5.", 1)[0].split())
+    assert "Files the capsule's seal does not cover are not in the bundle" not in step4
+    for part in ("bundle_path", "derived/<path>", "derived/<run_id>/<path>"):
+        assert part in step4

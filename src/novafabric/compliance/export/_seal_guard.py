@@ -74,6 +74,7 @@ from novafabric.trust.novaseal.capsule_verify import (
     seal_predates_file_digests,
     uncovered_files,
 )
+from novafabric.trust.novaseal.removed_seal import CANNOT_TELL_SEALED
 
 from .models import CompletenessSummaryEntry
 from .provenance import CAPSULE_REF_FILES, EvidenceSource
@@ -85,15 +86,17 @@ if TYPE_CHECKING:
 class CapsuleSealInvalidError(ValueError):
     """A capsule carries a ``.seal`` that fails verification; refuse to export it."""
 
-    def __init__(self, capsule_dir: Path, reason: str = "seal_failed") -> None:
+    def __init__(self, capsule_dir: Path, reason: str = "seal_failed", detail: str = "") -> None:
         self.capsule_dir = capsule_dir
+        self.detail = detail
         #: A :data:`~novafabric.trust.novaseal.capsule_verify.SEAL_REASONS` code.
         self.reason = reason
-        problem = (
-            "the capsule's .seal was removed and no record explains it"
-            if reason == "seal_removed"
-            else "the capsule carries a .seal that failed seal verification"
-        )
+        if detail == CANNOT_TELL_SEALED:
+            problem = detail.rstrip(".")
+        elif reason == "seal_removed":
+            problem = "the capsule's .seal was removed and no record explains it"
+        else:
+            problem = "the capsule carries a .seal that failed seal verification"
         super().__init__(
             f"{capsule_dir}: {problem} "
             f"(reason: {reason}); refusing to export evidence from it — "
@@ -251,7 +254,7 @@ def seal_is_valid_or_refuse(
         raise CapsuleUnredactedError(capsule_dir)
     verdict = _verdict(capsule_dir, must_cover)
     if verdict.coverage == "invalid":
-        raise CapsuleSealInvalidError(capsule_dir, verdict.reason)
+        raise CapsuleSealInvalidError(capsule_dir, verdict.reason, verdict.detail)
     if require and verdict.coverage == "absent":
         raise CapsuleSealRequiredError(capsule_dir)
     return verdict.coverage == "bound"
@@ -510,5 +513,5 @@ def seal_for_log_claims(capsule_dir: Path) -> LogSealState:
     """
     verdict = _verdict(capsule_dir, CAPSULE_REF_FILES)
     if verdict.coverage == "invalid":
-        raise CapsuleSealInvalidError(capsule_dir, verdict.reason)
+        raise CapsuleSealInvalidError(capsule_dir, verdict.reason, verdict.detail)
     return verdict.coverage

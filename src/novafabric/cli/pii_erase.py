@@ -115,13 +115,13 @@ def erase_cmd(
             "(~/.novafabric/capsules/ when NOVAFABRIC_HOME is unset)."
         ),
     ),
-    retention_months: int = typer.Option(
-        6,
+    retention_months: Optional[int] = typer.Option(  # noqa: UP007
+        None,
         "--retention-months",
         min=0,
         help=(
             "Minimum Art.17(3)(b) retention window in months "
-            "(NOVA_AI_ACT_RETENTION_MONTHS). Default 6, the AI Act's log floor "
+            "Default: NOVA_AI_ACT_RETENTION_MONTHS, else 6, the AI Act's log floor "
             "(Art. 19(1) / Art. 26(6)). A provider may pass 120 to match the "
             "Art. 18(1) documentation period, which is not a log-retention duty."
         ),
@@ -195,7 +195,16 @@ def erase_cmd(
         err_console.print(f"[red]✗[/red] Failed to open DEK store: {exc}")
         raise typer.Exit(code=1) from exc
 
+    from novafabric.pii.erasure_queue import retention_months_from_env
     from novafabric.retention.holds import capsule_base_holds_root
+
+    if retention_months is None:
+        try:
+            retention_months = retention_months_from_env()
+        except ValueError as exc:
+            dek_store.close()
+            err_console.print(f"[red]✗[/red] {escape(str(exc))}")
+            raise typer.Exit(code=1) from exc
 
     try:
         result = dek_store.erase_subject(

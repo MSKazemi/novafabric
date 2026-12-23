@@ -130,3 +130,54 @@ def test_rail_content_is_left_out_and_a_secret_in_a_rail_name_is_redacted(
     assert b"CANARY" not in stored
     assert events_of(capsule)[0]["guardrail_name"].startswith("check ")
     assert {"guardrails.rail.input", "guardrails.rail.reason"} <= set(result.dropped_keys)
+
+
+def test_a_relay_target_name_is_redacted_before_it_is_bounded(tmp_path: Path) -> None:
+    """Cut first, a secret across the 256th character left a part no rule matches."""
+    key = "nemo_relay.start.data.target_name"
+    payload = export(
+        request_span(),
+        rail_span({"rail.stop": True, key: "x" * 240 + " " + SECRET}),
+        rail_span({"rail.stop": True, key: SECRET}, spanId="3" * 16),
+        rail_span({"rail.stop": True, key: "functions.delete_volume"}, spanId="4" * 16),
+    )
+
+    capsule, _ = capsule_of(payload, tmp_path)
+
+    text = (capsule / "guardrail_events.jsonl").read_text()
+    assert SECRET[:12] not in text
+    details = [json.loads(line)["details"] for line in text.splitlines()]
+    assert [d.get("target_name") for d in details] == [None, None, "functions.delete_volume"]
+    assert [d.get("target_name_withheld", False) for d in details] == [True, True, False]
+
+
+def test_a_long_name_is_redacted_before_it_is_cut(tmp_path: Path) -> None:
+    """The check's own name, its type, a tool's name and an agent's name."""
+    long_name = "x" * 240 + " " + SECRET
+    payload = export(
+        request_span(),
+        rail_span({"rail.stop": True, "rail.name": long_name, "rail.type": long_name}),
+        rail_span({"rail.stop": True, "rail.name": "y" * 300}, spanId="3" * 16),
+        {
+            **request_span(),
+            "spanId": "4" * 16,
+            "attributes": {
+                "gen_ai.operation.name": "execute_tool",
+                "gen_ai.tool.name": long_name,
+            },
+        },
+        {
+            **request_span(),
+            "spanId": "5" * 16,
+            "attributes": {"gen_ai.operation.name": "chat", "gen_ai.agent.name": long_name},
+        },
+    )
+
+    capsule, manifest = capsule_of(payload, tmp_path)
+
+    stored = b"".join(p.read_bytes() for p in capsule.rglob("*") if p.is_file())
+    assert SECRET[:12].encode() not in stored
+    first, plain = events_of(capsule)
+    assert first["guardrail_name"].startswith("x" * 240)
+    assert manifest["metadata"]["otlp.agent_name"].startswith("x" * 240)
+    assert plain["guardrail_name"] == "y" * 255 + "…"

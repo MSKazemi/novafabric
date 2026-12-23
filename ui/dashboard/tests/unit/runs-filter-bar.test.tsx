@@ -151,4 +151,26 @@ describe('FilterBar', () => {
     await user.click(screen.getByRole('radio', { name: 'tree' }));
     expect(onScopeChange).toHaveBeenCalledWith('tree');
   });
+
+  it('moves through the scope radios with arrow keys and one tab stop', async () => {
+    const user = userEvent.setup();
+    const onScopeChange = vi.fn();
+    render(
+      <FilterBar value="" onApply={() => {}} scope="node" onScopeChange={onScopeChange}
+        result={null} loading={false} error={null} suggest={suggest} />,
+    );
+    const node = screen.getByRole('radio', { name: 'node' });
+    expect(screen.getByRole('radiogroup', { name: 'Scope' })).toContainElement(node);
+    expect(screen.getAllByRole('radio').map(r => r.tabIndex)).toEqual([0, -1, -1]);
+
+    node.focus();
+    await user.keyboard('{ArrowRight}');
+    expect(onScopeChange).toHaveBeenLastCalledWith('root');
+    expect(screen.getByRole('radio', { name: 'root' })).toHaveFocus();
+
+    node.focus();
+    await user.keyboard('{ArrowUp}');
+    expect(onScopeChange).toHaveBeenLastCalledWith('tree');
+    expect(screen.getByRole('radio', { name: 'tree' })).toHaveFocus();
+  });
 });

@@ -41,7 +41,7 @@ Honesty rules (ADR-0021 §4, ADR-0009):
   so are content keys on a tool or agent span, which no record carries.
 - A NeMo Guardrails rail span or an OpenInference ``GUARDRAIL`` span that
   blocked, failed, or does not say it passed becomes a ``GuardrailEvaluated``
-  record in ``guardrail_events.jsonl`` (name, a rail's type and outcome only),
+  record in ``guardrail_events.jsonl`` (names, a rail's type and outcome only),
   and the run is ``partial`` (``guardrail_blocked``,
   ``guardrail_outcome_unknown``). Checks that report a pass, and action spans,
   are only counted.
@@ -103,6 +103,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
+from novafabric.capture.hooks._finish_reason import (
+    attach_provider_finish_reasons,
+    known_finish_reason,
+)
 from novafabric.capture.log_level import (
     LogLevelSource,
     from_otel_severity,
@@ -110,8 +114,10 @@ from novafabric.capture.log_level import (
     most_severe,
     resolve_log_level,
 )
+from novafabric.otel.content_bridge import redact_text
 from novafabric.otel.content_gate import (
     DIGESTS_RECORD_KEY,
+    MAX_NAME_CHARS,
     STATUS_MESSAGE_FIELD,
     WITHHELD_ERROR_MESSAGE,
     WITHHELD_RECORD_KEY,
@@ -140,6 +146,23 @@ from novafabric.otel.openinference import translate_attributes as translate_open
 if TYPE_CHECKING:
     from novafabric.capture.finalize import FinalizeResult
 
+#: GenAI semantic-convention version whose attribute names a model-call record
+#: uses, as for a natively captured one. Not the version the exporter used.
+SEMCONV_VERSION = "1.30.0"
+
+#: Required tool-record fields a span says nothing about, where the schema has a
+#: value for "not known" or "none declared". The other required ones
+#: (``transport``, ``mutates``, ``arguments``, ``result``) have no such value, so
+#: they stay absent: any value would be a claim about the run.
+_TOOL_NOT_REPORTED: dict[str, Any] = {
+    "tool_version": "unknown",
+    "tool_provider": "unknown",
+    "mutation_class": "unknown",
+    "agent_call_id": None,
+    "arguments_schema_ref": None,
+    "result_schema_ref": None,
+}
+
 #: capture-level label recorded on every ingested capsule (ADR-0021 §4).
 CAPTURE_LEVEL = "ingested-otlp"
 
@@ -160,6 +183,9 @@ MAX_SPLIT_TRACES = 32
 #: Deepest attribute value accepted. Semantic conventions nest a few levels; the
 #: bound keeps a hostile value from exhausting the interpreter's stack.
 MAX_VALUE_DEPTH = 32
+
+#: A trace or span id as OTLP/JSON writes it.
+_HEX_ID = re.compile(r"[0-9a-fA-F]+")
 
 #: Attributes that are measurements: recorded as usage only if they are counts.
 _USAGE_KEYS = ("gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens")
@@ -185,7 +211,7 @@ def _is_text_list(value: Any) -> bool:
     return isinstance(value, list) and all(isinstance(item, str) for item in value)
 
 
-#: Model-call fields the record schema types, apart from usage and content. An
+#: Record fields the record schemas type, apart from usage and content. An
 #: attribute of another type is not written under the field's name.
 _FIELD_TYPES: dict[str, Callable[[Any], bool]] = {
     "gen_ai.system": _is_name,
@@ -202,6 +228,11 @@ _FIELD_TYPES: dict[str, Callable[[Any], bool]] = {
     "gen_ai.request.presence_penalty": _is_number,
     "gen_ai.request.seed": _is_integer,
     "gen_ai.request.stop_sequences": _is_text_list,
+    "gen_ai.request.choice.count": _is_integer,
+    "gen_ai.tool.name": _is_text,
+    "gen_ai.tool.call.id": _is_text,
+    "gen_ai.tool.description": _is_text,
+    "gen_ai.tool.type": _is_text,
 }
 
 
@@ -310,6 +341,11 @@ _RAIL_TYPE_KEY = "rail.type"
 _TOOLKIT_METADATA_KEY = "nat.metadata"
 _RELAY_ALLOWED_KEYS = ("nemo_relay.end.output.allowed", "nemo_relay.end.data.allowed")
 _RELAY_REJECTED_KEYS = ("nemo_relay.end.output.rejected", "nemo_relay.end.data.rejected")
+#: The tool (or model) a Relay guardrail checked. The span is named after the
+#: guardrail, and Relay exports no span and no call id for a refused call.
+_RELAY_TARGET_KEY = "nemo_relay.start.data.target_name"
+#: A tool or model name. A redaction marker, a space or free text does not fit.
+_NAME_SHAPE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:/@+-]*")
 
 # ── outcome ──────────────────────────────────────────────────────────────────
 
@@ -454,6 +490,26 @@ def _iso(nanos: int) -> str | None:
     return None if dt is None else dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
+def _span_time(value: Any) -> tuple[int, bool]:
+    """A span's ``*TimeUnixNano`` as ``(nanos, malformed)``.
+
+    Absent, ``null`` and 0 (the protobuf default) are unset. Anything else that is
+    not a time a date can hold is malformed: it gives no time, and is reported.
+    """
+    if value is None:
+        return 0, False
+    # type(), not isinstance: True would read as one nanosecond after 1970.
+    if type(value) is str and len(value) <= 20 and value.isascii() and value.isdigit():
+        nanos = int(value)
+    elif type(value) is int or (type(value) is float and value.is_integer()):
+        nanos = int(value)
+    else:
+        return 0, True
+    if nanos == 0:
+        return 0, False
+    return (0, True) if utc_from_nanos(nanos) is None else (nanos, False)
+
+
 def _status_recognised(status: Any) -> bool:
     """True when *status* is absent, unset or carries a code OTLP defines."""
     if status is None:
@@ -473,7 +529,9 @@ def _is_error(status: Any) -> bool:
     return status.get("code") in (2, "2", "STATUS_CODE_ERROR")
 
 
-def _unknown_outcome(status: Any, start: int, end: int, declared: Any) -> list[str]:
+def _unknown_outcome(
+    status: Any, start: int, end: int, declared: Any, *, end_malformed: bool
+) -> list[str]:
     """Reason codes for why a span does not say how its operation ended.
 
     *declared* is the span's :data:`OUTCOME_ATTR` value, if any. It can only
@@ -484,7 +542,9 @@ def _unknown_outcome(status: Any, start: int, end: int, declared: Any) -> list[s
         reasons.append("span_partial")
     if not _status_recognised(status) or declared not in (None, "partial", "success"):
         reasons.append("span_status_unrecognised")
-    if utc_from_nanos(end) is None:
+    if end_malformed:
+        reasons.append("span_end_invalid")
+    elif utc_from_nanos(end) is None:
         reasons.append("span_end_missing")
     elif end < start:
         reasons.append("span_end_before_start")
@@ -565,6 +625,7 @@ def parse_otlp_json(payload: Any) -> list[dict[str, Any]]:
     Pure function. Each returned dict has ``name``, ``trace_id``, ``span_id``,
     ``parent_span_id``, ``start_unix_nano``, ``end_unix_nano``, ``flags``,
     ``error`` (status ``ERROR`` or an ``error.type`` attribute), ``status_error``,
+    ``start_malformed`` (see :func:`_span_time`),
     ``unknown`` (reason codes, see :func:`_unknown_outcome`), ``status_message``,
     a decoded ``attributes`` mapping and ``events`` (the
     severity-bearing view of the span's events, see :func:`_parse_events`).
@@ -591,8 +652,8 @@ def parse_otlp_json(payload: Any) -> list[dict[str, Any]]:
                     raise OTLPIngestError("each span must be an object")
                 status = raw.get("status")
                 attributes = _decode_attributes(raw.get("attributes"))
-                start = _to_nanos(raw.get("startTimeUnixNano"))
-                end = _to_nanos(raw.get("endTimeUnixNano"))
+                start, start_malformed = _span_time(raw.get("startTimeUnixNano"))
+                end, end_malformed = _span_time(raw.get("endTimeUnixNano"))
                 status_error = _is_error(status)
                 spans.append({
                     "name": _span_text(raw.get("name")),
@@ -601,12 +662,15 @@ def parse_otlp_json(payload: Any) -> list[dict[str, Any]]:
                     "parent_span_id": _span_text(raw.get("parentSpanId")) or None,
                     "start_unix_nano": start,
                     "end_unix_nano": end,
+                    # Says nothing about the outcome, so not part of ``unknown``.
+                    "start_malformed": start_malformed,
                     "flags": _to_nanos(raw.get("flags")),
                     # OTel sets error.type on an operation that ended in an error.
                     "error": status_error or bool(attributes.get("error.type")),
                     "status_error": status_error,
                     "unknown": _unknown_outcome(
-                        status, start, end, attributes.get(OUTCOME_ATTR)
+                        status, start, end, attributes.get(OUTCOME_ATTR),
+                        end_malformed=end_malformed,
                     ),
                     "status_message": (
                         _span_text(status.get("message")) if isinstance(status, dict) else ""
@@ -733,11 +797,11 @@ def _guardrail_record(
 ) -> dict[str, Any]:
     """The guardrail record of a check's span, without the capsule's own ids.
 
-    Only the check's name and a rail's type are copied: its decisions, reason
-    and input can hold request text. The schema has no "unknown" outcome, so
-    ``error`` also stands for a check nobody reported on. Such a record says so
-    in ``details``, so that it does not read as a check that failed: the check
-    may have passed.
+    Only names and a rail's type are copied (the check's, and the name of what a
+    Relay guardrail checked): decisions, reason and input can hold request text.
+    The schema has no "unknown" outcome, so ``error`` also stands for a check
+    nobody reported on. Such a record says so in ``details``, so that it does not
+    read as a check that failed: the check may have passed.
     """
     name = attrs.get(_RAIL_NAME_KEY)
     category = attrs.get(_RAIL_TYPE_KEY)
@@ -747,12 +811,21 @@ def _guardrail_record(
     # The toolkit writes the class name of what a rail raised as its status.
     raised = isinstance(status, str) and status not in ("", "ok", "blocked")
     unreported = outcome == "error" and not span["error"] and not raised
+    details: dict[str, Any] = {"reason": "no_verdict_reported"} if unreported else {}
+    target = attrs.get(_RELAY_TARGET_KEY)
+    if isinstance(target, str) and target:
+        # Never cut before redacting: part of a secret matches no rule.
+        safe = redact_text(target)
+        if len(safe) <= MAX_NAME_CHARS and _NAME_SHAPE.fullmatch(safe):
+            details["target_name"] = safe
+        else:
+            details["target_name_withheld"] = True
     return {
         "timestamp_utc": _iso(span["start_unix_nano"]),
         "guardrail_name": bound_name(name if isinstance(name, str) and name else span["name"]),
         "category": bound_name(category) if isinstance(category, str) else None,
         "outcome": outcome,
-        "details": {"reason": "no_verdict_reported"} if unreported else None,
+        "details": details or None,
     }
 
 
@@ -801,6 +874,8 @@ class _TraceCheck:
         if span["error"]:
             self.reasons.add("span_error")
         self.reasons.update(span["unknown"])
+        if span["start_malformed"]:
+            self.reasons.add("span_start_invalid")
         if _classify(attrs) != "tool" and any(
             key.startswith(_UNMAPPED_TOOL_CALL_PREFIXES) for key in attrs
         ):
@@ -1120,8 +1195,27 @@ def ingest_otlp_json(
     *digest_key* that is not 32 bytes.
     """
     mode = resolve_content_mode(content)
-    spans = parse_otlp_json(payload)  # a malformed payload fails before the key is read
+    # a malformed payload fails before the key is read
+    spans = _fold_ids(parse_otlp_json(payload))
     return _map_spans(spans, mode, resolve_digester(digest_key))
+
+
+def _fold_ids(spans: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*spans* with hex trace and span ids in lower case, for comparing them.
+
+    OTLP/JSON writes an id's bytes as hex, so ``AB`` and ``ab`` are one id.
+    Compared as sent, one trace split in two, a parent looked missing and a
+    repeated span went unreported. Ingest only compares ids and stores none;
+    :func:`parse_otlp_json` keeps them as sent for readers that record them.
+    """
+
+    def fold(value: str | None) -> str | None:
+        return value.lower() if value and _HEX_ID.fullmatch(value) else value
+
+    return [
+        {**span, **{key: fold(span[key]) for key in ("trace_id", "span_id", "parent_span_id")}}
+        for span in spans
+    ]
 
 
 def split_traces_enabled() -> bool:
@@ -1147,7 +1241,7 @@ def ingest_otlp_json_by_trace(
     single result covers all of it and names ``multiple_traces``.
     """
     mode = resolve_content_mode(content)
-    spans = parse_otlp_json(payload)
+    spans = _fold_ids(parse_otlp_json(payload))
     digester = resolve_digester(digest_key)
     groups: dict[str, list[dict[str, Any]]] = {}
     for span in spans:
@@ -1156,6 +1250,29 @@ def ingest_otlp_json_by_trace(
     if sum(1 for trace_id in groups if trace_id) > MAX_SPLIT_TRACES:
         return [_map_spans(spans, mode, digester)]
     return [_map_spans(group, mode, digester) for group in groups.values()]
+
+
+def _keep_finish_reasons(
+    event: dict[str, Any],
+    unmapped: dict[str, Any],
+    content: _EventContent,
+    result: GenAIIngestResult,
+) -> None:
+    """Store finish reasons in the schema's enum, beside what was sent.
+
+    A list holding a reason with no known enum value is not written as the field:
+    it is carried like a mistyped value, so nothing is invented or lost.
+    """
+    key = "gen_ai.response.finish_reasons"
+    if key not in event:
+        return
+    sent: list[str] = event[key]
+    known = [value for value in map(known_finish_reason, sent) if value is not None]
+    if len(known) != len(sent):
+        _carry(key, event.pop(key), unmapped, content, result)
+        return
+    event[key] = known
+    attach_provider_finish_reasons(event, sent, known)
 
 
 def _map_spans(
@@ -1186,7 +1303,7 @@ def _map_spans(
             result.guardrail_events.append(_guardrail_record(span, attrs, outcome))
             # Recorded here, unless the span is also a model or tool call.
             if not genai or _classify(attrs) == "unclassified":
-                copied = {_RAIL_STOP_KEY, _RAIL_NAME_KEY, _RAIL_TYPE_KEY}
+                copied = {_RAIL_STOP_KEY, _RAIL_NAME_KEY, _RAIL_TYPE_KEY, _RELAY_TARGET_KEY}
                 for key in span["attributes"].keys() - copied:
                     result.dropped_keys.append(key)
                 continue
@@ -1263,16 +1380,20 @@ def _map_spans(
         for key in sorted(_FIELD_TYPES.keys() & event.keys()):
             if not _FIELD_TYPES[key](event[key]):
                 _carry(key, event.pop(key), unmapped, gate, result)
+        _keep_finish_reasons(event, unmapped, gate, result)
         if unmapped:
             event["otlp.unmapped"] = unmapped
         gate.attach(event)
+        event["schema_version"] = CAPSULE_SCHEMA_VERSION
 
         if kind == "tool":
+            event.update(_TOOL_NOT_REPORTED)
             # A span need not have a name; the schema's tool_name may not be empty.
             event["tool_name"] = bound_name(tool_name) or "unknown"
             result.tool_calls.append(event)
         else:
             event.setdefault("gen_ai.operation.name", "chat")
+            event["semconv_version"] = SEMCONV_VERSION
             result.model_calls.append(event)
 
     # Appended per span and made unique once: a search per key was quadratic.
@@ -1425,7 +1546,8 @@ def write_ingest_capsule_finalized(
     starts = sorted(e["started_at"] for e in events if "started_at" in e)
     ends = sorted(e["finished_at"] for e in events if "finished_at" in e)
     now = _now()
-    created_at = starts[0] if starts else now
+    # With no start, the earliest end: the ingest time would follow the finish.
+    created_at = starts[0] if starts else ends[0] if ends else now
     finished_at = ends[-1] if ends else created_at
     duration_ms = 0
     start_dt, end_dt = _parse_iso(created_at), _parse_iso(finished_at)
@@ -1434,10 +1556,17 @@ def write_ingest_capsule_finalized(
 
     writer = CapsuleWriter(run_id, base_dir)
     writer.open()
+    # The one span of this capsule's trace, so every record's parent. The
+    # exporter's own span ids and parent links are not kept.
+    root_span_id = new_span_id()
     for record in result.model_calls:
-        writer.append_model_call({"model_call_id": new_ulid(), **record})
+        writer.append_model_call(
+            {"model_call_id": new_ulid(), "parent_span_id": root_span_id, **record}
+        )
     for record in result.tool_calls:
-        writer.append_tool_call({"tool_call_id": new_ulid(), **record})
+        writer.append_tool_call(
+            {"tool_call_id": new_ulid(), "parent_span_id": root_span_id, **record}
+        )
     for record in result.guardrail_events:
         rail = GuardrailEvent(
             run_id=run_id,
@@ -1458,7 +1587,6 @@ def write_ingest_capsule_finalized(
     if not reasons and any(e.get("status", "success") != "success" for e in events):
         reasons = ["call_not_successful"]  # a result built by hand, not by ingest
 
-    root_span_id = new_span_id()
     writer.append_trace_span({
         "span_id": root_span_id,
         "parent_span_id": None,
