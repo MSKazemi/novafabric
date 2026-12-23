@@ -15,6 +15,9 @@ module is the policy that every caller outside tests must go through:
   closed).
 * **WORM** — an unexpired lock refuses that run; a configured ``worm.db`` that
   cannot be read refuses every run with ``worm_state_unavailable`` (fail closed).
+* **Retention policies** — as for ``DELETE /v0/capsules``, any registry's
+  ``deletion_mode: prohibited`` or unreadable policy refuses, and so does an
+  unexpired ``retention_days`` window while the capsule is on disk.
 * **Sealed-capsule immutability** — this code never writes to or removes anything
   inside a capsule directory. A run whose capsule is NovaSeal-sealed (any
   ``.seal`` entry — a file or symlink counts too, fail closed) is additionally
@@ -33,6 +36,7 @@ Scope: the **index only**. It does not delete capsules (use the governed
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -44,8 +48,7 @@ from novafabric.metadata_store.interface import MetadataStore
 from novafabric.server.capsule_delete import (
     DeleteBlockedError,
     active_hold_ids,
-    sealed_capsule,
-    worm_locked_until,
+    check_deletable,
 )
 
 logger = logging.getLogger(__name__)
@@ -53,16 +56,12 @@ logger = logging.getLogger(__name__)
 #: Hard ceiling per request (matches ``server.bulk.max_items``'s ceiling, ADR-0206 D3).
 MAX_RUNS_PER_REQUEST = 1000
 
-#: Subdirectory a NovaSeal seal lives in (``capsule/_manifest_write.SEAL_DIR_NAME``).
-SEAL_DIR_NAME = ".seal"
-
-
 @dataclass(frozen=True)
 class RunRefusal:
     """Why one run (or, for a hold, every run) cannot be deleted."""
 
     run_id: str
-    code: str  # legal_hold_active | worm_hold | worm_state_unavailable | sealed_capsule
+    code: str  # a DeleteBlockedError code (server.capsule_delete)
     details: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -134,15 +133,16 @@ def check_runs_deletable(
             )
             continue  # a hold is decisive; no need to also report the lesser reasons
         try:
-            locked = worm_locked_until(capsule_dir, name)
-        except DeleteBlockedError as exc:  # unreadable WORM state: fail closed
+            check_deletable(
+                capsule_dir,
+                name,
+                allow_sealed=allow_sealed,
+                # With the capsule gone its age is unknowable and nothing is kept by
+                # the row: a window would block the cleanup for ever.
+                retention_window=os.path.lexists(capsule_dir / name),
+            )
+        except DeleteBlockedError as exc:
             refusals.append(RunRefusal(name, exc.code, dict(exc.details)))
-            continue
-        if locked is not None:
-            refusals.append(RunRefusal(name, "worm_hold", {"locked_until": locked.isoformat()}))
-            continue
-        if not allow_sealed and sealed_capsule(capsule_dir, name):
-            refusals.append(RunRefusal(name, "sealed_capsule", {"seal_dir": SEAL_DIR_NAME}))
     return refusals
 
 
@@ -157,13 +157,14 @@ def delete_runs(
     dry_run: bool = False,
     audit_log: AuditLog | None = None,
 ) -> DeleteRunsReport:
-    """Delete one or many runs from the metadata index under hold/WORM/seal policy.
+    """Delete runs from the metadata index under hold/WORM/retention/seal policy.
 
     Raises:
         ValueError: empty request, a non-UUID id, or more than
             :data:`MAX_RUNS_PER_REQUEST` runs (nothing is touched).
-        RunDeleteRefusedError: any run is held, WORM-locked or (by default)
-            sealed — **nothing** is deleted and a refusal audit entry is written.
+        RunDeleteRefusedError: any run is held, WORM-locked, kept by a retention
+            policy or (by default) sealed — **nothing** is deleted and a refusal
+            audit entry is written.
         NotImplementedError: the store does not implement ``delete_run``.
 
     The index rows go in one tenant context, so on Postgres a multi-run request is

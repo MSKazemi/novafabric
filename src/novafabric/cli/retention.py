@@ -653,6 +653,11 @@ def apply_cmd(
     configured (NOVAFABRIC_METADATA_BACKEND=postgres). That store is not cleared,
     so the erasure is incomplete; the records name it under `not_erased`.
 
+    A purge is also refused by what refuses `DELETE /v0/capsules/{run_id}` in any
+    registry: a WORM lock, deletion_mode=prohibited, an unexpired retention_days
+    window or an unreadable policy or worm.db. It runs through the same delete
+    steps: the capsule is moved aside, then erased.
+
     A purge also removes the run's search, lineage, metadata and query-cache
     rows, then VACUUMs those SQLite databases once. That takes time and free disk
     in proportion to their size; a database in use is reported on stderr.
@@ -739,6 +744,15 @@ def apply_cmd(
         if dek_store is not None:
             dek_store.close()
 
+    from novafabric.server.capsule_delete import unfinished_tombstones
+
+    # The sweep cannot see these, so say that they were not erased.
+    for tomb in unfinished_tombstones(resolved_dir):
+        typer.echo(
+            f"Warning: a delete did not finish; the capsule is still at {tomb}. "
+            "Finish it with `nova capsule delete <id> --registry <name>`.",
+            err=True,
+        )
     for failure in executor.scrub_failures:
         typer.echo(
             f"Warning: purged, but deleted text may remain in {failure}. "

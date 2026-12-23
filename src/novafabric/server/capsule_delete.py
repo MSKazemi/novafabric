@@ -24,8 +24,8 @@ run this pipeline per item, so their semantics cannot drift (serve's
    the manifest's ``created_at``: every delete applies the longest window of any
    registry (``retention_window_active``; an unreadable age counts as 0; ``nova
    capsule delete`` uses the smaller of that age and ``--age-days``).
-   ``nova retention apply -r <r>`` reads
-   only its own registry's policies: a sweep is per registry by design;
+   ``nova retention apply -r <r>`` takes its bindings from its own registry and,
+   for a purge, applies every registry's window too;
 6. sealed-capsule refusal — a NovaSeal-sealed capsule (any ``.seal`` entry:
    a directory, or — fail closed — a file, a symlink or an unstattable entry)
    refuses with ``sealed_capsule`` unless ``NOVAFABRIC_ALLOW_SEALED_DELETE=1``
@@ -604,6 +604,26 @@ def interrupted_delete_restored(
         _unfinished_marker(tomb).unlink(missing_ok=True)
     finally:
         os.close(fd)
+
+
+def unfinished_tombstones(capsule_dir: Path) -> list[Path]:
+    """Capsules a killed delete left aside: marker present, no process holding it."""
+    try:
+        entries = sorted((capsule_dir.parent / TOMBSTONE_DIRNAME).iterdir())
+    except OSError:
+        return []
+    found: list[Path] = []
+    for entry in entries:
+        if not entry.is_dir():
+            continue
+        try:
+            fd, locked = _lock_marker(_unfinished_marker(entry))
+        except OSError:  # no marker: that delete finished
+            continue
+        os.close(fd)
+        if locked:
+            found.append(entry)
+    return found
 
 
 def unfinished_delete_run_ids(audit_path: Path | None = None) -> set[str] | None:

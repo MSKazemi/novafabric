@@ -253,16 +253,16 @@ def test_per_item_failure_is_recorded_and_sweep_continues(
     plan = plan_sweep([a, b], [_binding()], HoldContext(), now=NOW)
     executor, audit = _executor(tmp_path)
 
-    import novafabric.retention.actions as actions_mod
+    from novafabric.server import capsule_delete
 
-    real_rmtree = actions_mod.shutil.rmtree
+    real_rmtree = capsule_delete.shutil.rmtree
 
     def flaky_rmtree(path: object, *args: object, **kwargs: object) -> None:
         if "cap-a" in str(path):
             raise OSError("disk on fire")
         real_rmtree(path)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(actions_mod.shutil, "rmtree", flaky_rmtree)
+    monkeypatch.setattr(capsule_delete.shutil, "rmtree", flaky_rmtree)
 
     records = executor.execute(plan, dry_run=False)
 
