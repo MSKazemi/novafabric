@@ -7,7 +7,8 @@ attests, each ``complete`` / ``partial`` / ``missing`` with facts or a machine-r
 * registry posture — the ``retention-policy.yaml`` window/deletion mode and the legal-hold state;
 * per bundle — the WORM lock (S3 Object Lock / Azure immutable / GCS Bucket Lock receipt, or the
   local dev/test adapter, which is reported as ``partial`` because it is not true WORM), the
-  RFC 3161 trusted timestamp **as actually recorded in that bundle** (reported when present,
+  RFC 3161 trusted timestamp **as actually recorded in that bundle** (``complete`` only when the
+  token verifies over the bundle's ``attestations/run.intoto.json``, without a TSA anchor;
   ``missing``-with-reason only when one genuinely was not obtained — ADR-0159 correction of
   2026-07-20), and the hash-chained audit trail entries for the run.
 
@@ -50,8 +51,9 @@ REGIME_TEXT: dict[Regime, str] = {
 }
 
 TSR_VERIFY_HINT = (
-    "presence and manifest-digest binding checked; verify the TSA signature with "
-    "`openssl ts -verify` (see the bundle README)"
+    "token signature and messageImprint over attestations/run.intoto.json checked; the TSA's "
+    "identity is not (no trust anchor: use `openssl ts -verify`, see the bundle README), and "
+    "neither are the bundle's signatures or contents"
 )
 LOCAL_WORM_REASON = "local SQLite WORM adapter is dev/test only — not true WORM (ADR-0031)"
 
@@ -110,6 +112,8 @@ class TimestampFacts(BaseModel):
     tsr_sha256: str | None = None
     pki_status: int | None = None
     pki_error: str | None = None
+    token_verified: bool = False  # check_timestamp over attestations/run.intoto.json
+    token_check: str | None = None  # what that check established, or why it could not run
 
 
 class AuditFacts(BaseModel):
@@ -275,7 +279,7 @@ def timestamp_row(bundle: str, ts: TimestampFacts) -> RetentionRow:
         "tsa_url": ts.tsa_url or "",
         "tsr_sha256": ts.tsr_sha256 or "",
         "pki_status": "" if ts.pki_status is None else str(ts.pki_status),
-        "verification": TSR_VERIFY_HINT,
+        "token_check": ts.token_check or "not run",
     }
     reason_p: str | None = None
     if _digest(ts.manifest_tsr_sha256) != _digest(ts.tsr_sha256):
@@ -284,6 +288,13 @@ def timestamp_row(bundle: str, ts: TimestampFacts) -> RetentionRow:
         reason_p = f"TimeStampResp could not be parsed: {ts.pki_error}"
     elif ts.pki_status not in _PKI_GRANTED:
         reason_p = f"TSA did not grant a timestamp (PKIStatus={ts.pki_status})"
+    elif not ts.token_verified:
+        reason_p = (
+            "token not verified over attestations/run.intoto.json: "
+            f"{ts.token_check or 'not checked'}"
+        )
+    else:
+        facts["verification"] = TSR_VERIFY_HINT
     status: RetentionStatus = "complete" if reason_p is None else "partial"
     return _row(element, status, facts=facts, refs=[ref], reason=reason_p)
 

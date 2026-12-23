@@ -13,13 +13,17 @@ from pathlib import Path
 
 import pytest
 from _help_assert import assert_flag_in_help, strip_ansi
+from seal._tsa_pki import TokenSpec, make_tsa_cert, make_tsr
+from seal._x509_pki import make_cert
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
 from novafabric.storage._local_worm import LocalWormAdapter
 
 runner = CliRunner()
-TSR = bytes([0x30, 0x05, 0x30, 0x03, 0x02, 0x01, 0x00])
+ENVELOPE = b'{"payload":"x"}'
+_TSA = make_tsa_cert(make_cert("test-root", issuer=None, ca=True))
+TSR = make_tsr(_TSA, TokenSpec(digest=hashlib.sha256(ENVELOPE).digest()))
 
 
 def _bundle(tmp_path: Path, *, tsr: bool) -> Path:
@@ -34,6 +38,7 @@ def _bundle(tmp_path: Path, *, tsr: bool) -> Path:
     with zipfile.ZipFile(path, "w") as zf:
         zf.writestr("manifest.json", json.dumps(manifest))
         if tsr:
+            zf.writestr("attestations/run.intoto.json", ENVELOPE)
             zf.writestr("manifest.dsse.tsr", TSR)
     return path
 

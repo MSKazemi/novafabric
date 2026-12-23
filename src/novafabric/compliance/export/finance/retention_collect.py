@@ -46,6 +46,9 @@ _TSR = "manifest.dsse.tsr"
 #: Upper bounds on the bundle members read into memory (a manifest or TSR is KiB in practice).
 _MANIFEST_MAX_BYTES = 16 * 1024 * 1024
 _TSR_MAX_BYTES = 1024 * 1024
+#: What ``nova export-evidence --timestamp`` stamps (ADR-0030).
+_ENVELOPE = "attestations/run.intoto.json"
+_ENVELOPE_MAX_BYTES = 64 * 1024 * 1024
 #: ``locked_until`` reported for a local WORM row that carries a legal hold
 #: (``LocalWormAdapter.lock`` writes it to ``hold_ids``): a hold has no expiry.
 HELD_INDEFINITELY = datetime.max.replace(tzinfo=timezone.utc)
@@ -331,6 +334,20 @@ def _read_member(zf: zipfile.ZipFile, name: str, limit: int) -> bytes:
     return data
 
 
+def _check_token(zf: zipfile.ZipFile, tsr: bytes) -> tuple[bool, str]:
+    """``(verified, what was established)`` for ``tsr`` against the envelope it should cover."""
+    from novafabric.trust.novaseal.timestamp import check_timestamp  # noqa: PLC0415
+
+    if _ENVELOPE not in zf.namelist():
+        return False, f"{_ENVELOPE} is absent from the bundle"
+    envelope = _read_member(zf, _ENVELOPE, _ENVELOPE_MAX_BYTES)
+    try:
+        check = check_timestamp(tsr, envelope)
+    except Exception as exc:  # noqa: BLE001 — a hostile token is reported, never raised
+        return False, f"token could not be checked: {type(exc).__name__}"
+    return check.ok, check.reason
+
+
 def _tsr_facts(zf: zipfile.ZipFile, manifest: dict[str, Any]) -> TimestampFacts:
     from novafabric.trust._rfc3161 import TimestampError, _parse_pki_status
 
@@ -349,12 +366,15 @@ def _tsr_facts(zf: zipfile.ZipFile, manifest: dict[str, Any]) -> TimestampFacts:
         pki_status = _parse_pki_status(tsr)
     except TimestampError as exc:
         pki_error = str(exc)
+    verified, token_check = _check_token(zf, tsr)
     return TimestampFacts(
         **base,
         tsr_present=True,
         tsr_sha256="sha256:" + hashlib.sha256(tsr).hexdigest(),
         pki_status=pki_status,
         pki_error=pki_error,
+        token_verified=verified,
+        token_check=token_check,
     )
 
 

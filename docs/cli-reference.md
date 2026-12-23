@@ -6299,11 +6299,14 @@ mode, the legal-hold state from the shared hold store (`nova hold` / `/api/holds
 from the adapter's `lock()` reads as held with no expiry and lists its hold ids — or an S3 / Azure / GCS
 `WormReceipt` supplied via `--worm-receipts`), the **RFC 3161 trusted timestamp as
 actually recorded in each bundle** by `nova export-evidence --timestamp` (reported
-`complete` when the TSR is present and bound to the manifest digest; `missing`
-with the reason only when none was obtained), and the hash-chained audit-log
+`complete` only when the token is granted, matches the manifest's recorded digest,
+and its signature and `messageImprint` verify over the bundle's
+`attestations/run.intoto.json`; `partial` with the reason otherwise; `missing`
+only when none was obtained), and the hash-chained audit-log
 entries for the run. **It attests posture, never compliance, and makes nothing
-immutable.** The TSR's TSA signature is not re-verified here — use
-`openssl ts -verify` as the bundle README describes.
+immutable.** The timestamp check uses no TSA trust anchor, so it does not say who
+the TSA is (use `openssl ts -verify` as the bundle README describes), and it does
+not check the bundle's signatures or contents.
 
 ```bash
 nova export-retention --bundle evidence.zip --registry prod

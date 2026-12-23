@@ -22,6 +22,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from seal._tsa_pki import TokenSpec, make_tsa_cert, make_tsr
+from seal._x509_pki import make_cert
 
 from novafabric.audit import AuditEventType, AuditLog
 from novafabric.compliance.export.finance import retention_collect as rc
@@ -47,6 +49,16 @@ NOW = datetime(2026, 9, 1, tzinfo=UTC)
 TSR_GRANTED = bytes([0x30, 0x05, 0x30, 0x03, 0x02, 0x01, 0x00])
 TSR_REJECTED = bytes([0x30, 0x05, 0x30, 0x03, 0x02, 0x01, 0x02])
 TSR_GARBAGE = bytes([0x04, 0x00])
+ENVELOPE = b'{"payload":"x"}'
+_TSA = make_tsa_cert(make_cert("test-root", issuer=None, ca=True))
+
+
+def _tsr_over(data: bytes) -> bytes:
+    """A really signed token whose imprint is SHA-256 of ``data``."""
+    return make_tsr(_TSA, TokenSpec(digest=hashlib.sha256(data).digest()))
+
+
+TSR_VALID = _tsr_over(ENVELOPE)
 
 
 def _bundle(
@@ -68,7 +80,7 @@ def _bundle(
     path = tmp_path / name
     with zipfile.ZipFile(path, "w") as zf:
         zf.writestr("manifest.json", json.dumps(manifest))
-        zf.writestr("attestations/run.intoto.json", b'{"payload":"x"}')
+        zf.writestr("attestations/run.intoto.json", ENVELOPE)
         if tsr is not None:
             zf.writestr("manifest.dsse.tsr", tsr)
     return path
@@ -80,12 +92,13 @@ def _bundle(
 
 
 def test_timestamp_present_is_complete(tmp_path: Path) -> None:
-    _, run_id, ts = rc.read_bundle(_bundle(tmp_path, tsr=TSR_GRANTED))
+    _, run_id, ts = rc.read_bundle(_bundle(tmp_path, tsr=TSR_VALID))
     row = timestamp_row("b.zip", ts)
     assert run_id == "run-1"
     assert row.status == "complete" and row.reason is None
     assert row.facts["tsa_url"] == "https://tsa.example"
     assert row.facts["pki_status"] == "0"
+    assert "messageImprint" in row.facts["verification"]
     assert row.source_refs == ["b.zip!manifest.dsse.tsr"]
 
 
@@ -124,12 +137,38 @@ def test_timestamp_defects_are_partial(
     assert row.status == "partial" and needle in (row.reason or "")
 
 
+def test_timestamp_over_other_data_is_partial(tmp_path: Path) -> None:
+    """The manifest naming the token's digest says nothing about what the token timestamps."""
+    other = _tsr_over(b"some other data")
+    row = timestamp_row("b.zip", rc.read_bundle(_bundle(tmp_path, tsr=other))[2])
+    assert row.status == "partial" and "messageImprint" in (row.reason or "")
+    assert "verification" not in row.facts
+
+
+def test_timestamp_without_a_token_is_partial(tmp_path: Path) -> None:
+    row = timestamp_row("b.zip", rc.read_bundle(_bundle(tmp_path, tsr=TSR_GRANTED))[2])
+    assert row.status == "partial" and "no TimeStampToken" in (row.reason or "")
+
+
+def test_timestamp_without_envelope_is_partial(tmp_path: Path) -> None:
+    path = tmp_path / "noenv.zip"
+    digest = "sha256:" + hashlib.sha256(TSR_VALID).hexdigest()
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr(
+            "manifest.json",
+            json.dumps({"subject": {"run_id": "r"}, "manifest_dsse_tsr_sha256": digest}),
+        )
+        zf.writestr("manifest.dsse.tsr", TSR_VALID)
+    row = timestamp_row("noenv.zip", rc.read_bundle(path)[2])
+    assert row.status == "partial" and "is absent" in (row.reason or "")
+
+
 def test_reads_what_export_evidence_writes(tmp_path: Path, monkeypatch) -> None:
     """Round-trip through the shipped ADR-0030 bundle post-processor (TSA call stubbed)."""
     from novafabric.cli import export_evidence
 
     path = _bundle(tmp_path)
-    monkeypatch.setattr(export_evidence, "add_rfc3161_timestamp", lambda _b, _u: TSR_GRANTED)
+    monkeypatch.setattr(export_evidence, "add_rfc3161_timestamp", lambda b, _u: _tsr_over(b))
     export_evidence._add_timestamp_to_bundle(path, "https://tsa.example", False)
     _, _, ts = rc.read_bundle(path)
     assert timestamp_row(path.name, ts).status == "complete"
@@ -414,7 +453,7 @@ def test_audit_facts_parse_error_without_entries() -> None:
 
 
 def test_collect_and_build(tmp_path: Path) -> None:
-    b1 = _bundle(tmp_path, "b1.zip", run_id="run-1", tsr=TSR_GRANTED)
+    b1 = _bundle(tmp_path, "b1.zip", run_id="run-1", tsr=TSR_VALID)
     b2 = _bundle(tmp_path, "b2.zip", run_id="run-2")
     worm_db = tmp_path / "worm.db"
     LocalWormAdapter(worm_db).put("run-1", b"c", retention_days=30)
