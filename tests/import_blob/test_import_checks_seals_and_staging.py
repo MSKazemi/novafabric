@@ -10,8 +10,15 @@ from seal.test_uncovered_evidence import _seal
 from novafabric.capture import _run_lock
 from novafabric.capture._ulid import new_ulid
 from novafabric.evidence.signing import LocalSigner, generate_keypair
+from novafabric.export_blob.destinations import LocalDirDestination
 from novafabric.export_blob.packing import pack_capsule
-from novafabric.import_blob.service import EXIT_FAILED_MEMBERS, EXIT_OK, import_batch
+from novafabric.export_blob.service import export_batch, select_capsules
+from novafabric.import_blob.service import (
+    EXIT_COLLISION,
+    EXIT_FAILED_MEMBERS,
+    EXIT_OK,
+    import_batch,
+)
 
 from .helpers import crafted_tar, make_capsule, write_signed_export
 
@@ -87,3 +94,36 @@ def test_next_import_removes_staging_of_a_killed_one_only(tmp_path: Path) -> Non
         assert (parent / "running" / "run_x" / "capsule.yaml").is_file()
     finally:
         _run_lock.release(parent, "running", held)
+
+
+def test_reimport_of_a_member_with_a_file_left_out_is_skipped_not_a_collision(
+    tmp_path: Path,
+) -> None:
+    capsule = make_capsule(tmp_path / "src", "run_noted")
+    (capsule / "redaction-proof.json").write_text('{"unsafe_skips": []}')
+    _seal(capsule, tmp_path)
+    (capsule / "later-note.txt").write_text("added after sealing")
+    signer = LocalSigner(generate_keypair(tmp_path / "keys")[0])
+    export_batch(
+        select_capsules(root=tmp_path / "src"), LocalDirDestination(tmp_path / "exp"), signer
+    )
+
+    def run():
+        return import_batch(
+            tmp_path / "exp",
+            capsule_root=tmp_path / "store",
+            allow_unsigned=True,
+            db_path=tmp_path / "registry.db",
+            receipts_dir=tmp_path / "receipts",
+            audit_log_path=tmp_path / "audit.log",
+        )
+
+    assert [m.action for m in run().receipt.members] == ["imported"]
+    again = run()
+    assert (again.exit_code, [m.action for m in again.receipt.members]) == (
+        EXIT_OK,
+        ["skipped_existing"],
+    )
+    # A real difference is still reported.
+    (tmp_path / "store" / "run_noted" / "outputs" / "stdout.txt").write_text("changed")
+    assert run().exit_code == EXIT_COLLISION

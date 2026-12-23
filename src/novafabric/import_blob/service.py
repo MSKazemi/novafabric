@@ -32,6 +32,7 @@ import json
 import logging
 import shutil
 import sqlite3
+import tarfile
 import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -54,7 +55,7 @@ from novafabric.capture._ulid import new_ulid
 from novafabric.export_blob.destinations import LocalDirDestination
 from novafabric.export_blob.digest import compute_batch_digest
 from novafabric.export_blob.models import MANIFEST_FILENAME, ExportManifest
-from novafabric.export_blob.packing import CapsulePackError, pack_capsule
+from novafabric.export_blob.packing import CapsulePackError, member_statement, pack_capsule
 from novafabric.export_blob.service import VerifyStatus, verify_export_manifest
 from novafabric.import_blob import staging
 from novafabric.import_blob.models import (
@@ -531,7 +532,15 @@ def import_batch(
             if target.is_dir():
                 try:
                     local_hash = "sha256:" + compute_sha256(pack_capsule(target))
-                except (CapsulePackError, OSError) as exc:
+                    if local_hash != member.content_hash:
+                        # An export may add PAX headers (files left out, seal notes)
+                        # that unpacking does not keep: re-pack with the member's own.
+                        data = LocalDirDestination(src_dir).get_blob(member.content_hash)
+                        if data is not None and member.content_hash == "sha256:" + compute_sha256(
+                            pack_capsule(target, headers=member_statement(data))
+                        ):
+                            local_hash = member.content_hash
+                except (CapsulePackError, OSError, tarfile.TarError) as exc:
                     records[member.capsule_id] = MemberRecord(
                         capsule_id=member.capsule_id,
                         content_hash=member.content_hash,

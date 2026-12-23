@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import tarfile
 from pathlib import Path
 
@@ -128,3 +129,20 @@ class TestPacking:
         assert capsule_identifier(capsule) == "custom-id"
         no_id = make_capsule(capsule_root, "fallback", with_run_id=False)
         assert capsule_identifier(no_id) == "fallback"
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs a directory chmod can deny"
+)
+def test_packing_refuses_a_directory_it_cannot_read(tmp_path: Path) -> None:
+    capsule = tmp_path / "run_a"
+    (capsule / "outputs").mkdir(parents=True)
+    (capsule / "capsule.yaml").write_text("run_id: run_a\n")
+    (capsule / "outputs" / "answer.txt").write_text("42")
+    assert b"42" in pack_capsule(capsule)
+    (capsule / "outputs").chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            pack_capsule(capsule)
+    finally:
+        (capsule / "outputs").chmod(0o755)

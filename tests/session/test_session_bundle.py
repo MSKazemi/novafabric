@@ -773,3 +773,57 @@ class TestMalformedIndexShapes:
         _rezip(out, bad, {"session-bundle.json": json.dumps(index).encode()})
         with pytest.raises(SessionBundleError):
             import_session_bundle(bad, tmp_path / "dest")
+
+
+_needs_unreadable = pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs a directory chmod can deny"
+)
+
+
+@_needs_unreadable
+def test_export_refuses_a_capsule_it_cannot_fully_read(tmp_path: Path) -> None:
+    sid, root, caps = build_session(tmp_path, (RUN_1,))
+    outputs = caps / RUN_1 / "outputs"
+    outputs.chmod(0)
+    try:
+        with pytest.raises(SessionBundleError, match="outputs"):
+            export_session_bundle(sid, tmp_path / "b.zip", root=root, capsule_base=caps)
+    finally:
+        outputs.chmod(0o755)
+    assert not (tmp_path / "b.zip").exists()
+
+
+def test_a_member_edited_under_its_seal_is_not_imported(tmp_path: Path) -> None:
+    """The index is unsigned, so a rewritten one must not carry a broken seal in."""
+    from seal.test_uncovered_evidence import _seal
+
+    root, caps = tmp_path / "sessions", tmp_path / "caps"
+    capsule = make_capsule(caps, RUN_1)
+    _seal(capsule, tmp_path)
+    manifest = new_session(kind="conversation")
+    add_member(manifest, capsule, root=root)
+    save_session(manifest, root=root)
+    good = tmp_path / "good.zip"
+    export_session_bundle(manifest.session_id, good, root=root, capsule_base=caps)
+    assert verify_session_bundle(good).problems == []
+
+    edited = f"capsules/{RUN_1}/model-calls.jsonl"
+    with zipfile.ZipFile(good) as zf:
+        index = json.loads(zf.read("session-bundle.json"))
+        zf.extractall(tmp_path / "x")
+    (tmp_path / "x" / edited).write_text('{"call": "forged"}\n')
+    data = (tmp_path / "x" / edited).read_bytes()
+    for artifact in index["artifacts"]:
+        if artifact["path"] == edited:
+            artifact["sha256"] = "sha256:" + hashlib.sha256(data).hexdigest()
+            artifact["size_bytes"] = len(data)
+    index["members"][0]["capsule_hash"] = capsule_merkle_root(tmp_path / "x" / "capsules" / RUN_1)
+    del index["manifest_hash"]
+    index["manifest_hash"] = bundle_mod._canonical_hash(index)
+    forged = tmp_path / "forged.zip"
+    _rezip(good, forged, {edited: data, "session-bundle.json": json.dumps(index).encode()})
+
+    assert any("broken seal" in p for p in verify_session_bundle(forged).problems)
+    with pytest.raises(SessionBundleError, match="broken seal"):
+        import_session_bundle(forged, root=tmp_path / "elsewhere")
+    assert not (tmp_path / "elsewhere" / manifest.session_id).exists()

@@ -748,7 +748,9 @@ Subcommands:
   (ADR-0122 P4).** Offline verification: every listed digest recomputed,
   unlisted files rejected, `session.json` digest and ordering re-checked,
   each member's `capsule.yaml` matched to its `capsule_ref` and its Merkle
-  root recomputed. Unsafe archive member names (`..`, absolute, backslash,
+  root recomputed, and the seal of a sealed member verified (works today: a
+  member edited under its seal fails even if the unsigned index was rewritten
+  to match; removing `.seal` entirely is not detected). Unsafe archive member names (`..`, absolute, backslash,
   drive letter), symlink entries, duplicates, entries expanding more than
   100x (when over 1 MiB — a zip-bomb guard), and entry-count / byte
   ceilings are refused before extraction completes; extraction counts the
