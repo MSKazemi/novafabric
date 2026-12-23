@@ -113,7 +113,8 @@ def _parse_lineage_jsonl(
     not an object, is skipped like a line that is not JSON. It used to raise
     ``AttributeError`` out of the loop and lose the capsule's other edges too.
 
-    *usage*, when given, receives the ``values`` and ``bytes`` parsed.
+    *usage*, when given, receives the ``values`` scanned and the lines ``skipped``,
+    also when the file is refused: the work was done either way.
 
     Raises:
         ValueError: the lines together hold more than :data:`MAX_LINEAGE_VALUES`.
@@ -124,53 +125,55 @@ def _parse_lineage_jsonl(
     skipped = 0
     values = 0
     # One line at a time: a list of every line costs more than the file.
-    for lineno, raw_line in enumerate(io.BytesIO(data), start=1):
-        line = raw_line.decode("utf-8", errors="replace").strip()
-        if not line:
-            continue
-        if values > MAX_LINEAGE_VALUES:
-            break
-        try:
+    try:
+        for lineno, raw_line in enumerate(io.BytesIO(data), start=1):
+            line = raw_line.decode("utf-8", errors="replace").strip()
+            if not line:
+                continue
+            if values > MAX_LINEAGE_VALUES:
+                break
             try:
-                values += scan_json_line(
-                    line.encode("utf-8"),
-                    MAX_LINEAGE_LINE_VALUES,
-                    MAX_LINEAGE_LINE_DEPTH,
-                    refuse_unbalanced=True,
+                try:
+                    values += scan_json_line(
+                        line.encode("utf-8"),
+                        MAX_LINEAGE_LINE_VALUES,
+                        MAX_LINEAGE_LINE_DEPTH,
+                        refuse_unbalanced=True,
+                    )
+                except (TooManyValuesError, TooDeepError, UnbalancedError):
+                    values += MAX_LINEAGE_LINE_VALUES  # a refused line was still scanned
+                    raise
+                record = json.loads(line)
+                if not isinstance(record, dict):
+                    raise TypeError(f"a JSON {type(record).__name__}, not an object")
+                for side in ("source", "target"):
+                    if not isinstance(record.get(side, {}), dict):
+                        raise TypeError(f"{side} is not an object")
+                edge = LineageEdge(
+                    edge_id=str(record.get("edge_id", "")),
+                    edge_type=str(record.get("edge_type", "")),
+                    source=record.get("source", {}),
+                    target=record.get("target", {}),
+                    confidence=str(record.get("confidence", "medium")),
+                    capsule_run_id=str(record.get("capsule_run_id", capsule_run_id)),
+                    schema_version=str(record.get("schema_version", "0.1.0")),
+                    created_at=str(record.get("created_at", "")),
                 )
-            except (TooManyValuesError, TooDeepError, UnbalancedError):
-                values += MAX_LINEAGE_LINE_VALUES  # a refused line was still scanned
-                raise
-            record = json.loads(line)
-            if not isinstance(record, dict):
-                raise TypeError(f"a JSON {type(record).__name__}, not an object")
-            for side in ("source", "target"):
-                if not isinstance(record.get(side, {}), dict):
-                    raise TypeError(f"{side} is not an object")
-            edge = LineageEdge(
-                edge_id=str(record.get("edge_id", "")),
-                edge_type=str(record.get("edge_type", "")),
-                source=record.get("source", {}),
-                target=record.get("target", {}),
-                confidence=str(record.get("confidence", "medium")),
-                capsule_run_id=str(record.get("capsule_run_id", capsule_run_id)),
-                schema_version=str(record.get("schema_version", "0.1.0")),
-                created_at=str(record.get("created_at", "")),
-            )
-            edges.append(edge)
-        except (
-            ValueError, KeyError, TypeError, RecursionError,
-            TooManyValuesError, TooDeepError, UnbalancedError,
-        ) as exc:
-            skipped += 1
-            log.warning(
-                "lineage.jsonl line %d in capsule %r skipped: %s",
-                lineno, capsule_run_id, exc,
-            )
+                edges.append(edge)
+            except (
+                ValueError, KeyError, TypeError, RecursionError,
+                TooManyValuesError, TooDeepError, UnbalancedError,
+            ) as exc:
+                skipped += 1
+                log.warning(
+                    "lineage.jsonl line %d in capsule %r skipped: %s",
+                    lineno, capsule_run_id, exc,
+                )
+    finally:
+        if usage is not None:
+            usage.update(values=values, skipped=skipped)
     if values > MAX_LINEAGE_VALUES:
         raise ValueError(f"lineage.jsonl holds more than {MAX_LINEAGE_VALUES} JSON values")
-    if usage is not None:
-        usage.update(values=values, bytes=len(data))
     return edges, skipped
 
 
@@ -199,7 +202,8 @@ def _read_capsule_lineage(
 
     ``readable`` is False when the archive or its ``lineage.jsonl`` could not be
     read — not the same as a capsule that has no lineage, which is readable with
-    no edges.
+    no edges. *usage*, when given, receives the ``bytes`` read, the ``values``
+    scanned and the lines ``skipped``, also for a capsule that is then refused.
     """
     try:
         with zipfile.ZipFile(io.BytesIO(capsule_bytes)) as zf:
@@ -212,6 +216,8 @@ def _read_capsule_lineage(
             # A sized read of a stored or deflated member stops there.
             with open_member(zf, matches[0]) as member:
                 raw = member.read(MAX_LINEAGE_BYTES + 1)
+        if usage is not None:
+            usage["bytes"] = len(raw)
         if len(raw) > MAX_LINEAGE_BYTES:
             raise ValueError(f"lineage.jsonl is larger than {MAX_LINEAGE_BYTES} bytes")
         if raw.count(b"\n") > MAX_LINEAGE_EDGES:
@@ -330,6 +336,7 @@ def migrate_from_ocs(
                                   :data:`MAX_MIGRATION_EDGES` edges,
                                   :data:`MAX_MIGRATION_VALUES` values or
                                   :data:`MAX_MIGRATION_BYTES` bytes of lineage.
+                                  The values and bytes of a refused capsule count too.
     """
     if run_ids is None:
         run_ids = []
@@ -363,7 +370,8 @@ def migrate_from_ocs(
             edges, skipped, readable = _read_capsule_lineage(
                 capsule_bytes, capsule_run_id=run_id, usage=usage
             )
-            skipped_lines += skipped
+            # A refused capsule returns no count; its usage still holds one.
+            skipped_lines += usage.get("skipped", skipped)
             if not readable:
                 capsules_unreadable.append(f"{run_id}:{uri}")
             loaded += len(edges)
