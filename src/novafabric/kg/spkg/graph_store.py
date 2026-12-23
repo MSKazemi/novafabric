@@ -19,7 +19,10 @@ from typing import Any, Iterable
 from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 from novafabric.lineage._types import node_id_for
 
-_MISSING = "kuzu not installed; run: uv sync --extra spkg"
+_MISSING = (
+    "kuzu not installed; run: pip install 'novafabric[spkg]' "
+    "(or `uv sync --extra spkg` in a checkout)"
+)
 
 _DDL_NODE = (
     "CREATE NODE TABLE IF NOT EXISTS Entity("

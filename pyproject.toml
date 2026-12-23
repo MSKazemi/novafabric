@@ -643,6 +643,8 @@ exclude = [
 # ONE copy of each file and the build maps it into the package.
 "schemas/event-envelope-v1/envelope-v1.json" = "novafabric/envelope/_schemas/envelope-v1.json"
 "schemas/export-manifest.schema.json" = "novafabric/schemas/export-manifest.schema.json"
+# The event-schema API route tells its caller this schema is shipped.
+"schemas/capsule-event-v1.schema.json" = "novafabric/schemas/capsule-event-v1.schema.json"
 "schemas/parent_child_capsule_v1.schema.json" = "novafabric/schemas/parent_child_capsule_v1.schema.json"
 
 [tool.pytest.ini_options]
