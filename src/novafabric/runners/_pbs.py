@@ -49,6 +49,7 @@ from novafabric.runners._poll import (
     cancel_after_deadline,
     cancel_on_interrupt,
     jittered_sleep,
+    read_finished_logs,
     read_log_pair,
 )
 from novafabric.runners._sitecustomize import HOOK_LOADER as _HOOK_LOADER
@@ -239,8 +240,8 @@ class PBSRunner:
             log_dir=str(output_dir),
             run_id=spec.run_id,
             # Body lines are shell: quote every value, as SlurmRunner does.
-            sitecustomize_dir=_shell_quote(str(spec.capsule_dir)),
-            capsule_dir=_shell_quote(str(spec.capsule_dir)),
+            sitecustomize_dir=_shell_quote(str(spec.capsule_dir.absolute())),
+            capsule_dir=_shell_quote(str(spec.capsule_dir.absolute())),
             span_id=_shell_quote(span_id),
         )
         script_content = render(
@@ -348,7 +349,14 @@ class PBSRunner:
         # 5. Read stdout/stderr from the log files PBS wrote.
         # Named for this run (review capture-runners-18): a shared output_dir once
         # held one stdout.log every job wrote, so a run sealed another run's output.
-        stdout_bytes, stderr_bytes = read_log_pair(*_log_paths(output_dir, spec.run_id))
+        log_metadata: dict[str, Any] = {}
+        if last_state in _PBS_TERMINAL_STATES:
+            stdout_bytes, stderr_bytes = read_finished_logs(
+                *_log_paths(output_dir, spec.run_id),
+                poll_interval=poll_interval, metadata=log_metadata,
+            )
+        else:
+            stdout_bytes, stderr_bytes = read_log_pair(*_log_paths(output_dir, spec.run_id))
 
         runner_metadata: dict[str, Any] = {
             "job_id": job_id,
@@ -356,6 +364,7 @@ class PBSRunner:
             "final_state": last_state,
             "pbs_exit_status": exit_status_str,
             **cancel_outcome,
+            **log_metadata,
         }
 
         if last_state not in _PBS_TERMINAL_STATES:

@@ -144,6 +144,8 @@ def _capture_gaps(runner: RunnerSpec, metadata: dict[str, Any]) -> dict[str, str
         gaps["wire_capture_reason"] = reason
     if metadata.get("capsule_sync") == "failed":
         gaps["in_pod_capsule_sync"] = "failed"
+    if metadata.get("output_capture") == "incomplete":
+        gaps["workload_output"] = "incomplete"
     return gaps
 
 

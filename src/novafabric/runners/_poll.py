@@ -150,6 +150,40 @@ def _read_log(path: Path, stream: str) -> bytes:
     return data
 
 
+#: Waits for a finished job's log files to show up on the submit host (an NFS
+#: attribute cache, PBS copying them back after the job ends).
+LOG_SETTLE_POLLS = 5
+
+
+def read_finished_logs(
+    stdout_path: Path,
+    stderr_path: Path,
+    *,
+    poll_interval: float,
+    metadata: dict[str, Any],
+    require_stderr: bool = True,
+) -> tuple[bytes, bytes]:
+    """:func:`read_log_pair` for a job that left the queue, saying when a log is gone.
+
+    A log file that never appears is lost output, not empty output: *metadata* gets
+    ``output_capture: incomplete`` and the returned stderr names the file.
+    """
+    expected = (stdout_path, stderr_path) if require_stderr else (stdout_path,)
+    for _ in range(LOG_SETTLE_POLLS):
+        if all(p.exists() for p in expected):
+            break
+        jittered_sleep(min(poll_interval, 1.0))
+    stdout, stderr = read_log_pair(stdout_path, stderr_path)
+    missing = [str(p) for p in expected if not p.exists()]
+    if missing:
+        metadata["output_capture"] = "incomplete"
+        stderr += (
+            f"\n[novafabric] WARNING: job log not found, output not captured: "
+            f"{', '.join(missing)}\n"
+        ).encode()
+    return stdout, stderr
+
+
 def read_log_pair(stdout_path: Path, stderr_path: Path) -> tuple[bytes, bytes]:
     """A job's stdout and stderr logs, capped; empty for one that is absent."""
     return _read_log(stdout_path, "stdout"), _read_log(stderr_path, "stderr")

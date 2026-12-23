@@ -602,6 +602,9 @@ and not a real HPC fabric: see
 [`deploy/hpc/slurm-testbed/README.md`](../deploy/hpc/slurm-testbed/README.md) for what
 it does and does not prove.
 
+**Job arrays:** one `nova capture` is one capsule, so the runner refuses to submit while
+`SBATCH_ARRAY_INX` is set. To capture an array, run `nova capture` inside each array task.
+
 ### 3.4 Kubernetes (KubernetesRunner)
 
 **Works today.** The workload runs as a Kubernetes `Job`. The runner submits the
@@ -678,6 +681,7 @@ runners:
 > | `metadata.wire_capture: unavailable` | no capture hooks ran in the pod; a `model_call_count` or `tool_call_count` of `0` does not mean that no call was made |
 > | `metadata.wire_capture_reason` | the same, in words |
 > | `metadata.in_pod_capsule_sync: failed` | nothing was copied back from the pod, so anything written there is not in this capsule |
+> | `metadata.workload_output: incomplete` | `kubectl logs` failed, or no pod was found: `outputs/` does not hold the workload's whole output. The SLURM, PBS and LSF runners set the same key when a finished job's log file never appears |
 >
 > **Planned:** capture inside the pod. It is not implemented.
 >
