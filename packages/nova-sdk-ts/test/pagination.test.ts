@@ -120,3 +120,26 @@ describe("cursor pagination", () => {
     expect(requests[0]!.headers.get("authorization")).toBe("Bearer static-token");
   });
 });
+
+describe("a server that does not move the cursor", () => {
+  const walk = async (next: string): Promise<{ items: number; requests: number }> => {
+    const { fetchImpl, requests } = recordingFetch(() =>
+      jsonResponse({ items: [capsule("run-1")], next_cursor: next }),
+    );
+    const client = new NovaFabricClient({
+      baseUrl: "https://nova.example.com/v0",
+      fetch: fetchImpl,
+    });
+    let items = 0;
+    for await (const _ of client.iterateCapsules()) if (++items > 5) break;
+    return { items, requests: requests.length };
+  };
+
+  it("fails on a repeated cursor", async () => {
+    await expect(walk("same")).rejects.toMatchObject({ code: "pagination_loop" });
+  });
+
+  it("stops at an empty cursor", async () => {
+    await expect(walk("")).resolves.toEqual({ items: 1, requests: 1 });
+  });
+});

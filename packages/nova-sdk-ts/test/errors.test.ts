@@ -123,3 +123,25 @@ describe("error envelope mapping", () => {
     ).toThrowError(/requires a baseUrl/);
   });
 });
+
+describe("redirects", () => {
+  it("are refused, not followed", async () => {
+    let redirect: RequestInit["redirect"];
+    const client = new NovaFabricClient({
+      baseUrl: "https://nova.example.com/v0",
+      fetch: async (_url, init) => {
+        redirect = init?.redirect;
+        return new Response(null, {
+          status: 302,
+          headers: { location: "https://sso.example.com/login" },
+        });
+      },
+    });
+
+    await expect(client.downloadEvidenceBundle("b")).rejects.toMatchObject({
+      status: 302,
+      message: expect.stringContaining("https://sso.example.com/login"),
+    });
+    expect(redirect).toBe("manual");
+  });
+});

@@ -1494,7 +1494,8 @@ with NovaFabricClient(
     # Assets mirror the same surface: get_asset / list_assets / iter_assets.
 
     # External scores (ADR-0119): 201 → stored record; a 200 idempotent
-    # replay carries no body, so .data is None — inspect .meta.status.
+    # replay gives .data None — inspect .meta.status. A 200 body that is not a
+    # score record raises NovaFabricAPIError(code="invalid_response").
     result = nc.submit_score("run-01HX...", {
         "name": "answer_correct", "value": True, "value_type": "boolean",
         "source": "judge", "evaluator_id": "ci://acme/repo#judge@v3",

@@ -458,20 +458,34 @@ export class NovaFabricClient {
    * Async iterator over ALL capsules, walking `next_cursor` pages lazily.
    * Each page is fetched only as iteration reaches it. `timeoutMs` limits each
    * page on its own; `signal` ends the walk.
+   *
+   * A server that repeats a cursor ends the walk with code `pagination_loop`,
+   * after that page's items have been yielded.
    */
   async *iterateCapsules(
     params: ListCapsulesParams = {},
     options?: RequestOptions,
   ): AsyncGenerator<CapsuleSummary, void, undefined> {
     let cursor = params.cursor;
+    const seen = new Set<string>();
     for (;;) {
       const pageParams: ListCapsulesParams = {};
       if (params.limit !== undefined) pageParams.limit = params.limit;
       if (cursor !== undefined) pageParams.cursor = cursor;
-      const { data } = await this.listCapsules(pageParams, options);
+      const { data, meta } = await this.listCapsules(pageParams, options);
       for (const item of data.items) yield item;
-      if (data.next_cursor === null || data.next_cursor === undefined) return;
+      // An empty cursor is the end too: sending it would restart the listing.
+      if (!data.next_cursor) return;
       cursor = data.next_cursor;
+      if (seen.has(cursor)) {
+        throw new NovaFabricApiError({
+          status: meta.status,
+          code: "pagination_loop",
+          message: "the server repeated a pagination cursor; stopped iterating",
+          meta,
+        });
+      }
+      seen.add(cursor);
     }
   }
 
@@ -689,7 +703,9 @@ export class NovaFabricClient {
     const auth = await this.authHeader(this.token);
     if (auth !== undefined) headers.set("Authorization", auth);
 
-    const init: RequestInit = { method, headers };
+    // Never follow a redirect: a sign-in page would come back as the result
+    // (the Python client refuses them too).
+    const init: RequestInit = { method, headers, redirect: "manual" };
     if (opts.body !== undefined) {
       headers.set("Content-Type", "application/json");
       init.body = JSON.stringify(opts.body);
@@ -775,7 +791,14 @@ export class NovaFabricClient {
         retryAfter,
       });
     }
-    const status = `HTTP ${response.status} ${response.statusText || ""}`.trim();
+    let status = `HTTP ${response.status} ${response.statusText || ""}`.trim();
+    // A browser hides a redirect's status and target (`opaqueredirect`, 0).
+    const location = response.headers.get("location");
+    if (response.type === "opaqueredirect") {
+      status = "redirect not followed; check baseUrl";
+    } else if (response.status >= 300 && response.status < 400 && location) {
+      status += ` (redirect to ${location} not followed; check baseUrl)`;
+    }
     return new NovaFabricApiError({
       status: response.status,
       code: "unknown_error",
