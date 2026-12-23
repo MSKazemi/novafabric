@@ -1553,7 +1553,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "age-days",
         "label": "--age-days",
         "type": "number",
-        "hint": "Age of the capsule in days (used for retention check; default: 0). The audit entry records it as age_source=user beside the age computed from the manifest's created_at, when readable.",
+        "hint": "Age of the capsule in days (default: 0). The retention check uses the smaller of this and the age computed from the manifest's created_at; the audit entry records both (age_source says whether the age was typed).",
         "flag": "--age-days"
       },
       {
@@ -3015,6 +3015,20 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "toggle",
         "hint": "Experimental (ADR-0101): verify the top hypothesis with a counterfactual intervention replay (ADR-0086) and record an evidence-based CONFIRMED / REFUTED / INCONCLUSIVE verdict.",
         "flag": "--intervene"
+      },
+      {
+        "key": "reply",
+        "label": "--reply",
+        "type": "text",
+        "hint": "Experimental: the text the implicated model call should have returned. Only with --intervene. Without it or --reply-from, a call recorded as failed cannot get a verdict.",
+        "flag": "--reply"
+      },
+      {
+        "key": "reply-from",
+        "label": "--reply-from",
+        "type": "text",
+        "hint": "Experimental: take the reply from a successful model call recorded in this capsule directory. INDEX counts model calls from 0. Only with --intervene.",
+        "flag": "--reply-from"
       },
       {
         "key": "replay-dir",
