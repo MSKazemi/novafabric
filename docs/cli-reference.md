@@ -1151,13 +1151,14 @@ no `tools` list (a document that was not scanned never reports "0 findings").
 
 The command reads the file you give it; it does not contact a server. A scan is
 **incomplete** when the saved response has a `nextCursor` (later pages are not in the
-file) or when an `inputSchema` nests more than 32 levels deep. The reasons are printed
+file) or when an `inputSchema` or `outputSchema` nests more than 32 levels deep. The reasons are printed
 (JSON: `incomplete`), the overall risk level is `UNKNOWN` instead of `LOW`, and
 `nova mcp scan` exits 2 unless findings at or above `--threshold` already make it exit 1.
 `nova mcp risk-report` marks the report the same way and still exits 0.
 
-The prompt-injection rule reads the tool name, its description, and every `description`
-and `title` inside `inputSchema`. The other rules do not read parameter descriptions.
+The prompt-injection rule reads the tool name, its description, its `title` and
+`annotations.title`, and every `description` and `title` inside `inputSchema` and
+`outputSchema`. The other rules do not read parameter descriptions.
 
 The text rules read fullwidth and other compatibility characters as their plain form, and
 see through invisible format characters such as a zero-width space or a soft hyphen. They

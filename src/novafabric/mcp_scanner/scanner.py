@@ -11,6 +11,7 @@ from novafabric.mcp_scanner.models import RiskFinding, ScanReport, ToolRiskSumma
 from novafabric.mcp_scanner.risk_rules import (
     ALL_RULES,
     MAX_SCHEMA_DEPTH,
+    SCHEMA_KEYS,
     BaseRiskRule,
     schema_texts,
     tool_name,
@@ -130,11 +131,12 @@ class RiskScanner:
                 "are not in this document and were not scanned"
             )
         for tool in raw_tools:
-            if schema_texts(tool.get("inputSchema"))[1]:
-                incomplete.append(
-                    f"tool {tool_name(tool)!r}: inputSchema nests deeper than "
-                    f"{MAX_SCHEMA_DEPTH} levels; the text below that was not examined"
-                )
+            for key in SCHEMA_KEYS:
+                if schema_texts(tool.get(key))[1]:
+                    incomplete.append(
+                        f"tool {tool_name(tool)!r}: {key} nests deeper than "
+                        f"{MAX_SCHEMA_DEPTH} levels; the text below that was not examined"
+                    )
             findings: list[RiskFinding] = []
             for rule in self._rules:
                 findings.extend(rule.check(tool))
