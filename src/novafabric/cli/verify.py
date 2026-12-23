@@ -18,6 +18,7 @@ from rich.markup import escape
 
 from novafabric import _paths as _nf_paths
 from novafabric._oneline import PATH_LIMIT, one_line, visible
+from novafabric.cli._markup import safe
 
 console = Console()
 err_console = Console(stderr=True)
@@ -1314,8 +1315,8 @@ def _verify_export_manifest_cli(
         console.print(f"  [yellow]![/yellow] {escape(note)}", soft_wrap=True)
     if report.unsealed:
         console.print(
-            f"  [yellow]![/yellow] {safe(report.unsealed)} of {safe(report.members_total)} members carry "
-            "no seal: their content was not checked against one",
+            f"  [yellow]![/yellow] {safe(report.unsealed)} of {safe(report.members_total)} "
+            "members carry no seal: their content was not checked against one",
             soft_wrap=True,
         )
     color = {"VALID": "green", "INCOMPLETE": "yellow", "INVALID": "red"}[report.status.value]
