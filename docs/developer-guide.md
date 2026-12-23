@@ -322,6 +322,9 @@ recorded full pass matches its files, the hook stops and says so: record a pass 
 test-gate`, or the maintainers' CI-parity run on the exact commit), or set
 `NOVA_GATE_LAPTOP_FULL=1` for that push to run the suite inside the hook.
 
+**The hook refuses untracked files under `src/`, `tests/` and `scripts/`** *(works today)*: the
+tests would read them, but the push does not contain them. Commit, remove or ignore them.
+
 **Run the push gate by hand, then push.** git opens the SSH connection to the remote *before*
 running `pre-push`, so a long in-hook gate can outlive it — measured 2026-09-04: a 34-minute
 gate run under load ended with GitHub closing the connection and a *green* gate failing to push

@@ -1382,10 +1382,13 @@ and fails when:
 - anything was added and the version is not greater than the tag's;
 - the version is lower than the tag's.
 
-The baseline is the newest `v[0-9]*` tag reachable from the commit, excluding pre-release tags
-(any tag with a `-`, such as `v2.0.0-rc1`) and every tag on the commit itself. On a release
-tag's own CI run, the release is therefore compared with the release before it, not with
-itself.
+There are two baselines, and the commit must pass against both *(works today)*: the newest
+`v[0-9]*` tag reachable from the commit, and the highest such tag that does not contain the
+commit. They differ on a branch that lacks the latest release, which would otherwise be compared
+with an older one. Pre-release tags (any tag with a `-`, such as `v2.0.0-rc1`) and tags on the
+commit itself are never baselines. On a release tag's own CI run, the release is therefore
+compared with the release before it, not with itself. The comparison can only see tags that
+exist in the clone: fetch them first.
 
 A response field is a property path inside an operation's declared **2xx** response schema,
 with `$ref` resolved (for example `GET /api/runs/{run_id}/replayability 200: recorded_replays`).
