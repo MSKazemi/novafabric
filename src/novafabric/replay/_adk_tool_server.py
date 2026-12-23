@@ -32,6 +32,7 @@ from novafabric.replay._contract import (
     ReplayEventLog,
     ToolCallMatcher,
     ToolMatch,
+    is_unserved_failure,
     not_servable_reason,
     record_arguments_digest,
     upgrade_legacy_seam_record,
@@ -157,7 +158,7 @@ class AdkToolServer:
             )
         record = self._originals.get(id(match.record), match.record)
         reason = not_servable_reason(record)
-        if reason is None and record.get("status", "success") != "success":
+        if reason is None and is_unserved_failure(record):
             reason = self.FAILURE_SERVED_REASON
         if reason is not None:
             return self._diverge(

@@ -20,7 +20,10 @@ thread, ``__call__`` delegating to ``forward``) records into the outer capsule.
 """
 from __future__ import annotations
 
+import contextlib
 import contextvars
+import copy
+import copyreg
 import functools
 import inspect
 from collections.abc import Callable, Iterable
@@ -43,6 +46,49 @@ def set_method(target: Any, name: str, fn: Callable[..., Any]) -> None:
         object.__setattr__(target, name, fn)
 
 
+#: On a method :func:`bind_to` made: ``(function, make)``, what a copy needs to re-bind it.
+_REBIND = "_novafabric_rebind"
+#: On a class whose ``__copy__`` re-binds those methods.
+_COPY_HOOKED = "_novafabric_copy_hooked"
+
+
+def _shallow_copy(obj: Any) -> Any:
+    """What ``copy.copy`` does for a class that defines no ``__copy__``."""
+    reductor = copyreg.dispatch_table.get(type(obj))
+    reduced = reductor(obj) if reductor is not None else obj.__reduce_ex__(4)
+    if isinstance(reduced, str):
+        return obj
+    return copy._reconstruct(obj, None, *reduced)  # type: ignore[attr-defined]
+
+
+def _rebind_on_copy(cls: type) -> None:
+    """Make a shallow copy of a *cls* instance run itself rather than its source.
+
+    A shallow copy takes the instance ``__dict__`` as it is, wrappers bound to the source
+    included, and ``copy.copy`` (and pydantic ``model_copy``) looks for ``__copy__`` on the
+    class only. Instances without a wrapper are copied exactly as before.
+    """
+    if _COPY_HOOKED in cls.__dict__:
+        return
+    inherited: Callable[[Any], Any] = getattr(cls, "__copy__", None) or _shallow_copy
+
+    def __copy__(self: Any) -> Any:
+        clone = inherited(self)
+        if clone is self:
+            return clone
+        for name, value in list(getattr(clone, "__dict__", {}).items()):
+            if inspect.ismethod(value) and value.__self__ is self:
+                rebind = getattr(value.__func__, _REBIND, None)
+                if rebind is not None:
+                    func, make = rebind
+                    set_method(clone, name, bind_to(clone, MethodType(func, clone), make))
+        return clone
+
+    with contextlib.suppress(AttributeError, TypeError):  # an immutable (C) type
+        cls.__copy__ = __copy__  # type: ignore[attr-defined]
+        setattr(cls, _COPY_HOOKED, True)
+
+
 def bind_to(
     target: Any, original: Callable[..., Any], make: Callable[[Any], Any]
 ) -> Callable[..., Any]:
@@ -50,7 +96,8 @@ def bind_to(
 
     A plain closure stored on the instance is copied by reference: ``copy.deepcopy`` of a
     wrapped object (a DSPy optimizer copies the program) would then run the object it was
-    copied *from*. A bound method is re-bound to the copy, which stays captured.
+    copied *from*. A bound method is re-bound to the copy, which stays captured; a shallow
+    copy is re-bound by :func:`_rebind_on_copy`.
     """
     if not (inspect.ismethod(original) and original.__self__ is target):
         wrapper: Callable[..., Any] = make(original)
@@ -63,13 +110,18 @@ def bind_to(
         async def async_method(self: Any, *args: Any, **kwargs: Any) -> Any:
             return await make(MethodType(func, self))(*args, **kwargs)
 
-        return MethodType(async_method, target)
+        bound: Callable[..., Any] = async_method
+    else:
 
-    @functools.wraps(func)
-    def method(self: Any, *args: Any, **kwargs: Any) -> Any:
-        return make(MethodType(func, self))(*args, **kwargs)
+        @functools.wraps(func)
+        def method(self: Any, *args: Any, **kwargs: Any) -> Any:
+            return make(MethodType(func, self))(*args, **kwargs)
 
-    return MethodType(method, target)
+        bound = method
+
+    setattr(bound, _REBIND, (func, make))
+    _rebind_on_copy(type(target))
+    return MethodType(bound, target)
 
 
 def wrap_entry_points(

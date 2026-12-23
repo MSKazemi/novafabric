@@ -47,6 +47,7 @@ from pathlib import Path
 from typing import Any
 
 from novafabric.adapters._capsule import AdapterCapture, begin_capture, require
+from novafabric.adapters._entry_points import bind_to, set_method
 from novafabric.adapters._streaming import (
     ABANDONED,
     CANCELLED,
@@ -110,6 +111,11 @@ class _RunState:
         #: True while this agent's steps go to another agent's open capsule (a nested run).
         self.nested_run = False
         self.lock = CaptureLock()
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> _RunState:
+        # The step callbacks are functions, so a deep copy of the agent keeps calling into
+        # this state: the copy must share it (and a lock cannot be copied).
+        return self
 
     def reset(self, cap: Any, *, nested_run: bool = False) -> None:
         with self.lock:
@@ -445,8 +451,13 @@ def _span_seconds(timing: Any) -> float:
 
 
 def _wrap_managed_run(sub: Any, state: _RunState) -> None:
-    original = sub.run
+    def make(original: Any) -> Any:
+        return _managed_run(original, getattr(original, "__self__", sub), state)
 
+    set_method(sub, "run", bind_to(sub, sub.run, make))
+
+
+def _managed_run(original: Any, sub: Any, state: _RunState) -> Any:
     @functools.wraps(original)
     def run(*args: Any, **kwargs: Any) -> Any:
         cap = state.cap
@@ -478,14 +489,27 @@ def _wrap_managed_run(sub: Any, state: _RunState) -> None:
                     "attributes": attrs,
                 })
 
-    sub.run = run
+    return run
 
 
 def _wrap_root_run(
     agent: Any, state: _RunState, name: str, data_dir: Path | None, managed: list[str]
 ) -> None:
-    original = agent.run
+    def make(original: Any) -> Any:
+        source = getattr(original, "__self__", agent)
+        return _root_run(original, source, state, name, data_dir, managed)
 
+    set_method(agent, "run", bind_to(agent, agent.run, make))
+
+
+def _root_run(
+    original: Any,
+    agent: Any,
+    state: _RunState,
+    name: str,
+    data_dir: Path | None,
+    managed: list[str],
+) -> Any:
     @functools.wraps(original)
     def run(*args: Any, **kwargs: Any) -> Any:
         if _in_flight.get():
@@ -517,7 +541,7 @@ def _wrap_root_run(
         handle.finish()
         return result
 
-    agent.run = run
+    return run
 
 
 def _run_nested(

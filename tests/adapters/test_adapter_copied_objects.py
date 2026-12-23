@@ -161,3 +161,63 @@ def test_deepcopy_of_a_wrapped_agent_uses_its_own_executor(tmp_path: Path) -> No
             assert executor.initiate_chat() == "copy"
 
     assert _statuses(tmp_path) == ["success"]
+
+
+@pytest.mark.parametrize(
+    ("module", "function", "cls", "sync_name", "async_name"),
+    [
+        ("dspy", "wrap_program", _Program, "forward", "aforward"),
+        ("llamaindex", "wrap_engine", _Engine, "query", "aquery"),
+        ("haystack", "wrap_pipeline", _Pipeline, "run", "run_async"),
+        ("pydantic_ai", "wrap_agent", _Agent, "run_sync", "run"),
+    ],
+)
+def test_shallow_copy_runs_the_copy_and_stays_captured(
+    tmp_path: Path, module: str, function: str, cls: type, sync_name: str, async_name: str
+) -> None:
+    with patch.dict("sys.modules", FRAMEWORKS):
+        original = _wrap(module, function, cls("orig"), tmp_path)
+        clone = copy.copy(original)
+        clone.tag = "copy"
+        second = copy.copy(clone)
+        second.tag = "second"
+
+        assert getattr(clone, sync_name)("q") == "copy:q"
+        assert asyncio.run(getattr(clone, async_name)("q")) == "copy:q"
+        assert getattr(second, sync_name)("q") == "second:q"
+        assert getattr(original, sync_name)("q") == "orig:q"
+
+    assert _statuses(tmp_path) == ["success"] * 4
+
+
+def test_shallow_copy_keeps_the_classes_own_copy_hook(tmp_path: Path) -> None:
+    class _Own(_Program):
+        def __copy__(self) -> _Own:
+            clone = _Own.__new__(_Own)
+            clone.__dict__.update(self.__dict__, tag="own-hook")
+            return clone
+
+    with patch.dict("sys.modules", FRAMEWORKS):
+        original = _wrap("dspy", "wrap_program", _Own("orig"), tmp_path)
+        assert copy.copy(original).forward("q") == "own-hook:q"
+
+    # An instance that was never wrapped is copied as before.
+    assert copy.copy(_Own("plain")).forward("q") == "own-hook:q"
+    assert _statuses(tmp_path) == ["success"]
+
+
+def test_pydantic_model_copy_runs_the_copy(tmp_path: Path) -> None:
+    pydantic = pytest.importorskip("pydantic")
+
+    class _Model(pydantic.BaseModel):
+        tag: str
+
+        def forward(self, q: str) -> str:
+            return f"{self.tag}:{q}"
+
+    with patch.dict("sys.modules", FRAMEWORKS):
+        original = _wrap("dspy", "wrap_program", _Model(tag="orig"), tmp_path)
+        assert original.model_copy(update={"tag": "copy"}).forward("q") == "copy:q"
+        assert original.forward("q") == "orig:q"
+
+    assert _statuses(tmp_path) == ["success"] * 2

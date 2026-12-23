@@ -60,6 +60,25 @@ def is_tool_message(value: Any) -> bool:
     return False
 
 
+def reports_error(value: Any) -> bool:
+    """Whether a tool *returned* its failure: a ``ToolMessage`` with ``status="error"``,
+    or a LangGraph ``Command`` whose state update carries one."""
+    if is_tool_message(value):
+        return getattr(value, "status", None) == "error"
+    update = getattr(value, "update", None)
+    if isinstance(update, dict):
+        entries = list(update.values())
+    elif isinstance(update, (list, tuple)):
+        entries = [pair[1] for pair in update if isinstance(pair, tuple) and len(pair) == 2]
+    else:
+        return False
+    return any(
+        is_tool_message(item) and getattr(item, "status", None) == "error"
+        for entry in entries
+        for item in (entry if isinstance(entry, (list, tuple)) else (entry,))
+    )
+
+
 def encode_tool_message(message: Any) -> tuple[dict[str, Any], str | None]:
     """``(envelope, None)``, or ``(partial envelope, reason)`` when a field is not JSON."""
     envelope: dict[str, Any] = {}

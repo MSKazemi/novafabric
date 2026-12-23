@@ -49,6 +49,10 @@ NOT_SERVABLE_REASON_EXT = "io.novafabric.not_servable_reason"
 RESULT_DIGEST_EXT = "io.novafabric.result_digest"
 IGNORED_ARGUMENTS_EXT = "io.novafabric.ignored_arguments"
 EXCEPTION_BUILTIN_EXT = "io.novafabric.exception_builtin"
+#: ``true`` on a LangChain record whose ``status`` is ``error`` because the tool
+#: *returned* an error ``ToolMessage``: nothing was raised and the value is kept,
+#: so replay serves it like any other result. Absent on older records.
+RETURNED_ERROR_EXT = "io.novafabric.tool_returned_error"
 NESTED_RECORDS_EXT = "io.novafabric.nested_records"
 #: Written only when payload capture was off: the digest replay matches on,
 #: because the arguments themselves were not recorded.

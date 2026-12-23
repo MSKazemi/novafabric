@@ -214,6 +214,10 @@ def test_a_tool_message_result_is_recorded_as_a_json_envelope(env: Env) -> None:
         "name": "read_file", "artifact": {"lines": 3},
     }
     assert read_missing["result"]["value"]["status"] == "error"
+    # A returned error is recorded as a failed call, and stays servable.
+    assert read_missing["status"] == "error"
+    assert read_missing["error"]["type"] == "ToolMessage"
+    assert read_ok["status"] == "success" and "error" not in read_ok
 
 
 def test_strict_replay_serves_a_real_tool_message_and_never_runs_the_tool(env: Env) -> None:
