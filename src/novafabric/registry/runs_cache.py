@@ -47,7 +47,11 @@ CREATE INDEX IF NOT EXISTS idx_runs_cache_created_day
 
 # Success semantics used by the report builders since v0.30: a run counts as a
 # success when the process exited 0 or the capsule recorded status "ok".
-_SUCCESS_SQL = "(exit_code = 0 OR status = 'ok')"
+# An adapter run can exit 0 and still not have finished ('partial').
+_SUCCESS_SQL = (
+    "((exit_code = 0 OR status = 'ok') AND "
+    "COALESCE(status, '') NOT IN ('failure', 'partial', 'aborted'))"
+)
 
 
 def ensure_runs_cache(conn: sqlite3.Connection) -> None:

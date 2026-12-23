@@ -136,6 +136,14 @@ def _summaries_from_cache(
     finally:
         con.close()
 
+
+def _succeeded(run: dict[str, Any]) -> bool:
+    """The same rule as the runs index: a run that did not finish is not a success."""
+    if run.get("status") in ("failure", "partial", "aborted"):
+        return False
+    return run.get("exit_code") == 0 or run.get("status") == "ok"
+
+
 def _summaries_to_total(capsule_dir: Path) -> list[dict[str, Any]]:
     """Every run summary, for a total made without the runs index.
 
@@ -493,7 +501,7 @@ def report_throughput(
             continue
         b = buckets.setdefault(ts, {"window": ts, "runs": 0, "successes": 0, "failures": 0})
         b["runs"] += 1
-        if r.get("exit_code") == 0 or r.get("status") == "ok":
+        if _succeeded(r):
             b["successes"] += 1
         else:
             b["failures"] += 1
@@ -543,9 +551,7 @@ def report_executive_summary(
         total = len(rows)
         newest = sorted(rows, key=lambda r: _ts_str(r.get("created_at")), reverse=True)
         paths = [r.get("capsule_path") for r in newest]
-        successes = sum(
-            1 for r in rows if r.get("exit_code") == 0 or r.get("status") == "ok"
-        )
+        successes = sum(1 for r in rows if _succeeded(r))
         totals = {
             "total_runs": total,
             "successes": successes,

@@ -14209,8 +14209,9 @@ for chunk in graph.stream({"messages": ["hi"]}):   # stream_mode="updates" by de
 
 Unlike the adapters below, `wrap` returns a thin **wrapper** around the compiled graph
 rather than patching it in place — keep using the returned object. `invoke`, `ainvoke`,
-`stream`, `astream`, `batch`, `abatch`, `batch_as_completed`, `abatch_as_completed` and
-`astream_events` (`version="v1"` / `"v2"`) each write one capsule per call; every keyword (`stream_mode`, `subgraphs`,
+`stream`, `astream`, `batch`, `abatch`, `batch_as_completed`, `abatch_as_completed`,
+`astream_events` (`version="v1"` / `"v2"`), `astream_log`, `transform` and `atransform` each
+write one capsule per call; every keyword (`stream_mode`, `subgraphs`,
 `version`, `config`, …) passes through to LangGraph unchanged, and so does every chunk.
 
 What each capsule holds: the wire-level model and tool calls made while the graph ran, and
@@ -14246,10 +14247,27 @@ opening a second one (LangGraph runs nodes in a context copied from the caller's
 is how the nested call sees it). Its own state transitions are not recorded, so the outer
 digest chain stays intact.
 
-Not captured: `stream_events`, `astream_events(version="v3")`, `astream_log`, graphs
-derived with `with_config` / `bind`, and every other graph method pass straight through
-with no capsule. Because the capsule opens on the
-`stream()` call, consume one stream before creating the next: overlapping captures share
+**Runnable wrappers (experimental).** What `with_config`, `with_retry`, `with_fallbacks`,
+`with_types`, `with_listeners`, `with_alisteners`, `bind` and `copy` return is captured
+too. The capsule is outside the wrapper, so all retry attempts and fallbacks of one call
+share one capsule and its `status` is the final outcome. A batch on such a wrapper is one
+capsule. `astream_log` and `transform` record no state transitions.
+
+**Composition (experimental).** The wrapper of a compiled graph is a LangChain `Runnable`:
+`|`, `pipe`, `pick`, `assign`, `map`, `as_tool` and `add_node` work with it, and the runs
+they make are captured. A wrapped graph added as a node of an unwrapped graph writes its
+own capsule for that node; the parent still finds it as its subgraph.
+`stream_events(version="v3")` and `astream_events(version="v3")` are captured too. This
+relies on a private LangGraph method; without it, or on a `with_retry` / `with_fallbacks`
+wrapper, the v3 call passes through uncaptured.
+
+**Paused runs (experimental).** A run LangGraph paused (`interrupt()`, `interrupt_before`
+or `interrupt_after`) is `partial` with `metadata.partial_reason: interrupted`, in every
+method above. This needs a LangGraph that reports graph lifecycle callbacks; a streamed
+`__interrupt__` chunk is recognised without them.
+
+Not captured: every graph method not named above passes straight through with no capsule.
+Because the capsule opens on the `stream()` call, consume one stream before creating the next: overlapping captures share
 the process's wire hooks. Each capsule's `metadata.wire_capture` (ADR-0224) records whether
 it overlapped another, and `capture-health.json` counts the calls that could not be given to
 one capture. `capture_node_capsules=` is reserved for
