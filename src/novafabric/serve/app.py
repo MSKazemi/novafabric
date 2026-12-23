@@ -4234,8 +4234,12 @@ def create_app(
         # A read answer that sends nothing, so it says so beside the events.
         seal = await asyncio.to_thread(broken_seal, cdir)
         try:
-            from novafabric.lineage._openlineage import build_events_from_capsule  # noqa: PLC0415
+            from novafabric.lineage._openlineage import (  # noqa: PLC0415
+                build_events_from_capsule,
+                unexportable_reason,
+            )
             events = build_events_from_capsule(cdir)
+            reason = None if events else unexportable_reason(cdir)
         except Exception as exc:  # noqa: BLE001
             return {
                 "ok": False,
@@ -4243,6 +4247,15 @@ def create_app(
                 "event_count": 0,
                 "events": [],
                 "error": client_error_text(exc, where="building OpenLineage events"),
+                **seal.fields(),
+            }
+        if reason is not None:
+            return {
+                "ok": False,
+                "run_id": run_id,
+                "event_count": 0,
+                "events": [],
+                "error": reason,
                 **seal.fields(),
             }
         return {

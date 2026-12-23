@@ -964,7 +964,7 @@ always reported as a gap, never fabricated. Each source is capped
 | `GET` | `/api/lineage/provenance/{ref:path}` | lineage provenance |
 | `GET` | `/api/lineage/replay-chain/{run_id}` | lineage replay chain |
 | `GET` | `/api/lineage/time-travel/{ref:path}` | lineage time travel |
-| `GET` | `/api/lineage/{run_id}/emit-openlineage` | Return OpenLineage events for a capsule as JSON (nova lineage emit-openlineage). |
+| `GET` | `/api/lineage/{run_id}/emit-openlineage` | Return OpenLineage events for a capsule as JSON (nova lineage emit-openlineage). A capsule that cannot be exported answers `ok: false` with the reason in `error`. |
 
 ## Evidence & audit  (9)
 

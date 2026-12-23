@@ -963,6 +963,19 @@ def test_lineage_emit_openlineage_existing_run_returns_events_shape(client: Test
     assert isinstance(data["events"], list)
 
 
+def test_lineage_emit_openlineage_without_a_run_id_is_an_error(
+    client: TestClient, capsule_dir: Path
+) -> None:
+    broken = capsule_dir / "01TEST00000000000000000002"
+    broken.mkdir()
+    (broken / "capsule.yaml").write_text("command: [python]\n")
+    data = client.get(
+        f"/api/lineage/{broken.name}/emit-openlineage", headers=AUTH_HEADERS
+    ).json()
+    assert (data["ok"], data["event_count"]) == (False, 0)
+    assert data["error"] == "capsule.yaml has no run_id"
+
+
 # ── /api/assets/register-from-yaml ───────────────────────────────────────────
 
 

@@ -201,38 +201,54 @@ def _terminal_event_type(manifest: dict[str, Any]) -> str:
     return from_status or "OTHER"
 
 
-def build_events_from_capsule(
-    capsule_dir: Path,
-    *,
-    with_facets: bool = False,
-    with_otel_correlation: bool = False,
-) -> list[dict[str, Any]]:
+def _load_manifest(capsule_dir: Path) -> tuple[dict[str, Any], str | None]:
+    """``(manifest, why it cannot be exported)``; the reason is ``None`` when it can.
+
+    A reason never quotes the manifest: it is shown to a caller.
+    """
     # Present but unusable (a link, FIFO, directory): CapsuleRequiredFileError,
     # never an empty OpenLineage export.
     capsule_text = read_required_capsule_member(
         capsule_dir / "capsule.yaml", operation="OpenLineage export"
     )
     if capsule_text is None:
-        return []
+        return {}, "no capsule.yaml"
     try:
-        manifest: dict[str, Any] = _bounded_yaml.safe_load(capsule_text) or {}
+        manifest = _bounded_yaml.safe_load(capsule_text) or {}
     except _bounded_yaml.YamlLimitError:
         raise
     except Exception as exc:
         _log.warning("Failed to parse capsule.yaml in %s: %s", capsule_dir, exc)
-        return []
+        return {}, "capsule.yaml cannot be parsed"
     if not isinstance(manifest, dict):
         # A list or scalar document: .get() raised AttributeError, a traceback.
         _log.warning("capsule.yaml in %s is not a mapping", capsule_dir)
+        return {}, "capsule.yaml is not a mapping"
+    if not manifest.get("run_id"):
+        return {}, "capsule.yaml has no run_id"
+    return manifest, None
+
+
+def unexportable_reason(capsule_dir: Path) -> str | None:
+    """Why :func:`build_events_from_capsule` returns no events; ``None`` when it does."""
+    return _load_manifest(capsule_dir)[1]
+
+
+def build_events_from_capsule(
+    capsule_dir: Path,
+    *,
+    with_facets: bool = False,
+    with_otel_correlation: bool = False,
+) -> list[dict[str, Any]]:
+    manifest, reason = _load_manifest(capsule_dir)
+    if reason is not None:
         return []
-    run_id: str = manifest.get("run_id", "")
+    run_id: str = manifest["run_id"]
     command: list[str] = manifest.get("command", []) or []
     started_at: str = manifest.get("created_at", "")
     finished_at: str = manifest.get("finished_at", "")
     event_type = _terminal_event_type(manifest)
     exit_code = 0 if event_type == "COMPLETE" else 1
-    if not run_id:
-        return []
     if not command:
         # Imported capsules record ``command: []``; the job is named after how the
         # run was captured, rather than the run being left out of the export.
