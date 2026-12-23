@@ -133,6 +133,7 @@ export default function CapsuleInspector({ capsuleData, onCompareTo }: CapsuleIn
   >({ state: 'idle' });
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerRuns, setPickerRuns] = useState<RunSummary[] | null>(null);
+  const [pickerError, setPickerError] = useState<string | null>(null);
   const [pickerSearch, setPickerSearch] = useState('');
   const pickerRef = useRef<HTMLDivElement>(null);
   const runsLoadedRef = useRef(false);
@@ -181,12 +182,15 @@ export default function CapsuleInspector({ capsuleData, onCompareTo }: CapsuleIn
     setPickerOpen(o => !o);
     if (!runsLoadedRef.current) {
       runsLoadedRef.current = true;
+      setPickerError(null);
       try {
         const r = await api.listRuns();
         const sorted = [...r.runs].sort((x, y) => (y.created_at ?? '').localeCompare(x.created_at ?? ''));
         setPickerRuns(sorted);
-      } catch {
-        setPickerRuns([]);
+      } catch (e) {
+        // Not an empty store. Ask again the next time the picker opens.
+        runsLoadedRef.current = false;
+        setPickerError(e instanceof Error ? e.message : String(e));
       }
     }
   }, []);
@@ -354,7 +358,9 @@ export default function CapsuleInspector({ capsuleData, onCompareTo }: CapsuleIn
                       />
                     </div>
                     <ul className="max-h-52 overflow-y-auto divide-y divide-[var(--color-border)]">
-                      {pickerRuns === null ? (
+                      {pickerError !== null ? (
+                        <li role="alert" className="px-3 py-2 text-xs text-[var(--color-status-failure)]">Could not load runs: {pickerError}</li>
+                      ) : pickerRuns === null ? (
                         <li className="px-3 py-2 text-xs text-[var(--color-text-faint)]">Loading…</li>
                       ) : pickerRuns.filter(r =>
                         r.run_id !== runId &&

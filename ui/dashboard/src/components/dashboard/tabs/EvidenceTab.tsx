@@ -46,6 +46,8 @@ interface Props {
 
 export default function EvidenceTab({ onNavigate, onCountChange }: Props) {
   const [bundles, setBundles] = useState<EvidenceSummary[]>([]);
+  // Bundles on disk. The list holds only the newest ones the server opened.
+  const [total, setTotal] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -59,7 +61,8 @@ export default function EvidenceTab({ onNavigate, onCountChange }: Props) {
     api.listEvidence()
       .then((data) => {
         setBundles(data.bundles);
-        onCountChangeRef.current?.(data.count);
+        setTotal(data.truncated && data.total != null ? data.total : null);
+        onCountChangeRef.current?.(data.total ?? data.count);
       })
       .catch((e) => setError(e instanceof Error ? e.message : String(e)))
       .finally(() => setLoading(false));
@@ -111,6 +114,7 @@ export default function EvidenceTab({ onNavigate, onCountChange }: Props) {
     <div className="space-y-4">
       <EvidenceList
         bundles={bundles}
+        total={total}
         selectedId={selectedId}
         onSelect={setSelectedId}
         onRefresh={refresh}
