@@ -129,7 +129,7 @@ describe('the state vocabulary', () => {
 describe('contract-skew matrix (one action: evidence cart export)', () => {
   it('new backend, capability served: supported and enabled, nothing to explain', () => {
     expect(stateFor(cart, ok())).toEqual({
-      status: 'supported', enabled: true, reason: null, cli: 'nova export-evidence CAPSULE_DIR --output BUNDLE_ZIP --key ~/.novafabric/keys/signing_key.pem', unavailable: null,
+      status: 'supported', enabled: true, reason: null, cli: 'nova export-evidence CAPSULE_DIR --output BUNDLE_ZIP --key KEY_PEM', unavailable: null,
     });
   });
 
@@ -138,7 +138,7 @@ describe('contract-skew matrix (one action: evidence cart export)', () => {
     expect(a.status).toBe('unsupported');
     expect(a.enabled).toBe(false);
     expect(a.reason).toContain('"evidence_cart" is missing');
-    expect(a.cli).toBe('nova export-evidence CAPSULE_DIR --output BUNDLE_ZIP --key ~/.novafabric/keys/signing_key.pem');
+    expect(a.cli).toBe('nova export-evidence CAPSULE_DIR --output BUNDLE_ZIP --key KEY_PEM');
     expect(a.unavailable?.feature).toBe('Exporting the evidence cart');
   });
 
@@ -222,7 +222,7 @@ describe('gated actions in the console', () => {
     await waitFor(() => expect(button).toBeDisabled());
     const note = screen.getByRole('note', { name: 'Exporting an Evidence Bundle: not available here' });
     expect(note).toHaveTextContent('"evidence" is missing');
-    expect(note).toHaveTextContent('nova export-evidence CAPSULE_DIR --output BUNDLE_ZIP --key ~/.novafabric/keys/signing_key.pem');
+    expect(note).toHaveTextContent('nova export-evidence CAPSULE_DIR --output BUNDLE_ZIP --key KEY_PEM');
     expect(button).toHaveAttribute('aria-describedby', 'run-export-unavailable');
     fireEvent.click(button);
     expect(onAction).not.toHaveBeenCalled();
@@ -243,7 +243,7 @@ describe('gated actions in the console', () => {
     const button = screen.getByTestId('cart-export');
     await waitFor(() => expect(button).toBeDisabled());
     expect(screen.getByRole('note', { name: 'Exporting the evidence cart: not available here' }))
-      .toHaveTextContent('nova export-evidence CAPSULE_DIR --output BUNDLE_ZIP --key ~/.novafabric/keys/signing_key.pem');
+      .toHaveTextContent('nova export-evidence CAPSULE_DIR --output BUNDLE_ZIP --key KEY_PEM');
     fireEvent.click(button);
     expect(screen.queryByRole('dialog', { name: 'Confirm cart export' })).toBeNull();
     expect(exportEvidenceCart).not.toHaveBeenCalled();
@@ -261,7 +261,7 @@ describe('gated actions in the console', () => {
     const denied = await screen.findByTestId('action-denied');
     expect(denied).toHaveTextContent('Refused by the server');
     expect(denied).toHaveTextContent('HTTP 403');
-    expect(denied).toHaveTextContent('nova export-evidence CAPSULE_DIR --output BUNDLE_ZIP --key ~/.novafabric/keys/signing_key.pem');
+    expect(denied).toHaveTextContent('nova export-evidence CAPSULE_DIR --output BUNDLE_ZIP --key KEY_PEM');
     expect(screen.queryByTestId('cart-export-done')).toBeNull();
     expect(screen.getByTestId('cart-export')).toBeEnabled();
   });

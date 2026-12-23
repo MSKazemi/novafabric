@@ -1366,8 +1366,9 @@ registry, which a server-side test keeps in sync with `nova --help`).
 **Actions, not only views** *(experimental — issue #283, third slice)*: **Export evidence** (Runs row and
 run summary, capability `evidence`), **Export cart** (`evidence_cart`) and saving or deleting a server
 saved view (`saved_views`) are disabled when the capability is absent, with the reason and the CLI
-equivalent (`nova export-evidence CAPSULE_DIR --output BUNDLE_ZIP --key ~/.novafabric/keys/signing_key.pem`, one bundle per capsule;
-`nova view save NAME`) — saved views fall back to browser-local views. A 401/403 from an export reads
+equivalent (`nova export-evidence CAPSULE_DIR --output BUNDLE_ZIP --key KEY_PEM`, one bundle per capsule;
+`nova view save NAME`; `KEY_PEM` is your signing key, which `nova init` writes to
+`~/.novafabric/keys/signing_key.pem`) — saved views fall back to browser-local views. A 401/403 from an export reads
 "refused by the server", never "not found", and leaves the button enabled: the server decides each
 request.
 
