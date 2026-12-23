@@ -46,6 +46,27 @@ class DestinationError(Exception):
     """The destination URI cannot be resolved or written."""
 
 
+class FileTooLargeError(OSError):
+    """A file holds more bytes than its reader accepts."""
+
+
+def read_bounded(path: Path, max_bytes: int) -> bytes:
+    """The bytes of *path*, refusing more than *max_bytes*.
+
+    Counts what is read, not what ``stat`` reports: a ``/proc`` file reports 0
+    and a file can grow after it was checked.
+    """
+    chunks: list[bytes] = []
+    total = 0
+    with open(path, "rb") as handle:
+        while chunk := handle.read(min(1024 * 1024, max_bytes + 1 - total)):
+            chunks.append(chunk)
+            total += len(chunk)
+            if total > max_bytes:
+                raise FileTooLargeError(f"{path.name} is over the {max_bytes} byte limit")
+    return b"".join(chunks)
+
+
 def blob_key(content_hash: str) -> str:
     """Relative CAS key for a member blob: ``objects/<sha256hex>``."""
     return _OBJECTS_PREFIX + content_hash.removeprefix("sha256:")
@@ -85,8 +106,12 @@ class ExportDestination(Protocol):
 class LocalDirDestination:
     """A local directory destination (local-first default; no service, no cloud)."""
 
-    def __init__(self, root: Path, uri: str | None = None) -> None:
+    def __init__(
+        self, root: Path, uri: str | None = None, *, max_blob_bytes: int | None = None
+    ) -> None:
         self.root = root
+        #: ``get_blob`` raises ``FileTooLargeError`` past this; None reads any size.
+        self.max_blob_bytes = max_blob_bytes
         self.uri = uri if uri is not None else str(root)
 
     def _blob_path(self, content_hash: str) -> Path:
@@ -102,6 +127,8 @@ class LocalDirDestination:
         path = self._blob_path(content_hash)
         if not path.is_file():
             return None
+        if self.max_blob_bytes is not None:
+            return read_bounded(path, self.max_blob_bytes)
         return path.read_bytes()
 
     def lock_blob(self, content_hash: str) -> str | None:

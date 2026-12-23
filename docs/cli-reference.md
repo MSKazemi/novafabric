@@ -7606,6 +7606,12 @@ long-name header over 1 MiB is refused before it is read; so is a chain of exten
 headers too deep to parse. Releases up to
 v0.107.0 had no bounds, so a small compression bomb filled the disk or killed the CLI.
 
+`export-manifest.json` is read up to 64 MiB and each member blob up to 2 GiB (works today).
+A larger one, in a directory or an archive source, makes the import `INVALID` (exit 3):
+nothing enters the capsule store, and the receipt names the limit. The limits are fixed.
+A blob is still held in memory while it is checked, so importing needs memory for the
+largest member.
+
 **Verification-first, fail-closed:** before any byte enters the store the
 manifest must verify (`VALID` — DSSE signature via the supplied public key,
 `count`/`batch_digest` consistency, and every member's bytes re-hashed).

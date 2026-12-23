@@ -48,6 +48,7 @@ from novafabric.export_blob.destinations import (
     DestinationError,
     ExportDestination,
     LocalDirDestination,
+    read_bounded,
     resolve_destination,
 )
 from novafabric.export_blob.digest import (
@@ -724,15 +725,23 @@ def verify_export_manifest(
     *,
     dest_override: str | None = None,
     s3_client: object | None = None,
+    max_manifest_bytes: int | None = None,
+    max_blob_bytes: int | None = None,
 ) -> VerifyReport:
     """Offline, total verification of an export manifest (spec §Verify).
 
     ``INVALID`` — bad structure, DSSE signature, count, or batch digest.
     ``INCOMPLETE`` — a member missing at the destination, or size/hash mismatch.
     ``VALID`` — signature + digest + every member check pass.
+
+    The ``max_*`` limits bound what is read from a local directory; None is no limit.
     """
     try:
-        raw = json.loads(manifest_path.read_text())
+        raw = json.loads(
+            manifest_path.read_text()
+            if max_manifest_bytes is None
+            else read_bounded(manifest_path, max_manifest_bytes)
+        )
         manifest = ExportManifest.model_validate(raw)
     except (OSError, ValueError, RecursionError) as exc:
         return VerifyReport(VerifyStatus.INVALID, [f"manifest unreadable/invalid: {exc}"])
@@ -795,6 +804,8 @@ def verify_export_manifest(
         dest = _resolve_verify_destination(
             manifest, manifest_path, dest_override, s3_client=s3_client
         )
+        if isinstance(dest, LocalDirDestination):
+            dest.max_blob_bytes = max_blob_bytes
     except DestinationError as exc:
         return VerifyReport(
             VerifyStatus.INCOMPLETE,
