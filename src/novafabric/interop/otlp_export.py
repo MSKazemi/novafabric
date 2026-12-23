@@ -15,9 +15,10 @@
 """Opt-in export of one capsule to an OTLP/HTTP JSON traces endpoint (experimental).
 
 :func:`export_capsule` sends one ``ExportTraceServiceRequest`` to the URL the
-caller names, with the headers the caller gives. Nothing else calls it, and no
-environment variable turns it on or names a destination. Langfuse is one such
-receiver; nothing here is specific to it.
+caller names, with the headers the caller gives. Only
+:mod:`novafabric.interop.otlp_delivery` (bounded queue, retry, receipt) builds
+on this module. No environment variable turns either on or names a destination.
+Langfuse is one such receiver; nothing here is specific to it.
 
 Only call metadata is sent, at every capture level: the attributes in
 :data:`_STRING_KEYS`, :data:`_COUNT_KEYS` and the finish reasons, plus span
@@ -35,7 +36,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, NamedTuple
 from urllib.parse import urlsplit
 
 import httpx
@@ -268,9 +269,14 @@ def _read_reply(reply: bytes) -> tuple[ExportStatus, int]:
     return ("partial" if rejected > 0 else "accepted"), rejected
 
 
-def _post(
-    endpoint: str, headers: Mapping[str, str], body: bytes, timeout_s: float
-) -> tuple[ExportStatus, int | None, int]:
+class _Reply(NamedTuple):
+    status: ExportStatus
+    http_status: int | None
+    rejected_spans: int = 0
+    retry_after: str | None = None
+
+
+def _post(endpoint: str, headers: Mapping[str, str], body: bytes, timeout_s: float) -> _Reply:
     """Send once. No redirects, proxies or netrc: the caller's host is the only one."""
     merged = httpx.Headers(dict(headers))
     merged["content-type"] = "application/json"
@@ -283,21 +289,41 @@ def _post(
         ):
             status = response.status_code
             if status in _RETRYABLE:
-                return "retryable", status, 0
+                return _Reply("retryable", status, retry_after=response.headers.get("retry-after"))
             if status != 200:
-                return "rejected", status, 0
+                return _Reply("rejected", status)
             reply = b""
             for chunk in response.iter_raw():
                 reply += chunk
                 if len(reply) > _MAX_REPLY_BYTES:
-                    return "unconfirmed", status, 0
+                    return _Reply("unconfirmed", status)
     except (httpx.ConnectError, httpx.ConnectTimeout):
-        return "unreachable", None, 0
+        return _Reply("unreachable", None)
     except (httpx.HTTPError, httpx.InvalidURL):
         # Sent or partly sent, with no usable answer: delivery is unknown.
-        return "unconfirmed", status, 0
+        return _Reply("unconfirmed", status)
     outcome, rejected = _read_reply(reply)
-    return outcome, status, rejected
+    return _Reply(outcome, status, rejected)
+
+
+class _Prepared(NamedTuple):
+    run_id: str
+    seal_status: Literal["absent", "valid"]
+    body: bytes
+    spans: int
+
+
+def _prepare(capsule_dir: Path) -> _Prepared:
+    """The checked, size-bounded request for one capsule. Reads only; sends nothing."""
+    run_id, seal = _capsule_identity(capsule_dir)
+    request = _request_for(capsule_dir)
+    body = json.dumps(request, separators=(",", ":")).encode("utf-8")
+    if len(body) > MAX_REQUEST_BYTES:
+        raise OtlpExportError(
+            f"the request is {len(body)} bytes, over the limit of {MAX_REQUEST_BYTES}"
+        )
+    spans = len(request["resourceSpans"][0]["scopeSpans"][0]["spans"])
+    return _Prepared(run_id, seal, body, spans)
 
 
 def export_capsule(
@@ -320,20 +346,13 @@ def export_capsule(
     """
     _check_endpoint(endpoint)
     _check_headers(headers or {})
-    directory = Path(capsule_dir)
-    run_id, seal = _capsule_identity(directory)
-    request = _request_for(directory)
-    body = json.dumps(request, separators=(",", ":")).encode("utf-8")
-    if len(body) > MAX_REQUEST_BYTES:
-        raise OtlpExportError(
-            f"the request is {len(body)} bytes, over the limit of {MAX_REQUEST_BYTES}"
-        )
-    status, http_status, rejected = _post(endpoint, headers or {}, body, timeout_s)
+    prepared = _prepare(Path(capsule_dir))
+    reply = _post(endpoint, headers or {}, prepared.body, timeout_s)
     return OtlpExportResult(
-        status=status,
-        http_status=http_status,
-        spans_sent=len(request["resourceSpans"][0]["scopeSpans"][0]["spans"]),
-        rejected_spans=rejected,
-        capsule_run_id=run_id,
-        seal_status=seal,
+        status=reply.status,
+        http_status=reply.http_status,
+        spans_sent=prepared.spans,
+        rejected_spans=reply.rejected_spans,
+        capsule_run_id=prepared.run_id,
+        seal_status=prepared.seal_status,
     )
