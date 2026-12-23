@@ -34,10 +34,10 @@ import yaml
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
-from novafabric.replay import _child_observer
 from novafabric.replay._child_observer import (
     NATIVE_TRANSPORT_EVENT,
     NATIVE_TRANSPORTS,
+    UNOBSERVED_PATHS,
     EventLog,
     NativeTransportObserver,
 )
@@ -101,10 +101,32 @@ elif STEP == "novafabric":
             except Exception:  # an optional extra that is not installed
                 pass
     out["transports_loaded"] = [n for n in ("grpc", "uvloop") if n in sys.modules]
+elif STEP.startswith("native:"):
+    import importlib
+    importlib.import_module(STEP.partition(":")[2]).request(PORT)
 elif STEP == "nothing":
     pass
 with open(os.environ["AGENT_OUT"], "w") as f:
     json.dump(out, f)
+'''
+
+
+#: Native HTTP client bindings (libcurl, Rust, AWS CRT): they open sockets outside Python.
+HTTP_CLIENTS = ("curl_cffi", "primp", "pycurl", "pyreqwest", "rnet", "smithy_http.aio.crt")
+
+#: A stand-in for such a client: it connects through libc, so no Python observer sees it.
+NATIVE_CLIENT = r'''
+import ctypes, socket, struct
+
+def request(port):
+    libc = ctypes.CDLL(None, use_errno=True)
+    fd = libc.socket(2, 1, 0)  # AF_INET, SOCK_STREAM
+    addr = struct.pack("=H", 2) + struct.pack("!H", port) + socket.inet_aton("127.0.0.1")
+    addr += bytes(8)
+    done = libc.connect(fd, addr, len(addr))
+    libc.close(fd)
+    if done != 0:
+        raise OSError(ctypes.get_errno(), "native connect failed")
 '''
 
 
@@ -254,6 +276,29 @@ def test_a_gap_and_a_counted_connection_are_both_reported(work: Workload) -> Non
     assert doc["fidelity"]["verdict"] == "diverged"  # the counted connection still decides
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux sockaddr_in layout")
+@pytest.mark.parametrize("client", HTTP_CLIENTS)
+def test_a_request_through_a_native_http_client_leaves_coverage_partial(
+    work: Workload, client: str
+) -> None:
+    """A request that leaves the process and is not counted must not read as fully observed."""
+    module = work.root.joinpath(*client.split(".")).with_suffix(".py")  # by sys.path[0]
+    module.parent.mkdir(parents=True, exist_ok=True)
+    for package in list(module.relative_to(work.root).parents)[:-1]:
+        (work.root / package / "__init__.py").touch()
+    module.write_text(NATIVE_CLIENT)
+    result, doc = work.run(f"native:{client}")
+    assert result.exit_code == 0, result.output
+    assert work.listener.take() >= 1  # the oracle: the request left the process
+    contract = doc["replay_contract"]
+    assert contract["network_connections_live"] == 0  # ... and was not counted
+    assert contract["network_observation_coverage"] == "partial"
+    assert contract["network_observation_gaps"] == [client]
+    assert f"native transport {client}" in _flat(result.output)
+    strict, _ = work.replay(next(work.runs.iterdir()), "--require-faithful")
+    assert strict.exit_code == 4, strict.output
+
+
 # ── --hermetic stops a native transport at the kernel ───────────────────────
 
 
@@ -339,7 +384,13 @@ def test_without_a_network_observer_there_is_no_coverage_to_make_partial() -> No
 
 
 def test_the_closed_set_of_transports() -> None:
-    assert NATIVE_TRANSPORTS == ("grpc", "uvloop")
+    assert NATIVE_TRANSPORTS == ("grpc", "uvloop", *HTTP_CLIENTS)
+
+
+def test_the_schema_names_every_gap_a_report_can_carry() -> None:
+    for schema in _SCHEMAS:
+        gaps = schema["properties"]["replay_contract"]["properties"]["network_observation_gaps"]
+        assert set(gaps["items"]["enum"]) == {*NATIVE_TRANSPORTS, *UNOBSERVED_PATHS}
 
 
 # ── the observer ─────────────────────────────────────────────────────────────
@@ -470,7 +521,6 @@ def test_the_event_goes_to_the_replay_log(tmp_path: Path, monkeypatch: pytest.Mo
     (line,) = [json.loads(x) for x in log.read_text().splitlines()]
     assert line["event"] == NATIVE_TRANSPORT_EVENT == "native_transport_loaded"
     assert line["transport"] == "grpc"
-    assert _child_observer.NATIVE_TRANSPORTS == ("grpc", "uvloop")
 
 
 _LOAD_NOVAFABRIC = r"""
@@ -488,7 +538,8 @@ for pkg in ("novafabric.capture", "novafabric.otel", "novafabric.client", "novaf
         except Exception as exc:  # an optional extra that is not installed
             skipped.append(info.name + ": " + type(exc).__name__)
 obs.sweep()
-print(json.dumps({"loaded": [n for n in ("grpc", "uvloop") if n in sys.modules],
+from novafabric.replay._child_observer import NATIVE_TRANSPORTS
+print(json.dumps({"loaded": [n for n in NATIVE_TRANSPORTS if n in sys.modules],
                   "imported": len(sys.modules), "skipped": skipped}))
 """
 
