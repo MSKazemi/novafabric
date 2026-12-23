@@ -230,6 +230,7 @@ class TestEmailSend:
         result = send_email(msg, host="x", port=25, timeout=1.0)
         assert result.ok is False
         assert result.error == "1 recipient(s) refused by the relay (SMTP 550)"
+        assert result.partial is True  # the other recipient has it
 
 
 # --------------------------------------------------------------------------- #

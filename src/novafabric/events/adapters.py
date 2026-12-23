@@ -180,7 +180,7 @@ def send_email(
             codes = ", ".join(sorted({str(reply[0]) for reply in refused.values()}))
             error = f"{len(refused)} recipient(s) refused by the relay (SMTP {codes})"
             logger.warning("alert email delivery failed host=%r port=%d: %s", host, port, error)
-            return DeliveryResult(ok=False, attempts=1, error=error)
+            return DeliveryResult(ok=False, attempts=1, error=error, partial=True)
         return DeliveryResult(ok=True, attempts=1)
     except Exception as exc:  # noqa: BLE001 — fail-safe, mirrors WebhookSink
         logger.warning(
