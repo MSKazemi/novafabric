@@ -23,6 +23,7 @@ Reference: NIST AI 100-1 (January 2023) — AI Risk Management Framework.
 from __future__ import annotations
 
 import json
+import math
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
@@ -52,6 +53,17 @@ NOT_CAPTURED_METHOD = "not_captured"
 
 RiskCategory = Literal["bias", "robustness", "transparency", "privacy", "safety", "reliability"]
 RMFFunction = Literal["GOVERN", "MAP", "MEASURE", "MANAGE"]
+
+
+def _unit_score(value: Any) -> float | None:
+    """*value* as a number from 0 to 1, else ``None`` (also for a boolean, NaN or Infinity)."""
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) and 0.0 <= number <= 1.0 else None
 
 
 class RMFMetric(BaseModel):
@@ -221,18 +233,20 @@ class NISTAIRMFReporter:
                     read_capsule_member_or_none(audit_path, operation="compliance export") or ""
                 )
                 data = json.loads(capsule_text)
-                coverage = data.get("coverage_fraction", 0.0)
+                coverage = _unit_score(data.get("coverage_fraction"))
+                if coverage is None:
+                    raise ValueError("coverage_fraction is not a number from 0 to 1")
                 metrics.append(
                     RMFMetric(
                         metric_id="GV-1.1",
                         name="Policy Coverage",
                         rmf_function="GOVERN",
                         risk_category="transparency",
-                        value=float(coverage),
+                        value=coverage,
                         measurement_method="audit_coverage_json",
                         data_source="audit_coverage.json",
                         threshold=self._THRESHOLDS["transparency_coverage"],
-                        compliant=float(coverage) >= self._THRESHOLDS["transparency_coverage"],
+                        compliant=coverage >= self._THRESHOLDS["transparency_coverage"],
                     )
                 )
             except Exception:
@@ -367,10 +381,15 @@ class NISTAIRMFReporter:
                     for m in eval_metrics:
                         if m.get("value") is not None:
                             try:
-                                first_val = float(m["value"])
-                                break
+                                float(m["value"])
                             except (TypeError, ValueError):
-                                pass
+                                continue
+                            first_val = _unit_score(m["value"])
+                            break
+                    # A count, a percentage or Infinity is not a score against a 0-1
+                    # threshold: it is a gap, never a pass.
+                    if first_val is None:
+                        missing.append("eval_result.json:no_score_from_0_to_1")
                     metrics.append(
                         RMFMetric(
                             metric_id="MS-2.5",
@@ -382,8 +401,9 @@ class NISTAIRMFReporter:
                             data_source="eval_result.json",
                             threshold=self._THRESHOLDS["eval_coverage"],
                             compliant=(
-                                first_val is not None
-                                and first_val >= self._THRESHOLDS["eval_coverage"]
+                                None
+                                if first_val is None
+                                else first_val >= self._THRESHOLDS["eval_coverage"]
                             ),
                             notes=f"derived from {len(eval_metrics)} eval metrics",
                         )
@@ -404,7 +424,10 @@ class NISTAIRMFReporter:
                     or ""
                 )
                 data = json.loads(capsule_text)
-                reg_detected = data.get("regression_detected", True)
+                reg_detected = data.get("regression_detected")
+                # null, 0 or "" used to read as "no regression".
+                if not isinstance(reg_detected, bool):
+                    raise ValueError("regression_detected is not true or false")
                 metrics.append(
                     RMFMetric(
                         metric_id="MS-2.6",
