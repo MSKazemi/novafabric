@@ -169,7 +169,9 @@ class NISTAIRMFReporter:
         ]
         overall = sum(all_scores) / len(all_scores) if all_scores else None
 
-        risk_level = self._derive_risk_level(overall, metrics)
+        risk_level = self._derive_risk_level(
+            overall, metrics, measured=measure_score is not None
+        )
         completeness = "complete" if not missing else "partial"
 
         return NISTRMFReport(
@@ -489,14 +491,16 @@ class NISTAIRMFReporter:
         return metrics, missing
 
     def _derive_risk_level(
-        self, overall: float | None, metrics: list[RMFMetric]
+        self, overall: float | None, metrics: list[RMFMetric], *, measured: bool
     ) -> Literal["low", "medium", "high", "critical"]:
         if overall is None:
             return "high"
         non_compliant = sum(
             1 for m in metrics if m.compliant is False
         )
-        if overall >= 0.8 and non_compliant == 0:
+        # The average skips a function with no evidence, so without this a run
+        # that was never evaluated rates "low" on its seal and capture settings.
+        if overall >= 0.8 and non_compliant == 0 and measured:
             return "low"
         if overall >= 0.6 and non_compliant <= 1:
             return "medium"

@@ -34,6 +34,9 @@ from novafabric._capsule_fs import read_capsule_member_or_none, read_required_ca
 
 from ._seal_guard import seal_is_valid_or_refuse, sealed_export
 
+#: The value of a field only the operator can state, when they have not.
+_REQUIRED = "OPERATOR_DECLARED_REQUIRED"
+
 # ---------------------------------------------------------------------------
 # Models
 # ---------------------------------------------------------------------------
@@ -56,7 +59,7 @@ class RoPAEntry(BaseModel):
     controller_contact: str
     # Art.30(1)(b)
     processing_purposes: list[str]
-    legal_basis: str = "legitimate_interests"
+    legal_basis: str = _REQUIRED
     # Art.30(1)(c)
     data_subject_categories: list[str]
     # Art.30(1)(d)
@@ -148,10 +151,26 @@ class GDPRRoPAExporter:
         controller_contact = self._cfg.get("controller_contact", "")
         if not controller_name:
             missing.append("controller_name")
-            controller_name = "OPERATOR_DECLARED_REQUIRED"
+            controller_name = _REQUIRED
         if not controller_contact:
             missing.append("controller_contact")
-            controller_contact = "OPERATOR_DECLARED_REQUIRED"
+            controller_contact = _REQUIRED
+
+        # A capsule records none of these. A default would state, in the register,
+        # a purpose or legal basis that nobody chose.
+        purposes = self._cfg.get("processing_purposes")
+        legal_basis = self._cfg.get("legal_basis")
+        subjects = self._cfg.get("data_subject_categories")
+        for name, value in (
+            ("processing_purposes", purposes),
+            ("legal_basis", legal_basis),
+            ("data_subject_categories", subjects),
+        ):
+            if not value:
+                missing.append(name)
+        # No readable PII record is "not examined", not "no personal data".
+        if pdc is None:
+            missing.append("personal_data_categories")
 
         third_country = [
             RoPATransfer(**t) for t in self._cfg.get("third_country_transfers", [])
@@ -162,15 +181,10 @@ class GDPRRoPAExporter:
         return RoPAEntry(
             controller_name=controller_name,
             controller_contact=controller_contact,
-            processing_purposes=self._cfg.get(
-                "processing_purposes",
-                ["ai_agent_run_capture", "model_performance_monitoring"],
-            ),
-            legal_basis=self._cfg.get("legal_basis", "legitimate_interests"),
-            data_subject_categories=self._cfg.get(
-                "data_subject_categories", ["end_users_of_ai_system"]
-            ),
-            personal_data_categories=pdc,
+            processing_purposes=purposes or [_REQUIRED],
+            legal_basis=legal_basis or _REQUIRED,
+            data_subject_categories=subjects or [_REQUIRED],
+            personal_data_categories=pdc or [],
             recipient_categories=self._cfg.get("recipient_categories", []),
             third_country_transfers=third_country,
             retention_period=self._cfg.get("retention_period", "until_capsule_deletion"),
@@ -187,7 +201,7 @@ class GDPRRoPAExporter:
         capsule_dirs: list[Path],
     ) -> RoPADocument:
         """Build a full RoPA register from multiple capsule directories."""
-        controller_name = self._cfg.get("controller_name", "OPERATOR_DECLARED_REQUIRED")
+        controller_name = self._cfg.get("controller_name", _REQUIRED)
         entries = [self.build_ropa_entry(d) for d in capsule_dirs]
         summary: dict[str, int] = {"complete": 0, "partial": 0, "missing": 0}
         for e in entries:
@@ -243,8 +257,10 @@ class GDPRRoPAExporter:
 
         return _bounded_yaml.safe_load(text) or {}
 
-    def _derive_personal_data_categories(self, capsule_dir: Path) -> list[str]:
+    def _derive_personal_data_categories(self, capsule_dir: Path) -> list[str] | None:
         """Infer personal data categories from the redaction manifest.
+
+        ``None`` when there is no manifest or it cannot be read.
 
         Capture writes the hyphenated RedactionManifest whose records live under
         ``entries[].detection_rule_id``; we also accept the legacy underscore
@@ -254,12 +270,15 @@ class GDPRRoPAExporter:
         if not redaction_path.exists():
             redaction_path = capsule_dir / "redaction_manifest.json"
         if not redaction_path.exists():
-            return []
+            return None
         try:
             capsule_text = (
                 read_capsule_member_or_none(redaction_path, operation="compliance export") or ""
             )
             data = json.loads(capsule_text)
+            sections = [data[k] for k in ("entries", "redacted_items") if k in data]
+            if not sections or not all(isinstance(s, list) for s in sections):
+                return None
             types: set[str] = set()
             for entry in data.get("entries", []):
                 rule = entry.get("detection_rule_id", "")
@@ -271,7 +290,7 @@ class GDPRRoPAExporter:
                     types.add(pii_type.lower())
             return sorted(types)
         except Exception:
-            return []
+            return None
 
     def _entry_to_jsonld(self, entry: RoPAEntry) -> dict[str, Any]:
         return {

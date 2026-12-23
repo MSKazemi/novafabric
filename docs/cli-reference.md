@@ -6064,8 +6064,12 @@ Options:
 - `--controller-contact TEXT` — controller contact / DPO email
 
 Output is a JSON-LD document with `gdpr:` and `nova:` namespaces. Fields derivable from
-capsule metadata are populated automatically; operator-declared fields are stubs with
-`missing_fields` markers. Use `--controller-name` / `--controller-contact` to complete the entry.
+capsule metadata are populated automatically; operator-declared fields are stubs
+(`OPERATOR_DECLARED_REQUIRED`) with `missing_fields` markers. A capsule records no processing
+purpose, legal basis or data-subject category, and this command takes only the controller
+name and contact, so its entry is always `partial`: complete the rest in your register.
+`personal_data_categories` is also listed as missing when the capsule has no readable
+redaction manifest; an empty list then says nothing about personal data.
 
 **Seal check.** A capsule with no `.seal` exports as before, without the `dsse_envelope_signing`
 security measure. A valid `.seal` adds that measure; it means the bytes the seal names are
@@ -6112,6 +6116,7 @@ Derives scores for all four NIST AI RMF Core functions:
 - **MANAGE** (MG-2.2 PII redaction records — a count of `redaction_manifest.json` entries, with no threshold or verdict, because no detection denominator is recorded; releases up to v0.107.0 reported a 1.0 "rate", compliant, from a single entry — and MG-4.1 lifecycle management score)
 
 `risk_level` = `low|medium|high|critical` based on overall score and non-compliant metric count.
+It is never `low` when MEASURE has no value (no eval or regression result was read).
 `completeness` = `complete|partial` based on whether all expected evidence files are present
 and readable. A source that is present but unreadable is listed in `missing_evidence` as
 `<file>:parse_error` (for MS-2.6, `regression_report.json:parse_error`; an absent
@@ -14946,7 +14951,7 @@ claims are a schema error. Each backing state is decided from the artifact's **c
 | Evidence | SUPPORTED when | otherwise |
 |---|---|---|
 | Eval (`eval-results/*.json`) | the whole Wilson interval is at or above the pass threshold (0.7) and κ, when reported, is ≥ 0.6 | κ < 0.6, a κ that is not a finite number, or an interval straddling the threshold → CONTESTED; an interval wholly below it, or a failing consensus verdict (`fail`, `rejected`, `unsafe`, …) → UNSUPPORTED; no interval → UNKNOWN (a stored interval counts only when both ends are finite and 0 ≤ lo ≤ hi ≤ 1). Every file counts and the weakest decides; a file that is not a JSON object makes the others at most CONTESTED |
-| Completeness (`completeness.json`) | it parses and reports no dropped events | dropped events → CONTESTED (the counts are in the reason); not a completeness assertion → UNKNOWN |
+| Completeness (`completeness.json`) | it is for this run, counts at least one event and reports no dropped events | dropped events, or another run's assertion → CONTESTED (the reason says which); no event counted, or not a completeness assertion → UNKNOWN |
 | Seal | the capsule's `.seal/` verifies (signature, content binding, capsule id) | a `.seal/` that does not verify → CONTESTED; a file named `seal-bundle.json` or `seal.json` is not a seal |
 | Replay (`attestations/reperformance.json`) | the DSSE signature verifies under a `--replay-pubkey` key, the subject is this capsule's current `capsule.yaml`, and what the claim asks for is shown. A claim of **measured equivalence** (for example Annex IV item 13) needs `match` of `semantic-match` with a recorded `mocked` fidelity comparison: every required check present and agreeing, bound to the original and the replay capsule (run ids, `capsule.yaml` SHA-256, scope) (inductive). A claim of **eligibility** only (clymer `C-record-integrity`, `replay_scope: eligibility` in the template) is also met by an attestation whose `replay_mode` is `exact` (`match` `exact` or `not-compared`), which records that the run met the exact-replay preconditions and re-executed nothing (deductive); an `exact` record from another mode, or one naming no mode, is unknown | unsigned or no trusted key, a `match` of `exact` or `not-compared` for an equivalence claim, or a `semantic-match` without a complete bound comparison (including records signed earlier) → UNKNOWN; another capsule state, an empty-input capsule digest, `mismatch`, a `diverged` comparison, a check that differs, or a binding to another run or capsule → CONTESTED |
 
