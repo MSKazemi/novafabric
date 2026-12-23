@@ -88,9 +88,12 @@ def build_proof_tree(
             f"tree_size {tree_size} does not match the {len(leaf_hashes)} leaf hashes given"
         )
     if not leaf_hashes:
+        if sealed_root is not None:
+            # Nothing is recomputed, so reporting the root as matching would be false.
+            raise ValueError("sealed_root given with no leaf hashes: nothing to compare it with")
         return ProofTree(
             capsule_id=capsule_id,
-            sealed=sealed_root is not None,
+            sealed=False,
             computed_root=None,
             nodes=[],
             root_version=version,
