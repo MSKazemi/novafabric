@@ -46,6 +46,8 @@ An excluded case is returned with its reasons and nothing is written: `not_revie
 - `answer_in_input` is a whole-word match, so a short expected value such as `4` or `yes` is
   excluded whenever the input uses that word.
 - A command that uses the `{expected}` placeholder gives the target the answer; a score from such
-  a run says nothing about capability.
+  a run says nothing about capability. To see this on your dataset, run a command that only echoes
+  its argument twice, once with `{input}` and once with `{expected}`: the second scores 100%.
+  NovaFabric does not detect or reject answer-fed commands.
 - One writer per dataset file.
 - Nothing is uploaded to MLflow, Hugging Face or anywhere else.

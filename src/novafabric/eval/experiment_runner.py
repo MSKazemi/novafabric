@@ -26,6 +26,9 @@ Command templating: any argument containing ``{input}``, ``{item_id}``, or
 ``{expected}`` has the placeholder substituted with the item's value before
 capture. A command with no placeholders simply runs once per item unchanged.
 
+The record's ``item_counts`` says how many items were attempted, errored, not
+evaluated and scored, so an aggregate over the scored ones cannot read as all.
+
 Errored items (non-zero exit or a failed spawn) are recorded with
 ``status: error``, excluded from scoring and from every aggregate — the
 experiment still finalizes; partial results are honest evidence, not a hard
@@ -50,6 +53,7 @@ from novafabric.eval.experiment import (
     ItemRun,
     ItemRunStatus,
     MetricAggregate,
+    count_items,
     finalize_experiment,
 )
 from novafabric.eval.experiment_dataset import DatasetItem, LoadedDataset
@@ -355,6 +359,7 @@ def run_experiment(
         target=target,
         runs=runs,
         aggregate=compute_aggregates(collected),
+        item_counts=count_items(runs),
         status="running",
         score_config_ref=None if pin is None else pinned_ref(pin),
         score_config_digest=None if pin is None else pin.content_digest,

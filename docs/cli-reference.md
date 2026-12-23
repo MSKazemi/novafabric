@@ -8704,6 +8704,13 @@ nova experiment run --dataset items.jsonl --target my-agent@1.3.0 \
 nova experiment compare <baseline_id> <candidate_id> --require-comparable
 ```
 
+**Item counts.** The record's `item_counts` holds `attempted`, `errored`, `not_evaluated` (the run
+did not error but has no score, for example an item without `expected`) and `scored`;
+`attempted` is the sum of the other three. An aggregate covers the scored items only, so read its
+value next to these counts. `run` and `show` print them; records written before the field existed
+have no `item_counts`, and `show` derives the same numbers from their runs. A NovaFabric release
+without the field cannot load a record that has it.
+
 **Score-config pin (experimental, ADR-0117 P4).** `run --score-config NAME[@VERSION]|sha256:<hex>`
 resolves the ref **read-only** against the local score-config catalog (`nova eval score config`)
 *before any item runs*, and records the resolved `score_config_ref` (`name@version`) plus

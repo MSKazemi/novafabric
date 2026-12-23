@@ -45,7 +45,7 @@ import stat
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -153,6 +153,33 @@ class MetricAggregate(BaseModel):
     wilson: tuple[float, float] | None = None
 
 
+class ItemCounts(BaseModel):
+    """How many items an experiment tried, and how many its aggregate covers.
+
+    ``attempted == errored + not_evaluated + scored``. An aggregate is computed
+    over the scored items only; these counts keep it from looking complete.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    attempted: int = Field(ge=0)
+    errored: int = Field(ge=0)
+    not_evaluated: int = Field(ge=0)
+    scored: int = Field(ge=0)
+
+
+def count_items(runs: Sequence[ItemRun]) -> ItemCounts:
+    """The counts *runs* support: a run that did not error and has no score was not evaluated."""
+    errored = sum(1 for r in runs if r.status is ItemRunStatus.ERROR)
+    scored = sum(1 for r in runs if r.status is ItemRunStatus.OK and r.score_ids)
+    return ItemCounts(
+        attempted=len(runs),
+        errored=errored,
+        not_evaluated=len(runs) - errored - scored,
+        scored=scored,
+    )
+
+
 class Experiment(BaseModel):
     """An immutable dataset-experiment record (ADR-0120 D1).
 
@@ -174,6 +201,8 @@ class Experiment(BaseModel):
     target: ExperimentTarget
     runs: list[ItemRun]
     aggregate: list[MetricAggregate]
+    #: Additive and optional: absent from records written before it existed.
+    item_counts: ItemCounts | None = None
     status: Literal["running", "finalized"]
     created_at: str = Field(default_factory=_now_iso)
     score_config_ref: str | None = None
@@ -201,6 +230,8 @@ class Experiment(BaseModel):
                 "score_config_digest must be a 'sha256:<64hex>' digest: "
                 f"{self.score_config_digest!r}"
             )
+        if self.item_counts is not None and self.item_counts != count_items(self.runs):
+            raise ValueError("item_counts does not match the runs")
         if self.status == "running":
             if self.content_hash is not None or self.finalized_at is not None:
                 raise ValueError(

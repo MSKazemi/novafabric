@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
 
+from novafabric.eval.experiment import ExperimentTarget, TargetKind
 from novafabric.eval.experiment_dataset import load_dataset
+from novafabric.eval.experiment_runner import run_experiment
 from novafabric.eval.regression_bridge import (
     PROVENANCE_KEY,
     RegressionBridgeError,
@@ -135,3 +138,26 @@ def test_refused_destinations_and_bad_files(capsule: Path, tmp_path: Path) -> No
     with pytest.raises(RegressionBridgeError):
         promote_failure(capsule, _case(), dataset)
     assert dataset.read_text(encoding="utf-8") == "not json\n"
+
+
+def test_answer_fed_control_passes_where_the_blind_run_fails(
+    capsule: Path, tmp_path: Path
+) -> None:
+    """A target that only echoes its argument has no capability, yet the answer makes it pass."""
+    dataset = tmp_path / "d.jsonl"
+    promote_failure(capsule, _case(), dataset)
+    loaded = load_dataset(dataset)
+
+    def echo(placeholder: str) -> float:
+        experiment = run_experiment(
+            loaded,
+            [sys.executable, "-c", "import sys; print(sys.argv[1])", placeholder],
+            target=ExperimentTarget(kind=TargetKind.AGENT, ref="echo@1"),
+            runs_dir=tmp_path / "runs",
+        )
+        assert experiment.item_counts is not None
+        assert experiment.item_counts.scored == 1
+        return experiment.aggregate[0].value
+
+    assert echo("{input}") == 0.0
+    assert echo("{expected}") == 1.0
