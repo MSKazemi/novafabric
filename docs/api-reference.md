@@ -793,6 +793,13 @@ and sent from memory.
 capsule files, the cost report then computes no total and says which limit, and the seed leaves out
 that run's model calls and names it in `errors`.
 
+**Audit routes** *(works today)*. `GET /api/compliance/audit/coverage` and
+`POST /api/compliance/audit/{report,bundle}` read each record stream a line at a time. On a shared
+server, or a local one with any `--max-diff-*` limit set, one record (or a
+`redaction_manifest.json`) over the byte limit is answered **413**, naming the file. The bundle is
+built and sent from memory, so it is also answered **413** when the run files it would carry are
+over the byte limit together. `nova audit` has neither limit.
+
 **EU AI Act export** *(works today)*. `POST /api/compliance/euaiact/export` reads each run's record
 files a piece or a line at a time, so large files are examined completely. A server with read limits
 (see above) passes over a line of `tool-calls.jsonl`, or an `evidence.json`, that is over them: the
