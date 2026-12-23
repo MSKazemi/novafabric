@@ -6,6 +6,7 @@ Given an MLflow run, find the local evidence for it. `link_run` records which Ru
 to which MLflow run, and can optionally write that reference onto the run as two tags.
 For jobs that had no tracking server while they ran, see
 [publishing offline runs later](#publishing-offline-runs-later).
+To see a run's calls in MLflow tracing, see [trace export](#trace-export-otlphttp).
 
 ```python
 from novafabric.interop.mlflow_link import link_run, write_receipt
@@ -223,3 +224,35 @@ long to wait and how often to retry; set `MLFLOW_HTTP_REQUEST_TIMEOUT` and
 `MLFLOW_HTTP_REQUEST_MAX_RETRIES` to bound it.
 
 `novafabric.adapters.validate_run_id` is unchanged and always returns `None`.
+
+## Trace export (OTLP/HTTP)
+
+**Status: experimental.** Tested against a local fake receiver only, **not against a running
+MLflow server**.
+
+`export_to_mlflow` sends one capsule's model and tool calls to an MLflow experiment as a trace.
+Nothing is sent unless you call it, there is no default URL, and `mlflow` is not needed on the
+sending side.
+
+```python
+from novafabric.interop.mlflow_otlp import export_to_mlflow
+
+result = export_to_mlflow(
+    "path/to/capsule",
+    "http://127.0.0.1:5000/v1/traces",  # the full URL; nothing is appended
+    experiment_id="<experiment-id>",
+)
+print(result.status, result.spans_sent, result.rejected_spans)
+```
+
+Pass authentication in `headers=`. The request, what it leaves out (all prompts, responses, tool
+arguments and results, at every capture level), the refusals and the `status` values are those of
+the [OTLP exporter](langfuse.md#what-leaves-the-machine).
+
+- The server must accept OTLP/HTTP **JSON**. In MLflow's source as read on 2026-12-23, 3.19.0 does
+  and 3.6.0 accepts protobuf only, so it answers `rejected` (HTTP 400). Which release in between
+  added JSON was not checked. MLflow also needs a SQL backend store for OTLP traces.
+- MLflow 3.19.0 does not report partial success: it accepts or fails the whole request. A receiver
+  that does report it gives `status="partial"` with `rejected_spans`.
+- Not done: the trace is not read back, no export receipt is written, and sending twice is not
+  detected.
