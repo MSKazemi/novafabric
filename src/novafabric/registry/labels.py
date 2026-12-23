@@ -292,8 +292,16 @@ def set_label(
     try:
         # ADR-0114: a protected label never moves via direct set. Lazy import
         # avoids a module cycle (protected_labels builds on this module).
-        from novafabric.registry.protected_labels import active_protection
+        from novafabric.registry.protected_labels import (
+            active_protection,
+            ensure_protected_schema,
+        )
 
+        ensure_protected_schema(conn)  # DDL commits, so it runs before BEGIN
+        # One writer from the first read to the insert, so ``previous_version``
+        # is the pointer this move actually replaces. Closing without a commit
+        # (refusal, no-op) rolls back.
+        conn.execute("BEGIN IMMEDIATE")
         protection = active_protection(conn, asset_name, label)
         if protection is not None:
             raise ProtectedLabelError(

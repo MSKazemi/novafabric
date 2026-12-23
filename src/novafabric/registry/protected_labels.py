@@ -379,9 +379,11 @@ def active_protection(
 
     Called by :func:`novafabric.registry.labels.set_label` (lazy import) to
     refuse direct sets on protected labels; ensures its own schema so a
-    pre-0114 database answers "free" instead of erroring.
+    pre-0114 database answers "free" instead of erroring. Inside a transaction
+    the caller must have ensured the schema: ``executescript`` would commit.
     """
-    ensure_protected_schema(conn)
+    if not conn.in_transaction:
+        ensure_protected_schema(conn)
     row = _protection_row(conn, asset_name, label)
     if row is None or not row["protected"]:
         return None

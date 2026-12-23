@@ -195,19 +195,24 @@ def register_asset(
 ) -> dict[str, Any]:
     """Register *spec* as a new asset version, always in ``development``.
 
-    Writes the assets row and a ``register`` row in ``asset_status_history`` bound to
-    the new asset id and spec digest, in one transaction. *actor* is recorded as the
-    history row's ``changed_by``.
+    Writes the assets row, a ``register`` row in ``asset_status_history`` bound to
+    the new asset id and spec digest, and one ``depends_on`` lineage edge per declared
+    dependency, in one transaction. *actor* is recorded as the history row's
+    ``changed_by``.
 
     Raises:
         RegistrationStatusError: the spec declares a status other than development.
         VersionReuseError: name@version was in production before.
         DuplicateAssetError: name@version is already registered.
     """
+    from novafabric.lineage._store import LineageStore
+
     _require_registration_status(spec)
     conn = get_connection(db_path)
     init_schema(conn)
     try:
+        if spec.dependencies:
+            LineageStore.ensure_schema(conn)  # DDL commits, so it runs before the writes
         existing = conn.execute(
             "SELECT id FROM assets WHERE name = ? AND version = ?",
             (spec.name, spec.version),
@@ -253,42 +258,33 @@ def register_asset(
             asset_id=asset_id,
             spec_sha256=spec_digest(spec_json),
         )
+        # C-1.3 — record declared dependency lineage edges
+        _record_declared_deps(conn, spec.name, spec.version, spec.dependencies)
         conn.commit()
         row = conn.execute(
             "SELECT * FROM assets WHERE id = ?", (asset_id,)
         ).fetchone()
-        result = _row_to_dict(row)
-
-        # C-1.3 — record declared dependency lineage edges
-        if spec.dependencies:
-            _record_declared_deps(
-                asset_name=spec.name,
-                asset_version=spec.version,
-                dependencies=spec.dependencies,
-                db_path=db_path,
-            )
-
-        return result
+        return _row_to_dict(row)
     finally:
         conn.close()
 
 
 def _record_declared_deps(
+    conn: sqlite3.Connection,
     asset_name: str,
     asset_version: str,
     dependencies: list[str],
-    db_path: Path | None = None,
 ) -> None:
     """Write DEPENDS_ON lineage edges for every declared dependency.
 
     Each edge runs: asset(name@version) --[depends_on]--> asset(dep_ref).
     Edges use confidence=``declared`` and a synthetic capsule_run_id so
     ``blast_radius`` traversal works without a real run being present.
+    The caller commits.
     """
     from novafabric.lineage._store import LineageStore
     from novafabric.lineage._types import LineageEdge
 
-    store = LineageStore(db_path)
     asset_ref = f"{asset_name}@{asset_version}"
     # Synthetic capsule_run_id encodes the registration event so it is
     # stable but recognisable as non-run provenance.
@@ -311,7 +307,7 @@ def _record_declared_deps(
             capsule_run_id=synthetic_run_id,
             facets={"dependency_kind": "declared"},
         )
-        store.insert_edge(edge)
+        LineageStore.insert_edge_uncommitted(conn, edge)
 
 
 def record_asset_consumption(

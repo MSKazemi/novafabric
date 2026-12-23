@@ -7,13 +7,15 @@ the operation under test has read the asset, before it writes.
 from __future__ import annotations
 
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from novafabric.registry import prompts, service, store
-from novafabric.spec.models import AssetStatus
+from novafabric.lineage._store import LineageStore
+from novafabric.registry import labels, prompts, service, store
+from novafabric.spec.models import AssetStatus, PromptSpec
 
 
 @pytest.fixture
@@ -100,3 +102,58 @@ def test_rollback_keeps_production_when_the_target_is_removed_concurrently(
         service.rollback_asset("greet", "1", actor="ops", db_path=db)
 
     assert _rows(db, "SELECT version, status FROM assets") == [("2", "production")]
+
+
+def test_concurrent_set_label_records_the_version_it_actually_replaced(
+    db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for body in ("one", "two", "three"):
+        _register(db, body)
+    labels.set_label("greet", "production", "1", db_path=db)
+    real_hash = labels._content_hash
+    competitor = threading.Thread(
+        target=labels.set_label, args=("greet", "production", "3"), kwargs={"db_path": db}
+    )
+
+    def hash_while_a_competitor_moves(row: sqlite3.Row) -> str | None:
+        monkeypatch.setattr(labels, "_content_hash", real_hash)
+        competitor.start()
+        competitor.join(timeout=0.5)  # still blocked here when the move holds the lock
+        return real_hash(row)
+
+    monkeypatch.setattr(labels, "_content_hash", hash_while_a_competitor_moves)
+    labels.set_label("greet", "production", "2", db_path=db)
+    competitor.join()
+
+    assert _rows(
+        db,
+        "SELECT previous_version, target_version FROM asset_label_history ORDER BY rowid",
+    ) == [(None, "1"), ("1", "2"), ("2", "3")]
+
+
+def test_an_interrupted_register_leaves_no_asset_and_no_dependency_edges(db: Path) -> None:
+    spec = PromptSpec(
+        novafabric_spec_version="0.1.0",
+        name="child",
+        version="1.0.0",
+        dependencies=["dep-a@1.0.0", "dep-b@1.0.0"],
+    )
+    with LineageStore(db) as lineage:
+        lineage._conn.execute(
+            "CREATE TRIGGER fail_second_edge BEFORE INSERT ON lineage_edges "
+            "WHEN NEW.payload LIKE '%dep-b@%' "
+            "BEGIN SELECT RAISE(ABORT, 'interrupted'); END"
+        )
+        lineage._conn.commit()
+
+    with pytest.raises(sqlite3.DatabaseError, match="interrupted"):
+        service.register_asset(spec, db.parent / "child.yaml", db_path=db)
+
+    for table in ("assets", "asset_status_history", "lineage_edges", "lineage_nodes"):
+        assert _rows(db, f"SELECT COUNT(*) FROM {table}") == [(0,)], table
+
+    with LineageStore(db) as lineage:
+        lineage._conn.execute("DROP TRIGGER fail_second_edge")
+        lineage._conn.commit()
+    service.register_asset(spec, db.parent / "child.yaml", db_path=db)
+    assert _rows(db, "SELECT COUNT(*) FROM lineage_edges") == [(2,)]
