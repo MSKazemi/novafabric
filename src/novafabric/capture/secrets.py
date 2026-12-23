@@ -127,7 +127,14 @@ _GITHUB_TOKEN = r"gh[pousr]_[A-Za-z0-9]{36,}"
 _GITHUB_PAT = r"github_pat_[A-Za-z0-9_]{22,}"
 _COHERE = r"(?![0-9a-f]{40}(?![A-Za-z0-9]))[A-Za-z0-9]{40}"
 _TOGETHER = r"(?<!sha256:)(?<!outputs/)[0-9a-f]{64}"
-_MISTRAL = r"(?![0-9a-f]{32}(?![A-Za-z0-9]))[A-Za-z0-9]{32}"
+# CamelCase words ending as an exception class name does. Letters only, so that a
+# token with a digit stays a key.
+_EXCEPTION_NAME = r"(?:[A-Z]+[a-z]+)++(?:(?<=Error)|(?<=Exception)|(?<=Warning))"
+_MISTRAL = (
+    r"(?![0-9a-f]{32}(?![A-Za-z0-9]))"
+    rf"(?!{_EXCEPTION_NAME}(?![A-Za-z0-9]))"
+    r"[A-Za-z0-9]{32}"
+)
 # A PEM private-key body. The BEGIN line must be followed by a header line or 16 base64
 # characters, so prose that only names the BEGIN line is not a key. The body takes
 # base64 and line breaks, raw or written, so it cannot leave the string that holds it.
@@ -282,6 +289,8 @@ _RULES: list[dict[str, Any]] = [
     # False-positive guard (pack 0.5.0, ADR-0261): a bare 32-character token that
     # is entirely lowercase hex is an MD5 digest, not a Mistral key. Recall cost
     # is (16/62)^32 ~ 4e-19.
+    # A second guard: an exception class name of 32 letters, which a captured
+    # traceback holds. About 5e-12 of all 32-character keys read as one.
     {"id": "mistral-api-key", "severity": "high",
      "token": ("[A-Za-z0-9]", 32), "body": re.compile(_MISTRAL), "shape_only": True,
      "pattern": re.compile(_not_inside("[A-Za-z0-9]") + _MISTRAL + r"(?![A-Za-z0-9])")},

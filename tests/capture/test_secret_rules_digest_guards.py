@@ -14,12 +14,21 @@ entirely. The property tests below assert both halves of that trade.
 
 from __future__ import annotations
 
+import json
 import random
 import string
+from pathlib import Path
 
 import pytest
 
-from novafabric.capture.secrets import _RULES, PACK_VERSION
+from novafabric.capture.secrets import (
+    _RULES,
+    PACK_VERSION,
+    SecretScannerV0,
+    mask_secret_flag_values,
+    redact_secrets_in_text,
+    scan_text_rule_ids,
+)
 
 _BY_ID = {r["id"]: r["pattern"] for r in _RULES}
 
@@ -95,3 +104,81 @@ def test_no_digest_is_ever_flagged(rule_id: str, length: int) -> None:
         if _BY_ID[rule_id].search(s := "".join(rng.choices(_HEX, k=length))) is not None
     ]
     assert not hits, f"{rule_id} flagged {len(hits)} digests, e.g. {hits[:1]}"
+
+
+# An exception class name of exactly 32 letters has the shape of a Mistral key, and a
+# traceback in a captured stderr is full of them. Unlike a digest, this costs a little
+# recall: about 5e-12 of all 32-character alphanumeric strings read as such a name.
+_EXCEPTION_NAMES = [
+    "ReplayToolRecordNotServableError",
+    "ReplayOverrideUnenforceableError",
+    "UnsupportedHTTPRedirectException",
+    "DeprecatedConfigurationKeWarning",
+]
+
+
+@pytest.mark.parametrize("name", _EXCEPTION_NAMES)
+@pytest.mark.parametrize(
+    "template",
+    [
+        "{}",
+        "novafabric.replay.{}: no record for this call\n",
+        "raise {}(message)",
+        "<class 'novafabric.replay.{}'>",
+        '{{"stderr": "Traceback\\n{}: boom"}}',
+        # Python 3.13 colours the exception name of a traceback
+        "\x1b[1;35m{}\x1b[0m: boom",
+        # a title sequence before it sends the match through the control-sequence view
+        "\x1b]0;t\x07{}\x1b(B done",
+    ],
+)
+def test_an_exception_class_name_is_not_a_key(name: str, template: str) -> None:
+    assert len(name) == 32
+    text = template.format(name)
+    assert redact_secrets_in_text(text) == text
+    assert scan_text_rule_ids(text) == []
+
+
+def test_a_traceback_in_stderr_keeps_the_class_name(tmp_path: Path) -> None:
+    name = _EXCEPTION_NAMES[0]
+    key = "Zq7Rt9Lm2Nb4Vc6X" + "z8Qw1Er3Ty5Ui0Op"
+    stderr = tmp_path / "outputs" / "stderr.txt"
+    stderr.parent.mkdir()
+    stderr.write_text(f"novafabric.replay.{name}: boom\nkey {key}\n", encoding="utf-8")
+
+    SecretScannerV0(capsule_dir=tmp_path, run_id="run").scan_and_redact()
+
+    assert stderr.read_text(encoding="utf-8") == (
+        f"novafabric.replay.{name}: boom\nkey [REDACTED:mistral-api-key]\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("head", "tail"),
+    [
+        # one digit: no exception name of ours, and most random keys hold several
+        ("ReplayToolRecord", "N0tServableError"),
+        # the suffix is not at the end
+        ("ReplayToolRecord", "NotServableErrors"[1:]),
+        ("ErrorReplayTool", "RecordNotServable"),
+        # not CamelCase words
+        ("replayToolRecord", "NotServableError"),
+        ("ReplayToolRecord", "NotServableerror"),
+        ("ReplayToolRecord", "NotServableERROR"),
+        # CamelCase without the suffix: a random key of letters can look like this
+        ("OpenAIResponsesS", "treamAccumulator"),
+    ],
+)
+def test_a_key_that_only_resembles_an_exception_name_is_still_caught(
+    head: str, tail: str
+) -> None:
+    value = head + tail
+    assert len(value) == 32
+    for text in (value, f"key: {value}\n", json.dumps(f"a\n{value}"), f"\x1b(B{value}\x1b(B"):
+        assert value not in redact_secrets_in_text(text), text
+        assert "mistral-api-key" in scan_text_rule_ids(text), text
+
+
+def test_a_secret_flag_still_masks_a_value_that_reads_as_an_exception_name() -> None:
+    name = _EXCEPTION_NAMES[0]
+    assert name not in " ".join(mask_secret_flag_values(["x", "--api-key", name]))

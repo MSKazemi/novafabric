@@ -471,6 +471,8 @@ listed under "Not detected".
   made only of letters and digits may still be caught, by accident, by the
   Cohere shape rule; one containing `/` or `+` is not);
 - a legacy Pinecone key that is a bare UUID (indistinguishable from a run ID);
+- a 32-character Mistral-shaped token that reads as an exception class name: letters
+  only, in CamelCase words, ending in `Error`, `Exception` or `Warning`;
 - a `Bearer` token without a digit, or shorter than 16 characters, with no
   `Authorization` name before it;
 - a PEM private key inside a file that is scanned as binary (binaries are read one
