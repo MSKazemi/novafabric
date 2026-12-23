@@ -272,6 +272,33 @@ def load(
     )
 
 
+def load_run(
+    receipt_root: str, *, dag_id: str, dag_run_id: str
+) -> tuple[tuple[Receipt, ...], int]:
+    """Every receipt of one DAG run, and the number of rejected files in the store.
+
+    For a caller that must not miss one: unlike :func:`load`, a directory that
+    cannot be listed is an error and not an empty one.
+
+    Raises:
+        OSError: the store, or a directory in it, cannot be listed.
+    """
+    found: list[Receipt] = []
+    rejected = 0
+    for directory in sorted(Path(receipt_root).iterdir()):
+        if not directory.is_dir():
+            continue
+        for path in sorted(directory.iterdir()):
+            if path.suffix != ".json":
+                continue
+            receipt = _read(path)
+            if receipt is None:
+                rejected += 1
+            elif (receipt.dag_id, receipt.dag_run_id) == (dag_id, dag_run_id):
+                found.append(receipt)
+    return tuple(found), rejected
+
+
 def check_receipt(receipt: Receipt, capsule_root: str) -> str:
     """``verified``, ``mismatch`` or ``unavailable``: the digest against the disk.
 
