@@ -123,3 +123,53 @@ Each `export_capsule` call sends one request. It retries, queues and writes noth
 An unusable capsule, endpoint or header, or a request over 10,000 spans or 4 MiB, raises
 `OtlpExportError` before anything is sent. The timeout (`timeout_s`, 10 s by default) applies to
 each network step, not to the whole call.
+
+## Read an exported score file
+
+**Status: experimental.** Python API only. It is written against the score shapes in Langfuse's
+published OpenAPI document and has **not** been tried on a file from a running Langfuse.
+
+`read_langfuse_scores` maps a file you already exported (a JSON array, one API page, or JSON
+Lines; CSV is not read) onto NovaFabric score records. It makes no network call, needs no
+credential and writes nothing.
+
+A Langfuse score does not say which NovaFabric span or capsule it is about, or which evaluator
+and eval card produced it. You supply those; nothing is guessed:
+
+```python
+from novafabric.eval.scores import ScoreSource
+from novafabric.interop.langfuse_scores import EvaluatorBinding, read_langfuse_scores
+
+result = read_langfuse_scores(
+    "scores.json",
+    # ("observation" or "trace", Langfuse id) -> digest of your span or capsule
+    subjects={("observation", "obs-1"): "sha256:" + "a" * 64},
+    # (score name, Langfuse source) -> who scored it
+    evaluators={
+        ("helpfulness", "EVAL"): EvaluatorBinding(
+            evaluator_id="helpfulness-judge",
+            eval_card_digest="sha256:" + "c" * 64,
+            source=ScoreSource.JUDGE,
+        )
+    },
+)
+for item in result.mapped:
+    print(item.score.name, item.score.value, item.not_carried)
+for item in result.unmapped:
+    print(item.index, item.reason)
+```
+
+- `ANNOTATION` scores are recorded as `human`. For `API` and `EVAL` you must declare `source`.
+- A categorical label is kept only if it is listed in `categories`, because Langfuse accepts
+  any string there.
+- Comments, metadata, author ids, `TEXT` scores and corrections are not kept. `not_carried`
+  lists the names of dropped fields, not their content.
+- Session and dataset-run (experiment) scores are not mapped.
+- `more_pages` is true when the file is an API page that says more pages exist.
+- The file is limited to 8 MiB and 10,000 records.
+- Each call gives the records new `score_id` values. Appending the same file twice to a score log
+  records the scores twice.
+
+A mapped record is a statement taken from your file and your bindings. It is not evidence that
+the evaluation ran or was correct.
+
