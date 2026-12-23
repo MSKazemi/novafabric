@@ -15043,6 +15043,10 @@ When the capsule has a seal that does not verify (with your `novaseal.yaml` prof
 pinned signer CA applies), no claim is SUPPORTED: every claim that would be is CONTESTED with
 the reason "The capsule's seal does not verify."
 
+On a sealed capsule, an eval result, completeness assertion or criterion binding that the seal
+does not cover (added after sealing) cannot make a claim SUPPORTED; the claim is CONTESTED and
+the reason names the file. Replay attestations are judged by their own signature.
+
 ```bash
 nova safety-case build ./my-capsule --template clymer-generic-v0 --output case.json
 nova safety-case build ./my-capsule --replay-pubkey ed25519.pub.pem --output case.json
