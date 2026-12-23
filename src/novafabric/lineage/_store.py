@@ -400,10 +400,11 @@ class LineageStore:
             walk(ref, kind, depth, edge_type)
         )
 
-    def replay_chain(self, run_id: str) -> list[dict[str, Any]]:
+    def replay_chain(self, run_id: str, max_steps: int = 100) -> list[dict[str, Any]]:
         """The runs *run_id* was replayed from, following ``replayed_from`` edges.
 
-        At most 100 steps; each row also carries its ``step``.
+        At most *max_steps* steps (:meth:`replay_chain_cut` says whether that left any
+        out); each row also carries its ``step``.
         """
         start = self._node_id_for_ref(run_id, "run")
         if start is None:
@@ -419,16 +420,22 @@ class LineageStore:
                 SELECT e.source_id, e.target_id, c.step + 1,
                        c.path || e.target_id || ','
                 FROM lineage_edges e JOIN chain c ON e.source_id = c.target_id
-                WHERE e.edge_type = 'replayed_from' AND c.step < 100
+                WHERE e.edge_type = 'replayed_from' AND c.step < ?
                   AND instr(c.path, ',' || e.target_id || ',') = 0
             )
             SELECT n.node_id, n.kind, n.ref, n.payload, c.step
             FROM chain c JOIN lineage_nodes n ON n.node_id = c.target_id
             ORDER BY c.step
             """,
-            (start,),
+            (start, max_steps),
         ).fetchall()
         return self._rows_to_dicts(rows)
+
+    def replay_chain_cut(self, run_id: str, max_steps: int = 100) -> bool:
+        """Does :meth:`replay_chain` stop before the end of the chain?"""
+        return len(self.replay_chain(run_id, max_steps + 1)) > len(
+            self.replay_chain(run_id, max_steps)
+        )
 
     def insert_edge(self, edge: LineageEdge) -> None:
         """Persist *edge* and its implied nodes idempotently using ``INSERT OR IGNORE``."""
@@ -492,9 +499,13 @@ class LineageStore:
         return build_hot_index(self, max_nodes=max_nodes)
 
     def time_travel(
-        self, ref: str, asof: str, kind: str | None = None, limit: int = 5000
+        self, ref: str, asof: str, kind: str | None = None, limit: int = 5000,
+        depth: int = 1,
     ) -> list[dict[str, Any]]:
-        """Edges touching *ref* created at or before *asof*, oldest first (at most *limit*).
+        """Edges near *ref* created at or before *asof*, oldest first (at most *limit*).
+
+        *depth* 1 is the edges touching *ref*. Each further hop goes on in the same
+        direction, upstream or downstream, over edges that existed at *asof*.
 
         *asof* is ISO-8601, compared as an instant (any offset; none means UTC).
         Raises :class:`ValueError` when it is not a timestamp.
@@ -506,17 +517,31 @@ class LineageStore:
             return []
         rows = self._conn.execute(
             """
+            WITH RECURSIVE up(node, hop) AS (
+                SELECT ?, 0
+                UNION
+                SELECT e.target_id, up.hop + 1
+                FROM lineage_edges e JOIN up ON e.source_id = up.node
+                WHERE up.hop < ? AND nova_instant(e.created_at) <= ?
+            ), down(node, hop) AS (
+                SELECT ?, 0
+                UNION
+                SELECT e.source_id, down.hop + 1
+                FROM lineage_edges e JOIN down ON e.target_id = down.node
+                WHERE down.hop < ? AND nova_instant(e.created_at) <= ?
+            )
             SELECT e.edge_id, e.edge_type, e.confidence, e.created_at,
                    ns.node_id AS source_node_id, ns.kind AS source_kind, ns.ref AS source_ref,
                    nt.node_id AS target_node_id, nt.kind AS target_kind, nt.ref AS target_ref
             FROM lineage_edges e
             JOIN lineage_nodes ns ON ns.node_id = e.source_id
             JOIN lineage_nodes nt ON nt.node_id = e.target_id
-            WHERE (e.source_id = ? OR e.target_id = ?)
+            WHERE (e.source_id IN (SELECT node FROM up)
+                   OR e.target_id IN (SELECT node FROM down))
               AND nova_instant(e.created_at) <= ?
-            ORDER BY nova_instant(e.created_at)
+            ORDER BY nova_instant(e.created_at), e.edge_id
             LIMIT ?
             """,
-            (node_id, node_id, cutoff, limit),
+            (node_id, depth - 1, cutoff, node_id, depth - 1, cutoff, cutoff, limit),
         ).fetchall()
         return self._rows_to_dicts(rows)

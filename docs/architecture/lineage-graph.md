@@ -87,8 +87,10 @@ WAL mode). `nova lineage import` re-indexes capsules after the fact.
 ## Traversals
 
 `provenance`, `blast_radius` and `replay_chain` are recursive CTEs in
-`lineage/_store.py`, bounded by depth and guarded against cycles; `time_travel`
-is a single-hop query.
+`lineage/_store.py`, bounded by depth and guarded against cycles. `time_travel`
+is one hop from the CLI; `GET /api/lineage/time-travel/{ref}` walks `depth` hops
+(default 5) upstream and downstream. The CLI warns, and the API sets
+`truncated`, when a limit left results out.
 
 | Query | CLI | Walks | Answers |
 |---|---|---|---|
