@@ -511,7 +511,11 @@ def check_retention_window(
 
 def _tombstone_dirs(capsule_dir: Path) -> tuple[Path, Path]:
     """The sibling tombstone directory, then the one inside the store."""
-    return capsule_dir.parent / TOMBSTONE_DIRNAME, capsule_dir.joinpath(*STORE_TOMBSTONE_PARTS)
+    # ``Path(".").parent`` is ``.`` and ``Path("x/..").parent`` is ``x``: either would
+    # put the "sibling" inside the store. A named path keeps its own parent, so the
+    # tombstones of a linked store stay where they are.
+    named = capsule_dir.resolve() if capsule_dir.name in ("", "..") else capsule_dir
+    return named.parent / TOMBSTONE_DIRNAME, capsule_dir.joinpath(*STORE_TOMBSTONE_PARTS)
 
 
 def _linked_place(capsule_dir: Path, tomb_dir: Path) -> Path | None:
@@ -547,6 +551,16 @@ def inconsistent_tombstones(capsule_dir: Path, run_id: str) -> list[Path]:
         if len(parts) == 3 and parts[0] == run_id:
             found.append(entry)
     return found
+
+
+def inconsistent_store_tombstones(capsule_dir: Path) -> list[Path]:
+    """Every ``*.inconsistent`` tombstone inside the store: each may be an only copy."""
+    inside = _tombstone_dirs(capsule_dir)[1]
+    return [
+        entry
+        for entry in _tombstones(capsule_dir)
+        if entry.parent == inside and entry.name.endswith(INCONSISTENT_SUFFIX)
+    ]
 
 
 def _unfinished_marker(tomb: Path) -> Path:
@@ -586,6 +600,24 @@ def _claim_interrupted(capsule_dir: Path, run_id: str) -> tuple[Path, int] | Non
     for _, fd in claimed:
         os.close(fd)
     return None
+
+
+def resumable_run_id(capsule_dir: Path, tomb: Path) -> str | None:
+    """The id with which ``nova capsule delete`` would finish *tomb*, else ``None``.
+
+    ``None`` for a leftover past its commit point (the command says "not found"),
+    for an id that is stored again (it would delete that capsule instead), and
+    wherever :func:`interrupted_delete_restored` cannot pick this tombstone.
+    """
+    run_id = tomb.name.removesuffix(INCONSISTENT_SUFFIX).rsplit(".", 2)[0]
+    if not is_valid_run_id(run_id) or os.path.lexists(capsule_dir / run_id):
+        return None
+    claimed = _claim_interrupted(capsule_dir, run_id)
+    if claimed is None:
+        return None
+    entry, fd = claimed
+    os.close(fd)
+    return run_id if entry == tomb else None
 
 
 @contextmanager
@@ -642,6 +674,47 @@ def interrupted_delete_restored(
         os.close(fd)
 
 
+def _lock_for_purge(tomb: Path) -> int | None:
+    """``flock`` the tombstone itself while it is erased: its marker is gone by then.
+
+    ``None`` where a directory cannot be locked (Windows, some network file
+    systems): a sweep then reports it, as it would a real leftover.
+    """
+    if fcntl is None:
+        return None
+    try:
+        fd = os.open(tomb, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def _purging_or_gone(tomb: Path) -> bool:
+    """True while a running delete erases *tomb*, and once it has."""
+    if fcntl is not None:
+        try:
+            fd = os.open(tomb, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        try:
+            # Shared: two sweeps must not hide a real leftover from each other.
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        except OSError:  # a mount without flock: report it
+            pass
+        finally:
+            os.close(fd)
+    return not os.path.lexists(tomb)  # erased while we looked
+
+
 def leftover_tombstones(capsule_dir: Path) -> list[Path]:
     """Every capsule, or part of one, still in a tombstone directory.
 
@@ -655,7 +728,8 @@ def leftover_tombstones(capsule_dir: Path) -> list[Path]:
         try:
             fd = os.open(_unfinished_marker(entry), os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
         except OSError:  # no marker: past its commit point
-            found.append(entry)
+            if not _purging_or_gone(entry):
+                found.append(entry)
             continue
         try:
             if fcntl is not None:
@@ -931,6 +1005,8 @@ def execute_delete(
         )
         remove_stored_scores(score_keys)  # the delete stands, whatever the purge leaves
         residue: str | None = None
+        # Held before the marker goes, so no sweep sees an unlocked, markerless purge.
+        purge_fd = _lock_for_purge(tomb)
         try:
             # Commit point, before the purge: a partly purged capsule must not be
             # restorable. If the marker stays, so do all the bytes.
@@ -940,6 +1016,9 @@ def execute_delete(
         except OSError:
             logger.warning("capsule %s deleted but residue remains at %s", run_id, tomb)
             residue = str(tomb)
+        finally:
+            if purge_fd is not None:
+                os.close(purge_fd)
     finally:
         os.close(lock_fd)
         _drop_empty_in_store(capsule_dir, tomb_dir)

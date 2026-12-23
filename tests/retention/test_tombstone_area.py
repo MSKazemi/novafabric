@@ -11,6 +11,9 @@ import base64
 import errno
 import json
 import os
+import shlex
+import shutil
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -254,3 +257,139 @@ def test_the_leftover_of_a_failed_purge_keeps_failing_the_sweep(
 
     assert (first.exit_code, second.exit_code, dry.exit_code) == (1, 1, 0)
     assert str(residue) in second.stderr.replace("\n", "")
+
+
+def test_the_same_names_deeper_in_a_capsule_are_ordinary_data(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.backup.create import _copy_capsules
+    from novafabric.cli.pii_erase import _find_capsule_ids_for_subject
+    from novafabric.kg.consumer import _walk_no_follow
+    from novafabric.pii.erasure_audit import subject_audit_ref
+
+    store = tmp_path / "capsules"
+    nested = _capsule(store, "kept") / "inputs" / ".novafabric" / "deleting"
+    nested.mkdir(parents=True)
+    (nested / "data.txt").write_text("a workload's own file")
+    monkeypatch.setenv("NOVA_PII_PEPPER", "test-" + "pepper")
+    entry = {"subject_id_hmac": subject_audit_ref("someone")}
+    (nested / "redaction_manifest.json").write_text(
+        json.dumps({"capsule_id": "kept", "entries": [entry]})
+    )
+    wanted = "kept/inputs/.novafabric/deleting/data.txt"
+
+    assert wanted in _copy_capsules(store, tmp_path / "stage", "capsules")
+    assert wanted in [p.relative_to(store).as_posix() for p in _walk_no_follow(store)]
+    assert _find_capsule_ids_for_subject("someone", store) == ["kept"]
+
+
+def test_a_backup_says_which_only_copy_it_left_out(tmp_path: Path) -> None:
+    from novafabric.backup.create import create_backup
+
+    home = tmp_path / "home"
+    store = home / "capsules"
+    _capsule(store, "kept")
+    sqlite3.connect(home / "registry.db").close()
+    stranded = store / ".novafabric" / "deleting" / "only.1.abcd.inconsistent"
+    stranded.mkdir(parents=True)
+    (stranded / "capsule.yaml").write_text("run_id: only\n")
+
+    def rows(name: str) -> list[tuple[str, str]]:
+        manifest = create_backup(tmp_path / name, home=home).manifest
+        return [
+            (c.status, c.detail or "")
+            for c in manifest.coverage
+            if c.component == "capsules-failed-delete"
+        ]
+
+    ((status, detail),) = rows("a.tar.gz")
+    assert status == "skipped"
+    assert str(stranded) in detail
+    shutil.rmtree(stranded)
+    assert rows("b.tar.gz") == []
+
+
+@pytest.mark.parametrize("purge_fails", [False, True])
+def test_a_sweep_during_a_purge_reports_no_leftover(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, purge_fails: bool
+) -> None:
+    store = tmp_path / "capsules"
+    _capsule(store, "run-1")
+    real = shutil.rmtree
+    during: list[list[Path]] = []
+
+    def rmtree(path: Path, *args: Any, **kwargs: Any) -> None:
+        during.append(capsule_delete.leftover_tombstones(store))
+        if purge_fails:
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        real(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", rmtree)
+    outcome = capsule_delete.execute_delete(store, "run-1", None)
+
+    assert during == [[]]
+    after = [str(p) for p in capsule_delete.leftover_tombstones(store)]
+    assert after == ([outcome.residue] if purge_fails else [])
+
+
+@pytest.mark.skipif(os.name == "nt", reason="an interrupted delete is not resumed there")
+@pytest.mark.parametrize("state", ["interrupted", "no-marker", "id-reused"])
+def test_the_leftover_warning_advises_only_a_command_that_works(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
+    monkeypatch.delenv("NOVAFABRIC_CAPSULE_DIR", raising=False)
+    registry = tmp_path / "home" / "registries" / "prod"
+    registry.mkdir(parents=True)
+    (registry / "retention-policy.yaml").write_text(
+        "registry: prod\nretention_days: 30\nbindings:\n"
+        "  - {id: old, match: {tag: trade}, window: P90D, action: purge}\n"
+    )
+    store = tmp_path / "other store" / "capsules"  # not the default one
+    store.mkdir(parents=True)
+    tomb = store.parent / ".deleting" / "gone.1.abcd"
+    tomb.mkdir(parents=True)
+    (tomb / "capsule.yaml").write_text(
+        "run_id: gone\ncreated_at: '2020-01-01T00:00:00+00:00'\n"
+    )
+    if state != "no-marker":
+        (tomb.parent / f"{tomb.name}.unfinished").touch()
+    if state == "id-reused":
+        _capsule(store, "gone")  # the command would delete this one instead
+
+    sweep = CliRunner().invoke(
+        app, ["retention", "apply", "-r", "prod", "--yes", "--capsule-dir", str(store)]
+    )
+    warning = sweep.stderr.replace("\n", "")
+
+    assert sweep.exit_code == 1
+    assert str(tomb) in warning
+    if state != "interrupted":
+        assert "nova capsule delete" not in warning
+        return
+    advised = warning.split("`")[1]
+    result = CliRunner().invoke(app, shlex.split(advised)[1:])
+    assert result.exit_code == 0, result.output
+    assert not tomb.exists()
+
+
+@pytest.mark.parametrize("spelling", [".", "kept/.."])
+def test_a_store_given_as_dot_keeps_its_sibling_area_outside_itself(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spelling: str
+) -> None:
+    store = tmp_path / "capsules"
+    _capsule(store, "kept")
+    _capsule(store, "other")
+    legacy = _capsule(store, ".deleting") / "data.1.abcd"  # a capsule of that name
+    legacy.mkdir()
+    monkeypatch.chdir(store)
+    given = Path(spelling)
+
+    assert capsule_delete.reap_tombstones(given) == 0
+    assert capsule_delete.leftover_tombstones(given) == []
+    capsule_delete.execute_delete(given, "other", None)
+
+    assert legacy.is_dir()
+    assert not (store / "other").exists()
