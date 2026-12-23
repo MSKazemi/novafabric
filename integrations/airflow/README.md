@@ -47,7 +47,7 @@ the checking worker can read. `command` is not templated; `arguments` is.
 | Command succeeds, capsule written | succeeds | `VALID` |
 | Command fails | raises `WorkloadFailedError` | not run, unless `trigger_rule="all_done"` |
 | `nova` not found, or capsule root unusable | follows the command, run uncaptured | `MISSING` |
-| Capsule rejected, or outside `capsule_root` | | `INVALID` |
+| Capsule rejected, or not in this attempt's directory under `capsule_root` | | `INVALID` |
 | Reference from another run, task or map index | | `MISMATCH` |
 | `nova` not available to the check | | `UNAVAILABLE` |
 
@@ -58,7 +58,8 @@ With `trigger_rule="all_done"`, make later tasks depend on both operators
 hide the failed command.
 
 `require_seal=True` also runs `nova verify`. Pass `ca_bundle` to say which signer
-you accept; without it any signer passes. Sealing must already be configured on
+you accept; without it any signer passes.
+An empty `ca_bundle` is refused. Sealing must already be configured on
 the capturing worker (`nova seal init`).
 
 ## Archive state
