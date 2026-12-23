@@ -8,3 +8,5 @@ section: Added
   `UNKNOWN` with reasons. A missing or unreadable capsule, a withheld try or an unexpected child is
   never `PASS`; `require_pass` blocks the step that calls it. Python API only; capture still does
   not fail a task.
+  A capsule counts only from its own try's directory under the capsule root, the layout the
+  capture operator writes.
