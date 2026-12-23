@@ -20,6 +20,7 @@ import pytest
 from jsonschema import Draft202012Validator
 
 from novafabric.capture import _run_lock, finalize, recover
+from novafabric.capture.capsule import CapsuleWriter
 from novafabric.capture.orchestrator import CaptureOrchestrator
 from novafabric.masking._project import project_maskers_configured
 from novafabric.replay._engine import ReplayEngine
@@ -238,6 +239,16 @@ def test_recovery_of_a_run_without_maskers_redacts_and_keeps_the_rest(tmp_path: 
     assert (_capsule(runs) / "outputs" / "stdout.txt").read_text() == EMAIL + "\n"
 
 
+def test_recovery_from_another_project_keeps_a_run_that_had_no_maskers(tmp_path: Path) -> None:
+    runs = _killed(tmp_path, "no-maskers")
+    other = _project(tmp_path / "other", CONFIG)
+
+    output = _doctor(other, runs)
+
+    assert "withheld" not in output
+    assert (_capsule(runs) / "outputs" / "stdout.txt").read_text() == EMAIL + "\n"
+
+
 def test_the_warning_about_a_killed_masked_run_says_it_withholds(tmp_path: Path) -> None:
     runs = _killed(tmp_path, "capture-flag")
 
@@ -289,8 +300,27 @@ def test_recovery_from_a_project_with_maskers_withholds_a_run_with_no_record(
     output = _doctor(here, runs, "--legacy")
 
     assert "file(s) withheld" in output
+    assert "left no record of its maskers" in output
     assert _holding(runs) == []
     _assert_withheld(capsule)
+
+
+@pytest.mark.parametrize("resolved", [False, True], ids=["unknown", "resolved-none"])
+def test_only_a_caller_that_resolved_the_maskers_records_that_there_are_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, resolved: bool
+) -> None:
+    """A library caller, the SDK or an ingest never looked: recovery still asks this project."""
+    runs = tmp_path / "runs"
+    writer = CapsuleWriter("01KILLEDRUN00000000000000", runs, no_maskers=resolved)
+    writer.open()
+    writer.write_bytes("outputs/stdout.txt", EMAIL.encode())
+    writer.release_lock(keep_file=True)
+    monkeypatch.chdir(_project(tmp_path / "other", CONFIG))
+
+    (outcome,) = recover.recover_capsules(runs)
+
+    assert (outcome.status, outcome.withheld) == ("recovered", not resolved)
+    assert bool(_holding(runs)) is resolved
 
 
 @pytest.mark.parametrize(

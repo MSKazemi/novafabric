@@ -538,6 +538,7 @@ def capture_cmd(
             fast_emit=fast_emit,
             emit_spool=emit_spool,
             masking_pipeline=pipeline,
+            maskers_resolved=True,
             capture_media=capture_media,
             emit_otel_genai=emit_otel_genai,
             otel_capture_content=capture_content,

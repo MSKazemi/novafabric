@@ -148,7 +148,8 @@ def run_worker(conn: socket.socket, request: dict[str, Any]) -> int:  # pragma: 
     done = threading.Event()
     _start_cancel_watcher(conn, done, finalisation_started)
 
-    orch = CaptureOrchestrator(base_dir=default_capsule_dir())
+    # A directory with a masking config was refused above: no masker applies.
+    orch = CaptureOrchestrator(base_dir=default_capsule_dir(), maskers_resolved=True)
     try:
         result = orch.run(command)
     except BaseException as exc:

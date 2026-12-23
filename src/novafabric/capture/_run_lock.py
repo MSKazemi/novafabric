@@ -50,6 +50,9 @@ MASKED_SUFFIX = ".capture.masked"
 #: Written into the lock of a run whose workload is not a child that holds it.
 _DETACHED = b"detached\n"
 
+#: Written into the lock of a run whose maskers were resolved and are none.
+_NO_MASKERS = "maskers none"
+
 #: An :func:`is_held` probe holds a shared lock for an instant; retry past it.
 _ATTEMPTS = 50
 _RETRY_S = 0.01
@@ -79,6 +82,22 @@ def unmark_masked(store: Path, run_id: str) -> None:
 def is_masked(store: Path, run_id: str) -> bool:
     """Whether :func:`mark_masked` was called for this unfinished run."""
     return os.path.lexists(_masked_path(store, run_id))
+
+
+def record_no_maskers(fd: int) -> None:
+    """Record, before the workload runs, that no masker applies to it. Never raises.
+
+    Its absence means "not known", so a failed write only makes recovery cautious.
+    """
+    try:
+        os.write(fd, f"{_NO_MASKERS}\n".encode())
+    except OSError:
+        _log.warning("capture: could not record in the run lock that no masker applies")
+
+
+def had_no_maskers(store: Path, run_id: str) -> bool:
+    """Whether :func:`record_no_maskers` was called for this unfinished run."""
+    return _NO_MASKERS in _lines(lock_path(store, run_id))
 
 
 def run_id_of(lock_file: Path) -> str:

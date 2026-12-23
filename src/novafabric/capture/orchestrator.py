@@ -310,6 +310,7 @@ class CaptureOrchestrator:
         capture_media: bool = False,
         emit_otel_genai: bool = False,
         otel_capture_content: bool = False,
+        maskers_resolved: bool = False,
     ) -> None:
         self._base_dir = base_dir or (Path.cwd() / ".novafabric" / "runs")
         _chosen = "the -o/--output directory" if base_dir else "the default capsule directory"
@@ -343,6 +344,9 @@ class CaptureOrchestrator:
         # on secrets, fail-safe for the workload: a masker error redacts the
         # field and never blocks capture. None ⇒ exact ADR-0009 behavior.
         self._masking_pipeline = masking_pipeline
+        # True: the caller looked up the project's maskers, so a ``None`` pipeline
+        # means none apply, and recovery need not ask the directory it is run from.
+        self._maskers_resolved = maskers_resolved
         # ADR-0092 slice B: opt-in import-deferred hook install in the workload
         # subprocess (--fast-emit). Avoids importing unused SDKs at startup just
         # to patch them; honored by the sitecustomize loader via the
@@ -497,6 +501,7 @@ class CaptureOrchestrator:
             base_dir=self._base_dir,
             private=bool(getattr(self._runner, "same_user", False)),
             masked=self._masking_pipeline is not None,
+            no_maskers=self._maskers_resolved and self._masking_pipeline is None,
         )
         writer.open()
         capsule_dir = writer.capsule_dir
