@@ -633,6 +633,10 @@ def apply_cmd(
     (`skipped: sealed_capsule`) unless --include-sealed; a sealed capsule purged
     on that opt-in records the sealed manifest's `seal_root_digest`.
 
+    A purge also removes the run's search, lineage, metadata and query-cache
+    rows, then VACUUMs those SQLite databases once. That takes time and free disk
+    in proportion to their size; a database in use is reported on stderr.
+
     Capture capsules (capsule.yaml, written by `nova capture` and the adapters)
     are acted on only when retention-policy.yaml sets
     `include_capture_capsules: true`; otherwise they are listed and excluded.
@@ -700,6 +704,12 @@ def apply_cmd(
         if dek_store is not None:
             dek_store.close()
 
+    for failure in executor.scrub_failures:
+        typer.echo(
+            f"Warning: purged, but deleted text may remain in {failure}. "
+            "Stop what is using the database and run VACUUM on it.",
+            err=True,
+        )
     excluded = sweep.preview(registry, sweep.excluded)
     mode = "dry-run" if dry_run else "apply"
     _emit_records(
