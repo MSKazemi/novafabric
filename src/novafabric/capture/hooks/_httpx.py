@@ -719,8 +719,8 @@ def _make_stream_wrappers(module: Any) -> tuple[type, type] | None:
                 self._nf_inner.close()
 
         def __del__(self) -> None:
-            try:
-                self._nf_sink.finish()
+            try:  # collected, neither read to its end nor closed
+                self._nf_sink.finish(error=ResponseNotRead())
             except Exception:  # noqa: BLE001
                 pass
 
@@ -746,8 +746,8 @@ def _make_stream_wrappers(module: Any) -> tuple[type, type] | None:
                 await self._nf_inner.aclose()
 
         def __del__(self) -> None:
-            try:
-                self._nf_sink.finish()
+            try:  # collected, neither read to its end nor closed
+                self._nf_sink.finish(error=ResponseNotRead())
             except Exception:  # noqa: BLE001
                 pass
 

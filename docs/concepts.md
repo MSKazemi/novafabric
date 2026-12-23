@@ -436,8 +436,9 @@ records. See [Model-call record roles](architecture/run-capsule.md#model-call-re
   ends (or when the `nova capture` child exits): `status: "partial"` (an HTTP error stays
   `error`), no failure of the stream,
   `io.novafabric.response_not_recorded` saying the body was not read to its end, and no
-  response body, so replay does not serve it. A response dropped unread is recorded when
-  Python collects it, as one the workload stopped reading. A process that is killed by a
+  response body, so replay does not serve it. A response dropped unread or
+  partly read, without a `close`, is recorded the same way when Python collects it. So is one
+  read to its last byte without the read that reports the end. A process that is killed by a
   signal or leaves through `os._exit` runs no exit handler: these records are lost.
 - **A stream that breaks part-way is a failed call.** When reading a response body raises,
   the record says `status: "error"` with an `error` block naming the exception and

@@ -1,15 +1,17 @@
-"""A response the workload still holds unread when capture ends is still recorded.
+"""A response the workload never reads is still recorded.
 
 The wire hooks write an unread response's record when its read ends, so that a
 body that breaks is not a success. A read that never ends must not lose the call:
 the record is written when the capture ends -- released in process, or with the
 ``nova capture`` child's interpreter -- as ``partial``, and replay never serves it.
+So is a response dropped unread, when it is collected.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextvars
+import gc
 import http.server
 import json
 import subprocess
@@ -23,6 +25,7 @@ from typing import Any
 
 import pytest
 
+from novafabric.capture import _locks
 from novafabric.capture.capsule import CapsuleWriter
 from novafabric.capture.event_recorder import (
     EventRecorder,
@@ -42,7 +45,7 @@ NOT_RECORDED = "io.novafabric.response_not_recorded"
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
-    """One chunk of a chunked body, then the body is held open."""
+    """One chunk of a chunked body, then the body is held open. ``…/whole`` ends it."""
 
     protocol_version = "HTTP/1.1"
     server: Any
@@ -58,7 +61,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b"%x\r\n%s\r\n" % (len(CHUNK), CHUNK))
         self.wfile.flush()
-        self.server.release.wait(20)
+        if self.path.endswith("/whole"):
+            self.wfile.write(b"0\r\n\r\n")
+            self.wfile.flush()
+        else:
+            self.server.release.wait(20)
         self.close_connection = True
 
 
@@ -216,6 +223,104 @@ def test_a_response_held_unread_is_recorded_when_capture_ends(
     assert not any(model_queues([record]).values())
     # Closing the response afterwards writes nothing more.
     assert calls.read_text() == at_end[0]
+
+
+# ── dropped instead of held: recorded when the collector takes it ──
+
+
+def _forget(box: list[Any], cycle: bool) -> None:
+    """Let go of what *box* holds: its last reference, or as part of a cycle."""
+    if cycle:
+        box.append(box)  # only the collector can free it
+    else:
+        box.clear()
+
+
+def _drop_httpx(url: str, cycle: bool, check: End) -> None:
+    import httpx
+
+    with httpx.Client() as client:
+        box = [client.send(client.build_request("POST", url, json={}), stream=True)]
+        _forget(box, cycle)
+        del box
+        check()
+
+
+def _drop_requests(url: str, cycle: bool, check: End) -> None:
+    import requests
+
+    box = [requests.post(url, json={}, stream=True)]
+    _forget(box, cycle)
+    del box
+    check()
+
+
+def _drop_urllib3(url: str, cycle: bool, check: End) -> None:
+    import urllib3
+
+    with urllib3.PoolManager() as pool:
+        box = [pool.request("POST", url, body=b"{}", preload_content=False)]
+        _forget(box, cycle)
+        del box
+        check()
+
+
+def _drop_aiohttp(url: str, cycle: bool, check: End) -> None:
+    aiohttp = pytest.importorskip("aiohttp")
+
+    async def run() -> None:
+        async with aiohttp.ClientSession() as session:
+            box = [await session.post(url, json={})]
+            await asyncio.sleep(0.2)  # aiohttp holds a response until its body arrived
+            _forget(box, cycle)
+            del box
+            check()
+
+    asyncio.run(run())
+
+
+DROPPERS: dict[str, tuple[Callable[[str, bool, End], None], str, str]] = {
+    "httpx": (_drop_httpx, "openai", "/v1/x"),
+    "httpx-ollama": (_drop_httpx, "ollama", "/api/chat"),
+    "requests": (_drop_requests, "openai", "/v1/x"),
+    "urllib3": (_drop_urllib3, "openai", "/v1/x"),
+    "urllib3-bedrock": (_drop_urllib3, "aws.bedrock", BEDROCK),
+    "aiohttp": (_drop_aiohttp, "openai", "/v1/whole"),
+}
+
+
+@pytest.mark.parametrize("cycle", [False, True], ids=["refcount", "cycle"])
+@pytest.mark.parametrize("name", list(DROPPERS))
+def test_a_response_dropped_unread_is_recorded_as_not_read(
+    server: _Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, cycle: bool
+) -> None:
+    from novafabric.capture.hooks import install_all, uninstall_all
+
+    drop, system, path = DROPPERS[name]
+    monkeypatch.setenv("NOVAFABRIC_URL_REGISTRY", str(_registry(tmp_path, system)))
+    uninstall_all()
+    writer = CapsuleWriter(RUN_ID, tmp_path)
+    writer.open()
+    token = install_all(writer, SPAN)
+    calls = Path(writer.capsule_dir) / "model-calls.jsonl"
+    collected: list[str] = []
+
+    def check() -> None:
+        gc.collect()
+        assert _locks.drain_deferred(10.0)
+        collected.append(calls.read_text() if calls.exists() else "")
+
+    try:
+        drop(server.url + path, cycle, check)
+    finally:
+        uninstall_all(token)
+    (record,) = [json.loads(line) for line in collected[0].splitlines()]
+    assert record["status"] == "partial"
+    assert "error" not in record
+    assert record["extensions"][NOT_RECORDED] == NOT_READ
+    assert "io.novafabric.wire.response" not in record["extensions"]
+    assert not is_servable(record)
+    assert not any(model_queues([record]).values())
 
 
 def test_releasing_one_capture_leaves_anothers_unread_response_open(

@@ -629,7 +629,8 @@ class CaptureBinding:
 
 
 class ResponseNotRead(Exception):
-    """Not an error of the call: its capture ended before the read of its body did."""
+    """Not an error of the call: the read of its body never ended. Its capture ended
+    first, or the response was dropped and collected."""
 
 
 #: Raw-HTTP reads still open, in the order their calls were made: ``(process id, state)``.

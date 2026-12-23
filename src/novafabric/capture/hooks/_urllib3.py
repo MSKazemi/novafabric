@@ -638,7 +638,8 @@ def _shadow_body_reads(
         # urllib3 closes a response from inside a read that fails, before the
         # exception reaches the caller: that read's outcome ends the record then.
         if threading.get_ident() not in readers:
-            _end()
+            # ``io.IOBase`` closes a response nobody holds any more, and says so.
+            _end(ResponseNotRead() if getattr(ref(), "_finalizing", False) else None)
         return cls.close(ref())
 
     try:
@@ -647,7 +648,7 @@ def _shadow_body_reads(
             if hasattr(cls, name):
                 setattr(response, name, wrapper)
         # Not at exit: a response still held then was not read (``end_open_reads``).
-        weakref.finalize(response, _end).atexit = False
+        weakref.finalize(response, _end, ResponseNotRead()).atexit = False
     except (AttributeError, TypeError):
         for name in _SHADOWED:
             vars(response).pop(name, None)
