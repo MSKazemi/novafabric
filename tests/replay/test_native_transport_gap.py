@@ -310,7 +310,9 @@ def _hermetic_unavailable(backend: str) -> str | None:
     return None
 
 
-@pytest.mark.parametrize("backend", ["bwrap", "landlock"])
+@pytest.mark.parametrize(
+    "backend", [pytest.param("bwrap", marks=pytest.mark.bwrap_e2e), "landlock"]
+)
 @pytest.mark.parametrize("transport", ["grpc", "uvloop"])
 def test_hermetic_stops_a_native_transport_the_observer_cannot_see(
     work: Workload, transport: str, backend: str
