@@ -23,6 +23,11 @@ from novafabric._capsule_fs import (
 )
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
 from novafabric._paths import abbreviate_home
+from novafabric.capture._finalise_guard import (
+    capsule_to_protect,
+    defer_signals,
+    guard_finalisation,
+)
 from novafabric.capture._ulid import new_span_id, new_ulid
 from novafabric.capture.capsule import CapsuleWriter
 from novafabric.capture.deployment_env import (
@@ -362,6 +367,7 @@ class CaptureOrchestrator:
 
     @with_capsule_root_pins
     @with_process_recorder_scope
+    @guard_finalisation
     def run(
         self,
         command: list[str],
@@ -620,6 +626,7 @@ class CaptureOrchestrator:
                 env_executor.shutdown(wait=False)
                 raise
             runner_result, interruption = stopped, exc
+        defer_signals()
         exit_code = runner_result.exit_code
         stdout_bytes = runner_result.stdout
         stderr_bytes = runner_result.stderr
@@ -667,6 +674,7 @@ class CaptureOrchestrator:
         # write raises CapsuleRootChangedError instead of following it.
         if writer.root_identity is not None:
             pin_capsule_root(capsule_dir, writer.root_identity)
+        capsule_to_protect(capsule_dir, run_id, exit_code)
         _event_recorder.record_tampered(tamper.health_entries())
 
         if stdout_bytes:

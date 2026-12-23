@@ -1,0 +1,116 @@
+"""What holds while ``nova capture`` finalises: the workload is over, the streams are raw.
+
+* A SIGTERM, SIGHUP or SIGQUIT that would kill the process there is deferred until the
+  capsule is finished, then ends it with the workload's status. A second one kills at
+  once, and ``nova doctor --recover`` redacts what was left.
+* A failure there (a full disk, Ctrl-C) redacts the streams before it propagates. When
+  even that is impossible the capsule stays owner-only, without ``capsule.yaml``, and
+  the recovery command is printed.
+"""
+
+from __future__ import annotations
+
+import functools
+import signal
+import sys
+import threading
+from collections.abc import Callable
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import FrameType
+from typing import Any, TypeVar, cast
+
+from novafabric._capsule_incomplete import holds_unredacted_streams
+from novafabric.runners._types import process_exit_status
+
+#: Set on an exception that ended finalisation: what ``nova capture`` should exit with.
+EXIT_STATUS_ATTR = "novafabric_workload_exit_status"
+
+_F = TypeVar("_F", bound=Callable[..., Any])
+
+
+@dataclass
+class _State:
+    previous: dict[int, Any] = field(default_factory=dict)
+    signum: int | None = None
+    capsule: tuple[Path, str, int] | None = None  # directory, run id, workload exit code
+
+
+_CURRENT: ContextVar[_State | None] = ContextVar("nova_finalise_guard", default=None)
+
+
+def defer_signals() -> None:
+    """The workload has ended: from here a first termination signal waits."""
+    state = _CURRENT.get()
+    if state is None or threading.current_thread() is not threading.main_thread():
+        return
+
+    def defer(signum: int, _frame: FrameType | None) -> None:
+        if state.signum is None:
+            state.signum = signum
+            return
+        signal.signal(signum, signal.SIG_DFL)
+        signal.raise_signal(signum)
+
+    for name in ("SIGTERM", "SIGHUP", "SIGQUIT"):
+        sig = getattr(signal, name, None)
+        # Only where the signal would kill: an ignored or custom handler is left alone.
+        if sig is not None and signal.getsignal(sig) is signal.SIG_DFL:
+            state.previous[sig] = signal.signal(sig, defer)
+
+
+def capsule_to_protect(capsule_dir: Path, run_id: str, exit_code: int) -> None:
+    """*capsule_dir* has passed the tamper check and may be read and rewritten."""
+    state = _CURRENT.get()
+    if state is not None:
+        state.capsule = (capsule_dir, run_id, exit_code)
+
+
+def _redact_what_is_left(state: _State, exc: BaseException) -> None:
+    if state.capsule is None:
+        return
+    capsule_dir, run_id, exit_code = state.capsule
+    setattr(exc, EXIT_STATUS_ATTR, process_exit_status(exit_code))
+    if not holds_unredacted_streams(capsule_dir):
+        return  # the main scan had finished
+    from novafabric.capture.recover import redact_after_failed_finalise
+
+    outcome = redact_after_failed_finalise(run_id, capsule_dir)
+    if outcome.status == "recovered":
+        message = f"capture did not finish; the streams in {capsule_dir} were redacted."
+    else:
+        message = (
+            f"the streams in {capsule_dir} are NOT redacted ({outcome.detail}). Run "
+            f"`nova doctor --recover --capsules {capsule_dir.parent}` to redact them."
+        )
+    print(f"[novafabric] ✗ {message}", file=sys.stderr)
+
+
+def guard_finalisation(run: _F) -> _F:
+    """Decorate ``CaptureOrchestrator.run``."""
+
+    @functools.wraps(run)
+    def guarded(*args: Any, **kwargs: Any) -> Any:
+        state = _State()
+        token = _CURRENT.set(state)
+        try:
+            result = run(*args, **kwargs)
+        except BaseException as exc:
+            _redact_what_is_left(state, exc)
+            raise
+        finally:
+            for sig, handler in state.previous.items():
+                signal.signal(sig, handler)
+            _CURRENT.reset(token)
+        if state.signum is not None:
+            status = process_exit_status(result.exit_code)
+            print(
+                f"[novafabric] signal {state.signum} arrived while the capsule was being "
+                f"written; it was finished first: {result.capsule_dir}",
+                file=sys.stderr,
+            )
+            raise SystemExit(status)
+        return result
+
+    return cast(_F, guarded)
