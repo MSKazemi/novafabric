@@ -221,3 +221,61 @@ def test_pydantic_model_copy_runs_the_copy(tmp_path: Path) -> None:
         assert original.forward("q") == "orig:q"
 
     assert _statuses(tmp_path) == ["success"] * 2
+
+
+def test_unwrapped_instances_and_subclasses_copy_as_before_the_patch(tmp_path: Path) -> None:
+    class _Base(_Program):
+        pass
+
+    class _Slotted(_Base):
+        __slots__ = ("extra",)
+
+    class _Reduced(_Base):
+        def __reduce__(self) -> tuple[Any, ...]:
+            return (_Reduced, ("reduced",))
+
+    class _Own(_Base):
+        def __copy__(self) -> _Own:
+            return _Own("own")
+
+    with patch.dict("sys.modules", FRAMEWORKS):
+        _wrap("dspy", "wrap_program", _Base("wrapped"), tmp_path)
+        patched = _Base.__dict__["__copy__"]
+        _wrap("dspy", "wrap_program", _Base("again"), tmp_path)
+    assert _Base.__dict__["__copy__"] is patched  # patched once
+
+    plain = _Base("plain")
+    plain.items = []  # type: ignore[attr-defined]
+    clone = copy.copy(plain)
+    assert type(clone) is _Base and clone.__dict__ == plain.__dict__
+    assert clone.items is plain.items  # type: ignore[attr-defined]
+    slotted = _Slotted("s")
+    slotted.extra = 1
+    assert copy.copy(slotted).extra == 1
+    assert copy.copy(_Reduced("x")).tag == "reduced"
+    assert copy.copy(_Own("x")).tag == "own"
+
+    # A __copy__ a parent gains after the patch is still the one used.
+    _Program.__copy__ = lambda self: _Base("late")  # type: ignore[attr-defined]
+    try:
+        assert copy.copy(plain).tag == "late"
+    finally:
+        del _Program.__copy__  # type: ignore[attr-defined]
+
+
+def test_a_class_that_refuses_the_patch_is_still_wrapped_and_runs(tmp_path: Path) -> None:
+    class _Refusing(type):
+        def __setattr__(cls, name: str, value: Any) -> None:
+            raise RuntimeError("frozen class")
+
+    class _Sealed(metaclass=_Refusing):
+        tag = "sealed"
+
+        def forward(self, q: str) -> str:
+            return f"{self.tag}:{q}"
+
+    with patch.dict("sys.modules", FRAMEWORKS):
+        wrapped = _wrap("dspy", "wrap_program", _Sealed(), tmp_path)
+        assert copy.copy(wrapped).forward("q") == "sealed:q"
+    assert "__copy__" not in _Sealed.__dict__
+    assert _statuses(tmp_path) == ["success"]
