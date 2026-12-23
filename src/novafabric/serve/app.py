@@ -1478,6 +1478,23 @@ def create_app(
     async def bundle_not_readable(request: Request, exc: _BundleNotReadable) -> JSONResponse:
         return JSONResponse(status_code=422, content={"detail": str(exc), "valid": False})
 
+    # A database file that is damaged, or is not SQLite at all: 503 naming the
+    # cause, never a bare 500. Other database errors (locked, a bad query) are
+    # not that, and stay as they were.
+    @app.exception_handler(sqlite3.DatabaseError)
+    async def database_damaged(request: Request, exc: sqlite3.DatabaseError) -> JSONResponse:
+        name = getattr(exc, "sqlite_errorname", "")
+        if not name.startswith(("SQLITE_NOTADB", "SQLITE_CORRUPT")):
+            raise exc
+        logger.error("damaged database while serving %s: %s", request.url.path, exc)
+        return JSONResponse(
+            status_code=503,
+            content={
+                "detail": "a NovaFabric database file is damaged or is not a SQLite "
+                "database, so this cannot be answered",
+            },
+        )
+
     # ---------- middleware ----------
 
     @app.middleware("http")
@@ -2247,7 +2264,8 @@ def create_app(
     ) -> dict[str, Any]:
         """Return asset registration suggestions derived from recent capsules.
 
-        Skips assets already present in the registry.
+        Skips assets already present in the registry. 422 when a recent capsule
+        cannot be analysed (damaged or over a read limit).
         """
         try:
             from novafabric.registry.suggestion_engine import SuggestionEngine
@@ -2263,8 +2281,14 @@ def create_app(
                 limit=capsule_limit,
             )
             analyzed = min(capsule_limit, len(iter_capsule_dirs(capsule_dir)))
-        except Exception:  # noqa: BLE001 — never 500 on a hints endpoint
-            suggestions, analyzed = [], 0
+        except Exception as exc:  # noqa: BLE001 — never 500 on a hints endpoint
+            # An empty list would read as "nothing left to register".
+            detail = client_error_text(
+                exc,
+                where="suggest-register",
+                message="no suggestions: a recent capsule is damaged or too large to analyse",
+            )
+            raise HTTPException(status_code=422, detail=detail) from exc
         return {
             "total_capsules_analyzed": analyzed,
             "suggestions": [
@@ -2927,14 +2951,26 @@ def create_app(
 
     @app.get("/api/runs/{run_id}/energy", dependencies=[Depends(verify_token)])
     async def get_run_energy(run_id: str) -> dict[str, Any]:
-        """Energy-Anchored Action Receipts + conservation for a run (ADR-0093)."""
+        """Energy-Anchored Action Receipts + conservation for a run (ADR-0093).
+
+        422 when a line of the receipts file is not a receipt: skipping it
+        would report fewer receipts, or none, as the whole record.
+        """
         from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
-        from novafabric.energy._attribution import load_receipts
+        from novafabric.energy._attribution import load_receipts_strict
         from novafabric.energy._conservation import compute_conservation
 
         cdir = _resolve_capsule(run_id, capsule_dir)
         seal = await asyncio.to_thread(broken_seal, cdir)
-        receipts = load_receipts(cdir)
+        try:
+            receipts = load_receipts_strict(cdir)
+        except ValueError as exc:
+            detail = client_error_text(
+                exc,
+                where="energy receipts",
+                message="the energy receipts file is damaged: a line is not a receipt",
+            )
+            raise HTTPException(status_code=422, detail=detail) from exc
         if not receipts:
             return {"receipts": [], "conservation": None, **seal.fields()}
         conservation = compute_conservation(receipts, run_id=receipts[0].run_id)
