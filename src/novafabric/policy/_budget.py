@@ -10,7 +10,9 @@ running workload:
 - **tokens** — ``gen_ai.usage.input_tokens`` / ``gen_ai.usage.output_tokens``
   on ``model-calls.jsonl`` records; ``total_tokens`` also counts Anthropic cache
   reads and writes, and a larger provider total in ``nova.usage``. A ``0``/``0``
-  pair with no ``nova.usage`` counts is "no usage sent", so it is unmeasured.
+  pair with no ``nova.usage`` counts is "no usage sent", and a cut stream's counts
+  are partial (:func:`~novafabric.cost.pricing_catalog.usage_incomplete`); both
+  leave tokens unmeasured.
 
 Record-only honesty (ADR-0136 D3): a dimension with no recorded evidence is
 ``None`` with ``measured.<dim> = False`` — **never a fabricated zero**. A
@@ -45,7 +47,7 @@ from typing import Any
 
 from novafabric._capsule_fs import read_capsule_member_or_none
 from novafabric.capture.record_roles import logical_model_calls
-from novafabric.cost.pricing_catalog import usage_not_reported
+from novafabric.cost.pricing_catalog import usage_incomplete
 
 MODEL_CALLS_FILE = "model-calls.jsonl"
 ENERGY_RECEIPTS_FILE = "energy-receipts.jsonl"
@@ -191,7 +193,7 @@ def _rollup_tokens(model_calls: list[dict[str, Any]]) -> tuple[dict[str, int] | 
             and not isinstance(value, bool)
             and value >= 0
         ]
-        if len(counts) != 2 or usage_not_reported(record):
+        if len(counts) != 2 or usage_incomplete(record):
             return None, False  # not recorded, or not a count: the sum would understate
         input_tokens += counts[0]
         output_tokens += counts[1]

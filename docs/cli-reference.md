@@ -2297,6 +2297,11 @@ Options:
   Score rows carry no model, so a `model` or `model_id` filter on a query that aggregates
   `score[<name>]` is refused; filter scores by run-level dimensions such as `asset`.
 - `--group-by DIM[,DIM…]` — group by the same allow-listed dimensions.
+
+A `cost` aggregate over calls recorded in more than one currency is `null` (nothing is
+converted); the table warns on stderr and the JSON adds `mixed_currency_aggregates`
+(`alias`, `group`, `currencies`). Group or filter so each group holds one currency to
+get figures (works today). A cost with no currency is read as USD.
 - `--since 7d|24h|P30D|<RFC 3339>` / `--until <RFC 3339>` — time window over the
   capsule `created_at` (since inclusive, until exclusive; default: all history → now).
   A window whose `since` is not before its `until` is refused (exit 1, "empty time
@@ -11310,7 +11315,8 @@ file unmeasured, because a sum without it could pass a ceiling it should fail. F
 reason cost is unmeasured unless every logical model call records an amount and a currency,
 tokens unless every logical model call records both an input and an output count, and energy
 unless every receipt carries a figure. The capture hooks record `0`/`0` tokens when a provider
-reports no usage: without a `nova.usage` count, such a call leaves tokens unmeasured.
+reports no usage: without a `nova.usage` count, such a call leaves tokens unmeasured, as does a cut stream or
+`input_tokens` with no output count.
 `total_tokens` also counts Anthropic cache reads and writes and a larger provider total in
 `nova.usage`; `input_tokens` and `output_tokens` are the recorded scalars. Linked
 files are not followed. The spec is in the maintainers' internal design notes (not published).
@@ -12789,7 +12795,8 @@ recorded cost are priced from the merged local pricing catalog and labeled
 (cost 0.0, exactly the pre-catalog behavior). Row amounts and totals are summed
 at full precision and rounded to 6 decimal places only when printed.
 A `0`/`0` token pair with no `nova.usage` count means the provider sent no usage, so
-the call is `unpriced`. `unpriced_calls` (JSON) counts the calls in no total; when it
+the call is `unpriced`. So is a cut stream, or `input_tokens` with no output count:
+its counts are only part of the call. `unpriced_calls` (JSON) counts the calls in no total; when it
 is not zero the totals are lower bounds, and the table adds a `partial:` line.
 
 ```bash

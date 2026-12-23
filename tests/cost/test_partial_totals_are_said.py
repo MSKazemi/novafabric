@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import tempfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +12,10 @@ from typer.testing import CliRunner
 
 from novafabric.cli.cost import app
 from novafabric.cost.pricing_catalog import cost_for_model_call_record, load_merged_catalog
+from novafabric.evidence_fabric.duckdb_accumulator import DuckDBAccumulator
 from novafabric.policy._budget import budget_block_from_capsule
+from novafabric.query.executor import run_query
+from novafabric.query.parser import plan_from_query_object
 from novafabric.session.view import _member_cost
 
 _CALL: dict[str, Any] = {
@@ -76,3 +80,56 @@ def test_session_member_counts_calls_without_a_recorded_cost() -> None:
     priced = {**_CALL, "nova.cost": {"amount": 1.0, "currency": "USD"}}
     assert _member_cost(_capsule(priced)) == ({"USD": 1.0}, 0)
     assert _member_cost(_capsule(priced, _CALL)) == ({"USD": 1.0}, 1)
+
+
+def test_query_does_not_add_different_currencies() -> None:
+    def rows(*currencies: str) -> dict[str, Any]:
+        root = Path(tempfile.mkdtemp())
+        for index, currency in enumerate(currencies):
+            capsule = root / f"r{index}"
+            capsule.mkdir()
+            (capsule / "capsule.yaml").write_text(
+                f"run_id: r{index}\ncreated_at: '2026-12-01T00:00:00Z'\n", encoding="utf-8"
+            )
+            record = {**_CALL, "nova.cost": {"amount": 100, "currency": currency}}
+            (capsule / "model-calls.jsonl").write_text(json.dumps(record) + "\n")
+        plan = plan_from_query_object({}, select="sum(cost) AS spend")
+        return run_query(plan, root, use_cache=False)
+
+    same = rows("USD", "USD")
+    assert same["rows"] == [{"spend": 200.0}]
+    assert "mixed_currency_aggregates" not in same
+    mixed = rows("USD", "JPY")
+    assert mixed["rows"] == [{"spend": None}]
+    assert mixed["mixed_currency_aggregates"][0]["currencies"] == ["JPY", "USD"]
+
+
+def test_cut_stream_usage_is_not_complete() -> None:
+    catalog = load_merged_catalog()
+    input_only = {
+        **_CALL,
+        "gen_ai.usage.output_tokens": 0,
+        "nova.usage": {"input_tokens": 10},
+    }
+    marked_cut = {**_CALL, "extensions": {"io.novafabric.stream_complete": False}}
+    for record in (input_only, marked_cut):
+        assert cost_for_model_call_record(record, catalog) is None
+        assert budget_block_from_capsule(_capsule(record))["measured"]["tokens"] is False
+    embeddings = {**input_only, "nova.usage": {"input_tokens": 10, "total_tokens": 10}}
+    assert cost_for_model_call_record(embeddings, catalog) is not None
+
+
+def test_duckdb_zero_zero_event_is_unpriced() -> None:
+    def report(tokens: int) -> dict[str, Any]:
+        with DuckDBAccumulator(Path(tempfile.mkdtemp()) / "e.duckdb") as accumulator:
+            accumulator.ingest_capsule_events(
+                [{"run_id": "x", "event_type": "model_call", "model": "gpt-4o",
+                  "tokens_in": tokens, "tokens_out": tokens}]
+            )
+            now = datetime.now(timezone.utc).replace(tzinfo=None)
+            day = timedelta(days=1)
+            return accumulator.query_cost_report("default", now - day, now + day)["gpt-4o"]
+
+    assert report(10)["priced"] is True
+    assert report(0)["priced"] is False
+    assert report(0)["unpriced_calls"] == 1

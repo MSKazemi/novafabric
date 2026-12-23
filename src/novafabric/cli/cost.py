@@ -317,8 +317,8 @@ def cost_estimate_cmd(
         typer.echo(f"{basis} total: {amount:g} {currency}")
     if unpriced_calls:
         typer.echo(
-            f"partial: {unpriced_calls} of {call_count} call(s) have no price or no "
-            "reported usage and are in no total"
+            f"partial: {unpriced_calls} of {call_count} call(s) have no price or "
+            "incomplete usage and are in no total"
         )
     if distinct_known:
         typer.echo(f"distinct tokens: {distinct_total}")
