@@ -116,10 +116,15 @@ class AdapterCapture:
         payload capture level; below that the type alone says what failed.
         """
         self.exit_code = 1
-        keep = run_settings(self.writer).level in PAYLOAD_LEVELS
+        message = "(not recorded at this capture level)"
+        if run_settings(self.writer).level in PAYLOAD_LEVELS:
+            try:
+                message = str(exc)
+            except Exception:  # noqa: BLE001 -- must not replace the caller's exception
+                message = "(could not be read)"
         self.error = {
             "type": type(exc).__name__,
-            "message": str(exc) if keep else "(not recorded at this capture level)",
+            "message": message,
             "traceback_ref": None,
         }
 

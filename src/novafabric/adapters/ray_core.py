@@ -35,10 +35,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
 
-from novafabric.adapters._capsule import AdapterCapture, begin_capture, leave, resolve_data_dir
+from novafabric.adapters._capsule import (
+    AdapterCapture,
+    UncapturedRun,
+    begin_capture,
+    leave,
+    resolve_data_dir,
+)
 from novafabric.adapters._streaming import record_outcome
 from novafabric.capture._ulid import new_ulid
+from novafabric.capture.hooks import ConcurrentCaptureRefused
+from novafabric.capture.hooks._fail_open import note_capture_failure
 from novafabric.capture.hooks._lifecycle import guarded
+from novafabric.replay._errors import ReplayDivergenceError
 
 logger = logging.getLogger(__name__)
 
@@ -153,7 +162,13 @@ def _with_context_parameter(signature: inspect.Signature) -> inspect.Signature:
 
 def _begin(spec: _Spec, context: object) -> tuple[Any, contextvars.Token[str | None]]:
     invocation, source = _resolve_invocation(context)
-    cap = begin_capture(framework="ray", run_name=spec.name, data_dir=spec.data_dir)
+    try:
+        cap = begin_capture(framework="ray", run_name=spec.name, data_dir=spec.data_dir)
+    except (ConcurrentCaptureRefused, ReplayDivergenceError):
+        raise  # both are refusals the user asked for, not capture failures
+    except Exception as exc:  # noqa: BLE001 -- e.g. the working directory was removed
+        note_capture_failure("adapter-ray", "begin", exc)
+        cap = UncapturedRun()
     run_id = None
     if isinstance(cap, AdapterCapture):
         run_id = cap.run_id
@@ -192,7 +207,7 @@ def _resolve_parent(spec: _Spec, parent_run_id: str) -> str:
     """``found_locally`` when the parent capsule directory is in this node's store."""
     try:
         found = (resolve_data_dir(spec.data_dir) / parent_run_id).is_dir()
-    except OSError:
+    except Exception:  # noqa: BLE001 -- an unreadable store only leaves the link open
         return "unresolved"
     return "found_locally" if found else "unresolved"
 
