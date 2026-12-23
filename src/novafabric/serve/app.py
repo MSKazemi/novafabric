@@ -4280,7 +4280,8 @@ def create_app(
         request: ``capsule_id`` is the first written capsule's, ``sealed`` is true
         only if every capsule is sealed. A capsule that could not be written is an
         entry with a null ``capsule_id`` and ``write_error``: a response never names
-        a capsule that was not written. The request is a 500 if none was written.
+        a capsule that was not written. Its spans are counted in
+        ``partialSuccess.rejectedSpans``. The request is a 500 if none was written.
 
         By default, OTLP ingest keeps span structure and keyed digests and
         withholds message content (``content: "digest"``; the withheld fields are
@@ -4417,6 +4418,17 @@ def create_app(
         }
         if finalization_errors:
             response["finalization_error"] = finalization_errors[0]
+        if len(written) < len(writable):
+            # The OTLP field a standard exporter reads: without it a 200 says every
+            # span was accepted. Still a 200, so the written traces are not resent.
+            response["partialSuccess"] = {
+                "rejectedSpans": sum(r.genai_spans for r in writable)
+                - response["spans_ingested"],
+                "errorMessage": (
+                    f"{len(writable) - len(written)} of {len(writable)} "
+                    "capsules could not be written"
+                ),
+            }
         return response
 
     # POST /api/otlp/v1/logs — span-less log records go to the sidecar store,
