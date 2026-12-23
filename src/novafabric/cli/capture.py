@@ -243,8 +243,9 @@ def capture_cmd(
             "--mark-provenance",
             help=(
                 "Write a C2PA synthetic-content provenance marker (c2pa-manifest.json) "
-                "into the capsule when the run produces model output. Satisfies the "
-                "EU AI Act Art.50 machine-readable AI-generated-content disclosure. "
+                "into the capsule when the run produces model output. It records an "
+                "EU AI Act Art.50 disclosure as evidence; it does not mark the output "
+                "itself or by itself meet Art.50. "
                 "The marker is sealed with the capsule when NovaSeal is configured."
             ),
         ),

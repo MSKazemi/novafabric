@@ -786,8 +786,9 @@ def export_ropa_cmd(
 ) -> None:
     """Export a GDPR Art.30 Records of Processing Activities entry from a capsule.
 
-    Generates a RoPA entry documenting data processing activities in a run,
-    as required by GDPR Article 30.
+    Generates a draft RoPA entry from the data processing recorded in one run,
+    for the record GDPR Article 30 requires. Review and complete it: it is not
+    by itself a complete Article 30 record.
 
     Scope: single capsule.
 
@@ -852,8 +853,9 @@ def export_aibom_cmd(
     """Export a CycloneDX 1.7 AI Bill of Materials from a capsule.
 
     Generates an AI-SBOM describing all AI components (models, datasets,
-    tools) used in the run. Required for EU Cyber Resilience Act (CRA)
-    compliance (deadline September 2026).
+    tools) used in the run. It can be an input to EU Cyber Resilience Act
+    (CRA) SBOM work (duties apply from 2027-12-11); it covers one run, not a
+    product, and does not by itself establish compliance.
 
     Scope: single capsule.
 

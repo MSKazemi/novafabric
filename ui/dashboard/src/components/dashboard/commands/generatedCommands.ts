@@ -1708,7 +1708,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "mark-provenance",
         "label": "--mark-provenance",
         "type": "toggle",
-        "hint": "Write a C2PA synthetic-content provenance marker (c2pa-manifest.json) into the capsule when the run produces model output. Satisfies the EU AI Act Art.50 machine-readable AI-generated-content disclosure. The marker is sealed with the capsule when NovaSeal is configured.",
+        "hint": "Write a C2PA synthetic-content provenance marker (c2pa-manifest.json) into the capsule when the run produces model output. It records an EU AI Act Art.50 disclosure as evidence; it does not mark the output itself or by itself meet Art.50. The marker is sealed with the capsule when NovaSeal is configured.",
         "flag": "--mark-provenance"
       },
       {

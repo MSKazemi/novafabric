@@ -294,8 +294,9 @@ def aibom_status_cmd(
     """Show how many capsules have a valid aibom.json.
 
     Reports how many capsules in a capsule store carry a valid aibom.json, the
-    AI component metadata required by the EU Cyber Resilience Act SBOM mandate
-    (applies from 2027-12-11). A capsule counts as covered only when its aibom.json
+    AI component metadata you can use as an input to EU Cyber Resilience Act SBOM
+    work (duties apply from 2027-12-11). Coverage is not a compliance verdict.
+    A capsule counts as covered only when its aibom.json
     passes the `nova aibom validate` check; an empty, corrupt or schema-invalid
     one is reported as invalid and is not coverage. A sealed capsule without
     one is counted as sealed, not as missing. A --capsules-dir that is not a

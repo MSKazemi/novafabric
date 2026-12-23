@@ -1174,7 +1174,7 @@ own. The settings are in
 
 ## Replay and diff
 
-This is the core of "replayable AI infrastructure." Tracing tells you what
+This is the core of NovaFabric. Tracing tells you what
 happened; replay tells you whether a past run can be re-executed under controlled
 conditions, and diff tells you exactly what changed between two runs. Every
 replay writes a `replay_result.yaml` report; `mocked` and `intervention` also write a replay

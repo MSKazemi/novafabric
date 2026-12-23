@@ -6,9 +6,9 @@ everything observable about that execution. Capsules can be validated, replayed,
 diffed, sealed, and traced through a lineage graph, **without modifying the code
 you run**.
 
-The product thesis is *replayable AI infrastructure*: tracing tells you what
-happened; NovaFabric tells you whether a past run can be safely **replayed**,
-**compared**, and **proven**. Everything runs inside your own infrastructure —
+NovaFabric is *replay and evidence infrastructure for AI agents*: tracing tells you what
+happened; NovaFabric lets you check whether a past run can be **replayed**,
+**compare** it with another, and **verify** a sealed record of it. Everything runs inside your own infrastructure —
 laptop to cluster, online or air-gapped — with no accounts and no telemetry.
 
 <p align="center">
