@@ -555,7 +555,10 @@ one of several capsules. A response never names a capsule that was not written: 
 could not be written is an entry with `"capsule_id": null` and a `write_error`, and the server
 log names the id that was attempted. The request is still a 200 if at least one capsule was
 written, so that the exporter does not send the written ones again; if none was written it is
-a 500. **Check `write_error`: a 200 is not proof that every trace was stored.**
+a 500. When a capsule was not written, the JSON answer also carries the OTLP field
+`partialSuccess`, with `rejectedSpans` and an `errorMessage`. The answer is JSON also for a
+protobuf request, so a protobuf exporter may not read it.
+**Check `write_error` or `partialSuccess`: a 200 is not proof that every trace was stored.**
 
 Each capsule is scanned, sealed and, with a timestamp authority configured, timestamped on its
 own, one after another, before the request is answered. A split request therefore takes
