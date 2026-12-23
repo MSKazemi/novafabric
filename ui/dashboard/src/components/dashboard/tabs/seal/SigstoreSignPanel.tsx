@@ -3,6 +3,7 @@
 import { useCallback, useState } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
+import { captureProblems, sealLine, type SigstoreTrust } from './sigstoreTrust';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
 import FeatureUnavailable from '../../../ui/FeatureUnavailable';
@@ -15,7 +16,7 @@ export default function SigstoreSignPanel({ runIds }: { runIds: string[] }) {
   const [result, setResult] = useState<{
     ok: boolean; capsule_id: string; bundle_path: string;
     log_index: number | null; identity: string | null; note: string;
-  } | null>(null);
+  } & SigstoreTrust | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notInstalled, setNotInstalled] = useState(false);
   // #283: ask the server up front whether the sigstore extra is installed.
@@ -67,6 +68,11 @@ export default function SigstoreSignPanel({ runIds }: { runIds: string[] }) {
       cli={cliCmd}
     />
   );
+
+  // The server signs a flagged capsule too, so a stored bundle must not look like a pass.
+  const problems = result ? captureProblems(result) : [];
+  const flagged = problems.length > 0 || result?.seal_check === 'invalid';
+  const tone = flagged ? 'var(--color-status-failure)' : 'var(--color-status-success)';
 
   return (
     <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-3">
@@ -127,10 +133,22 @@ export default function SigstoreSignPanel({ runIds }: { runIds: string[] }) {
       )}
 
       {result && (
-        <div className="rounded border border-[color-mix(in_oklab,var(--color-status-success)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-success)_8%,transparent)] p-3 space-y-1.5">
-          <p className="text-xs font-mono font-bold text-[var(--color-status-success)]">
-            ✓ Sigstore bundle stored
+        <div
+          className="rounded border p-3 space-y-1.5"
+          style={{
+            borderColor: `color-mix(in oklab, ${tone} 30%, transparent)`,
+            backgroundColor: `color-mix(in oklab, ${tone} 8%, transparent)`,
+          }}
+        >
+          <p className="text-xs font-mono font-bold" style={{ color: tone }}>
+            {flagged ? '⚠ Sigstore bundle stored, but the capsule is flagged' : '✓ Sigstore bundle stored'}
           </p>
+          <p className="text-[11px] font-mono text-[var(--color-text-muted)]">{sealLine(result)}</p>
+          {problems.map((problem) => (
+            <p key={problem} className="text-[11px] text-[var(--color-status-failure)]">
+              {problem}
+            </p>
+          ))}
           <p className="text-[11px] font-mono text-[var(--color-text-faint)] break-all">
             path: {result.bundle_path}
           </p>

@@ -3,6 +3,7 @@
 import { useCallback, useState } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
+import { captureProblems, sealLine, type SigstoreTrust } from './sigstoreTrust';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
 import FeatureUnavailable from '../../../ui/FeatureUnavailable';
@@ -15,7 +16,8 @@ export default function SigstoreVerifyPanel({ runIds }: { runIds: string[] }) {
   const [answer, setResult] = useState<{
     ok: boolean; capsule_id: string; valid: boolean;
     identity: string | null; rekor_log_index: number | null; error: string | null;
-  } | null>(null);
+    signature_valid?: boolean;
+  } & SigstoreTrust | null>(null);
   // The id the result on screen was asked for: hidden once the field names another.
   const [askedFor, setAskedFor] = useState('');
   const result = askedFor === capsuleId.trim() ? answer : null;
@@ -154,6 +156,16 @@ export default function SigstoreVerifyPanel({ runIds }: { runIds: string[] }) {
               {result.valid ? 'VALID' : 'INVALID'}
             </span>
           </div>
+          {result.ok && (
+            <p className="text-[11px] font-mono text-[var(--color-text-muted)]">{sealLine(result)}</p>
+          )}
+          {/* With a bad signature `error` names only that, so the flags are listed here. */}
+          {result.signature_valid === false &&
+            captureProblems(result).map((problem) => (
+              <p key={problem} className="text-[11px] text-[var(--color-status-failure)]">
+                {problem}
+              </p>
+            ))}
           {result.identity !== null && (
             <p className="text-[11px] font-mono text-[var(--color-text-muted)]">
               identity: {result.identity}

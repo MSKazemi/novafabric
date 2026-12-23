@@ -478,6 +478,11 @@ a seal that does not verify and, for sums, how many sealed runs were not checked
 A run that arrives on the live stream is flagged like a listed one, and **Validate distributed
 run** says when the parent's seal does not verify. **Sigstore Sign** refuses such a capsule.
 
+**Sigstore Sign** and **Sigstore Bundle Verify** show what the capsule itself showed *(works
+today)*: whether its seal was verified, and `capture_incomplete` or `capture_tampered` when the
+capture recorded them. A stored bundle for a flagged capsule is shown as a warning, not a pass, and
+an unsealed capsule reads "not checked" even when the signature is valid.
+
 ### Replay workspace *(experimental)*
 
 The inspector's **Replay modes** view explains, for the selected run, what each

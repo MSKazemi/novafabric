@@ -22,6 +22,7 @@ import type {
   UnusableCapsules,
 } from './dashboardTypes';
 import type { FilterRunsResponse } from './apiTypes.gen';
+import type { SigstoreTrust } from '../components/dashboard/tabs/seal/sigstoreTrust';
 import { isCookieSession, queryString, withBearer } from './bearer';
 
 /** The stored connection. The topology viewer reads the same keys (packages/nova-dashboard/src/auth/serveToken.ts). */
@@ -2207,13 +2208,14 @@ export const api = {
     postJson<{
       ok: boolean; capsule_id: string; bundle_path: string;
       log_index: number | null; identity: string | null; note: string;
-    }>('/api/seal/sigstore/sign', { capsule_id, ...(manifest_json ? { manifest_json } : {}) }),
+    } & SigstoreTrust>('/api/seal/sigstore/sign', { capsule_id, ...(manifest_json ? { manifest_json } : {}) }),
 
   sigstoreVerify: (capsule_id: string) =>
     postJson<{
       ok: boolean; capsule_id: string; valid: boolean;
       identity: string | null; rekor_log_index: number | null; error: string | null;
-    }>('/api/seal/sigstore/verify', { capsule_id }),
+      signature_valid?: boolean;
+    } & SigstoreTrust>('/api/seal/sigstore/verify', { capsule_id }),
 
   // ---------- Tool permission events (cap-004) ----------
   getToolPermissionEvents: (run_id: string) =>
