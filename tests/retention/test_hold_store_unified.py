@@ -271,8 +271,14 @@ def test_cli_refuses_a_traversing_registry_name(ws: Workspace) -> None:
     assert not (ws.cwd / ".novafabric" / "escape").exists()
 
 
-def test_hold_on_another_registry_does_not_hold_this_sweep(ws: Workspace) -> None:
+def test_hold_on_another_registry_holds_a_purge(ws: Workspace) -> None:
     cap = ws.capsule()
-    _api_place(ws.api(), registry="other")
+    hold_id = _api_place(ws.api(), registry="other")
+    out = _apply()
+    assert cap.is_dir()
+    assert [r["reason"] for r in out["held"]] == ["legal_hold_active"]
+
+    released = runner.invoke(cli_app, ["hold", "release", hold_id])
+    assert released.exit_code == 0, released.output
     _apply()
     assert not cap.exists()

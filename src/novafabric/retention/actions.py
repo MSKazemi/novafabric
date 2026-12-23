@@ -158,10 +158,11 @@ class SweepExecutor:
         self._shredded_this_pass: dict[str, str] = {}
 
     def _registry_hold_check(self, decision: PlannedDecision) -> str | None:
-        """Default re-check: active holds on this registry, read fresh."""
+        """Default re-check: active holds, read fresh (any registry's for a purge)."""
         from novafabric.retention.holds import active_hold_ids  # noqa: PLC0415
 
-        ids = active_hold_ids(self._registry, extra_roots=self._hold_roots)
+        registry = None if decision.action is RetentionAction.PURGE else self._registry
+        ids = active_hold_ids(registry, extra_roots=self._hold_roots)
         return f"legal_hold_active: {', '.join(ids)}" if ids else None
 
     # ------------------------------------------------------------------

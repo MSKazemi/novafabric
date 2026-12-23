@@ -6,3 +6,6 @@
   (`skipped: retention_window`), as `nova capsule delete` does; to purge sooner, lower
   `retention_days`. A purge also removes the capsule's runs-cache and content-search rows,
   and keeps the capsule if they cannot be removed.
+- **Behaviour change:** a legal hold on **any** registry now holds every `purge` of
+  `nova retention apply`, as it already did for `nova capsule delete` and crypto-shred.
+  Before, only the swept registry's holds did. `expire-metadata` is unchanged.

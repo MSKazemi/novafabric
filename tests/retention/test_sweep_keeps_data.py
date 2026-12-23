@@ -19,6 +19,7 @@ from typer.testing import CliRunner
 
 from novafabric.cli.main import app
 from novafabric.registry.store import get_connection, init_schema
+from novafabric.retention.holds import place_hold
 from novafabric.server import capsule_index
 
 _PURGE = "  - {id: purge-old, match: {tag: trade}, window: P90D, action: purge}\n"
@@ -83,6 +84,22 @@ def test_a_legal_hold_binding_holds_the_item(
     assert capsule.is_dir()
     assert not (capsule / "retention-expired.json").exists()
     assert [r["reason"] for r in out["held"]] == ["legal_hold_active"]
+
+
+def test_a_hold_on_another_registry_placed_at_the_prompt_stops_the_purge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = _setup(tmp_path, monkeypatch, _PURGE)
+
+    def confirm_while_a_hold_lands(*_: object, **__: object) -> bool:
+        place_hold("another-registry", "subpoena arrived", actor="legal")
+        return True
+
+    monkeypatch.setattr("typer.confirm", confirm_while_a_hold_lands)
+    result = CliRunner().invoke(app, ["retention", "apply", "-r", "prod", "--json"])
+
+    assert capsule.is_dir(), result.output
+    assert "legal_hold_active" in result.output
 
 
 def test_a_purge_waits_for_the_policy_retention_days(

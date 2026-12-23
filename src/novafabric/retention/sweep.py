@@ -20,7 +20,8 @@ run (``nova retention apply``) share this exact code path (ADR-0134 D3).
 Safety invariant (D4, fixed, not configurable): a WORM/legal hold always
 wins. No action — not even ``crypto-shred`` — is applied to an item whose
 WORM ``locked_until`` is in the future or whose registry has an active legal
-hold. Such items are recorded ``skipped`` and never silently dropped.
+hold, and no ``purge`` runs while any registry has one. Such items are recorded
+``skipped`` and never silently dropped.
 """
 
 from __future__ import annotations
@@ -74,6 +75,9 @@ class HoldContext(BaseModel):
     """Registry-level hold state consulted before any action (ADR-0031/D4)."""
 
     active_hold_ids: list[str] = Field(default_factory=list)
+    #: Active holds on **any** registry. A capsule belongs to no registry, so these
+    #: stop a purge whichever registry the sweep runs for.
+    purge_hold_ids: list[str] = Field(default_factory=list)
     deletion_mode: Literal["defensible", "prohibited"] = "defensible"
     worm_locks: Mapping[str, datetime] = Field(default_factory=dict)
     #: The longest ``retention_days`` of the registry's policy copies: no purge before it.
@@ -602,7 +606,11 @@ def plan_sweep(
         # --- D4: holds always win, in fixed precedence -------------------
         # Any matched binding's hold, not only the primary's: otherwise the order
         # of the bindings, or a hold window that has not passed, decides it.
-        if holds.active_hold_ids or any(b.legal_hold for b in matched):
+        if (
+            holds.active_hold_ids
+            or (action is RetentionAction.PURGE and holds.purge_hold_ids)
+            or any(b.legal_hold for b in matched)
+        ):
             decisions.append(_make(Decision.HELD, "legal_hold_active"))
             continue
         locked_until = holds.worm_locks.get(item.item_id)

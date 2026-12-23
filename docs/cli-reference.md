@@ -11678,7 +11678,7 @@ Safety invariants (fixed, not configurable): a **WORM/legal hold always wins**
 — a WORM-retained capsule is never purged or shredded before its `locked_until`
 (recorded `skipped: worm_hold`), and an active legal hold on the registry — placed with
 `nova hold` **or** through `POST /api/holds`, read from the shared hold store — holds every
-item (`legal_hold_active`); `purge` is refused under
+item (`legal_hold_active`), and a hold on **any** registry holds every `purge`; `purge` is refused under
 `deletion_mode: prohibited`; a `purge` of a capsule younger than the policy's `retention_days`
 (the longest of the copies found) is held (`retention_window`), as `nova capsule delete` refuses
 it; any matching binding with `legal_hold: true` holds the item, whatever its order or window; a
