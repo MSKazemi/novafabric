@@ -45,6 +45,7 @@ from novafabric.capture import _run_lock
 from novafabric.capture.secrets import SecretScannerV0
 
 REASON = "killed before finalize; streams redacted at recovery"
+FAILED_REASON = "finalize failed; streams redacted when it did"
 PROOF_NAME = "redaction-proof.json"
 
 #: What the command is called in messages.
@@ -166,7 +167,12 @@ def _let_go(store: Path, run_id: str, fd: int | None, *, keep: bool) -> None:
         os.close(fd)
 
 
-def _redact_capsule(run_id: str, capsule: Path) -> Outcome:
+def redact_after_failed_finalise(run_id: str, capsule: Path) -> Outcome:
+    """For the capture itself, which still holds the run's lock: redact before it exits."""
+    return _redact_capsule(run_id, capsule, reason=FAILED_REASON)
+
+
+def _redact_capsule(run_id: str, capsule: Path, *, reason: str = REASON) -> Outcome:
     # Asked again under the lock: another recovery, or the run itself, may have got there first.
     if (capsule / RECOVERED_NAME).exists():
         return Outcome(run_id, "already")
@@ -181,7 +187,7 @@ def _redact_capsule(run_id: str, capsule: Path) -> Outcome:
         )
         # The scanner's own fsync-before-rename covers each file; this covers the notes.
         note = {
-            "reason": REASON,
+            "reason": reason,
             "run_id": run_id,
             "recovered_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "findings": proof.get("findings_count", {}).get("total", 0),

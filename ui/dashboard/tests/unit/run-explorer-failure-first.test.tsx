@@ -296,6 +296,7 @@ describe('FailedRunsStrip', () => {
       status: 'failure', q: 'agent', since: '2026-11-01', until: '2026-11-27T23:59:59.999999', limit: 5,
     }));
     expect(searchRuns).toHaveBeenCalledWith(expect.objectContaining({ status: 'error' }));
+    expect(searchRuns).toHaveBeenCalledWith(expect.objectContaining({ status: 'aborted' }));
     const rows = within(strip).getAllByRole('button');
     expect(rows.map(b => b.textContent)).toEqual([expect.stringContaining('E1'), expect.stringContaining('F1')]);
     expect(rows[1]).toHaveAttribute('aria-current', 'true');
@@ -309,7 +310,7 @@ describe('FailedRunsStrip', () => {
     const { unmount } = render(
       <FailedRunsStrip search="" since="" until="" refreshTick={0} selectedId={null} onOpen={() => {}} searchRuns={empty as never} />,
     );
-    expect(await screen.findByText('No run with status failure or error in this search and date window.')).toBeInTheDocument();
+    expect(await screen.findByText('No run with status failure, error or aborted in this search and date window.')).toBeInTheDocument();
     unmount();
     const failing = vi.fn(async () => { throw new Error('server unreachable'); });
     render(
