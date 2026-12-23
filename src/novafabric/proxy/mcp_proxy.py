@@ -380,8 +380,8 @@ class MCPProxy:
                 )
             if record is not None:
                 self._writer.append_tool_call(record)
-        except Exception:  # noqa: BLE001 — capture must not break the proxy
-            pass
+        except Exception as exc:  # noqa: BLE001 — capture must not break the proxy
+            note_capture_failure("mcp-proxy", "tool-calls", exc)
 
     def _maybe_capture_initialize(self, result: dict[str, Any]) -> None:
         server_info = result.get("serverInfo")

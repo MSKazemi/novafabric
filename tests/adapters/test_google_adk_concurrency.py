@@ -341,3 +341,27 @@ def test_real_runner_concurrent_invocations_file_into_their_own_capsules(
     assert len(by_inv) == 2
     for invocation_id, resolved_run in results:
         assert by_inv[invocation_id] == resolved_run, (results, by_inv)
+
+
+@pytest.mark.usefixtures("_fast_finalise")
+def test_invocations_that_run_uncaptured_are_counted(tmp_path: Path) -> None:
+    from novafabric.adapters import google_adk
+
+    plugin = google_adk.NovaAdkPlugin(tmp_path)
+
+    async def scenario() -> None:
+        with patch.object(google_adk, "note_capture_failure") as noted:
+            await plugin.before_run_callback(invocation_context=_ctx("ok"))
+            await plugin.after_run_callback(invocation_context=_ctx("ok"))
+            noted.assert_not_called()
+            with patch.object(google_adk, "_MAX_LIVE_INVOCATIONS", 0):
+                await plugin.before_run_callback(invocation_context=_ctx("over"))
+            with patch.object(google_adk, "begin_adapter_run", side_effect=RuntimeError("x")):
+                await plugin.before_run_callback(invocation_context=_ctx("broken"))
+            assert [type(c.args[2]).__name__ for c in noted.call_args_list] == [
+                "InvocationLimitReached",
+                "RuntimeError",
+            ]
+
+    asyncio.run(scenario())
+    assert len(_manifests(tmp_path)) == 1

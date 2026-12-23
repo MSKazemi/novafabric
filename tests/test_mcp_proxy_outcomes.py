@@ -286,3 +286,24 @@ def test_http_notes_a_record_it_could_not_write(tmp_path: Path) -> None:
         status, _body, _type = proxy.serve_one_request_for_test(_line(CALL))
     assert status == 200
     noted.assert_called_once()
+
+
+@pytest.mark.parametrize("failing", [True, False])
+def test_an_elicitation_record_that_cannot_be_written_is_counted(
+    tmp_path: Path, failing: bool
+) -> None:
+    writer = _writer(tmp_path)
+    proxy = MCPProxy(
+        upstream_cmd=["unused"], writer=writer, parent_span_id="0" * 16,
+        client_in=io.BytesIO(), client_out=io.BytesIO(),
+    )
+    leg = {"jsonrpc": "2.0", "id": 1, "method": "elicitation/inputResponses", "params": {}}
+    error = OSError(28, "No space left on device") if failing else None
+    with (
+        patch.object(writer, "append_tool_call", side_effect=error),
+        patch("novafabric.proxy.mcp_proxy.note_capture_failure") as noted,
+    ):
+        proxy._inspect_client_message(_line(leg))
+    assert [c.args[:2] for c in noted.call_args_list] == (
+        [("mcp-proxy", "tool-calls")] if failing else []
+    )

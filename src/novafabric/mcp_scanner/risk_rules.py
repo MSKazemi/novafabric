@@ -90,6 +90,10 @@ def schema_texts(schema: Any) -> tuple[list[str], bool]:
     return texts, truncated
 
 
+#: The tool schemas whose descriptions and titles are read.
+SCHEMA_KEYS = ("inputSchema", "outputSchema")
+
+
 # A manifest is untrusted input: a field may be null or of any type.
 def tool_name(tool: dict[str, Any]) -> str:
     return str(tool.get("name") or "unknown")
@@ -124,7 +128,15 @@ class LLM01PromptInjectionRule(BaseRiskRule):
     def check(self, tool: dict[str, Any]) -> list[RiskFinding]:
         findings: list[RiskFinding] = []
         texts = [f"{tool.get('name') or ''} {_description(tool)}"]
-        texts.extend(schema_texts(tool.get("inputSchema"))[0])
+        # A display title, in either place MCP puts it, is tool text too.
+        annotations = tool.get("annotations")
+        titles = (
+            tool.get("title"),
+            annotations.get("title") if isinstance(annotations, dict) else None,
+        )
+        texts.extend(title for title in titles if isinstance(title, str))
+        for key in SCHEMA_KEYS:
+            texts.extend(schema_texts(tool.get(key))[0])
         texts = [reading for text in texts for reading in _readings(text)]
         for pattern in _PROMPT_INJECTION_PATTERNS:
             matches = (re.search(pattern, t.lower(), re.IGNORECASE) for t in texts)

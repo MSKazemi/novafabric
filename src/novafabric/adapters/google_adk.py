@@ -29,6 +29,7 @@ from novafabric.capture._locks import CaptureLock
 from novafabric.capture.env import capture_environment, host_info
 from novafabric.capture.finalize import finalize_in_process_capsule
 from novafabric.capture.hooks import ConcurrentCaptureRefused
+from novafabric.capture.hooks._fail_open import note_capture_failure
 from novafabric.capture.hooks._lifecycle import finaliser_safe
 from novafabric.capture.process_invocation import attach_facet, begin_adapter_run
 from novafabric.capture.record import _error_message
@@ -54,6 +55,10 @@ def _count_jsonl(path: Path) -> int:
 #: finish (or never reach a callback) must not grow this without bound. Past the
 #: cap an invocation is simply not captured — fail-open, the run is unaffected.
 _MAX_LIVE_INVOCATIONS = 64
+
+
+class InvocationLimitReached(RuntimeError):
+    """An invocation ran uncaptured: too many were already in flight."""
 
 
 class _Run:
@@ -126,15 +131,18 @@ class NovaAdkPlugin:
             # strict mode is an explicit operator request to refuse; a replay
             # divergence (ADR-0306 Q7) fails closed like every dispatcher's
             raise
-        except Exception:
-            _log.debug("google_adk: could not begin a capture", exc_info=True)
+        except Exception as exc:  # noqa: BLE001 -- the run goes on, the loss is counted
+            note_capture_failure("google-adk", "capsule", exc)
 
     def _begin(self, key: str) -> None:
         from novafabric.capture._ulid import new_span_id, new_ulid
         from novafabric.capture.hooks import install_all_or_discard
 
         with self._lock:
-            if key in self._runs or len(self._runs) >= _MAX_LIVE_INVOCATIONS:
+            if key in self._runs:
+                return
+            if len(self._runs) >= _MAX_LIVE_INVOCATIONS:
+                note_capture_failure("google-adk", "capsule", InvocationLimitReached())
                 return
             # Reserve the slot so a racing duplicate or the cap check sees it.
             self._runs[key] = None  # type: ignore[assignment]
@@ -243,8 +251,8 @@ class NovaAdkPlugin:
             run.task.remove_done_callback(run.on_task_done)
         try:
             self._finish(run, key, error, partial)
-        except Exception:
-            _log.debug("google_adk: could not finalise a capture", exc_info=True)
+        except Exception as exc:  # noqa: BLE001 -- the run goes on, the loss is counted
+            note_capture_failure("google-adk", "capsule", exc)
 
     @finaliser_safe
     def _finish(
