@@ -151,7 +151,7 @@ def test_missing_asset_says_nothing_was_compared(db_path: Path) -> None:
 
     result = runner.invoke(app, ["asset", "diff", "scorer@1.0.0", "scorer@9.9.9"])
 
-    assert result.exit_code == 1  # unchanged
+    assert result.exit_code == 2, result.output
     assert "Nothing was compared" in result.stderr
 
 

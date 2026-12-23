@@ -76,7 +76,8 @@ def asset_diff_cmd(
     """Show a unified diff of the spec JSON for two registered asset versions.
 
     Usually two versions of the same asset (name@v1 vs name@v2); the names are
-    not required to match. Exits 1 when the specs differ.
+    not required to match. Exits 1 when the specs differ, and 2 when an asset
+    is not registered, so nothing was compared.
 
     Scope: two asset versions.
 
@@ -92,13 +93,9 @@ def asset_diff_cmd(
         asset_b = get_asset(name_b, version_b)
     except AssetNotFoundError as exc:
         console.print(f"[red]{safe(exc)}[/red]")
-        # Exit 1 also means "the specs differ" here, so say which this was.
-        err_console.print(
-            "Nothing was compared: this exit status does not mean the specs differ.",
-            markup=False,
-            soft_wrap=True,
-        )
-        raise typer.Exit(code=1)
+        # As `nova diff` does: 1 is kept for "the specs differ".
+        err_console.print("Nothing was compared.", markup=False, soft_wrap=True)
+        raise typer.Exit(code=2)
 
     for name, version, asset in ((name_a, version_a, asset_a), (name_b, version_b, asset_b)):
         note = latest_selector_note(name, version, asset["version"])

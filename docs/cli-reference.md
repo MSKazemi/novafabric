@@ -9213,7 +9213,7 @@ for the existing Rego regression gate (ADR-0003/0019) — no new gate engine.
 ### nova asset diff \<name@v1\> \<name@v2\>
 
 Produce a unified diff of the spec JSON between two registered versions of the same (or different) asset.
-Exits with code `1` if differences are found (and `1` if either ref is not registered) — useful as a CI gate.
+Exits with code `1` if differences are found and `2` if either ref is not registered (works today) — useful as a CI gate.
 
 ```bash
 nova asset diff fraud-model@1.0.0 fraud-model@2.0.0
@@ -9240,10 +9240,9 @@ Options:
 ```
 
 Both arguments must use the `name@version` format.  If either version is not found,
-the command exits `1` with a clear error message.
-
-That `1` is the same status as "the specs differ", so stderr also says `Nothing was compared`
-(works today). A gate that must tell the two apart can use `nova diff`, which exits `2` there.
+the command exits `2` with a clear error message and says `Nothing was compared` on stderr, as
+`nova diff` does (works today). `1` means only that the specs differ; before this change a
+missing ref also exited `1`.
 
 **What the field diff reports (works today).** `true` → `1` and `false` → `0` are changes;
 `1` → `1.0` is not. Adding or removing an empty object is reported under its own path.

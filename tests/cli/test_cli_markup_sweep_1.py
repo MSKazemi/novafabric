@@ -111,7 +111,7 @@ def test_asset_diff_not_found_message_prints_literally(
 
     result = runner.invoke(app, ["asset", "diff", f"{CLOSING_TAG}@v1", "b@v2"])
 
-    _assert_clean_exit(result, 1)
+    _assert_clean_exit(result, 2)
     assert f"Asset not found: {CLOSING_TAG}@v1" in result.output
 
 
@@ -122,7 +122,7 @@ def test_asset_diff_prints_spec_values_literally(monkeypatch: pytest.MonkeyPatch
     specs = {"v1": {"prompt": f"old {CLOSING_TAG}"}, "v2": {"prompt": f"new {LINK_TAG}"}}
 
     def _get(name: str, version: str) -> dict[str, Any]:
-        return {"spec_json": json.dumps(specs[version])}
+        return {"version": version, "spec_json": json.dumps(specs[version])}
 
     monkeypatch.setattr(asset_cli, "get_asset", _get)
 
