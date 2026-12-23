@@ -163,6 +163,8 @@ outcome of the job**: the outcome stays in the capsule.
 | `conflict` | A run has this capsule run id and a different digest. Nothing is written. |
 | `run_deleted` | The run for this capsule was deleted. It is not created again. |
 | `run_unavailable` | The experiment could not be searched, so nothing was created. |
+| `publish_in_progress` | Another publisher holds the lock for this capsule run id. Nothing was looked up or written. Publish again later. |
+| `lock_unavailable` | The lock could not be taken, so nothing was looked up or written. See below. |
 | `write_failed` | The run could not be created, or the answer was lost. Publishing again is safe. |
 | `terminate_failed` | Created but not closed. Publishing again closes it. |
 | `readback_failed`, `readback_mismatch` | Created, but not confirmed. |
@@ -170,10 +172,32 @@ outcome of the job**: the outcome stays in the capsule.
 `publish_run` refuses, by raising `MlflowLinkError`, a capsule that is still `RUNNING` or whose
 seal does not verify.
 
+### Two publishers at once
+
+MLflow has no unique constraint, so `publish_run` with `dry_run=False` holds an exclusive `flock`
+on `.<capsule run id>.mlflow-publish.lock`, in the directory that contains the capsule, while it
+looks the run up and writes it. A second publisher does not wait; it gets `publish_in_progress`.
+The empty lock file stays. Do not delete it while anything may be publishing.
+
+The guarantee is only as good as `flock` on the filesystem that holds that directory:
+
+| Filesystem | One run per capsule when publishers race |
+|---|---|
+| Local Linux filesystem, one host | Yes. Checked with two processes. |
+| NFS (Linux client 2.6.12 or later, server with locking) | Expected across hosts, from [flock(2)](https://man7.org/linux/man-pages/man2/flock.2.html). Not tested by us. |
+| NFS mounted with `nolock` or `local_lock=flock` / `all` | One host only ([nfs(5)](https://man7.org/linux/man-pages/man5/nfs.5.html)). |
+| Lustre mounted with `flock` | Expected across hosts. Not tested by us. |
+| Lustre mounted with `localflock` | One host only. |
+| Lustre mounted with `noflock` | Nothing is published: `lock_unavailable`. |
+| GPFS, BeeGFS, CephFS, SMB and others | Not tested; do not rely on it. Check how your mount treats `flock`. |
+
+The lock does not cover publishers that use copies of the capsule in different directories: run one
+publisher for those. `publish_run` also answers `lock_unavailable`, and publishes nothing, when it
+cannot create or open the lock file for writing, for example in a read-only capsule store or one
+shared with another user whose lock file you cannot write, and on Windows.
+
 ### Limits
 
-- Publishing the same capsule twice creates one run, but two publishes running at the same moment
-  can both create one, because MLflow has no unique constraint. Run one publisher per experiment.
 - Each capsule becomes its own run, so every rank and retry that wrote a capsule appears
   separately. They are not nested under an MLflow parent run.
 - As above, MLflow tags are mutable pointers, not evidence.
