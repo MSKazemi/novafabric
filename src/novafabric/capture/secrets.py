@@ -44,7 +44,8 @@ PACK_NAME = "gitleaks-core-v0"
 # 0.8.1: no new rule; matching across terminal control sequences.
 # 0.9.0: `private-key` (PEM body), `jwt`, `bearer-token`, `slack-token`,
 #        `google-api-key`, `gitlab-token`, `stripe-live-key`, `url-access-token`.
-PACK_VERSION = "0.9.0"
+# 0.9.1: no new rule; `mistral-api-key` leaves a 32-letter exception class name.
+PACK_VERSION = "0.9.1"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
 # A rule that must not start inside a longer token is bounded on the left. In a
