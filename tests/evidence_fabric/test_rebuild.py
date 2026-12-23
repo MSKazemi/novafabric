@@ -153,3 +153,19 @@ class TestIntegration:
         report = asyncio.run(scenario())
         assert report.events_replayed == 20
         assert report.order_preserved is True
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [b"[" * 200_000 + b"]" * 200_000, b'{"run_id":"\xff"}', b'{"run_id":"\\ud800"}'],
+    ids=["too-deep", "not-utf8", "surrogate-run-id"],
+)
+def test_one_undecodable_payload_does_not_abort_the_rebuild(
+    tmp_path: Path, bad: bytes
+) -> None:
+    good = b'{"run_id":"a"}'
+
+    report = rebuild_from_events([good, bad, good], tmp_path / "out")
+
+    assert {r.run_id: r.events for r in report.runs} == {"a": 2, "_unattributed": 1}
+    report.model_dump_json()

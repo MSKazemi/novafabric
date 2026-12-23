@@ -1429,8 +1429,9 @@ Go writer emits `traceparent` only for well-formed ids.
 Extension attribute names are lowercase `[a-z0-9]` per the CloudEvents naming
 rule (no hyphens or dots). Unknown broker-injected extension attributes are
 preserved across a `from_cloudevents()` → `to_cloudevents()` round-trip (stashed
-under the model's `cloudevents_extensions` extra block). Tests:
-`tests/test_envelope_cloudevents.py`.
+under the model's `cloudevents_extensions` extra block). The Python mapper also preserves
+`subject`, and a `dataschema` or `datacontenttype` other than its own; the Go mapper does not.
+Tests: `tests/test_envelope_cloudevents.py`.
 
 > **Out of scope (Wave 2):** SCITT COSE Receipts — the other half of gap-009 —
 > are not yet implemented.
