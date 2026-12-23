@@ -2412,7 +2412,7 @@ Failure semantics (the contract your masker lives under):
 - **Built-ins last, too.** After every masker has run, a final built-in pass
   rescans the finished capsule. A masker whose output looks like a key cannot leak
   it: the pass redacts it and records it in `residual_check`.
-- **Fail-closed on secrets.** If your masker raises, times out, exceeds the input cap,
+- **Fail-closed on secrets.** If your masker raises (a `sys.exit()` counts), times out, exceeds the input cap,
   returns a non-string, or returns output still containing the raw value, the field is
   redacted (or dropped, per `on_error`) and the failure is recorded in the proof's
   `masker_errors[]`. The raw value is never written.

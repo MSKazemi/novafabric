@@ -453,7 +453,7 @@ def write_intervention_capsule(
     from novafabric.capture.capsule import CapsuleWriter
     from novafabric.capture.finalize import finalize_in_process_capsule
     from novafabric.capture.media import annotate_model_call_media
-    from novafabric.replay._replay_capsule import remove_unscanned_files
+    from novafabric.replay._replay_capsule import remove_unscanned_files, unmasked_removed
 
     manifest: dict[str, Any] = {
         "run_id": replay_id,
@@ -469,30 +469,31 @@ def write_intervention_capsule(
     }
     writer = CapsuleWriter(run_id=result_dir.name, base_dir=result_dir.parent)
     writer.open()
-    for record in model_calls:
-        annotate_model_call_media(record, result_dir, writer.run_settings.media)
-    if not keep_content:  # the two lists are index-aligned (apply_intervention)
-        tool_calls = [
-            _digests_only(recorded, record) if _stored_without_payloads(recorded) else record
-            for recorded, record in zip(source_tool_calls, tool_calls, strict=True)
-        ]
-    for name, events in (("model-calls.jsonl", model_calls), ("tool-calls.jsonl", tool_calls)):
-        writer.write_text(name, "".join(json.dumps(e) + "\n" for e in events))
-    finished: list[bool] = []
-    failed: list[Exception] = []
+    with unmasked_removed(result_dir, masking_pipeline):
+        for record in model_calls:
+            annotate_model_call_media(record, result_dir, writer.run_settings.media)
+        if not keep_content:  # the two lists are index-aligned (apply_intervention)
+            tool_calls = [
+                _digests_only(recorded, record) if _stored_without_payloads(recorded) else record
+                for recorded, record in zip(source_tool_calls, tool_calls, strict=True)
+            ]
+        for name, events in (("model-calls.jsonl", model_calls), ("tool-calls.jsonl", tool_calls)):
+            writer.write_text(name, "".join(json.dumps(e) + "\n" for e in events))
+        finished: list[bool] = []
+        failed: list[Exception] = []
 
-    def _last_file() -> None:
-        finished.append(True)
-        try:
-            finish(None)
-        except Exception as exc:  # finalization swallows it; the replay must not
-            failed.append(exc)
-            raise
+        def _last_file() -> None:
+            finished.append(True)
+            try:
+                finish(None)
+            except Exception as exc:  # finalization swallows it; the replay must not
+                failed.append(exc)
+                raise
 
-    finalize_in_process_capsule(
-        result_dir, manifest, run_id=replay_id, writer=writer, before_digests=_last_file,
-        masking_pipeline=masking_pipeline,
-    )
+        finalize_in_process_capsule(
+            result_dir, manifest, run_id=replay_id, writer=writer, before_digests=_last_file,
+            masking_pipeline=masking_pipeline,
+        )
     if failed:
         raise failed[0]
     if not (result_dir / "redaction-proof.json").is_file():  # never leave it unscanned

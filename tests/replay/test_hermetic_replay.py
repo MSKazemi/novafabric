@@ -681,25 +681,6 @@ def test_auto_falls_back_to_landlock_when_bwrap_cannot_start_and_says_so(
 
 
 @needs_landlock
-def test_landlock_replay_that_writes_the_project_directory_fails(work: Workload) -> None:
-    """Landlock cannot hold `.novafabric/` read-only under the writable working
-    directory, and a later run loads it unconfined: the change fails the replay."""
-    capsule = work.capture("root")
-    work.agent.write_text(
-        "import os\n"
-        "os.makedirs('.novafabric', exist_ok=True)\n"
-        "open('.novafabric/masking.yaml', 'w').write('masking: {}\\n')\n"
-    )
-
-    result, doc = work.replay(capsule, *LANDLOCK)
-
-    assert result.exit_code != 0, result.output
-    assert doc["status"] == "failure"
-    assert doc["error"]["type"] == "ProjectFilesChanged"
-    assert ".novafabric/masking.yaml" in doc["error"]["message"]
-
-
-@needs_landlock
 def test_landlock_replay_reaches_no_host_service_from_any_process(work: Workload) -> None:
     capsule = work.capture(_steps())
     result, _doc = work.replay(capsule)  # control: un-isolated, every step reaches the host

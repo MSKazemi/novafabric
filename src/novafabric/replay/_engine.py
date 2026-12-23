@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import difflib
 import json
-import logging
 import os
 import shlex
 import subprocess
@@ -10,7 +9,6 @@ import tempfile
 import textwrap
 import time
 from collections.abc import Sequence
-from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timezone
 from importlib import resources
 from pathlib import Path
@@ -78,18 +76,15 @@ from novafabric.replay._hermetic import (
     HermeticUnavailableError,
     LandlockSandbox,
     Sandbox,
-    check_project_dir,
     check_recorded_directory,
     check_writable,
     confine_reads,
-    project_dir_held,
     read_only_host_required,
     select_sandbox,
     server_env,
 )
 from novafabric.replay._launched_program import LaunchedProgram, launched_program_problem
 from novafabric.replay._policy import INSTALL_REQUIRED_ENV, TOOL_POLICY_ENV, PolicyEvaluator
-from novafabric.replay._project_watch import ProjectWatch
 from novafabric.replay._reach import Reach
 from novafabric.replay._replay_capsule import (
     REPLAY_CAPSULE_FILE,
@@ -197,8 +192,6 @@ def write_replay_site(site_dir: Path) -> None:
 
 if TYPE_CHECKING:
     from novafabric.masking import MaskingPipeline
-
-logger = logging.getLogger(__name__)
 
 #: ``error.type`` of a replay refused because the project's maskers cannot be loaded.
 MASKING_ERROR_TYPE = "MaskingPipelineError"
@@ -1035,7 +1028,6 @@ class ReplayEngine:
                         [p for _r, p in self._hermetic_writable(scratch_like, self._work_dir)],
                         runtime_dir=os.environ.get("XDG_RUNTIME_DIR"),
                     )
-                    check_project_dir(sandbox, self._work_dir or Path.cwd())
                 except HermeticUnavailableError as exc:
                     if refusal is None:
                         refusal = exc.as_error()
@@ -1386,7 +1378,6 @@ class ReplayEngine:
                         prefix="nf_workspace_", ignore_cleanup_errors=True
                     )
                     workspace = self._copy_workspace(writable[0][1], Path(copy_dir.name))
-                check_project_dir(sandbox, writable[0][1])
             except HermeticUnavailableError as exc:
                 scratch.cleanup()
                 if copy_dir is not None:
@@ -1426,12 +1417,6 @@ class ReplayEngine:
         files_before = recorded_file_signatures(
             self._capsule_dir, manifest, cwd=files_cwd, home=Path.home(), reach=reach
         )
-        # A server's command works in a new directory that nothing is loaded from.
-        watch = None
-        if sandbox is not None and self._work_dir is None:
-            modules = [] if self._masking is None else self._masking.masker_modules()
-            watch = ProjectWatch(writable[0][1], modules)
-        changed: list[str] = []
         try:
             exit_code, run_error, events, outputs = self._run_replay_subprocess(
                 plan.command, _mark_rewritten_calls(self._capsule_dir, model_calls),
@@ -1447,11 +1432,6 @@ class ReplayEngine:
         finally:
             if scratch is not None:
                 scratch.cleanup()
-            if watch is not None and (changed := watch.changed()):
-                # Said here too: an interrupted replay writes no result.
-                logger.warning(
-                    "novafabric: the replayed command changed %s", ", ".join(changed)
-                )
         # A server's sandbox lists what its command may read; this process looks no
         # further into the launched program than that.
         readable = getattr(sandbox, "readable", None)
@@ -1528,17 +1508,6 @@ class ReplayEngine:
             run_error = {
                 "type": ReplayUndeclaredToolError.error_type,
                 "message": str(undeclared_refusals[0].get("message", "undeclared tool refused")),
-            }
-
-        if changed:  # whatever else happened: a later run would load these
-            status = "failure"
-            run_error = {
-                "type": "ProjectFilesChanged",
-                "message": (
-                    "the replayed command changed files that a later run loads outside "
-                    f"any sandbox: {', '.join(changed)}. Inspect or restore them before "
-                    "running nova in this directory again."
-                ),
             }
 
         # ADR-0321: the replay capsule `nova diff` compares with the original,
@@ -1772,34 +1741,28 @@ class ReplayEngine:
             )
             spawn_cwd = self._work_dir or recorded_cwd
             trace: ConnectTrace | None = None
-            # Holds the working directory's `.novafabric/` read-only for the run. A
-            # server's `work_dir` is new and discarded, so nothing is loaded from it.
-            held: AbstractContextManager[Sandbox | None] = nullcontext(sandbox)
-            if sandbox is not None and self._work_dir is None:
-                held = project_dir_held(sandbox, Path(spawn_cwd or Path.cwd()))
-            with held as confined:
-                if confined is not None:
-                    env = confined.environment(env, Path(tmp))
-                    binds = writable or [Path(tmp)]
-                    run_in = (spawn_cwd or Path.cwd()).resolve()
-                    if sources:
-                        command = confined.wrap(command, writable=binds, cwd=run_in, sources=sources)
-                        if isinstance(confined, LandlockSandbox) and run_in in sources:
-                            env["PWD"] = str(sources[run_in])
-                    else:
-                        command = confined.wrap(command, writable=binds, cwd=spawn_cwd or Path.cwd())
-                    # ADR-0367: strace outside the bubblewrap sandbox counts failed connects.
-                    if isinstance(confined, HermeticSandbox):
-                        trace = confined.trace_connects(command, writable=binds)
-                        command = trace.command
-                if spawn_cwd is not None:
-                    code, error, outputs = self._spawn(
-                        command, env, cwd=spawn_cwd,
-                        # A service's standard input is not the replayed command's either.
-                        stdin_devnull=recorded_cwd is not None or self._work_dir is not None,
-                    )
+            if sandbox is not None:
+                env = sandbox.environment(env, Path(tmp))
+                binds = writable or [Path(tmp)]
+                run_in = (spawn_cwd or Path.cwd()).resolve()
+                if sources:
+                    command = sandbox.wrap(command, writable=binds, cwd=run_in, sources=sources)
+                    if isinstance(sandbox, LandlockSandbox) and run_in in sources:
+                        env["PWD"] = str(sources[run_in])
                 else:
-                    code, error, outputs = self._spawn(command, env)
+                    command = sandbox.wrap(command, writable=binds, cwd=spawn_cwd or Path.cwd())
+                # ADR-0367: strace outside the bubblewrap sandbox counts its failed connects.
+                if isinstance(sandbox, HermeticSandbox):
+                    trace = sandbox.trace_connects(command, writable=binds)
+                    command = trace.command
+            if spawn_cwd is not None:
+                code, error, outputs = self._spawn(
+                    command, env, cwd=spawn_cwd,
+                    # A service's standard input is not the replayed command's either.
+                    stdin_devnull=recorded_cwd is not None or self._work_dir is not None,
+                )
+            else:
+                code, error, outputs = self._spawn(command, env)
             if trace is not None:
                 self._connections_blocked = trace.blocked()
             return code, error, read_events(events_path), outputs

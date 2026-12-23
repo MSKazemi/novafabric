@@ -102,6 +102,35 @@ class _DaemonWorker:
         self._queue.put(None)
 
 
+class _MaskerRaised(Exception):
+    """A masker's own code raised; ``detail`` describes what, for its hash."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__()
+        self.detail = detail
+
+
+def _invoke(masker: Any, field: MaskField, value: str, context: MaskContext) -> Any:
+    """One masker call, on the worker thread.
+
+    Whatever its code raises -- ``SystemExit`` and ``KeyboardInterrupt`` included --
+    becomes a plain failure here. A signal reaches only the main thread, so an
+    interrupt seen there is a real one. A result is reduced to ``UNCHANGED``, a plain
+    ``str`` or ``None``: none of the masker's own methods runs on the main thread.
+    """
+    try:
+        result = masker.mask(field, value, context)
+        if result is UNCHANGED:
+            return result
+        return str.__str__(result) if isinstance(result, str) else None
+    except BaseException as exc:  # noqa: BLE001 — fail closed, never end the process
+        try:
+            detail = repr(exc)
+        except BaseException:  # noqa: BLE001
+            detail = "unprintable"
+        raise _MaskerRaised(detail) from None
+
+
 class MaskingPipeline:
     """Ordered chain of operator-registered maskers (ADR-0135 D3–D5)."""
 
@@ -118,10 +147,6 @@ class MaskingPipeline:
     def fresh(self) -> MaskingPipeline:
         """The same maskers for another capsule, with its own ``match_hash`` key."""
         return MaskingPipeline(self._maskers, self._tenant)
-
-    def masker_modules(self) -> list[str]:
-        """The module each masker's class was imported from."""
-        return [type(loaded.masker).__module__ for loaded in self._maskers]
 
     # -- public entry point -------------------------------------------------
 
@@ -416,8 +441,11 @@ class MaskingPipeline:
             except _MaskerTimeout:
                 current = self._fail_closed(loaded, field, "timeout", None, errors)
                 continue
+            except _MaskerRaised as exc:
+                current = self._fail_closed(loaded, field, "raised", exc.detail, errors)
+                continue
             except Exception as exc:  # noqa: BLE001 — fail-closed, never crash capture
-                current = self._fail_closed(loaded, field, "raised", exc, errors)
+                current = self._fail_closed(loaded, field, "raised", repr(exc), errors)
                 continue
             if result is UNCHANGED or result == current:
                 continue  # declined / no-op: no finding (spec §Edge cases)
@@ -427,9 +455,9 @@ class MaskingPipeline:
                 continue
             findings.append({
                 "finding_id": new_ulid(),
-                "masker_id": loaded.masker.masker_id,
-                "masker_version": loaded.masker.masker_version,
-                "pattern_id": str(loaded.masker.pattern_ids[0]),
+                "masker_id": loaded.masker_id,
+                "masker_version": loaded.masker_version,
+                "pattern_id": loaded.pattern_id,
                 "target_kind": field.target_kind,
                 "target_ref": field.target_ref,
                 "byte_offset": field.byte_offset,
@@ -459,18 +487,18 @@ class MaskingPipeline:
         loaded: LoadedMasker,
         field: MaskField,
         reason: str,
-        exc: BaseException | None,
+        detail: str | None,
         errors: list[dict[str, Any]],
     ) -> str:
         """Apply the most restrictive action and record the failure (D5)."""
-        masker_id = loaded.masker.masker_id
+        masker_id = loaded.masker_id
         errors.append({
             "masker_id": masker_id,
-            "masker_version": loaded.masker.masker_version,
+            "masker_version": loaded.masker_version,
             "target_ref": field.target_ref,
             "reason": reason,
             "action_taken": loaded.spec.on_error,
-            "detail_hash": _sha256(repr(exc).encode("utf-8")) if exc is not None else None,
+            "detail_hash": None if detail is None else _sha256(detail.encode("utf-8")),
         })
         logger.warning(
             "novafabric.masking: masker %r %s on %s; field %sed (fail-closed)",
@@ -500,12 +528,12 @@ class MaskingPipeline:
             raise _MaskerTimeout()
         if self._worker is None:
             self._worker = _DaemonWorker()
-        future = self._worker.submit(loaded.masker.mask, field, value, context)
+        future = self._worker.submit(_invoke, loaded.masker, field, value, context)
         try:
             return future.result(timeout=loaded.spec.timeout_ms / 1000.0)
         except TimeoutError:
             if future.done():
-                raise  # the masker itself raised TimeoutError → reason "raised"
+                raise  # it finished as the budget ran out → reason "raised"
             # Abandon the (stuck) worker — a daemon, so it never blocks exit — and
             # stop calling this masker; others get a fresh worker on their next call.
             self._worker = None

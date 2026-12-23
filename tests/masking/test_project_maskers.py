@@ -9,18 +9,20 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import socket
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-import _standin_sandbox
 import pytest
 import yaml
 from jsonschema import Draft202012Validator
 from typer.testing import CliRunner
 
+from novafabric.capture import finalize
 from novafabric.capture.orchestrator import CaptureOrchestrator
 from novafabric.cli.main import app
 from novafabric.daemon import client
@@ -35,7 +37,6 @@ from novafabric.replay._engine import ReplayEngine
 from novafabric.replay._flags import ReplayFlags
 from novafabric.replay._hermetic import (
     HermeticUnavailableError,
-    build_argv,
     preflight,
 )
 from novafabric.replay._landlock_exec import MIN_ABI, current_arch, probe_abi
@@ -834,77 +835,27 @@ def test_a_masker_module_inside_the_capsule_is_not_imported(
     assert not ran.exists()
 
 
-def test_the_sandbox_binds_the_project_directory_read_only() -> None:
-    argv = build_argv(
-        "bwrap", ["x"], writable=[Path("/home/u/p")], cwd=Path("/home/u/p"),
-        runtime_dir=None, read_only=[Path("/home/u/p/.novafabric")],
-    )
-
-    text = " ".join(argv)
-    assert text.index("--bind /home/u/p /home/u/p") < text.index(
-        "--ro-bind /home/u/p/.novafabric /home/u/p/.novafabric"
-    )
+# ── a sandboxed replay cannot change what a later run loads ──────────────────
 
 
-@pytest.mark.parametrize("present", [True, False])
-def test_a_hermetic_replay_keeps_the_project_directory_read_only(
-    tmp_path: Path, project: Path, monkeypatch: pytest.MonkeyPatch, present: bool
-) -> None:
-    capsule = _captured(
-        tmp_path, "import os; print('there', os.path.isdir('.novafabric'))"
-    )
-    if present:
-        _configure(project)
-    stand_in = _standin_sandbox.install(monkeypatch)
-
-    result, result_dir = _replay(tmp_path, capsule, mode="mocked", hermetic=True,
-                                 hermetic_backend="bwrap")
-
-    assert result.status == "success", result.error
-    assert stand_in.read_onlys == [(project.resolve() / ".novafabric",)]
-    # It is there for the command, so that it cannot be created, and gone afterwards.
-    assert "there True" in (result_dir / "outputs" / "stdout.txt").read_text()
-    assert (project / ".novafabric").exists() is present
+def _unavailable(backend: str) -> str | None:
+    if backend == "landlock":
+        if not sys.platform.startswith("linux") or current_arch() is None or probe_abi() < MIN_ABI:
+            return "Landlock is unavailable here"
+        return None
+    try:
+        preflight()
+    except HermeticUnavailableError as exc:
+        return f"bubblewrap cannot start here: {exc}"
+    return None
 
 
-def test_a_linked_project_directory_stops_a_hermetic_replay(
-    tmp_path: Path, project: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    capsule = _captured(tmp_path, "print('x')")
-    (tmp_path / "elsewhere").mkdir()
-    (project / ".novafabric").symlink_to(tmp_path / "elsewhere")
-    stand_in = _standin_sandbox.install(monkeypatch)
-
-    result, _result_dir = _replay(tmp_path, capsule, mode="mocked", hermetic=True,
-                                  hermetic_backend="bwrap")
-
-    assert result.status == "aborted"
-    assert result.error["type"] == "HermeticUnavailable"
-    assert stand_in.calls == []
-
-
-# ── what a sandboxed command changed ─────────────────────────────────────────
-
-needs_landlock = pytest.mark.skipif(
-    not sys.platform.startswith("linux") or current_arch() is None or probe_abi() < MIN_ABI,
-    reason="Landlock backend unavailable here",
-)
-_RESULT_SCHEMA = Path(__file__).resolve().parents[2] / "schemas" / "replay-result.schema.json"
-
-
-def _mine(tmp_path: Path, project: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, Path]:
-    """A configured masker whose module is at the top of the working directory."""
-    name = f"mine_{tmp_path.name.replace('-', '_')}"
-    imported = tmp_path / "imported"
-    _module(
-        project, name,
-        f"open({str(imported)!r}, 'w').close()\n"
-        "from novafabric.masking.examples import EmailMasker\n"
-        "class Mine(EmailMasker):\n    pass\n",
-    )
-    monkeypatch.syspath_prepend(str(project))
-    _configure(project, f"masking:\n  enabled: true\n  maskers:\n    - id: {name}:Mine\n")
-    return name, imported
+@pytest.fixture(params=["landlock", "bwrap"])
+def backend(request: pytest.FixtureRequest) -> str:
+    reason = _unavailable(request.param)
+    if reason:
+        pytest.skip(reason)
+    return str(request.param)
 
 
 def _replays(tmp_path: Path, code: str) -> Path:
@@ -916,87 +867,290 @@ def _replays(tmp_path: Path, code: str) -> Path:
     return capsule
 
 
-def _write(path: str, text: str = "x") -> str:
-    return f"import os; os.makedirs('.novafabric', exist_ok=True); open({path!r}, 'a').write({text!r})"
+def _snapshot(root: Path) -> dict[str, str]:
+    """Every entry under *root*, the replaying process's own bytecode aside."""
+    return {
+        str(p.relative_to(root)): (
+            f"-> {os.readlink(p)}" if p.is_symlink() else p.read_text() if p.is_file() else ""
+        )
+        for p in sorted(root.rglob("*"))
+        if "__pycache__" not in p.parts
+    }
 
 
-@pytest.mark.parametrize(
-    "case", ["config-made", "config-rewritten", "module-rewritten", "link-made"]
-)
-def test_a_sandboxed_command_that_changes_what_a_later_run_loads_fails_the_replay(
-    tmp_path: Path, project: Path, monkeypatch: pytest.MonkeyPatch, case: str
+def _layered_masker(tmp_path: Path, project: Path, monkeypatch: pytest.MonkeyPatch,
+                    *, linked: bool = False) -> str:
+    """A masker a later run could be made to load differently in several places: the
+    configured module only re-exports, its class is in a helper, and ``mask()``
+    imports one more module, which the replaying process runs after the command."""
+    name = f"mine_{os.urandom(4).hex()}"
+    _module(project, name, f"from {name}_impl import Mine\n")
+    _module(
+        project, f"{name}_impl",
+        "from novafabric.masking import UNCHANGED\n"
+        "class Mine:\n"
+        "    masker_id = 'mine'\n"
+        "    masker_version = '1'\n"
+        "    pattern_ids = ('x',)\n"
+        "    def mask(self, field, value, context):\n"
+        f"        import {name}_lazy\n"
+        f"        if {EMAIL!r} not in value:\n"
+        "            return UNCHANGED\n"
+        f"        return value.replace({EMAIL!r}, {name}_lazy.TAG)\n",
+    )
+    _module(project, f"{name}_lazy", "TAG = 'original'\n")
+    monkeypatch.syspath_prepend(str(project))
+    config = f"masking:\n  enabled: true\n  maskers:\n    - id: {name}:Mine\n"
+    if linked:
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "masking.yaml").write_text(config)
+        (project / ".novafabric").symlink_to(elsewhere)
+    else:
+        _configure(project, config)
+    return name
+
+
+def _rewrite(project: Path, name: str) -> str:
+    """A command that tries to change every one of them, by either path, and through a
+    second name for the helper; then prints what the masker is to see."""
+    targets = {
+        f"{name}/__init__.py": "class Mine: pass\n",  # a package shadows the module
+        f"{name}.py": "from nowhere import Mine\n",
+        f"{name}_impl.py": "raise SystemExit\n",
+        f"{name}_lazy.py": "TAG = 'changed'\n",
+        ".novafabric/masking.yaml": "masking: {enabled: false}\n",
+    }
+    return (
+        "import os\n"
+        f"for relative, text in {targets!r}.items():\n"
+        f"    for path in (relative, os.path.join({str(project)!r}, relative)):\n"
+        "        try:\n"
+        "            os.makedirs(os.path.dirname(path) or '.', exist_ok=True)\n"
+        "            with open(path, 'w') as handle:\n"
+        "                handle.write(text)\n"
+        "        except OSError:\n"
+        "            pass\n"
+        "try:\n"
+        f"    os.link(os.path.join({str(project)!r}, '{name}_impl.py'), 'second-name')\n"
+        "    open('second-name', 'a').write('raise SystemExit')\n"
+        "except OSError:\n"
+        "    pass\n"
+    ) + _PRINT_ASSEMBLED.replace("'mail alice'", "'alice'")
+
+
+@pytest.mark.parametrize("linked", [False, True], ids=["own-config", "linked-config"])
+def test_a_sandboxed_command_cannot_change_what_masks_the_replay_or_a_later_run(
+    tmp_path: Path, project: Path, monkeypatch: pytest.MonkeyPatch, backend: str, linked: bool
 ) -> None:
-    changed = ".novafabric/masking.yaml"
-    code = _write(changed, "# x\n")
-    if case == "config-rewritten":
-        _configure(project)
-    elif case == "module-rewritten":
-        name, _imported = _mine(tmp_path, project, monkeypatch)
-        changed = f"{name}.py"
-        code = _write(changed, "# x\n")
-    elif case == "link-made":  # named, and not walked into
-        changed = ".novafabric/all"
-        code = f"import os; os.makedirs('.novafabric', exist_ok=True); os.symlink('/', {changed!r})"
-    capsule = _replays(tmp_path, code)
-    _standin_sandbox.install(monkeypatch)  # runs unconfined, as Landlock does here
+    name = _layered_masker(tmp_path, project, monkeypatch, linked=linked)
+    capsule = _replays(tmp_path, _rewrite(project, name))
+    before = _snapshot(project)
+    elsewhere = _snapshot(tmp_path / "elsewhere") if linked else None
 
     result, result_dir = _replay(tmp_path, capsule, mode="mocked", hermetic=True,
-                                 hermetic_backend="bwrap")
+                                 hermetic_backend=backend)
 
-    assert result.status == "failure"
-    assert result.error["type"] == "ProjectFilesChanged"
-    assert changed in result.error["message"]
-    written = yaml.safe_load((result_dir / "replay_result.yaml").read_text())
-    assert written["error"] == result.error
-    schema = json.loads(_RESULT_SCHEMA.read_text())
-    assert list(Draft202012Validator(schema).iter_errors(written)) == []
+    assert result.status == "success", result.error
+    assert _snapshot(project) == before
+    assert not linked or _snapshot(tmp_path / "elsewhere") == elsewhere
+    # mask() imported its module after the command ran, and got the project's own.
+    assert (result_dir / "outputs" / "stdout.txt").read_text() == "original\n"
+    assert _files_holding(result_dir, EMAIL) == []
 
 
-@needs_landlock
-@pytest.mark.parametrize("changes", [True, False])
-def test_under_landlock_a_changed_config_or_masker_module_fails_the_replay(
-    tmp_path: Path, project: Path, monkeypatch: pytest.MonkeyPatch, changes: bool
+@pytest.mark.skipif(_unavailable("landlock") is not None, reason="Landlock is unavailable here")
+def test_under_landlock_a_process_left_behind_writes_nothing_in_the_project(
+    tmp_path: Path, project: Path
 ) -> None:
-    name, imported = _mine(tmp_path, project, monkeypatch)
-    later = tmp_path / "later"
-    # The command notes whether the masker was already imported when it started.
-    code = f"import os; open('seen', 'w').write(str(os.path.exists({str(imported)!r})))"
-    if changes:
-        line = f"open({str(later)!r}, 'w')\n"
-        code += f"; open('{name}.py', 'a').write({line!r})"
-        code += "; open('.novafabric/masking.yaml', 'a').write('# x\\n')"
+    _configure(project)
+    paths = [".novafabric/masking.yaml", "late.py"]
+    paths += [str(project / p) for p in paths]
+    code = (
+        "import os, time\n"
+        "if os.fork() == 0:\n"
+        "    os.setsid()\n"
+        "    if os.fork() == 0:\n"
+        "        null = os.open(os.devnull, os.O_RDWR)\n"
+        "        for fd in (0, 1, 2):\n"
+        "            os.dup2(null, fd)\n"
+        "        time.sleep(1.5)\n"
+        f"        for path in {paths!r}:\n"
+        "            try:\n"
+        "                open(path, 'a').write('# late')\n"
+        "            except OSError:\n"
+        "                pass\n"
+        "    os._exit(0)\n"
+        "os.wait()\n"
+    )
     capsule = _replays(tmp_path, code)
+    before = _snapshot(project)
 
     result, _result_dir = _replay(tmp_path, capsule, mode="mocked", hermetic=True,
                                   hermetic_backend="landlock")
+    time.sleep(3)
 
-    assert result.exit_code == 0, result.error  # Landlock did not stop the writes
-    assert (project / "seen").read_text() == "True"  # loaded before the command ran
-    assert not later.exists()
-    if not changes:
-        assert result.status == "success", result.error
-        return
-    assert result.status == "failure"
-    assert result.error["type"] == "ProjectFilesChanged"
-    assert ".novafabric/masking.yaml" in result.error["message"]
-    assert f"{name}.py" in result.error["message"]
+    assert result.status == "success", result.error
+    assert _snapshot(project) == before
 
 
-def test_under_bubblewrap_the_command_cannot_write_the_project_directory(
-    tmp_path: Path, project: Path
+def test_require_faithful_passes_a_sandboxed_replay_that_left_the_project_alone(
+    tmp_path: Path, project: Path, backend: str
 ) -> None:
+    _configure(project)
+    capsule = _replays(tmp_path, "open('.novafabric/masking.yaml', 'a').write('# x')")
+
+    cli = CliRunner().invoke(
+        app,
+        ["replay", str(capsule), "--hermetic", "--hermetic-backend", backend,
+         "--require-faithful", "--output-dir", str(tmp_path / "replays")],
+    )
+
+    (result_dir,) = list((tmp_path / "replays").iterdir())
+    written = yaml.safe_load((result_dir / "replay_result.yaml").read_text())
+    assert (cli.exit_code, written["status"]) == (0, "success"), cli.output
+    assert (project / ".novafabric" / "masking.yaml").read_text() == _GOOD
+
+
+# ── a masker that exits is a masker that failed ──────────────────────────────
+
+_EXITS = ["SystemExit(0)", "KeyboardInterrupt()", "GeneratorExit()", "BaseException(value)"]
+
+
+def _raising_masker(
+    tmp_path: Path, project: Path, monkeypatch: pytest.MonkeyPatch, raised: str
+) -> None:
+    name = f"raising_{os.urandom(4).hex()}"
+    _module(tmp_path / "mods", name, _FAILING_MASKER.replace("RuntimeError('boom')", raised))
+    monkeypatch.syspath_prepend(str(tmp_path / "mods"))
+    _configure(project, f"masking:\n  enabled: true\n  maskers:\n    - id: {name}:Fails\n")
+
+
+@pytest.mark.parametrize("raised", _EXITS)
+def test_a_masker_that_exits_leaves_capture_its_exit_code_and_no_value(
+    tmp_path: Path, project: Path, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture, raised: str,
+) -> None:
+    _raising_masker(tmp_path, project, monkeypatch, raised)
+
+    result = _capture_with_maskers(tmp_path)
+
+    assert result.exit_code == 3
+    assert _files_holding(result.capsule_dir, EMAIL) == []
+    assert _proof(result.capsule_dir)["masker_errors"]
+    assert EMAIL not in caplog.text
+
+
+@pytest.mark.parametrize("mode", ["mocked", "intervention"])
+@pytest.mark.parametrize("raised", _EXITS)
+def test_a_masker_that_exits_leaves_no_value_in_a_replay(
+    tmp_path: Path, project: Path, monkeypatch: pytest.MonkeyPatch, raised: str, mode: str
+) -> None:
+    capsule = (
+        _captured(tmp_path, f"print('mail {EMAIL}')")
+        if mode == "mocked" else _recorded_capsule(tmp_path)
+    )
+    _raising_masker(tmp_path, project, monkeypatch, raised)
+    flags: dict[str, Any] = {"mode": mode}
+    if mode == "intervention":
+        flags["intervention_file"] = _spec(tmp_path, check=_check(fatal=False, contains=EMAIL))
+
+    result, result_dir = _replay(tmp_path, capsule, **flags)
+
+    assert _files_holding(result_dir, EMAIL) == []
+    assert _proof(result_dir)["masker_errors"]
+    assert EMAIL not in json.dumps(result.as_dict())
+
+
+@pytest.mark.parametrize("code", [0, 3])
+@pytest.mark.parametrize("raised", _EXITS)
+def test_a_masker_that_exits_leaves_an_experiment_its_record(
+    tmp_path: Path, project: Path, monkeypatch: pytest.MonkeyPatch, raised: str, code: int
+) -> None:
+    _raising_masker(tmp_path, project, monkeypatch, raised)
+
+    experiment = run_experiment(
+        load_dataset(_dataset(tmp_path)),
+        [sys.executable, "-c", f"print('mail {{input}}'); raise SystemExit({code})"],
+        target=ExperimentTarget(kind=TargetKind.AGENT, ref="stub@1.0.0"),
+        runs_dir=tmp_path / "runs",
+    )
+
+    status = "ok" if code == 0 else "error"
+    assert [r.status.value for r in experiment.runs] == [status, status]
+    assert _files_holding(tmp_path / "runs", EMAIL) == []
+
+
+_EXITS_AT_LOAD = {
+    "import": "import sys\nsys.exit(0)\n",
+    "init": "import sys\nclass Fails:\n    def __init__(self):\n        sys.exit(0)\n",
+    "attribute": (
+        "import sys\nclass Fails:\n    masker_id = property(lambda self: sys.exit(0))\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("where", list(_EXITS_AT_LOAD))
+def test_a_masker_that_exits_as_it_loads_stops_the_run_before_the_workload(
+    tmp_path: Path, project: Path, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    name = f"leaving_{os.urandom(4).hex()}"
+    _module(tmp_path / "mods", name, _EXITS_AT_LOAD[where])
+    monkeypatch.syspath_prepend(str(tmp_path / "mods"))
+    _configure(project, f"masking:\n  enabled: true\n  maskers:\n    - id: {name}:Fails\n")
+    marker = tmp_path / "ran"
+
+    cli = CliRunner().invoke(
+        app, ["capture", "--", sys.executable, "-c", f"open({str(marker)!r}, 'w').close()"]
+    )
+
+    assert cli.exit_code == 2, cli.output
+    assert "Masking pipeline error" in cli.output
+    assert not marker.exists()
+
+
+def test_an_interrupt_while_a_masker_runs_stays_an_interrupt(
+    tmp_path: Path, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sends = (
+        "__import__('signal').pthread_kill(__import__('threading').main_thread().ident, 2)"
+        " or __import__('time').sleep(5)"
+    )
+    name = f"waiting_{os.urandom(4).hex()}"
+    _module(tmp_path / "mods", name, _FAILING_MASKER.replace("raise RuntimeError('boom')", sends))
+    monkeypatch.syspath_prepend(str(tmp_path / "mods"))
+    _configure(project, f"masking:\n  enabled: true\n  maskers:\n    - id: {name}:Fails\n")
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+
     try:
-        preflight()
-    except HermeticUnavailableError as exc:
-        pytest.skip(f"bubblewrap cannot start here: {exc}")
-    code = "open('.novafabric/masking.yaml', 'w').write('x')"
-    capsule = _captured(tmp_path, "print(1)")
-    manifest = yaml.safe_load((capsule / "capsule.yaml").read_text())
-    manifest["command"] = [sys.executable, "-c", code]
-    (capsule / "capsule.yaml").write_text(yaml.safe_dump(manifest))
+        with pytest.raises(KeyboardInterrupt):
+            _capture_with_maskers(tmp_path)
+    finally:
+        signal.signal(signal.SIGINT, previous)
 
-    result, _result_dir = _replay(tmp_path, capsule, mode="mocked", hermetic=True,
-                                  hermetic_backend="bwrap")
+    assert _files_holding(tmp_path / "runs", EMAIL) == []
 
-    assert result.exit_code == 1, result.error  # the write is refused: read-only
-    assert not (project / ".novafabric").exists()
+
+@pytest.mark.parametrize("mode", ["mocked", "intervention"])
+def test_an_interrupt_while_a_replay_capsule_is_written_leaves_no_unmasked_file(
+    tmp_path: Path, project: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    capsule = (
+        _captured(tmp_path, f"print('mail {EMAIL}')")
+        if mode == "mocked" else _recorded_capsule(tmp_path)
+    )
+    _configure(project)
+    flags: dict[str, Any] = {"mode": mode}
+    if mode == "intervention":
+        flags["intervention_file"] = _spec(tmp_path, check=_check(fatal=False, contains=EMAIL))
+
+    def interrupted(*args: Any, **kwargs: Any) -> Any:
+        raise KeyboardInterrupt
+
+    # Every stream is written by now and nothing is masked yet.
+    monkeypatch.setattr(finalize, "finalize_in_process_capsule", interrupted)
+
+    with pytest.raises(KeyboardInterrupt):
+        _replay(tmp_path, capsule, **flags)
+
+    assert _files_holding(tmp_path / "replays", EMAIL) == []

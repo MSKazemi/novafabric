@@ -22,7 +22,7 @@ from __future__ import annotations
 import logging
 import sys
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from importlib import import_module, metadata
 from pathlib import Path
 from typing import Any
@@ -44,6 +44,15 @@ class LoadedMasker:
 
     masker: MaskerProtocol
     spec: MaskerSpec
+    #: Read once, at load: an attribute of a masker is the masker's code too.
+    masker_id: str = field(init=False)
+    masker_version: str = field(init=False)
+    pattern_id: str = field(init=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "masker_id", str(self.masker.masker_id))
+        object.__setattr__(self, "masker_version", str(self.masker.masker_version))
+        object.__setattr__(self, "pattern_id", str(self.masker.pattern_ids[0]))
 
 
 def inside(path: str | Path, root: Path) -> bool:
@@ -217,6 +226,17 @@ def load_maskers(
     specs: list[MaskerSpec], untrusted_root: Path | None = None
 ) -> list[LoadedMasker]:
     """Resolve every configured masker, preserving declared order."""
-    return [
-        LoadedMasker(masker=resolve_masker(spec, untrusted_root), spec=spec) for spec in specs
-    ]
+    loaded: list[LoadedMasker] = []
+    for spec in specs:
+        try:
+            masker = resolve_masker(spec, untrusted_root)
+            loaded.append(LoadedMasker(masker=masker, spec=spec))
+        except (MaskerRegistrationError, KeyboardInterrupt):
+            raise
+        except BaseException as exc:
+            # Its code runs on import, on construction and on each attribute read; an
+            # exit raised there must not end the command as if it had succeeded.
+            raise MaskerRegistrationError(
+                f"masker {spec.id!r} failed to load: {type(exc).__name__}: {exc}"
+            ) from exc
+    return loaded
