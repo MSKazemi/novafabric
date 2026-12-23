@@ -96,6 +96,7 @@ import math
 import os
 import re
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -162,6 +163,46 @@ MAX_VALUE_DEPTH = 32
 
 #: Attributes that are measurements: recorded as usage only if they are counts.
 _USAGE_KEYS = ("gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens")
+
+
+def _is_text(value: Any) -> bool:
+    return isinstance(value, str)
+
+
+def _is_name(value: Any) -> bool:
+    return isinstance(value, str) and value != ""
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _is_integer(value: Any) -> bool:
+    return _is_number(value) and (isinstance(value, int) or value.is_integer())
+
+
+def _is_text_list(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+#: Model-call fields the record schema types, apart from usage and content. An
+#: attribute of another type is not written under the field's name.
+_FIELD_TYPES: dict[str, Callable[[Any], bool]] = {
+    "gen_ai.system": _is_name,
+    "gen_ai.operation.name": _is_text,
+    "gen_ai.request.model": _is_name,
+    "gen_ai.response.model": _is_text,
+    "gen_ai.response.id": _is_text,
+    "gen_ai.response.finish_reasons": _is_text_list,
+    "gen_ai.request.temperature": _is_number,
+    "gen_ai.request.top_p": _is_number,
+    "gen_ai.request.top_k": _is_integer,
+    "gen_ai.request.max_tokens": _is_integer,
+    "gen_ai.request.frequency_penalty": _is_number,
+    "gen_ai.request.presence_penalty": _is_number,
+    "gen_ai.request.seed": _is_integer,
+    "gen_ai.request.stop_sequences": _is_text_list,
+}
 
 
 class OTLPIngestError(ValueError):
@@ -1219,12 +1260,16 @@ def _map_spans(
                 continue
             # kept for the reader, but never presented as measured usage
             _carry(key, event.pop(key), unmapped, gate, result)
+        for key in sorted(_FIELD_TYPES.keys() & event.keys()):
+            if not _FIELD_TYPES[key](event[key]):
+                _carry(key, event.pop(key), unmapped, gate, result)
         if unmapped:
             event["otlp.unmapped"] = unmapped
         gate.attach(event)
 
         if kind == "tool":
-            event["tool_name"] = bound_name(tool_name)
+            # A span need not have a name; the schema's tool_name may not be empty.
+            event["tool_name"] = bound_name(tool_name) or "unknown"
             result.tool_calls.append(event)
         else:
             event.setdefault("gen_ai.operation.name", "chat")
