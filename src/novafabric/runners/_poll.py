@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import os
 import random
+import subprocess
 import time
 from collections.abc import Callable, Collection
 from pathlib import Path
@@ -129,6 +130,62 @@ def cancel_after_deadline(
             break
         jittered_sleep(poll_interval)
     return {"cancelled": True, "final_state_after_cancel": state}
+
+
+def cancel_unconfirmed(
+    job_name: str,
+    *,
+    find_argv: list[str],
+    env: dict[str, str] | None,
+    cancel: Callable[[str], None],
+    query: Callable[[str], str | None],
+    terminal: Collection[str],
+) -> dict[str, Any]:
+    """Cancel the job a submit that never returned an id may have created; the outcome.
+
+    *find_argv* lists the ids of the jobs named *job_name*. ``cancelled`` is true
+    only for a job that was seen and cancelled: an empty queue does not show that
+    the scheduler will not still accept it.
+    """
+    try:
+        found = subprocess.run(find_argv, capture_output=True, timeout=10, env=env)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return {"cancelled": False, "cancel_error": f"{type(exc).__name__}: {exc}"[:300]}
+    ids = found.stdout.decode(errors="replace").split()
+    if found.returncode != 0 or len(ids) != 1 or not ids[0][0].isdigit():
+        tool = os.path.basename(find_argv[0])
+        return {"cancelled": False, "cancel_error": f"{tool} showed no job {job_name}"}
+    return {"job_id": ids[0], **cancel_after_deadline(
+        ids[0], cancel=cancel, query=query, terminal=terminal, poll_interval=1.0,
+    )}
+
+
+def cancel_submit_on_interrupt(
+    exc: BaseException,
+    cancel_submitted: Callable[[], dict[str, Any]],
+    *,
+    terminal: Collection[str],
+    runner_metadata: dict[str, Any],
+) -> None:
+    """:func:`cancel_on_interrupt` for an interruption during the submit itself.
+
+    The client may have been killed after the scheduler took the job, so there
+    is no id yet. As there, the result is attached to *exc* only when the job is
+    then seen in a terminal state; otherwise the user is told it may be running.
+    """
+    try:
+        outcome = cancel_submitted()
+    except (KeyboardInterrupt, SystemExit):
+        return
+    if not outcome["cancelled"] or outcome.get("final_state_after_cancel") not in terminal:
+        logger.warning(
+            "interrupted during submit: a job may have been submitted and may still "
+            "be running (%s); the capsule is left unfinalised", {**runner_metadata, **outcome},
+        )
+        return
+    attach_interrupted_result(exc, interrupted_job_result(
+        exc, runner_metadata={**runner_metadata, **outcome},
+    ))
 
 
 def cancel_on_interrupt(

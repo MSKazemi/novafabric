@@ -464,6 +464,22 @@ class KubernetesRunner:
                 runner_error=str(exc),
                 runner_metadata={"image": image, "namespace": namespace, "job_name": job_name},
             )
+        except (KeyboardInterrupt, SystemExit) as exc:
+            # As for a timeout: only a delete that succeeded shows the Job is gone.
+            try:
+                deleted = self._delete_job(job_name, namespace)
+            except (KeyboardInterrupt, SystemExit):
+                raise exc from None
+            if deleted["cancelled"]:
+                attach_interrupted_result(exc, interrupted_job_result(exc, runner_metadata={
+                    "image": image, "namespace": namespace, "job_name": job_name, **deleted,
+                }))
+            else:
+                _log.warning(
+                    "interrupted during submit: job %s may still be running (%s); "
+                    "the capsule is left unfinalised", job_name, deleted.get("cancel_error"),
+                )
+            raise
 
         if apply.returncode != 0:
             return RunnerJobResult(

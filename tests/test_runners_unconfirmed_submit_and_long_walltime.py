@@ -23,6 +23,7 @@ from novafabric.runners import (
     SlurmRunner,
 )
 from novafabric.runners._poll import lsf_walltime_s, pbs_walltime_s, slurm_time_s
+from novafabric.runners._types import interrupted_result
 
 RUN_ID = "01TESTSUBMIT00000000000000A"
 NAME = f"nf-{RUN_ID}"
@@ -201,3 +202,101 @@ def test_sbatch_timelimit_from_the_environment_extends_the_wait(
     ):
         runner().run(_spec(tmp_path, partition="p"))
     assert fake.cancelled_at == 39600.0
+
+
+class _Submit:
+    """The submit raises *error*; *found* is what the lookup by name lists."""
+
+    def __init__(self, error: BaseException, found: bytes = b"") -> None:
+        self.error, self.found = error, found
+        self.calls: list[list[str]] = []
+
+    def __call__(self, argv: list[str], *_a: Any, **_k: Any) -> subprocess.CompletedProcess[bytes]:
+        argv = [str(a) for a in argv]
+        self.calls.append(argv)
+        tool = Path(argv[0]).name
+        if tool in ("sbatch", "bsub", "qsub") or argv[1] == "apply":
+            raise self.error
+        if tool in ("squeue", "qselect") or (tool == "bjobs" and "-J" in argv):
+            return subprocess.CompletedProcess(argv, 0, self.found, b"")
+        out = {
+            "scontrol": b"JobState=CANCELLED", "bjobs": b"77 u EXIT q h h j",
+            "qstat": b"job_state = F",
+        }.get(tool, b"")
+        rc = 0 if tool != "kubectl" or self.found else 1
+        return subprocess.CompletedProcess(argv, rc, out, b"")
+
+
+@pytest.mark.parametrize(
+    ("runner", "found", "cancel"),
+    [(LSFRunner, b"77\n", ["bkill", "77"]), (PBSRunner, b"88.server\n", ["qdel", "88.server"])],
+)
+def test_bsub_and_qsub_timeout_cancel_the_job_found_by_name(
+    tmp_path: Path, runner: Any, found: bytes, cancel: list[str]
+) -> None:
+    fake = _Submit(subprocess.TimeoutExpired("submit", 30), found)
+    with patch("subprocess.run", side_effect=fake), patch("time.sleep"):
+        result = runner().run(_spec(tmp_path))
+    assert cancel in fake.calls
+    assert result.runner_status == "timeout" and result.exit_code == 124
+    assert result.runner_metadata["cancelled"] is True
+
+
+@pytest.mark.parametrize("runner", [LSFRunner, PBSRunner])
+def test_bsub_and_qsub_timeout_with_no_job_seen_do_not_claim_a_cancel(
+    tmp_path: Path, runner: Any
+) -> None:
+    fake = _Submit(subprocess.TimeoutExpired("submit", 30))
+    with patch("subprocess.run", side_effect=fake):
+        result = runner().run(_spec(tmp_path))
+    assert result.runner_status == "timeout"
+    assert result.runner_metadata["cancelled"] is False
+    assert "may still be running" in str(result.runner_error)
+
+
+@pytest.mark.parametrize("runner", [LSFRunner, PBSRunner])
+def test_bsub_and_qsub_timeout_never_cancel_by_a_name_the_user_chose(
+    tmp_path: Path, runner: Any
+) -> None:
+    fake = _Submit(subprocess.TimeoutExpired("submit", 30), b"77\n")
+    with patch("subprocess.run", side_effect=fake):
+        result = runner().run(_spec(tmp_path, job_name="train"))
+    assert len(fake.calls) == 1
+    assert result.runner_metadata["cancelled"] is False
+
+
+_INTERRUPTED = [
+    (SlurmRunner, {"partition": "p"}, b"4242\n"),
+    (LSFRunner, {}, b"77\n"),
+    (PBSRunner, {}, b"88.server\n"),
+    (KubernetesRunner, {"image": "i", "namespace": "n"}, b"deleted"),
+]
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+@pytest.mark.parametrize(("runner", "options", "found"), _INTERRUPTED)
+def test_interrupt_during_submit_cancels_and_only_then_attaches_a_result(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    runner: Any,
+    options: dict[str, str],
+    found: bytes,
+    confirmed: bool,
+) -> None:
+    monkeypatch.delenv("SBATCH_JOB_NAME", raising=False)
+    interrupt = KeyboardInterrupt()
+    fake = _Submit(interrupt, found if confirmed else b"")
+    with patch("subprocess.run", side_effect=fake), patch("time.sleep"):
+        with pytest.raises(KeyboardInterrupt) as raised:
+            runner().run(_spec(tmp_path, **options))
+    assert raised.value is interrupt
+    result = interrupted_result(interrupt)
+    if confirmed:
+        assert result is not None and result.runner_status == "interrupted"
+        assert result.runner_metadata["cancelled"] is True
+    else:
+        assert result is None
+        assert "may still be running" in caplog.text
+
+

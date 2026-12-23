@@ -43,6 +43,8 @@ from novafabric.runners._options import coerce_str_dict
 from novafabric.runners._poll import (
     cancel_after_deadline,
     cancel_on_interrupt,
+    cancel_submit_on_interrupt,
+    cancel_unconfirmed,
     jittered_sleep,
     read_finished_logs,
     read_log_pair,
@@ -308,28 +310,17 @@ class SlurmRunner:
         return True, ""
 
     def _cancel_unconfirmed(self, job_name: str | None) -> dict[str, Any]:
-        """Cancel the job a timed-out ``sbatch`` may have submitted; the outcome.
-
-        ``cancelled`` is true only for a job that was seen and cancelled: an empty
-        queue does not show that the controller will not still accept it.
-        """
+        """Cancel the job an unfinished ``sbatch`` may have submitted; the outcome."""
         if job_name is None:
             return {"cancelled": False, "cancel_error": "SBATCH_JOB_NAME hides the job"}
-        try:
-            found = subprocess.run(
-                [self._squeue, "--noheader", f"--name={job_name}", "--format=%i"],
-                capture_output=True, timeout=10, env=_client_env(),
-            )
-        except (subprocess.TimeoutExpired, OSError) as exc:
-            return {"cancelled": False, "cancel_error": f"{type(exc).__name__}: {exc}"[:300]}
-        jobid = found.stdout.decode(errors="replace").strip()
-        if found.returncode != 0 or not jobid.isdigit():
-            return {"cancelled": False, "cancel_error": f"squeue showed no job {job_name}"}
-        return {"job_id": jobid, **cancel_after_deadline(
-            jobid, cancel=self.cancel,
+        return cancel_unconfirmed(
+            job_name,
+            find_argv=[self._squeue, "--noheader", f"--name={job_name}", "--format=%i"],
+            env=_client_env(),
+            cancel=self.cancel,
             query=lambda j: self._query_state(j)[0],
-            terminal=_SACCT_TERMINAL_STATES, poll_interval=1.0,
-        )}
+            terminal=_SACCT_TERMINAL_STATES,
+        )
 
     def _energy_counter_available(self, cluster: str | None = None) -> bool:
         """Whether SLURM actually has an energy-gathering plugin loaded.
@@ -550,6 +541,13 @@ class SlurmRunner:
                 exit_code=127, runner_status="failed_setup",
                 runner_error=str(exc),
             )
+        except (KeyboardInterrupt, SystemExit) as exc:
+            cancel_submit_on_interrupt(
+                exc, lambda: self._cancel_unconfirmed(job_name),
+                terminal=_SACCT_TERMINAL_STATES,
+                runner_metadata={"partition": partition},
+            )
+            raise
         if sub.returncode != 0:
             return RunnerJobResult(
                 exit_code=125, runner_status="failed_setup",
