@@ -100,9 +100,9 @@ def _verify(capsule: Path) -> dict[str, Any]:
 
 def _origin(capsule: Path) -> dict[str, Any]:
     """What the manifest says about how the capsule was made."""
-    import yaml
+    from novafabric import _bounded_yaml
 
-    manifest = yaml.safe_load((capsule / "capsule.yaml").read_text(encoding="utf-8"))
+    manifest = _bounded_yaml.safe_load((capsule / "capsule.yaml").read_text(encoding="utf-8"))
     return {
         "capture_mode": manifest.get("capture_mode"),
         "capture_level": (manifest.get("metadata") or {}).get("capture_level"),

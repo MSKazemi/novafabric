@@ -99,7 +99,7 @@ def test_a_dropped_entry_point_run_files_nothing_into_the_run_that_collects_it(
 
     run = _entry_points._wrapper(
         body, framework="x", entry_point="run", run_name="A", data_dir=tmp_path / "a",
-        in_flight=contextvars.ContextVar("in_flight", default=False))
+        in_flight=contextvars.ContextVar("in_flight", default=False), bypass=None)
     _drop_pending(run, contextvars.Context())
     b = _collect_inside_b(tmp_path)
     (a,) = _capsules(tmp_path / "a")
