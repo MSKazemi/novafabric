@@ -9403,7 +9403,9 @@ def create_app(
         dirs = discover_ingestable_dirs(base)
 
         tracker = _get_kg_ingest_tracker()
-        pending = [d for d in dirs if not tracker.contains(str(d.resolve()))]
+        # No store: what the tracker lists was ingested into one that is gone.
+        new_store = not _kg_db_path().exists()
+        pending = [d for d in dirs if new_store or not tracker.contains(str(d.resolve()))]
         outcomes: list[tuple[Path, dict[str, Any]]] = []
         failure: dict[str, str] = {}
         try:

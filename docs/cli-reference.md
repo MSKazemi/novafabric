@@ -13820,6 +13820,8 @@ Supported event types (read from `model-calls.jsonl`, `tool-calls.jsonl`, or `ev
 **Re-ingest All** button) to trigger an immediate bulk ingest without waiting
 for the next auto-ingest tick.  Already-ingested directories are tracked in a
 SQLite sidecar (`ingest_tracker.db`) that persists across server restarts.
+It is emptied when a new graph store is created beside it, so a deleted store is
+rebuilt from every capsule.
 
 #### The graph in `nova serve`: isolation and recovery
 
@@ -13873,8 +13875,8 @@ To recover from a damaged store without losing data:
 
 1. Stop `nova serve`.
 2. Move, do not delete, `nova_kg.kuzu`, `nova_kg.kuzu.wal`, `nova_kg.kuzu.shadow`
-   and `ingest_tracker.db*` into a backup folder. The tracker has to move too,
-   or the new graph stays empty because every capsule looks already ingested.
+   and `ingest_tracker.db*` into a backup folder. Creating a new store empties a
+   tracker left beside it, so no capsule is skipped as already ingested.
 3. Run `nova kg init --path <store path>`, start `nova serve`, and let auto-ingest
    (or `nova kg ingest --all`) rebuild the graph from your capsules.
 
