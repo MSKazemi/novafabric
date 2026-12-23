@@ -149,8 +149,8 @@ most are experimental-maturity but network-free).
   `mocked` and `intervention` replay run your workload, which may need it.
 - NovaSeal **local profile** signing (`profile: local`, ECDSA P-256 key on
   disk) and `nova verify` — signature and Merkle-log checks are local I/O.
-- Evidence Bundle verification — designed to be checked offline with
-  `sha256sum` + an ed25519 verifier ([Concepts](../concepts.md)).
+- Evidence Bundle verification — offline: digests and signatures with `sha256sum` + an
+  ed25519 verifier, the full check with `nova verify` ([Concepts](../concepts.md)).
 - `nova backup create` / `nova backup verify` / `nova restore` — backup
   verification explicitly requires "no live deployment, network, or private
   keys" ([Backup & Restore Runbook](backup-restore.md)).

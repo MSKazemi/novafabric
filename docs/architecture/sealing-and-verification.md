@@ -440,7 +440,8 @@ against the ZIP.
 
 `--dsse` writes `<bundle>.dsse.json` **next to** the ZIP, not inside it.
 
-The recipe needs only a SHA-256 tool and an Ed25519 verifier:
+The recipe uses a SHA-256 tool and an Ed25519 verifier, plus some code of your own for the
+manifest hash, the member list and the capsule root (`nova verify` runs all of it):
 
 1. Recompute the manifest hash. The canonical JSON is ASCII: non-ASCII text and DEL are
    written as `\uXXXX` escapes (`jq -a` does this).

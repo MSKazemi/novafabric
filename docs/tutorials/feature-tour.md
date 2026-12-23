@@ -476,9 +476,9 @@ nova export-evidence capsules/01KR9Q2AD… --output bundle.zip --key ~/.novafabr
 > signing). Run `nova init` to generate one, then pass --key <path>".
 
 The ZIP is self-contained: it embeds the capsule, a lineage subgraph, in-toto DSSE
-attestations, ed25519 signatures, and vendored JSON schemas. An auditor can verify it
-with only `sha256sum` plus an ed25519 verifier — **no NovaFabric runtime required.**
-That offline-verifiability is what makes the Evidence Bundle the compliance primitive.
+attestations, ed25519 signatures, and vendored JSON schemas. An auditor can check its
+file digests and signatures with `sha256sum` plus an ed25519 verifier and no NovaFabric runtime;
+`nova verify` runs the full check, which also finds added files. That offline-verifiability is what makes the Evidence Bundle the compliance primitive.
 
 To also publish the DSSE envelope to the Rekor transparency log (requires
 `NOVA_REKOR_URL`):

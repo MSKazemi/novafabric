@@ -81,8 +81,8 @@ knowing what you are trying to do:
   CI gate — see [Replay commands](#replay-commands-v03).
 - Trace **Lineage** (provenance, blast-radius, replay-chain, time-travel) and
   emit OpenLineage — see [Lineage commands](#lineage-commands-v04).
-- Build a signed **Evidence Bundle** an auditor can verify offline with only
-  `sha256sum` and an ed25519 verifier — see
+- Build a signed **Evidence Bundle** an auditor can verify offline (file digests and signatures
+  with `sha256sum` and an ed25519 verifier; the full check with `nova verify`) — see
   [Trust layer commands](#trust-layer-commands-v04).
 - Manage the **Asset Registry** and its eval-gated, maker-checker promotion
   lifecycle — see [Registry commands](#registry-commands-v01) and
@@ -4473,7 +4473,10 @@ evidence.zip
 └── README.md                           # human-readable verification recipe
 ```
 
-Verification requires only `sha256sum` and an ed25519 verifier. The vendored
+`sha256sum` and an ed25519 verifier check the listed files' digests and the signatures. They do not
+show that no file was added or that the manifest is unedited: `nova verify bundle.zip` does (so does
+the bundle's full recipe, which needs some code), and `nova verify` on the unzipped `run-capsule/`
+checks the capsule's own seal. The vendored
 schemas make the bundle a time capsule — verification works in 2031 against the
 same schemas the bundle was built with.
 
@@ -5064,7 +5067,7 @@ nova incident handover inc-0123abcd4567 --bundle evidence.zip \
 ```
 
 The output is a DSSE envelope holding an in-toto Statement
-(`https://novafabric.io/incident-handover/v0`): the record's id, classification, severity,
+(`https://novafabric.ai/incident-handover/v0`): the record's id, classification, severity,
 status, times and run ids, marked `operator_asserted`; each bundle's file name, SHA-256,
 run ids, `signer_trust`, `signer_fingerprints` and `seal_notes`; `runs_without_evidence`;
 `runs_with_unanchored_evidence`; `cause: not_stated`; and `does_not_prove`. The title and
@@ -5117,10 +5120,12 @@ each with `nova export-evidence`, then run the command again with one `--bundle`
 `--control <ID> --control-release <release>` records AIUC-1 control IDs; only IDs are accepted.
 
 The output is a DSSE envelope holding an in-toto Statement
-(`https://novafabric.io/audit-sample-index/v0`): the selection method, **every listed run
+(`https://novafabric.ai/audit-sample-index/v0`): the selection method, **every listed run
 ID** (including those not sampled), the counts, each sample's bundle file name and SHA-256,
 and `does_not_prove`. Nothing is copied out of a bundle. The seeded sample is the first N
 run IDs ordered by `sha256(seed NUL run_id)`.
+Whoever receives the index therefore sees the IDs of the runs that were not sampled; leave a
+run out of the population if its ID must not be shared.
 
 ```bash
 nova evidence verify-sample sample-index.json --bundle-dir bundles/ \
@@ -14970,8 +14975,8 @@ nova export-evidence ~/.novafabric/capsules/<ulid>/ --key ~/.novafabric/keys/sig
   --output evidence.zip
 ```
 
-The resulting `evidence.zip` verifies with only `sha256sum` and an ed25519
-verifier — no NovaFabric runtime required. The vendored schemas make it a time
+`sha256sum` and an ed25519 verifier check the resulting `evidence.zip`'s file digests and
+signatures with no NovaFabric runtime; `nova verify evidence.zip` runs the full check. The vendored schemas make it a time
 capsule: it still verifies years later against the same schemas it was built
 with.
 

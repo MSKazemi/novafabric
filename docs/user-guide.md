@@ -19,7 +19,8 @@ once you are capturing, replaying, diffing, and auditing real runs.
 - How to query the **lineage graph** — provenance, blast-radius, replay-chain,
   time-travel — and emit OpenLineage events to a data catalog.
 - How to use the **trust layer** — redaction and signed Evidence Bundles an
-  auditor can verify offline with only `sha256sum` and an ed25519 verifier.
+  auditor can verify offline (digests and signatures with stock tools, the full check with
+  `nova verify`).
 - How to capture **non-Python clients** through the transparent MCP and API
   proxies, and how to manage assets through the local **Asset Registry**.
 - Which capabilities are **shipped and work today**, and which are **planned**
@@ -1731,8 +1732,9 @@ deliberate, recorded decision, never a silent one.
 Build a signed **Evidence Bundle** ZIP from a capsule. The bundle is a
 self-contained, verifiable archive: a copy of the capsule, its lineage edges, the JSON schemas, Ed25519-signed in-toto DSSE attestations, and a `manifest.json` with a SHA-256 for every file plus the verification recipe
 ([full list](architecture/sealing-and-verification.md#what-is-in-the-bundle)).
-A reviewer can verify the bundle with nothing but `sha256sum` and an
-ed25519 verifier — **no NovaFabric runtime required.** This is the primitive
+`sha256sum` and an ed25519 verifier check the listed files' digests and the signatures with no
+NovaFabric runtime. That alone does not show that no file was added or the manifest edited:
+`nova verify bundle.zip` does, and `nova verify` on `run-capsule/` checks the capsule's own seal. This is the primitive
 that makes a capsule portable audit evidence you own.
 
 **Generate a signing key** (one time): `nova init` writes an Ed25519 pair to
@@ -2662,8 +2664,8 @@ runs locally today, offline, with no accounts and no telemetry.
   after a change, and run `nova diff --assert-no-regressions`. Add
   `nova scan-secrets --fail-on high` as a second gate.
 - **Produce audit evidence** — `nova redact` then `nova export-evidence`, and
-  hand the ZIP to a reviewer who verifies it with only `sha256sum` and an
-  ed25519 verifier.
+  hand the ZIP to a reviewer who runs `nova verify` on it (`sha256sum` and an ed25519 verifier
+  alone check only digests and signatures).
 - **Understand impact before a change** — run `nova lineage blast-radius` on the
   asset you are about to update.
 

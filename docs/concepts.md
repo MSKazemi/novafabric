@@ -53,7 +53,7 @@ Evidence Bundle / trust layer, not a sixth primitive.
 | 2 | **Run Capsule** | The fundamental unit of capture: a ULID-named directory holding what NovaFabric recorded about one execution | v0.2 |
 | 3 | **Replay** | Re-execute a capsule with external calls controlled (two replay modes), or check it without executing (three capsule checks) | v0.3 |
 | 4 | **Lineage** | A directed provenance graph (SQLite cache) with mechanical edge types and OpenLineage emission | v0.4 |
-| 5 | **Evidence Bundle** | A signed, self-contained ZIP an auditor can verify offline with only `sha256sum` + an ed25519 verifier | v0.4 |
+| 5 | **Evidence Bundle** | A signed, self-contained ZIP an auditor can verify offline: digests and signatures with `sha256sum` + an ed25519 verifier, the full check with `nova verify` | v0.4 |
 
 The design invariant behind all five: **the capsule is the source of truth.** The
 run index and the lineage edges that capture wrote are derived from capsules and
@@ -1406,9 +1406,11 @@ built by `nova export-evidence` that embeds
 
 ([full list](architecture/sealing-and-verification.md#what-is-in-the-bundle)).
 
-Its defining property is **offline verifiability**: a recipient can verify it
-with only `sha256sum` plus an ed25519 verifier — **no NovaFabric runtime
-required**. That is what makes the capsule a durable, portable artifact you own
+Its defining property is **offline verifiability**: with `sha256sum` plus an ed25519 verifier,
+and no NovaFabric runtime, a recipient can check the listed files' digests and the signatures.
+That alone does not show that no file was added or that the manifest is unedited:
+`nova verify bundle.zip` does (so does the bundle's full recipe, which needs some code), and
+`nova verify` on `run-capsule/` checks the capsule's own seal. That is what makes the capsule a durable, portable artifact you own
 rather than a row in someone else's database. A capsule missing its
 `redaction-proof.json` cannot be exported (see
 [Secret Scanning and Redaction](#secret-scanning-and-redaction)).

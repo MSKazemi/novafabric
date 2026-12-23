@@ -70,8 +70,9 @@ $ nova register model-spec.yaml       # name@version, pinned to a git SHA
 $ nova list
 ```
 
-**3. Seal and export.** An Evidence Bundle verifies **offline, with no NovaFabric
-installed** — only `sha256sum` and an `ed25519` verifier:
+**3. Seal and export.** An Evidence Bundle can be checked offline. `sha256sum` and an `ed25519`
+verifier check its file digests and signatures with no NovaFabric installed; `nova verify` runs
+the full check:
 
 ```console
 $ nova export-evidence ~/.novafabric/capsules/<run-id> \
