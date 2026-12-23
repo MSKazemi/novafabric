@@ -1580,25 +1580,27 @@ def unregister_asset(
     conn = get_connection(db_path)
     init_schema(conn)
     try:
-        row = conn.execute(
-            "SELECT * FROM assets WHERE name = ? AND version = ?",
-            (name, version),
-        ).fetchone()
-        if not row:
-            raise AssetNotFoundError(f"Asset '{name}@{version}' not found.")
-
-        current_status = AssetStatus(row["status"])
-        if current_status in _UNREGISTER_BLOCKED_STATUSES and not force:
-            raise UnregisterBlockedError(
-                f"Cannot unregister '{name}@{version}': asset is in "
-                f"{current_status.value} status. Archive it first, or use --force."
-            )
-
-        asset_id = row["id"]
-        snapshot = _row_to_dict(row)
-
+        # Locked before the status is read: a promotion landing between the check
+        # and the delete would otherwise be deleted without --force.
         conn.execute("BEGIN EXCLUSIVE")
         try:
+            row = conn.execute(
+                "SELECT * FROM assets WHERE name = ? AND version = ?",
+                (name, version),
+            ).fetchone()
+            if not row:
+                raise AssetNotFoundError(f"Asset '{name}@{version}' not found.")
+
+            current_status = AssetStatus(row["status"])
+            if current_status in _UNREGISTER_BLOCKED_STATUSES and not force:
+                raise UnregisterBlockedError(
+                    f"Cannot unregister '{name}@{version}': asset is in "
+                    f"{current_status.value} status. Archive it first, or use --force."
+                )
+
+            asset_id = row["id"]
+            snapshot = _row_to_dict(row)
+
             conn.execute("DELETE FROM eval_results WHERE asset_id = ?", (asset_id,))
             conn.execute(
                 "DELETE FROM approvals WHERE asset_name = ? AND asset_version = ?",

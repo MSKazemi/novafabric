@@ -560,3 +560,13 @@ def test_hermetic_tests_never_reach_the_real_keyring() -> None:
     account_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
     real = account_home.resolve() / ".config" / "novafabric" / "keyring"
     assert kr.keyring_dir().resolve() != real
+
+
+def test_approving_after_the_status_moved_on_exits_1_without_a_traceback(env: Env) -> None:
+    assert _propose("alice").exit_code == 0
+    promote_asset(NAME, VERSION, AssetStatus.staging, actor="ci", db_path=env.db)
+    res = _approve("bob")
+    assert res.exit_code == 1, res.output
+    assert isinstance(res.exception, SystemExit), res.exception
+    assert "Cannot transition" in res.output
+    assert env.status() == "staging"
