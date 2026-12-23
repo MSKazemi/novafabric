@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import time
 from pathlib import Path
 from typing import Any
@@ -68,3 +70,20 @@ def test_a_row_whose_stored_json_is_too_deep_is_a_named_error(tmp_path: Path) ->
     conn.close()
     with pytest.raises(PromptIntegrityError):
         get_prompt_version("p", db_path=db)
+
+
+@pytest.mark.parametrize("number", [float("nan"), float("-inf")])
+@pytest.mark.parametrize("size", [3_000, 2_000_000])
+def test_a_row_whose_nulls_were_all_one_non_finite_number_is_served(
+    size: int, number: float
+) -> None:
+    template = "x" * size
+    body = json.dumps(  # what releases before 0.112.0 hashed
+        {"template": template, "variables": [], "config": {f"k{n}": number for n in range(6)}},
+        sort_keys=True, ensure_ascii=False, separators=(",", ":"),
+    ).encode()
+    stored = _record(
+        {f"k{n}": None for n in range(6)},
+        f"sha256:{hashlib.sha256(body).hexdigest()}", template,
+    )
+    require_content_hash(stored)

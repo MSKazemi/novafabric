@@ -81,13 +81,19 @@ def _sanitize_id(value: str) -> str:
 
 
 def _distinct_id(named: dict[str, str], name: str) -> str:
-    """The PROV id of *name*; two names in *named* never share one."""
-    safe = _sanitize_id(name)
-    if named.setdefault(safe, name) != name:
+    """The PROV id of *name*; two names in *named* never share one.
+
+    Every id handed out is claimed in *named*, the suffixed ones too: a name can
+    be spelled like another's suffixed id.
+    """
+    safe = candidate = _sanitize_id(name)
+    attempt = 1
+    while named.setdefault(candidate, name) != name:
         # surrogatepass: a lone surrogate from JSON must not crash the export.
         digest = hashlib.sha256(name.encode("utf-8", "surrogatepass")).hexdigest()
-        safe = f"{safe}_{digest[:12]}"
-    return _prov_id(_NF_PREFIX, safe)
+        candidate = f"{safe}_{digest[:12]}" + (f"_{attempt}" if attempt > 1 else "")
+        attempt += 1
+    return _prov_id(_NF_PREFIX, candidate)
 
 
 def _node_id(value: object) -> str | None:

@@ -1,8 +1,9 @@
-"""The replay endpoints run the engine off the event loop, one at a time."""
+"""The replay endpoints run the engine off the event loop, a few at a time."""
 
 from __future__ import annotations
 
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -74,3 +75,77 @@ def test_a_failing_engine_is_still_a_500(
     )
 
     assert response.status_code == 500
+
+
+def test_one_slow_replay_does_not_hold_back_another(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release, entered = threading.Event(), threading.Event()
+    run = ReplayEngine.run
+    held: list[bool] = []
+
+    def first_one_waits(self: ReplayEngine) -> Any:
+        if not entered.is_set():
+            entered.set()
+            held.append(release.wait(timeout=30))
+        return run(self)
+
+    monkeypatch.setattr(ReplayEngine, "run", first_one_waits)
+    url = f"/api/runs/{RUN}/replay/forensic"
+
+    with _client(tmp_path) as client:
+        slow = threading.Thread(
+            target=client.post, args=(url,),
+            kwargs={"json": {"confirmed": True}, "headers": HEADERS},
+        )
+        slow.start()
+        assert entered.wait(timeout=30)
+        other: list[int] = []
+        fast = threading.Thread(target=lambda: other.append(
+            client.post(url, json={"confirmed": True}, headers=HEADERS).status_code
+        ))
+        fast.start()
+        fast.join(timeout=15)
+        finished_while_the_first_was_held = list(other)
+        release.set()
+        fast.join(timeout=30)
+        slow.join(timeout=30)
+
+    assert finished_while_the_first_was_held == [200]
+    assert held == [True]
+
+
+def test_the_number_of_replays_at_once_is_capped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lock = threading.Lock()
+    running, peak = [0], [0]
+    run = ReplayEngine.run
+
+    def slow(self: ReplayEngine) -> Any:
+        with lock:
+            running[0] += 1
+            peak[0] = max(peak[0], running[0])
+        time.sleep(0.3)
+        try:
+            return run(self)
+        finally:
+            with lock:
+                running[0] -= 1
+
+    monkeypatch.setattr(ReplayEngine, "run", slow)
+
+    with _client(tmp_path) as client:
+        threads = [
+            threading.Thread(
+                target=client.post, args=(f"/api/runs/{RUN}/replay/forensic",),
+                kwargs={"json": {"confirmed": True}, "headers": HEADERS},
+            )
+            for _ in range(10)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=60)
+
+    assert 1 < peak[0] <= 4
