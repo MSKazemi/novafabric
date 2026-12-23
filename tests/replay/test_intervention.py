@@ -370,10 +370,18 @@ class TestSubstitutionDelivery:
     capsule and the checks but never what the re-run workload saw — the result must
     say so instead of implying the downstream effect was measured."""
 
-    def _run_with_command(self, tmp_path: Path, spec_payload: dict[str, object]):  # type: ignore[no-untyped-def]
+    def _run_with_command(  # type: ignore[no-untyped-def]
+        self, tmp_path: Path, spec_payload: dict[str, object], system: str | None = None
+    ):
         import sys
 
         capsule = _capsule(tmp_path)
+        if system is not None:  # a record with a provider holds a replay queue position
+            (capsule / "model-calls.jsonl").write_text(
+                "".join(
+                    json.dumps({**r, "gen_ai.system": system}) + "\n" for r in _model_calls()
+                )
+            )
         (capsule / "capsule.yaml").write_text(
             yaml.dump({"run_id": "run-int-1", "command": [sys.executable, "-c", "pass"]})
         )
@@ -404,7 +412,7 @@ class TestSubstitutionDelivery:
         assert result.intervention["substitution_delivered_to_workload"] is False
 
     def test_model_response_substitution_is_delivered(self, tmp_path: Path) -> None:
-        result = self._run_with_command(tmp_path, GOLDEN_VALID_SPEC)
+        result = self._run_with_command(tmp_path, GOLDEN_VALID_SPEC, system="openai")
         assert result.intervention is not None
         assert result.intervention["substitution_delivered_to_workload"] is True
         assert "substitution_note" not in result.intervention
