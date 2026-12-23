@@ -721,6 +721,8 @@ class _FakeCursor:
                 self._result = [(store["heads"][top],)]
             else:
                 self._result = []
+        elif sql_norm.startswith("SELECT tree_size, root_hash FROM nova_seal_tree_heads"):
+            self._result = list(store["heads"].items())
         elif "SELECT root_hash FROM nova_seal_tree_heads WHERE tree_size" in sql_norm:
             (size,) = params
             self._result = [(store["heads"][size],)] if size in store["heads"] else []

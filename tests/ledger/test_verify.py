@@ -12,6 +12,7 @@ signed.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -246,9 +247,19 @@ def test_malformed_signature_value_fails_sig_check(
 
 
 def test_anchor_method_none_passes(tmp_path: Path, signer: LocalSigner) -> None:
+    # A local finalize anchors the digest of the checkpoint signature, and the
+    # verifier compares it: an arbitrary value under method "none" is tampering.
     capsule, _ = _sealed_capsule(tmp_path, signer)
     checkpoint = json.loads((capsule / ".ledger" / "checkpoint.json").read_text())
-    checkpoint["anchor"] = {"method": "none", "anchored_value": "sha256:" + "0" * 64}
+    value = checkpoint["signature"]["value"]
+    checkpoint["anchor"] = {
+        "method": "none",
+        "anchored_value": "sha256:" + hashlib.sha256(value.encode()).hexdigest(),
+    }
+    (capsule / ".ledger" / "checkpoint.json").write_text(json.dumps(checkpoint))
+    assert verify_ledger(capsule, None, _verify_fn_for(signer)).ok
+
+    checkpoint["anchor"]["anchored_value"] = "sha256:" + "0" * 64
     (capsule / ".ledger" / "checkpoint.json").write_text(json.dumps(checkpoint))
     verdict = verify_ledger(capsule, None, _verify_fn_for(signer))
-    assert verdict.ok
+    assert verdict.exit == LedgerExit.ANCHOR_MISMATCH

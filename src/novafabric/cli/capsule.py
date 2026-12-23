@@ -41,7 +41,7 @@ def capsule_delete(
         "--age-days",
         help="Age of the capsule in days (default: 0). The retention check uses the "
         "smaller of this and the age computed from the manifest's created_at; the "
-        "audit entry records both.",
+        "audit entry records both (age_source says whether the age was typed).",
     ),
     force: bool = typer.Option(
         False,
