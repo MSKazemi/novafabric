@@ -575,7 +575,10 @@ def diff_cmd(
          tool-calls or trace.jsonl; checked before the shape verdict), or
          --assert-no-regressions read a capsule with malformed record lines
          (they are skipped, counted and warned about on stderr, so the
-         comparison is incomplete; checked before any difference)
+         comparison is incomplete; checked before any difference), or, with no
+         other difference found, --assert-no-regressions read a capture that
+         did not finish, a recorded asset with an unresolved version, content
+         that cannot be compared, or an approximate alignment
       3  --significance found a significant regression (SPRT accept_h1)
     --media reports and never gates: 0 whatever it finds, 2 if it cannot run.
     """

@@ -2067,7 +2067,7 @@ Exit codes (capsule and `name@version` asset diffs, [ADR-0303](./decisions.md)):
 |---|---|
 | `0` | The comparison was made and found no difference — or found one, but no gate flag was given (the diff only reports) |
 | `1` | The comparison was made and found a difference: `--assert-no-regressions` saw a changed, added or removed entry in any section (checked first), or `--assert-same-shape` saw a shape change. `1` means nothing else |
-| `2` | The comparison could not be made: a capsule ref that does not resolve, an unreadable capsule file or a malformed `capsule.yaml` or `env.lock` (with or without a gate flag; see below), an asset ref not in the registry, a usage error, `--environment` excluded a capsule, `--assert-same-shape` could not build a graph for either capsule or skipped a malformed graph-source line (fail closed, checked before the shape verdict), or `--assert-no-regressions` read a capsule with malformed record lines (checked before any difference; see below) or, with no other difference, found keyed content digests that cannot be compared, or listed no difference under an approximate alignment, or, with no other difference, found a recorded asset whose version is unresolved |
+| `2` | The comparison could not be made: a capsule ref that does not resolve, an unreadable capsule file or a malformed `capsule.yaml` or `env.lock` (with or without a gate flag; see below), an asset ref not in the registry, a usage error, `--environment` excluded a capsule, `--assert-same-shape` could not build a graph for either capsule or skipped a malformed graph-source line (fail closed, checked before the shape verdict), or `--assert-no-regressions` read a capsule with malformed record lines (checked before any difference; see below) or, with no other difference, found keyed content digests that cannot be compared, or listed no difference under an approximate alignment, or, with no other difference, found a recorded asset whose version is unresolved, or a capture that did not finish |
 | `3` | `--significance` only: a significant regression (SPRT `accept_h1`) |
 
 A gate that only needs "pass or fail" can test for non-zero; one that must tell "the runs
@@ -11161,12 +11161,14 @@ diagnostics tarball for support (ADR-0187).
 
 ### nova backup create (experimental, ADR-0181 / ADR-0216)
 
-Create a backup set covering **every persistent local store** (ADR-0216):
+Create a backup set of the local stores (ADR-0216):
 registry, capsules, incidents, metadata, the PII DEK store, seal transparency
 log, TSA nonces, ratchet state, dashboard state, spool, erasure receipts, the
 erasure queue, import receipts, the audit log, and a secret-redacted config.
 API tokens, `url_registry.yaml`, `promote-signers.yaml` and
-`evidence-trusted-keys.pem` are not in a set. SQLite stores are snapshotted with the online-backup
+`evidence-trusted-keys.pem` are not in a set. Sessions, Evidence Bundles, replays,
+dashboards and some other stores under the home are not in a set either
+([the list](ops/backup-restore.md)); the coverage table names them when they hold files. SQLite stores are snapshotted with the online-backup
 API, so live writers are safe; `dashboard.duckdb` is snapshotted via DuckDB's
 own consistent-copy mechanism (skipped honestly when a live `nova serve`
 holds the writer lock — it is a rebuildable derived cache). The signed

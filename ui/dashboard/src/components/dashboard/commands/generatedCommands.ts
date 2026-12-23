@@ -1425,7 +1425,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
     "id": "nova-backup-create",
     "name": "nova backup create",
     "journey": "infra",
-    "description": "Create a backup set covering every persistent local store (ADR-0216).",
+    "description": "Create a backup set of the local stores (ADR-0216).",
     "fields": [
       {
         "key": "output",
