@@ -48,7 +48,13 @@ def _is_ip_host(value: str) -> bool:
 
 
 def read_request_body(handler: Any) -> bytes | None:
-    """The request body, or ``None`` after answering 400 or 413 without reading it."""
+    """The request body, or ``None`` after answering 400, 411 or 413 without
+    reading it."""
+    if handler.headers.get("Transfer-Encoding"):
+        # A chunked body is not decoded here; without this it was read as empty
+        # and an empty request was forwarded in its place.
+        handler.send_error(411, "a request body needs Content-Length")
+        return None
     try:
         length = int(handler.headers.get("Content-Length") or "0")
     except ValueError:

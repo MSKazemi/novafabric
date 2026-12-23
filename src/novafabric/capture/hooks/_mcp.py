@@ -167,7 +167,9 @@ class MCPHook:
                     response = await original_call_tool(
                         inner_self, name, arguments, *args, **kwargs
                     )
-                except Exception as exc:
+                except BaseException as exc:
+                    # BaseException: a call cancelled by a timeout or a cancel
+                    # scope (CancelledError) was still sent and may have acted.
                     duration_ms = int((time.monotonic() - t0) * 1000)
                     hook_self._record_safely(
                         name,
@@ -380,7 +382,10 @@ class MCPHook:
         record["status"] = "error"
         record["error"] = {
             "type": type(exc).__name__,
-            "message": str(exc),
+            "message": str(exc) or (
+                "" if isinstance(exc, Exception)
+                else "the call was interrupted before a response arrived"
+            ),
             "traceback_ref": None,
         }
         record["mcp"] = {
