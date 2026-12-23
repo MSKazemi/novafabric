@@ -924,7 +924,7 @@ API: `GET /api/alerts/recent` rows carry three additive, nullable fields: `capsu
 | View | What a figure is | What cannot be opened |
 |---|---|---|
 | Ops | `GET /api/doctor` rows; whether the daemon socket accepts a connection now | nothing behind a row's detail text; no daemon history |
-| Storage and Infra, object store | chunk count and total size of the local chunk files (not an S3 bucket's contents) | no per-chunk list. The server does not measure the WORM score, put p99 or (Infra) chain head, so they show as not available. The manifest chain below lists only the newest entries |
+| Storage and Infra, object store | chunk count and total size of the local chunk files (not an S3 bucket's contents) | no per-chunk list. The WORM score, chain head and put p99 are not collected, so neither view has a tile for them (`GET /api/storage/stats` still returns the three keys as `null`). The manifest chain below lists only the newest entries |
 | Storage and Infra, collector | the summary an external writer put in the health file | the events behind spool lag, signing p99 and events/sec |
 
 The Infra **Backups** card lists the backup sets its count covers, and says when that list is truncated. Covered by `tests/unit/metric-limits.test.tsx`.

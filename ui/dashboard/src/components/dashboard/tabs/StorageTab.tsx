@@ -128,8 +128,6 @@ export default function StorageTab() {
           <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
             <Stat label="Backend" value={stats.backend_type || '—'} />
             <Stat label="Chunks" value={stats.total_chunks ?? '—'} />
-            <Stat label="WORM score" value={stats.worm_score ?? '—'} />
-            <Stat label="Put p99" value={stats.last_put_p99_ms != null ? `${stats.last_put_p99_ms} ms` : '—'} />
             <p className="col-span-full text-[11px] text-[var(--color-text-faint)]">{OBJECT_STORE_LIMIT}</p>
           </div>
         ) : (
