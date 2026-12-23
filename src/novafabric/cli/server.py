@@ -21,12 +21,15 @@ import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Annotated, Optional
+from typing import TYPE_CHECKING, Annotated, Optional
 
 import typer
 
 from novafabric import _paths as _nf_paths
 from novafabric._safe_path import atomic_write_bytes
+
+if TYPE_CHECKING:
+    from novafabric.server.config import ServerConfig
 
 server_app = typer.Typer(
     name="server",
@@ -86,6 +89,8 @@ def start_cmd(
         typer.Option(
             "--port",
             "-p",
+            min=0,
+            max=65535,
             help="Bind port (default from config or 7433).",
         ),
     ] = None,
@@ -222,6 +227,10 @@ def start_cmd(
     if i_accept_shared_capsule_store:
         cfg.i_accept_shared_capsule_store = True
 
+    if (problem := _start_input_problem(cfg, log_format)) is not None:
+        typer.echo(f"Refusing to start: {problem}", err=True)
+        raise typer.Exit(code=2)
+
     # ADR-0184: re-check after CLI overrides (assignment skips model validation).
     try:
         check_insecure_bind(cfg)
@@ -335,6 +344,28 @@ def start_cmd(
             ssl_certfile=ssl_certfile,
             ssl_keyfile=ssl_keyfile,
         )
+
+
+def _start_input_problem(cfg: "ServerConfig", log_format: str) -> Optional[str]:
+    """Input the server used to start on, or fail on with a traceback."""
+    # An empty host binds every interface.
+    if not str(cfg.host).strip():
+        return "the bind host is empty; name one, e.g. 127.0.0.1."
+    if cfg.backend not in ("sqlite", "postgres"):
+        return f"unknown backend {cfg.backend!r}; choose 'sqlite' or 'postgres'."
+    if log_format.lower() not in ("text", "json"):
+        return f"unknown --log-format {log_format!r}; choose 'text' or 'json'."
+    db_path = Path(cfg.db_path) if cfg.db_path else _nf_paths.registry_db_path()
+    try:
+        with db_path.open("rb") as handle:
+            header = handle.read(16)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return f"the registry database {db_path} cannot be read ({exc.strerror})."
+    if header and header != b"SQLite format 3\x00":
+        return f"the registry database {db_path} is not a SQLite database."
+    return None
 
 
 def _launch_workers(

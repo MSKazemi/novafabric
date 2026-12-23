@@ -7,18 +7,21 @@ from pathlib import Path
 from typing import Annotated, Optional
 
 import typer
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import (
     Encoding,
     NoEncryption,
     PrivateFormat,
     PublicFormat,
+    load_pem_private_key,
 )
 from rich.console import Console
 
 from novafabric._paths import EVIDENCE_KEY_NAME, nova_home
 from novafabric._safe_path import atomic_write_bytes, fsync_dir, write_private_file
 from novafabric.cli._markup import safe
+from novafabric.cli._path_arg import non_empty_path
 
 console = Console()
 err_console = Console(stderr=True)
@@ -31,6 +34,8 @@ def init_cmd(
         Optional[Path],
         typer.Option(
             "--home",
+            parser=non_empty_path,
+            metavar="PATH",
             help="Override NOVAFABRIC_HOME for this init.",
             show_default=False,
         ),
@@ -84,6 +89,7 @@ def init_cmd(
     already_existed = key_path.exists()
 
     if already_existed and not force:
+        _refuse_if_key_unreadable(key_path)
         console.print(f"[green]Already initialized:[/green] {safe(root)}")
         console.print("[dim]Use --force to regenerate the signing keypair.[/dim]")
         _print_sealing_status(root)
@@ -117,6 +123,22 @@ def init_cmd(
     console.print("  nova capture python my_agent.py")
     console.print("  nova serve --experimental")
     _print_sealing_status(root)
+
+
+def _refuse_if_key_unreadable(key_path: Path) -> None:
+    """Exit 1 when the existing signing key cannot be loaded."""
+    try:
+        load_pem_private_key(key_path.read_bytes(), password=None)
+    except TypeError:  # passphrase-encrypted: present, not damaged
+        return
+    except (OSError, ValueError, UnsupportedAlgorithm) as exc:
+        err_console.print(
+            f"[red]nova init:[/red] the signing key {safe(key_path)} cannot be read "
+            f"({type(exc).__name__}). Restore it, or run `nova init --force` to archive "
+            "it and generate a new pair.",
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=1) from exc
 
 
 def _print_sealing_status(root: Path) -> None:

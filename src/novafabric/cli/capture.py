@@ -32,6 +32,7 @@ from novafabric.cli._community import (
     hint_enabled,
     is_first_capsule,
 )
+from novafabric.cli._path_arg import non_empty_path
 from novafabric.runners import (
     UnknownRunnerError,
     get_runner,
@@ -78,7 +79,10 @@ def capture_cmd(
     command: Annotated[list[str], typer.Argument(help="Command and args to capture")],
     output_dir: Annotated[
         Path | None,
-        typer.Option("--output-dir", "-o", help="Base directory for capsule runs"),
+        typer.Option(
+            "--output-dir", "-o", help="Base directory for capsule runs",
+            parser=non_empty_path, metavar="PATH",
+        ),
     ] = None,
     runner_name: Annotated[
         RunnerName,

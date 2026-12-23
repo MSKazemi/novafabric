@@ -49,6 +49,7 @@ from typing import Any, Callable
 from novafabric._dsn import redact_url_credentials
 from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 from novafabric.capsule._manifest_write import SealedCapsuleError
+from novafabric.evidence_fabric._nats_names import log_nats_error
 
 logger = logging.getLogger(__name__)
 
@@ -312,7 +313,7 @@ class LineageConsumer:
             ) from exc
 
         logger.info("Connecting to NATS at %s", redact_url_credentials(nats_url))
-        nc = await nats.connect(nats_url)
+        nc = await nats.connect(nats_url, error_cb=log_nats_error)
         js = nc.jetstream()
 
         kuzu_conn = kuzu.Connection(kuzu.Database(self.kuzu_path))
