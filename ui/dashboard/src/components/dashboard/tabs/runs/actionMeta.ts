@@ -75,7 +75,7 @@ export function buildActionMeta(actionTarget: { run: RunSummary; action: RunActi
       : actionTarget.action === 'exact'
       ? `Check whether this capsule meets exact replay requirements: deterministic env.lock and seeded model calls. Read-only. ${boundarySentence(REPLAY_BOUNDARIES.exact)}`
       : actionTarget.action === 'delete'
-      ? `This permanently deletes capsule ${actionTarget.run.run_id} and cannot be undone. Blocked if any active legal hold exists.`
+      ? `This permanently deletes capsule ${actionTarget.run.run_id} and cannot be undone. Refused while any legal hold is active, a WORM lock or NovaSeal seal protects it, a retention policy prohibits deletion or cannot be read, or it is inside a retention window.`
       : 'Re-run the secret scanner against this capsule and overwrite redaction-proof.json. Existing unsafe_skips are preserved.',
     cliEquivalent: actionTarget.action === 'export'
       ? `nova export-evidence ${actionTarget.run.capsule_path} --output ~/.novafabric/evidence/${actionTarget.run.run_id}.zip --key ~/.novafabric/keys/signing_key.pem`
