@@ -8,12 +8,18 @@ Implements:
 
 from __future__ import annotations
 
+import asyncio
+import functools
 import threading
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, Any
 
+import anyio
 from fastapi import APIRouter, Depends
 from fastapi.responses import FileResponse
 
@@ -55,6 +61,44 @@ router = APIRouter(prefix="/evidence", tags=["evidence"])
 # In-process bundle registry — maps bundle_id → metadata
 _BUNDLES: dict[str, dict[str, Any]] = {}
 _BUNDLES_LOCK = threading.Lock()
+
+#: Bundles built at once; a request over this waits without holding a thread.
+_MAX_BUILDS = 2
+_BUILD_LIMITER = anyio.CapacityLimiter(_MAX_BUILDS)
+
+
+@dataclass
+class _RunLock:
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    users: int = 0
+
+
+# One entry per run being exported; each is touched by its own event loop only.
+_RUN_LOCKS: dict[tuple[asyncio.AbstractEventLoop, str], _RunLock] = {}
+
+
+@asynccontextmanager
+async def _one_build_of(run_id: str) -> AsyncIterator[None]:
+    """Hold the run: two builds of one run would write the same file."""
+    key = (asyncio.get_running_loop(), run_id)
+    entry = _RUN_LOCKS.setdefault(key, _RunLock())
+    entry.users += 1
+    try:
+        async with entry.lock:
+            yield
+    finally:
+        entry.users -= 1
+        if not entry.users:
+            del _RUN_LOCKS[key]
+
+
+async def _build_in_thread(
+    body: dict[str, Any], run_id: str, capsule_path: Path, out_path: Path, auth: AuthContext
+) -> dict[str, Any]:
+    """:func:`_export_bundle` off the event loop. A cancelled request waits for its
+    thread, so the run stays held and a lent capsule stays until the build ends."""
+    build = functools.partial(_export_bundle, body, run_id, capsule_path, out_path, auth)
+    return await anyio.to_thread.run_sync(build, limiter=_BUILD_LIMITER)
 
 
 def _evidence_dir() -> Path:
@@ -103,17 +147,19 @@ async def export_evidence(
         store = FilesystemCapsuleStore(capsule_dir)
     if keeps_capsules_locally(store):
         run_id, capsule_path, out_path = _export_paths(body, capsule_dir)
-        return _export_bundle(body, run_id, capsule_path, out_path, auth)
+        async with _one_build_of(run_id):
+            return await _build_in_thread(body, run_id, capsule_path, out_path, auth)
     # Another store: the capsule is lent as a checked temporary copy (503 when the
     # store does not answer, 500 when what it holds fails a check), never read
     # from the local capsule directory.
     run_id, out_path = _export_names(body)
-    try:
-        lease = await lend_capsule(store, run_id)
-    except CapsuleNotStoredError as exc:
-        raise NotFoundError(f"Capsule '{run_id}' not found.") from exc
-    with lease as lent:
-        return _export_bundle(body, run_id, lent, out_path, auth)
+    async with _one_build_of(run_id):
+        try:
+            lease = await lend_capsule(store, run_id)
+        except CapsuleNotStoredError as exc:
+            raise NotFoundError(f"Capsule '{run_id}' not found.") from exc
+        with lease as lent:
+            return await _build_in_thread(body, run_id, lent, out_path, auth)
 
 
 def _export_bundle(
@@ -140,7 +186,6 @@ def _export_bundle(
     with _BUNDLES_LOCK:
         _BUNDLES[bundle_id] = bundle_meta
 
-    # Build synchronously (evidence bundle creation is fast, not async-safe)
     try:
         from novafabric.compliance.export._seal_guard import (
             CapsuleSealInvalidError,
