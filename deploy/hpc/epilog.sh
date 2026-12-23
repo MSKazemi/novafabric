@@ -40,6 +40,16 @@
 # below Slurm's EpilogTimeout (or PrologEpilogTimeout): an epilog that times out
 # drains the node too.
 
+# The settings file, as in prolog.sh: both must compute the same spool directory.
+ENV_FILE="${NOVAFABRIC_ENV_FILE:-/etc/novafabric/env}"
+if [ -f "${ENV_FILE}" ] && [ -r "${ENV_FILE}" ]; then
+    if /bin/sh -n "${ENV_FILE}" 2>/dev/null; then
+        . "${ENV_FILE}"
+    else
+        echo "[epilog] ${ENV_FILE} has a syntax error; not reading it" >&2
+    fi
+fi
+
 FLUSH_TIMEOUT="${NOVAFABRIC_EPILOG_FLUSH_TIMEOUT:-50}"
 NOVAFABRIC_SPOOL_BASE="${NOVAFABRIC_SPOOL_BASE:-/tmp/novafabric}"
 NOVAFABRIC_CLUSTER_ID="${NOVAFABRIC_CLUSTER_ID:-local}"
