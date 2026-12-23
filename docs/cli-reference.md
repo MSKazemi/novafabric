@@ -6041,7 +6041,7 @@ Exit codes: `0` (success), `1` (export error).
 
 Report the redaction records indexed for a data subject (GDPR Art.17). HMACs the subject ID with `NOVA_PII_PEPPER`, queries the `RedactionSubjectIndex`, and returns a `redaction_proof_report.json`. It reports what the index says; it does not re-open or re-check any capsule.
 
-With NovaSeal configured and `--output` set, the report is also sealed (`<name>.seal.json`) with the signing intent `authored`: the signer produced this report, nothing more.
+With NovaSeal configured and `--output` set, the report is also sealed (`<name>.seal.json`) with the signing intent `authored`: the signer produced this report, nothing more. A run that writes the report again removes the previous `.seal.json` first, so a report that could not be sealed has no seal beside it.
 
 > **Requires:** `NOVA_PII_PEPPER` environment variable (the same pepper value used during capture). This command will exit 1 if the env var is not set.
 

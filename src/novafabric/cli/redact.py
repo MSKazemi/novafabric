@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import json
 import os
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, NoReturn
@@ -20,7 +23,7 @@ from novafabric._capsule_fs import (
     read_required_capsule_member,
     replace_capsule_file,
 )
-from novafabric._safe_path import atomic_write_bytes
+from novafabric._safe_path import atomic_write_bytes, fsync_dir
 from novafabric.capsule._manifest_write import FORCE_UNSEAL_FLAG, is_sealed
 from novafabric.capsule._unseal import (
     PartlyUnsealedError,
@@ -163,17 +166,67 @@ def subject_proof_cmd(
 
     if output is not None:
         output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(report_json, encoding="utf-8")
-        console.print(
-            f"[green]✓[/green] redaction proof report written: {output} "
-            f"({len(report['records'])} records for subject)"
-        )
-        # Attempt NovaSeal document sealing (G-CROSS-004 / FR-03)
-        _try_seal_proof_report(output, report_json.encode("utf-8"))
+        with _proof_pair_lock(output.parent):
+            _write_proof_report(output, report_json.encode("utf-8"))
+            console.print(
+                f"[green]✓[/green] redaction proof report written: {output} "
+                f"({len(report['records'])} records for subject)"
+            )
+            # Attempt NovaSeal document sealing (G-CROSS-004 / FR-03)
+            _try_seal_proof_report(output, report_json.encode("utf-8"))
     else:
         # Plain stdout, never the Rich console: it wraps at the terminal width,
         # reads ``[...]`` as markup and colours numbers when colour is forced.
         typer.echo(report_json)
+
+
+@contextmanager
+def _proof_pair_lock(directory: Path) -> Iterator[None]:
+    """One writer of a report and its seal at a time (``flock`` on their directory).
+
+    Where the directory cannot be locked, the write runs unlocked.
+    """
+    try:
+        import fcntl  # noqa: PLC0415
+
+        fd = os.open(directory, os.O_RDONLY)
+    except (ImportError, OSError):
+        yield
+        return
+    try:
+        with contextlib.suppress(OSError):
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _write_proof_report(report_path: Path, data: bytes) -> None:
+    """Replace the report, never leaving the seal of an earlier report beside it.
+
+    The old seal is removed first, so a kill at any point leaves a report that is
+    unsealed or sealed by its own seal. A failed report write puts it back. A pipe
+    or device (``/dev/stdout``) is written as is.
+    """
+    if report_path.exists() and not report_path.is_file():
+        report_path.write_bytes(data)
+        return
+    from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
+
+    seal_path = report_path.with_suffix(".seal.json")
+    old_seal = None
+    if seal_path.is_file():
+        check_export_target(seal_path)
+        old_seal = seal_path.read_bytes()
+        seal_path.unlink()
+        fsync_dir(seal_path.parent)
+    try:
+        # Resolved, so a linked --output keeps its link and the target is replaced.
+        atomic_write_bytes(report_path.resolve(), data, mode=None)
+    except BaseException:
+        if old_seal is not None:
+            atomic_write_bytes(seal_path, old_seal, mode=None)
+        raise
 
 
 def _try_seal_proof_report(report_path: Path, proof_bytes: bytes) -> None:
