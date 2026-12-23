@@ -3675,6 +3675,7 @@ nova lineage time-travel <ref> --asof <iso8601> [--kind run|asset|artifact] [--o
 ```
 
 Show the lineage state of a node as of a given timestamp.
+A bare `name@version` resolves to the local registry; an unknown ref exits `1` (works today).
 
 ### nova lineage import
 
@@ -3730,6 +3731,8 @@ blast-radius neighbourhood via `--ref`) for enterprise graph tooling: GraphML/GE
 Gephi/yEd, idempotent Cypher `MERGE` statements for Neo4j. Topology and attributes
 only — seal/signature material never travels with this export; nested edge facets are
 carried as a `facets_json` string attribute.
+`--ref` accepts a bare `name@version` for a local asset; when `--depth` leaves nodes out, a
+warning goes to stderr (works today).
 
 ### nova insights
 
@@ -13766,6 +13769,11 @@ canonical semantic layer of the Security & Provenance Knowledge Graph — and SH
 out (ADR-0111 R11: invalid provenance facts are rejected). This is the provenance-graph *export* step; to
 populate the operational store used by `nova kg detect`, `attack-path`, and `blast-radius`, use
 `nova kg build`.
+
+`consumed`, `produced_by`, `replayed_from`, `derived_from` and `depends_on` edges become
+`prov:used`, `prov:wasGeneratedBy`, `prov:wasInformedBy` and (the last two) `prov:wasDerivedFrom`;
+`evaluated_by`, `attested_by` and `migration_source` have no PROV relation and stay `nf:relatedTo`,
+with the type in `nf:edgeType` (experimental).
 
 ```
 nova kg build-provenance CAPSULE_DIR [-o OUTPUT] [--format turtle|nt|json-ld] [--validate/--no-validate]

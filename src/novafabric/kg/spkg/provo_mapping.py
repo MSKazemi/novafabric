@@ -86,7 +86,8 @@ def lineage_edge_to_provo(edge: dict[str, Any]) -> Graph:
         generated = t_uri
     else:
         g.add((s_uri, predicate, t_uri))
-        generated = t_uri if t_cls == "Entity" else s_uri
+        derived = pred_name == "wasDerivedFrom"  # the source is the derived one
+        generated = t_uri if t_cls == "Entity" and not derived else s_uri
 
     # Provenance pointer + generation time on the generated entity (SHACL-required).
     capsule_run_id = edge.get("capsule_run_id")
@@ -153,6 +154,7 @@ _PROV_PREDICATES = {
     "wasDerivedFrom",
     "wasAttributedTo",
     "wasAssociatedWith",
+    "wasInformedBy",
 }
 
 

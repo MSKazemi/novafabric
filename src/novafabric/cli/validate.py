@@ -296,7 +296,8 @@ def _validate_capsule(capsule_dir: Path) -> None:
         lineage_text = None
     if lineage_text is not None:
         lineage_schema = _load_schema("lineage-edge.schema.json")
-        for i, line in enumerate(lineage_text.splitlines(), 1):
+        # "\n" only: str.splitlines would cut a record at a U+2028 in a string.
+        for i, line in enumerate(lineage_text.split("\n"), 1):
             line = line.strip()
             if not line:
                 continue

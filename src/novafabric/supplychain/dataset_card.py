@@ -167,7 +167,8 @@ def transforms_from_capsule(
     if lineage_text is None:
         return transforms
     unreadable: list[int] = []
-    for number, line in enumerate(lineage_text.splitlines(), start=1):
+    # "\n" only: str.splitlines would cut a record at a U+2028 in a string.
+    for number, line in enumerate(lineage_text.split("\n"), start=1):
         line = line.strip()
         if not line:
             continue

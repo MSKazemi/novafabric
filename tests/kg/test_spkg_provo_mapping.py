@@ -113,7 +113,7 @@ def test_captured_endpoints_without_ref_stay_distinct_nodes() -> None:
             target={"kind": "run", "run_id": "R1"},
         )
     )
-    ((source, target),) = g.subject_objects(NF.relatedTo)
+    ((source, target),) = g.subject_objects(PROV.wasInformedBy)
     assert source != target
 
 

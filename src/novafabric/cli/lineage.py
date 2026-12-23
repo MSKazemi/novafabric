@@ -334,11 +334,15 @@ def time_travel_cmd(
       nova lineage time-travel my-agent@v1.0 --asof 2026-05-01T12:00:00Z --output json
     """
     store = _get_store()
+    ref = _resolve_ref(store, ref, kind)
     try:
         results = store.time_travel(ref=ref, asof=asof, kind=kind, limit=5001)
     except ValueError as exc:
         console.print(f"x --asof is {exc}", style="red", markup=False, highlight=False)
         raise typer.Exit(code=1) from None
+    # Empty means "no edges yet" only for a ref the graph knows.
+    if not results and not store.has_node(ref, kind):
+        _exit_unknown_ref(ref)
     if len(results) > 5000:
         results = results[:5000]
         typer.echo("Warning: partial result, only the oldest 5000 edges are shown.", err=True)
