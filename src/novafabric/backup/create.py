@@ -72,6 +72,7 @@ from novafabric.capsule._manifest_write import SealedCapsuleError
 
 if TYPE_CHECKING:  # pragma: no cover
     from novafabric.object_capsule_store.worm.base import WormAdapter
+from novafabric._safe_path import in_store_tombstones
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.secrets import redact_secrets_in_text
 from novafabric.trust.novaseal.config import SealConfigError, load_signing_profile
@@ -118,7 +119,8 @@ class BackupLinkError(BackupCreateError, CapsuleLinkError):
 
 def _skip_denied(dirname: str) -> Callable[[str], bool]:
     def skip(rel: str) -> bool:
-        return is_denied(PurePosixPath(dirname) / rel)
+        # A capsule being erased must not come back from a backup.
+        return in_store_tombstones(rel) or is_denied(PurePosixPath(dirname) / rel)
 
     return skip
 

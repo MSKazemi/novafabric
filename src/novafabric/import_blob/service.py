@@ -47,6 +47,7 @@ from novafabric._safe_path import (
     UnsafePathSegmentError,
     fsync_dir,
     fsync_tree,
+    is_reserved_store_name,
     is_safe_path_segment,
     safe_child,
 )
@@ -211,6 +212,8 @@ def _unsafe_capsule_id_errors(manifest: ExportManifest, store_root: Path) -> lis
     for member in manifest.members:
         if hashes.setdefault(member.capsule_id, member.content_hash) != member.content_hash:
             errors.append(f"member {member.capsule_id!r}: listed twice with different content")
+        if is_reserved_store_name(member.capsule_id):
+            errors.append(f"member {member.capsule_id!r}: the name is reserved")
         try:
             safe_child(store_root, member.capsule_id, field="capsule_id")
         except (UnsafePathSegmentError, PathEscapeError) as exc:

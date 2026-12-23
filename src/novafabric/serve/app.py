@@ -9712,7 +9712,7 @@ def create_app(
         # One safe path segment, the same rule as DELETE /v0/capsules and every
         # other run route: never ``.``, ``..``, a separator, NUL or a control
         # character, so the id can only name a direct child of the capsule dir.
-        if not is_safe_path_segment(run_id):
+        if not capsule_delete.is_valid_run_id(run_id):
             raise HTTPException(status_code=400, detail="invalid run_id")
 
         cap_dir = capsule_dir / run_id
@@ -9730,7 +9730,7 @@ def create_app(
                     detail=(
                         f"delete_inconsistent_pending: capsule '{run_id}' is absent from "
                         f"the store but a failed delete left its only copy as "
-                        f"{stranded[0].name} in the store's .deleting directory; rename "
+                        f"{stranded[0].name} in the store's tombstone directory; rename "
                         f"it back to '{run_id}' beside the other capsules."
                     ),
                 )

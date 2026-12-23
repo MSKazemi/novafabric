@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from novafabric._safe_path import is_reserved_store_name
 from novafabric.cost.pricing_catalog import (
     load_merged_catalog,
     tokens_incomplete,
@@ -280,7 +281,7 @@ def ingest_all_capsules(
 
     results: dict[str, int] = {}
     for capsule_dir in sorted(capsules_root.iterdir()):
-        if not capsule_dir.is_dir():
+        if not capsule_dir.is_dir() or is_reserved_store_name(capsule_dir.name):
             continue
         run_id = capsule_dir.name
         try:
