@@ -149,6 +149,9 @@ created on first use), and the CLI and the dashboard show the same withheld valu
   not imported. While the maskers load, that refuses the replay; inside `mask()`, the
   masker has failed, so what it would have seen is withheld.
   This checks imports, not other ways a masker may read or run a file.
+  Limitation: the import guard is active only while a masker loads or runs, so an import made
+  later by a thread the masker started is not covered, and neither is code already imported
+  from another capsule.
 - **One refused import stops masking for the whole process.** A masker may have carried on
   without the module and kept that choice for later, so after a refusal no masker is loaded
   or called again in that process: every later replay that has project maskers is refused,
