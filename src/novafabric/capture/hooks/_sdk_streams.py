@@ -105,6 +105,11 @@ ANTHROPIC_STREAM_HELPER = "messages.stream"
 #: before this key existed.
 RESPONSE_STATUS_EXT = "io.novafabric.response_status"
 
+#: Reverse-DNS extension key on a Chat Completions record: ``[[choice index, text]]``
+#: for each choice the provider refused. ``message.content`` stays as delivered
+#: (null); ``Message`` has no ``refusal`` field.
+REFUSAL_EXT = "io.novafabric.refusal"
+
 #: Largest ``RESPONSE_STATUS_EXT`` value (serialized JSON, characters) recorded.
 MAX_RESPONSE_STATUS_CHARS = 16 * 1024
 
@@ -184,7 +189,8 @@ class OpenAIChatStreamAccumulator:
             index = int(_get(choice, "index") or 0)
             state = self._choices.setdefault(
                 index,
-                {"role": "assistant", "content": [], "tool_calls": {}, "finish_reason": None},
+                {"role": "assistant", "content": [], "refusal": [], "tool_calls": {},
+                 "finish_reason": None},
             )
             delta = _get(choice, "delta")
             if _get(delta, "role"):
@@ -198,6 +204,8 @@ class OpenAIChatStreamAccumulator:
             if isinstance(_get(delta, "content"), str):
                 state["content"].append(_get(delta, "content"))
                 strings.append((index, None, _get(delta, "content")))
+            if isinstance(_get(delta, "refusal"), str):
+                state["refusal"].append(_get(delta, "refusal"))
             for call in _get(delta, "tool_calls") or []:
                 slot = state["tool_calls"].setdefault(
                     int(_get(call, "index") or 0), {"id": "", "name": "", "arguments": []}
@@ -245,6 +253,7 @@ class OpenAIChatStreamAccumulator:
                     role=state["role"],
                     content="".join(state["content"]) if state["content"] else None,
                     tool_calls=calls or None,
+                    refusal="".join(state["refusal"]) or None,
                 ),
                 finish_reason=state["finish_reason"],
             ))
@@ -392,6 +401,7 @@ class OpenAIResponsesStreamAccumulator:
         self.error_event: Any = None
         self._seed: Any = None
         self._text: list[str] = []
+        self._refusal: list[str] = []
         self._items: list[Any] = []
         self._item_indexes: list[int] = []
         self._text_indexes: set[int] = set()
@@ -417,6 +427,9 @@ class OpenAIResponsesStreamAccumulator:
             index = int(_get(event, "output_index") or 0)
             self._text_indexes.add(index)
             self._fragments.add([(0, None, _get(event, "delta") or "")])
+        elif kind == "response.refusal.delta":
+            # Joined with the text, as ``responses_choice`` does for a whole response.
+            self._refusal.append(_get(event, "delta") or "")
         elif kind == "response.function_call_arguments.delta":
             index = int(_get(event, "output_index") or 0)
             self._fragments.add([(0, index, _get(event, "delta") or "")])
@@ -448,11 +461,13 @@ class OpenAIResponsesStreamAccumulator:
         if self.final is not None:
             return self.final
         output: list[Any] = []
+        parts = []
         if self._text:
-            output.append(types.SimpleNamespace(
-                type="message", role="assistant",
-                content=[types.SimpleNamespace(type="output_text", text="".join(self._text))],
-            ))
+            parts.append(types.SimpleNamespace(type="output_text", text="".join(self._text)))
+        if self._refusal:
+            parts.append(types.SimpleNamespace(type="refusal", refusal="".join(self._refusal)))
+        if parts:
+            output.append(types.SimpleNamespace(type="message", role="assistant", content=parts))
         output.extend(self._items)
         return types.SimpleNamespace(
             id=_get(self._seed, "id"),

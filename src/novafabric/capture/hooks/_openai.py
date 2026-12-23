@@ -27,6 +27,7 @@ from novafabric.capture.hooks._sdk_streams import (
     API_SURFACE_EXT,
     OPENAI_CHAT_SURFACE,
     OPENAI_RESPONSES_SURFACE,
+    REFUSAL_EXT,
     RESPONSE_STATUS_EXT,
     STREAM_ERROR_EVENT_EXT,
     AsyncRecordingStream,
@@ -475,6 +476,7 @@ class OpenAIHook:
         choices: list[dict[str, Any]] = []
         finish_reasons: list[str | None] = []
         raw_finish_reasons: list[str] = []
+        refusals: list[list[Any]] = []
         dropped = 0
         for c in getattr(response, "choices", []):
             msg = c.message
@@ -496,6 +498,9 @@ class OpenAIHook:
             dropped += n_dropped
             if tool_calls:
                 choice["message"]["tool_calls"] = tool_calls
+            refusal = getattr(msg, "refusal", None)
+            if isinstance(refusal, str) and refusal:
+                refusals.append([c.index, refusal])
             choices.append(choice)
             finish_reasons.append(choice["finish_reason"])
             if raw_finish is not None:
@@ -534,6 +539,8 @@ class OpenAIHook:
             record["gen_ai.response.finish_reasons"] = delivered_reasons
             attach_provider_finish_reasons(record, raw_finish_reasons, delivered_reasons)
         record.setdefault("extensions", {})[API_SURFACE_EXT] = OPENAI_CHAT_SURFACE
+        if refusals:
+            record["extensions"][REFUSAL_EXT] = refusals
         note_dropped_tool_calls(record, dropped)
         attach_stream_info(record, stream_info)
         note_not_streamed(record, kwargs)
