@@ -64,12 +64,20 @@ from novafabric.capture.hooks._otel_genai import (
     extract_request_attributes,
     safe_response_size,
 )
-from novafabric.capture.hooks._sdk_streams import CaptureBinding, _StreamState
+from novafabric.capture.hooks._sdk_streams import (
+    CaptureBinding,
+    ResponseNotRead,
+    _StreamState,
+)
 from novafabric.capture.hooks._url_registry import (
     UrlRegistry,
     load_url_registry,
 )
-from novafabric.capture.hooks._wire_body import WireBodySink, mark_stream_failed
+from novafabric.capture.hooks._wire_body import (
+    BODY_NOT_READ,
+    WireBodySink,
+    mark_read_error,
+)
 from novafabric.capture.record_roles import current_sdk_call_id, stamp_wire_record
 
 if TYPE_CHECKING:
@@ -326,7 +334,7 @@ class Urllib3Hook:
         if is_invoke(full_url, system):
             record.setdefault("extensions", {})[RESPONSE_NOT_RECORDED_EXT] = INVOKE_NOT_RECORDED
         if stream_error is not None:
-            mark_stream_failed(record, stream_error)
+            mark_read_error(record, stream_error)
         get_current_writer(self._writer).append_model_call(stamp_wire_record(record))
 
     def _defer_plain_record(
@@ -381,6 +389,10 @@ class Urllib3Hook:
             )
             apply_response(record, surface, None, headers=kept_headers,
                            http_error=http_error_of(status_code, headers, error_body))
+        elif isinstance(read_error, ResponseNotRead):
+            apply_response(record, surface, None, headers=kept_headers,
+                           not_recorded=BODY_NOT_READ)
+            mark_read_error(record, read_error)
         elif sink is None:
             apply_response(record, surface, None, headers=kept_headers,
                            not_recorded="the response body was not read")
@@ -445,7 +457,8 @@ class Urllib3Hook:
                     read_error=error,
                 )
 
-        state = _StreamState(_SinkBox(sink), done, CaptureBinding.capture(self.is_live))
+        state = _StreamState(
+            _SinkBox(sink), done, CaptureBinding.capture(self.is_live), owed=True)
         return _shadow_body_reads(response, feed, state.finish)
 
 
@@ -477,7 +490,7 @@ def _defer_until_read(
     ) -> None:
         write(int((time.monotonic() - start_t) * 1000), error)
 
-    state = _StreamState(WireBodySink(not_recorded="not kept"), done, binding)
+    state = _StreamState(WireBodySink(not_recorded="not kept"), done, binding, owed=True)
     return _shadow_body_reads(response, state.add, state.finish)
 
 
@@ -633,7 +646,8 @@ def _shadow_body_reads(
                               ("stream", stream), ("close", close)):
             if hasattr(cls, name):
                 setattr(response, name, wrapper)
-        weakref.finalize(response, _end)
+        # Not at exit: a response still held then was not read (``end_open_reads``).
+        weakref.finalize(response, _end).atexit = False
     except (AttributeError, TypeError):
         for name in _SHADOWED:
             vars(response).pop(name, None)

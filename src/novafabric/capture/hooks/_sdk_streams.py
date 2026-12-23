@@ -38,19 +38,28 @@ Accumulators (pure, provider-specific):
 
 from __future__ import annotations
 
+import atexit
 import contextvars
+import itertools
 import json
 import logging
+import os
 import time
 import types
-from collections.abc import Callable
+import weakref
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from typing import Any
 
 from novafabric.capture._locks import CaptureLock, run_unblocked
-from novafabric.capture.event_recorder import current_scope
+from novafabric.capture.event_recorder import current_scope, get_current_writer
 from novafabric.capture.hooks._fail_open import MODEL_CALLS_STREAM
-from novafabric.capture.hooks._lifecycle import begin_call
+from novafabric.capture.hooks._lifecycle import (
+    CaptureWriter,
+    LiveCapture,
+    begin_call,
+    live_captures,
+)
 from novafabric.capture.hooks._stream_fragments import (
     STREAM_FRAGMENTS_EXT,
     EventOrder,
@@ -619,10 +628,42 @@ class CaptureBinding:
         self.context.copy().run(fn, *args)
 
 
+class ResponseNotRead(Exception):
+    """Not an error of the call: its capture ended before the read of its body did."""
+
+
+#: Raw-HTTP reads still open, in the order their calls were made: ``(process id, state)``.
+#: Weak, so that a response the workload drops is still collected and recorded then.
+_open_reads: dict[int, tuple[int, weakref.ReferenceType[_StreamState]]] = {}
+_open_ids = itertools.count()
+_exit_registered = False
+
+
+def end_open_reads(closing: Collection[LiveCapture] | None = None) -> None:
+    """Record each raw-HTTP read still open, as not read to its end.
+
+    *closing*: the captures being released, before their capsules close; ``None`` at
+    interpreter exit. A read made in no capture's scope ends with the last of them.
+    """
+    last = closing is not None and all(c in closing for c in live_captures())
+    # A copy: a collection while sorting can drop an entry.
+    for number, (pid, ref) in sorted(_open_reads.copy().items()):
+        state = ref()
+        # A forked child leaves its parent's reads to the parent.
+        if state is None or pid != os.getpid():
+            continue
+        if closing is None or state.belongs_to(closing, unbound=last):
+            _open_reads.pop(number, None)
+            state.finish(complete=False, error=ResponseNotRead())
+
+
 class _StreamState:
     def __init__(
         self, accumulator: Any, on_done: OnStreamDone, binding: CaptureBinding | None = None,
+        *, owed: bool = False,
     ) -> None:
+        """*owed*: a raw-HTTP read, to be recorded even if it never ends
+        (:func:`end_open_reads`)."""
         self._acc = accumulator
         self._on_done = on_done
         self._binding = binding if binding is not None else CaptureBinding.capture()
@@ -637,11 +678,33 @@ class _StreamState:
             self._binding.run(self._note_open)
         except Exception as exc:  # noqa: BLE001 -- capture must never fail the workload
             _log.debug("novafabric: could not note an open stream (%s)", type(exc).__name__)
+        self._number: int | None = None
+        if owed:
+            self._owe()
+
+    def _owe(self) -> None:
+        global _exit_registered
+        number = self._number = next(_open_ids)
+        _open_reads[number] = (
+            os.getpid(), weakref.ref(self, lambda _ref: _open_reads.pop(number, None)))
+        if not _exit_registered:
+            # ``nova capture`` never releases its child's capture. Registered at the
+            # first such read, so it runs before the handlers installed with the hooks.
+            _exit_registered = True
+            atexit.register(end_open_reads)
+
+    def belongs_to(self, captures: Collection[LiveCapture], *, unbound: bool) -> bool:
+        """True when this read's record is owed to one of *captures*; *unbound* answers
+        for a read made in no capture's scope."""
+        writer = self._binding.context.copy().run(get_current_writer, None)
+        return writer.capture in captures if isinstance(writer, CaptureWriter) else unbound
 
     def _note_open(self) -> None:
         self._call_done = begin_call(MODEL_CALLS_STREAM)
 
     def add(self, item: Any) -> None:
+        if self._done:  # recorded already: the workload may still be reading
+            return
         if self._first_ms is None:
             self._first_ms = int((time.monotonic() - self._t0) * 1000)
         self._count += 1
@@ -659,6 +722,8 @@ class _StreamState:
             if self._done:
                 return
             self._done = True
+        if self._number is not None:
+            _open_reads.pop(self._number, None)
         try:
             if not self._binding.is_live():
                 counted = self._call_done()

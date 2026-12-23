@@ -431,6 +431,14 @@ records. See [Model-call record roles](architecture/run-capsule.md#model-call-re
   A call made outside an SDK call whose body is still unread has its model-call record
   written when the workload's read ends instead; its network event is still written at the
   headers. That is how a broken stream is recorded as one (below).
+- **A response still unread when capture ends is `partial`.** A response the workload never
+  read, or read only in part, and neither closed nor dropped, is recorded when its capture
+  ends (or when the `nova capture` child exits): `status: "partial"` (an HTTP error stays
+  `error`), no failure of the stream,
+  `io.novafabric.response_not_recorded` saying the body was not read to its end, and no
+  response body, so replay does not serve it. A response dropped unread is recorded when
+  Python collects it, as one the workload stopped reading. A process that is killed by a
+  signal or leaves through `os._exit` runs no exit handler: these records are lost.
 - **A stream that breaks part-way is a failed call.** When reading a response body raises,
   the record says `status: "error"` with an `error` block naming the exception and
   `io.novafabric.stream_failed: true`, whatever the HTTP status was. This holds for

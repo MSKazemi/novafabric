@@ -44,7 +44,8 @@ from novafabric.capture.hooks._wire_body import (
     WireBodySink,
     content_encoding,
     mark_generic,
-    mark_stream_failed,
+    mark_read_error,
+    read_failure_reason,
     recording_off_reason,
     records_body,
 )
@@ -238,7 +239,7 @@ class RequestsHook:
                          getattr(prepared_request, "body", None))
             apply_wire_response(record, status=status_code, **wire)
         if stream_error is not None:
-            mark_stream_failed(record, stream_error)
+            mark_read_error(record, stream_error)
         get_current_writer(self._writer).append_model_call(stamp_wire_record(record))
 
     def _defer_request_only_record(
@@ -299,15 +300,12 @@ class RequestsHook:
                     wire={
                         "reason": reason, "headers": headers, "sink": folded,
                         "streamed": True, "complete": complete,
-                        "not_recorded": (
-                            f"the response stream failed part-way ({type(error).__name__})"
-                            if error is not None else None
-                        ),
+                        "not_recorded": read_failure_reason(error),
                     },
                     stream_error=error,
                 )
 
-        state = _StreamState(sink, done, CaptureBinding.capture())
+        state = _StreamState(sink, done, CaptureBinding.capture(), owed=True)
         return _shadow_body_reads(
             raw, state.add, state.finish,
             decoding=lambda flag: setattr(sink, "decoded", flag),

@@ -72,7 +72,8 @@ from novafabric.capture.hooks._url_registry import (
 from novafabric.capture.hooks._wire_body import (
     WireBodySink,
     mark_generic,
-    mark_stream_failed,
+    mark_read_error,
+    read_failure_reason,
     recording_off_reason,
     records_body,
 )
@@ -347,7 +348,7 @@ class AiohttpHook:
                 request.not_recorded
             )
         if stream_error is not None:
-            mark_stream_failed(record, stream_error)
+            mark_read_error(record, stream_error)
         get_current_writer(self._writer).append_model_call(stamp_wire_record(record))
 
     def _defer_request_only(
@@ -377,7 +378,7 @@ class AiohttpHook:
 
         tap_response(response, _StreamState(
             WireBodySink(not_recorded=_NOT_RECORDED), done,
-            CaptureBinding.capture(self.is_live)))
+            CaptureBinding.capture(self.is_live), owed=True))
         return True
 
     def _wire_now(
@@ -428,16 +429,14 @@ class AiohttpHook:
                         # ``content-length`` is computed for the served body.
                         "streamed": declared is None or not complete,
                         "complete": complete,
-                        "not_recorded": (
-                            f"the response stream failed part-way ({type(error).__name__})"
-                            if error is not None else None
-                        ),
+                        "not_recorded": read_failure_reason(error),
                     },
                     stream_error=error,
                 )
 
         tap_response(response, _StreamState(
-            WireBodySink(not_recorded=off or why), done, CaptureBinding.capture(self.is_live)))
+            WireBodySink(not_recorded=off or why), done, CaptureBinding.capture(self.is_live),
+            owed=True))
         return None
 
 

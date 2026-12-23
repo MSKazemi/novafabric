@@ -75,16 +75,22 @@ from novafabric.capture.hooks._otel_genai import (
     extract_request_attributes,
     safe_response_size,
 )
-from novafabric.capture.hooks._sdk_streams import CaptureBinding, _StreamState
+from novafabric.capture.hooks._sdk_streams import (
+    CaptureBinding,
+    ResponseNotRead,
+    _StreamState,
+)
 from novafabric.capture.hooks._url_registry import (
     UrlRegistry,
     load_url_registry,
 )
 from novafabric.capture.hooks._wire_body import (
+    BODY_NOT_READ,
     WireBodySink,
     content_encoding,
     mark_generic,
-    mark_stream_failed,
+    mark_read_error,
+    read_failure_reason,
     recording_off_reason,
     records_body,
 )
@@ -295,14 +301,15 @@ class HttpxHook:
                 request_body(body, surface), url=url, gen_ai_system="ollama",
                 operation_name=operation_name(surface),
             ))
+            unread = isinstance(stream_error, ResponseNotRead)
             self._apply_ollama(
-                record, surface, body, status_code, response, error,
-                streamed_result, stream_error, not_recorded,
+                record, surface, body, status_code, response, error, streamed_result,
+                None if unread else stream_error, BODY_NOT_READ if unread else not_recorded,
             )
-        # ``_apply_ollama`` says nothing of the failure when it could not parse the
+        # ``_apply_ollama`` says nothing of a failure when it could not parse the
         # body, which a stream cut inside a line cannot be.
         if stream_error is not None and record["status"] != "error":
-            mark_stream_failed(record, stream_error)
+            mark_read_error(record, stream_error)
         get_current_writer(self._writer).append_model_call(stamp_wire_record(record))
 
     @staticmethod
@@ -399,7 +406,7 @@ class HttpxHook:
                     not_recorded=sink_box[0].not_recorded, body=body,
                 )
 
-        state = _StreamState(acc, done, CaptureBinding.capture(self.is_live))
+        state = _StreamState(acc, done, CaptureBinding.capture(self.is_live), owed=True)
         sink = _OllamaSink(state, acc, encoding)
         sink_box.append(sink)
         response.stream = tee_cls(inner, sink)
@@ -452,7 +459,7 @@ class HttpxHook:
             complete=complete, not_recorded=not_recorded,
         )
         if stream_error is not None:
-            mark_stream_failed(record, stream_error)
+            mark_read_error(record, stream_error)
         get_current_writer(self._writer).append_model_call(stamp_wire_record(record))
 
     def _defer_wire_record(
@@ -497,14 +504,11 @@ class HttpxHook:
                     request, url, status_code, started,
                     int((time.monotonic() - start_t) * 1000), response=response,
                     sink=sink, streamed=True, complete=complete,
-                    not_recorded=(
-                        f"the response stream failed part-way ({type(error).__name__})"
-                        if error is not None else None
-                    ),
+                    not_recorded=read_failure_reason(error),
                     stream_error=error,
                 )
 
-        state = _StreamState(body, done, CaptureBinding.capture(self.is_live))
+        state = _StreamState(body, done, CaptureBinding.capture(self.is_live), owed=True)
         response.stream = tee_cls(inner, _WireTeeSink(state))
         return True
 
