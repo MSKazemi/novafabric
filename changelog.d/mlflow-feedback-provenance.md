@@ -8,3 +8,5 @@ section: Added
   capture level stores payloads. A reviewer role in the assessment metadata is recorded the same way,
   and importing again records a feedback deleted or invalidated in MLflow as a withdrawal, without
   changing earlier lines. See [MLflow](docs/integrations/mlflow.md#importing-human-feedback).
+  A capsule whose `scores.jsonl` carries `reviewer_role`, `external_ref` or `withdrawn` needs this
+  version or newer to read its scores: earlier releases reject the new fields.
