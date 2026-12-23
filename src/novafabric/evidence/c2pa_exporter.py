@@ -47,6 +47,7 @@ from novafabric._capsule_fs import (
     read_required_capsule_member,
     replace_capsule_file,
 )
+from novafabric._lines import split_lines
 from novafabric.capsule._manifest_write import (
     SealedCapsuleError,
     sealed_capsule_protecting,
@@ -123,7 +124,7 @@ def _extract_model_identity(capsule_dir: Path) -> tuple[str, str]:
     )
     if capsule_text is None:
         return model_name, provider
-    for raw in capsule_text.splitlines():
+    for raw in split_lines(capsule_text):
         raw = raw.strip()
         if not raw:
             continue

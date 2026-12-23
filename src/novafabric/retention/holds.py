@@ -60,6 +60,7 @@ from pathlib import Path
 from typing import Any
 
 from novafabric import _paths
+from novafabric._lines import split_lines
 from novafabric._safe_path import atomic_write_bytes
 from novafabric.capture._line_append import append_line
 
@@ -402,7 +403,7 @@ def read_ledger(path: Path, registry: str) -> list[HoldRecord]:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         return [_corrupt(registry, path, f"unreadable: {exc}")]
-    return [_parse_line(line, registry, path) for line in text.splitlines() if line.strip()]
+    return [_parse_line(line, registry, path) for line in split_lines(text) if line.strip()]
 
 
 def _readable_file(path: Path) -> bool:
@@ -577,7 +578,7 @@ def place_hold(
 def _release_in(path: Path, hold_id: str, released_at: str) -> bool:
     """Stamp ``released_at`` on every active copy of *hold_id* in one ledger."""
     with _ledger_lock(path.parent):
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = split_lines(path.read_text(encoding="utf-8"))
         out: list[str] = []
         changed = False
         for line in lines:

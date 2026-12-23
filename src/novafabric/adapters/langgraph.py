@@ -47,6 +47,7 @@ from typing import Any
 import yaml
 
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
+from novafabric._lines import split_lines
 from novafabric._paths import current_dir, recorded_working_directory
 
 # These are imported at module level so tests can patch them via
@@ -201,7 +202,7 @@ def _run_capture(
     )
     tool_call_count = steps.run("tool-calls", lambda: sum(
         1
-        for line in (cap_dir / "tool-calls.jsonl").read_text().splitlines()
+        for line in split_lines((cap_dir / "tool-calls.jsonl").read_text())
         if line.strip()
     ), 0)
     host: dict[str, Any] = steps.run("host", host_info, {})

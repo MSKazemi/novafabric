@@ -18,6 +18,7 @@ import json
 from collections.abc import Iterator
 from typing import Any
 
+from novafabric._lines import split_lines
 from novafabric.capture.hooks._finish_reason import (
     CANONICAL_FINISH_REASONS,
     attach_provider_finish_reasons,
@@ -49,7 +50,7 @@ def _sse_objects(text: str) -> Iterator[dict[str, Any]]:
     """The JSON objects of the ``data:`` fields of an SSE body, in order. An event that
     is not a JSON object (``[DONE]``, a line cut off by an abandoned read) is skipped."""
     data: list[str] = []
-    for line in [*text.splitlines(), ""]:
+    for line in [*split_lines(text), ""]:
         if line.startswith("data:"):
             data.append(line[5:].removeprefix(" "))
         elif not line and data:

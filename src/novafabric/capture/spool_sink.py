@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any, Union
 
 from novafabric._capsule_fs import read_capsule_text_or_none
+from novafabric._lines import split_lines
 from novafabric.capture._locks import CaptureLock
 from novafabric.capture._ulid import new_span_id, new_ulid
 from novafabric.capture.event_recorder import get_current_recorder
@@ -463,7 +464,7 @@ def emit_call_events_from_capsule(
         tool_text = read_capsule_text_or_none(
             capsule_dir, "tool-calls.jsonl", operation="spool re-emission"
         )
-        for line in (tool_text or "").splitlines():
+        for line in split_lines(tool_text or ""):
             line = line.strip()
             if not line:
                 continue

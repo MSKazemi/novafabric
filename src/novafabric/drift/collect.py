@@ -54,6 +54,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_text
+from novafabric._lines import split_lines
 from novafabric.query.cache import scan_capsule_dir_cached
 from novafabric.query.errors import QueryError
 from novafabric.query.executor import resolve_time_window
@@ -397,7 +398,7 @@ def read_trajectory(capsule: Path) -> list[dict[str, Any]]:
     except OSError as exc:
         raise CollectError(f"{path}: unreadable ({type(exc).__name__}: {exc})") from exc
     calls: list[dict[str, Any]] = []
-    for line_no, raw in enumerate(text.splitlines(), start=1):
+    for line_no, raw in enumerate(split_lines(text), start=1):
         line = raw.strip()
         if not line:
             continue

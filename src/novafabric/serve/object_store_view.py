@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from novafabric import _paths
+from novafabric._lines import split_lines
 
 MAX_STORE_FILES = 100_000
 
@@ -96,7 +97,7 @@ def read_manifest_chain(limit: int) -> dict[str, Any]:
         entries: list[dict[str, Any]] = []
         for mf in newest:
             try:
-                line = mf.read_text().strip().splitlines()[-1] if mf.stat().st_size > 0 else ""
+                line = split_lines(mf.read_text().strip())[-1] if mf.stat().st_size > 0 else ""
                 if line:
                     record = json.loads(line)
                     entries.append({

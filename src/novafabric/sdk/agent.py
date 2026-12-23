@@ -17,6 +17,7 @@ from opentelemetry import trace
 
 from novafabric._capsule_fs import read_capsule_member_or_none
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
+from novafabric._lines import split_lines
 from novafabric._paths import abbreviate_home
 from novafabric.capture.event_recorder import entered_scope
 from novafabric.capture.hooks._fail_open import note_capture_failure
@@ -537,4 +538,4 @@ def _host_info() -> dict[str, Any]:
 
 def _count_lines(cap_dir: Path) -> int:
     text = read_capsule_member_or_none(cap_dir / "tool-calls.jsonl", operation="the SDK")
-    return sum(1 for line in (text or "").splitlines() if line.strip())
+    return sum(1 for line in split_lines(text or "") if line.strip())

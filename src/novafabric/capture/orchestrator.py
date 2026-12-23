@@ -22,6 +22,7 @@ from novafabric._capsule_fs import (
     with_capsule_root_pins,
 )
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
+from novafabric._lines import split_lines
 from novafabric._paths import abbreviate_home
 from novafabric.capture._finalise_guard import (
     capsule_to_protect,
@@ -730,7 +731,7 @@ class CaptureOrchestrator:
             capsule_dir, "tool-calls.jsonl", operation="nova capture"
         )
         tool_call_count = sum(
-            1 for line in (tool_calls_text or "").splitlines() if line.strip()
+            1 for line in split_lines(tool_calls_text or "") if line.strip()
         )
         if self._masking_pipeline is not None:
             from novafabric.masking._pipeline import run_or_withhold

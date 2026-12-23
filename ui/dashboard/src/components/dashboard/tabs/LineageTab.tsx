@@ -29,6 +29,7 @@ interface TimeTravelResult {
   records: LineageRecord[];
   label: string;
   supported: boolean;
+  known: boolean;
 }
 
 interface StandardResult {
@@ -80,6 +81,8 @@ function QueryPanel({ onClose, assets, runIds, edgeTypeFilter }: { onClose: () =
           records: r.ancestors,
           label: `${r.ancestors.length} node${r.ancestors.length !== 1 ? 's' : ''} at ${at}`,
           supported: r.supported,
+          // Absent from an older server: assume the ref is known.
+          known: r.known !== false,
         });
       }
     } catch (e) {
@@ -225,7 +228,7 @@ function QueryPanel({ onClose, assets, runIds, edgeTypeFilter }: { onClose: () =
               </div>
               {result.records.length === 0 ? (
                 <div className="text-xs text-[var(--color-text-faint)] italic px-2 py-3 text-center">
-                  No {mode === 'provenance' ? 'ancestors' : mode === 'blast-radius' ? 'descendants' : mode === 'time-travel' ? 'nodes' : 'replays'} found.
+                  {result.mode === 'time-travel' && !result.known ? 'Unknown ref: it is not in the lineage graph.' : <>No {mode === 'provenance' ? 'ancestors' : mode === 'blast-radius' ? 'descendants' : mode === 'time-travel' ? 'nodes' : 'replays'} found.</>}
                 </div>
               ) : (
                 <div className="max-h-48 overflow-y-auto space-y-1 pr-1">

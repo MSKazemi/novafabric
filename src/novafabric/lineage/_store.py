@@ -13,6 +13,7 @@ from novafabric.lineage._types import (
     LineageEdge,
     LineageNode,
     node_from_edge_dict,
+    node_ref_for_asset,
 )
 from novafabric.registry.store import get_connection
 
@@ -243,6 +244,20 @@ class LineageStore:
         definition rather than gaining another copy.
         """
         return self._node_id_for_ref(ref, kind) is not None
+
+    def resolve_ref(self, ref: str, kind: str | None = None) -> str:
+        """The stored ref for *ref*, mapping a bare ``name@version`` to ``local:``.
+
+        Asset nodes are keyed ``<registry>:<name>@<version>``. A ref that does not
+        resolve to a node is returned unchanged.
+        """
+        if self.has_node(ref, kind):
+            return ref
+        if "@" in ref and ":" not in ref and kind in (None, "asset"):
+            candidate = node_ref_for_asset("local", ref)
+            if self.has_node(candidate, kind):
+                return candidate
+        return ref
 
     def _rows_to_dicts(self, rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
         return [dict(r) for r in rows]

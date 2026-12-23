@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from novafabric._capsule_fs import read_capsule_text_or_none, read_required_capsule_member
+from novafabric._lines import split_lines
 
 #: Reverse-DNS extension key naming the record's role.
 RECORD_ROLE_EXT = "io.novafabric.record_role"
@@ -392,7 +393,7 @@ def _read_lines(path: Path, *, required: bool = False) -> list[Any]:
             return out
     if text is None:
         return out
-    for line in text.splitlines():
+    for line in split_lines(text):
         if not line.strip():
             continue
         try:

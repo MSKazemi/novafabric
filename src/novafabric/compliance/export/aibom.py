@@ -45,6 +45,7 @@ from novafabric._capsule_fs import (
     read_capsule_member_or_none,
     read_required_capsule_member,
 )
+from novafabric._lines import split_lines
 from novafabric.capture.record_roles import logical_model_calls
 from novafabric.compliance.export._seal_guard import sealed_export
 from novafabric.cost.pricing_catalog import measured_tokens
@@ -397,7 +398,7 @@ class AIBOMExporter:
         capsule_text = read_required_capsule_member(path, operation="compliance export")
         if capsule_text is None:
             return []
-        lines = capsule_text.splitlines()
+        lines = split_lines(capsule_text)
         for line in lines:
             line = line.strip()
             if not line:

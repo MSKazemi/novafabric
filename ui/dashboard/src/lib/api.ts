@@ -2086,7 +2086,7 @@ export const api = {
 
   // ---------- time-travel lineage (DD-6) ----------
   timeTravelLineage: (ref: string, at: string, depth = 5) =>
-    request<{ ref: string; at: string; depth: number; supported: boolean; ancestors: LineageRecord[] }>(
+    request<{ ref: string; at: string; depth: number; supported: boolean; known?: boolean; ancestors: LineageRecord[] }>(
       `/api/lineage/time-travel/${encodeURIComponent(ref)}`,
       { at, depth },
     ),

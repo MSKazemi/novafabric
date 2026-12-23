@@ -36,6 +36,7 @@ from typing import Any
 import yaml
 
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
+from novafabric._lines import split_lines
 from novafabric._paths import current_dir, recorded_working_directory
 from novafabric.adapters._context import leave as leave  # re-exported for the adapters on this core
 from novafabric.capture.env import capture_environment, host_info
@@ -71,7 +72,7 @@ def resolve_data_dir(data_dir: Path | None) -> Path:
 def _count_lines(path: Path) -> int:
     if not path.exists():
         return 0
-    return sum(1 for line in path.read_text().splitlines() if line.strip())
+    return sum(1 for line in split_lines(path.read_text()) if line.strip())
 
 
 @dataclass

@@ -34,6 +34,7 @@ from novafabric._capsule_fs import (
     read_capsule_text_or_none,
 )
 from novafabric._capsule_incomplete import UnredactedCapsuleError, is_unfinished_capture
+from novafabric._lines import split_lines
 from novafabric.capture.record_roles import as_counted, non_counting_model_call_ids
 
 logger = logging.getLogger(__name__)
@@ -151,7 +152,7 @@ def ingest_capsule_dir(
             non_counting_model_call_ids(capsule_dir / name)
             if name == "model-calls.jsonl" else set()
         )
-        for raw in text.splitlines():
+        for raw in split_lines(text):
             line = raw.strip()
             if not line:
                 continue

@@ -30,6 +30,7 @@ from novafabric._capsule_manifest import (
     CapsuleManifestError,
     read_capsule_manifest,
 )
+from novafabric._lines import split_lines
 from novafabric.agent_graph.errors import (
     AgentGraphError,
     CapsuleNotFoundError,
@@ -64,7 +65,7 @@ def parse_jsonl_text(text: str) -> tuple[list[tuple[int, dict[str, Any]]], int]:
     """
     records: list[tuple[int, dict[str, Any]]] = []
     skipped = 0
-    for lineno, line in enumerate(text.splitlines(), start=1):
+    for lineno, line in enumerate(split_lines(text), start=1):
         stripped = line.strip()
         if not stripped:
             continue

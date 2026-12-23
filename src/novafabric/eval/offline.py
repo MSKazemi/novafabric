@@ -42,6 +42,7 @@ from typing import Any, Callable, Sequence
 from novafabric._capsule_fs import read_required_capsule_text
 from novafabric._capsule_incomplete import is_unfinished_capture, unredacted_capsule_message
 from novafabric._jsonschema_offline import SchemaRefUnresolved, offline_validator
+from novafabric._lines import split_lines
 from novafabric.eval.card import EvalCard, card_digest
 from novafabric.eval.scores import Score, ScoreSource, ScoreValueType
 from novafabric.evidence.merkle import capsule_merkle_root
@@ -96,7 +97,7 @@ def _read_jsonl(capsule_dir: Path, rel: str) -> list[dict[str, Any]]:
     if text is None:
         return []
     records: list[dict[str, Any]] = []
-    for number, line in enumerate(text.splitlines(), start=1):
+    for number, line in enumerate(split_lines(text), start=1):
         line = line.strip()
         if not line:
             continue
