@@ -6997,8 +6997,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "label": "capsule-dir",
         "type": "text",
         "hint": "Positional argument <capsule_dir>.",
-        "positional": true,
-        "required": true
+        "positional": true
       },
       {
         "key": "output",
@@ -7013,6 +7012,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "PEM-encoded ed25519 private key to seal with. If omitted, a local key under $NOVAFABRIC_HOME/keys is created/used.",
         "flag": "--key"
+      },
+      {
+        "key": "show-key-id",
+        "label": "--show-key-id",
+        "type": "toggle",
+        "hint": "Print the id of the signing key and exit; no card is built and no key is created.",
+        "flag": "--show-key-id"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -15964,7 +15970,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "strict",
         "label": "--strict",
         "type": "toggle",
-        "hint": "Also exit 1 when a passing check rests on something no anchor you trust vouches for (capsule directories, local backend): a self-asserted signer (no --ca-bundle), a timestamp whose TSA is not anchored (no --tsa-ca-bundle / tsa_ca_certs), Merkle inclusion shown only by the proof the capsule carries or not checked, or sealer_log=unverifiable-other-version; and exit 1 when the capsule holds a file the seal does not cover. Listed as unanchored_claims. On an export-manifest.json: exit 1 when a member holds anything its seal does not cover.",
+        "hint": "Also exit 1 when a passing check rests on something no anchor you trust vouches for (capsule directories, local backend): a self-asserted signer (no --ca-bundle), a timestamp whose TSA is not anchored (no --tsa-ca-bundle / tsa_ca_certs), Merkle inclusion shown only by the proof the capsule carries or not checked, or sealer_log=unverifiable-other-version; and exit 1 when the capsule holds a file the seal does not cover. Listed as unanchored_claims. On an export-manifest.json: exit 1 when a member holds anything its seal does not cover, or carries capture_incomplete or capture_tampered.",
         "flag": "--strict"
       },
       {
@@ -15999,6 +16005,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "hint": "PEM-encoded Ed25519 public (or private) key.",
         "flag": "--key",
         "required": true
+      },
+      {
+        "key": "expected-key-id",
+        "label": "--expected-key-id",
+        "type": "text",
+        "hint": "Fail unless --key has this id (sha256:<64 hex>), obtained from the signer separately from the envelope and the key.",
+        "flag": "--expected-key-id"
       }
     ],
     "docsPath": "/docs/cli-reference/",

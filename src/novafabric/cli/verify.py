@@ -192,7 +192,8 @@ def verify_cmd(
                 "sealer_log=unverifiable-other-version; and exit 1 when the capsule "
                 "holds a file the seal does not cover. Listed as unanchored_claims. "
                 "On an export-manifest.json: exit 1 when a member holds anything "
-                "its seal does not cover."
+                "its seal does not cover, or carries capture_incomplete or "
+                "capture_tampered."
             ),
         ),
     ] = False,
