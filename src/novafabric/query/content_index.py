@@ -828,7 +828,7 @@ def _run_filters(
         where.append("r.created_at >= ?")
         params.append(lower_bound(since))
     if until:
-        where.append("r.created_at <= ?")
+        where.append("r.created_at > '' AND r.created_at <= ?")
         params.append(upper_bound(until))
     if status and status != "all":
         where.append("r.status = ?")

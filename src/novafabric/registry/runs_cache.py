@@ -397,7 +397,8 @@ def query_runs(
         where_parts.append("created_at >= ?")
         params.append(lower_bound(since))
     if until:
-        where_parts.append("created_at <= ?")
+        # An empty date is no date: NULL already fails the comparison.
+        where_parts.append("created_at > '' AND created_at <= ?")
         params.append(upper_bound(until))
     if status and status != "all":
         where_parts.append("status = ?")
@@ -462,6 +463,7 @@ def _window_where(
         params.append(lower_bound(since))
     if until:
         last = upper_bound(until)
+        where.append("created_at > ''")
         where.append("substr(created_at, 1, 10) <= ?")
         params.append(last[:10])
         if "T" in last:

@@ -156,7 +156,7 @@ view is in the URL, so a pasted link reproduces exactly what you were looking at
 | `q` | free-text search on run id / command | `q=agent.py` |
 | `status` | status chip | `status=error` |
 | `sort` | list order | `sort=longest` |
-| `since` / `until` | date window (`YYYY-MM-DD`, `until` inclusive) | `since=2026-09-01` |
+| `since` / `until` | date window (`YYYY-MM-DD`, `until` inclusive); a run with no date is outside any window | `since=2026-09-01` |
 | `f` | filter-bar text (below) | `f=status:error%20-model:gpt-4o` |
 | `scope` | ADR-0233 scope for `f`: `node` · `root` · `tree` | `scope=tree` |
 | `run` | the selected run — opens the inspector even if the run is not in the loaded page | `run=01J…` |
