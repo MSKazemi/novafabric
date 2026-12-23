@@ -59,6 +59,7 @@ MAX_ERRORS = 50
 MAX_SCHEMA_BYTES = 1_048_576  # 1 MiB per referenced schema file
 _MAX_MESSAGE_CHARS = 500
 _UNRESOLVED_KEYWORD = "schema-unresolved"
+_ABORTED_PREFIX = "validation aborted"
 
 
 def _now() -> str:
@@ -269,7 +270,7 @@ def _check_target(
     except SchemaCheckNotRun as exc:
         reply = {"aborted": f": {exc}"}
     if "aborted" in reply:
-        errors.append(_unresolved(target, f"validation aborted {reply['aborted']}"))
+        errors.append(_unresolved(target, f"{_ABORTED_PREFIX} {reply['aborted']}"))
         if not_checked is not None:
             not_checked.append(ref)
         return None
@@ -483,6 +484,40 @@ def validate_capsule_tool_calls(capsule_dir: Path) -> CapsuleToolSchemaReport:
     return report
 
 
+def _keep_unfinished(verdict: dict[str, Any], stored: Any) -> bool | None:
+    """Carry over the *stored* verdict of each target whose recheck did not finish.
+
+    Returns None when none had to be kept, else whether *verdict* still holds
+    something the recheck established.
+    """
+    if not isinstance(stored, dict):
+        return None
+    old_errors = stored.get("errors")
+    kept = [
+        target for target in ("arguments", "result")
+        if isinstance(stored.get(f"{target}_valid"), bool)
+        and any(
+            e.get("target") == target
+            and str(e.get("message")).startswith(_ABORTED_PREFIX)
+            for e in verdict["errors"]
+        )
+    ]
+    if not kept:
+        return None
+    rechecked = any(
+        verdict[f"{target}_valid"] is not None for target in ("arguments", "result")
+    )
+    for target in kept:
+        verdict[f"{target}_valid"] = stored[f"{target}_valid"]
+    verdict["errors"] = [e for e in verdict["errors"] if e.get("target") not in kept] + [
+        e for e in (old_errors if isinstance(old_errors, list) else [])
+        if isinstance(e, dict) and e.get("target") in kept
+    ]
+    # The block claims to be no newer than its oldest verdict.
+    verdict["checked_at"] = stored.get("checked_at", verdict["checked_at"])
+    return rechecked
+
+
 def write_back_verdicts(capsule_dir: Path) -> int:
     """Persist computed verdicts into tool-calls.jsonl (``--write`` backfill).
 
@@ -492,7 +527,8 @@ def write_back_verdicts(capsule_dir: Path) -> int:
     annotated (review capture-runners-17: the backfill used to rewrite the file
     from the parsed records alone, deleting every line it could not parse).
     Returns the number of records annotated (existing verdicts are recomputed
-    and replaced).
+    and replaced). A recheck that does not finish keeps the stored verdict of
+    that target; a record with nothing newly established is not rewritten.
 
     Raises:
         SealedCapsuleError: the capsule is NovaSeal-sealed; its tool calls are
@@ -529,6 +565,9 @@ def write_back_verdicts(capsule_dir: Path) -> int:
             lines.append(line)
             continue
         assert isinstance(record, dict)  # a verdict is computed only for an object
+        if _keep_unfinished(verdict, record.get("schema_validation")) is False:
+            lines.append(line)
+            continue
         record["schema_validation"] = verdict
         annotated += 1
         lines.append(json.dumps(record, separators=(",", ":")))

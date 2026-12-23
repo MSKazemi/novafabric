@@ -228,6 +228,8 @@ if TYPE_CHECKING:
     from novafabric.compliance.audit.models import AuditReport
     from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
     from novafabric.diff._engine import ReadLimits
+    from novafabric.replay._engine import ReplayEngine
+    from novafabric.replay._result import ReplayResult
     from novafabric.serve.evidence_verify import BundleVerdictCache
     from novafabric.trust.novaseal.sigstore_signer import SigstoreVerificationResult
 
@@ -1619,6 +1621,20 @@ def create_app(
     rocrate_exports = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-rocrate")
     # Validations apart from the run reads, which a long one would stall.
     validations = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-validate")
+    # A replay re-checks stored schemas for up to a minute: off the event loop,
+    # and one at a time, as it was while it ran on the loop.
+    replays = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-replay")
+
+    async def _run_replay(engine: ReplayEngine) -> ReplayResult:
+        from novafabric.replay._replayability import entry_files_unread  # noqa: PLC0415
+
+        def run() -> ReplayResult:
+            with entry_files_unread():
+                return engine.run()
+
+        return await asyncio.get_running_loop().run_in_executor(
+            replays, copy_context().run, run
+        )
 
     async def _hold_to_run_limits(cdir: Path, request: Request) -> None:
         """413 for a run too large for a route that loads it whole (ADR-0339).
@@ -5554,7 +5570,6 @@ def create_app(
         try:
             from novafabric.replay._engine import ReplayEngine
             from novafabric.replay._flags import ReplayFlags
-            from novafabric.replay._replayability import entry_files_unread
         except ImportError as e:
             raise HTTPException(
                 status_code=501,
@@ -5566,8 +5581,7 @@ def create_app(
             capsule_dir=cdir, flags=flags, base_dir=cdir.parent, evaluate_regex_schemas=False
         )
         try:
-            with entry_files_unread():
-                result = engine.run()
+            result = await _run_replay(engine)
         except Exception as e:  # noqa: BLE001
             audit.append(
                 action="forensic_replay",
@@ -5611,7 +5625,6 @@ def create_app(
         try:
             from novafabric.replay._engine import ReplayEngine
             from novafabric.replay._flags import ReplayFlags
-            from novafabric.replay._replayability import entry_files_unread
         except ImportError as e:
             raise HTTPException(
                 status_code=501,
@@ -5623,8 +5636,7 @@ def create_app(
             capsule_dir=cdir, flags=flags, base_dir=cdir.parent, evaluate_regex_schemas=False
         )
         try:
-            with entry_files_unread():
-                result = engine.run()
+            result = await _run_replay(engine)
         except Exception as e:  # noqa: BLE001
             audit.append(
                 action="dry_run_replay",
@@ -5679,7 +5691,6 @@ def create_app(
         try:
             from novafabric.replay._engine import ReplayEngine
             from novafabric.replay._flags import ReplayFlags
-            from novafabric.replay._replayability import entry_files_unread
         except ImportError as e:
             raise HTTPException(
                 status_code=501,
@@ -5691,8 +5702,7 @@ def create_app(
             capsule_dir=cdir, flags=flags, base_dir=cdir.parent, evaluate_regex_schemas=False
         )
         try:
-            with entry_files_unread():
-                result = engine.run()
+            result = await _run_replay(engine)
         except Exception as e:  # noqa: BLE001
             audit.append(
                 action="semantic_replay",
@@ -5739,7 +5749,6 @@ def create_app(
         try:
             from novafabric.replay._engine import ReplayEngine
             from novafabric.replay._flags import ReplayFlags
-            from novafabric.replay._replayability import entry_files_unread
         except ImportError as e:
             raise HTTPException(
                 status_code=501,
@@ -5751,8 +5760,7 @@ def create_app(
             capsule_dir=cdir, flags=flags, base_dir=cdir.parent, evaluate_regex_schemas=False
         )
         try:
-            with entry_files_unread():
-                result = engine.run()
+            result = await _run_replay(engine)
         except Exception as e:  # noqa: BLE001
             audit.append(
                 action="exact_replay",
