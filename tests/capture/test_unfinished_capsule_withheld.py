@@ -29,7 +29,11 @@ MASKER = "novafabric.masking.examples:EmailMasker"
 CONFIG = f"masking:\n  enabled: true\n  maskers:\n    - id: {MASKER}\n"
 NOVA = [sys.executable, "-m", "novafabric.cli.main"]
 TIMEOUT_S = 120
-_PROOF_SCHEMA = Path(__file__).resolve().parents[2] / "schemas" / "secret-redaction.schema.json"
+#: The schema in force, which an installed CLI validates against (ADR-0223).
+_PROOF_SCHEMA = (
+    Path(__file__).resolve().parents[2]
+    / "src" / "novafabric" / "schemas" / "secret-redaction.schema.json"
+)
 #: ``--pii-subject`` refuses to start without one.
 _ENV = {"NOVA_PII_PEPPER": "test-" + "pepper"}
 _FLAGS = {
@@ -134,10 +138,8 @@ def _assert_withheld(capsule: Path, *, finished: bool = False) -> None:
     proof = json.loads((capsule / "redaction-proof.json").read_text())
     dropped = {e["target_ref"] for e in proof["masker_errors"] if e["action_taken"] == "drop"}
     assert {"tool-calls.jsonl", "outputs/stdout.txt"} <= dropped
-    # The scanner's proofs carry 0.1.0, which the published schema's pattern does not
-    # accept; every other member must validate.
     schema = json.loads(_PROOF_SCHEMA.read_text())
-    assert list(Draft202012Validator(schema).iter_errors({**proof, "schema_version": "1.0.0"})) == []
+    assert list(Draft202012Validator(schema).iter_errors(proof)) == []
     if not finished:
         assert (capsule / "recovered.json").is_file()
         assert not (capsule / "capsule.yaml").exists()  # still reads as incomplete
