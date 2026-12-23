@@ -211,6 +211,7 @@ def prompt_register_cmd(
     """
     from novafabric.registry.composition import CompositionError
     from novafabric.registry.prompts import (
+        PromptIntegrityError,
         PromptRegistrationError,
         frozen_ref,
         register_prompt_version,
@@ -235,7 +236,11 @@ def prompt_register_cmd(
     # the ADR-0115 register-time gate (cycle / depth / unknown ref).
     # DuplicateAssetError covers VersionReuseError (a production version number).
     except (
-        ValueError, PromptRegistrationError, CompositionError, DuplicateAssetError
+        ValueError,
+        PromptRegistrationError,
+        PromptIntegrityError,
+        CompositionError,
+        DuplicateAssetError,
     ) as exc:
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from None

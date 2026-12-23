@@ -9295,6 +9295,9 @@ Options:
 Fetch one version (latest when `@<version>` is omitted), frozen to version + content hash. The
 printed `ref:` line is the exact `prompt:<id>@<version>+sha256:<hex>` form a Run Capsule
 records. `--json` prints the raw record.
+The content hash is recomputed first: if the stored content no longer matches it, the command
+exits `1`. So do `prompt diff`, `prompt compose`, re-registering the same content and reference
+resolution (works today). `prompt list` and `history` print the recorded hash without recomputing it.
 
 ### nova prompt list [\<prompt_id\>] [--status STATUS]
 
@@ -9446,6 +9449,9 @@ Resolve a label to its current target version + content hash.
 nova label get prompt:triage production      # → production → 4  (1a77…)
 nova label get prompt:triage latest --json
 ```
+
+If the version the label points at has been unregistered, `get` exits `1` and the reference does
+not resolve until the label is moved (works today). `list` and `history` still show the pointer.
 
 ### nova label list \<asset\> [--json]
 
