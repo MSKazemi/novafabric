@@ -572,7 +572,7 @@ it applies:
 | Route | With an invalid seal |
 |---|---|
 | `GET /api/reports/run-history` | `seal_invalid: true` on the run's row; `seal_invalid_count` counts the rows of that page. The CSV always has a `seal_invalid` column |
-| `GET /api/reports/capsule-compare` | a `seal_invalid` row (`true`, `false`, or empty for a run that was not found) and `seal_invalid_count` |
+| `GET /api/reports/capsule-compare` | a `seal_invalid` row (`true` or `false`; a run that is not found is a `404`) and `seal_invalid_count` |
 | `GET /api/reports/executive-summary` | the runs stay in the totals; `seal_invalid_count` in the answer and a `seal_invalid_runs` column |
 | `GET /api/reports/cost-burn`, `GET /api/reports/throughput` | the runs stay in the totals; `seal_invalid_count` in the answer and a `seal_invalid_runs` column that says which agent or window holds them |
 | `GET /api/analytics/summary` | the runs stay in the totals; `seal_invalid_count` |
@@ -964,7 +964,7 @@ always reported as a gap, never fabricated. Each source is capped
 | `GET` | `/api/lineage/provenance/{ref:path}` | lineage provenance |
 | `GET` | `/api/lineage/replay-chain/{run_id}` | lineage replay chain |
 | `GET` | `/api/lineage/time-travel/{ref:path}` | lineage time travel |
-| `GET` | `/api/lineage/{run_id}/emit-openlineage` | Return OpenLineage events for a capsule as JSON (nova lineage emit-openlineage). |
+| `GET` | `/api/lineage/{run_id}/emit-openlineage` | Return OpenLineage events for a capsule as JSON (nova lineage emit-openlineage). A capsule that cannot be exported answers `ok: false` with the reason in `error`. |
 
 ## Evidence & audit  (9)
 

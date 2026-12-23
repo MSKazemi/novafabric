@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 import typer
+import yaml
 from rich.console import Console
 from rich.markup import escape
 
@@ -20,6 +21,7 @@ from novafabric._capsule_fs import (
     read_required_capsule_member,
     replace_capsule_file,
 )
+from novafabric._safe_path import atomic_write_bytes
 from novafabric.capsule._manifest_write import FORCE_UNSEAL_FLAG, is_sealed
 from novafabric.capsule._unseal import (
     PartlyUnsealedError,
@@ -220,7 +222,8 @@ def _try_seal_proof_report(report_path: Path, proof_bytes: bytes) -> None:
         from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
 
         check_export_target(seal_path)
-        seal_path.write_bytes(dsse_bytes)
+        # Evidence: replaced in one step, never left half written.
+        atomic_write_bytes(seal_path, dsse_bytes, mode=None)
         console.print(f"[green]✓[/green] Proof report sealed: {seal_path}")
     except Exception as exc:
         console.print(
@@ -353,9 +356,15 @@ def _parse_overrides(items: list[str]) -> dict[str, str]:
 
 def _run_id_for_capsule(capsule_dir: Path) -> str:
     # Present but unusable (a link, FIFO, directory): CapsuleRequiredFileError.
-    manifest = _bounded_yaml.safe_load(
-        read_required_capsule_member(capsule_dir / "capsule.yaml", operation="nova redact") or ""
-    )
+    try:
+        manifest = _bounded_yaml.safe_load(
+            read_required_capsule_member(capsule_dir / "capsule.yaml", operation="nova redact")
+            or ""
+        )
+    except (yaml.YAMLError, UnicodeDecodeError) as exc:
+        raise typer.BadParameter(
+            f"capsule.yaml in {capsule_dir} cannot be read as YAML"
+        ) from exc
     run_id = manifest.get("run_id") if isinstance(manifest, dict) else None
     if not isinstance(run_id, str):
         raise typer.BadParameter(

@@ -14,6 +14,9 @@ Related documents:
 
 ---
 
+An unknown key in `novaseal.yaml` is a configuration error that names the key and the closest
+valid one. Capture still runs; the capsule is left unsealed with that message.
+
 ## Table of contents
 
 1. [Configuration file — `novaseal.yaml`](#1-configuration-file--novasealyaml)

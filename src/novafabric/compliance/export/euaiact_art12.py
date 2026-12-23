@@ -49,6 +49,8 @@ from pydantic import BaseModel, Field
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import is_capsule_regular_file, read_required_capsule_member
+from novafabric.compliance._retention import longest_span_days
+from novafabric.compliance.audit.engine import _has_record
 
 from ._seal_guard import (
     CapsuleSealInvalidError,
@@ -64,10 +66,10 @@ from .models import (
 )
 from .provenance import EvidenceSource, EvidenceSourceRef, build_capsule_ref, mark
 
-#: Art. 19(1) / Art. 26(6) set a log-retention floor of "at least six months". Six
-#: calendar months are 181 to 184 days; 183 days (6 x 30.44, rounded) is the line
-#: below which a declared retention is reported as short of the floor.
-LOG_RETENTION_FLOOR_DAYS: int = 183
+#: Art. 19(1) / Art. 26(6) set a log-retention floor of "at least six months". A
+#: declared number of days meets it for every record only when it covers the longest
+#: six calendar months; below that it is reported as short of the floor.
+LOG_RETENTION_FLOOR_DAYS: int = longest_span_days(6)
 
 #: A free-text operator reference is shown in a row's reason on one line, at most
 #: this many characters.
@@ -259,15 +261,15 @@ def _purpose_entry(
     if has_events and capsule_ref is not None:
         return _entry(
             field_name,
-            "capsule carries event stream files (model/tool calls, trace), which may be "
-            f"empty, that can serve {purpose}; which events are relevant is set by the "
-            "provider's risk management and is not checked here",
+            f"capsule carries recorded events (model/tool calls, trace) that can serve "
+            f"{purpose}; which events are relevant is set by the provider's risk "
+            "management and is not checked here",
             complete=False, partial=True,
             source=EvidenceSource.capsule_verified, ref=capsule_ref,
         )
     return _entry(
         field_name,
-        f"no automatically-recorded event streams found to serve {purpose}{not_read}",
+        f"no automatically-recorded events found to serve {purpose}{not_read}",
         complete=False, source=EvidenceSource.unverifiable,
     )
 
@@ -375,10 +377,10 @@ def _render_art12(
         ref = manifest.get(key)
         return ref if isinstance(ref, str) else ""
 
-    def _ref_names_a_stream(key: str) -> bool:
-        # Capture writes trace_ref / model_calls_ref whether or not the stream was
-        # written, so the key alone is not evidence: the file it names must be there.
-        return bool(_ref(key)) and _has_stream(_ref(key))
+    def _recorded(*names: str) -> bool:
+        # Capture creates its streams empty for every run, so a file is evidence
+        # only when it holds a record, as for the audit engine.
+        return any(n and _has_stream(n) and _has_record(view, n) for n in names)
 
     def _not_read(*names: str) -> str:
         """The note for a row one of whose files is in the capsule but not in *view*."""
@@ -401,20 +403,19 @@ def _render_art12(
     # Automatic event recording — the capsule's event streams are the record. The row
     # is about the system's lifetime; one run's capsule shows that events were
     # recorded in that run, so the row is at most partial.
-    has_events = _has_stream("model-calls.jsonl", "tool-calls.jsonl", "trace.jsonl")
+    has_events = _recorded("model-calls.jsonl", "tool-calls.jsonl", "trace.jsonl")
     if has_events and capsule_ref is not None:
         entries.append(_entry(
             "automatic_event_recording",
-            "capsule carries event stream files (model/tool calls, trace) from this one run, "
-            "which may be empty; one run does not show that the system records events over "
-            "its lifetime",
+            "capsule carries recorded events (model/tool calls, trace) from this one run; "
+            "one run does not show that the system records events over its lifetime",
             complete=False, partial=True,
             source=EvidenceSource.capsule_verified, ref=capsule_ref,
         ))
     else:
         entries.append(_entry(
             "automatic_event_recording",
-            f"no automatically-recorded event streams found in the capsule{events_not_read}",
+            f"no automatically-recorded events found in the capsule{events_not_read}",
             complete=False, source=EvidenceSource.unverifiable,
         ))
 
@@ -430,7 +431,7 @@ def _render_art12(
     ))
 
     # Traceability — a trace stream / trace_ref.
-    has_trace = _has_stream("trace.jsonl") or _ref_names_a_stream("trace_ref")
+    has_trace = _recorded("trace.jsonl", _ref("trace_ref"))
     entries.append(_entry(
         "traceability",
         "capsule carries an execution trace enabling traceability"
@@ -442,11 +443,10 @@ def _render_art12(
     ))
 
     # Input/output records — NovaFabric evidence, not a stand-alone Act duty.
-    has_io = _has_stream("model-calls.jsonl") or _ref_names_a_stream("model_calls_ref")
+    has_io = _recorded("model-calls.jsonl", _ref("model_calls_ref"))
     entries.append(_entry(
         "input_output_records",
-        "capsule carries a model-call stream file; it may be empty and its content is not "
-        "checked here"
+        "capsule carries recorded model calls; their content is not checked here"
         if has_io else f"no input/output records found{io_not_read}",
         complete=has_io,
         source=_cv_or_unv(has_io, capsule_ref),
@@ -487,7 +487,7 @@ def _render_art12(
         entries.append(_entry(
             "retention",
             f"operator-declared log retention of {retention_days} days is below the "
-            f"six months (about {LOG_RETENTION_FLOOR_DAYS} days) that Art. 19(1) / "
+            f"six months (up to {LOG_RETENTION_FLOOR_DAYS} days) that Art. 19(1) / "
             "Art. 26(6) set, unless other Union or national law provides otherwise",
             complete=False, partial=True, source=EvidenceSource.operator_asserted,
         ))
@@ -567,7 +567,7 @@ def _render_art12(
     else:
         entries.append(_entry(
             "authority_log_access",
-            "no automatically-recorded event streams found that could be given to an "
+            "no automatically-recorded events found that could be given to an "
             f"authority{events_not_read}",
             complete=False, source=EvidenceSource.unverifiable,
         ))
@@ -583,7 +583,7 @@ def _render_art12(
         if has_io and capsule_ref is not None:
             entries.append(_entry(
                 "rbi_matched_input_data",
-                "capsule carries a model-call stream file, but does not mark which inputs led "
+                "capsule carries recorded model calls, but does not mark which inputs led "
                 "to a match",
                 complete=False, partial=True,
                 source=EvidenceSource.capsule_verified, ref=capsule_ref,

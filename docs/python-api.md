@@ -135,6 +135,15 @@ wrote every call into `capsule_dir` itself, so a second call overwrote
   raises, or is closed (closing early is not a failure). Calls the consumer makes
   between two `yield`s are recorded too. Releases up to v0.110.0 finalised the
   capsule before the generator body ran.
+- A plain function that *returns* a coroutine (an `async def` under a decorator
+  that does not mark itself as async, or an object with an async `__call__`)
+  works today too: the capture stays open until you await the result, and
+  records how it ended. A coroutine that is never awaited leaves its capture
+  open. A returned generator is not followed this way; put `@agent` directly on
+  the generator function.
+- The OpenTelemetry span of a generator agent is current only while the
+  generator's own code runs, so your spans between two `yield`s are not
+  parented under it.
 - **Fail-open:** capture never replaces your result or exception. If the capsule
   store is unwritable, the call runs uncaptured (logged as
   `sdk_capsule_not_started`). If a teardown step fails (for example, ENOSPC

@@ -30,6 +30,9 @@ class DiffReport:
     #: calls are paired there, and so the counts, may differ from an exact
     #: alignment (``diff._align.MAX_MATCH_WORK``). Empty when exact.
     approximate_alignment: list[str] = field(default_factory=list)
+    #: Sides (``a``/``b``) whose capture stopped before it finished
+    #: (``novafabric._capsule_incomplete``): records may be missing from them.
+    incomplete_captures: list[str] = field(default_factory=list)
 
     @property
     def changed_count(self) -> int:
@@ -104,15 +107,18 @@ class DiffReport:
           skipped line can be the very record that pairs with an "added" or
           "removed" entry on the other side (Amendment 1);
         * nothing is listed, and either the alignment is approximate
-          (:attr:`approximate_without_changes`) or some paired content could not
-          be compared, so "no change found" does not mean "no change".
+          (:attr:`approximate_without_changes`), a capture did not finish, or
+          some paired content could not be compared, so "no change found" does
+          not mean "no change".
 
         With a change listed and no line skipped, the verdict "the runs differ"
         stands.
         """
         if self.malformed_line_count or self.approximate_without_changes:
             return False
-        return self.has_changes or not self.content_not_comparable_count
+        return self.has_changes or not (
+            self.content_not_comparable_count or self.incomplete_captures
+        )
 
     def as_dict(self) -> dict[str, Any]:
         document: dict[str, Any] = {
@@ -168,6 +174,8 @@ class DiffReport:
         # so an absent key means the alignment is exact.
         if self.approximate_alignment:
             document["approximate_alignment"] = list(self.approximate_alignment)
+        if self.incomplete_captures:
+            document["incomplete_captures"] = list(self.incomplete_captures)
         return document
 
     def write(self, output_path: Path) -> None:

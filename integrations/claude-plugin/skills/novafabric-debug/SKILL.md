@@ -41,6 +41,7 @@ in the `tool-calls.jsonl` of an unsealed capsule, which changes the evidence.
    | `bundle_not_found` | no `.zip` of that name in scope (from `verify_bundle`) | check the file name with the user |
    | `ambiguous_bundle` | two scope directories hold that bundle name | pass `root` |
    | `bundle_unreadable` | the file or the trust list cannot be used | tell the user; do not unpack it |
+   | `scope_unreadable` | a scope directory cannot be read (from `list_capsules`) | tell the user; do not report that there are no capsules |
    | `outside_scope` | the name resolves outside the scope directories (a symbolic link, or a path) | tell the user; do not follow it |
    | `invalid_argument` | an argument has the wrong type, form or range | fix the call; pass the name exactly as listed |
    | `response_too_large` | the result exceeded the server's size limit | ask the user; do not work around it by reading files |

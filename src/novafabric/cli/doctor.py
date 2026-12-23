@@ -158,7 +158,8 @@ def doctor_cmd(
             "--advisory-snapshot",
             help=(
                 "Advisory snapshot for --check-cves, written on a connected machine "
-                "by scripts/build_advisory_snapshot.py."
+                "by scripts/build_advisory_snapshot.py (in a source checkout, not in "
+                "the installed package)."
             ),
             envvar="NOVAFABRIC_ADVISORY_SNAPSHOT",
             show_default=False,
@@ -382,7 +383,9 @@ def _print_cve_report(snapshot_path: Optional[Path]) -> bool:
         console.print(
             "[red]FAIL[/red] --check-cves needs an advisory snapshot: pass "
             "--advisory-snapshot FILE or set NOVAFABRIC_ADVISORY_SNAPSHOT. "
-            "scripts/build_advisory_snapshot.py writes one on a connected machine. "
+            "Nothing was checked. The script that writes one, "
+            "scripts/build_advisory_snapshot.py, is not in the installed package: run it "
+            "from a source checkout on a connected machine. "
             "nova doctor never goes online: nothing is fetched.",
             soft_wrap=True,
         )

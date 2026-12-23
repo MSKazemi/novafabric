@@ -21,7 +21,7 @@ export const RUNS_VIEW_PARAMS = [
 
 export type FilterScope = 'node' | 'root' | 'tree';
 
-export const STATUS_FILTERS: readonly StatusFilter[] = ['all', 'running', 'success', 'failure', 'error'];
+export const STATUS_FILTERS: readonly StatusFilter[] = ['all', 'running', 'success', 'failure', 'error', 'aborted'];
 export const RUN_SORTS: readonly RunSort[] = ['newest', 'oldest', 'longest', 'shortest'];
 export const FILTER_SCOPES: readonly FilterScope[] = ['node', 'root', 'tree'];
 

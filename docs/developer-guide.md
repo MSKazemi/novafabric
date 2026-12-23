@@ -2418,7 +2418,8 @@ Failure semantics (the contract your masker lives under):
   `masker_errors[]`. The raw value is never written.
 - **Fail-safe for the workload.** A masker failure never crashes or blocks the captured
   command; capture continues. If the masking step itself fails, the files it was to mask
-  are withheld, never stored unmasked. A masker that cannot be *loaded*, however, aborts capture
+  are withheld, never stored unmasked. A capture whose writing fails before the masking step,
+  and `nova doctor --recover`, apply only the built-in secret rules. A masker that cannot be *loaded*, however, aborts capture
   before the workload starts — expected masking is never silently skipped. The error
   names the cause: "not found" only when the configured module itself does not exist;
   a module that exists but fails to import (a missing dependency, a syntax error) is

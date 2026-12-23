@@ -43,7 +43,7 @@ import os
 import re
 import sys
 from collections.abc import Callable
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timezone
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -57,6 +57,7 @@ from novafabric._capsule_fs import (
     open_capsule_member_or_none,
     read_required_capsule_member,
 )
+from novafabric.compliance._retention import retention_ends
 from novafabric.compliance.export._seal_guard import ReportSeal, report_view
 from novafabric.diff._engine import ComparisonTooLargeError, ReadLimits, _ReadBudget
 
@@ -493,5 +494,4 @@ def is_within_retention(capsule_created_at: datetime, retention_months: int) -> 
 
     Used by ``nova pii erase`` to gate GDPR erasure requests under Art.17(3)(b).
     """
-    floor_dt = datetime.now(tz=timezone.utc) - timedelta(days=retention_months * 30)
-    return capsule_created_at >= floor_dt
+    return datetime.now(tz=timezone.utc) < retention_ends(capsule_created_at, retention_months)

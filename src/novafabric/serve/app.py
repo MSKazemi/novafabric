@@ -63,6 +63,7 @@ from novafabric._capsule_fs import (
 )
 from novafabric._safe_path import is_safe_path_segment
 from novafabric._sqlite_util import read_database
+from novafabric._time_bounds import lower_bound, upper_bound
 from novafabric.capsule._manifest_write import (
     SEALED_DIRECTORY_REFUSAL,
     SealedCapsuleError,
@@ -2681,9 +2682,11 @@ def create_app(
         def _disk_scan() -> dict[str, Any]:
             summaries, cut = list_run_summaries_bounded(capsule_dir)
             if since:
-                summaries = [s for s in summaries if (s.get("created_at") or "") >= since]
+                since_text = lower_bound(since)
+                summaries = [s for s in summaries if (s.get("created_at") or "") >= since_text]
             if until:
-                summaries = [s for s in summaries if (s.get("created_at") or "") <= until]
+                until_text = upper_bound(until)
+                summaries = [s for s in summaries if (s.get("created_at") or "") <= until_text]
             if status and status != "all":
                 summaries = [s for s in summaries if s.get("status") == status]
             if q:
@@ -4232,8 +4235,12 @@ def create_app(
         # A read answer that sends nothing, so it says so beside the events.
         seal = await asyncio.to_thread(broken_seal, cdir)
         try:
-            from novafabric.lineage._openlineage import build_events_from_capsule  # noqa: PLC0415
+            from novafabric.lineage._openlineage import (  # noqa: PLC0415
+                build_events_from_capsule,
+                unexportable_reason,
+            )
             events = build_events_from_capsule(cdir)
+            reason = None if events else unexportable_reason(cdir)
         except Exception as exc:  # noqa: BLE001
             return {
                 "ok": False,
@@ -4241,6 +4248,15 @@ def create_app(
                 "event_count": 0,
                 "events": [],
                 "error": client_error_text(exc, where="building OpenLineage events"),
+                **seal.fields(),
+            }
+        if reason is not None:
+            return {
+                "ok": False,
+                "run_id": run_id,
+                "event_count": 0,
+                "events": [],
+                "error": reason,
                 **seal.fields(),
             }
         return {
@@ -4281,7 +4297,8 @@ def create_app(
         request: ``capsule_id`` is the first written capsule's, ``sealed`` is true
         only if every capsule is sealed. A capsule that could not be written is an
         entry with a null ``capsule_id`` and ``write_error``: a response never names
-        a capsule that was not written. The request is a 500 if none was written.
+        a capsule that was not written. Its spans are counted in
+        ``partialSuccess.rejectedSpans``. The request is a 500 if none was written.
 
         By default, OTLP ingest keeps span structure and keyed digests and
         withholds message content (``content: "digest"``; the withheld fields are
@@ -4418,6 +4435,17 @@ def create_app(
         }
         if finalization_errors:
             response["finalization_error"] = finalization_errors[0]
+        if len(written) < len(writable):
+            # The OTLP field a standard exporter reads: without it a 200 says every
+            # span was accepted. Still a 200, so the written traces are not resent.
+            response["partialSuccess"] = {
+                "rejectedSpans": sum(r.genai_spans for r in writable)
+                - response["spans_ingested"],
+                "errorMessage": (
+                    f"{len(writable) - len(written)} of {len(writable)} "
+                    "capsules could not be written"
+                ),
+            }
         return response
 
     # POST /api/otlp/v1/logs — span-less log records go to the sidecar store,
@@ -11517,6 +11545,7 @@ def create_app(
     @app.post("/api/ingest-capsule", dependencies=[Depends(verify_token)])
     async def ingest_capsule_endpoint(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         """Index capsule(s) into the runs metadata store — nova ingest-capsule."""
+        from novafabric.registry.runs_cache import RunIdConflictError  # noqa: PLC0415
         from novafabric.serve.capsule_watcher import CapsuleWatcher  # noqa: PLC0415
 
         require_types(body, strings=("run_id",), booleans=("all",))
@@ -11548,7 +11577,10 @@ def create_app(
         try:
             if all_capsules:
                 return {"ok": True, "indexed": watcher.ingest_all()}
-            found, is_new = watcher.ingest_confined(target)
+            try:
+                found, is_new = watcher.ingest_confined(target)
+            except RunIdConflictError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from None
         finally:
             watcher.close()
         if not found:
@@ -13534,8 +13566,10 @@ def _iso_period(value: object) -> tuple[_dt.datetime, _dt.datetime]:
         return end - timedelta(days=365), end
     try:
         first, second = str(value).split("/")
-        start = datetime.fromisoformat(first).replace(tzinfo=timezone.utc)
-        end = datetime.fromisoformat(second).replace(tzinfo=timezone.utc)
+        lower, upper = _utc_bound(first), _utc_bound(second)
+        if lower is None or upper is None:
+            raise ValueError("empty bound")
+        start, end = lower, upper
     except ValueError:
         raise HTTPException(
             status_code=422, detail="period must be YYYY-MM-DD/YYYY-MM-DD"

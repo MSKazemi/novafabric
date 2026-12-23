@@ -244,6 +244,33 @@ class KubernetesRunner:
             return "kubectl get job returned JSON that is not an object"
         return doc
 
+    def _workload_end(self, job_name: str, namespace: str) -> tuple[int, str | None]:
+        """``(exit code, what killed it)`` of a failed Job's workload container.
+
+        ``(1, None)`` when the pod cannot say (evicted, deleted, lookup failed):
+        the run failed either way.
+        """
+        try:
+            done = subprocess.run(
+                [self._kubectl, "get", "pods", "-n", namespace,
+                 "-l", f"job-name={job_name}", "-o", "json"],
+                capture_output=True, timeout=10,
+            )
+            for pod in json.loads(done.stdout.decode(errors="replace"))["items"]:
+                for container in pod["status"]["containerStatuses"]:
+                    if container["name"] != "workload":
+                        continue
+                    end = container["state"]["terminated"]
+                    code = end["exitCode"]
+                    if type(code) is not int or code == 0:
+                        continue
+                    if end.get("reason") == "OOMKilled":
+                        return code, "OOMKilled"
+                    return code, f"signal {end['signal']}" if end.get("signal") else None
+        except Exception:  # noqa: BLE001 — the exit code must not cost the result
+            _log.warning("kubernetes runner: could not read the exit code of job %s", job_name)
+        return 1, None
+
     def _delete_job(self, job_name: str, namespace: str) -> dict[str, Any]:
         """``kubectl delete job`` (background propagation removes its pod); the outcome."""
         try:
@@ -623,14 +650,15 @@ class KubernetesRunner:
                 runner_metadata=runner_metadata,
             )
 
-        # Job-level success/failure does not give us the workload exit
-        # code directly (kubectl doesn't surface it cleanly without a
-        # `kubectl get pod -o jsonpath=` ceremony). For the v0.6.1 first
-        # cut, we report 0 on succeeded and 1 on failed; getting the
-        # exact exit code is queued as a v0.6.x followup.
-        exit_code = 0 if succeeded else 1
+        exit_code, killed_by = 0, None
+        if not succeeded:  # the Job only says it failed; the pod says how
+            exit_code, killed_by = self._workload_end(job_name, namespace)
         return RunnerJobResult(
-            exit_code=exit_code, runner_status="completed",
+            exit_code=exit_code, runner_status="killed" if killed_by else "completed",
+            runner_error=(
+                f"the workload was killed ({killed_by}, exit code {exit_code})"
+                if killed_by else None
+            ),
             stdout=stdout_bytes, stderr=stderr_bytes,
             runner_metadata=runner_metadata,
         )

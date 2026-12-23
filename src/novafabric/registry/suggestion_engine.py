@@ -229,6 +229,9 @@ class SuggestionEngine:
         except Exception:
             return []
 
+        if not isinstance(manifest, dict):
+            return []
+
         command: list[str] = manifest.get("command", [])
         if not command:
             return []

@@ -35,6 +35,7 @@ import base64
 import binascii
 import hashlib
 import json
+import logging
 import os
 import re
 from pathlib import Path
@@ -55,6 +56,7 @@ from novafabric._capsule_fs import (
 MEDIA_CAPTURE_ENV = "NOVAFABRIC_CAPTURE_MEDIA"
 
 #: Per-part size cap override (bytes). Bounded capture per ADR-0125 D4.
+_log = logging.getLogger(__name__)
 MEDIA_MAX_BYTES_ENV = "NOVAFABRIC_MEDIA_MAX_BYTES"
 
 #: Default per-part cap: 10 MiB. Content above the cap is recorded
@@ -115,6 +117,12 @@ def media_max_bytes() -> int:
                 return value
         except ValueError:
             pass
+        _log.warning(
+            "capture: %s is not a whole number of bytes; the default cap of %d bytes "
+            "applies, which may keep larger media than intended",
+            MEDIA_MAX_BYTES_ENV,
+            DEFAULT_MEDIA_MAX_BYTES,
+        )
     return DEFAULT_MEDIA_MAX_BYTES
 
 

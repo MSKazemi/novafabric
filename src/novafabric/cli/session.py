@@ -490,6 +490,8 @@ def show_cmd(
     cost = _fmt_total(
         _fmt_cost(stats.cost_by_currency), stats.cost_reported_members, stats.turns
     )
+    if stats.cost_by_currency and stats.cost_unpriced_calls:
+        cost += f" (partial: {stats.cost_unpriced_calls} model call(s) with no recorded cost)"
     console.print(
         f"turns={stats.turns}  resolved={stats.resolved}  "
         f"missing={stats.missing}  tampered={stats.tampered}  "

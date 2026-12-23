@@ -221,6 +221,14 @@ def export_blob_cmd(
     from novafabric.query.indexer import first_ids
     from novafabric.storage._s3_worm import WormLockUnverifiedError
 
+    # A scan of a mistyped root finds nothing and would sign an empty batch.
+    if capsule_dir is not None and not capsule_dir.is_dir():
+        err_console.print(
+            f"[red]Error:[/red] --capsule-dir is not a directory: {escape(str(capsule_dir))}",
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=1)
+
     try:
         selection = select_capsules(
             capsule, root=capsule_dir, since=since, until=until, query=query

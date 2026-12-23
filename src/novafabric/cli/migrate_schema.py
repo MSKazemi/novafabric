@@ -302,6 +302,8 @@ def migrate_schema_cmd(
         Path | None,
         typer.Option(
             "--capsule-dir",
+            exists=True,
+            file_okay=False,
             help=(
                 "Root directory that contains one sub-directory per capsule. "
                 "Default: where `nova capture` writes — $NOVAFABRIC_CAPSULE_DIR, "

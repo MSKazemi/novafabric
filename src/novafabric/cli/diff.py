@@ -677,12 +677,14 @@ def _asset_diff_document(
     the property ``--assert-no-regressions`` reads (ADR-0303). A key present on
     one side only is added or removed even when its value is ``null``.
     """
+    from novafabric.diff._engine import values_differ  # noqa: PLC0415
+
     added = {k: spec_b[k] for k in sorted(spec_b.keys() - spec_a.keys())}
     removed = {k: spec_a[k] for k in sorted(spec_a.keys() - spec_b.keys())}
     changed = {
         k: {"from": spec_a[k], "to": spec_b[k]}
         for k in sorted(spec_a.keys() & spec_b.keys())
-        if spec_a[k] != spec_b[k]
+        if values_differ(spec_a[k], spec_b[k])
     }
     has_changes = bool(added or removed or changed)
     return {
@@ -715,6 +717,13 @@ def _why_incomplete(report: DiffReport) -> str:
         return (
             "the alignment is approximate and listed no difference, which does not "
             "establish that the runs agree (exit 2)."
+        )
+    if report.incomplete_captures:
+        sides = " and ".join(side.upper() for side in report.incomplete_captures)
+        return (
+            f"the capture of run {sides} did not finish, so records may be missing and "
+            "no difference found does not establish that the runs agree (exit 2). "
+            "Re-capture the run."
         )
     return (
         f"the content of {report.content_not_comparable_count} call(s) is held as keyed "

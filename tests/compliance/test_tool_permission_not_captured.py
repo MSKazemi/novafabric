@@ -190,6 +190,16 @@ def test_nist_mp_2_1_still_scores_a_present_stream(tmp_path: Path) -> None:
     assert mp21.value == 1.0
 
 
+def test_nist_mp_2_1_does_not_score_an_empty_stream(tmp_path: Path) -> None:
+    capsule = _capture_like_capsule(tmp_path)
+    (capsule / TOOL_PERMISSION_EVENTS_FILE).write_text("")
+    mp21 = next(
+        m for m in NISTAIRMFReporter().build_report(capsule).metrics if m.metric_id == "MP-2.1"
+    )
+    assert mp21.compliant is None
+    assert mp21.value is None
+
+
 def test_a_symlinked_stream_does_not_count_as_captured(tmp_path: Path) -> None:
     """Presence is checked without following links (``_capsule_fs``), like every reader."""
     from novafabric.compliance.capture_coverage import evidence_is_uncaptured

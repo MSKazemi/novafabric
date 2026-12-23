@@ -399,7 +399,7 @@ def exact_findings(
         if mc.get("gen_ai.request.seed") in (None, ""):
             findings.append((
                 "model_call_without_seed",
-                f"model_call {mc.get('model_call_id', '?')[:10]} has no seed — "
+                f"model_call {str(mc.get('model_call_id') or '?')[:10]} has no seed — "
                 "exact reproduction of remote LLM responses is not guaranteed",
             ))
             break  # one warning is enough to flag the issue

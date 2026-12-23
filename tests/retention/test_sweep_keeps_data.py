@@ -18,6 +18,10 @@ import pytest
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
+from novafabric.lineage._store import LineageStore
+from novafabric.lineage._types import LineageEdge, node_from_edge_dict
+from novafabric.query.content_index import Doc, ensure_content_index, index_docs
+from novafabric.registry.runs_cache import ensure_runs_cache
 from novafabric.registry.store import get_connection, init_schema
 from novafabric.retention.holds import place_hold
 from novafabric.server import capsule_index
@@ -119,8 +123,6 @@ def test_a_purge_removes_the_capsule_and_its_search_index_rows(
     capsule = _setup(tmp_path, monkeypatch, _PURGE)
     conn = get_connection()
     init_schema(conn)
-    from novafabric.registry.runs_cache import ensure_runs_cache
-
     ensure_runs_cache(conn)
     capsule_index.upsert_capsule(conn, capsule.parent, "cap-old", {"command": "needle-text"})
     assert _index_rows(conn) > 0
@@ -144,6 +146,79 @@ def test_a_purge_keeps_the_capsule_when_its_index_cannot_be_cleared(
 
     assert capsule.is_dir()
     assert [r["outcome"] for r in out["held"]] == ["error"]
+
+
+def test_a_purge_clears_lineage_and_metadata_rows_and_leaves_no_deleted_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("NOVAFABRIC_METADATA_DB_PATH", raising=False)
+    capsule = _setup(tmp_path, monkeypatch, _PURGE)
+    home = tmp_path / "home"
+    with LineageStore() as store:
+        for run_id, asset in (("cap-old", "needle-asset"), ("cap-kept", "kept-asset")):
+            _lineage(store, run_id, asset, "shared-asset")
+    conn = get_connection()
+    init_schema(conn)
+    ensure_runs_cache(conn)
+    ensure_content_index(conn)
+    index_docs(conn, "cap-old", [Doc("cap-old", "trace", "x", 1, "zzneedleword")])
+    conn.commit()
+    conn.close()
+    with sqlite3.connect(home / "metadata.db") as meta:
+        meta.execute("CREATE TABLE runs (run_id TEXT, tenant_id TEXT)")
+        meta.executemany("INSERT INTO runs VALUES (?, 't')", [("cap-old",), ("cap-kept",)])
+    meta.close()
+
+    _apply()
+
+    assert not capsule.exists()
+    with sqlite3.connect(home / "registry.db") as conn:
+        edges = conn.execute("SELECT DISTINCT capsule_run_id FROM lineage_edges").fetchall()
+        refs = {row[0] for row in conn.execute("SELECT ref FROM lineage_nodes")}
+    conn.close()
+    assert edges == [("cap-kept",)]
+    assert refs == {"cap-kept", "local:kept-asset", "local:shared-asset"}
+    with sqlite3.connect(home / "metadata.db") as meta:
+        assert meta.execute("SELECT run_id FROM runs").fetchall() == [("cap-kept",)]
+    meta.close()
+    for db in home.glob("*.db*"):
+        data = db.read_bytes()
+        assert b"zzneedleword" not in data and b"needle-asset" not in data, db.name
+
+
+def test_a_purge_reports_a_database_it_cannot_scrub(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = _setup(tmp_path, monkeypatch, _PURGE)
+    conn = get_connection()
+    init_schema(conn)
+    conn.close()
+
+    def busy(path: Path) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr("novafabric.retention.derived._scrub_one", busy)
+    result = CliRunner().invoke(app, ["retention", "apply", "-r", "prod", "--yes", "--json"])
+
+    assert result.exit_code == 0, result.output
+    assert not capsule.exists()
+    assert "deleted text may remain" in result.stderr
+    assert json.loads(result.stdout)["mode"] == "apply"
+
+
+def _lineage(store: LineageStore, run_id: str, *assets: str) -> None:
+    edges = [
+        LineageEdge(
+            edge_type="consumed",
+            source={"kind": "run", "run_id": run_id},
+            target={"kind": "asset", "registry": "local", "asset_ref": asset},
+            confidence="observed",
+            capsule_run_id=run_id,
+        )
+        for asset in assets
+    ]
+    nodes = [node_from_edge_dict(d) for e in edges for d in (e.source, e.target)]
+    store.replace_capsule_lineage(nodes, edges, run_id)
 
 
 def _index_rows(conn: sqlite3.Connection) -> int:

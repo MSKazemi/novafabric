@@ -364,7 +364,7 @@ class LSFRunner:
                 runner_metadata=runner_metadata,
             )
 
-        workload_exit = 0 if last_state in _LSF_SUCCESS_STATES else 1
+        workload_exit = 0 if last_state in _LSF_SUCCESS_STATES else self._exit_code(job_id)
 
         return RunnerJobResult(
             exit_code=workload_exit,
@@ -373,6 +373,18 @@ class LSFRunner:
             stderr=stderr_bytes,
             runner_metadata=runner_metadata,
         )
+
+    def _exit_code(self, job_id: str) -> int:
+        """The exit code of a job in ``EXIT``; 1 when LSF does not report one."""
+        try:
+            done = subprocess.run(
+                [self._bjobs, "-noheader", "-o", "exit_code", job_id],
+                capture_output=True, timeout=30, env=_client_env(),
+            )
+            code = int(done.stdout.split()[0])
+        except Exception:  # noqa: BLE001 — "-", an older bjobs, a timeout
+            return 1
+        return code if done.returncode == 0 and 0 < code < 256 else 1
 
     def cancel(self, job_id: str) -> None:
         """Cancel a running LSF job via ``bkill``.

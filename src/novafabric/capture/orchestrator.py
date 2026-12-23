@@ -23,6 +23,11 @@ from novafabric._capsule_fs import (
 )
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
 from novafabric._paths import abbreviate_home
+from novafabric.capture._finalise_guard import (
+    capsule_to_protect,
+    defer_signals,
+    guard_finalisation,
+)
 from novafabric.capture._ulid import new_span_id, new_ulid
 from novafabric.capture.capsule import CapsuleWriter
 from novafabric.capture.deployment_env import (
@@ -362,6 +367,7 @@ class CaptureOrchestrator:
 
     @with_capsule_root_pins
     @with_process_recorder_scope
+    @guard_finalisation
     def run(
         self,
         command: list[str],
@@ -620,14 +626,21 @@ class CaptureOrchestrator:
                 env_executor.shutdown(wait=False)
                 raise
             runner_result, interruption = stopped, exc
+        defer_signals()
         exit_code = runner_result.exit_code
         stdout_bytes = runner_result.stdout
         stderr_bytes = runner_result.stderr
 
         finished_at = _now()
         duration_ms = int((time.monotonic() - t0) * 1000)
-        if interruption is not None:
-            status = "aborted"  # the schema's status for a run killed by a signal
+        # The schema's ``aborted``: killed by a signal. A negative code is a local
+        # signal death; a batch runner says so with ``runner_status``.
+        if (
+            interruption is not None
+            or exit_code < 0
+            or runner_result.runner_status == "killed"
+        ):
+            status = "aborted"
         else:
             status = "success" if exit_code == 0 else "failure"
 
@@ -661,6 +674,7 @@ class CaptureOrchestrator:
         # write raises CapsuleRootChangedError instead of following it.
         if writer.root_identity is not None:
             pin_capsule_root(capsule_dir, writer.root_identity)
+        capsule_to_protect(capsule_dir, run_id, exit_code)
         _event_recorder.record_tampered(tamper.health_entries())
 
         if stdout_bytes:
@@ -817,6 +831,13 @@ class CaptureOrchestrator:
                 "type": "WorkloadNotStarted",
                 "message": runner_result.runner_error
                 or "the runner could not start the workload",
+                "traceback_ref": None,
+            }
+        elif status == "aborted" and interruption is None:
+            manifest["error"] = {
+                "type": "KilledBySignal",
+                "message": runner_result.runner_error
+                or f"Command was terminated by signal {-exit_code}",
                 "traceback_ref": None,
             }
         elif status == "aborted":
