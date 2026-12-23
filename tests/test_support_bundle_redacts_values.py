@@ -53,4 +53,16 @@ def test_a_url_without_a_password_is_unchanged() -> None:
 
 
 def test_the_ruleset_version_says_so() -> None:
-    assert REDACTION_RULESET_VERSION == "v7"
+    assert REDACTION_RULESET_VERSION == "v8"
+
+
+@pytest.mark.parametrize(("line", "expected"), [
+    ('{"password": "correct horse staple", "n": 3}', f'{{"password": "{REDACTED}", "n": 3}}'),
+    ("db_password='correct horse; staple' retries=3", f"db_password='{REDACTED}' retries=3"),
+    (r'secret="correct \"horse\" staple" ok', f'secret="{REDACTED}" ok'),
+    ('client_secret: "correct horse staple', f'client_secret: "{REDACTED}'),  # cut off
+    ('{"token": "", "n": "a b"}', '{"token": "", "n": "a b"}'),  # nothing to remove
+    ("missing token: ', retrying'", "missing token: ', retrying'"),
+])
+def test_a_quoted_value_is_redacted_to_its_closing_quote(line: str, expected: str) -> None:
+    assert redact_line(line) == expected

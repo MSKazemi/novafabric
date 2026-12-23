@@ -1186,6 +1186,17 @@ def redact_secrets_in_text(text: str, strategy: str = "mask") -> str:
     return _redact(text, _RULES, lambda _id: strategy)
 
 
+def cut_after_redaction(text: str, limit: int) -> str:
+    """At most *limit* characters of *text*, for a record the scan reads later.
+
+    A cut can take the end off a secret, such as the ``@host`` of a URL password, so
+    that no rule matches what is left. A text that has to be cut is therefore redacted
+    first; the redaction proof then has no finding for it. A shorter one is returned
+    unchanged, for the finalize scan to redact and record.
+    """
+    return text if len(text) <= limit else redact_secrets_in_text(text)[:limit]
+
+
 def redact_json_strings(value: Any) -> Any:
     """A copy of a JSON-like value with every rule match masked in every string.
 

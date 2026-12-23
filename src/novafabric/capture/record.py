@@ -54,6 +54,7 @@ from typing import Any, Protocol, TypeVar, overload
 from novafabric.capture._tool_codec import MUTATION_CLASSES
 from novafabric.capture.event_recorder import get_current_recorder
 from novafabric.capture.run_settings import run_settings
+from novafabric.capture.secrets import cut_after_redaction
 from novafabric.policies.capture_level import PAYLOAD_LEVELS
 
 __all__ = [
@@ -334,7 +335,7 @@ def _documents_from(result: Any) -> list[dict[str, Any]]:
             content = _first_str(_attr_get, content_keys)
         docs.append({
             "document_id": doc_id or f"doc-{i}",
-            "content": content[:_MAX_DOC_CONTENT_CHARS] if content else None,
+            "content": cut_after_redaction(content, _MAX_DOC_CONTENT_CHARS) if content else None,
         })
     return docs
 

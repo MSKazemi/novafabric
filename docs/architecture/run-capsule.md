@@ -505,6 +505,12 @@ listed under "Not detected".
   `novafabric-email` masker (ADR-0135, experimental) masks email addresses when
   you configure it; nothing masks other personal data by default.
 
+**Text that is cut short** (works today on `main`; v0.122.0 and earlier cut first). A capsule
+keeps only the start of a retrieved document (4096 characters, `record.wrap_retriever`) and of
+a Google ADK or OpenAI Agents run error (500 characters). A text that has to be cut is redacted
+before the cut, so that a secret at the boundary is not left in a shape no rule matches; the
+redaction proof has no finding for that text.
+
 Treat a capsule as **secret-scanned**, not as secret-free. If your workload can
 print credentials in a format above, add a masker for it or keep it out of the
 captured output.

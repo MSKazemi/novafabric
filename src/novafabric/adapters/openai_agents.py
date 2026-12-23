@@ -26,6 +26,7 @@ from novafabric.capture.hooks._lifecycle import finaliser_safe
 from novafabric.capture.process_invocation import attach_facet, begin_adapter_run
 from novafabric.capture.record import _error_message
 from novafabric.capture.record_roles import count_logical_model_calls_in_file
+from novafabric.capture.secrets import cut_after_redaction
 from novafabric.capture.teardown import TeardownSteps, novafabric_version, open_capsule_writer
 
 try:
@@ -234,7 +235,7 @@ class NovaCapsuleTracingProcessor(_TracingProcessor):
             if span_type == _RUN_ENDING_SPAN_TYPE and trace_id not in self._run_error:
                 message = error.get("message") if isinstance(error, Mapping) else None
                 text = message if isinstance(message, str) and message else "agent run error"
-                self._run_error[trace_id] = text[:_ERROR_MESSAGE_MAX]
+                self._run_error[trace_id] = cut_after_redaction(text, _ERROR_MESSAGE_MAX)
         except Exception:
             pass  # fail-open (ADR-0021: never block the workload)
 
