@@ -311,7 +311,9 @@ def verify_bundle_signatures(
                     report.members_statement_promised = True
                 report.seal_notes.extend(seal_notes_of(predicate))
                 if trusted:
-                    report.carried.update(_carried_claims(predicate))
+                    claims, misplaced = _carried_claims(predicate, covered_copies[-1])
+                    report.carried.update(claims)
+                    report.bad_subjects.extend(f"{path} ({why})" for why in misplaced)
         elif predicate_type == PREDICATE_LINEAGE and trusted:
             report.signed_members.update(_lineage_candidates(statement, names))
         elif predicate_type == PREDICATE_BUNDLE_MEMBERS and trusted:
@@ -340,16 +342,29 @@ def verify_bundle_signatures(
     return report
 
 
-def _carried_claims(predicate: dict[str, Any]) -> dict[str, str]:
-    """``bundle_path`` -> digest for each file a run statement says it carries."""
-    claims: dict[str, str] = {}
-    for item in _as_list(predicate.get("not_covered_by_seal")):
-        if isinstance(item, dict) and isinstance(item.get("bundle_path"), str):
-            claims[item["bundle_path"]] = str(item.get("sha256", ""))
-    return claims
-
-
 _DERIVED = "derived/"
+
+
+def _carried_claims(
+    predicate: dict[str, Any], copy_prefix: str
+) -> tuple[dict[str, str], list[str]]:
+    """``bundle_path`` -> digest for each file a run statement says it carries.
+
+    Also returns why any claim is refused: a run may claim only ``derived/<path>``, or
+    ``derived/<run_id>/<path>`` when its capsule copy is ``run-capsule/<run_id>/``. The
+    run is taken from *copy_prefix*, the copy the statement's subject was checked against.
+    """
+    own = _DERIVED + copy_prefix.removeprefix(_CAPSULE_COPY)
+    claims: dict[str, str] = {}
+    misplaced: list[str] = []
+    for item in _as_list(predicate.get("not_covered_by_seal")):
+        if not isinstance(item, dict) or not isinstance(item.get("bundle_path"), str):
+            continue
+        claimed = item["bundle_path"]
+        if claimed != f"{own}{item.get('path')}":
+            misplaced.append(f"carried file claim {claimed!r} is not under its own run's {own}")
+        claims[claimed] = str(item.get("sha256", ""))
+    return claims, misplaced
 
 
 def carried_claim_problems(

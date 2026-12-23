@@ -170,6 +170,97 @@ def test_a_carried_claim_outside_derived_is_refused() -> None:
     assert problems and "derived/" in problems[0]
 
 
+def _set_export(tmp_path: Path, out: Path) -> list[str]:
+    """A two-run set bundle carrying each run's added file; the run ids, in order.
+
+    The CLI carries files for one capsule only, so the builder's flag is set directly.
+    """
+    from novafabric.evidence.bundle import CapsuleSetBundleBuilder
+    from novafabric.evidence.signing import LocalSigner
+
+    run_ids = ["run-a", "run-b"]
+    capsules = []
+    for run_id in run_ids:
+        content, manifest = corpus.files(), corpus.manifest()
+        manifest["run_id"] = run_id
+        capsule = tmp_path / run_id
+        corpus.seal(capsule, corpus.write(capsule, content, manifest))
+        (capsule / CARRIED).write_text(f'{{"run": "{run_id}"}}', encoding="utf-8")
+        capsules.append(capsule)
+    key, _pub = generate_keypair(tmp_path / "keys")
+    builder = CapsuleSetBundleBuilder(capsules, LocalSigner(key), out)
+    builder._include_derived = True
+    builder.build()
+    return run_ids
+
+
+def _claim_under(monkeypatch: pytest.MonkeyPatch, other: Callable[[str], str]) -> None:
+    """Make the builder sign and stage each carried file under ``other(prefix)``."""
+    from novafabric.evidence.bundle import EvidenceBundleBuilder
+
+    real = EvidenceBundleBuilder._exclude_uncovered
+
+    def misplaced(self, copy, *, run, carry_root=None, bundle_prefix="derived/"):
+        moved = other(bundle_prefix)
+        # carry_root is <staging>/<bundle_prefix>: climb back to <staging>.
+        staging = carry_root.parents[len(Path(bundle_prefix).parts) - 1]
+        real(self, copy, run=run, carry_root=staging / moved, bundle_prefix=moved)
+
+    monkeypatch.setattr(EvidenceBundleBuilder, "_exclude_uncovered", misplaced)
+
+
+def test_a_set_bundle_carries_each_file_under_its_own_run(tmp_path: Path) -> None:
+    out = tmp_path / "set.zip"
+    run_ids = _set_export(tmp_path, out)
+
+    with zipfile.ZipFile(out) as zf:
+        for run_id in run_ids:
+            assert f"derived/{run_id}/{CARRIED}" in zf.namelist()
+        result = verify_bundle_archive(zf)
+    assert result.ok, result.problems()
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        pytest.param(lambda p: {"derived/run-a/": "derived/run-b-x/"}.get(p, p), id="unknown"),
+        pytest.param(
+            lambda p: {"derived/run-a/": "derived/run-b/", "derived/run-b/": "derived/run-a/"}[p],
+            id="swapped",
+        ),
+        pytest.param(
+            lambda p: "derived/" if p == "derived/run-a/" else p, id="no-run"
+        ),
+    ],
+)
+def test_a_signed_claim_under_another_runs_prefix_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, other: Callable[[str], str]
+) -> None:
+    _claim_under(monkeypatch, other)
+    out = tmp_path / "set.zip"
+    _set_export(tmp_path, out)
+
+    with zipfile.ZipFile(out) as zf:
+        result = verify_bundle_archive(zf)
+    assert not result.ok
+    assert any("not under its own run" in p for p in result.problems()), result.problems()
+
+
+def test_a_single_run_claim_under_a_run_prefix_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule, key = _capsule(tmp_path, {})
+    (capsule / CARRIED).write_text("{}", encoding="utf-8")
+    _claim_under(monkeypatch, lambda p: p + "other-run/")
+    out = tmp_path / "bundle.zip"
+    assert _export(capsule, key, out, "--include-derived") == 0
+
+    with zipfile.ZipFile(out) as zf:
+        result = verify_bundle_archive(zf)
+    assert not result.ok
+    assert any("not under its own run" in p for p in result.problems()), result.problems()
+
+
 # A fake token of the GitHub shape, assembled so no scanner reads it in this file.
 TOKEN = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
 ESCAPED = "\\u0067" + TOKEN[1:]  # the same token with its first letter as a JSON escape

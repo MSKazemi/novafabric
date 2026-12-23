@@ -1759,6 +1759,9 @@ nova export-evidence <capsule> \
   known only by length and alphabet do not read two random values: a DSSE envelope's
   `signatures[].sig` in the form of an ed25519 signature, and the `content` of a SHA-256 hash
   object in a CycloneDX document's `components[].hashes[]`.
+  Carrying applies to `nova export-evidence` for a single capsule only; no other export
+  (capsule sets, the dashboard, the server) carries these files. `nova verify` in 0.107.0 and
+  0.114.0 passes a carrying bundle without any note that it holds files the seal does not cover.
 - `--timestamp` / `--timestamp-url URL` / `--timestamp-optional` — opt-in RFC 3161
   timestamp of the bundle (off by default; see `nova export-evidence --help`)
 - `--sigstore` — publish the run attestation's DSSE envelope to a Rekor transparency

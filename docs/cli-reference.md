@@ -4362,9 +4362,15 @@ Options:
   JSON object, or lacks a value the redaction attestation states (`proof_id`, `chain_hash`,
   `findings_count.total`, `scanner.name`), is named in the error: exit `2`, no file written.
 - **Files the seal does not cover** (works today; added after sealing) are **not in the
-  bundle**. The signed run statement lists each one under `not_covered_by_seal` (path and sha256),
+  bundle**, unless `--include-derived` carries one. The signed run statement lists each one under `not_covered_by_seal` (path and sha256),
   the command says so on stderr, and `nova verify <bundle>.zip` prints the list. Derived files
-  written after sealing are therefore no longer exported.
+  written after sealing are therefore not exported by default.
+- `--include-derived` — carry `c2pa-manifest.json`, `aibom.json` and `system-card.intoto.json`,
+  when added after sealing, under `derived/`, outside the seal. Each is secret-scanned first.
+  It applies to this command for a single capsule only; no other export carries them.
+  `nova verify <bundle>.zip` refuses a carried file claimed outside its own run's prefix.
+  `nova verify` in 0.107.0 and 0.114.0 passes a carrying bundle without any note. Details:
+  [Evidence Bundle export](user-guide.md).
 - **What the seal did not cover** (works today): a capsule sealed before per-file digests still
   exports, and the signed run statement says `seal_coverage: files not individually covered by the
   seal (seal predates per-file digests)`. `nova export-evidence`, `nova verify <bundle>.zip` and the dashboard
