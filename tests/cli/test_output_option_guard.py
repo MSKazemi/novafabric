@@ -318,7 +318,7 @@ _OTHER_PATHS = frozenset(
     --key-path --ledger-pubkey --lineage-db --log --manifest --map --masking-config --migrated-artifact
     --new-schema --objects --ocs-data-dir --path --pin --policy --policy-ref --pubkey
     --public-key --query-file --randomization --registry --replay --replay-dir
-    --replay-pubkey --root --run --runs-dir --schema --scores-file --seal-config
+    --replay-pubkey --root --rotate-from --run --runs-dir --schema --scores-file --seal-config
     --server-config --session-dir --signals --sla --source --spec --spool-dir --target
     --tls-cert --tls-key --trusted-key --tsa-ca-bundle --views-dir --wal-db --window
     --worm-db --worm-receipts --workloads --audit
@@ -470,8 +470,8 @@ _CAPSULE_WRITERS: dict[str, tuple[str, ...]] = {
         "capsule/_unseal.py:_move_digests",
         "capsule/_unseal.py:_write_record",
         "capture/finalize.py:_write_seal_files",
-        "cli/evidence.py:_anchor_attestation",
         "cli/redact.py:_write_proof",
+        "trust/ledger/_anchor.py:append_attestation_line",
     ),
     "writes into the new capsule it has just created": (
         "capsule_migration/_converter.py:_write_migration_edge",

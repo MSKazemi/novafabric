@@ -10,8 +10,10 @@ Three verbs:
   8 merkle / 9 anchor / 10 no checkpoint).
 - ``status`` — show the per-stream chain heads.
 
-Experimental, opt-in, additive: the ``.jsonl`` streams are never modified. This
-module exposes ``ledger_app``; it is wired into the top-level CLI elsewhere.
+Experimental, opt-in, additive: the ``.jsonl`` streams are never modified, except
+that ``anchor --rotate-from`` appends one key-rotation line to
+``attestations.jsonl``. This module exposes ``ledger_app``; it is wired into the
+top-level CLI elsewhere.
 """
 
 from __future__ import annotations
@@ -29,10 +31,14 @@ from novafabric.cli._markup import safe
 from novafabric.compliance.export._seal_guard import StrictCoverageError, refuse_uncovered
 from novafabric.evidence.signing import LocalSigner, verify_with_pem
 from novafabric.trust.ledger._anchor import (
-    SealedLedgerError,
+    NotCurrentKeyError,
     UnsignedAttestationLineError,
     anchor_capsule,
+    attestation_stream_bytes,
     discover_jsonl_streams,
+    require_not_rotated_away,
+    require_public_key,
+    rotate_key,
 )
 from novafabric.trust.ledger._chain import (
     jsonl_path_for,
@@ -52,7 +58,7 @@ console = Console()
 ledger_app = typer.Typer(
     help=(
         "Adversary-Anchored Accountability Ledger: per-stream sidecar chains + "
-        "a forward-secure, externally anchored checkpoint (experimental, ADR-0094)."
+        "a signed checkpoint (experimental, ADR-0094)."
     ),
     no_args_is_help=True,
 )
@@ -68,6 +74,24 @@ def _resolve_capsule(ref: str) -> Path:
 
 def _discover_jsonl_streams(capsule_dir: Path) -> list[str]:
     return discover_jsonl_streams(capsule_dir)
+
+
+def _load_signer(path: Path, what: str) -> LocalSigner:
+    try:
+        return LocalSigner(path)
+    except (OSError, ValueError) as exc:
+        console.print(f"[red]Failed to load {what}:[/red] {safe(exc)}")
+        raise typer.Exit(code=1) from exc
+
+
+def _read_public_key(path: Path, what: str) -> bytes:
+    try:
+        pem = path.read_bytes()
+        require_public_key(pem, what)
+    except (OSError, ValueError) as exc:
+        console.print(f"[red]Failed to read {what}:[/red] {safe(exc)}", soft_wrap=True)
+        raise typer.Exit(code=1) from exc
+    return pem
 
 
 @ledger_app.command("anchor")
@@ -95,8 +119,19 @@ def ledger_anchor_cmd(
             "--root-pubkey",
             help=(
                 "Operator-held root public key (PEM) the attestation lines are checked "
-                "against. Without it the anchoring key is the root, which accepts a "
-                "self-made chain."
+                "against; --key must then be the current key. Without it the anchoring "
+                "key is the root, which accepts a self-made chain."
+            ),
+        ),
+    ] = None,
+    rotate_from: Annotated[
+        Optional[Path],
+        typer.Option(
+            "--rotate-from",
+            help=(
+                "Rotate this capsule's ledger key: the PEM ed25519 private key that is "
+                "current now. It signs a rotation line, then --key anchors. From the "
+                "second rotation on, pass --root-pubkey too."
             ),
         ),
     ] = None,
@@ -105,8 +140,14 @@ def ledger_anchor_cmd(
 
     Writes ``<capsule>/.ledger/<stream>.chain.json`` per stream and a signed
     ``<capsule>/.ledger/checkpoint.json`` with a local finalize anchor. The
-    ``.jsonl`` evidence streams are never modified. On a sealed capsule
+    ``.jsonl`` evidence streams are never modified, except that ``--rotate-from``
+    appends one line to ``attestations.jsonl``. On a sealed capsule
     ``.ledger/`` is not covered by the seal; one warning on stderr says so.
+
+    Key rotation is per capsule and is not revocation: whoever holds the old key
+    can remove the rotation and everything after it. ``verify --root-pubkey``
+    alone does not catch that; adding ``--pubkey <new public key>`` does. The
+    keys are static PEM files, so there is no forward security.
 
     Scores written after the capsule was sealed are in the score store
     ($NOVAFABRIC_HOME/scores), not in the capsule, and are not anchored.
@@ -117,6 +158,7 @@ def ledger_anchor_cmd(
     Examples:
       nova ledger anchor ./run --key ed25519.pem --node-id n1 --epoch 0
       nova ledger anchor ./run --key k.pem --agent-id a --principal alice@x
+      nova ledger anchor ./run --key new.pem --rotate-from old.pem
     """
     capsule_dir = _resolve_capsule(capsule)
     try:
@@ -130,11 +172,10 @@ def ledger_anchor_cmd(
         console.print("[red]No .jsonl evidence streams to anchor.[/red]")
         raise typer.Exit(code=1)
 
-    try:
-        signer = LocalSigner(key)
-    except (OSError, ValueError) as exc:
-        console.print(f"[red]Failed to load signing key:[/red] {safe(exc)}")
-        raise typer.Exit(code=1) from exc
+    signer = _load_signer(key, "signing key")
+    outgoing = None
+    if rotate_from is not None:
+        outgoing = _load_signer(rotate_from, "--rotate-from key")
 
     try:
         root_pem = root_pubkey.read_bytes() if root_pubkey is not None else None
@@ -142,7 +183,21 @@ def ledger_anchor_cmd(
         console.print(f"[red]Failed to read --root-pubkey:[/red] {safe(exc)}")
         raise typer.Exit(code=1) from exc
 
+    rotated: bool | None = None
     try:
+        if outgoing is not None:
+            rotated = rotate_key(
+                capsule_dir, outgoing, signer.public_pem, root_public_pem=root_pem
+            )
+            if rotated:
+                console.print(
+                    f"[green]✓[/green] Rotation line appended: keyid {safe(outgoing.keyid)} "
+                    f"→ {safe(signer.keyid)}",
+                    soft_wrap=True,
+                )
+            else:
+                console.print("[green]✓[/green] Rotation already recorded")
+            root_pem = root_pem if root_pem is not None else outgoing.public_pem
         record = anchor_capsule(
             capsule_dir,
             signer,
@@ -152,10 +207,29 @@ def ledger_anchor_cmd(
             principal=principal,
             root_public_pem=root_pem,
         )
-    except (SealedLedgerError, UnsignedAttestationLineError, ValueError) as exc:
+    except ValueError as exc:  # sealed files, a refused line or a key that may not sign
         console.print(f"[red]✗[/red] {safe(exc)}", soft_wrap=True)
+        if outgoing is not None and root_pubkey is None:
+            if isinstance(exc, UnsignedAttestationLineError):
+                console.print(
+                    "Without --root-pubkey the --rotate-from key is taken as the root, "
+                    "which holds only for the first rotation: pass --root-pubkey.",
+                    soft_wrap=True,
+                )
+        if rotated:
+            console.print("The rotation line is recorded; run the same command again.")
         raise typer.Exit(code=1) from exc
     path = checkpoint_path(capsule_dir)
+    if root_pem is None:
+        try:
+            require_not_rotated_away(attestation_stream_bytes(capsule_dir), signer.public_pem)
+        except NotCurrentKeyError:
+            typer.echo(
+                "warning: attestations.jsonl rotates away from this --key; without "
+                "--root-pubkey a retired key is not refused, and nova ledger verify "
+                "--root-pubkey fails this checkpoint",
+                err=True,
+            )
 
     console.print(
         f"[green]✓[/green] Anchored {len(streams)} stream(s); "
@@ -164,7 +238,10 @@ def ledger_anchor_cmd(
     if sealed_capsule_containing(capsule_dir) is not None:
         typer.echo(
             "warning: .ledger/ is not covered by the seal; "
-            "nova verify --strict will report it",
+            "nova verify --strict will report it"
+            if outgoing is None
+            else "warning: attestations.jsonl and .ledger/ are not covered by the seal; "
+            "nova verify --strict will report them",
             err=True,
         )
 
@@ -174,7 +251,24 @@ def ledger_verify_cmd(
     capsule: Annotated[str, typer.Argument(help="Capsule directory")],
     pubkey: Annotated[
         Optional[Path],
-        typer.Option("--pubkey", help="PEM ed25519 public key to verify the checkpoint"),
+        typer.Option(
+            "--pubkey",
+            help=(
+                "PEM ed25519 public key to verify the checkpoint. With --root-pubkey: "
+                "the key that must be the current one."
+            ),
+        ),
+    ] = None,
+    root_pubkey: Annotated[
+        Optional[Path],
+        typer.Option(
+            "--root-pubkey",
+            help=(
+                "Operator-held root public key (PEM) of a ledger whose key may have been "
+                "rotated: checks the attestation lines and verifies the checkpoint with "
+                "the current key. Alone it does not detect a rotation the old key removed."
+            ),
+        ),
     ] = None,
     observed_epoch: Annotated[
         Optional[int],
@@ -196,8 +290,17 @@ def ledger_verify_cmd(
 ) -> None:
     """Verify the ledger; exit with the ADR-0094 taxonomy.
 
-    Without ``--pubkey`` the check is structural (chains + epoch + Merkle +
-    anchor); the signature is then not verified. Exit 8 applies only to a
+    Without ``--pubkey`` or ``--root-pubkey`` the check is structural (chains +
+    epoch + Merkle + anchor); the signature is then not verified.
+
+    With ``--root-pubkey`` the ``attestations.jsonl`` lines are checked (exit 3)
+    and the checkpoint must be signed by the key the rotations lead to (exit 6).
+    Whoever holds an earlier key can remove a rotation and all that followed, and
+    the root alone then passes: add ``--pubkey`` with the newest public key to
+    require it. There is no revocation, and static PEM keys give no forward
+    security.
+
+    Exit 8 applies only to a
     checkpoint carrying a merkle block (appended to a NovaSeal log through the
     Python API), or to any checkpoint when ``--merkle-db`` is given; checkpoints
     written by nova ledger anchor carry none.
@@ -216,6 +319,7 @@ def ledger_verify_cmd(
     \b
     Examples:
       nova ledger verify ./run --pubkey ed25519.pub.pem
+      nova ledger verify ./run --root-pubkey first.pub --pubkey current.pub
       nova ledger verify ./run --pubkey k.pub --observed-epoch 5
       nova ledger verify ./run --pubkey k.pub --merkle-db ~/.novafabric/novaseal-merkle.db
     """
@@ -241,7 +345,12 @@ def ledger_verify_cmd(
             raise typer.Exit(code=2)
 
     verify_fn = None
-    if pubkey is not None:
+    root_pem = pinned_pem = None
+    if root_pubkey is not None:
+        root_pem = _read_public_key(root_pubkey, "--root-pubkey")
+        if pubkey is not None:
+            pinned_pem = _read_public_key(pubkey, "--pubkey")
+    elif pubkey is not None:
         try:
             pub_pem = pubkey.read_bytes()
         except OSError as exc:
@@ -253,13 +362,35 @@ def ledger_verify_cmd(
 
     try:
         verdict = verify_ledger(
-            capsule_dir, None, verify_fn, observed_epoch=observed_epoch, merkle_log=merkle_log
+            capsule_dir,
+            None,
+            verify_fn,
+            observed_epoch=observed_epoch,
+            merkle_log=merkle_log,
+            root_public_pem=root_pem,
+            pinned_public_pem=pinned_pem,
         )
     finally:
         if merkle_log is not None:
             merkle_log.close()
     code = exit_code_for(verdict)
-    if verdict.ok and verify_fn is not None:
+    if verdict.ok and root_pem is not None:
+        console.print("[green]✓ ledger OK[/green]")
+        console.print(
+            f"  checkpoint signature verified with the current key (keyid "
+            f"{safe(verdict.current_keyid)}) after {verdict.rotations} rotation(s) from "
+            "--root-pubkey",
+            soft_wrap=True,
+        )
+        console.print(
+            "  --pubkey is the current key"
+            if pinned_pem is not None
+            else "  no --pubkey: a rotation removed by the old key is not detected; pass the "
+            "newest public key as --pubkey to require it",
+            soft_wrap=True,
+        )
+        console.print(f"  {_MERKLE_INCLUSION_LINES[verdict.merkle_inclusion]}")
+    elif verdict.ok and verify_fn is not None:
         console.print("[green]✓ ledger OK[/green]")
         console.print("  checkpoint signature verified (--pubkey)")
         console.print(f"  {_MERKLE_INCLUSION_LINES[verdict.merkle_inclusion]}")

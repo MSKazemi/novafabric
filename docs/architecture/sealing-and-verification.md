@@ -99,7 +99,12 @@ re-sealing. The one exception is `attestations.jsonl`: each line carries its own
 (the signer's `keyid` and `sig`) over the DSSE pre-authentication encoding of the line
 with payload type `application/vnd.novafabric.attestation-line+json`, and `nova ledger
 anchor` accepts only lines the anchoring key signed, or, with `--root-pubkey`, lines
-signed by that operator root or by a key it rotated to. A line written before lines were signed
+signed by the key in force at that point: the operator root, then each key a
+[rotation line](../cli-reference.md#ledger-key-rotation) handed over to. A rotation line also
+hashes every byte before it, so the incoming key cannot change the earlier lines. A rotation is
+not a revocation: the old key can remove it and all that followed, which `nova ledger verify`
+sees only when given the newer public key as `--pubkey`, not from the root alone. The keys are
+static PEM files, so there is no forward security. A line written before lines were signed
 cannot be re-anchored.
 
 ## RFC 3161 timestamp

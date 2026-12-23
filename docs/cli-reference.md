@@ -4563,7 +4563,7 @@ Options:
 - `--mode {mocked,forensic,semantic,exact}` — replay mode for `attest-replay` (default `mocked`); the verdict is recorded separately from the mode: `semantic-match` or `mismatch` when a `mocked` replay's fidelity check compared the replay with the recording, `not-compared` when nothing was compared (`exact`, `forensic`, `semantic`, `intervention`, or a `mocked` replay whose comparison did not complete); records signed earlier may carry `exact`. Exit 2 on `mismatch`. `--mode exact` re-executes nothing: it records whether the recorded run meets the exact-replay preconditions (`exact_eligible`) and compares no output. An ineligible or unassessed run is refused with exit 1 and nothing is signed (`NotAttestableError`). In `mocked` mode a capsule whose seal does not verify is not replayed, and nothing is signed (ADR-0332, experimental).
 - `--certify` — (experimental, ADR-0094 B) after the re-performance attestation, also emit a DSSE-signed determinism certificate (`ReplayAttestation`, predicate `novafabric.io/replay-attestation/v0`) to `replay-attestation-<capsule>.intoto.json`. `determinism_class` is `BIT_EXACT`, `BOUNDED_EQUIVALENT` or `NON_DETERMINISTIC` (no determinism guarantee established; not a finding that the run is nondeterministic). This command measures no digest pair or metric against the original run, so the certificate it signs is `NON_DETERMINISTIC` with the reasons recorded. `BIT_EXACT` needs a `comparison` block that the signer re-derives from the original capsule and the replay capsule of a re-executing replay, and refuses if they do not produce it. The comparison covers the exit code, the output streams and the recorded model-call, tool-call and file-effect files (exact bytes) of two capsules whose seals verify, and needs recorded output on at least one side; it covers only what the capsules record. A `match` of `exact` or `semantic-match` is signed only with its comparison. `BOUNDED_EQUIVALENT` is not issued because no replay mode measures a metric the signer can re-derive. Certificates signed earlier verify as before. The pins (`model-calls.jsonl` `gen_ai.*` + `env.lock`) are recorded for every certificate; a missing seed/model digest/temperature on **any** logical model call (the seed, `sha256:` digest and temperature are reported only when every call carries the same one; calls pinned to different digests, seeds or temperatures count as unpinned) also precludes `BIT_EXACT`. The reported top_p is the first logical call's, and a `NaN` or infinite temperature or top_p is left out rather than signed. When a ledger checkpoint exists (or `--anchor` is given) the certificate back-links via `ledger_ref`; on a sealed capsule, an existing checkpoint is cited only if the seal covers it.
 - `--anchor` — (experimental, ADR-0094 A) append the attestation digest to `<capsule>/attestations.jsonl` as a line signed with `--key` and seal it via the accountability-ledger path (per-stream sidecar hash chains + a signed checkpoint with a local finalize anchor), making the attestation tamper-evident. Verify with `nova ledger verify`. Existing `.jsonl` evidence streams are never modified.
-- `--root-pubkey PEM` — **experimental**, `attest-replay` with `--anchor` only: as for [`nova ledger anchor`](#nova-ledger-anchor); needed once the signing key has been rotated.
+- `--root-pubkey PEM` — **experimental**, `attest-replay` with `--anchor` only: as for [`nova ledger anchor`](#nova-ledger-anchor); needed once the signing key has been rotated, and `--key` must then be the current key. A key that was [rotated away](#ledger-key-rotation) is refused with or without this option.
 - `--output, -o PATH` — output file.
 - `--output-dir PATH` — `attest-replay` only: base directory for the replay it performs (default: `$NOVAFABRIC_HOME/replays`).
 
@@ -14257,8 +14257,9 @@ nova energy report ./my-capsule --format table
 
 ### nova ledger anchor
 
-Build per-stream sidecar hash-chains over a capsule's jsonl event streams (the `.jsonl`
-files are never mutated) and write a DSSE-signed checkpoint. Requires a signing key.
+Build per-stream sidecar hash-chains over a capsule's jsonl event streams and write a
+DSSE-signed checkpoint. Requires a signing key. The `.jsonl` files are never mutated, except
+that [`--rotate-from`](#ledger-key-rotation) appends one line to `attestations.jsonl`.
 
 ```bash
 nova ledger anchor ./my-capsule --key ~/.config/novafabric/keyring/ed25519.pem
@@ -14269,7 +14270,8 @@ Options:
 - `--node-id TEXT` — signing node identity recorded in the checkpoint (default: `local`)
 - `--epoch INT` — ratchet epoch of the signing key (default: `0`); `nova ledger verify --observed-epoch` rejects a checkpoint below the epoch you last saw
 - `--agent-id TEXT` / `--principal TEXT` — optional agent identity and principal (OIDC/RBAC subject) bound into the checkpoint
-- `--root-pubkey PEM` — **experimental**. A public key you hold outside the capsule, against which the `attestations.jsonl` lines are checked. A key-rotation line signed by a trusted key hands the trust to the incoming key, and a later line from the retired key is refused. No command writes a rotation line yet. Without the option the `--key` is the root. A file that cannot be read or holds no key exits `1`.
+- `--root-pubkey PEM` — **experimental**. A public key you hold outside the capsule, against which the `attestations.jsonl` lines are checked. A key-rotation line signed by the current key hands over to the incoming key, a later line from the retired key is refused, and `--key` must be the current key. Without the option the `--key` is the root, and a retired key is not refused (a warning on stderr says so when the capsule rotates away from `--key`). A file that cannot be read or holds no Ed25519 public key exits `1`.
+- `--rotate-from PEM` — **experimental**. The private key that is current now: rotate this capsule to `--key`. See [Ledger key rotation](#ledger-key-rotation).
 
 **What it refuses (works today).** A sealed capsule whose seal does not cover every file exits
 `1` with `files-not-covered` (a seal that fails verification exits `2`), by the rule of signed
@@ -14294,6 +14296,45 @@ a verified ledger). `attest-replay --anchor` is the same for `attestations.jsonl
 and `.ledger/`: one warning on stderr, and `nova verify --strict` then fails on the capsule, with
 or without `--ledger-pubkey`, because nothing recognises `attestations.jsonl`.
 
+#### Ledger key rotation
+
+**Experimental.** A rotation is per capsule. It appends one line to `attestations.jsonl`, signed
+by the old key, that names the new public key and holds the SHA-256 of every byte of the stream
+before it (`prior_sha256`), then anchors with the new key:
+
+```bash
+# first rotation: the old key is the root
+nova ledger anchor ./my-capsule --key new.pem --rotate-from old.pem
+# every later one: name the root
+nova ledger anchor ./my-capsule --key newer.pem --rotate-from new.pem --root-pubkey old.pub.pem
+
+nova ledger verify ./my-capsule --root-pubkey old.pub.pem --pubkey newer.pub.pem
+```
+
+Capsules that will not be anchored again need no rotation: they verify with `--pubkey old.pub.pem`
+as before, and nothing already signed is re-signed. New capsules start with the new key.
+
+**What a rotation does not do.**
+
+- **`--root-pubkey` alone does not catch stripping.** Whoever holds the old key can remove the
+  rotation line and everything after it, sign again with the old key, and pass under the root.
+  Only `--pubkey` with the new public key, which you keep outside the capsule, refuses that.
+- **There is no revocation.** A stolen old key still signs capsules that nobody knows were
+  rotated, and capsules that never were.
+- **A static PEM signing key gives no forward security.** `nova ledger` signs with the PEM file
+  you name, not with the [ratchet](#nova-seal-ratchet-experimental-v0500-adr-0089) keys.
+- On a capsule without a seal, the current key can still rewrite the other streams and anchor
+  again. On a sealed capsule, run `nova verify` as well.
+
+**Refusals and failures.** A rotation is refused, with exit `1` and nothing written, when
+`--rotate-from` is not the current key, when `--key` was already used in the capsule, when a line
+of the stream is not acceptable, or when the seal covers `attestations.jsonl` or the ledger. A
+rotation line without `prior_sha256` is refused too: earlier releases could write one through the
+library. If a run stops after the line was written and before the checkpoint, run the same command
+again; it adds no second line. If the old private key is lost, the capsule cannot be rotated and
+keeps its last checkpoint. On a sealed capsule a rotation can create `attestations.jsonl`, which
+`nova verify --strict` then reports, with or without `--ledger-pubkey`.
+
 **Seal binding (experimental).** When the capsule is sealed, the checkpoint `nova ledger anchor`
 writes carries the id of that seal (`extensions["io.novafabric.seal_capsule_id"]`, the SHA-256 of
 the seal's signed payload) inside its signed body, and `nova ledger verify` exits `3` (tamper)
@@ -14309,18 +14350,26 @@ with that key (`--pubkey` here).
 
 Verify the chains against the signed checkpoint. Detects content edits, reordering, and
 truncation even after a host compromise. Exit codes (ADR-0094): `0` ok, `3` tamper,
-`4` reorder, `5` truncation, `6` bad signature (with `--pubkey`), `7` epoch rollback
-(with `--observed-epoch`), `8` Merkle inclusion failure, `9` external-anchor mismatch,
+`4` reorder, `5` truncation, `6` bad signature (with `--pubkey` or `--root-pubkey`), `7` epoch
+rollback (with `--observed-epoch`), `8` Merkle inclusion failure, `9` external-anchor mismatch,
 `10` no checkpoint.
 
 A damaged or half-written ledger file gives a verdict, not a traceback: a checkpoint that is
 not a JSON object exits `10`; one with no usable stream list or epoch, and an unreadable
 sidecar chain, exit `3` (`nova ledger status` shows that stream as `tamper`).
 
-**Without `--pubkey` the signature is not checked.** The chains, epoch and anchor are checked
+**Rotated keys (experimental).** `--root-pubkey PEM` names the first public key, held outside the
+capsule. The `attestations.jsonl` lines are then checked (a refused line exits `3`), and the
+checkpoint must be signed by the key the [rotations](#ledger-key-rotation) lead to (exit `6`).
+`--pubkey` given with it must be that current key (exit `6`). **The root alone does not catch a
+rotation that the old key removed, together with everything after it**; only the `--pubkey` pin
+does. There is no revocation. A root or pin that cannot be read or is not an Ed25519 public key
+exits `1`.
+
+**Without `--pubkey` or `--root-pubkey` the signature is not checked.** The chains, epoch and anchor are checked
 against the checkpoint, but a ledger edited and then re-anchored with any key passes that, so
 exit `0` prints `✓ ledger structure consistent — signature NOT VERIFIED`; only a verify with
-`--pubkey` prints `✓ ledger OK`. Releases up to v0.107.0 printed `✓ ledger OK` either way.
+`--pubkey` or `--root-pubkey` prints `✓ ledger OK`. Releases up to v0.107.0 printed `✓ ledger OK` either way.
 
 Exit `8` applies to a checkpoint that carries a `merkle` block (one appended to a NovaSeal
 Merkle log through the Python API, `sign_checkpoint(..., merkle_log=...)`): its `leaf_hash`
@@ -14343,6 +14392,7 @@ inclusion in the log you supplied, not that others see the same log (witnessing,
 
 ```bash
 nova ledger verify ./my-capsule --pubkey k.pub
+nova ledger verify ./my-capsule --root-pubkey first.pub --pubkey current.pub
 nova ledger verify ./my-capsule --pubkey k.pub --merkle-db ~/.novafabric/novaseal-merkle.db
 ```
 

@@ -7,6 +7,12 @@ because the checkpoint pinned the original head. It then (optionally) verifies
 the checkpoint DSSE signature, checks epoch monotonicity, Merkle inclusion, and
 the external anchor.
 
+**Key rotation.** With an operator-held root (``root_public_pem=`` /
+``--root-pubkey``) the ``attestations.jsonl`` lines are checked (exit 3) and the
+checkpoint must be signed by the key in force after the last rotation (exit 6). The
+root alone cannot see a rotation that the outgoing key removed together with all that
+followed; only a pinned current key (``pinned_public_pem=`` / ``--pubkey``) does.
+
 Exit-code taxonomy (ADR-0094 §A):
 
 ==== ===================================================
@@ -55,6 +61,7 @@ log is the one others see is a witness/anchor question (ADR-0097).
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import json
 from dataclasses import dataclass, field
@@ -62,10 +69,19 @@ from enum import IntEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, TypeGuard
 
+from novafabric._capsule_fs import CapsuleEntryError
 from novafabric.evidence.intoto import (
     DSSE_PAYLOAD_TYPE,
     dsse_pae,
     make_intoto_statement,
+)
+from novafabric.evidence.signing import verify_with_pem
+from novafabric.trust.ledger._anchor import (
+    KeyHistory,
+    UnsignedAttestationLineError,
+    require_public_key,
+    same_key,
+    verify_attestation_lines,
 )
 from novafabric.trust.ledger._chain import (
     ChainTamperClass,
@@ -124,6 +140,10 @@ class LedgerVerdict:
     # What Merkle inclusion was established — one of the ``MERKLE_INCLUSION_*``
     # values. Meaningful when ``ok``; see the module docstring.
     merkle_inclusion: str = MERKLE_INCLUSION_NONE
+    # Set when a root was given and the verdict is OK: the key that signed the
+    # checkpoint and how many rotations led to it.
+    current_keyid: str | None = None
+    rotations: int = 0
 
 
 def exit_code_for(verdict: LedgerVerdict) -> int:
@@ -402,6 +422,31 @@ def _verify_anchor(checkpoint: dict[str, Any]) -> bool:
     return anchored == expected
 
 
+def _key_history_or_failure(
+    capsule_dir: Path, root: bytes, pinned: bytes | None
+) -> KeyHistory | LedgerVerdict:
+    try:
+        history = verify_attestation_lines(capsule_dir, root)
+    except UnsignedAttestationLineError as exc:
+        return LedgerVerdict(ok=False, exit=LedgerExit.TAMPER, reasons=[exc.reason])
+    except (CapsuleEntryError, OSError) as exc:
+        return LedgerVerdict(
+            ok=False,
+            exit=LedgerExit.TAMPER,
+            reasons=[f"attestations.jsonl cannot be read: {exc}"],
+        )
+    if pinned is not None and not same_key(history.current, pinned):
+        return LedgerVerdict(
+            ok=False,
+            exit=LedgerExit.BAD_SIGNATURE,
+            reasons=[
+                f"the current key (keyid {history.current_keyid}, after "
+                f"{history.rotations} rotation(s) from the root) is not the pinned key"
+            ],
+        )
+    return history
+
+
 def verify_ledger(
     capsule_dir: Path,
     checkpoint_envelope: dict[str, Any] | None = None,
@@ -409,6 +454,8 @@ def verify_ledger(
     *,
     observed_epoch: int | None = None,
     merkle_log: "MerkleLog | PostgresMerkleLog | None" = None,
+    root_public_pem: bytes | None = None,
+    pinned_public_pem: bytes | None = None,
 ) -> LedgerVerdict:
     """Verify the Adversary-Anchored Accountability Ledger for *capsule_dir*.
 
@@ -420,7 +467,25 @@ def verify_ledger(
     log the checkpoint was appended to: inclusion is then checked against it
     rather than only against the checkpoint's own (unsigned) ``merkle`` block —
     see the module docstring for what each ``merkle_inclusion`` result proves.
+
+    *root_public_pem*, instead of *verify_fn*, checks the signature with the key the
+    capsule's rotations lead to from that root; *pinned_public_pem* additionally
+    requires that key to be this one.
+
+    Raises:
+        ValueError: a key holds no Ed25519 public key, a pin has no root, or both
+            *verify_fn* and a root are given.
     """
+    if root_public_pem is None:
+        if pinned_public_pem is not None:
+            raise ValueError("a pinned key is checked against a root: pass root_public_pem")
+    else:
+        if verify_fn is not None:
+            raise ValueError("pass verify_fn or root_public_pem, not both")
+        require_public_key(root_public_pem, "the root")
+        if pinned_public_pem is not None:
+            require_public_key(pinned_public_pem, "the pinned key")
+
     checkpoint = _load_checkpoint(capsule_dir)
     if checkpoint is None:
         return LedgerVerdict(
@@ -433,11 +498,21 @@ def verify_ledger(
     if stream_failure is not None:
         return stream_failure
 
+    history: KeyHistory | None = None
+    failed_signature = "checkpoint DSSE signature did not verify"
+    if root_public_pem is not None:
+        judged = _key_history_or_failure(capsule_dir, root_public_pem, pinned_public_pem)
+        if isinstance(judged, LedgerVerdict):
+            return judged
+        history = judged
+        verify_fn = functools.partial(verify_with_pem, history.current)
+        failed_signature += f" with the current key (keyid {history.current_keyid})"
+
     if verify_fn is not None and not _verify_signature(checkpoint, verify_fn):
         return LedgerVerdict(
             ok=False,
             exit=LedgerExit.BAD_SIGNATURE,
-            reasons=["checkpoint DSSE signature did not verify"],
+            reasons=[failed_signature],
         )
 
     from novafabric.trust.ledger._seal_binding import binding_failure  # noqa: PLC0415
@@ -486,4 +561,10 @@ def verify_ledger(
             reasons=["external anchor value does not match checkpoint"],
         )
 
-    return LedgerVerdict(ok=True, exit=LedgerExit.OK, merkle_inclusion=merkle_inclusion)
+    return LedgerVerdict(
+        ok=True,
+        exit=LedgerExit.OK,
+        merkle_inclusion=merkle_inclusion,
+        current_keyid=None if history is None else history.current_keyid,
+        rotations=0 if history is None else history.rotations,
+    )

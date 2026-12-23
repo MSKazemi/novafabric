@@ -66,6 +66,8 @@ from __future__ import annotations
 import errno
 import os
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import BinaryIO
 
 from novafabric._capsule_fs import CapsuleEntryError
@@ -166,6 +168,25 @@ def _unlock(fd: int) -> None:
         _fcntl.flock(fd, _fcntl.LOCK_UN)
     except OSError:  # pragma: no cover - closing the descriptor releases it anyway
         pass
+
+
+@contextmanager
+def append_lock(f: BinaryIO, *, name: str) -> Iterator[None]:
+    """Hold a strict stream's lock across a read and the :func:`append_line` built on it.
+
+    For a record that depends on what the stream already holds. ``append_line`` on the
+    same *f* takes the lock again, which ``flock`` allows, and releases it after its
+    write. Raises :class:`StreamLockBusyError` past :data:`LOCK_WAIT_S`; runs unlocked
+    where ``append_line`` does.
+    """
+    state = _lock(f.fileno())
+    if state == _BUSY:
+        raise StreamLockBusyError(name)
+    try:
+        yield
+    finally:
+        if state == _HELD:
+            _unlock(f.fileno())
 
 
 def append_line(

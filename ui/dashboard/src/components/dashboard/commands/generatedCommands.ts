@@ -5016,7 +5016,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "root-pubkey",
         "label": "--root-pubkey",
         "type": "text",
-        "hint": "With --anchor: the operator-held root public key (PEM) the ledger's attestation lines are checked against. Needed once the signing key has been rotated. Without it the signing key is the root.",
+        "hint": "With --anchor: the operator-held root public key (PEM) the ledger's attestation lines are checked against. Needed once the signing key has been rotated, and --key must then be the current key. Without it the signing key is the root.",
         "flag": "--root-pubkey"
       }
     ],
@@ -9085,8 +9085,15 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "root-pubkey",
         "label": "--root-pubkey",
         "type": "text",
-        "hint": "Operator-held root public key (PEM) the attestation lines are checked against. Without it the anchoring key is the root, which accepts a self-made chain.",
+        "hint": "Operator-held root public key (PEM) the attestation lines are checked against; --key must then be the current key. Without it the anchoring key is the root, which accepts a self-made chain.",
         "flag": "--root-pubkey"
+      },
+      {
+        "key": "rotate-from",
+        "label": "--rotate-from",
+        "type": "text",
+        "hint": "Rotate this capsule's ledger key: the PEM ed25519 private key that is current now. It signs a rotation line, then --key anchors. From the second rotation on, pass --root-pubkey too.",
+        "flag": "--rotate-from"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -9136,8 +9143,15 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "pubkey",
         "label": "--pubkey",
         "type": "text",
-        "hint": "PEM ed25519 public key to verify the checkpoint",
+        "hint": "PEM ed25519 public key to verify the checkpoint. With --root-pubkey: the key that must be the current one.",
         "flag": "--pubkey"
+      },
+      {
+        "key": "root-pubkey",
+        "label": "--root-pubkey",
+        "type": "text",
+        "hint": "Operator-held root public key (PEM) of a ledger whose key may have been rotated: checks the attestation lines and verifies the checkpoint with the current key. Alone it does not detect a rotation the old key removed.",
+        "flag": "--root-pubkey"
       },
       {
         "key": "observed-epoch",
