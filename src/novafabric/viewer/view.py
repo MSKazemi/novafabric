@@ -28,6 +28,7 @@ import yaml
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_text
 from novafabric.capture.record_roles import logical_model_calls
+from novafabric.cost.pricing_catalog import measured_tokens
 from novafabric.eval.score_store import broken_seal_message, score_store, stored_score_keys
 from novafabric.eval.scores import SCORES_FILENAME
 from novafabric.lineage._types import node_ref_from_edge_dict
@@ -109,12 +110,13 @@ def _read_jsonl(capsule_dir: Path, filename: str) -> list[dict[str, Any]]:
 
 def _model_call_row(record: dict[str, Any]) -> dict[str, Any]:
     model = record.get("gen_ai.response.model") or record.get("gen_ai.request.model")
+    input_tokens, output_tokens = measured_tokens(record)
     return {
         "model_call_id": str(record.get("model_call_id", "")),
         "model": str(model) if model else "unknown",
         "status": str(record.get("status", "unknown")),
-        "input_tokens": _int_or_none(record.get("gen_ai.usage.input_tokens")),
-        "output_tokens": _int_or_none(record.get("gen_ai.usage.output_tokens")),
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
         "latency_ms": _int_or_none(record.get("duration_ms")),
     }
 
