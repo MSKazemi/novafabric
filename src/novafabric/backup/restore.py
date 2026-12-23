@@ -55,7 +55,7 @@ import tarfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import IO, TYPE_CHECKING, Iterator, Optional
+from typing import IO, TYPE_CHECKING, Iterator, Optional, Sequence
 
 if TYPE_CHECKING:  # pragma: no cover
     from novafabric.object_capsule_store.worm.base import WormAdapter
@@ -309,6 +309,10 @@ def restore_backup(
         m.path for m in restorable if _is_record_member(m) and os.path.lexists(home / m.path)
     }
 
+    # Read before anything is moved aside: moving the home can take a store, or
+    # the link to it, out of reach of the holds beside it.
+    held_before = _active_hold_ids(home, capsule_dir)
+
     # --- 2. prepare the target home (and external destinations) -------------
     # A record is never moved aside (its top-level directory holds other things).
     # An absent queue database is listed so that stale sidecars of it are.
@@ -415,7 +419,12 @@ def restore_backup(
         if aside_audit.is_file():
             decision_logs.append(aside_audit)
     steps.append(
-        _replay_crypto_shreds(home, decision_logs, capsule_dir=roots.get("capsule_dir"))
+        _replay_crypto_shreds(
+            home,
+            decision_logs,
+            capsule_dir=roots.get("capsule_dir"),
+            held_before=held_before,
+        )
     )
 
     # --- 6. ratchet epoch-regression handling (ADR-0216 D5) -----------------
@@ -796,6 +805,7 @@ def _replay_crypto_shreds(
     decision_log_paths: Path | list[Path],
     *,
     capsule_dir: Optional[Path] = None,
+    held_before: Sequence[str] = (),
 ) -> RestoreStepResult:
     """Re-apply every applied CRYPTO_SHRED from the retention decision log(s) (D4).
 
@@ -934,7 +944,7 @@ def _replay_crypto_shreds(
             continue
         if exists:
             if hold_ids is None:
-                hold_ids = _active_hold_ids(home, capsule_dir)
+                hold_ids = _holds_binding_replay(home, capsule_dir, held_before)
             if hold_ids:
                 held.append(str(record.get("item_id")))
                 continue
@@ -961,7 +971,7 @@ def _replay_crypto_shreds(
             )
         for subject_id, fingerprint in matched:
             if hold_ids is None:
-                hold_ids = _active_hold_ids(home, capsule_dir)
+                hold_ids = _holds_binding_replay(home, capsule_dir, held_before)
             if hold_ids:
                 held.append(f"erasure {fingerprint[:19]}")
                 continue
@@ -2165,6 +2175,13 @@ def _audit_chain_errors(log_path: Path) -> list[str]:
         return AuditLog(log_path).verify()
     except (OSError, ValueError) as exc:
         return [f"unreadable: {exc}"]
+
+
+def _holds_binding_replay(
+    home: Path, capsule_dir: Optional[Path], held_before: Sequence[str]
+) -> list[str]:
+    """Holds in force before the restore moved anything, plus those in force now."""
+    return list(dict.fromkeys([*held_before, *_active_hold_ids(home, capsule_dir)]))
 
 
 def _active_hold_ids(home: Path, capsule_dir: Optional[Path] = None) -> list[str]:
