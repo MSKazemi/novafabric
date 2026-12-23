@@ -230,6 +230,13 @@ def _build_profile(raw: object) -> ControlProfile:
             )
         controls.append(control)
 
+    if not controls:
+        # A missing or misspelled 'controls' key would otherwise audit nothing, and
+        # `audit map` exits 0 when no control is missing.
+        raise _ProfileShapeError(
+            "the profile has no controls: nothing would be checked. List them under 'controls'"
+        )
+
     return ControlProfile(
         id=_required(data, "id", "the profile"),
         name=_required(data, "name", "the profile"),
