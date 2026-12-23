@@ -9,3 +9,8 @@ section: Fixed
 - **`nova capture --require-asset-status` and `--require-registered` no longer pass when they cannot
   check anything.** Without `--asset`, or with an empty status list, the command ran the workload
   and exited `0`. It now exits `2` and runs nothing. Add `--asset <name@version>` to such a command.
+- **`nova promote direct --significance-gate` now weighs the newest eval results first.** Read
+  oldest first, a dozen old passes settled the test before any later failure was seen.
+- **The reference `budget_gate.rego` denies a ceiling or `missing_evidence` mode it cannot read,
+  and `dataset_license.rego` denies a dated dataset when `context.timestamp` is missing.** Both
+  allowed them before. Fix the policy input if it now denies.

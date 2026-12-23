@@ -153,3 +153,75 @@ test_reason_unmeasured_require_measured_is_blocked_unmeasured if {
         "context": {"budget_ceilings": full_ceilings, "missing_evidence": "require_measured"},
     }
 }
+
+test_deny_unknown_ceiling if {
+    not budget_gate.allow with input as {
+        "action": "promote",
+        "resource": {"kind": "asset", "ref": "my-agent@v5", "budget": measured_budget},
+        "context": {"budget_ceilings": {"total_costs": {"currency": "USD", "amount": 1}}},
+    }
+}
+
+test_deny_money_not_object if {
+    not budget_gate.allow with input as {
+        "action": "promote",
+        "resource": {"kind": "asset", "ref": "my-agent@v5", "budget": measured_budget},
+        "context": {"budget_ceilings": {"total_cost": 5}},
+    }
+}
+
+test_deny_money_without_currency if {
+    not budget_gate.allow with input as {
+        "action": "promote",
+        "resource": {"kind": "asset", "ref": "my-agent@v5", "budget": measured_budget},
+        "context": {"budget_ceilings": {"cost_per_run": {"amount": 5}}},
+    }
+}
+
+test_deny_money_amount_string if {
+    not budget_gate.allow with input as {
+        "action": "promote",
+        "resource": {"kind": "asset", "ref": "my-agent@v5", "budget": measured_budget},
+        "context": {"budget_ceilings": {"total_cost": {"currency": "USD", "amount": "5"}}},
+    }
+}
+
+test_deny_energy_string if {
+    not budget_gate.allow with input as {
+        "action": "promote",
+        "resource": {"kind": "asset", "ref": "my-agent@v5", "budget": measured_budget},
+        "context": {"budget_ceilings": {"energy_kwh": "0.02"}},
+    }
+}
+
+test_deny_tokens_without_limit if {
+    not budget_gate.allow with input as {
+        "action": "promote",
+        "resource": {"kind": "asset", "ref": "my-agent@v5", "budget": measured_budget},
+        "context": {"budget_ceilings": {"tokens": {"limt": 1}}},
+    }
+}
+
+test_deny_tokens_unknown_field if {
+    not budget_gate.allow with input as {
+        "action": "promote",
+        "resource": {"kind": "asset", "ref": "my-agent@v5", "budget": measured_budget},
+        "context": {"budget_ceilings": {"tokens": {"field": "total_token", "limit": 1}}},
+    }
+}
+
+test_deny_ceilings_not_object if {
+    not budget_gate.allow with input as {
+        "action": "promote",
+        "resource": {"kind": "asset", "ref": "my-agent@v5", "budget": measured_budget},
+        "context": {"budget_ceilings": [1]},
+    }
+}
+
+test_deny_unknown_mode if {
+    not budget_gate.allow with input as {
+        "action": "promote",
+        "resource": {"kind": "asset", "ref": "my-agent@v5", "budget": measured_budget},
+        "context": {"budget_ceilings": full_ceilings, "missing_evidence": "require_measure"},
+    }
+}

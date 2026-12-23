@@ -685,7 +685,9 @@ def _significant_regression(
 ) -> tuple[bool, str]:
     """Decide whether the recent eval sequence shows a *significant* regression.
 
-    Runs the Wald SPRT (ADR-0080) over the recent pass/fail sequence. Returns
+    Runs the Wald SPRT (ADR-0080) over the recent pass/fail sequence, **newest
+    first**: the test stops at its first boundary, so reading oldest first let a
+    run of old passes decide before any later failure was seen. Returns
     ``(blocked, reason)``: ``blocked`` is True only for ``ACCEPT_H1`` (a
     statistically significant regression). ``ACCEPT_H0`` (no regression) and
     ``CONTINUE`` (inconclusive — defer) never block, so a noisy single-run dip
@@ -697,7 +699,9 @@ def _significant_regression(
     # evidence-grade Score sequence read from a capsule's scores.jsonl (NF-007).
     if observations is None:
         observations = _recent_eval_sequence(conn, asset_id)
-    verdict, llr = sprt_bernoulli(observations, p0=p0, p1=p1, alpha=alpha, beta=beta)
+    verdict, llr = sprt_bernoulli(
+        observations[::-1], p0=p0, p1=p1, alpha=alpha, beta=beta
+    )
     if verdict is SprtVerdict.ACCEPT_H1:
         return True, (
             f"statistically significant regression: SPRT verdict={verdict.value} "

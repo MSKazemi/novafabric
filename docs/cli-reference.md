@@ -7634,7 +7634,8 @@ Use `--force` to override the eval gate (interactive confirmation required; audi
 
 **`--significance-gate`** (opt-in, ADR-0080) — replace the single-passing-eval
 check with a *statistical* regression gate. A Wald SPRT runs over the asset's
-recent pass/fail eval sequence and **only** blocks on a statistically significant
+recent pass/fail eval sequence, **newest result first** (up to 200 results, or the records of
+`--scores-file` from the last to the first), stops at its first verdict, and **only** blocks on a statistically significant
 regression (`ACCEPT_H1`). Noise (`ACCEPT_H0`) and inconclusive evidence
 (`CONTINUE`, too few runs) do **not** block, so a single-run dip cannot fire the
 gate. Default hypotheses are `p0=0.9, p1=0.7, alpha=0.05, beta=0.05` (overridable
@@ -11263,7 +11264,10 @@ assembled with `novafabric.policy.budget_block_from_capsule(capsule_dir)` (reads
 never treated as zero: absent ceilings or absent data pass with an explicit
 "no data" reason (`skip_unmeasured`, the default), while
 `input.context.missing_evidence: "require_measured"` fail-closes on a declared
-ceiling with no recorded evidence. Unusable evidence is not skipped: a line that is not a
+ceiling with no recorded evidence. A ceiling the gate cannot read is denied: an unknown
+name, a money ceiling without a string `currency` and numeric `amount`, a non-numeric
+`energy_kwh`, a `tokens` ceiling without a numeric `limit` or with an unknown `field`, and a
+`missing_evidence` value other than the two above. Unusable evidence is not skipped: a line that is not a
 JSON object, or a negative, NaN or infinite quantity, makes the dimensions read from that
 file unmeasured, because a sum without it could pass a ceiling it should fail. For the same
 reason cost is unmeasured unless every logical model call records an amount and a currency,
