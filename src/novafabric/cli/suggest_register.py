@@ -10,6 +10,8 @@ Three modes:
 from __future__ import annotations
 
 import os
+import shlex
+import shutil
 import subprocess
 from collections import Counter
 from pathlib import Path
@@ -176,6 +178,8 @@ def suggest_register_cmd(
             console.print("  → Skipped")
 
     _print_outcomes(outcomes, skipped=skipped)
+    if outcomes["failed"]:
+        raise typer.Exit(1)
 
 
 def _print_outcomes(outcomes: Counter[Outcome], *, skipped: int | None = None) -> None:
@@ -276,6 +280,10 @@ def _register_from_file(spec_path: Path, db_path: Path | None) -> Outcome:
 def _open_editor(path: Path) -> None:
     editor = os.environ.get("EDITOR") or os.environ.get("VISUAL") or "nano"
     try:
-        subprocess.run([editor, str(path)], check=False)
-    except FileNotFoundError:
+        # EDITOR may carry arguments ("code --wait"); a whole value that is itself
+        # a program is kept as one word, spaces and all.
+        # Never an empty command: that would run the draft itself.
+        command = [editor] if shutil.which(editor) else shlex.split(editor) or [editor]
+        subprocess.run([*command, str(path)], check=False)
+    except (FileNotFoundError, ValueError):
         console.print(f"  [dim]Editor '{editor}' not found — edit {path} manually.[/dim]")

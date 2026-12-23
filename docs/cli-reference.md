@@ -7874,6 +7874,8 @@ capture first, then let NovaFabric propose what to register from observed eviden
 
 - **Interactive** (default) — prompts per suggestion: `y` register, `n` skip, `e` open editor, `s` skip.
 - `--draft-only` — write draft YAML files to `--output-dir` without registering.
+- Interactive mode exits `1` when a registration you accepted failed. `e` runs `EDITOR`
+  (else `VISUAL`, else `nano`), which may carry arguments (`EDITOR="code --wait"`).
 - `--auto` — register all suggestions above `--min-confidence` (default 0.8) without prompting. Prints `N registered, D already registered, F failed` and exits `1` when any registration failed (a draft that does not validate, a registry error), so it can gate a CI step.
 
 **Options:**
@@ -7946,6 +7948,8 @@ Agent assets require a passing eval result to promote to `staging` or `productio
 recent result of **every** eval suite must be a pass, and the `promote` policy's
 `input.resource.eval_score` is the lowest of those results.
 Use `--force` to override the eval gate (interactive confirmation required; audit-logged).
+The record is marked `forced_promotion` for an agent, and for any asset type when `--force`
+overrode a `promote` policy denial.
 **`production` is a protected stage:** direct promotion into it needs an explicit
 `promote_direct` policy allow and is refused by default. See *Protected stages* below.
 
@@ -8079,8 +8083,9 @@ binds to that identity, and the identity must hold the `proposer` role.
   key from `nova promote keygen`. A missing key exits `1` and creates nothing.
 - Exit `3`: the trust list is missing or malformed, the key is not listed, the key is bound
   to another identity, the role is missing, or the signature does not verify.
-- An open proposal stored before ADR-0312 (unverified) is marked `superseded` by the new
-  proposal instead of blocking the asset.
+- An open proposal stored before ADR-0312 (unverified), or one whose target stage the
+  asset can no longer move to (it was promoted past it directly), is marked `superseded`
+  by the new proposal instead of blocking the asset.
 - The signature covers the asset's **content**, not only `name@version`: releases up to
   v0.107.0 signed the reference alone, so `unregister` + `register` of different content
   under the same version between propose and approve promoted content nobody reviewed.
@@ -9672,6 +9677,8 @@ changed since the move was proposed, approve is refused with exit `3` (the label
 and an approval signed over different content is never counted. A move proposed before
 content binding (the v1 pre-image) is refused the same way — `--reject` it and propose again.
 A target version that no longer exists refuses approve with exit `1`; `--reject` still works.
+So does a label that no longer points where the move was proposed from (it was unprotected,
+moved and protected again meanwhile): `--reject` the move and propose a new one.
 
 Exit codes (propose-move / approve-move, consistent with `nova promote`): `1` usage or state
 error, missing keyring key, or self-approval; `3` maker-side trust-list or signature failure;

@@ -85,10 +85,10 @@ def unregister_cmd(
             db_path=db_path,
         )
     except AssetNotFoundError as exc:
-        console.print(f"[red]Not found:[/red] {exc}")
+        console.print(f"[red]Not found:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1)
     except UnregisterBlockedError as exc:
-        console.print(f"[red]Blocked:[/red] {exc}")
+        console.print(f"[red]Blocked:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1)
     except OSError as exc:
         console.print(
@@ -96,4 +96,8 @@ def unregister_cmd(
         )
         raise typer.Exit(code=1)
 
-    console.print(f"[green]Unregistered[/green] {name}@{version} (actor={actor!r})")
+    console.print(
+        f"[green]Unregistered[/green] {escape(f'{name}@{version}')} "
+        f"(actor={escape(repr(actor))})",
+        soft_wrap=True,
+    )

@@ -1455,6 +1455,16 @@ def approve_move(
                     "the registry — move not applied; reject it instead."
                 )
             maker = _verify_maker(trust, row, current_sha256)
+            # The label can move while a move is pending (unprotected, set,
+            # protected again); applying would silently undo that newer move.
+            pointer = _labels._current_pointer_row(conn, asset_name, label)
+            now_at = pointer["target_version"] if pointer else None
+            if now_at not in (row["from_version"], row["proposed_version"]):
+                raise MoveStateError(
+                    f"Move '{move_id}' was proposed to move it from {row['from_version']} "
+                    f"but '{label}' on '{asset_name}' now points at {now_at} — nothing "
+                    "was applied; reject it and propose again."
+                )
 
         decision = "reject" if reject else "approve"
         approved_at = _now()
