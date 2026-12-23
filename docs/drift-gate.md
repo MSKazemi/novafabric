@@ -217,7 +217,8 @@ flagged.
 Given a drift, diffs the lineage-provenance ancestors of a **baseline** run
 against a **drifted** run — which `model`, `prompt`, `tool`, or `dataset`
 ref changed between the two (the compared kinds are configurable via
-`kinds`). An empty `kinds` list is refused (exit `2`): with nothing compared,
+`kinds`). Lineage captured by NovaFabric records all of these as kind `asset`,
+which is compared by default. An empty `kinds` list is refused (exit `2`): with nothing compared,
 the answer would always be `no_change`.
 
 Input: `{"baseline": [{kind, ref}], "drifted": [{kind, ref}], "kinds"?}`.

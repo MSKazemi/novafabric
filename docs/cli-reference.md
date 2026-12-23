@@ -3168,7 +3168,7 @@ Options:
 
 It **collects; it does not judge** — no `drifted` flag is computed here. A run
 that recorded no value is left out of a sample and counted as `missing`, never
-entered as a zero; mixed currencies are refused rather than summed; and an empty
+entered as a zero; several scores of one name in a run are averaged; mixed currencies are refused rather than summed; and an empty
 sample refuses to become a drift document, because a statistic over nothing is
 no evidence rather than evidence of no drift.
 
@@ -3222,7 +3222,8 @@ Exit codes: `0` (report rendered, whether or not any run is flagged), `2` (bad i
 
 Link an observed drift to the input(s) that changed between a baseline and a
 drifted run. Diffs the two runs' lineage provenance ancestors down to the
-model/prompt/tool/dataset that changed. The result is a **correlation, not a
+model/prompt/tool/dataset that changed. Lineage captured by NovaFabric records
+all of these as kind `asset`, which is compared by default. The result is a **correlation, not a
 cause** — a hypothesis to investigate.
 
 ```bash
