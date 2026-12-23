@@ -271,7 +271,7 @@ def _reindex_capsule(
     the store is the source of truth, indexes are derived.
     """
     from novafabric.lineage._importer import index_capsule_lineage  # noqa: PLC0415
-    from novafabric.registry.runs_cache import upsert_run  # noqa: PLC0415
+    from novafabric.registry.runs_cache import rival_holder, upsert_run  # noqa: PLC0415
     from novafabric.serve.capsule_loader import load_capsule_manifest  # noqa: PLC0415
 
     capsule_id = capsule_dir.name
@@ -302,6 +302,13 @@ def _reindex_capsule(
             "novafabric_version": manifest.get("novafabric_version"),
             "capsule_path": str(capsule_dir.resolve()),
         }
+        holder = rival_holder(conn, str(summary["run_id"]), capsule_dir)
+        if holder is not None:
+            reindex_info.errors.append(
+                f"runs_cache {capsule_id}: run_id {summary['run_id']} is already held "
+                f"by capsule {holder.name}; not indexed"
+            )
+            return
         upsert_run(conn, summary)
         # Commit per capsule: holding a write transaction open across the
         # next capsule's lineage indexing (a separate connection on the same
@@ -580,6 +587,13 @@ def import_batch(
                     except UnpackError as exc:
                         record.action = "failed"
                         record.detail = str(exc)
+                        shutil.rmtree(staged_dir, ignore_errors=True)
+                        continue
+                    if not (staged_dir / "capsule.yaml").is_file():
+                        # Verified bytes, but not a run: moved into the store it
+                        # would be reported imported and then read by nothing.
+                        record.action = "failed"
+                        record.detail = "not a Run Capsule: no capsule.yaml"
                         shutil.rmtree(staged_dir, ignore_errors=True)
                         continue
                     try:

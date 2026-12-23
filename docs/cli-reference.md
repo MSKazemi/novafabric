@@ -7412,7 +7412,11 @@ against hostile archives (absolute paths, `..`, links, devices — refused; a
 member that cannot be written, such as a file where an earlier member put a
 directory, fails that capsule with exit 6 and a receipt) and
 staged: members extract to a scratch directory and are atomically renamed into
-place, so a crash never leaves a half-written capsule. After unpack, lineage
+place, so a crash never leaves a half-written capsule. A member with no
+`capsule.yaml` is not a Run Capsule: it is `failed` (exit 6) and not moved into
+the store (works today). A member whose `capsule.yaml` claims a `run_id` another
+capsule already holds does not take that run's index row; the receipt says so
+under `reindex` (works today). After unpack, lineage
 (`lineage.jsonl` → lineage store) and the dashboard `runs_cache` are reindexed
 (the offline query index self-scans and needs no rebuild). Every run —
 including refusals and dry runs — writes an **import receipt** JSON under
@@ -9819,6 +9823,11 @@ with `nova serve`.
 ```
 nova ingest-capsule [RUN_ID] [OPTIONS]
 ```
+
+One `run_id` has one index row. A capsule whose `capsule.yaml` claims a `run_id`
+that another capsule on disk holds is refused (exit 1; `409` from
+`POST /api/ingest-capsule`), unless its directory is named after that `run_id`
+and the holder's is not (works today).
 
 **Arguments:**
 - `RUN_ID` — Run ID to ingest (required unless `--all` or `--watch`)
