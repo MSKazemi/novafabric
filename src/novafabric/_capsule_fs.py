@@ -398,13 +398,23 @@ def refuse_capsule_links(
         )
 
 
+def _walk_error(exc: OSError) -> None:
+    """``os.walk`` error hook: only a directory removed during the walk is ignored."""
+    if not isinstance(exc, FileNotFoundError):
+        raise exc
+
+
 def list_capsule(
     root: Path,
     *,
     operation: str,
     error: type[CapsuleLinkError] = CapsuleLinkError,
 ) -> CapsuleListing:
-    """List *root* without following links; raise *error* if it holds any link."""
+    """List *root* without following links; raise *error* if it holds any link.
+
+    A directory that cannot be read raises :class:`OSError`: ``os.walk`` skips it
+    by default, and the listing is what exports and capsule roots are built from.
+    """
     base = root.resolve()
     if not base.is_dir():
         raise NotADirectoryError(f"not a capsule directory: {root}")
@@ -412,7 +422,7 @@ def list_capsule(
     files: list[str] = []
     skipped: list[str] = []
     links: list[str] = []
-    for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+    for dirpath, dirnames, filenames in os.walk(base, onerror=_walk_error, followlinks=False):
         here = Path(dirpath)
         for name in dirnames + filenames:
             path = here / name
