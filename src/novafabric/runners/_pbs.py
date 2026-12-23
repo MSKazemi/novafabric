@@ -49,8 +49,10 @@ from novafabric.runners._poll import (
     cancel_after_deadline,
     cancel_on_interrupt,
     jittered_sleep,
+    pbs_walltime_s,
     read_finished_logs,
     read_log_pair,
+    wait_timeout_s,
 )
 from novafabric.runners._sitecustomize import HOOK_LOADER as _HOOK_LOADER
 from novafabric.runners._types import RunnerJobResult, RunnerJobSpec
@@ -306,7 +308,10 @@ class PBSRunner:
             )
 
         # 4. Poll qstat -f until terminal state.
-        timeout = spec.timeout_s if spec.timeout_s is not None else 3600.0
+        timeout = wait_timeout_s(
+            spec.timeout_s,
+            pbs_walltime_s(walltime_opt) if isinstance(walltime_opt, str) else None,
+        )
         deadline = time.monotonic() + timeout
         last_state = "Q"
         exit_status_str = ""

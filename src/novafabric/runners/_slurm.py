@@ -46,6 +46,8 @@ from novafabric.runners._poll import (
     jittered_sleep,
     read_finished_logs,
     read_log_pair,
+    slurm_time_s,
+    wait_timeout_s,
 )
 from novafabric.runners._types import RunnerJobResult, RunnerJobSpec
 
@@ -269,9 +271,11 @@ class SlurmRunner:
         sacct_bin: str = "sacct",
         scontrol_bin: str = "scontrol",
         scancel_bin: str = "scancel",
+        squeue_bin: str = "squeue",
     ) -> None:
         self._sbatch = sbatch_bin
         self._scancel = scancel_bin
+        self._squeue = squeue_bin
         self._sacct = sacct_bin
         # scontrol added in v0.6.10 (live-cluster validation finding):
         # `sacct` requires slurmdbd, which is NOT installed in many
@@ -302,6 +306,30 @@ class SlurmRunner:
         if proc.returncode != 0:
             return False, f"`{self._sbatch}` is not usable"
         return True, ""
+
+    def _cancel_unconfirmed(self, job_name: str | None) -> dict[str, Any]:
+        """Cancel the job a timed-out ``sbatch`` may have submitted; the outcome.
+
+        ``cancelled`` is true only for a job that was seen and cancelled: an empty
+        queue does not show that the controller will not still accept it.
+        """
+        if job_name is None:
+            return {"cancelled": False, "cancel_error": "SBATCH_JOB_NAME hides the job"}
+        try:
+            found = subprocess.run(
+                [self._squeue, "--noheader", f"--name={job_name}", "--format=%i"],
+                capture_output=True, timeout=10, env=_client_env(),
+            )
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            return {"cancelled": False, "cancel_error": f"{type(exc).__name__}: {exc}"[:300]}
+        jobid = found.stdout.decode(errors="replace").strip()
+        if found.returncode != 0 or not jobid.isdigit():
+            return {"cancelled": False, "cancel_error": f"squeue showed no job {job_name}"}
+        return {"job_id": jobid, **cancel_after_deadline(
+            jobid, cancel=self.cancel,
+            query=lambda j: self._query_state(j)[0],
+            terminal=_SACCT_TERMINAL_STATES, poll_interval=1.0,
+        )}
 
     def _energy_counter_available(self, cluster: str | None = None) -> bool:
         """Whether SLURM actually has an energy-gathering plugin loaded.
@@ -481,6 +509,12 @@ class SlurmRunner:
                     "`nova capture` inside each array task to capture an array."
                 ),
             )
+        # A name only this run has, so a job whose id never came back can still be
+        # found. A name the user chose is kept, and never used to cancel.
+        job_name: str | None = None
+        if not extra_env.get("SBATCH_JOB_NAME", os.environ.get("SBATCH_JOB_NAME")):
+            job_name = f"nf-{spec.run_id}"
+            argv.append(f"--job-name={job_name}")
         script = _build_batch_script(spec.command, spec.env, spec.capsule_dir, extra_env)
         scrub = functools.partial(scrub_client_output, command=spec.command, extra_env=extra_env)
 
@@ -500,10 +534,16 @@ class SlurmRunner:
                 ),
             )
         except subprocess.TimeoutExpired as exc:
+            # The controller may have taken the job all the same: not "never started".
+            cancelled = self._cancel_unconfirmed(job_name)
             return RunnerJobResult(
-                exit_code=127, runner_status="failed_setup",
+                exit_code=124, runner_status="timeout",
                 stderr=scrub(exc.stderr or b""),
-                runner_error=f"`sbatch` timed out: {exc}",
+                runner_error=f"`sbatch` timed out: {exc}; the job may have been submitted" + (
+                    "" if cancelled["cancelled"] else
+                    " and may still be running; check `squeue`"
+                ),
+                runner_metadata={"partition": partition, **cancelled},
             )
         except OSError as exc:
             return RunnerJobResult(
@@ -542,7 +582,13 @@ class SlurmRunner:
         #     slurmctld forgets the job (~5 min after completion).
         #   - FALLBACK: `sacct` — needs slurmdbd. Available indefinitely
         #     when slurmdbd is configured.
-        timeout = spec.timeout_s if spec.timeout_s is not None else 3600.0
+        time_limit = (
+            time_opt if isinstance(time_opt, str) and time_opt
+            else extra_env.get("SBATCH_TIMELIMIT", os.environ.get("SBATCH_TIMELIMIT"))
+        )
+        timeout = wait_timeout_s(
+            spec.timeout_s, slurm_time_s(time_limit) if time_limit else None
+        )
         poll_interval = opts.get("poll_interval_s", 5.0)
         if not isinstance(poll_interval, (int, float)) or poll_interval <= 0:
             poll_interval = 5.0
