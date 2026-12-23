@@ -405,6 +405,17 @@ def _failed_capsule(work: Path, script: str) -> Path:
     return capsule
 
 
+@pytest.fixture
+def delivered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These capsules' scripts read the replay queue file in place of a model call, and
+    replay queues none of their records. State the delivery they stand in for; what
+    replay really delivers is tested in ``diagnose/test_intervene_failed_call.py``."""
+    monkeypatch.setattr(
+        "novafabric.replay._engine.undelivered_note", lambda *args: None
+    )
+
+
+@pytest.mark.usefixtures("delivered")
 def test_diagnose_does_not_confirm_over_a_refused_model_call(
     work: Path, unknown: Server
 ) -> None:
@@ -485,6 +496,7 @@ subprocess.run(["sh", "-c", ":"], check=True)
     ],
     ids=["connection", "unobserved-child"],
 )
+@pytest.mark.usefixtures("delivered")
 def test_diagnose_does_not_confirm_when_a_tool_may_have_reached_a_live_service(
     work: Path, unknown: Server, script: str, flag: str, word: str, gets: int
 ) -> None:

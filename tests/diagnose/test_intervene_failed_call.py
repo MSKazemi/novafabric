@@ -23,6 +23,7 @@ import yaml
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
+from novafabric.replay._substitution_delivery import undelivered_note
 
 runner = CliRunner()
 
@@ -421,3 +422,57 @@ def test_an_edit_of_fields_replay_does_not_serve_is_not_delivered(
     assert "the recorded fields it serves" in str(ignored["substitution_note"])
     assert _seen(tmp_path) == "SUBSTITUTED"
     assert delivered["substitution_delivered_to_workload"] is True
+
+
+def test_a_call_no_replay_queue_holds_is_not_delivered() -> None:
+    """A failed call of a provider no queue serves; a served call is the control."""
+    failed = {"model_call_id": "a", "gen_ai.system": "cohere", "status": "error",
+              "error": {"type": "BadRequestError", "message": "bad"}}
+    served = {"model_call_id": "a", "gen_ai.system": "openai", "status": "success",
+              "gen_ai.response.choices": [{"message": {"content": "RECORDED"}}]}
+
+    def note(record: dict[str, object]) -> str | None:
+        changed = {**record, "gen_ai.response.choices": [{"message": {"content": "NEW"}}]}
+        return undelivered_note([record], [changed], 0, [])
+
+    assert "no replay queue holds" in str(note(failed))
+    assert note(served) is None
+
+
+@pytest.mark.parametrize("intervene", ["diagnose", "replace_model_response"])
+def test_a_record_replay_never_queues_is_not_tested(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, base_url: str, intervene: str
+) -> None:
+    """A re-run that makes no call and still fails must not read as a refuted
+    hypothesis when the substitution could never reach it."""
+    pytest.importorskip("openai")
+    capsule = _capture(tmp_path, monkeypatch, (
+        "import os\n"
+        "if os.path.exists('called'):\n"
+        "    raise SystemExit(1)\n"
+        "open('called', 'w').close()\n"
+        + _sdk_agent(base_url)
+        + f"client.chat.completions.create(**{_REQUEST})\n"
+    ))
+    calls = capsule / "model-calls.jsonl"
+    records = [json.loads(line) for line in calls.read_text().splitlines()]
+    for record in records:  # a provider no replay queue serves
+        record["gen_ai.system"] = "cohere"
+    calls.write_text("".join(json.dumps(record) + "\n" for record in records))
+
+    if intervene == "diagnose":
+        diagnosed = runner.invoke(
+            app,
+            ["diagnose", capsule.name, "--capsule-dir", str(tmp_path / "capsules"),
+             "--intervene", "--replay-dir", str(tmp_path / "replays"), "--output", "json"],
+        )
+        assert diagnosed.exit_code == 0, diagnosed.output
+        verification = json.loads(diagnosed.stdout[diagnosed.stdout.index("{"):])["verification"]
+        assert verification["verdict"] == "INCONCLUSIVE", verification
+        result = next((tmp_path / "replays").glob("*/replay_result.yaml")).read_text()
+        intervention = yaml.safe_load(result)["intervention"]
+    else:
+        intervention = _intervene(tmp_path, capsule, {"replace_model_response": "SUBSTITUTED"})
+
+    assert intervention["substitution_delivered_to_workload"] is False
+    assert "no replay queue holds" in str(intervention["substitution_note"])

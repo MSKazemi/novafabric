@@ -46,6 +46,11 @@ NO_ANSWER_NOTE = (
     f"saw the substitution; {_CHECKS_ONLY}"
 )
 
+NEVER_QUEUED_NOTE = (
+    "no replay queue holds the targeted model call, before or after the substitution, so "
+    f"the re-executed workload never saw the substitution; {_CHECKS_ONLY}"
+)
+
 
 class _Unservable(Exception):
     """The record cannot be served back: replay refuses the call or runs it live."""
@@ -166,14 +171,16 @@ def undelivered_note(
     queued_before, queued_after = _queued_indexes(before), _queued_indexes(after)
     queue = model_queue_key(after[index]) if index in queued_after else None
     if index not in queued_before:
-        # Capture kept no answer (an aiohttp call below the content opt-in). A reply put
-        # on such a record queues it for an SDK the workload may never call, so only the
-        # re-run can say whether it was served. A change to what else is queued, or an
-        # event log with lines missing, leaves it unknown.
-        if (RESPONSE_NOT_RECORDED_EXT not in _ext(before[index])
-                or queued_after - {index} != queued_before
+        # Replay serves only queued records: no events are needed to know this one never was.
+        if index not in queued_after:
+            return (NO_ANSWER_NOTE if RESPONSE_NOT_RECORDED_EXT in _ext(before[index])
+                    else NEVER_QUEUED_NOTE)
+        # A reply put on a record with no answer queues it for an SDK the workload may
+        # never call, so only the re-run can say whether it was served. A change to what
+        # else is queued, or an event log with lines missing, leaves it unknown.
+        if (queued_after - {index} != queued_before
                 or incomplete_divergence(events) is not None
-                or (queue is not None and _served_events(events, queue, after[index], after))):
+                or _served_events(events, str(queue), after[index], after)):
             return None
         return NO_ANSWER_NOTE
     if queue is None or model_queue_key(before[index]) != queue:
