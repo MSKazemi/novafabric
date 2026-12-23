@@ -422,7 +422,9 @@ export default function ReportsTab() {
                       <tr key={i} className="hover:bg-[var(--color-bg-raised)] transition-colors">
                         {columns.map(c => (
                           <td key={c} className="px-2 py-1.5 border-b border-[var(--color-border)]/40 text-[var(--color-text-muted)] font-mono whitespace-nowrap max-w-[240px] truncate">
-                            {row[c] === null || row[c] === undefined
+                            {c === 'regression' && row.evaluated === false
+                              ? <span className="text-[var(--color-text-faint)]">not evaluated</span>
+                              : row[c] === null || row[c] === undefined
                               ? <span className="text-[var(--color-text-faint)]">—</span>
                               : typeof row[c] === 'boolean'
                                 ? <span className={row[c] ? 'text-[var(--color-status-success)]' : 'text-[var(--color-status-failure)]'}>{String(row[c])}</span>

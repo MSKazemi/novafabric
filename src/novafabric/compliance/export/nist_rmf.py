@@ -285,7 +285,11 @@ class NISTAIRMFReporter:
             (
                 name
                 for name in (TOOL_PERMISSION_EVENTS_FILE, TOOL_PERMISSION_EVENTS_LEGACY_FILE)
+                # An empty stream records no permission decision.
                 if is_capsule_regular_file(capsule_dir, name)
+                and (read_capsule_member_or_none(
+                    capsule_dir / name, operation="compliance export"
+                ) or "").strip()
             ),
             None,
         )

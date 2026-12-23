@@ -113,8 +113,7 @@ def test_capsule_compare_json(client: TestClient) -> None:
 
 def test_release_comparison_no_db(client: TestClient) -> None:
     r = client.get("/api/reports/release-comparison?version_a=0.1.0&version_b=0.2.0", headers=AUTH_HEADERS)
-    assert r.status_code == 200
-    assert r.json()["rows"] == []
+    assert r.status_code == 404
 
 
 def test_unauthenticated(tmp_path: Path) -> None:
