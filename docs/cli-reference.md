@@ -5558,8 +5558,9 @@ Options:
 - `--as-of TEXT` — ISO-8601 instant to evaluate currency at (required if the document carries a currency ledger; never inferred from the system clock)
 - `--json` — emit the coverage report as JSON
 
-Exit codes: `0` (coverage report rendered), `2` (missing or malformed input, or a
-misspelled document key such as `defeater`).
+Exit codes: `0` (coverage report rendered), `2` (missing or malformed input, a
+misspelled document key such as `defeater`, or a graph with a repeated node id or a
+`supported_by` entry that names no node).
 
 ---
 
@@ -8924,7 +8925,8 @@ inside the capsule, default `tool-calls.jsonl`). `--json` prints the score as JS
 
 A check with nothing to check exits **2** and emits no score: `contract` with no records (for example
 a mistyped `--records-file`), `metamorphic` with no two records to compare, or a `--declared-tools`
-value that names no tool.
+value that names no tool. So does `coverage` on a directory
+with neither `capsule.yaml` nor `tool-calls.jsonl` (for example an empty one).
 
 `--emit-score` appends the resulting score to `<capsule>/scores.jsonl`, so it is covered by the capsule
 Merkle root (see `nova eval score`); a `scores.jsonl` the capsule's seal covers is refused (exit 2),

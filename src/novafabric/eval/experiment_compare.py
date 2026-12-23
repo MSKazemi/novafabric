@@ -100,6 +100,14 @@ class NoPairedObservationsError(ExperimentError):
     """
 
 
+class DuplicateItemError(ExperimentError):
+    """An experiment records one ``item_id`` more than once.
+
+    Pairing is by item id, so a later run would silently replace an earlier one and
+    failures followed by passes would read as passes.
+    """
+
+
 class ScoreEvidenceMissingError(ExperimentError):
     """An item the experiment records as scored has no readable score record.
 
@@ -207,7 +215,14 @@ def _item_values(
     """
     values: dict[str, float] = {}
     value_type: ScoreValueType | None = None
+    seen: set[str] = set()
     for run in experiment.runs:
+        if run.item_id in seen:
+            raise DuplicateItemError(
+                f"experiment {experiment.experiment_id} records item {run.item_id!r} more "
+                "than once, so which run is its result is not known"
+            )
+        seen.add(run.item_id)
         value, vt = _run_value(run, metric)
         if value is None or vt is None:
             continue
@@ -298,10 +313,11 @@ def compare_experiments(
 
     Raises :class:`DatasetMismatchError` when the pinned ``dataset_ref`` differs
     on any field, :class:`MetricTypeMismatchError` on a boolean/numeric
-    disagreement, :class:`ScoreEvidenceMissingError` when a recorded score
-    cannot be found, and :class:`NoPairedObservationsError` when no item carries
-    the metric on both sides. The verdict is produced verbatim by ADR-0080's
-    ``significance_diff``; ``exit_code`` follows its contract.
+    disagreement, :class:`DuplicateItemError` when an experiment repeats an item
+    id, :class:`ScoreEvidenceMissingError` when a recorded score cannot be found,
+    and :class:`NoPairedObservationsError` when no item carries the metric on both
+    sides. The verdict is produced verbatim by ADR-0080's ``significance_diff``;
+    ``exit_code`` follows its contract.
     """
     if baseline.dataset_ref != candidate.dataset_ref:
         raise DatasetMismatchError(

@@ -231,3 +231,24 @@ def test_the_seal_evidence_points_at_the_real_seal(tmp_path: Path) -> None:
     resolved = _resolve(cap, "seal")
     assert isinstance(resolved.evidence, Evidence)
     assert resolved.evidence.artifact_ref.path_in_bundle == ".seal/manifest.dsse"
+
+
+@pytest.mark.parametrize("verdict", ["FAIL.", "**Fail**", "[failed]", "unsafe!"])
+def test_punctuation_does_not_hide_a_failing_verdict(tmp_path: Path, verdict: str) -> None:
+    cap = _capsule(tmp_path)
+    _eval(cap, 100, 100, verdict=verdict)
+    assert _resolve(cap, "judge_aggregate").state is BackingState.UNSUPPORTED
+
+
+@pytest.mark.parametrize("verdict", ["not passed", "no", "Verdict: FAIL"])
+def test_an_unrecognised_verdict_is_unknown(tmp_path: Path, verdict: str) -> None:
+    cap = _capsule(tmp_path)
+    _eval(cap, 100, 100, verdict=verdict)
+    assert _resolve(cap, "judge_aggregate").state is BackingState.UNKNOWN
+
+
+@pytest.mark.parametrize("verdict", ["pass", "PASS.", "pass (low agreement)"])
+def test_a_passing_verdict_with_punctuation_is_supported(tmp_path: Path, verdict: str) -> None:
+    cap = _capsule(tmp_path)
+    _eval(cap, 100, 100, verdict=verdict)
+    assert _resolve(cap, "judge_aggregate").state is BackingState.SUPPORTED

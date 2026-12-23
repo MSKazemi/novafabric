@@ -129,6 +129,26 @@ def assure_coverage_cmd(
         err_console.print("[red]'resolvable_digests' must be a list of strings.[/red]")
         raise typer.Exit(2)
 
+    # The coverage walk tolerates a broken graph, so here it would report a goal as
+    # supported while part of its support is absent. Refuse it instead.
+    known: set[str] = set()
+    broken: list[str] = []
+    for node in case.nodes:
+        if node.id in known:
+            broken.append(f"duplicate node id {node.id!r}")
+        known.add(node.id)
+    broken += [
+        f"node {n.id!r} references unknown node {child!r}"
+        for n in case.nodes
+        for child in n.supported_by
+        if child not in known
+    ]
+    if broken:
+        err_console.print(
+            f"[red]Invalid coverage input:[/red] {escape('; '.join(broken[:5]))}", soft_wrap=True
+        )
+        raise typer.Exit(2)
+
     coverage = compute_argument_coverage(
         case,
         resolvable_digests=resolvable,
