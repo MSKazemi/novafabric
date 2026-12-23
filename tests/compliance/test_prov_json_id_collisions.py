@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
+import itertools
 import json
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from novafabric.compliance.export.prov_json import export_prov_json
 
@@ -44,3 +48,17 @@ def test_colliding_ids_with_a_lone_surrogate_export(tmp_path: Path) -> None:
     edges = [{"from_id": "a\ud800/", "to_id": "a\ud800:"}]
     doc = export_prov_json(_capsule(tmp_path, edges))
     assert len(doc["entity"]) == 2
+
+
+_SUFFIXED = f"a_b_{hashlib.sha256(b'a:b').hexdigest()[:12]}"
+
+
+@pytest.mark.parametrize("order", list(itertools.permutations(["a:b", "a/b", _SUFFIXED])))
+def test_a_node_named_like_a_suffixed_id_stays_apart(
+    tmp_path: Path, order: tuple[str, ...]
+) -> None:
+    edges = [{"from_id": name, "to_id": name} for name in order]
+    doc = export_prov_json(_capsule(tmp_path, edges))
+    assert len(doc["entity"]) == 3
+    ids = [d["prov:generatedEntity"] for d in doc["wasDerivedFrom"].values()]
+    assert set(ids) == set(doc["entity"])

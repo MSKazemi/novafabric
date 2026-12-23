@@ -256,7 +256,10 @@ def test_a_passing_verdict_with_punctuation_is_supported(tmp_path: Path, verdict
 
 @pytest.mark.parametrize(
     "verdict",
-    ["Pass: false", "safe? no", "PASS (3 of 9 failed)", "pass (low agreement)", {"pass": False}],
+    [
+        "Pass: false", "safe? no", "PASS (3 of 9 failed)", "pass (low agreement)", {"pass": False},
+        "pass?", "safe?", "Passed ??", "accept?.",
+    ],
 )
 def test_a_verdict_that_only_starts_with_a_passing_word_decides_nothing(
     tmp_path: Path, verdict: object

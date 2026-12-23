@@ -96,6 +96,8 @@ _FAILING_VERDICTS = frozenset({"fail", "failed", "failing", "reject", "rejected"
 #: neither passing nor failing (missing, "uncertain", "not passed", a free-form
 #: sentence) decided nothing.
 _PASSING_VERDICTS = frozenset({"pass", "passed", "passing", "accept", "accepted", "safe"})
+#: trailing characters that do not change a verdict; "?" does, so it is not one of them
+_TRAILING_MARKS = string.punctuation.replace("?", "") + " "
 
 
 def _first_word(verdict: object) -> str:
@@ -112,7 +114,7 @@ def _is_passing_verdict(verdict: object) -> bool:
     """The whole verdict, not its first word: "Pass: false" and "safe? no" decide nothing."""
     if not isinstance(verdict, str):
         return False
-    return verdict.strip().lower().rstrip(string.punctuation + " ") in _PASSING_VERDICTS
+    return verdict.strip().lower().rstrip(_TRAILING_MARKS) in _PASSING_VERDICTS
 
 
 def _subject_digests(statement: dict[str, Any]) -> set[str]:

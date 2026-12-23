@@ -122,13 +122,26 @@ def _replaced(value: Any, path: tuple[Any, ...], new: float) -> Any:
     return copy
 
 
+def _all_replaced(value: Any, new: float) -> Any:
+    """*value* with every ``null`` replaced, in one pass (one copy per container)."""
+    if value is None:
+        return new
+    if isinstance(value, dict):
+        return {key: _all_replaced(item, new) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_all_replaced(item, new) for item in value]
+    return value
+
+
 def _configs_as_hashed(config: Any) -> Iterator[Any]:
     """The configs that could have been hashed and then stored as *config*.
 
     ``spec_json`` does not keep every hashed value: releases before 0.112.0
     accepted NaN and Infinity, which are stored as ``null``, and integer or
-    ``None`` mapping keys (Python API) are stored as strings. Fewest
-    replacements come first.
+    ``None`` mapping keys (Python API) are stored as strings. The likeliest
+    come first: nothing replaced, then every ``null`` as one same number, so
+    that a large row, which gets only a few attempts, still finds them. After
+    those, fewest replacements first.
     """
     # Values only: a top-level key is always a string (PromptAsset refuses others),
     # so restoring one would accept a lone key renamed "null" to "None".
@@ -139,7 +152,12 @@ def _configs_as_hashed(config: Any) -> Iterator[Any]:
     )
     variants = [config] if repr(keyed) == repr(config) else [config, keyed]
     nulls = [list(_null_paths(variant)) for variant in variants]
-    for count in range(len(nulls[0]) + 1):
+    yield from variants
+    for number in _NON_FINITE:
+        for variant, paths in zip(variants, nulls):
+            if paths:
+                yield _all_replaced(variant, number)
+    for count in range(1, len(nulls[0]) + 1):
         for variant, paths in zip(variants, nulls):
             for chosen in itertools.combinations(paths, count):
                 for numbers in itertools.product(_NON_FINITE, repeat=count):
