@@ -837,10 +837,11 @@ covers the providers below out of the box:
 
 | Match pattern | Provider label |
 |---------------|---------------|
-| `api.openai.com` | `openai` |
+| `api.openai.com`, and `us.`, `eu.`, `au.`, `ca.`, `jp.`, `in.`, `sg.`, `kr.`, `gb.`, `ae.api.openai.com` | `openai` |
 | `api.anthropic.com` | `anthropic` |
 | `api.cohere.com`, `api.cohere.ai` | `cohere` |
-| `api.together.ai`, `api.together.xyz` | `together` |
+| `api.together.ai`, `us-api.together.ai`, `api.together.xyz` | `together` |
+| `bedrock-runtime-fips.<region>.amazonaws.com`, `bedrock-mantle.<region>.api.aws` | `aws.bedrock` |
 | `api.mistral.ai` | `mistral` |
 | `api.replicate.com` | `replicate` |
 | `bedrock-runtime.` | `aws.bedrock` (all regions) |

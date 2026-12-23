@@ -34,7 +34,35 @@ EXACT_HOST_CALLS = [
     ("https://generativelanguage.googleapis.com/v1beta/models/m:generateContent", "gcp.gemini"),
     ("https://us-central1-aiplatform.googleapis.com/v1/projects/p/models/m", "gcp.vertex_ai"),
     ("https://bedrock-runtime.us-east-1.amazonaws.com/model/m/converse", "aws.bedrock"),
+    *[
+        (f"https://{r}.api.openai.com/v1/responses", "openai")
+        for r in ("us", "eu", "au", "ca", "jp", "in", "sg", "kr", "gb", "ae")
+    ],
+    ("https://us-api.together.ai/v1/chat/completions", "together"),
+    ("https://bedrock-runtime-fips.us-east-1.amazonaws.com/model/m/converse", "aws.bedrock"),
+    ("https://bedrock-mantle.eu-west-1.api.aws/v1/responses", "aws.bedrock"),
 ]
+
+#: Regional and alternate hosts, under look-alike names. Each must classify to nothing.
+REGIONAL_LOOKALIKES = [
+    "https://zz.api.openai.com/v1/responses",  # not a listed region
+    "https://eu.api.openai.com.evil.example/v1",
+    "https://evileu.api.openai.com/v1",
+    "https://us-api.together.ai.evil.example/v1",
+    "https://bedrock-mantle.us-east-1.api.aws.evil.example/v1",
+    "https://bedrock-mantle.evil.example.api.aws/v1",
+    "https://bedrock-runtime-fips.us-east-1.amazonaws.com.evil.example/model/m/converse",
+    "https://evil.example/https://bedrock-runtime-fips.us-east-1.amazonaws.com/",
+]
+
+
+@pytest.mark.parametrize("url", REGIONAL_LOOKALIKES)
+def test_a_lookalike_of_a_regional_host_does_not_classify(url: str) -> None:
+    from novafabric.capture import event_recorder
+
+    assert _REGISTRY.lookup(url) is None
+    assert event_recorder._is_ai_api(url) is False
+
 
 #: Look-alikes that name a provider host without being it. Each must classify to nothing.
 LOOKALIKE_URLS = [

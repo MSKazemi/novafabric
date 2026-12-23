@@ -72,7 +72,7 @@ class UnknownAdapterError(ValueError):
 # modelId starts with the provider prefix. The host part is bounded by the DNS
 # name limit (253), so a long URL is searched in linear time.
 _BEDROCK_URL_RE = re.compile(
-    r"bedrock-runtime\.[^/]{1,253}\.amazonaws\.com/model/([^/]+)/(?:invoke|converse)"
+    r"bedrock-runtime(?:-fips)?\.[^/]{1,253}\.amazonaws\.com/model/([^/]+)/(?:invoke|converse)"
 )
 _BEDROCK_PROVIDER_TO_ADAPTER = (
     # Order matters: longer prefix first wins so
