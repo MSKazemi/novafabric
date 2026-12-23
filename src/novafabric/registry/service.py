@@ -186,6 +186,24 @@ def _require_unused_production_version(
         )
 
 
+def _ensure_label_protection_schema(conn: sqlite3.Connection) -> None:
+    """Create the label tables. Call before BEGIN: the DDL commits."""
+    from novafabric.registry.labels import ensure_label_schema
+    from novafabric.registry.protected_labels import ensure_protected_schema
+
+    ensure_label_schema(conn)
+    ensure_protected_schema(conn)
+
+
+def _protected_labels_on(conn: sqlite3.Connection, name: str, version: str) -> str:
+    """The protected labels pointing at name@version, quoted, or ``""``."""
+    from novafabric.registry.protected_labels import protected_labels_pointing_at
+
+    return ", ".join(
+        f"'{label}'" for label in protected_labels_pointing_at(conn, name, version)
+    )
+
+
 def register_asset(
     spec: BaseAssetSpec,
     spec_path: Path,
@@ -202,7 +220,8 @@ def register_asset(
 
     Raises:
         RegistrationStatusError: the spec declares a status other than development.
-        VersionReuseError: name@version was in production before.
+        VersionReuseError: name@version was in production before, or a protected
+            label still points at it although it is no longer registered.
         DuplicateAssetError: name@version is already registered.
     """
     from novafabric.lineage._store import LineageStore
@@ -213,6 +232,7 @@ def register_asset(
     try:
         if spec.dependencies:
             LineageStore.ensure_schema(conn)  # DDL commits, so it runs before the writes
+        _ensure_label_protection_schema(conn)
         git_sha = get_head_sha()  # a subprocess: run it before taking the lock
         # Lock before the checks, or another writer can take (or ship and remove)
         # this name@version between them and the insert.
@@ -226,6 +246,14 @@ def register_asset(
                 f"Asset '{spec.name}@{spec.version}' is already registered."
             )
         _require_unused_production_version(conn, spec.name, spec.version)
+        held = _protected_labels_on(conn, spec.name, spec.version)
+        if held:
+            raise VersionReuseError(
+                f"Asset '{spec.name}@{spec.version}' cannot be registered: protected "
+                f"label {held} points at this version, so new content under it would be "
+                "served without approval. Register it as a new version and move the "
+                "label with 'nova label propose-move'."
+            )
 
         asset_id = str(uuid.uuid4())
         spec_json = spec.model_dump_json()
@@ -1655,6 +1683,8 @@ def unregister_asset(
 
     Allowed without ``force``: development, validated, archived.
     Blocked without ``force``: staging, production, pending_approval.
+    Blocked even with ``force``: a version a protected label points at, since
+    registering that number again would change what the label serves.
 
     Deletes the assets row, eval_results rows (by asset_id), approvals rows
     (by name+version), and the synthetic ``reg:<name>@<version>`` lineage edges
@@ -1671,6 +1701,7 @@ def unregister_asset(
     conn = get_connection(db_path)
     init_schema(conn)
     try:
+        _ensure_label_protection_schema(conn)
         # Locked before the status is read: a promotion landing between the check
         # and the delete would otherwise be deleted without --force.
         conn.execute("BEGIN EXCLUSIVE")
@@ -1687,6 +1718,14 @@ def unregister_asset(
                 raise UnregisterBlockedError(
                     f"Cannot unregister '{name}@{version}': asset is in "
                     f"{current_status.value} status. Archive it first, or use --force."
+                )
+            held = _protected_labels_on(conn, name, version)
+            if held:
+                raise UnregisterBlockedError(
+                    f"Cannot unregister '{name}@{version}': protected label {held} "
+                    "points at it (--force does not override). First move the label to "
+                    "another version with 'nova label propose-move' and 'nova label "
+                    "approve-move'."
                 )
 
             asset_id = row["id"]
