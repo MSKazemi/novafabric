@@ -53,6 +53,7 @@ from novafabric.capture.hooks._bedrock import (
 )
 from novafabric.capture.hooks._fail_open import (
     MODEL_CALLS_STREAM,
+    exception_text,
     fail_open,
     note_capture_failure,
 )
@@ -379,7 +380,7 @@ class Urllib3Hook:
             record["status"] = "error"
             record["error"] = {
                 "type": type(raised).__name__ if raised is not None else "NoResponse",
-                "message": str(raised) if raised is not None else "no response",
+                "message": exception_text(raised) if raised is not None else "no response",
                 "traceback_ref": None,
             }
         elif status_code >= 300:
@@ -410,7 +411,7 @@ class Urllib3Hook:
             if read_error is not None:
                 record["status"] = "error"
                 record["error"] = {"type": type(read_error).__name__,
-                                   "message": str(read_error), "traceback_ref": None}
+                                   "message": exception_text(read_error), "traceback_ref": None}
         get_current_writer(self._writer).append_model_call(stamp_wire_record(record))
 
     @staticmethod

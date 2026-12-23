@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from novafabric.capture._tool_scope import WITHIN_TOOL_CALL_EXT as WITHIN_TOOL_CALL_EXT
+from novafabric.capture.hooks._fail_open import exception_text
 
 #: Surface marker written into a python-surface record's ``extensions``.
 TOOL_SURFACE_EXT = "io.novafabric.tool_surface"
@@ -170,7 +171,8 @@ def _argument_value(value: Any, where: str) -> Any:
         except NotJSONRepresentable:
             raise
         except Exception as exc:  # noqa: BLE001 -- an odd model_dump is a refusal
-            raise NotJSONRepresentable(where, f"could not be dumped: {exc}") from exc
+            why = f"could not be dumped: {exception_text(exc)}"
+            raise NotJSONRepresentable(where, why) from exc
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         return json_native(dataclasses.asdict(value), where)
     return json_native(value, where)
