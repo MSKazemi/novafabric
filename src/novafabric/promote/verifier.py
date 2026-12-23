@@ -56,6 +56,9 @@ class VerifyResult:
     #: False means the caller passed no ``capsule_dir``: nothing bound the approval
     #: to the capsule's content, and a caller must say so.
     content_checked: bool = field(default=False)
+    #: The approver identity the five checks accepted. None on any failure and on
+    #: a bypass, where nobody approved.
+    approver_subject: str | None = None
 
 
 def verify_sod(
@@ -304,6 +307,7 @@ def verify_sod(
         exit_code=0,
         message="SoD verification passed",
         content_checked=checked,
+        approver_subject=approver_subject,
     )
 
 

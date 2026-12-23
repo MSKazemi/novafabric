@@ -8029,6 +8029,13 @@ when the audit check is skipped, and must also fit the policy.
 
 **Policy-time loading:** the verifier loads the policy version recorded in the Proposal's `policy_version` field, so a policy change after proposal creation does not *grant* anyone retroactively (ADR-0059 §Proposal-time policy). It also loads the latest policy, and a proposer or approver the latest policy no longer lists is **revoked**: SoD fails (exit `3` for the proposer, `4` for the approver) however old the policy the proposal cites. A newer policy that still lists both signers leaves an in-flight proposal valid.
 
+**Promotion dossier (experimental, Python only — there is no `nova` command).**
+`novafabric.promote.dossier.build_dossier(candidate_dir, baseline_dir, policy_store=…,
+bundle_store=…)` gathers, for a person to read, the seal verification of both capsules, the
+`nova diff` counts and the approver these five checks accepted. Everything absent or unverified
+is listed in `gaps`; `not_assessed` names what it does not look at (evaluation results, lineage,
+risk policy). It gives no pass/fail verdict, approves nothing and writes nothing.
+
 ---
 
 ### nova seal bypass
