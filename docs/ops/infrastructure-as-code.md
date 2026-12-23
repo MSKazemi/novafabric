@@ -162,7 +162,22 @@ cloud-init runs once, and both examples ignore user-data after creation, so
 changing `novafabric_version`, `public_hostname` or the OIDC inputs and
 running `tofu apply` changes **nothing** on a running host and never replaces
 it. Keep those inputs in step with the host for the record, and apply the
-change on the host. Back up first ([Backup and restore](backup-restore.md)):
+change on the host. Back up first ([Backup and restore](backup-restore.md)).
+
+**Manual backup on this host (experimental, not run on a provisioned host).** A shell
+does not get the service's environment, and the capsules are beside the home, in
+`/var/lib/novafabric/capsules`. Name both, or the set has no capsules:
+
+```bash
+sudo install -d -o novafabric -g novafabric -m 0700 /var/lib/novafabric/backups
+sudo -u novafabric env HOME=/var/lib/novafabric \
+  NOVAFABRIC_HOME=/var/lib/novafabric/home \
+  NOVAFABRIC_CAPSULE_DIR=/var/lib/novafabric/capsules \
+  /opt/novafabric/venv/bin/nova backup create -o /var/lib/novafabric/backups/
+```
+
+With the `postgres` backend also pass `--profile pg` and the DSN
+([Backup and restore](backup-restore.md)). Copy the set off the host. Then:
 
 - **Upgrade:** run
   `sudo /opt/novafabric/venv/bin/python -m pip install 'novafabric[server]==X.Y.Z'`,

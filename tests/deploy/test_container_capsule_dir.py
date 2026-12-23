@@ -68,3 +68,32 @@ def test_backup_in_the_container_layout(
     with tarfile.open(result.archive_path) as archive:
         found = [n for n in archive.getnames() if n.endswith("run-1/capsule.json")]
     assert bool(found) is named
+
+
+@pytest.mark.parametrize("named", [True, False], ids=["variable-set", "variable-unset"])
+def test_backup_says_when_the_store_beside_the_home_is_left_out(
+    named: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The single-host and image layout: ``<root>/capsules`` beside the home."""
+    home, capsules = tmp_path / "home", tmp_path / "capsules"
+    home.mkdir()
+    (capsules / "run-1").mkdir(parents=True)
+    (capsules / "run-1" / "capsule.yaml").write_text("{}", encoding="utf-8")
+    monkeypatch.delenv("NOVAFABRIC_CAPSULE_DIR", raising=False)
+    if named:
+        monkeypatch.setenv("NOVAFABRIC_CAPSULE_DIR", str(capsules))
+    (home / "registry.db").touch()
+
+    result = create_backup(tmp_path / "set.tar.gz", home=home, audit_log_path=tmp_path / "none")
+
+    rows = {e.component: e for e in result.manifest.coverage}
+    assert ("capsules-beside-home" in rows) is not named
+    if not named:
+        assert str(capsules) in (rows["capsules-beside-home"].detail or "")
+
+
+def test_image_dashboard_mode_names_the_store_it_serves() -> None:
+    """``docker run`` without Compose; server mode exits before this line."""
+    text = (REPO / "deploy" / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
+    export = f'export NOVAFABRIC_CAPSULE_DIR="${{NOVAFABRIC_CAPSULE_DIR:-{_served_capsule_dir()}}}"'
+    assert text.index("exec nova server start") < text.index(export)

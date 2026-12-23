@@ -478,6 +478,19 @@ coverage row names the directory. `nova restore` puts those capsules back by
 the same rule on the target: into `$NOVAFABRIC_CAPSULE_DIR` when set there,
 else `<target home>/capsules`. An existing capsule file is never overwritten
 without `--force`, which moves it aside under `.pre-restore-…/external/capsule-dir/`.
+
+**Image run without Compose (experimental):** the image does not set
+`NOVAFABRIC_CAPSULE_DIR`, and `docker exec` does not inherit what the entrypoint sets.
+For a dashboard-mode container, pass both variables:
+
+```bash
+docker exec <container> env NOVAFABRIC_HOME=/data/nova NOVAFABRIC_CAPSULE_DIR=/data/capsules \
+  nova backup create -o /data/nova/
+```
+
+If `<home>/../capsules` holds capsules that a set does not carry, `nova backup create`
+now adds a `capsules-beside-home: skipped` coverage row naming that directory. It does
+not include them by itself. The default `~/.novafabric` home is not checked.
 Before this fix a Docker deployment's set recorded `capsules: absent`.
 
 **Required capsule directories (works today, new in v0.110.0):** a set holds
