@@ -590,7 +590,15 @@ docker run -e NOVA_MODE=server \
 ```
 
 For OIDC, mount a `server.yaml` with an `oidc:` block at
-`~/.config/novafabric/server.yaml` of the container user (see Scenario 3).
+`/home/nova/.config/novafabric/server.yaml`, the container user's
+`~/.config/novafabric/server.yaml` (see Scenario 3). The file must be readable by uid 1000:
+add `-v "$PWD/server.yaml:/home/nova/.config/novafabric/server.yaml:ro"`.
+
+The image sets `NOVAFABRIC_HOME=/data/nova`, a volume, so the server token, keys and
+server-mode capsules are kept there; name it (`-v nova-data:/data/nova`) to reuse it in a
+new container. `/home/nova` is writable but is not a volume: what is written there, such as
+the trust keyring (`~/.config/novafabric/keyring`, moved with `NOVAFABRIC_KEYRING_DIR`),
+goes with the container.
 
 **With the bundled Compose file** (`deploy/docker/docker-compose.yml`), the
 DSNs are assembled from `NOVA_POSTGRES_PASSWORD`, which has no default: Compose
