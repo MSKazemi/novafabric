@@ -416,7 +416,7 @@ records. See [Model-call record roles](architecture/run-capsule.md#model-call-re
 
 **A hook never changes what the call does (works today; ADR-0021).** In particular:
 
-- **Streamed responses are never read by capture.** A wire hook records the call when
+- **Streamed responses are never read by capture.** A wire hook does its part when
   the response object comes back — for `requests.post(..., stream=True)`,
   `httpx` `client.stream(...)` / `send(..., stream=True)`, an `aiohttp` response or a
   `urllib3` `preload_content=False` response, that is when the headers arrive, before
