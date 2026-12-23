@@ -86,6 +86,7 @@ from novafabric.science.reproducibility import (
     DETERMINISM_DECLARED_NOTE,
     IN_MISSION_BOUNDARY,
     ReproducibilityReceipt,
+    check_receipt_block,
     receipt_from_capsule,
     verify_receipt,
 )
@@ -668,6 +669,7 @@ def export_science_rocrate(
 
     check_export_directory(out_dir)
     manifest = _read_manifest(capsule_dir)
+    check_receipt_block(manifest)
     facet = facet_from_capsule(manifest)
     receipt = receipt_from_capsule(manifest)
     if facet is None:

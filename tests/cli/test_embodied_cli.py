@@ -235,3 +235,18 @@ def test_empty_trajectory_exits_one(tmp_path: Path) -> None:
     result = _run("trajectory", "verify", "--capsule", str(capsule))
     assert result.exit_code == 1
     assert "empty_chain" in _flat(result.output)
+
+
+@pytest.mark.parametrize(
+    "args", [["odd", "show"], ["trajectory", "verify"], ["sim2real", "verify"]]
+)
+def test_damaged_embodied_block_is_not_reported_as_unrecorded(
+    tmp_path: Path, args: list[str]
+) -> None:
+    capsule = _capsule(tmp_path, None)
+    manifest = {"run_id": "run-1", "facets": {"embodied": ["damaged"]}}
+    (capsule / "capsule.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    result = _run(*args, "--capsule", str(capsule), "--json")
+    assert result.exit_code == 1, result.output
+    payload = json.loads(result.output)
+    assert payload["ok"] is False and "not a mapping" in payload["detail"]

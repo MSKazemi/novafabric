@@ -524,3 +524,25 @@ def test_coverage_misspelt_exclusions_key_exits_2(
         "erroneous_output",
     )
     assert code == 2 and "unknown key" in _flat(out)
+
+
+def test_damaged_risk_transfer_block_is_refused_and_left_alone(tmp_path: Path) -> None:
+    d = tmp_path / "run_1"
+    d.mkdir()
+    manifest = d / "capsule.yaml"
+    manifest.write_text(
+        yaml.safe_dump({"run_id": "run_1", "facets": {"risk_transfer": ["x"]}}), encoding="utf-8"
+    )
+    before = manifest.read_bytes()
+    chain = tmp_path / "chain.json"
+    chain.write_text(
+        json.dumps(
+            [{"role": "operator", "party_ref": "sha256:" + "a" * 64, "contribution_marker": "none"}]
+        ),
+        encoding="utf-8",
+    )
+    show = ["insurance", "liability", "show", "--capsule", str(d)]
+    for extra in ([], ["--chain", str(chain), "--write"]):
+        code, _ = _invoke(*show, *extra)
+        assert code == 2
+    assert manifest.read_bytes() == before

@@ -320,3 +320,16 @@ def test_export_human_output_names_unbound(capsule_factory: Callable[..., Path])
     assert code == 0, out
     assert "sealed_root: unbound" in out
     assert "unbound: sealed_root, reproducibility_receipt" in out
+
+
+def test_damaged_receipt_block_is_not_reported_as_absent(
+    capsule_factory: Callable[..., Path],
+) -> None:
+    capsule = capsule_factory()
+    path = capsule / "capsule.yaml"
+    manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
+    manifest["facets"]["science_provenance"]["reproducibility_receipt"] = "damaged"
+    path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    result = runner.invoke(app, ["science", "receipt", "verify", "--capsule", str(capsule)])
+    assert result.exit_code == 1
+    assert "Malformed reproducibility_receipt" in _flat(result.output + result.stderr)
