@@ -54,6 +54,8 @@ source you trust, not from whoever sent you the bundle.</p>
   const MAX_TOTAL_ENVELOPE_BYTES = 256 * 1024 * 1024;
   const MAX_TOTAL_ENVELOPE_VALUES = 4000000;
   const MAX_MANIFEST_VALUES = 4000000;
+  const MAX_TOTAL_RECORD_BYTES = 256 * 1024 * 1024;
+  const MAX_TOTAL_RECORD_VALUES = 8000000;
   const MAX_INT_DIGITS = 4300; // Python's json.loads refuses a longer integer
   const MEMBERS_ENVELOPE = "attestations/bundle.intoto.json";
   const MEMBERS_SIGNATURE = "signatures/bundle.sig";
@@ -77,6 +79,7 @@ source you trust, not from whoever sent you the bundle.</p>
 
   class Unsupported extends Error {}   // this page cannot decide: never a pass
   class Invalid extends Error {}       // the input is wrong
+  class OverLimit extends Invalid {}   // over a parse limit: nova verify fails it too
 
   const subtle = () => {
     if (!globalThis.crypto || !globalThis.crypto.subtle) {
@@ -119,15 +122,21 @@ source you trust, not from whoever sent you the bundle.</p>
   class Num { constructor(raw) { this.raw = raw; } }
 
   /** The values *text* would parse into, counted before it is parsed, as check_json_size does. */
-  function measure(text, max = MAX_DOCUMENT_VALUES) {
+  function measure(text, max = MAX_DOCUMENT_VALUES, maxDepth = MAX_DEPTH) {
     const plain = text.includes("\\") ? text.replace(/\\\\|\\"/g, "") : text;
     const token = /"[^"]*"?|[{}\[\],:]/g;
-    let values = 0, m;
+    const tooMany = () => new OverLimit(`holds more than ${max} JSON values and separators`);
+    let values = 0, depth = 0, tokens = 0, m;
     while ((m = token.exec(plain)) !== null) {
       const c = m[0];
-      if (c[0] === '"' || c === "}" || c === "]") continue;
-      values += c === "{" || c === "[" ? 2 : 1;
-      if (values > max) throw new Invalid(`holds more than ${max} JSON values and separators`);
+      if (++tokens > 2 * max + 1) throw tooMany();
+      if (c[0] === '"') continue;
+      if (c === "}" || c === "]") { depth--; continue; }
+      if (c === "{" || c === "[") {
+        values += 2;
+        if (++depth > maxDepth) throw new OverLimit("the JSON is nested too deeply");
+      } else values += 1;
+      if (values > max) throw tooMany();
     }
     return values;
   }
@@ -466,14 +475,34 @@ source you trust, not from whoever sent you the bundle.</p>
   }
 
   /** The text of a member that is parsed whole, within the limits on one. */
-  function documentText(read, name) {
+  function documentText(read, name, records) {
     const data = read(name);
     if (data.length > MAX_DOCUMENT_BYTES) {
       throw new Invalid(`${name} is larger than ${MAX_DOCUMENT_BYTES} bytes`);
     }
+    records.take(data.length);
     const text = utf8(data);
-    measure(text);
+    records.count(text);
     return text;
+  }
+
+  /** What the redaction proofs and signed manifests of one bundle may hold together. */
+  function recordBudget() {
+    let bytes = 0, values = 0;
+    const check = () => {
+      if (bytes > MAX_TOTAL_RECORD_BYTES || values > MAX_TOTAL_RECORD_VALUES) {
+        throw new OverLimit("the capsule records are over the total limit");
+      }
+    };
+    return {
+      take(length) { bytes += length; check(); },
+      count(text) {
+        check();
+        try { values += measure(text); }
+        catch (err) { values += MAX_DOCUMENT_VALUES; throw err; }
+        check();
+      },
+    };
   }
 
   // ── statements and subjects ──
@@ -547,7 +576,7 @@ source you trust, not from whoever sent you the bundle.</p>
 
   // *once* keeps what was computed from the bundle's files, so that many statements about the
   // same files do not read or hash them again.
-  async function contentProblem(statement, names, read, copies, once) {
+  async function contentProblem(statement, names, read, copies, once, records) {
     const type = get(statement, "predicateType");
     const digests = statementDigests(statement);
     const runId = predicateRunId(statement);
@@ -582,7 +611,7 @@ source you trust, not from whoever sent you the bundle.</p>
         const proof = copiedFile(statement, "redaction-proof.json", names);
         if (proof === null) return "the capsule copy has no redaction-proof.json";
         const chain = await once(`chain:${proof}`,
-          () => bare(get(parseJson(documentText(read, proof)), "chain_hash")));
+          () => bare(get(parseJson(documentText(read, proof, records)), "chain_hash")));
         if (!chain || !digests.has(chain)) return `the chain_hash in ${proof} is not the signed subject`;
       } else if (type === PREDICATE_ENERGY) {
         const receipts = copiedFile(statement, "energy-receipts.jsonl", names);
@@ -894,14 +923,15 @@ source you trust, not from whoever sent you the bundle.</p>
   }
 
   /** The same question of the manifest the capsule's own seal signed. */
-  function signedMarked(bytes) {
-    if (bytes.length > MAX_DOCUMENT_BYTES) throw new Unreadable("too large");
+  function signedMarked(bytes, records) {
+    if (bytes.length > MAX_DOCUMENT_BYTES) throw new OverLimit("too large");
+    records.take(bytes.length);
     const text = utf8(bytes);
-    measure(text);
+    records.count(text);
     const payload = JSON.parse(text).payload || "";
     const standard = payload.replace(/-/g, "+").replace(/_/g, "/");
     const body = utf8(base64(standard + "=".repeat((4 - (standard.length % 4)) % 4)));
-    measure(body);
+    records.count(body);
     const signed = JSON.parse(body);
     const object = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
     if (!object(signed) || !object(signed.metadata)) return false;
@@ -910,19 +940,23 @@ source you trust, not from whoever sent you the bundle.</p>
   }
 
   /** {incomplete: the capsule copies marked, unread: the members this page cannot answer for}. */
-  function captureState(copies, names, read) {
-    const incomplete = [], unread = [];
+  function captureState(copies, names, read, records) {
+    const incomplete = [], unread = [], over = [];
     for (const copy of [...new Set(copies)].sort(compareCodePoints)) {
       const unknown = [];
       let marked = false;
       for (const [name, isMarked] of [["capsule.yaml", manifestMarked], [".seal/manifest.dsse", signedMarked]]) {
         if (marked || !names.has(copy + name)) continue;
-        try { marked = isMarked(read(copy + name)); } catch { unknown.push(copy + name); }
+        try { marked = isMarked(read(copy + name), records); }
+        catch (err) {
+          if (err instanceof OverLimit) over.push(`${copy + name} ${err.message}; not checked`);
+          else unknown.push(copy + name);
+        }
       }
       if (marked) incomplete.push(copy);
       else unread.push(...unknown);
     }
-    return { incomplete, unread };
+    return { incomplete, unread, over };
   }
 
   // ── recipe steps 1, 3 and 4 ──
@@ -931,6 +965,7 @@ source you trust, not from whoever sent you the bundle.</p>
       manifestHashOk: false, checked: 0, unsigned: [], badSignatures: [], badSubjects: [],
       fingerprints: [], notTrusted: [], errors: [], signedMembers: new Set(),
       membersPredicate: null, membersPromised: false, copies: [], carried: new Map(),
+      records: recordBudget(),
     };
     const once = memo();
     const stored = get(manifest, "manifest_hash");
@@ -981,6 +1016,11 @@ source you trust, not from whoever sent you the bundle.</p>
       return envelopeValues > MAX_TOTAL_ENVELOPE_VALUES
         ? `the envelopes hold more than ${MAX_TOTAL_ENVELOPE_VALUES} JSON values` : "";
     };
+    /** measure(), charging a refused document as a whole one. */
+    const charged = (text) => {
+      try { return measure(text); }
+      catch (err) { envelopeValues += MAX_DOCUMENT_VALUES; throw err; }
+    };
     for (const att of attestations) {
       if (overTotal()) break;
       const path = get(att, "path");
@@ -1009,7 +1049,7 @@ source you trust, not from whoever sent you the bundle.</p>
         }
         envelopeBytes += data.length;
         const text = utf8(data);
-        envelopeValues += measure(text);
+        envelopeValues += charged(text);
         const envelope = parseJson(text);
         const signature = base64(get(asList(get(envelope, "signatures"))[0], "sig"));
         const type = get(envelope, "payloadType");
@@ -1024,7 +1064,7 @@ source you trust, not from whoever sent you the bundle.</p>
           }
         }
         const body = utf8(payload);
-        envelopeValues += measure(body);
+        envelopeValues += charged(body);
         statement = parseJson(body);
         fingerprint = cert.fingerprint;
       } catch (err) {
@@ -1037,7 +1077,7 @@ source you trust, not from whoever sent you the bundle.</p>
       const isTrusted = trusted === null || trusted.has(fingerprint);
       if (!isTrusted) r.notTrusted.push(path);
       const problem = subjectProblem(statement, att, capsuleHashes)
-        || await contentProblem(statement, names, read, copies, once)
+        || await contentProblem(statement, names, read, copies, once, r.records)
         || runIdProblem(statement, labels)
         || await membersStatementProblem(statement, path, sig, r);
       if (problem) { r.badSubjects.push(`${path} (${problem})`); continue; }
@@ -1138,7 +1178,7 @@ source you trust, not from whoever sent you the bundle.</p>
     if (entry.size > MAX_MANIFEST_BYTES) throw new Unsupported("manifest.json is too large to check");
     if (!entry.data) throw new Invalid("manifest.json is damaged");
     const manifestText = utf8(entry.data);
-    measure(manifestText, MAX_MANIFEST_VALUES);
+    measure(manifestText, MAX_MANIFEST_VALUES, Infinity); // parseJson judges its depth
     const manifest = parseJson(manifestText);
     if (!isMap(manifest)) throw new Invalid("manifest.json is not a JSON object");
 
@@ -1170,12 +1210,12 @@ source you trust, not from whoever sent you the bundle.</p>
     const s = await checkSignatures(manifest, read, names, trusted);
     const m = await checkMembers(manifest, s, digestOf, names);
     const carried = await carriedProblems(s.carried, names, digestOf);
-    const capture = captureState(s.copies, names, read);
+    const capture = captureState(s.copies, names, read, s.records);
 
     const signaturesOk = s.checked > 0 && !s.unsigned.length && !s.badSignatures.length;
     const ok = !modified.length && !missing.length && !unlisted.length && !duplicates.length
       && s.manifestHashOk && signaturesOk && !s.badSubjects.length && !s.notTrusted.length
-      && !s.errors.length && !m.problems.length && !carried.length && !capture.incomplete.length;
+      && !s.errors.length && !m.problems.length && !carried.length && !capture.incomplete.length && !capture.over.length;
     const verdict = !ok ? "failed" : capture.unread.length ? "not_verified"
       : m.signed ? "passed" : "passed_signed_content_only";
     const signerTrust = s.checked === 0 ? "none"
@@ -1212,6 +1252,7 @@ source you trust, not from whoever sent you the bundle.</p>
       ...m.problems.map((p) => `members: ${p}`),
       ...carried.map((p) => `carried: ${p}`),
       ...capture.incomplete.map((copy) => `${copy}: ${INCOMPLETE}`),
+      ...capture.over,
       ...capture.unread.map((name) =>
         `this page cannot tell whether the capture finished from ${name}; use nova verify`),
     ];

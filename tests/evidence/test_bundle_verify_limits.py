@@ -68,3 +68,28 @@ def test_a_manifest_over_the_value_limit_is_refused(
 def test_json_in_another_encoding_is_not_measured_as_utf8(encoding: str) -> None:
     with pytest.raises(ValueError, match="not UTF-8"):
         bv.check_json_size('{"a": 1}'.encode(encoding))
+
+
+@pytest.mark.parametrize("text", [b"]" * 100, b'""' * 100])
+def test_tokens_that_count_nothing_still_end_the_scan(text: bytes) -> None:
+    with pytest.raises(ValueError, match="more than 5 JSON values"):
+        bv.check_json_size(text, 5)
+    assert bv.check_json_size(b'{"a": ["b", "c"]}', 10) == 6
+
+
+@pytest.mark.parametrize(
+    ("limit", "value"), [("MAX_TOTAL_RECORD_BYTES", 10), ("MAX_TOTAL_RECORD_VALUES", 1)]
+)
+def test_capsule_records_count_toward_a_total(
+    bundle: Path, monkeypatch: pytest.MonkeyPatch, limit: str, value: int
+) -> None:
+    monkeypatch.setattr(bv, limit, value)
+    problems = _problems(bundle)
+    assert any("capsule records hold more than" in p for p in problems), problems
+
+
+def test_certificates_read_again_give_the_same_verdict(
+    bundle: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(bv, "MAX_KEPT_KEY_BYTES", -1)
+    assert _problems(bundle) == []

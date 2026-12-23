@@ -1094,3 +1094,35 @@ def test_an_envelope_with_too_many_values_fails_in_both(built: dict[str, Any]) -
         built, _rewrite(built, "many-values", edit, source="legacy")
     )
     assert any("JSON values" in p for p in result["problems"]), result["problems"]
+
+
+def _nested(containers: int) -> bytes:
+    return b"[" * containers + b"]" * containers
+
+
+@pytest.mark.parametrize("where", ["envelope", "payload"])
+def test_a_deeply_nested_signed_manifest_fails_in_both(
+    built: dict[str, Any], where: str
+) -> None:
+    signed = b'{"run_id": "r1", "x": ' + (_nested(250) if where == "payload" else b"1") + b"}"
+    payload = base64.b64encode(signed)
+    deep = _nested(250) if where == "envelope" else b"1"
+    envelope = b'{"payload": "' + payload + b'", "signatures": [], "x": ' + deep + b"}"
+    bundle = _with_manifest(
+        built, f"deep-seal-{where}", "run_id: r1\n", **{".seal/manifest.dsse": envelope}
+    )
+    assert _same(built, bundle, None)["verdict"] == "failed"
+
+
+@pytest.mark.parametrize(("containers", "verdict"), [(200, "passed_signed_content_only"), (201, "failed")])
+def test_an_envelope_nesting_limit_is_the_same_in_both(
+    built: dict[str, Any], containers: int, verdict: str
+) -> None:
+    def edit(members: dict[str, bytes]) -> None:
+        path = "attestations/run.intoto.json"
+        # The envelope object is one of the containers.
+        members[path] = b'{"x": ' + _nested(containers - 1) + b", " + members[path][1:]
+        _relist(members, _unpack(members))
+
+    bundle = _rewrite(built, f"nesting-{containers}", edit, source="legacy")
+    assert _same(built, bundle, built["key"])["verdict"] == verdict

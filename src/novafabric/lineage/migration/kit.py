@@ -43,10 +43,21 @@ MAX_LINEAGE_BYTES = 64 * 1024 * 1024
 MAX_LINEAGE_EDGES = 250_000
 MAX_LINEAGE_LINE_VALUES = 100_000
 MAX_LINEAGE_LINE_DEPTH = 200
+#: What one file's lines may hold together, counted as :func:`scan_json_line` does; an
+#: edge is some 30.
+MAX_LINEAGE_VALUES = 4_000_000
+#: What one committing :func:`migrate_from_ocs` call keeps in memory over all capsules.
+MAX_MIGRATION_EDGES = 500_000
+MAX_MIGRATION_BYTES = 256 * 1024 * 1024
+MAX_MIGRATION_VALUES = 8_000_000
 
 
 class MigrationDivergenceError(Exception):
     """Raised when validate=True and divergence is detected after loading."""
+
+
+class MigrationTooLargeError(Exception):
+    """One committing call would hold more lineage than the limit."""
 
 
 # ---------------------------------------------------------------------------
@@ -89,27 +100,39 @@ def _edges_from_lineage_jsonl(data: str | bytes, capsule_run_id: str) -> list[Li
 
 
 def _parse_lineage_jsonl(
-    data: str | bytes, capsule_run_id: str
+    data: str | bytes, capsule_run_id: str, usage: dict[str, int] | None = None
 ) -> tuple[list[LineageEdge], int]:
     """``(edges, skipped)`` for one ``lineage.jsonl``; *skipped* counts unusable lines.
 
     A line that is valid JSON but not an object, or whose ``source``/``target`` is
     not an object, is skipped like a line that is not JSON. It used to raise
     ``AttributeError`` out of the loop and lose the capsule's other edges too.
+
+    *usage*, when given, receives the ``values`` and ``bytes`` parsed.
+
+    Raises:
+        ValueError: the lines together hold more than :data:`MAX_LINEAGE_VALUES`.
     """
     if isinstance(data, str):
         data = data.encode("utf-8", errors="replace")
     edges: list[LineageEdge] = []
     skipped = 0
+    values = 0
     # One line at a time: a list of every line costs more than the file.
     for lineno, raw_line in enumerate(io.BytesIO(data), start=1):
         line = raw_line.decode("utf-8", errors="replace").strip()
         if not line:
             continue
+        if values > MAX_LINEAGE_VALUES:
+            break
         try:
-            scan_json_line(
-                line.encode("utf-8"), MAX_LINEAGE_LINE_VALUES, MAX_LINEAGE_LINE_DEPTH
-            )
+            try:
+                values += scan_json_line(
+                    line.encode("utf-8"), MAX_LINEAGE_LINE_VALUES, MAX_LINEAGE_LINE_DEPTH
+                )
+            except (TooManyValuesError, TooDeepError):
+                values += MAX_LINEAGE_LINE_VALUES  # a refused line was still scanned
+                raise
             record = json.loads(line)
             if not isinstance(record, dict):
                 raise TypeError(f"a JSON {type(record).__name__}, not an object")
@@ -135,6 +158,10 @@ def _parse_lineage_jsonl(
                 "lineage.jsonl line %d in capsule %r skipped: %s",
                 lineno, capsule_run_id, exc,
             )
+    if values > MAX_LINEAGE_VALUES:
+        raise ValueError(f"lineage.jsonl holds more than {MAX_LINEAGE_VALUES} JSON values")
+    if usage is not None:
+        usage.update(values=values, bytes=len(data))
     return edges, skipped
 
 
@@ -157,7 +184,7 @@ def _edges_from_capsule_bytes(capsule_bytes: bytes, capsule_run_id: str) -> list
 
 
 def _read_capsule_lineage(
-    capsule_bytes: bytes, capsule_run_id: str
+    capsule_bytes: bytes, capsule_run_id: str, usage: dict[str, int] | None = None
 ) -> tuple[list[LineageEdge], int, bool]:
     """``(edges, skipped_lines, readable)`` for one capsule archive.
 
@@ -180,6 +207,7 @@ def _read_capsule_lineage(
             raise ValueError(f"lineage.jsonl is larger than {MAX_LINEAGE_BYTES} bytes")
         if raw.count(b"\n") > MAX_LINEAGE_EDGES:
             raise ValueError(f"lineage.jsonl holds more than {MAX_LINEAGE_EDGES} lines")
+        edges, skipped = _parse_lineage_jsonl(raw, capsule_run_id, usage)
     except zipfile.BadZipFile:
         log.warning(
             "Capsule %r is not a valid ZIP archive — skipping lineage extraction",
@@ -192,7 +220,6 @@ def _read_capsule_lineage(
             capsule_run_id, exc,
         )
         return [], 0, False
-    edges, skipped = _parse_lineage_jsonl(raw, capsule_run_id)
     return edges, skipped, True
 
 
@@ -290,6 +317,10 @@ def migrate_from_ocs(
         MigrationDivergenceError: if *validate* is ``True`` and divergence is
                                   detected between the reconstructed source and
                                   *dest_store*.
+        MigrationTooLargeError:   if *commit* is ``True`` and the runs hold more than
+                                  :data:`MAX_MIGRATION_EDGES` edges,
+                                  :data:`MAX_MIGRATION_VALUES` values or
+                                  :data:`MAX_MIGRATION_BYTES` bytes of lineage.
     """
     if run_ids is None:
         run_ids = []
@@ -312,18 +343,34 @@ def migrate_from_ocs(
     capsules_scanned = 0
     skipped_lines = 0
     capsules_unreadable: list[str] = []
+    loaded = kept_bytes = kept_values = 0
 
     for run_id in run_ids:
         uris = ocs.list_capsules(tenant=tenant, run_id=run_id)
         for uri in uris:
             capsules_scanned += 1
             capsule_bytes = ocs.get_capsule(tenant=tenant, run_id=run_id, capsule_uri=uri)
+            usage: dict[str, int] = {}
             edges, skipped, readable = _read_capsule_lineage(
-                capsule_bytes, capsule_run_id=run_id
+                capsule_bytes, capsule_run_id=run_id, usage=usage
             )
             skipped_lines += skipped
             if not readable:
                 capsules_unreadable.append(f"{run_id}:{uri}")
+            loaded += len(edges)
+            if not commit:
+                continue  # a dry run only counts
+            kept_bytes += usage.get("bytes", 0)
+            kept_values += usage.get("values", 0)
+            if (
+                loaded > MAX_MIGRATION_EDGES
+                or kept_bytes > MAX_MIGRATION_BYTES
+                or kept_values > MAX_MIGRATION_VALUES
+            ):
+                raise MigrationTooLargeError(
+                    "the lineage of these runs is too large for one call: "
+                    "pass fewer run_ids at a time (nothing was written)"
+                )
             for edge in edges:
                 all_edges.append(edge)
                 if isinstance(edge.source, dict):
@@ -334,8 +381,6 @@ def migrate_from_ocs(
                     tgt_run_id = edge.target.get("run_id", "")
                     if tgt_run_id:
                         run_id_set.add(tgt_run_id)
-
-    loaded = len(all_edges)
 
     if not commit:
         return {

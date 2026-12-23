@@ -38,7 +38,9 @@ class TooDeepError(Exception):
 def scan_json_line(line: bytes, max_values: int, max_depth: int) -> int:
     """What the parsed size of *line* follows, from its punctuation outside strings.
 
-    Each ``{`` and ``[`` counts :data:`CONTAINER_UNITS`, each ``,`` and ``:`` one.
+    Each ``{`` and ``[`` counts :data:`CONTAINER_UNITS`, each ``,`` and ``:`` one. The
+    scan itself is bounded too: closers and strings count nothing, and JSON has at most
+    two tokens a unit and one, so a text with more is refused.
 
     Raises:
         TooManyValuesError: they come to more than *max_values*.
@@ -47,7 +49,10 @@ def scan_json_line(line: bytes, max_values: int, max_depth: int) -> int:
     if b"\\" in line:
         line = line.replace(b"\\\\", b"").replace(b'\\"', b"")
     values = depth = 0
-    for match in _TOKEN.finditer(line):
+    most_tokens = 2 * max_values + 1
+    for tokens, match in enumerate(_TOKEN.finditer(line), 1):
+        if tokens > most_tokens:
+            raise TooManyValuesError
         first = line[match.start()]
         if first == _QUOTE:
             continue
