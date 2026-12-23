@@ -1,4 +1,6 @@
-### Fixed
+---
+section: Fixed
+---
 
 - **A model call made by a native model runtime or a further native HTTP client is reported as
   a gap** (experimental). A replayed process that loads `baml_py`, `tensorzero`, `wreq`,
