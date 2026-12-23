@@ -247,7 +247,7 @@ class AnthropicHook:
         try:
             with sdk_call_scope(call_id):
                 response = original_bound(**kwargs)
-        except Exception as exc:
+        except BaseException as exc:  # cancellation and Ctrl-C included
             # Fail-open: the SDK's own exception re-raises unchanged.
             with fail_open(_HOOK, MODEL_CALLS_STREAM):
                 self._record_error(started, _now(), int((time.monotonic() - t0) * 1000),
@@ -280,7 +280,7 @@ class AnthropicHook:
         try:
             with sdk_call_scope(call_id):
                 response = await original_bound(**kwargs)
-        except Exception as exc:
+        except BaseException as exc:  # cancellation and Ctrl-C included
             # Fail-open: the SDK's own exception re-raises unchanged.
             with fail_open(_HOOK, MODEL_CALLS_STREAM):
                 self._record_error(started, _now(), int((time.monotonic() - t0) * 1000),
@@ -421,7 +421,7 @@ class AnthropicHook:
         finished: str,
         duration_ms: int,
         kwargs: dict[str, Any],
-        exc: Exception,
+        exc: BaseException,
         *,
         call_id: str | None = None,
         helper: str | None = None,
@@ -467,7 +467,7 @@ class _HelperCall:
         self._t0 = time.monotonic()
         self.call_id = new_ulid()
 
-    def failed(self, exc: Exception) -> None:
+    def failed(self, exc: BaseException) -> None:
         with fail_open(_HOOK, MODEL_CALLS_STREAM):
             self._hook._record_error(
                 self._started, _now(), int((time.monotonic() - self._t0) * 1000),
@@ -504,7 +504,7 @@ class _RecordingManager:
         try:
             with sdk_call_scope(call.call_id):
                 stream = self._nf_inner.__enter__()
-        except Exception as exc:  # the SDK's own exception re-raises unchanged
+        except BaseException as exc:  # cancellation included; re-raises unchanged
             call.failed(exc)
             raise
         call.record(stream, RecordingStream)
@@ -530,7 +530,7 @@ class _AsyncRecordingManager(_RecordingManager):
         try:
             with sdk_call_scope(call.call_id):
                 stream = await self._nf_inner.__aenter__()
-        except Exception as exc:  # the SDK's own exception re-raises unchanged
+        except BaseException as exc:  # cancellation included; re-raises unchanged
             call.failed(exc)
             raise
         call.record(stream, AsyncRecordingStream)

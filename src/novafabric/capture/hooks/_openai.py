@@ -91,6 +91,43 @@ _TARGETS: tuple[tuple[str, str, str, str, bool], ...] = (
 )
 
 
+#: The stream objects the ``.stream()`` helpers hand the workload. Their ``close``
+#: closes the HTTP response directly, never the stream they were built on.
+_HELPER_STREAMS: tuple[tuple[str, str, bool], ...] = (
+    ("openai.lib.streaming.chat", "ChatCompletionStream", False),
+    ("openai.lib.streaming.chat", "AsyncChatCompletionStream", True),
+    ("openai.lib.streaming.responses", "ResponseStream", False),
+    ("openai.lib.streaming.responses", "AsyncResponseStream", True),
+)
+
+
+def _end_recording(helper_stream: Any) -> None:
+    """Record what a ``.stream()`` helper delivered before it was closed. No-op
+    for a stream already recorded, or one the hook did not open. Never raises."""
+    with fail_open(_HOOK, MODEL_CALLS_STREAM):
+        raw = getattr(helper_stream, "_raw_stream", None)
+        if isinstance(raw, (RecordingStream, AsyncRecordingStream)):
+            raw._nf_state.finish(complete=False)
+
+
+def _closing(original: Any, is_async: bool) -> Any:
+    if is_async:
+
+        @functools.wraps(original)
+        async def close_async(inner_self: Any, *args: Any, **kwargs: Any) -> Any:
+            _end_recording(inner_self)
+            return await original(inner_self, *args, **kwargs)
+
+        return close_async
+
+    @functools.wraps(original)
+    def close(inner_self: Any, *args: Any, **kwargs: Any) -> Any:
+        _end_recording(inner_self)
+        return original(inner_self, *args, **kwargs)
+
+    return close
+
+
 def _get(obj: Any, key: str) -> Any:
     if isinstance(obj, dict):
         return obj.get(key)
@@ -177,6 +214,14 @@ class OpenAIHook:
             self._patched.append((owner, attr, original))
             if (class_name, surface) == ("Completions", "chat"):
                 self._original = original
+        for module_name, class_name, is_async in _HELPER_STREAMS:
+            try:
+                owner = getattr(importlib.import_module(module_name), class_name)
+                original = owner.close
+            except (ImportError, AttributeError):
+                continue
+            owner.close = _closing(original, is_async)
+            self._patched.append((owner, "close", original))
 
     def _wrap(self, original: Any, surface: str, is_async: bool) -> Any:
         hook_self = self
@@ -237,7 +282,7 @@ class OpenAIHook:
         try:
             with sdk_call_scope(call_id):
                 response = original_bound(**kwargs)
-        except Exception as exc:
+        except BaseException as exc:  # cancelled / Ctrl-C: sent, never answered
             # Fail-open: a failed error record must not replace the SDK's own
             # exception, which re-raises unchanged (same object, no chaining).
             with fail_open(_HOOK, MODEL_CALLS_STREAM):
@@ -268,7 +313,7 @@ class OpenAIHook:
         try:
             with sdk_call_scope(call_id):
                 response = await original_bound(**kwargs)
-        except Exception as exc:
+        except BaseException as exc:  # cancelled (CancelledError, a wait_for timeout)
             with fail_open(_HOOK, MODEL_CALLS_STREAM):
                 self._record_error(started, _now(), int((time.monotonic() - t0) * 1000),
                                    kwargs, exc, endpoint, surface=surface, call_id=call_id)
@@ -507,7 +552,7 @@ class OpenAIHook:
         finished: str,
         duration_ms: int,
         kwargs: dict[str, Any],
-        exc: Exception,
+        exc: BaseException,
         endpoint: str = "",
         *,
         surface: str = "chat",
