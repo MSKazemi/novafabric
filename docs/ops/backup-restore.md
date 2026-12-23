@@ -459,8 +459,8 @@ published.
   verification, per-step receipts. Home members in the set restore alongside
   (with crypto-shred replay, same as the local path).
 
-**Coverage (ADR-0216 — works today):** the `local` profile now backs up
-**every persistent local store**: `registry.db`, `capsules/`, `runs/`,
+**Coverage (ADR-0216 — works today):** the `local` profile backs up these
+local stores (the ones it does not carry are listed below): `registry.db`, `capsules/`, `runs/`,
 `incidents.db`, `metadata.db`, `dek.db` (sensitive; restored 0600),
 `tsa_nonces.db`, `registries/` (legal holds, WORM locks, retention policies;
 restore adds missing files and never overwrites a live one, even with `--force`;
