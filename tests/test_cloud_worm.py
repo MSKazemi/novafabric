@@ -323,7 +323,7 @@ def test_gcs_put_uploads() -> None:
     receipt = adapter.put("cap1", b"data", retention_days=30)
     assert receipt.backend_type == "gcs"
     assert receipt.backend_confirmation_token == "12345"
-    blob.upload_from_string.assert_called_once_with(b"data")
+    blob.upload_from_string.assert_called_once_with(b"data", checksum="crc32c")
     assert blob.metadata == {SHA256_METADATA_KEY: hashlib.sha256(b"data").hexdigest()}
 
 
