@@ -91,6 +91,9 @@ Before it branches, `ReplayEngine.run`:
   contains `pattern` or `patternProperties` anywhere: the result then says
   `schema_drift_check: not_checked`, and `exact` there is not eligible. Other
   schemas are checked as usual, and `nova replay` checks all of them.
+  Every replay evaluates a capsule's schema in a child process with a time
+  limit (5 s per payload, 60 s per capsule); a check that does not finish is
+  also `not_checked`.
   (works today)
 - if any write-permitting ladder flag is passed (`--allow-mutating`,
   `--allow-external-side-effects`, `--allow-unknown-mutation`;
