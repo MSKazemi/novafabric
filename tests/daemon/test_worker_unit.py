@@ -145,3 +145,26 @@ def test_cancel_watcher_sends_only_sigint_or_sigterm(monkeypatch, frame):
     assert killed == [signal.SIGTERM, signal.SIGKILL]
     a.close()
     b.close()
+
+
+def test_only_a_second_signal_frame_kills_during_finalisation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent: list[int] = []
+    monkeypatch.setattr(worker_mod.os, "killpg", lambda _pgrp, signum: sent.append(signum))
+    monkeypatch.setattr(worker_mod, "_GRACE_KILL_S", 0.0)
+    finalising, done = threading.Event(), threading.Event()
+    finalising.set()
+    a, b = socket.socketpair()
+    try:
+        watcher = worker_mod._start_cancel_watcher(b, done, finalising)
+        write_frame(a, {"op": "signal", "signum": int(signal.SIGTERM)})
+        watcher.join(timeout=1)
+        assert sent == [signal.SIGTERM]
+        write_frame(a, {"op": "signal", "signum": int(signal.SIGTERM)})
+        watcher.join(timeout=5)
+        assert sent == [signal.SIGTERM, signal.SIGKILL]
+    finally:
+        done.set()
+        a.close()
+        b.close()

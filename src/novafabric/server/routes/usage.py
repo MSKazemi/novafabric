@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from collections import Counter
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -120,7 +121,9 @@ def _member_workspace_slugs(subject: str, db_path: Path | None) -> set[str]:
     Workspace-scoped memberships map directly; org-scoped memberships expand
     to every workspace of that org. Read strictly read-only (a GET never
     creates or modifies the registry). A missing registry or table means no
-    memberships.
+    memberships. A slug that names more than one workspace (slugs are unique
+    per organization only) is left out: usage is metered by slug, so its rows
+    are not one organization's to show.
 
     Raises:
         RegistryUnavailableError: the lookup failed. An empty set would read as
@@ -137,7 +140,8 @@ def _member_workspace_slugs(subject: str, db_path: Path | None) -> set[str]:
                     slugs.add(w["slug"])
             else:  # org scope — every workspace of the org
                 slugs.update(w["slug"] for w in ws_rows if w["org_id"] == m["scope_id"])
-    return slugs
+        named = Counter(w["slug"] for w in ws_rows)
+    return {slug for slug in slugs if named[slug] == 1}
 
 
 def _export_filename(start: str, end: str, fmt: ExportFormat) -> str:

@@ -18,7 +18,7 @@ import time
 from typing import Any
 
 from novafabric._paths import default_capsule_dir
-from novafabric.capture._finalise_guard import EXIT_STATUS_ATTR
+from novafabric.capture._finalise_guard import EXIT_STATUS_ATTR, finalisation_started
 from novafabric.capture.orchestrator import CaptureOrchestrator
 from novafabric.daemon.client import has_project_masking_config
 from novafabric.daemon.protocol import read_frame, recv_fds, write_frame
@@ -50,16 +50,34 @@ def _requested_signal(msg: object) -> int:
     return int(signal.SIGTERM)
 
 
-def _start_cancel_watcher(conn: socket.socket, done: threading.Event) -> threading.Thread:
+def _is_signal_request(msg: object) -> bool:
+    return isinstance(msg, dict) and msg.get("op") == "signal"
+
+
+def _start_cancel_watcher(
+    conn: socket.socket, done: threading.Event, finalising: threading.Event | None = None
+) -> threading.Thread:
     """Watch the control socket. On an inbound ``{op:"signal"}`` frame or a
-    client disconnect (EOF) — and only while the run is still active — terminate
-    this worker's process group (SIGTERM, then SIGKILL after :data:`_GRACE_KILL_S`).
-    Never fires once ``done`` is set, so a cleanly finished run is untouched."""
+    client disconnect (EOF) — and only while the run is still active — signal
+    this worker's process group, and SIGKILL it after :data:`_GRACE_KILL_S`.
+    Never fires once ``done`` is set, so a cleanly finished run is untouched.
+
+    Once *finalising* is set the delay kills nothing: a SIGKILL during the secret
+    scan would leave the recorded streams unredacted. Only a second signal frame
+    ends the worker then."""
+    finalising = finalising or threading.Event()
 
     def _watch() -> None:
+        deadline: float | None = None  # set by the first request
+        connected = True
         while not done.is_set():
+            if deadline is not None and time.monotonic() >= deadline:
+                if not finalising.is_set():
+                    break
+                if not connected:
+                    return
             try:
-                ready, _, _ = select.select([conn], [], [], 0.2)
+                ready, _, _ = select.select([conn] if connected else [], [], [], 0.2)
             except OSError:
                 return
             if not ready:
@@ -70,14 +88,21 @@ def _start_cancel_watcher(conn: socket.socket, done: threading.Event) -> threadi
                 msg = None
             if done.is_set():
                 return
-            signum = _requested_signal(msg)
-            try:
-                os.killpg(os.getpgrp(), signum)
-                time.sleep(_GRACE_KILL_S)
-                os.killpg(os.getpgrp(), signal.SIGKILL)
-            except OSError:
-                pass
+            connected = msg is not None
+            if deadline is None:
+                try:
+                    os.killpg(os.getpgrp(), _requested_signal(msg))
+                except OSError:
+                    return
+                deadline = time.monotonic() + _GRACE_KILL_S
+            elif finalising.is_set() and _is_signal_request(msg):
+                break
+        if done.is_set():
             return
+        try:
+            os.killpg(os.getpgrp(), signal.SIGKILL)
+        except OSError:
+            pass
 
     thread = threading.Thread(target=_watch, daemon=True)
     thread.start()
@@ -121,7 +146,7 @@ def run_worker(conn: socket.socket, request: dict[str, Any]) -> int:  # pragma: 
     os.setpgrp()  # isolate the workload's process group for clean cancellation
 
     done = threading.Event()
-    _start_cancel_watcher(conn, done)
+    _start_cancel_watcher(conn, done, finalisation_started)
 
     orch = CaptureOrchestrator(base_dir=default_capsule_dir())
     try:

@@ -1084,7 +1084,8 @@ accepting a run exits 1 without re-running the workload. Ctrl-C, or `novacap`
 itself being killed or disconnected, cancels the run: the daemon worker passes
 the signal to the workload, which gets 10 s to exit before SIGKILL, and the
 worker itself is killed only after 15 s, so it is always there to stop the
-workload. For fleet use,
+workload. Once the capsule is being written that 15 s limit no longer applies:
+only a second Ctrl-C or SIGTERM ends the worker. For fleet use,
 invoke `novacap` as the per-run entry (e.g. the Slurm `srun` wrapper) — that is
 where the cold-start saving is realized.
 
@@ -11567,7 +11568,8 @@ Delete a capsule: removes the capsule directory and its runs-cache index rows th
 same governed core as `DELETE /v0/capsules/{run_id}` and the dashboard delete route
 (ADR-0206), and reports success only once the capsule is actually gone. A delete that fails
 keeps the capsule together with its lineage, metadata-store and query-cache rows (works today);
-run the command again once the cause is fixed.
+run the command again once the cause is fixed. Ctrl-C puts the capsule back the same way, and
+after a killed process the command finds the capsule where the delete left it and starts over.
 
 The command also removes the run's lineage, local metadata-store and query-cache rows, then
 runs `VACUUM` on those SQLite databases so deleted text does not stay on free pages.

@@ -55,3 +55,61 @@ def test_full_disk_keeps_the_status_and_leaves_no_raw_stream(
     (stream,) = store.rglob("model-calls.jsonl")
     assert SECRET not in stream.read_text()
     assert (stream.parent / "recovered.json").exists()
+
+
+# A kill delay of 0.5 s and a finalisation that takes 3 s.
+SLOW_DAEMON = """
+import sys, time
+from pathlib import Path
+from novafabric.capture.capsule import CapsuleWriter
+from novafabric.daemon import worker
+from novafabric.daemon.server import CaptureDaemon
+worker._GRACE_KILL_S = 0.5
+write_text = CapsuleWriter.write_text
+def slow(self, *a, **k):
+    marker = Path(sys.argv[2])
+    if not marker.exists():
+        marker.touch()
+        time.sleep(3)
+    return write_text(self, *a, **k)
+CapsuleWriter.write_text = slow
+daemon = CaptureDaemon(Path(sys.argv[1]))
+daemon.bind()
+daemon.serve_forever()
+"""
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the daemon is Linux only")
+def test_one_sigterm_does_not_kill_a_slow_finalisation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, marker = tmp_path / "nf", tmp_path / "finalising"
+    with tempfile.TemporaryDirectory(prefix="nfd") as run_dir:
+        sock = Path(run_dir) / "c.sock"
+        monkeypatch.setenv("NOVAFABRIC_HOME", str(store))
+        monkeypatch.setenv("NOVAFABRIC_CAPTURE_SOCKET", str(sock))
+        monkeypatch.setenv("KEY", SECRET)
+        daemon = subprocess.Popen(
+            [sys.executable, "-c", SLOW_DAEMON, str(sock), str(marker)], cwd=tmp_path
+        )
+        try:
+            deadline = time.monotonic() + 30
+            while not sock.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            client = subprocess.Popen(
+                [sys.executable, "-m", "novafabric.daemon.client", "sh", "-c",
+                 'printf %s "$KEY"; exit 7'],
+                cwd=tmp_path, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+            )
+            while not marker.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            client.terminate()  # novacap forwards it as one signal frame
+            _, stderr = client.communicate(timeout=60)
+        finally:
+            daemon.terminate()
+            daemon.wait(timeout=30)
+
+    assert client.returncode == 7, stderr
+    (stdout,) = store.rglob("outputs/stdout.txt")
+    assert SECRET not in stdout.read_text()
+    assert (stdout.parent.parent / "capsule.yaml").exists()

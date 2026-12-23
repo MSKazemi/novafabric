@@ -122,7 +122,7 @@ def policy_explain(
     if not path.is_file():
         state = "is not a file" if path.exists() else "not found"
         err_console.print(
-            f"[red]Audit log {state}:[/red] {escape(str(path))}", soft_wrap=True
+            f"[red]Audit log {escape(state)}:[/red] {escape(str(path))}", soft_wrap=True
         )
         raise typer.Exit(code=1)
     bad_lines: list[int] = []

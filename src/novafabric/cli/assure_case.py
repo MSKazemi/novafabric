@@ -134,7 +134,7 @@ def assure_case_cmd(
     if misspelled is not None:
         key, intended = misspelled
         err_console.print(
-            f"[red]Unknown key[/red] '{escape(key)}': did you mean '{intended}'? "
+            f"[red]Unknown key[/red] '{escape(key)}': did you mean '{escape(intended)}'? "
             "It would be ignored, so the document is refused.",
             soft_wrap=True,
         )

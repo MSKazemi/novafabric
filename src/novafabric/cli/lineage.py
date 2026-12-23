@@ -568,7 +568,7 @@ def emit_openlineage_cmd(
         if not events:
             console.print(
                 f"[yellow]![/yellow] skipped {capsule_dir.name} "
-                f"({unexportable_reason(capsule_dir)})"
+                f"({escape(unexportable_reason(capsule_dir) or '')})"
             )
             continue
         try:
