@@ -69,7 +69,7 @@ describe('object store views show no tile for an uncollected value', () => {
   it.each([['Storage', StorageTab], ['Infra', ObjectStoreCard]])('%s', async (_name, View) => {
     render(<View />);
     await screen.findByText(OBJECT_STORE_LIMIT);
-    expect(screen.getByText('Chunks')).toBeTruthy();
+    expect(screen.getByText(/^Chunks:?$/)).toBeTruthy(); // the Infra row adds a colon
     for (const label of uncollected) expect(screen.queryByText(label)).toBeNull();
   });
 });

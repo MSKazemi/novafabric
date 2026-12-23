@@ -68,7 +68,7 @@ describe('Registry suggestions', () => {
 describe('KG agent query', () => {
   const query = async () => {
     render(<AgentQueryPanel runIds={[]} />);
-    await userEvent.type(screen.getByRole('combobox', { name: 'Agent ID' }), 'agent-1');
+    await userEvent.type(screen.getByRole('textbox', { name: 'Agent ID' }), 'agent-1');
     expect(screen.queryByText('No models recorded for this agent.')).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: 'Query' }));
   };
