@@ -2269,6 +2269,8 @@ Options:
 - `--output {text,json}` — output format (default: `text`).
 - `--intervene` — **experimental (ADR-0101)**: verify the top hypothesis with a
   counterfactual intervention replay and record an evidence-based verdict (see below).
+- `--reply TEXT` / `--reply-from RUN_ID[:INDEX]` — **experimental**: the reply the implicated
+  call should have returned (see below). Only with `--intervene`, and not both.
 - `--search-root-cause` — **experimental (ADR-0101 §NF-018)**: search for the earliest
   step whose correction flips the outcome (see below).
 - `--max-interventions N` — bound on how many causal-root candidates
@@ -2331,8 +2333,24 @@ nova diagnose run-xyz --capsule-dir ./capsules --intervene --output json
 
 The auto-mappable subset in this slice is **model-call hypotheses only**: the corrective
 edit clears the error signal at the implicated model call via a `mutate_payload`
-substitution. That edit adds no reply, so replay has nothing new to serve for a captured
-call: expect `INCONCLUSIVE` on a real capture (from reading the code; see above for why).
+substitution. On its own that edit adds no reply, so for a call recorded as failed replay
+has nothing to serve and **no verdict is possible**: the command says so and reports
+`INCONCLUSIVE`. Supply one of these to get a verdict (experimental):
+
+- `--reply TEXT` — the text the call should have returned.
+- `--reply-from RUN_ID[:INDEX]` — the reply of a successful model call in the same capsule
+  directory. `INDEX` counts that run's model calls from 0; it may be left out only when the
+  run has exactly one call with a recorded reply.
+
+```bash
+nova diagnose run-xyz --intervene --reply-from run-abc:0
+```
+
+The verification block names the reply's origin (`reply_source` in JSON: `user`, or
+`recorded_call` with its run id and call index; `null` without a reply). A verdict is then
+about the run **with that reply**, not about what the model would have said. A wire call
+(recorded outside a supported SDK) is served from its recorded bytes, so a reply does not
+reach it. `--search-root-cause` takes no reply.
 Tool/span/run hypotheses report an honest
 `cannot auto-intervene for this hypothesis class` reason. The intervened output capsule
 is hard-marked `replay_mode: intervention` and referenced from the verdict block.
