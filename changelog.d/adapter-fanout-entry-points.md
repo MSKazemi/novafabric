@@ -1,4 +1,6 @@
-### Fixed
+---
+section: Fixed
+---
 
 - CrewAI adapter: `kickoff_for_each`, `kickoff_for_each_async`, `akickoff` and
   `akickoff_for_each` wrote no capsule. Each input now writes its own. A crew built with
