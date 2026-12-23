@@ -165,7 +165,7 @@ describe('contract-skew matrix (one action: evidence cart export)', () => {
   });
 
   it('newer backend (higher MINOR, extra capabilities): served actions stay supported', () => {
-    const a = stateFor(cart, ok({ api_contract: '1.8', capabilities: [...ALWAYS, 'something_new'] }));
+    const a = stateFor(cart, ok({ api_contract: '1.10', capabilities: [...ALWAYS, 'something_new'] }));
     expect(a).toMatchObject({ status: 'supported', enabled: true });
   });
 
