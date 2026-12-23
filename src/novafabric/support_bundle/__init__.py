@@ -373,7 +373,8 @@ def render_manifest_text(
         "signature, token and ticket parameters in a URL query, the password of "
         "curl -u user:pass, "
         "known credential shapes and "
-        "the password in a URL (scheme://user:password@host) become [REDACTED]",
+        "the password in a URL (scheme://user:password@host) and a token alone in an "
+        "http(s) URL (https://token@host) become [REDACTED]",
         f"- local identity scrub {LOCAL_SCRUB_VERSION}: your home directory becomes ~, the "
         "user name after a home, scratch or tmp directory or in a user= field becomes "
         "[USER], and this computer's host name, as a whole word, becomes [HOSTNAME] "

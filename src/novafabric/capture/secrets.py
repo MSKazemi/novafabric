@@ -326,12 +326,16 @@ _RULES: list[dict[str, Any]] = [
     # whitespace or a quote that ends the string around it, which also keeps a match
     # inside one URL and the scan linear: it starts at `://` and cannot run past the
     # next one. The greedy run ends at the last `@`. `\uXXXX` is a non-ASCII character
-    # in a serialized stream. A value that is already masked is not a password.
+    # in a serialized stream. A value that is already masked is not a password, and
+    # the colon inside a marker is not the one that ends a user name: the user part
+    # takes a whole marker or none of it.
     {"id": "url-password", "severity": "high",
      "secret_group": 1,
      "pattern": re.compile(
          r"://(?<=[A-Za-z0-9+.\-]://)"
-         r"[^\s:/?#\"<>\\]*:"
+         r"(?:[^\s:/?#\"<>\\\[]++"
+         r"|\[REDACTED:[a-z0-9\-]{1,64}+(?::sha256:[0-9a-f]{8})?\]"
+         r"|\[(?!REDACTED:[a-z0-9\-]{1,64}+(?::sha256:[0-9a-f]{8})?\]))*+:"
          r"(?!(?:\[REDACTED(?::[A-Za-z0-9:\-]+)?\]|\*+)@)"
          r"((?:[^\s/?#\"<>\\]|\\u[0-9a-fA-F]{4})"
          r"[^\s/?#\"<>\\]*(?:\\u[0-9a-fA-F]{4}[^\s/?#\"<>\\]*)*)"
