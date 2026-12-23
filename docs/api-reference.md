@@ -1105,6 +1105,10 @@ that dies answers `503`, one that raises answers `500`, never an empty result.
 | `POST` | `/api/mcp/risk-report` | Generate a structured OWASP LLM risk report for an MCP manifest. |
 | `POST` | `/api/mcp/scan` | Scan an MCP server manifest for OWASP LLM supply-chain risks. |
 
+Both `/api/mcp/*` routes answer `422` when the JSON body repeats a key in one object, and scan
+nothing (works today). A client that parses a manifest before sending it has already dropped
+the repeat, which the dashboard's MCP panels do.
+
 ## Storage & infrastructure  (7)
 
 | Method | Path | Summary |

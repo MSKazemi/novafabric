@@ -65,6 +65,23 @@ def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
+def refuse_repeated_keys(document: bytes) -> None:
+    """Raise :class:`ManifestError` when a JSON *document* repeats a key in one object.
+
+    For a caller that receives the manifest already parsed: parsing keeps one of the
+    values, so only the original bytes show the repeat. A document that is not JSON
+    is left to that caller's own parser to refuse.
+    """
+    try:
+        json.loads(document, object_pairs_hook=_unique_keys)
+    except ManifestError:
+        raise
+    except RecursionError:
+        raise ManifestError("the manifest is nested too deeply: nothing was scanned") from None
+    except ValueError:
+        return
+
+
 class _UniqueKeyLoader(_bounded_yaml.BoundedSafeLoader):
     # Checked on the composed node, before merge keys (which may repeat) are applied.
     def compose_mapping_node(self, anchor: Any) -> yaml.MappingNode:
