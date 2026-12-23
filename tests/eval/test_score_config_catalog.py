@@ -266,3 +266,44 @@ def test_concurrent_registrations_of_one_name_get_two_versions(
 
     assert errors == []
     assert sorted(versions) == [1, 2]
+
+
+def test_concurrent_record_imports_of_one_version_refuse_the_second(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The loser gets the immutability refusal, not a database integrity error."""
+    import contextlib
+    import threading
+
+    import novafabric.eval.score_config_catalog as catalog
+
+    catalog.list_configs(db_path=db_path)  # create the database up front
+    both_read = threading.Barrier(2)
+    real_insert = catalog._insert
+
+    def _insert(conn, config) -> None:
+        with contextlib.suppress(threading.BrokenBarrierError):
+            both_read.wait(timeout=1)  # times out once writers are serialized
+        real_insert(conn, config)
+
+    monkeypatch.setattr(catalog, "_insert", _insert)
+    outcomes: list[str] = []
+
+    def _import(description: str) -> None:
+        record = catalog.ScoreConfig(
+            name="raced", value_type=ScoreValueType.BOOLEAN,
+            description=description, version=1,
+        )
+        try:
+            catalog.register_config_record(record, db_path=db_path)
+            outcomes.append("ok")
+        except Exception as exc:  # noqa: BLE001 - reported by the assert
+            outcomes.append(type(exc).__name__)
+
+    threads = [threading.Thread(target=_import, args=(d,)) for d in ("one", "two")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+
+    assert sorted(outcomes) == ["ScoreConfigImmutabilityError", "ok"]

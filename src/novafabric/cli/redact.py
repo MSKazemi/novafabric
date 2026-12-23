@@ -20,6 +20,7 @@ from novafabric._capsule_fs import (
     read_required_capsule_member,
     replace_capsule_file,
 )
+from novafabric._safe_path import atomic_write_bytes
 from novafabric.capsule._manifest_write import FORCE_UNSEAL_FLAG, is_sealed
 from novafabric.capsule._unseal import (
     PartlyUnsealedError,
@@ -220,7 +221,8 @@ def _try_seal_proof_report(report_path: Path, proof_bytes: bytes) -> None:
         from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
 
         check_export_target(seal_path)
-        seal_path.write_bytes(dsse_bytes)
+        # Evidence: replaced in one step, never left half written.
+        atomic_write_bytes(seal_path, dsse_bytes, mode=None)
         console.print(f"[green]✓[/green] Proof report sealed: {seal_path}")
     except Exception as exc:
         console.print(

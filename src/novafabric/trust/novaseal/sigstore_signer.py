@@ -428,13 +428,15 @@ class SigstoreBundleStore:
         Returns:
             ``Path`` to the written bundle file.
         """
+        from novafabric._safe_path import atomic_write_bytes  # noqa: PLC0415
         from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
 
         check_export_directory(home)
         bundle_dir = home / _BUNDLE_DIR_NAME
         bundle_dir.mkdir(parents=True, exist_ok=True)
         bundle_path = bundle_dir / f"{capsule_id}.bundle.json"
-        bundle_path.write_text(json.dumps(bundle_dict, indent=2), encoding="utf-8")
+        data = json.dumps(bundle_dict, indent=2).encode("utf-8")
+        atomic_write_bytes(bundle_path, data, mode=None)
         log.debug("Sigstore bundle stored: %s", bundle_path)
         return bundle_path
 
