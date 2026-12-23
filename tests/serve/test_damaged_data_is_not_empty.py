@@ -48,7 +48,8 @@ def test_unanalysable_capsule_is_not_nothing_to_register(tmp_path: Path) -> None
     ok = client.get("/api/runs/suggest-register", headers=AUTH)
     assert ok.status_code == 200
     assert ok.json() == {"total_capsules_analyzed": 1, "suggestions": []}
-    (capsule / "model-calls.jsonl").write_text("[1, 2]\n")
-    response = client.get("/api/runs/suggest-register", headers=AUTH)
-    assert response.status_code == 422
-    assert "no suggestions" in response.json()["detail"]
+    for damaged in ("[1, 2]\n", '{"trunc'):
+        (capsule / "model-calls.jsonl").write_text(damaged)
+        response = client.get("/api/runs/suggest-register", headers=AUTH)
+        assert response.status_code == 422
+        assert "no suggestions" in response.json()["detail"]

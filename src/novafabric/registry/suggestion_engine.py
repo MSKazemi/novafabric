@@ -33,6 +33,18 @@ def _read_stream(capsule_dir: Path, name: str) -> str:
     return text or ""
 
 
+def _refuse_damaged_model_calls(capsule_dir: Path) -> None:
+    """Raise ``ValueError`` on a ``model-calls.jsonl`` line that is not a JSON object.
+
+    The analyser's reader drops such a line, so a damaged stream would otherwise
+    read as "nothing to register".
+    """
+    text = _read_stream(capsule_dir, "model-calls.jsonl")
+    for number, line in enumerate(text.splitlines(), 1):
+        if line.strip() and not isinstance(json.loads(line), dict):
+            raise ValueError(f"model-calls.jsonl line {number} is not a JSON object")
+
+
 def _yaml_str(value: str) -> str:
     """Return *value* as a YAML scalar that parses back to exactly that string.
 
@@ -83,8 +95,13 @@ class SuggestionEngine:
         base_dir: Path,
         db_path: Path | None = None,
         limit: int = 10,
+        refuse_damaged: bool = False,
     ) -> list[RegistrationSuggestion]:
-        """Aggregate suggestions across the most recent *limit* capsules."""
+        """Aggregate suggestions across the most recent *limit* capsules.
+
+        With *refuse_damaged*, a damaged ``model-calls.jsonl`` raises instead of
+        being analysed without its unreadable lines.
+        """
         if not base_dir.exists():
             return []
         # Never a linked entry, and no file below is read through a link.
@@ -96,6 +113,8 @@ class SuggestionEngine:
 
         merged: dict[tuple[str, str, str], RegistrationSuggestion] = {}
         for cdir in capsule_dirs:
+            if refuse_damaged:
+                _refuse_damaged_model_calls(cdir)
             for s in self.analyze(cdir, db_path=None):
                 # Two dated releases of one model share a name, not a version.
                 key = (s.asset_type, s.detected_name, s.detected_version)

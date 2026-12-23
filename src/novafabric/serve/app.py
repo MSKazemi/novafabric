@@ -2279,6 +2279,7 @@ def create_app(
                 capsule_dir,
                 db_path=db_path or _nf_paths.registry_db_path(),
                 limit=capsule_limit,
+                refuse_damaged=True,
             )
             analyzed = min(capsule_limit, len(iter_capsule_dirs(capsule_dir)))
         except Exception as exc:  # noqa: BLE001 — never 500 on a hints endpoint
