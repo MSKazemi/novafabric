@@ -53,6 +53,7 @@ import yaml
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_required_capsule_member
 from novafabric._paths import default_replays_dir
+from novafabric.capture.hooks._reply_blocks import CONTENT_BLOCKS_EXT
 from novafabric.capture.record_roles import logical_model_calls
 from novafabric.diagnose.attribution import (
     AgentErrorTaxonomy,
@@ -90,6 +91,11 @@ _CORRECTIVE_PAYLOAD: dict[str, Any] = {
     ),
 }
 
+_NO_REPLY_NOTE = (
+    "Without a reply (--reply or --reply-from, with --intervene) no verdict is "
+    "possible for this call."
+)
+
 
 class Verdict(str, Enum):
     """NF-022 evidence-based verification verdicts."""
@@ -101,6 +107,77 @@ class Verdict(str, Enum):
 
 class UnmappableHypothesisError(Exception):
     """Raised when no InterventionSpec can be deterministically synthesized."""
+
+
+class ReplyUnavailableError(Exception):
+    """Raised when the named recorded call cannot supply a reply."""
+
+
+@dataclass(frozen=True)
+class InterventionReply:
+    """The reply an intervention puts on the implicated call, and where it came from."""
+
+    choices: list[dict[str, Any]]
+    source: dict[str, Any]
+
+
+def user_reply(text: str) -> InterventionReply:
+    """A reply typed by the user: the assistant's text."""
+    from novafabric.replay._intervention import _served_choices
+
+    return InterventionReply(_served_choices(text), {"origin": "user"})
+
+
+def recorded_reply(capsules_dir: Path, ref: str) -> InterventionReply:
+    """The reply of a successful recorded model call, named ``RUN_ID[:INDEX]``.
+
+    *INDEX* counts the run's logical model calls from 0, as ``event_index`` does.
+    It may be left out when the run has exactly one call that holds a reply: which
+    of several calls is meant is never guessed.
+    """
+    from novafabric.replay._intervention import _served_choices
+
+    run_id, sep, index_text = ref.partition(":")
+    if run_id in ("", ".", "..") or Path(run_id).name != run_id:
+        raise ReplyUnavailableError(f"'{run_id}' is not a run id")
+    source_dir = Path(capsules_dir) / run_id
+    if not (source_dir / "capsule.yaml").is_file():
+        raise ReplyUnavailableError(f"no capsule for run id '{run_id}'")
+    manifest_text = read_required_capsule_member(
+        source_dir / "capsule.yaml", operation="nova diagnose"
+    )
+    manifest = _bounded_yaml.safe_load(manifest_text or "") or {}
+    calls = _load_model_calls(source_dir, manifest)
+    holding = [
+        i for i, call in enumerate(calls)
+        if call.get("status", "success") == "success"
+        and call.get("gen_ai.response.choices")
+    ]
+    listed = ", ".join(map(str, holding)) or "none"
+    if not sep:
+        if len(holding) != 1:
+            raise ReplyUnavailableError(
+                f"run '{run_id}' has {len(holding)} successful calls with a recorded "
+                f"reply; name one as {run_id}:INDEX (indexes: {listed})"
+            )
+        index = holding[0]
+    else:
+        index = int(index_text) if index_text.isdecimal() else -1
+        if index not in holding:
+            raise ReplyUnavailableError(
+                f"'{ref}' is not a successful call with a recorded reply "
+                f"(indexes: {listed})"
+            )
+    call = calls[index]
+    return InterventionReply(
+        _served_choices(call["gen_ai.response.choices"]),
+        {
+            "origin": "recorded_call",
+            "run_id": run_id,
+            "call_index": index,
+            "model_call_id": call.get("model_call_id"),
+        },
+    )
 
 
 @dataclass
@@ -119,6 +196,8 @@ class HypothesisVerification:
     # filter/aggregate verified attributions by taxonomy without unpacking it.
     taxonomy: AgentErrorTaxonomy | None = None
     note: str = _FIDELITY_NOTE
+    #: Where the intervention's reply came from, or ``None`` when none was supplied.
+    reply_source: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -131,11 +210,14 @@ class HypothesisVerification:
             "intervened_capsule": self.intervened_capsule,
             "taxonomy": self.taxonomy.value if self.taxonomy is not None else None,
             "note": self.note,
+            "reply_source": self.reply_source,
         }
 
 
 def synthesize_intervention_payload(
-    step: StepAttribution, model_calls: list[dict[str, Any]]
+    step: StepAttribution,
+    model_calls: list[dict[str, Any]],
+    reply: InterventionReply | None = None,
 ) -> dict[str, Any]:
     """Deterministically map a hypothesis to an InterventionSpec payload.
 
@@ -151,9 +233,20 @@ def synthesize_intervention_payload(
     for index, record in enumerate(model_calls):
         rid = record_step_id(record)
         if rid is not None and str(rid) == step.step_id:
+            edit = dict(_CORRECTIVE_PAYLOAD)
+            if reply is not None:
+                # "success" is the only status replay serves a reply under.
+                edit["status"] = "success"
+                edit["gen_ai.response.choices"] = reply.choices
+                extensions = record.get("extensions")
+                if isinstance(extensions, dict) and CONTENT_BLOCKS_EXT in extensions:
+                    # The recorded thinking and other blocks belong to the old reply.
+                    edit["extensions"] = {
+                        k: v for k, v in extensions.items() if k != CONTENT_BLOCKS_EXT
+                    }
             return {
                 "target": {"stream": "model-calls", "event_index": index},
-                "mutate_payload": dict(_CORRECTIVE_PAYLOAD),
+                "mutate_payload": edit,
             }
     raise UnmappableHypothesisError(
         f"cannot auto-intervene: implicated step '{step.step_id}' was not found "
@@ -213,6 +306,7 @@ def _verify_step(
     model_calls: list[dict[str, Any]],
     original_outcome: dict[str, Any],
     base_dir: Path,
+    reply: InterventionReply | None = None,
 ) -> HypothesisVerification:
     """Drive one intervention replay for *step* and record the NF-022 verdict.
 
@@ -228,6 +322,7 @@ def _verify_step(
 
     hypothesis = step.as_dict()
     taxonomy = step.taxonomy
+    reply_source = dict(reply.source) if reply is not None else None
 
     def _inconclusive(
         reason: str,
@@ -245,17 +340,22 @@ def _verify_step(
             counterfactual_outcome=counterfactual,
             intervened_capsule=intervened,
             taxonomy=taxonomy,
+            reply_source=reply_source,
         )
 
     try:
-        payload = synthesize_intervention_payload(step, model_calls)
+        payload = synthesize_intervention_payload(step, model_calls, reply)
     except UnmappableHypothesisError as exc:
         return _inconclusive(str(exc))
 
     spec = InterventionSpec.model_validate(payload)
     intervention_meta: dict[str, Any] = {
         **spec.describe(),
-        "payload": payload["mutate_payload"],
+        # The reply's text stays in the capsules; the record names its origin only.
+        "payload": {
+            k: v for k, v in payload["mutate_payload"].items()
+            if k not in ("gen_ai.response.choices", "extensions")
+        },
     }
 
     with tempfile.TemporaryDirectory(prefix="nf_diagnose_intervene_") as tmp:
@@ -301,6 +401,9 @@ def _verify_step(
     # failure may since have replaced the refusal in ``result.error``.
     unfit = _unfit_for_a_verdict(result.intervention or {})
     if unfit is not None:
+        delivered = (result.intervention or {}).get("substitution_delivered_to_workload")
+        if reply is None and delivered is False:
+            unfit = f"{unfit}. {_NO_REPLY_NOTE}"
         return _inconclusive(
             unfit,
             intervention=intervention_meta,
@@ -316,12 +419,20 @@ def _verify_step(
             counterfactual=counterfactual,
             intervened=intervened,
         )
+    with_reply = ""
+    if reply is not None:
+        with_reply = (
+            " with the reply the user supplied"
+            if reply.source["origin"] == "user"
+            else f" with the reply recorded in run {reply.source['run_id']} "
+            f"(call {reply.source['call_index']})"
+        )
     if result.status == "success":
         return HypothesisVerification(
             verdict=Verdict.CONFIRMED,
             reason=(
                 "intervention flipped the outcome: the original failure "
-                "re-executed to success (exit code 0)"
+                f"re-executed to success (exit code 0){with_reply}"
             ),
             hypothesis=hypothesis,
             intervention=intervention_meta,
@@ -329,12 +440,13 @@ def _verify_step(
             counterfactual_outcome=counterfactual,
             intervened_capsule=intervened,
             taxonomy=taxonomy,
+            reply_source=reply_source,
         )
     return HypothesisVerification(
         verdict=Verdict.REFUTED,
         reason=(
             "intervention did not flip the outcome: the re-execution still "
-            f"failed (exit code {result.exit_code})"
+            f"failed (exit code {result.exit_code}){with_reply}"
         ),
         hypothesis=hypothesis,
         intervention=intervention_meta,
@@ -342,6 +454,7 @@ def _verify_step(
         counterfactual_outcome=counterfactual,
         intervened_capsule=intervened,
         taxonomy=taxonomy,
+        reply_source=reply_source,
     )
 
 
@@ -355,6 +468,7 @@ def verify_hypothesis(
     capsule_dir: Path,
     attribution: RunAttribution,
     replays_base_dir: Path | None = None,
+    reply: InterventionReply | None = None,
 ) -> HypothesisVerification:
     """Verify the top hypothesis of *attribution* with an intervention replay.
 
@@ -362,7 +476,9 @@ def verify_hypothesis(
     source capsule stays read-only and the intervened output capsule is
     hard-marked ``replay_mode: intervention``. Returns the NF-022 verification
     record; never raises for an unverifiable hypothesis — that is an
-    ``INCONCLUSIVE`` verdict with the reason recorded.
+    ``INCONCLUSIVE`` verdict with the reason recorded. *reply* is put on the
+    implicated call; without one a call recorded as failed gives replay nothing
+    to serve.
     """
     capsule_dir = Path(capsule_dir)
     base_dir = replays_base_dir or default_replays_dir()
@@ -377,6 +493,7 @@ def verify_hypothesis(
             original_outcome=original_outcome,
             counterfactual_outcome=None,
             intervened_capsule=None,
+            reply_source=dict(reply.source) if reply is not None else None,
         )
 
     if attribution.status.lower() not in _FAILURE_STATUSES:
@@ -392,6 +509,7 @@ def verify_hypothesis(
             counterfactual_outcome=None,
             intervened_capsule=None,
             taxonomy=attribution.responsible.taxonomy,
+            reply_source=dict(reply.source) if reply is not None else None,
         )
 
     manifest_text = read_required_capsule_member(
@@ -400,7 +518,8 @@ def verify_hypothesis(
     manifest = _bounded_yaml.safe_load(manifest_text or "") or {}
     model_calls = _load_model_calls(capsule_dir, manifest)
     return _verify_step(
-        capsule_dir, attribution.responsible, model_calls, original_outcome, base_dir
+        capsule_dir, attribution.responsible, model_calls, original_outcome, base_dir,
+        reply,
     )
 
 

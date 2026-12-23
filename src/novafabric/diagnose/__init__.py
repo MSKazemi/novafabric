@@ -37,11 +37,15 @@ from novafabric.diagnose.claim_audit import (
 )
 from novafabric.diagnose.verify import (
     HypothesisVerification,
+    InterventionReply,
+    ReplyUnavailableError,
     RootCauseAttempt,
     RootCauseSearch,
     UnmappableHypothesisError,
     Verdict,
+    recorded_reply,
     search_root_cause,
+    user_reply,
     verify_hypothesis,
 )
 
@@ -54,6 +58,10 @@ __all__ = [
     "ClaimFinding",
     "ClaimGrounding",
     "HypothesisVerification",
+    "InterventionReply",
+    "ReplyUnavailableError",
+    "recorded_reply",
+    "user_reply",
     "RootCauseAttempt",
     "RootCauseSearch",
     "RunAttribution",

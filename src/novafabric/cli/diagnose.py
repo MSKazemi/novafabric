@@ -67,6 +67,29 @@ def diagnose_cmd(
             ),
         ),
     ] = False,
+    reply: Annotated[
+        Optional[str],
+        typer.Option(
+            "--reply",
+            help=(
+                "Experimental: the text the implicated model call should have "
+                "returned. Only with --intervene. Without it or --reply-from, a "
+                "call recorded as failed cannot get a verdict."
+            ),
+        ),
+    ] = None,
+    reply_from: Annotated[
+        Optional[str],
+        typer.Option(
+            "--reply-from",
+            metavar="RUN_ID[:INDEX]",
+            help=(
+                "Experimental: take the reply from a successful model call "
+                "recorded in this capsule directory. INDEX counts model calls "
+                "from 0. Only with --intervene."
+            ),
+        ),
+    ] = None,
     replay_dir: Annotated[
         Optional[Path],
         typer.Option(
@@ -138,6 +161,10 @@ def diagnose_cmd(
       # Verify the top hypothesis with a counterfactual replay (experimental)
       nova diagnose run-xyz --intervene
 
+      # Give the failed call a reply, typed or taken from a successful run
+      nova diagnose run-xyz --intervene --reply "OK"
+      nova diagnose run-xyz --intervene --reply-from run-abc:0
+
       # Search for the decisive root cause across ranked candidates (experimental)
       nova diagnose run-xyz --search-root-cause --max-interventions 5
     """
@@ -146,6 +173,12 @@ def diagnose_cmd(
             "[red]--replay-dir only applies with --intervene or "
             "--search-root-cause[/red]"
         )
+        raise typer.Exit(code=1)
+    if (reply is not None or reply_from is not None) and not intervene:
+        console.print("[red]--reply and --reply-from only apply with --intervene[/red]")
+        raise typer.Exit(code=1)
+    if reply is not None and reply_from is not None:
+        console.print("[red]Give --reply or --reply-from, not both[/red]")
         raise typer.Exit(code=1)
     if max_interventions != 8 and not search_root_cause_flag:
         console.print(
@@ -175,9 +208,33 @@ def diagnose_cmd(
 
     verification: HypothesisVerification | None = None
     if intervene:
-        from novafabric.diagnose.verify import verify_hypothesis
+        from novafabric.diagnose.verify import (
+            ReplyUnavailableError,
+            recorded_reply,
+            user_reply,
+            verify_hypothesis,
+        )
 
-        verification = verify_hypothesis(cap, result, replays_base_dir=replay_dir)
+        supplied = None
+        if reply is not None:
+            supplied = user_reply(reply)
+        elif reply_from is not None:
+            try:
+                supplied = recorded_reply(base, reply_from)
+            except ReplyUnavailableError as exc:
+                console.print(f"[red]--reply-from: {_e(exc)}[/red]")
+                raise typer.Exit(code=1)
+        elif output is DiagnoseOutputFormat.text:
+            # Said before the replay, which runs the command. JSON output carries
+            # the same in ``reason`` and ``reply_source``.
+            console.print(
+                "[yellow]No reply supplied: if the implicated call was recorded as "
+                "failed, no verdict is possible (see --reply / --reply-from).[/yellow]"
+            )
+
+        verification = verify_hypothesis(
+            cap, result, replays_base_dir=replay_dir, reply=supplied
+        )
 
     root_cause: RootCauseSearch | None = None
     if search_root_cause_flag:
@@ -263,6 +320,16 @@ def _print_verification(v: HypothesisVerification) -> None:
         )
     else:
         console.print("  Intervention: none applied")
+    source = v.reply_source
+    if source is None:
+        console.print("  Reply: none supplied")
+    elif source["origin"] == "user":
+        console.print("  Reply: supplied by the user")
+    else:
+        console.print(
+            f"  Reply: recorded in run {_e(source['run_id'])}, "
+            f"call {_e(source['call_index'])}"
+        )
     original = _e(v.original_outcome.get("status"))
     if v.counterfactual_outcome is not None:
         cf = v.counterfactual_outcome
