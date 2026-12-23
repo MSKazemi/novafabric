@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from novafabric.evidence.intoto import dsse_sign
 from novafabric.evidence.runai import (
     AuditEntry,
     WorkloadRecord,
@@ -25,7 +26,7 @@ FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "runai"
 MANIFEST: dict[str, Any] = json.loads((FIXTURES / "MANIFEST.json").read_text(encoding="utf-8"))
 OLD_ID = "a1111111-1111-4111-8111-111111111111"
 NEW_ID = "a5555555-5555-4555-8555-555555555555"
-SCOPE: dict[str, str] = {
+SCOPE: dict[str, Any] = {
     "source_version": "3.0",
     "cluster_id": "c1111111-1111-4111-8111-111111111111",
     "project_id": "4001",
@@ -231,3 +232,65 @@ def test_fixture_oracle_totals(signer: LocalSigner, case: dict[str, Any]) -> Non
     assert predicate["status"] == case["status"]
     assert [r["audit_id"] for r in predicate["audit_records"]] == case["audit_ids"]
     assert predicate["coverage"] == case["coverage"]
+
+
+def _paged(tmp_path: Path, next_offset: int | None) -> Path:
+    path = tmp_path / "page.json"
+    body = {"next": next_offset, "workloads": [_workload_row()]}
+    path.write_text(json.dumps(body), encoding="utf-8")
+    return path
+
+
+def test_a_workload_list_with_a_next_page_is_partial(
+    signer: LocalSigner, tmp_path: Path
+) -> None:
+    workloads = _paged(tmp_path, 1)
+    audit = _save(tmp_path, "audit_logs", [_event()])
+    envelope = derive_runai_evidence(workloads, audit, signer=signer, **SCOPE)
+    predicate = json.loads(base64.b64decode(envelope["payload"]))["predicate"]
+
+    assert predicate["status"] == "UNKNOWN"
+    assert predicate["reasons"] == ["workload_partial_export"]
+    assert predicate["coverage"]["workload_partial_export"] is True
+    result = verify_runai_evidence(
+        envelope,
+        trusted_public_key_pem=signer.public_pem,
+        workload_export=workloads,
+        audit_export=audit,
+    )
+    assert (result.status, result.reasons) == ("UNKNOWN", ["workload_partial_export"])
+
+
+def test_a_statement_signed_before_page_detection_is_unknown_not_invalid(
+    signer: LocalSigner, tmp_path: Path
+) -> None:
+    workloads = _paged(tmp_path, 1)
+    audit = _save(tmp_path, "audit_logs", [_event()])
+    envelope = derive_runai_evidence(workloads, audit, signer=signer, **SCOPE)
+    statement = json.loads(base64.b64decode(envelope["payload"]))
+    predicate = statement["predicate"]
+    # What the earlier importer signed for the same files.
+    predicate["coverage"].pop("workload_partial_export", None)
+    predicate.update(status="PASS", reasons=[])
+
+    result = verify_runai_evidence(
+        dsse_sign(statement, signer),
+        trusted_public_key_pem=signer.public_pem,
+        workload_export=workloads,
+        audit_export=audit,
+    )
+    assert (result.status, result.reasons) == ("UNKNOWN", ["workload_partial_export"])
+
+
+def test_a_last_page_is_not_partial(signer: LocalSigner, tmp_path: Path) -> None:
+    envelope = derive_runai_evidence(
+        _paged(tmp_path, None),
+        _save(tmp_path, "audit_logs", [_event()]),
+        signer=signer,
+        **SCOPE,
+    )
+    predicate = json.loads(base64.b64decode(envelope["payload"]))["predicate"]
+
+    assert predicate["status"] == "PASS"
+    # Left out when false, so an earlier verifier still accepts the statement.
+    assert "workload_partial_export" not in predicate["coverage"]
