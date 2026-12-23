@@ -491,6 +491,15 @@ own copy); signing keys unless `--include-keys`; and legal holds kept in the leg
 `$NOVAFABRIC_HOME/registries/`). `config.yaml` travels only as the secret-redacted
 `config.redacted.yaml`, which restore does not rename back.
 
+**Also not in a set, and named only when present (works today):** `sessions/`,
+`evidence/` (other than the erasure receipts), `replays/`, `dashboards/`,
+`exports/`, `policy/`, `legal_hold/`, `compliance/`, `object_store/`, `otlp-logs/`
+and `jobs.db`. The `home-stores-not-backed-up` coverage row lists the ones that
+hold files; back them up yourself. A configured capsule store that is not there
+(an unmounted volume) is named by a `capsule-store-missing` row, and a `--tenant`
+with no run chain is named in the `object-store` row. The command still exits 0,
+so read the coverage table.
+
 **Capsule store outside the home (works today):** `nova backup create` finds
 capsules the way `nova capture` writes them — `$NOVAFABRIC_CAPSULE_DIR` when
 set, else `<home>/capsules`. A store outside the home (the Docker layout keeps

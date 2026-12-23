@@ -94,6 +94,22 @@ NOT_INCLUDED: tuple[tuple[str, str], ...] = (
     ),
 )
 
+#: Data stores under the home that no set carries. Caches and derived indexes are
+#: not listed. Named only when they hold a file (``_report_unarchived_stores``).
+UNARCHIVED_STORES: tuple[str, ...] = (
+    "compliance",
+    "dashboards",
+    "evidence",
+    "exports",
+    "jobs.db",
+    "legal_hold",
+    "object_store",
+    "otlp-logs",
+    "policy",
+    "replays",
+    "sessions",
+)
+
 RATCHET_REL = PurePosixPath("seal/ratchet")
 DASHBOARD_DUCKDB = "dashboard.duckdb"
 MERKLE_DB = "novaseal-merkle.db"
@@ -404,6 +420,7 @@ def collect_extended_components(
         for name, detail in NOT_INCLUDED
     )
     out.append(_report_legacy_holds(home))
+    out.extend(_report_unarchived_stores(home))
 
     return out
 
@@ -565,6 +582,40 @@ def _report_legacy_holds(home: Path) -> CollectedComponent:
             ),
         ),
     )
+
+
+def _report_unarchived_stores(home: Path) -> list[CollectedComponent]:
+    """One row naming the home data a restore will not bring back; none if there is none."""
+    found = [name for name in UNARCHIVED_STORES if _holds_unarchived_file(home, name)]
+    if not found:
+        return []
+    return [
+        CollectedComponent(
+            members=[],
+            coverage=CoverageEntry(
+                component="home-stores-not-backed-up",
+                status="excluded",
+                detail=(
+                    f"NOT in this set, under {home}: {', '.join(found)}; a restore will "
+                    "not bring them back, so back them up yourself"
+                ),
+            ),
+        )
+    ]
+
+
+def _holds_unarchived_file(home: Path, name: str) -> bool:
+    """Whether ``<home>/<name>`` is or holds a file that no other component archives."""
+    path = home / name
+    if not path.is_dir():
+        return path.exists()
+    unreadable: list[OSError] = []
+    for dirpath, dirnames, filenames in os.walk(path, onerror=unreadable.append):
+        if Path(dirpath) == home / "evidence" and "erasure" in dirnames:
+            dirnames.remove("erasure")  # receipts are the erasure-receipts component
+        if filenames:
+            return True
+    return bool(unreadable)  # cannot tell it is empty, so say it is there
 
 
 def _collect_ratchet(
