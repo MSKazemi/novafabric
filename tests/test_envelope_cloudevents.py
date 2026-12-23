@@ -261,3 +261,45 @@ def test_a_missing_required_extension_is_a_valueerror_not_a_keyerror(missing: st
     del event[missing]
     with pytest.raises(ValueError, match=missing):
         from_cloudevents(event)
+
+
+def test_subject_and_producer_schema_survive_a_round_trip() -> None:
+    ulid = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+    event = {
+        "specversion": "1.0",
+        "id": ulid,
+        "source": "nova://agent/a",
+        "type": "model_call",
+        "time": "2026-01-01T00:00:00Z",
+        "novarunglobal": ulid,
+        "novarun": ulid,
+        "traceparent": f"00-{'a' * 32}-{'b' * 16}-01",
+        "subject": "order-17",
+        "dataschema": "https://example.com/schema/2",
+        "datacontenttype": "application/json; charset=utf-8",
+    }
+
+    out = to_cloudevents(from_cloudevents(event))
+
+    for name in ("subject", "dataschema", "datacontenttype"):
+        assert out[name] == event[name]
+
+
+def test_default_context_attributes_are_not_stashed() -> None:
+    ulid = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+    first = from_cloudevents(
+        {
+            "id": ulid,
+            "source": "nova://agent/a",
+            "type": "model_call",
+            "time": "2026-01-01T00:00:00Z",
+            "novarunglobal": ulid,
+            "novarun": ulid,
+            "traceparent": f"00-{'a' * 32}-{'b' * 16}-01",
+        }
+    )
+
+    again = from_cloudevents(to_cloudevents(first))
+
+    assert "cloudevents_extensions" not in again.to_wire()
+    assert "subject" not in to_cloudevents(again)

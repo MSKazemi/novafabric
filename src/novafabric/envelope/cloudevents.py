@@ -61,6 +61,14 @@ _KNOWN_EXTENSIONS = frozenset(
     | {ext for _, ext in _BATCH_EXT_MAP}
 )
 
+# Optional context attributes another producer may set. The envelope has no field for
+# them, so a value this mapper would not emit itself is stashed with the extensions.
+_PRODUCER_ATTRS: tuple[tuple[str, str | None], ...] = (
+    ("subject", None),
+    ("dataschema", _DATA_SCHEMA),
+    ("datacontenttype", _DATA_CONTENT_TYPE),
+)
+
 # Stash key in the envelope's ``extra`` block for foreign extensions.
 _FOREIGN_EXT_KEY = "cloudevents_extensions"
 
@@ -109,8 +117,9 @@ def to_cloudevents(envelope: EventEnvelope) -> dict[str, Any]:
     # Re-emit foreign extensions captured on a prior from_cloudevents().
     foreign = wire.get(_FOREIGN_EXT_KEY)
     if isinstance(foreign, dict):
+        producer_attrs = {name for name, _ in _PRODUCER_ATTRS}
         for name, value in foreign.items():
-            if name not in ce:
+            if name not in ce or name in producer_attrs:
                 ce[name] = value
 
     payload = wire.get("payload")
@@ -125,7 +134,9 @@ def from_cloudevents(event: dict[str, Any]) -> EventEnvelope:
 
     Foreign extension attributes (not owned by this mapper) are preserved under
     the envelope's ``cloudevents_extensions`` extra block so a subsequent
-    :func:`to_cloudevents` does not lose broker-injected metadata.
+    :func:`to_cloudevents` does not lose broker-injected metadata. So are a
+    ``subject``, and a ``dataschema`` or ``datacontenttype`` other than the ones
+    this mapper emits.
 
     Raises ``ValueError`` if a required attribute is missing or the ``source``
     does not match ``nova://agent/<id>``.
@@ -180,6 +191,10 @@ def from_cloudevents(event: dict[str, Any]) -> EventEnvelope:
         for name, value in event.items()
         if name not in _RESERVED_ATTRS and name not in _KNOWN_EXTENSIONS
     }
+    for name, emitted in _PRODUCER_ATTRS:
+        value = event.get(name)
+        if value is not None and value != emitted:
+            foreign[name] = value
     if foreign:
         data[_FOREIGN_EXT_KEY] = foreign
 
