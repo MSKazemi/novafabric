@@ -386,7 +386,9 @@ is not shipped in any package; build it yourself (see [Building](#building)).
 
 | C function | Returns | Description |
 |---|---|---|
-| `int SpoolWrite(const char *spool_dir, const char *event_json, int event_len)` | `0` / `-1` | Commits one event as a new `<seq>.jsonl` segment. The directory is created if missing. The sequence starts above every committed segment and the forwarder's checkpoint, and the commit uses `link(2)`, so two writers never replace each other's segment |
+| `int SpoolWrite(const char *spool_dir, const char *event_json, int event_len)` | `0` / `-1` / `-2` (spool full) | Commits one event as a new `<seq>.jsonl` segment. The directory is created if missing. The sequence starts above every committed segment and the forwarder's checkpoint, and the commit uses `link(2)`, so two writers never replace each other's segment |
+| `int SpoolWriteBounded(…, long long max_bytes)` | `0` / `-1` / `-2` | `SpoolWrite` with an explicit byte bound; `max_bytes <= 0` uses the environment's |
+| `unsigned long long SpoolRefusedCount(void)` | count | Writes this process refused because a spool was full |
 | `int SpoolDrain(const char *spool_dir)` | `0` | No-op: each `SpoolWrite` is already durable when it returns |
 | `char *SpoolLastError(void)` | string | The last error message, in a newly allocated C string the caller must `free()`. Safe to call from several threads, but the message is process-wide: with concurrent writers it may belong to another call |
 
@@ -400,6 +402,18 @@ accepted. `SpoolWrite`
 enforces no segment-count bound. The pure-Python `NovaPySpool` writer does
 (`max_files`, default 10 000, raises `SpoolFullError`); with the library loaded, that
 bound is not applied.
+
+**Byte bound — experimental.** `SpoolWrite` and `NovaPySpool` keep the committed and
+set-aside segments of a directory under `NOVAFABRIC_SPOOL_MAX_MB` (MiB, default `256`,
+minimum `16`; `NovaPySpool(max_mb=…)` overrides it). The library reads the variable as it
+was when loaded. A write that would cross the bound first evicts acknowledged segments,
+oldest first; if that leaves no room it is refused (`SpoolWrite` returns `-2`,
+`NovaPySpool` raises `SpoolBytesFullError` and counts it in `refused`). An unforwarded
+segment is never removed. The writers keep a running total and recount at most once a
+second, so several processes sharing a directory can overshoot by what they write in that
+second, and a full spool notices freed room within a second. `NovaPySpool` uses the
+pure-Python writer if the loaded library predates `SpoolWriteBounded`. The Go
+dead-letter queue (`NOVA_DLQ_DIR`) is **not** bounded.
 
 **Python loader** (`novafabric.collector_cffi.spool`). It looks for the library at
 `$NOVA_LIBSPOOL_PATH`, then `<repo>/lib/libnovaspool.so`, then on the dynamic linker
