@@ -647,7 +647,7 @@ and counts the records as rejected (`partialSuccess`).
 | `POST` | `/api/runs/{run_id}/export-system-card` | Generate and SEAL an auto-generated system/audit card. A signed answer holds `card`, the DSSE envelope `sealed`, and `public_key_pem`, the public key that [`nova verify-envelope`](./cli-reference.md#nova-verify-envelope-envelopejson---key-pem) checks it with; the server writes no card file. |
 | `GET` | `/api/runs/{run_id}/file/{filepath:path}` | get run file |
 | `GET` | `/api/runs/{run_id}/forensics-timeline` | Reconstruct a deterministic forensics timeline from a run's sealed capsule (ADR-0155 D1; see note below). |
-| `GET` | `/api/runs/{run_id}/ledger` | Adversary-anchored ledger verification status (ADR-0094). |
+| `GET` | `/api/runs/{run_id}/ledger` | Adversary-anchored ledger verification status (ADR-0094). Structural only: no signer key is checked, and `reasons` says so on an OK result and names `.jsonl` streams the checkpoint does not cover. |
 | `POST` | `/api/runs/{run_id}/redact` | redact endpoint |
 | `GET` | `/api/runs/{run_id}/redaction-proof` | get redaction proof endpoint |
 | `GET` | `/api/runs/{run_id}/redaction-xray` | Field-protection overlay for one capsule (ADR-0174). |

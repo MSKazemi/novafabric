@@ -5165,6 +5165,11 @@ special files in the capsule`, then one line per entry; the first 20, then a cou
 with `--json`, under `special_entries` and in `errors`. Nothing is followed or opened, so
 a FIFO cannot hang `nova verify`. A hard link is a regular file and is not reported.
 
+**A directory that cannot be listed fails it too** (exit 1, works today): a file added inside
+it could not be checked against the seal. The report names the directory (`cannot list the
+directory …`), and `--json` has it under `binding_errors`. A directory that can be listed but
+not entered (read permission without execute) also stops the run.
+
 Capsules produced without a NovaSeal config have no `.seal/` directory; `nova verify`
 exits 1 with an informational message pointing at `nova seal init` (not an error —
 unsigned capsules are valid; sealing is opt-in).
@@ -15189,6 +15194,11 @@ truncation even after a host compromise. Exit codes (ADR-0094): `0` ok, `3` tamp
 `4` reorder, `5` truncation, `6` bad signature (with `--pubkey` or `--root-pubkey`), `7` epoch
 rollback (with `--observed-epoch`), `8` Merkle inclusion failure, `9` external-anchor mismatch,
 `10` no checkpoint.
+
+**Streams the checkpoint does not cover (works today).** The checkpoint signs a head for each
+top-level `*.jsonl` file that existed when it was anchored. A file added later is not verified;
+an OK result names it (`not covered by the checkpoint (N), so not verified: …`), and the exit
+code stays `0`.
 
 Exit `9` includes a local anchor (`method: none`, what `nova ledger anchor` writes) whose
 `anchored_value` is missing or is not the digest of the checkpoint signature. The `anchor` block

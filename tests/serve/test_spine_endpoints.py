@@ -16,6 +16,8 @@ import pytest
 pytest.importorskip("fastapi")
 pytest.importorskip("starlette")
 
+from cryptography.hazmat.primitives import serialization  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from novafabric.capture.orchestrator import CaptureOrchestrator  # noqa: E402
@@ -68,6 +70,29 @@ def test_ledger_endpoint_reports_no_checkpoint(client, run_id):
     # the capsule was never anchored → honest NO_CHECKPOINT
     assert body["status"] == "NO_CHECKPOINT"
     assert body["ok"] is False
+
+
+def test_ledger_endpoint_says_what_its_ok_did_not_check(client, run_id, tmp_path):
+    from novafabric.evidence.signing import LocalSigner
+    from novafabric.trust.ledger._anchor import anchor_capsule
+
+    cap = tmp_path / "runs" / run_id
+    key = Ed25519PrivateKey.generate().private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+    (tmp_path / "ledger.pem").write_bytes(key)
+    anchor_capsule(cap, LocalSigner(tmp_path / "ledger.pem"))
+
+    clean = client.get(f"/api/runs/{run_id}/ledger", headers=AUTH_HEADERS).json()
+    (cap / "late.jsonl").write_text('{"approved":true}\n')
+    added = client.get(f"/api/runs/{run_id}/ledger", headers=AUTH_HEADERS).json()
+
+    assert clean["ok"] is True and added["ok"] is True
+    assert any("signature NOT VERIFIED" in r for r in clean["reasons"])
+    assert not any("not covered" in r for r in clean["reasons"])
+    assert any("not covered" in r and "late.jsonl" in r for r in added["reasons"])
 
 
 def test_safety_case_endpoint_builds_tree(client, run_id):
