@@ -13,6 +13,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
+from novafabric.capture.hooks._fail_open import exception_text
+
 _log = logging.getLogger(__name__)
 
 _ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
@@ -111,7 +113,7 @@ def _classify(exc: BaseException) -> RunLookupStatus:
     code = getattr(exc, "error_code", None)
     if code == "RESOURCE_DOES_NOT_EXIST":
         return "not_found"
-    match = _HTTP_STATUS_RE.search(str(exc))
+    match = _HTTP_STATUS_RE.search(exception_text(exc))
     http_status = match.group(1) if match else None
     if code == "UNAUTHENTICATED" or http_status == "401":
         return "unauthorized"
