@@ -113,6 +113,39 @@ for receipt in found.receipts:
 - Not covered: a delivery gate on receipts, an Airflow deployment or tenant
   namespace, and task-loop occurrence.
 
+## OpenLineage correlation
+
+*Status: experimental.* `lineage.correlate` joins the tries of one task instance
+to their capsules, using the receipts and `nova lineage emit-openlineage`:
+
+```python
+from novafabric_airflow import lineage
+
+result = lineage.correlate(
+    "/mnt/receipts", "/mnt/capsules", dag_id="agent_with_evidence",
+    dag_run_id=run_id, task_id="run_agent", map_index=-1, expected_tries=[1],
+)
+for row in result.rows:
+    if row.state == lineage.MATCHED:
+        send(row.events)  # your own OpenLineage transport
+```
+
+| `state` | Meaning |
+|---|---|
+| `MATCHED` | One capsule, with the receipt's digest, exported |
+| `AMBIGUOUS` | Several capsules for one try, or one capsule claimed by several tries |
+| `UNKNOWN` | No receipt, capsule unreadable or changed, or not exported |
+
+- Only a `MATCHED` row has events. They are the exporter's, with the same run id
+  and job, plus the run facet `novafabric_airflow`: DAG, run, task, map index,
+  try, capsule digest and `identityTrust: self-reported`.
+- **No double counting:** the events describe the capsule's run, not the Airflow
+  task. Task events remain the Airflow OpenLineage provider's.
+- Nothing is sent. No OpenLineage backend is needed to correlate.
+- **Not covered:** no `ParentRunFacet` links the capsule run to the Airflow run,
+  claims of one capsule by two different tasks are not detected, and this has not
+  been run with the Airflow OpenLineage provider or an OpenLineage backend.
+
 ## Limits
 
 - Without `require_seal`, the check is structural and does **not** detect edited
