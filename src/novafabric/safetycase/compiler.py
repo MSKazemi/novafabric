@@ -244,6 +244,7 @@ class SafetyCaseCompiler:
         self._replay_public_keys = tuple(replay_public_keys)
         self._evidence_counter = 0
         self._seal_broken = False
+        self._uncovered: frozenset[str] = frozenset()
 
     # -- public API ----------------------------------------------------------
 
@@ -260,6 +261,7 @@ class SafetyCaseCompiler:
         and, when given, the caller may pass the returned case to :meth:`sign`.
         """
         from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
+        from novafabric.trust.novaseal.capsule_verify import uncovered_files  # noqa: PLC0415
 
         _ = signer  # signing is an explicit follow-up step via .sign()
         template = load_template(template_id)
@@ -269,6 +271,7 @@ class SafetyCaseCompiler:
         nodes: list[Node] = []
         self._evidence_counter = 0
         self._seal_broken = broken_seal(capsule_dir).broken
+        self._uncovered = frozenset(uncovered_files(capsule_dir))
         root_state = self._compile_claim(
             template.root, capsule_dir, nodes
         )
@@ -372,6 +375,20 @@ class SafetyCaseCompiler:
             # Evidence read from a capsule whose seal does not verify supports nothing.
             resolved.state = BackingState.CONTESTED
             resolved.contest_reason = "The capsule's seal does not verify."
+        ev = resolved.evidence
+        # A file the seal does not name could have been written by anyone, later. A replay
+        # attestation is made after sealing and carries its own trusted signature.
+        if (
+            resolved.state is BackingState.SUPPORTED
+            and ev is not None
+            and ev.evidence_kind is not EvidenceKind.REPLAY_ATTESTATION
+            and ev.artifact_ref.path_in_bundle in self._uncovered
+        ):
+            resolved.state = BackingState.CONTESTED
+            resolved.contest_reason = (
+                f"{ev.artifact_ref.path_in_bundle} was added after sealing; "
+                "the capsule's seal does not cover it."
+            )
         evidence_ids: list[str] = []
         children: list[str] = []
 

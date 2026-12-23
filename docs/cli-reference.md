@@ -6192,7 +6192,10 @@ Derives scores for all four NIST AI RMF Core functions:
   by your own code through `CapsuleWriter.append_tool_permission_event`) is scored as before.
   An older capsule with only the legacy `tool_permission_events.jsonl` is accepted too, and
   `data_source` names the file that was found.
-- **MEASURE** (MS-2.5 eval performance score, MS-2.6 regression detection)
+- **MEASURE** (MS-2.5 eval performance score, MS-2.6 regression detection). The score must be a
+  number from 0 to 1 and `regression_detected` must be `true` or `false` (the GV-1.1
+  `coverage_fraction` must also be 0 to 1). Anything else is listed in `missing_evidence` and
+  passes nothing.
 - **MANAGE** (MG-2.2 PII redaction records — a count of `redaction_manifest.json` entries, with no threshold or verdict, because no detection denominator is recorded; releases up to v0.107.0 reported a 1.0 "rate", compliant, from a single entry — and MG-4.1 lifecycle management score)
 
 `risk_level` = `low|medium|high|critical` based on overall score and non-compliant metric count.
@@ -15125,6 +15128,10 @@ wholly below the threshold, a completeness assertion reporting dropped events, a
 When the capsule has a seal that does not verify (with your `novaseal.yaml` profile, so a
 pinned signer CA applies), no claim is SUPPORTED: every claim that would be is CONTESTED with
 the reason "The capsule's seal does not verify."
+
+On a sealed capsule, an eval result, completeness assertion or criterion binding that the seal
+does not cover (added after sealing) cannot make a claim SUPPORTED; the claim is CONTESTED and
+the reason names the file. Replay attestations are judged by their own signature.
 
 ```bash
 nova safety-case build ./my-capsule --template clymer-generic-v0 --output case.json
