@@ -401,6 +401,38 @@ def inconsistent_tombstones(capsule_dir: Path, run_id: str) -> list[Path]:
     return found
 
 
+def restore_interrupted_delete(capsule_dir: Path, run_id: str) -> bool:
+    """Put back a capsule that a killed delete left in its tombstone.
+
+    A process killed mid-delete cannot roll back. A retry calls this first, so
+    that it runs every check again on the capsule in place and clears the rows.
+    Does nothing while the capsule is in place, or unless exactly one tombstone
+    of *run_id* holds a capsule. Returns True when one was moved back.
+
+    Raises:
+        OSError: the tombstone cannot be renamed.
+    """
+    src = capsule_dir / run_id
+    if not is_valid_run_id(run_id) or os.path.lexists(src):
+        return False
+    try:
+        entries = list((capsule_dir.parent / TOMBSTONE_DIRNAME).iterdir())
+    except OSError:
+        return False
+    found = [
+        entry
+        for entry in entries
+        if entry.name.removesuffix(INCONSISTENT_SUFFIX).rsplit(".", 2)[0] == run_id
+        and (entry / "capsule.yaml").is_file()
+    ]
+    if len(found) != 1:
+        return False
+    os.rename(found[0], src)
+    fsync_dir(capsule_dir)
+    fsync_dir(found[0].parent)
+    return True
+
+
 def unfinished_delete_run_ids(audit_path: Path | None = None) -> set[str] | None:
     """Run ids with a ``capsule_delete_failed`` audit entry and no later ``capsule_delete``.
 
@@ -594,10 +626,6 @@ def execute_delete(
     try:
         tomb_dir.mkdir(parents=True, exist_ok=True)
         os.rename(src, tomb)
-        # Durable before the index rows go: after a crash the capsule is either
-        # still in place or in the tombstone, never indexed-away and back.
-        fsync_dir(capsule_dir)
-        fsync_dir(tomb_dir)
     except OSError as exc:
         raise DeleteFailedError(
             f"could not remove capsule '{run_id}': {exc}",
@@ -607,11 +635,15 @@ def execute_delete(
 
     removed_rows = 0
     try:
+        # Durable before the index rows go: after a crash the capsule is either
+        # still in place or in the tombstone, never indexed-away and back.
+        fsync_dir(capsule_dir)
+        fsync_dir(tomb_dir)
         if conn is not None:
             try:
                 capsule_index.remove_run(conn, run_id)
                 conn.commit()
-            except Exception:
+            except BaseException:
                 conn.rollback()
                 raise
         if store is not None and tenant_id is not None:
@@ -624,7 +656,7 @@ def execute_delete(
                     removed_rows = int(ctx.delete_run(rid, tenant_id))
         if drop_rows is not None:
             drop_rows()  # last: the steps above can be re-synced, these rows cannot
-    except Exception as exc:
+    except BaseException as exc:  # Ctrl-C too: the capsule must not stay hidden
         # Mark first (see "Ordering" above): the name must be un-reapable before
         # any step that can fail leaves it as the only copy.
         marked = tomb.with_name(tomb.name + INCONSISTENT_SUFFIX)
@@ -639,6 +671,8 @@ def execute_delete(
             fsync_dir(tomb_dir)
         except OSError as rb_exc:
             logger.error("rollback of %s failed; bytes remain at %s", run_id, held)
+            if not isinstance(exc, Exception):
+                raise exc from rb_exc
             raise DeleteFailedError(
                 f"index delete failed ({exc}) and rollback failed ({rb_exc}); "
                 f"capsule bytes are at {held}"
@@ -655,6 +689,8 @@ def execute_delete(
                 capsule_index.sync_index(conn, capsule_dir)  # re-heal runs-cache
             except Exception:  # noqa: BLE001 — next list request backfills
                 logger.warning("runs-cache resync after rollback failed", exc_info=True)
+        if not isinstance(exc, Exception):
+            raise
         raise DeleteFailedError(
             f"index delete failed, capsule '{run_id}' restored: {exc}",
             code="delete_failed",

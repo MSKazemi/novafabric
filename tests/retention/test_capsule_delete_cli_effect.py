@@ -288,3 +288,62 @@ def test_a_failed_delete_keeps_the_capsule_and_its_rows(
     if break_it is _unusable_metadata_db:
         (ws.home / "metadata.db").write_bytes(saved)
     assert _rows(ws) == (edges, refs, runs)
+
+
+def _isolated_index(ws: WS, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.delenv("NOVAFABRIC_DB_PATH", raising=False)
+    monkeypatch.delenv("NOVAFABRIC_METADATA_DB_PATH", raising=False)
+    d = ws.capsule()
+    _index(ws)
+    return d
+
+
+def test_an_interrupted_delete_keeps_the_capsule_and_its_rows(
+    ws: WS, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    d = _isolated_index(ws, monkeypatch)
+    before = _rows(ws)
+
+    def interrupt(*_: object) -> None:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:
+        patched.setattr("novafabric.retention.derived.remove_run_rows", interrupt)
+        res = runner.invoke(app, ["capsule", "delete", RUN, "--registry", "default"])
+
+    assert res.exit_code != 0, res.output
+    assert "Deleted" not in res.output
+    assert d.is_dir()
+    assert _rows(ws) == before
+    assert not list((ws.home / ".deleting").iterdir())
+
+
+@pytest.mark.parametrize("suffix", ["", ".inconsistent"])
+def test_a_retry_finishes_a_killed_delete(
+    ws: WS, monkeypatch: pytest.MonkeyPatch, suffix: str
+) -> None:
+    d = _isolated_index(ws, monkeypatch)
+    (ws.home / ".deleting").mkdir()
+    d.rename(ws.home / ".deleting" / f"{RUN}.1.abcd{suffix}")
+
+    res = _delete()
+
+    assert res.exit_code == 0, res.output
+    assert not d.exists()
+    assert _rows(ws)[0] == _rows(ws)[2] == {"cap-kept"}
+
+
+def test_a_retry_of_a_killed_delete_still_obeys_a_hold(
+    ws: WS, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    d = _isolated_index(ws, monkeypatch)
+    before = _rows(ws)
+    (ws.home / ".deleting").mkdir()
+    d.rename(ws.home / ".deleting" / f"{RUN}.1.abcd")
+    place_hold("legal", "litigation", actor="legal")
+
+    res = _delete("--force")
+
+    assert res.exit_code == 1, res.output
+    assert d.is_dir()
+    assert _rows(ws) == before
