@@ -21,6 +21,7 @@ import zipfile
 import zlib
 from collections.abc import Iterator
 from contextlib import AbstractAsyncContextManager, contextmanager
+from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any
 
@@ -44,6 +45,7 @@ from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError
 from novafabric.eval.score_submission import (
     ScoreSubmissionRequest as _ScoreSubmissionRequest,
 )
+from novafabric.retention.derived import drop_derived_rows
 from novafabric.serve.refusal_text import delete_refusal, path_refusal, score_refusal
 from novafabric.serve.safe_errors import client_error_text, withheld_text
 from novafabric.serve.seal_listing import SealListing
@@ -744,6 +746,7 @@ async def delete_capsule(
         capsule_delete.execute_delete(
             capsule_dir, run_id, conn,
             store=store, tenant_id=tenant_id, actor=auth.subject,
+            drop_rows=partial(drop_derived_rows, run_id, capsule_dir / run_id, db_path),
         )
     except capsule_delete.DeleteFailedError as exc:
         _audit_append(
@@ -873,6 +876,7 @@ async def bulk_delete_capsules(
                 capsule_delete.execute_delete(
                     capsule_dir, run_id, conn,
                     store=store, tenant_id=tenant_id, actor=auth.subject,
+                    drop_rows=partial(drop_derived_rows, run_id, capsule_dir / run_id, db_path),
                 )
             except Exception as exc:  # noqa: BLE001 — per-item report; item itself is rolled back
                 code = getattr(exc, "code", "delete_failed")

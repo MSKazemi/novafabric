@@ -11621,9 +11621,8 @@ runs `VACUUM` on those SQLite databases so deleted text does not stay on free pa
 - **Non-SQLite lineage backends** (PostgreSQL, Apache AGE, JanusGraph, KuzuDB). No `nova`
   command writes a run to them; if your own code did, remove it there. This is not detected.
 
-The server and dashboard delete routes do not run this cleanup: they leave the run's local
-lineage and query-cache rows. The `/v0` routes delete the calling tenant's metadata-store
-rows; the dashboard route leaves metadata-store rows too.
+The server and dashboard delete routes remove the same local rows. They do not run `VACUUM`,
+so deleted text can remain on free pages of those databases.
 
 ```bash
 nova capsule delete cap-01JXXXXX --registry my-registry
@@ -11865,7 +11864,7 @@ free disk grow with their size; a database that cannot be scrubbed is named on s
 PostgreSQL metadata store and non-SQLite lineage backends are not covered, see
 [what is not erased](#nova-capsule-delete-capsule-id), and with a PostgreSQL store configured
 `apply` adds `not_erased` to each purge record and exits 4; `nova capsule
-delete` does the same cleanup, the server delete routes do not); a crypto-shred inside the Art.17(3)(b) window is
+delete` and the server delete routes remove the same rows); a crypto-shred inside the Art.17(3)(b) window is
 `deferred`. Every decision — including every skip — appends one hash-chained
 `retention.action` audit entry (`schemas/retention-action-record.schema.json`):
 deletion is itself evidence.
