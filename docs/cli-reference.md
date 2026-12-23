@@ -9220,6 +9220,11 @@ asset, the lifecycle status of the asset *at that moment* is stored in
 of the resulting `consumed` lineage edge.  This makes blast-radius queries
 answer "was this asset already in `production` when run X consumed it?"
 
+One run reading the same asset several times gives **one** `consumed` edge per status at
+consumption (works today). Capsules written before that can list it twice; indexing and the
+OpenLineage export count it once. Run `nova lineage import` on the capsule again to collapse
+duplicates already in the SQLite index; no other stored data is rewritten.
+
 ## Prompt versioning commands (experimental, ADR-0112)
 
 Prompts as first-class, immutable, content-addressed registry versions. Every edit registers a

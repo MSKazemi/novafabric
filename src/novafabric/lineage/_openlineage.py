@@ -140,7 +140,9 @@ def build_complete_event(
                 tgt = edge.get("target", {})
                 asset_ref = tgt.get("asset_ref", "")
                 registry = tgt.get("registry", "local")
-                if asset_ref:
+                if asset_ref and not any(
+                    i["name"] == asset_ref and i["namespace"] == registry for i in inputs
+                ):
                     inputs.append({"namespace": registry, "name": asset_ref, "facets": {}})
             elif edge_type == "produced_by":
                 src = edge.get("source", {})

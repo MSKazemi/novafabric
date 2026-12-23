@@ -30,9 +30,23 @@ def build_nx_graph(
             ref=node["ref"],
             payload=node["payload"],
         )
+    # A database indexed before consumed edges were deduplicated can hold one
+    # consumption twice, which would double its degree and PageRank weight.
+    seen_consumed: set[tuple[Any, ...]] = set()
     for edge in store.all_edges():
         if edge_types is not None and edge["edge_type"] not in edge_types:
             continue
+        if edge["edge_type"] == "consumed":
+            facets = edge["payload"].get("facets") or {}
+            key = (
+                edge["source_id"],
+                edge["target_id"],
+                edge["capsule_run_id"],
+                str(facets.get("status_at_consumption")),
+            )
+            if key in seen_consumed:
+                continue
+            seen_consumed.add(key)
         graph.add_edge(
             edge["source_id"],
             edge["target_id"],

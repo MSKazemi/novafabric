@@ -204,6 +204,17 @@ class JanusGraphLineageStore(AbstractLineageStore):
                 .next()
             )
 
+        # addE always appends, so look for this edge_id first. `is not True`:
+        # only a definite hit skips the write.
+        existing = (
+            _match(g.V(), src_kind, src_key)
+            .outE(edge.edge_type)
+            .has("edge_id", edge.edge_id)
+            .hasNext()
+        )
+        if existing is True:
+            return
+
         # Add directed edge with the edge_type as label.
         (
             _match(g.V(), src_kind, src_key)

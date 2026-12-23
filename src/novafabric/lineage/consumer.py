@@ -494,6 +494,44 @@ class LineageConsumer:
             ):
                 await _flush()
 
+    @staticmethod
+    def _new_edges(
+        edges: list[dict[str, Any]], kuzu_conn: Any
+    ) -> list[dict[str, Any]]:
+        """*edges* without ``CONSUMED_BY`` pairs that are repeated or already stored.
+
+        A relationship ``COPY`` always appends, so a redelivered event or an input
+        read twice would be stored again. The event id is not part of the identity.
+        """
+        consumed = [e for e in edges if e["edge_type"] == "CONSUMED_BY"]
+        if not consumed:
+            return edges
+        seen: set[tuple[Any, Any]] = set()
+        try:
+            res = kuzu_conn.execute(
+                "MATCH (a:LineageNode)-[e:LineageEdge]->(b:LineageNode) "
+                "WHERE e.edge_type = 'CONSUMED_BY' AND a.id IN $srcs AND b.id IN $dsts "
+                "RETURN a.id, b.id",
+                {
+                    "srcs": sorted({e["src"] for e in consumed}),
+                    "dsts": sorted({e["dst"] for e in consumed}),
+                },
+            )
+        except (ValueError, TypeError) as exc:  # endpoints that cannot be bound
+            raise EdgeDataError(f"edge rows cannot be built: {exc}") from exc
+        while res.has_next() is True:
+            src, dst = res.get_next()
+            seen.add((src, dst))
+        kept: list[dict[str, Any]] = []
+        for edge in edges:
+            if edge["edge_type"] == "CONSUMED_BY":
+                pair = (edge["src"], edge["dst"])
+                if pair in seen:
+                    continue
+                seen.add(pair)
+            kept.append(edge)
+        return kept
+
     def bulk_insert_edges(
         self,
         edges: list[dict[str, Any]],
@@ -526,7 +564,7 @@ class LineageConsumer:
             kuzu_conn: An open ``kuzu.Connection`` instance.
 
         Returns:
-            Number of edges inserted (0 if edges list is empty).
+            Number of edges inserted (0 if there were none that are new).
 
         Raises:
             ImportError: if pyarrow is not installed.
@@ -552,6 +590,10 @@ class LineageConsumer:
             "CREATE REL TABLE IF NOT EXISTS LineageEdge("
             "FROM LineageNode TO LineageNode, edge_type STRING, event_id STRING)"
         )
+
+        edges = self._new_edges(edges, kuzu_conn)
+        if not edges:
+            return 0
 
         # Only here: the same exception types from the store say nothing about the data.
         try:
