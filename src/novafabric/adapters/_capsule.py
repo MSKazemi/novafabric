@@ -7,7 +7,7 @@ own copy of that body: ``a2a``, ``google_adk``, ``langgraph`` and
 ``openai_agents``.
 
 New adapters use this instead (``autogen``, ``bedrock_agentcore``, ``crewai``,
-``dspy``, ``haystack``, ``llamaindex``, ``pydantic_ai``, ``ray_core``,
+``dspy``, ``haystack``, ``llamaindex``, ``pydantic_ai``, ``ray_core``, ``ray_serve``,
 ``ray_train`` and ``smolagents`` do). It is
 **additive**: an existing adapter moves onto it only when its own body is broken
 — ``bedrock_agentcore`` did for review eval-adapters-query-12 (no capsule for an
@@ -105,6 +105,8 @@ class AdapterCapture:
     invocation: dict[str, Any] | None = None
     #: Read at start: the workload may remove it before :meth:`finish`.
     cwd: Path | None = field(default_factory=current_dir)
+    #: ``(finished_at, duration_ms)`` when the run ended before it is written.
+    finished: tuple[str, int] | None = None
 
     def fail(self, exc: BaseException) -> None:
         """Record *exc* as the run's failure. Never swallows it.
@@ -150,11 +152,17 @@ class AdapterCapture:
         steps.do("hooks", lambda: uninstall_all(self.hook_token))
         self._write(wire_state, steps)
 
+    def write_unhooked(self, finished_at: str, duration_ms: int) -> None:
+        """Write a capsule that never claimed the wire hooks, for a run already over."""
+        self.finished = (finished_at, duration_ms)
+        self._write("skipped-concurrent", TeardownSteps(f"adapter-{self.framework}"))
+
     def _write(self, wire_state: str, steps: TeardownSteps) -> None:
         from novafabric.capture.replay import minimal_replay_policy
 
-        finished_at = _now()
-        duration_ms = int((time.monotonic() - self.t0) * 1000)
+        finished_at, duration_ms = self.finished or (
+            _now(), int((time.monotonic() - self.t0) * 1000)
+        )
         if self.exit_code != 0:
             status = "failure"
         elif self.partial_reason is not None:

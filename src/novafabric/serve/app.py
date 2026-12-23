@@ -10470,6 +10470,15 @@ def create_app(
             "dists": ("ray",),
         },
         {
+            "id": "ray_serve",
+            "module": "novafabric.adapters.ray_serve",
+            "function": "capture_request",
+            "framework": "Ray Serve",
+            "extra": None,
+            "package": "ray[serve]",
+            "dists": ("ray",),
+        },
+        {
             "id": "ray_train",
             "module": "novafabric.adapters.ray_train",
             "function": "capture_train_worker",
