@@ -17,6 +17,7 @@ import DataTable, { type Column } from '../../ui/DataTable';
 import { downloadBlob } from '../dashboards/model';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import { collectorFreshnessText } from '../../../lib/collectorFreshness';
+import { COLLECTOR_LIMIT, OBJECT_STORE_LIMIT } from '../../../lib/metricLimits';
 
 interface ChainEntry { hash: string; run_id: string; timestamp: string; size_bytes: number }
 
@@ -129,6 +130,7 @@ export default function StorageTab() {
             <Stat label="Chunks" value={stats.total_chunks ?? '—'} />
             <Stat label="WORM score" value={stats.worm_score ?? '—'} />
             <Stat label="Put p99" value={stats.last_put_p99_ms != null ? `${stats.last_put_p99_ms} ms` : '—'} />
+            <p className="col-span-full text-[11px] text-[var(--color-text-faint)]">{OBJECT_STORE_LIMIT}</p>
           </div>
         ) : (
           <p className="text-xs text-[var(--color-text-faint)]">Object store not configured.</p>
@@ -159,6 +161,7 @@ export default function StorageTab() {
             <Stat label="Sign p99" value={collector.signing_p99_ms != null ? `${collector.signing_p99_ms} ms` : '—'} />
             <Stat label="Events/s" value={collector.events_per_sec ?? '—'} />
             <Stat label="Version" value={collector.collector_version ?? '—'} />
+            <p className="col-span-full text-[11px] text-[var(--color-text-faint)]">{COLLECTOR_LIMIT}</p>
           </div>
         ) : (
           <p className="text-xs text-[var(--color-text-faint)]">
