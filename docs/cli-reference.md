@@ -769,7 +769,7 @@ Subcommands:
   `at least N, from X of Y members` (works today); `--json` `stats` carries
   `duration_reported_members`, `tokens_reported_members` and
   `cost_reported_members`. A member counts for cost when any of its model calls
-  has a recorded cost, so unpriced calls inside a member are not marked.
+  has a recorded cost.
 - `nova session replay <session_id> [--mode forensic|mocked|semantic|exact]
   [--on-divergence stop|continue] [--continue-past-refusal] [--json]
   [--output-dir PATH] [--capsule-dir PATH] [--from SEQ] [--to SEQ]
@@ -811,6 +811,8 @@ Subcommands:
   between turns (P2 — so a slice's first turn replays from its captured
   inputs), the composed session attestation + `--attest` (P4), and the
   session-wide cost ceiling.*
+  `cost_unpriced_calls` counts the members' model calls with no recorded cost; when it
+  is not zero the cost total is marked `partial` (works today).
 
 All commands are local-first (no server, no network for
 `forensic`/`mocked` replay) and read-only over member capsules.
@@ -11307,8 +11309,10 @@ JSON object, or a negative, NaN or infinite quantity, makes the dimensions read 
 file unmeasured, because a sum without it could pass a ceiling it should fail. For the same
 reason cost is unmeasured unless every logical model call records an amount and a currency,
 tokens unless every logical model call records both an input and an output count, and energy
-unless every receipt carries a figure. The SDK capture hooks record `0` tokens when a provider
-reports no usage, and the gate cannot tell that from a real zero. Linked
+unless every receipt carries a figure. The capture hooks record `0`/`0` tokens when a provider
+reports no usage: without a `nova.usage` count, such a call leaves tokens unmeasured.
+`total_tokens` also counts Anthropic cache reads and writes and a larger provider total in
+`nova.usage`; `input_tokens` and `output_tokens` are the recorded scalars. Linked
 files are not followed. The spec is in the maintainers' internal design notes (not published).
 The `nova policy budget set|list|show` authoring commands and the budget-gate
 verdict record are **future design** (ADR-0136 P2/P3) — not yet implemented.
@@ -12784,6 +12788,9 @@ recorded cost are priced from the merged local pricing catalog and labeled
 `basis=estimated`; models absent from every catalog layer stay `unpriced`
 (cost 0.0, exactly the pre-catalog behavior). Row amounts and totals are summed
 at full precision and rounded to 6 decimal places only when printed.
+A `0`/`0` token pair with no `nova.usage` count means the provider sent no usage, so
+the call is `unpriced`. `unpriced_calls` (JSON) counts the calls in no total; when it
+is not zero the totals are lower bounds, and the table adds a `partial:` line.
 
 ```bash
 nova cost estimate ~/.novafabric/capsules/<run_id>

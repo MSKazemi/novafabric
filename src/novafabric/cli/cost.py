@@ -282,6 +282,7 @@ def cost_estimate_cmd(
             row["amount"] = round(row["amount"], 6)
     totals = {key: round(amount, 6) for key, amount in totals.items()}
     rows = sorted(grouped.values(), key=lambda r: (r["model_id"], r["basis"]))
+    unpriced_calls = sum(r["calls"] for r in rows if r["basis"] == "unpriced")
     unknown = sum(unknown_reasons.values())
     # Unknown stays unknown: no total when any call, or every call, is missing.
     distinct_known = call_count > 0 and unknown == 0
@@ -295,6 +296,8 @@ def cost_estimate_cmd(
         payload = {
             "capsule_dir": str(capsule_dir),
             "calls": call_count,
+            # The totals leave these calls out: non-zero makes them lower bounds.
+            "unpriced_calls": unpriced_calls,
             "distinct_tokens": distinct_tokens,
             "pricing_catalog_digest": catalog.digest,
             "rows": rows,
@@ -312,6 +315,11 @@ def cost_estimate_cmd(
     typer.echo("")
     for (basis, currency), amount in sorted(totals.items()):
         typer.echo(f"{basis} total: {amount:g} {currency}")
+    if unpriced_calls:
+        typer.echo(
+            f"partial: {unpriced_calls} of {call_count} call(s) have no price or no "
+            "reported usage and are in no total"
+        )
     if distinct_known:
         typer.echo(f"distinct tokens: {distinct_total}")
     else:

@@ -8,7 +8,9 @@ running workload:
 - **energy** — ``measured_joules`` on ``energy-receipts.jsonl`` records
   (ADR-0093), rolled up to kWh;
 - **tokens** — ``gen_ai.usage.input_tokens`` / ``gen_ai.usage.output_tokens``
-  on ``model-calls.jsonl`` records.
+  on ``model-calls.jsonl`` records; ``total_tokens`` also counts Anthropic cache
+  reads and writes, and a larger provider total in ``nova.usage``. A ``0``/``0``
+  pair with no ``nova.usage`` counts is "no usage sent", so it is unmeasured.
 
 Record-only honesty (ADR-0136 D3): a dimension with no recorded evidence is
 ``None`` with ``measured.<dim> = False`` — **never a fabricated zero**. A
@@ -43,6 +45,7 @@ from typing import Any
 
 from novafabric._capsule_fs import read_capsule_member_or_none
 from novafabric.capture.record_roles import logical_model_calls
+from novafabric.cost.pricing_catalog import usage_not_reported
 
 MODEL_CALLS_FILE = "model-calls.jsonl"
 ENERGY_RECEIPTS_FILE = "energy-receipts.jsonl"
@@ -156,10 +159,30 @@ def _rollup_energy(receipts: list[dict[str, Any]]) -> tuple[float | None, bool]:
     return total / _JOULES_PER_KWH, True
 
 
+def _call_total_tokens(record: dict[str, Any], scalars: int) -> int:
+    """One call's tokens, including those reported outside the two scalars.
+
+    Anthropic counts cache reads and writes outside ``input_tokens``; a
+    provider total (Gemini's includes thinking tokens) can exceed the scalars.
+    """
+    block = record.get("nova.usage")
+    if not isinstance(block, dict):
+        return scalars
+
+    def count(name: str) -> int:
+        value = block.get(name)
+        return value if type(value) is int and value >= 0 else 0
+
+    if record.get("gen_ai.system") == "anthropic":
+        scalars += count("cached_tokens") + count("cache_write_tokens")
+    return max(scalars, count("total_tokens"))
+
+
 def _rollup_tokens(model_calls: list[dict[str, Any]]) -> tuple[dict[str, int] | None, bool]:
     """Sum ``gen_ai.usage.*``; ``(None, False)`` unless every call records both counts."""
     input_tokens = 0
     output_tokens = 0
+    total_tokens = 0
     for record in model_calls:
         counts = [
             value
@@ -168,16 +191,17 @@ def _rollup_tokens(model_calls: list[dict[str, Any]]) -> tuple[dict[str, int] | 
             and not isinstance(value, bool)
             and value >= 0
         ]
-        if len(counts) != 2:
+        if len(counts) != 2 or usage_not_reported(record):
             return None, False  # not recorded, or not a count: the sum would understate
         input_tokens += counts[0]
         output_tokens += counts[1]
+        total_tokens += _call_total_tokens(record, counts[0] + counts[1])
     if not model_calls:
         return None, False
     return {
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
-        "total_tokens": input_tokens + output_tokens,
+        "total_tokens": total_tokens,
     }, True
 
 

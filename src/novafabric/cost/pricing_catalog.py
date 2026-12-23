@@ -439,6 +439,22 @@ def usage_counts_from_block(block: Mapping[str, Any]) -> dict[str, int]:
     return counts
 
 
+def usage_not_reported(record: Mapping[str, Any]) -> bool:
+    """Whether a record's ``0``/``0`` token scalars stand for "no usage".
+
+    The capture hooks write 0/0 when the provider sent no usage (a failed or cut
+    call, for one). With no ``nova.usage`` block to back them, those zeros are
+    unknown, not a free call.
+    """
+    block = record.get("nova.usage")
+    if isinstance(block, Mapping) and usage_counts_from_block(block):
+        return False
+    return all(
+        _as_count(record.get(f"gen_ai.usage.{name}")) == 0
+        for name in ("input_tokens", "output_tokens")
+    )
+
+
 def recorded_cost(record: Mapping[str, Any]) -> tuple[int | float, str] | None:
     """``(amount, currency)`` of a record's ``nova.cost`` block, if it has one.
 
@@ -548,7 +564,7 @@ def cost_for_model_call_record(
 
     block = record.get("nova.usage")
     counts = usage_counts_from_block(block) if isinstance(block, Mapping) else {}
-    if not counts:
+    if not counts and not usage_not_reported(record):
         for key, usage_type in (
             ("gen_ai.usage.input_tokens", "input"),
             ("gen_ai.usage.output_tokens", "output"),
