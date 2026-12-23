@@ -417,7 +417,13 @@ class SlurmRunner:
             Path(output_dir_opt) if isinstance(output_dir_opt, str) and output_dir_opt
             else spec.capsule_dir
         )
-        output_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            output_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:  # raising here would leave the capsule unfinalised
+            return RunnerJobResult(
+                exit_code=127, runner_status="failed_setup",
+                runner_error=f"could not create output_dir {output_dir}: {exc}",
+            )
 
         # Build sbatch argv.
         argv: list[str] = [

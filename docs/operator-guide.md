@@ -737,7 +737,8 @@ Kubernetes' message (for example `secret "llm-creds" not found`, which names the
 Secret, never a value). `ImagePullBackOff` and `ErrImagePull` are often transient,
 so they never end the run early; if one was the last reason seen, the timeout
 error names it. A pod lookup that fails is logged and the runner keeps polling the
-Job. A
+Job. If a run times out and the Job cannot be deleted, the capsule records
+`cancelled: false` with the reason, and the error says the Job may still be running. A
 `SECRET:KEY` is a reference, not a value: anything typed there is written into the
 Job object as a Secret name and key.
 
@@ -786,8 +787,11 @@ script to `bsub` on stdin and never writes it to disk, because it carries the
 is kept behind the hook loader, and the runner's `NOVAFABRIC_CAPSULE_DIR` and
 `NOVAFABRIC_SPAN_ID` take precedence over `extra_env`. `pbs` takes no `extra_env` and writes
 its script, which holds no values from your environment, to
-`nova-<run>.pbs` in the capsule directory for `qsub`. Arguments are single-quoted in
-both scripts, so the job sees them verbatim.
+`nova-<run>.pbs` in the capsule directory for `qsub`. After `qsub` has read it, the
+copy kept in the capsule has the values of `--password`/`--token`/`--api-key` style
+arguments masked (works today). Arguments are single-quoted in both scripts, so the job
+sees them verbatim. For `slurm`, `pbs` and `lsf`, an `output_dir` that cannot be created
+is a setup failure and nothing is submitted.
 
 ```bash
 nova capture --runner lsf \

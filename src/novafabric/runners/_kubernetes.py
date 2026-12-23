@@ -599,7 +599,7 @@ class KubernetesRunner:
             ).encode()
 
         # 6. Best-effort cleanup of the Job (and its Pod).
-        self._delete_job(job_name, namespace)
+        deleted = self._delete_job(job_name, namespace)
 
         runner_metadata: dict[str, Any] = {
             "image": image, "namespace": namespace, "job_name": job_name,
@@ -635,6 +635,8 @@ class KubernetesRunner:
         )
 
         if not succeeded and not failed:
+            # Here the delete is the cancel: a refused one leaves the Job running.
+            runner_metadata.update(deleted)
             return RunnerJobResult(
                 exit_code=124, runner_status="timeout",
                 stdout=stdout_bytes, stderr=stderr_bytes,
@@ -646,6 +648,9 @@ class KubernetesRunner:
                     + (f" ({last_waiting[1]})" if last_waiting[1] else "")
                     if last_waiting and last_waiting[0] in _PULL_WAITING_REASONS
                     else ""
+                ) + (
+                    "" if deleted["cancelled"] else
+                    f"; job {job_name} could not be deleted and may still be running"
                 ),
                 runner_metadata=runner_metadata,
             )

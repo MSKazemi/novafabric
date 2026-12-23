@@ -32,6 +32,8 @@ Live-cluster validation is a separate acceptance gate (see ROADMAP).
 """
 from __future__ import annotations
 
+import functools
+import logging
 import re
 import shlex
 import shutil
@@ -40,6 +42,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from novafabric.capture.secrets import mask_secret_flag_values
 from novafabric.runners._options import directive_value
 from novafabric.runners._poll import (
     cancel_after_deadline,
@@ -49,6 +52,8 @@ from novafabric.runners._poll import (
 )
 from novafabric.runners._sitecustomize import HOOK_LOADER as _HOOK_LOADER
 from novafabric.runners._types import RunnerJobResult, RunnerJobSpec
+
+logger = logging.getLogger(__name__)
 
 # PBS qstat -f job_state values that are terminal.
 _PBS_TERMINAL_STATES = {"C", "F"}  # Completed / Finished (OpenPBS)
@@ -189,7 +194,13 @@ class PBSRunner:
             return RunnerJobResult(
                 exit_code=127, runner_status="failed_setup", runner_error=str(exc)
             )
-        output_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            output_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:  # raising here would leave the capsule unfinalised
+            return RunnerJobResult(
+                exit_code=127, runner_status="failed_setup",
+                runner_error=f"could not create output_dir {output_dir}: {exc}",
+            )
 
         poll_interval = opts.get("poll_interval_s", 30.0)
         if not isinstance(poll_interval, (int, float)) or poll_interval <= 0:
@@ -211,7 +222,8 @@ class PBSRunner:
         # 2. Build and write the PBS job script.
         command_str = " ".join(_shell_quote(a) for a in spec.command)
         span_id = spec.env.get("NOVAFABRIC_SPAN_ID", "0" * 16)
-        script_content = _PBS_SCRIPT_TEMPLATE.format(
+        render = functools.partial(
+            _PBS_SCRIPT_TEMPLATE.format,
             job_name=job_name,
             nodes=nodes,
             ppn=ppn,
@@ -223,8 +235,8 @@ class PBSRunner:
             sitecustomize_dir=_shell_quote(str(spec.capsule_dir)),
             capsule_dir=_shell_quote(str(spec.capsule_dir)),
             span_id=_shell_quote(span_id),
-            command=command_str,
         )
+        script_content = render(command=command_str)
 
         script_path = spec.capsule_dir / f"nova-{spec.run_id[:8]}.pbs"
         try:
@@ -256,6 +268,11 @@ class PBSRunner:
                 runner_status="failed_setup",
                 runner_error=f"PBS (qsub) not available on this system: {exc}",
             )
+        finally:
+            # qsub has read the script; the copy that stays is sealed evidence.
+            recorded = " ".join(_shell_quote(a) for a in mask_secret_flag_values(spec.command))
+            if recorded != command_str:
+                _replace_script(script_path, render(command=recorded))
 
         if sub.returncode != 0:
             return RunnerJobResult(
@@ -459,6 +476,20 @@ class PBSRunner:
 def _log_paths(output_dir: Path, run_id: str) -> tuple[Path, Path]:
     """This run's stdout and stderr log files (the ``#PBS -o`` / ``-e`` targets)."""
     return output_dir / f"stdout.{run_id}.log", output_dir / f"stderr.{run_id}.log"
+
+
+def _replace_script(path: Path, content: str) -> None:
+    """Replace the submitted script, or remove it when it cannot be rewritten.
+
+    Unlink first: the job may already be running and have planted a link there.
+    """
+    try:
+        path.unlink(missing_ok=True)
+        with path.open("x") as script:
+            script.write(content)
+    except OSError as exc:
+        logger.warning("could not rewrite the PBS job script %s: %s", path, exc)
+
 
 def _shell_quote(arg: str) -> str:
     """POSIX-shell quoting (``shlex.quote``, as SlurmRunner and LSFRunner).

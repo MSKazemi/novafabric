@@ -215,7 +215,13 @@ class LSFRunner:
             return RunnerJobResult(
                 exit_code=127, runner_status="failed_setup", runner_error=str(exc)
             )
-        output_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            output_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:  # raising here would leave the capsule unfinalised
+            return RunnerJobResult(
+                exit_code=127, runner_status="failed_setup",
+                runner_error=f"could not create output_dir {output_dir}: {exc}",
+            )
 
         poll_interval = opts.get("poll_interval_s", 30.0)
         if not isinstance(poll_interval, (int, float)) or poll_interval <= 0:
