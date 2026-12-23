@@ -147,6 +147,9 @@ def register_config(
     conn = get_connection(db_path)
     try:
         _ensure_table(conn)
+        # Take the write lock before reading: two writers that both read the same
+        # latest version would insert the same (name, version).
+        conn.execute("BEGIN IMMEDIATE")
         latest = _latest(conn, name)
         if latest is None:
             candidate = _candidate(version=1)

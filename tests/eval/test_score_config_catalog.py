@@ -224,3 +224,45 @@ def test_find_config_for_score(db_path: Path) -> None:
     _register_toxicity(db_path)
     found = find_config_for_score("toxicity", db_path=db_path)
     assert found is not None and found.name == "toxicity"
+
+
+def test_concurrent_registrations_of_one_name_get_two_versions(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two writers must not both read "no version yet" and insert version 1."""
+    import contextlib
+    import threading
+
+    import novafabric.eval.score_config_catalog as catalog
+
+    catalog.list_configs(db_path=db_path)  # create the database up front
+    both_read = threading.Barrier(2)
+    real_latest = catalog._latest
+
+    def _latest(conn, name: str):
+        latest = real_latest(conn, name)
+        with contextlib.suppress(threading.BrokenBarrierError):
+            both_read.wait(timeout=1)  # times out once writers are serialized
+        return latest
+
+    monkeypatch.setattr(catalog, "_latest", _latest)
+    versions: list[int] = []
+    errors: list[Exception] = []
+
+    def _register(description: str) -> None:
+        try:
+            config = catalog.register_config(
+                "raced", ScoreValueType.BOOLEAN, description, db_path=db_path
+            )
+            versions.append(config.version)
+        except Exception as exc:  # noqa: BLE001 - reported by the assert
+            errors.append(exc)
+
+    threads = [threading.Thread(target=_register, args=(d,)) for d in ("one", "two")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+
+    assert errors == []
+    assert sorted(versions) == [1, 2]

@@ -750,9 +750,6 @@ def submit_item(
             validate_score_against_config(score, config)  # no partial write
             scores.append(score)
 
-        for score in scores:
-            target.append(score)
-
         private_key, key_fp = ensure_keypair(assignee)
         score_ids = [s.score_id for s in scores]
         signature = sign_payload(
@@ -779,6 +776,15 @@ def submit_item(
                 "extensions": extensions,
             }
         )
+        # Scores are append-only, so only one submit may reach the append: take
+        # the write lock, then look at the state again. _update_item commits.
+        conn.execute("BEGIN IMMEDIATE")
+        if _get_item(conn, item_id).state is not ItemState.ASSIGNED:
+            raise ItemStateError(
+                f"item {item_id} changed state concurrently during submit"
+            )
+        for score in scores:
+            target.append(score)
         if not _update_item(conn, updated, expect_state=ItemState.ASSIGNED):
             raise ItemStateError(
                 f"item {item_id} changed state concurrently during submit"

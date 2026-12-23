@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 import yaml
 from typer.testing import CliRunner
 
@@ -99,3 +100,44 @@ def test_map_group_preserves_other_config_fields(tmp_path: Path) -> None:
     assert loaded.host == "0.0.0.0"
     assert loaded.port == 9999
     assert loaded.scim.group_role_map == {"Engineering": "writer"}
+
+
+def test_concurrent_map_group_keeps_every_mapping(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two writers must not both edit the config they read before either wrote."""
+    import contextlib
+    import threading
+
+    from novafabric import _bounded_yaml
+    from novafabric.cli.server import scim_map_group_cmd
+
+    cfg = tmp_path / "server.yaml"
+    cfg.write_text("scim: {}\n")
+    both_read = threading.Barrier(2)
+    real_load = _bounded_yaml.safe_load
+
+    def _load(text: str) -> object:
+        document = real_load(text)
+        with contextlib.suppress(threading.BrokenBarrierError):
+            both_read.wait(timeout=1)  # times out once writers are serialized
+        return document
+
+    monkeypatch.setattr(_bounded_yaml, "safe_load", _load)
+    threads = [
+        threading.Thread(
+            target=scim_map_group_cmd,
+            args=(group, "reader"),
+            kwargs={"remove": False, "list_mappings": False, "config": cfg},
+        )
+        for group in ("Engineering", "Support")
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+
+    assert yaml.safe_load(cfg.read_text())["scim"]["group_role_map"] == {
+        "Engineering": "reader",
+        "Support": "reader",
+    }

@@ -10,7 +10,12 @@ import uuid
 from collections.abc import Sequence
 from pathlib import Path
 
-from novafabric._safe_path import fsync_dir, fsync_file, is_safe_path_segment
+from novafabric._safe_path import (
+    atomic_write_bytes,
+    fsync_dir,
+    fsync_file,
+    is_safe_path_segment,
+)
 from novafabric.promote.bypass_notify import (
     BypassEvent,
     BypassNotifier,
@@ -247,7 +252,7 @@ class PromoteBundleStore:
         path = self._proposal_path(capsule_id, proposal_uuid)
         path.parent.mkdir(parents=True, exist_ok=True)
         doc = {"envelope": envelope_bytes.decode("utf-8")}
-        path.write_text(json.dumps(doc), encoding="utf-8")
+        atomic_write_bytes(path, json.dumps(doc).encode("utf-8"), mode=None)
         return proposal_uuid
 
     def get_proposal(self, capsule_id: str, proposal_uuid: str) -> bytes:
@@ -291,7 +296,9 @@ class PromoteBundleStore:
             "envelope": envelope_bytes.decode("utf-8"),
             "approval_uuid": approval_uuid,
         }
-        path.write_text(json.dumps(doc), encoding="utf-8")
+        # Atomic: a second approval replaces this file, and a write that stops
+        # part way must leave the stored approval readable.
+        atomic_write_bytes(path, json.dumps(doc).encode("utf-8"), mode=None)
         return approval_uuid
 
     def get_approval(self, capsule_id: str, proposal_uuid: str) -> bytes:
