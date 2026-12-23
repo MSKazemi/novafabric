@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Optional
+from typing import TYPE_CHECKING, Annotated, Any, Optional
 
 if TYPE_CHECKING:
     from novafabric.evidence.replay_attestation import LedgerRef
@@ -130,6 +130,7 @@ def _require_anchorable(
         operator_root,
         refuse_linked_outputs,
         refuse_rewriting_sealed_files,
+        require_current_key,
         verify_attestation_lines,
     )
 
@@ -137,7 +138,8 @@ def _require_anchorable(
         root = operator_root(root_public_pem, signer)
         refuse_linked_outputs(capsule_dir)
         refuse_rewriting_sealed_files(capsule_dir, appending=True)
-        verify_attestation_lines(capsule_dir, root)
+        # With or without a root: the line --anchor appends must be one the ledger accepts.
+        require_current_key(verify_attestation_lines(capsule_dir, root), signer.public_pem)
     except (SealedLedgerError, UnsignedAttestationLineError, ValueError) as exc:
         console.print(f"[red]✗[/red] {safe(exc)}", soft_wrap=True)
         raise typer.Exit(code=1) from exc
@@ -342,7 +344,8 @@ def evidence_attest_replay_cmd(
             help=(
                 "With --anchor: the operator-held root public key (PEM) the ledger's "
                 "attestation lines are checked against. Needed once the signing key has "
-                "been rotated. Without it the signing key is the root."
+                "been rotated, and --key must then be the current key. Without it the "
+                "signing key is the root."
             ),
         ),
     ] = None,
@@ -413,9 +416,15 @@ def evidence_attest_replay_cmd(
         f"[green]✓[/green] Re-performance attestation: {safe(path)} "
         f"(mode={safe(attestation.replay_mode)}, match={safe(attestation.match)})"
     )
-    checkpoint = (
-        _anchor_attestation(capsule_dir, path, signer, root_pem) if anchor else None
-    )
+    from novafabric.trust.ledger._anchor import NotCurrentKeyError  # noqa: PLC0415
+
+    try:
+        checkpoint = (
+            _anchor_attestation(capsule_dir, path, signer, root_pem) if anchor else None
+        )
+    except NotCurrentKeyError as exc:  # rotated while the replay ran
+        console.print(f"[red]✗[/red] {safe(exc)}", soft_wrap=True)
+        raise typer.Exit(code=1) from exc
     if anchor and sealed_capsule_containing(capsule_dir) is not None:
         typer.echo(
             "warning: attestations.jsonl and .ledger/ are not covered by the seal; "
@@ -457,21 +466,18 @@ def _anchor_attestation(
         ).hexdigest(),
         "recorded_at": datetime.now(timezone.utc).isoformat(),
     }
-    from novafabric._capsule_fs import open_capsule_member_for_write
-    from novafabric.capture._line_append import append_line
-    from novafabric.trust.ledger._anchor import sign_attestation_line
+    from novafabric.trust.ledger._anchor import (
+        append_attestation_line,
+        require_not_rotated_away,
+        sign_attestation_line,
+    )
 
-    record = sign_attestation_line(record, signer)
-    stream_path = capsule_dir / "attestations.jsonl"
-    line = json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n"
-    with open_capsule_member_for_write(
-        stream_path, mode="a", operation="nova evidence attest-replay"
-    ) as fh:
-        # Never through a link; locked; a failed write leaves no partial line,
-        # and a stream ending in a partial record is refused (strict).
-        append_line(
-            fh, line.encode("utf-8"), strict=True, name=stream_path.name, path=stream_path
-        )
+    def _line(data: bytes) -> dict[str, Any]:
+        # The key may have been rotated away while the replay ran.
+        require_not_rotated_away(data, signer.public_pem)
+        return sign_attestation_line(record, signer)
+
+    append_attestation_line(capsule_dir, _line, operation="nova evidence attest-replay")
 
     checkpoint = anchor_capsule(capsule_dir, signer, root_public_pem=root_public_pem)
     console.print(
