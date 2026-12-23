@@ -39,6 +39,7 @@ from novafabric.evidence.binding import attest_bindings, build_bindings
 from novafabric.evidence.completeness import (
     attest_completeness,
     compute_completeness,
+    compute_coverage,
 )
 from novafabric.evidence.intoto import CapsuleManifestMissingError
 from novafabric.evidence.reperformance import (
@@ -155,6 +156,14 @@ def evidence_completeness_cmd(
     capsule: Annotated[str, typer.Argument(help="Run ID or capsule directory")],
     key: _KeyOpt = None,
     output: _OutOpt = None,
+    coverage: Annotated[
+        bool,
+        typer.Option(
+            "--coverage",
+            help="Report each stream as observed, missing, unsupported or unknown "
+            "(experimental; not signed, so not with --key).",
+        ),
+    ] = False,
 ) -> None:
     """Compute (and optionally attest) the capsule completeness assertion.
 
@@ -169,7 +178,19 @@ def evidence_completeness_cmd(
       nova evidence completeness 01HX...
       nova evidence completeness path/to/capsule --key ed25519.pem -o completeness.intoto.json
     """
+    if coverage and key is not None:
+        console.print("[red]✗[/red] --coverage is not signed; drop --key.")
+        raise typer.Exit(code=2)
     capsule_dir = _resolve_capsule(capsule)
+    if coverage:
+        report = compute_coverage(capsule_dir, run_id=capsule_dir.name)
+        payload = report.model_dump_json(indent=2)
+        if output:
+            _write_output(output, payload + "\n")
+            console.print(f"Wrote coverage report to {safe(output)}")
+        else:
+            typer.echo(payload)
+        return
     assertion = compute_completeness(capsule_dir, run_id=capsule_dir.name)
     if key is None:
         payload = assertion.model_dump_json(indent=2)

@@ -4530,6 +4530,7 @@ All three are additive and optional — pre-existing bundles still verify.
 # capture level, time window, active hooks)
 nova evidence completeness <run-id-or-capsule-path>
 nova evidence completeness <capsule> --key ed25519.pem -o completeness.intoto.json
+nova evidence completeness <capsule> --coverage   # experimental, unsigned
 
 # Bind audit-profile controls to the capsule facts that evidence them
 nova evidence bind <capsule> --profile eu-ai-act-high-risk
@@ -4557,8 +4558,26 @@ command fail (exit 2) rather than assert no drops. `event_counts` covers every
 JSONL stream capture writes, and counts lines, not logical calls. `nova verify`
 checks that sealed bytes are unchanged; it does not check completeness.
 
+**Coverage report** (`--coverage`, experimental). Prints JSON with
+`capture_mode`, `capture_level` and one entry per stream, each with a `state`:
+
+- `observed` — the stream has records and nothing shows a loss;
+- `missing` — a counted drop, an emitter that never started, an unreadable line,
+  or fewer records than `capsule.yaml` counts;
+- `unsupported` — this version does not capture the stream and the capsule has none;
+- `unknown` — no records and no sign of loss. It does not mean nothing happened.
+
+No state means "complete", and no percentage is given. `missing` is a lower
+bound. `expected` is the manifest's own count (model and tool calls) and is
+`null` otherwise: there is no denominator. For an OTLP import, `import_spans`
+gives the spans `seen`, `ingested` and `skipped` as the importer recorded them;
+spans that never reached the importer are not in `seen`. The report is not signed
+(`--coverage` with `--key` exits 2), and it does not query MLflow or any other
+platform.
+
 Options:
 - `--key PATH` — unencrypted PEM-encoded ed25519 private key; when given, output is a DSSE-signed in-toto envelope (predicate types `novafabric.io/{completeness,criterion-binding,reperformance}/v0`). `attest-replay` always requires it. A passphrase-protected key is refused with exit 1 and a "passphrase-protected" message, as is every other command's `--key`; there is no passphrase option.
+- `--coverage` — `completeness` only, experimental: print the coverage report above instead of the assertion.
 - `--profile ID|PATH` — audit profile (`eu-ai-act-high-risk`, `gdpr`, `iso42001`, `nist-ai-rmf`, `scientific-reproducibility`, `soc2-type2`, or a YAML path).
 - `--mode {mocked,forensic,semantic,exact}` — replay mode for `attest-replay` (default `mocked`); the verdict is recorded separately from the mode: `semantic-match` or `mismatch` when a `mocked` replay's fidelity check compared the replay with the recording, `not-compared` when nothing was compared (`exact`, `forensic`, `semantic`, `intervention`, or a `mocked` replay whose comparison did not complete); records signed earlier may carry `exact`. Exit 2 on `mismatch`. `--mode exact` re-executes nothing: it records whether the recorded run meets the exact-replay preconditions (`exact_eligible`) and compares no output. An ineligible or unassessed run is refused with exit 1 and nothing is signed (`NotAttestableError`). In `mocked` mode a capsule whose seal does not verify is not replayed, and nothing is signed (ADR-0332, experimental).
 - `--certify` — (experimental, ADR-0094 B) after the re-performance attestation, also emit a DSSE-signed determinism certificate (`ReplayAttestation`, predicate `novafabric.io/replay-attestation/v0`) to `replay-attestation-<capsule>.intoto.json`. `determinism_class` is `BIT_EXACT`, `BOUNDED_EQUIVALENT` or `NON_DETERMINISTIC` (no determinism guarantee established; not a finding that the run is nondeterministic). This command measures no digest pair or metric against the original run, so the certificate it signs is `NON_DETERMINISTIC` with the reasons recorded. `BIT_EXACT` needs a `comparison` block that the signer re-derives from the original capsule and the replay capsule of a re-executing replay, and refuses if they do not produce it. The comparison covers the exit code, the output streams and the recorded model-call, tool-call and file-effect files (exact bytes) of two capsules whose seals verify, and needs recorded output on at least one side; it covers only what the capsules record. A `match` of `exact` or `semantic-match` is signed only with its comparison. `BOUNDED_EQUIVALENT` is not issued because no replay mode measures a metric the signer can re-derive. Certificates signed earlier verify as before. The pins (`model-calls.jsonl` `gen_ai.*` + `env.lock`) are recorded for every certificate; a missing seed/model digest/temperature on **any** logical model call (the seed, `sha256:` digest and temperature are reported only when every call carries the same one; calls pinned to different digests, seeds or temperatures count as unpinned) also precludes `BIT_EXACT`. The reported top_p is the first logical call's, and a `NaN` or infinite temperature or top_p is left out rather than signed. When a ledger checkpoint exists (or `--anchor` is given) the certificate back-links via `ledger_ref`; on a sealed capsule, an existing checkpoint is cited only if the seal covers it.

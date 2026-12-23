@@ -21,7 +21,7 @@ import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, Field
@@ -32,7 +32,9 @@ from novafabric._capsule_fs import (
     read_required_capsule_file,
     read_required_capsule_member,
 )
+from novafabric._capsule_incomplete import incomplete_capsule_kind
 from novafabric.capture.streams import CAPSULE_STREAMS
+from novafabric.compliance.capture_coverage import TOOL_PERMISSION_EVENTS_FILE
 from novafabric.evidence.intoto import (
     CapsuleManifestMissingError,
     dsse_sign,
@@ -106,6 +108,44 @@ class CompletenessAssertion(BaseModel):
         description="Capture hooks/integrations enabled for the run",
     )
     generated_at: str
+
+
+class StreamCoverage(BaseModel):
+    """One capsule stream. There is deliberately no "complete" state."""
+
+    stream: str
+    state: Literal["observed", "missing", "unsupported", "unknown"]
+    observed: int = Field(description="Readable records in the stream")
+    missing: int = Field(description="Records shown to be lost; a lower bound")
+    expected: int | None = Field(
+        default=None, description="The manifest's own count, or None: no denominator"
+    )
+
+
+class ImportSpans(BaseModel):
+    """What an OTLP import says about the spans it was sent; None is not recorded."""
+
+    seen: int | None = None
+    ingested: int | None = None
+    skipped: int | None = None
+
+
+class CoverageReport(BaseModel):
+    """What was observed, what is known to be lost, and what cannot be told."""
+
+    run_id: str
+    capture_mode: str
+    capture_level: str
+    capture_incomplete: str | None = None
+    import_spans: ImportSpans | None = None
+    streams: list[StreamCoverage]
+
+
+#: manifest fields that count the records of one stream
+_MANIFEST_COUNTS = {
+    "model-calls.jsonl": "model_call_count",
+    "tool-calls.jsonl": "tool_call_count",
+}
 
 
 def _count_lines(capsule_text: str) -> int:
@@ -222,6 +262,104 @@ def compute_completeness(capsule_dir: Path, run_id: str) -> CompletenessAssertio
         time_window=window,
         active_hooks=active_hooks,
         generated_at=datetime.now(timezone.utc).isoformat(),
+    )
+
+
+def _count_records(capsule_text: str) -> tuple[int, int]:
+    """``(readable, unreadable)`` non-blank lines of a JSON Lines stream."""
+    readable = unreadable = 0
+    for line in capsule_text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except (ValueError, RecursionError):
+            record = None
+        if isinstance(record, dict):
+            readable += 1
+        else:
+            unreadable += 1
+    return readable, unreadable
+
+
+def _recorded_int(value: Any) -> int | None:
+    """A non-negative count as the manifest wrote it, else None (unknown)."""
+    text = str(value)
+    return int(text) if text.isascii() and text.isdigit() and len(text) <= 18 else None
+
+
+def _disabled_emitters(capsule_dir: Path) -> set[str]:
+    """Streams whose emitter never started (``capture-health.json``)."""
+    text = read_required_capsule_member(
+        capsule_dir / _HEALTH_REPORT, operation="evidence completeness"
+    )
+    # _health_drops has already refused a report that does not parse.
+    disabled = json.loads(text).get("disabled_emitters") if text is not None else None
+    return set(disabled) if isinstance(disabled, dict) else set()
+
+
+def compute_coverage(capsule_dir: Path, run_id: str) -> CoverageReport:
+    """Per-stream coverage of one capsule. Not part of the signed assertion.
+
+    A stream with no records and no sign of loss is ``unknown``: nothing in a
+    capsule shows that no event happened.
+    """
+    assertion = compute_completeness(capsule_dir, run_id)
+    manifest = _read_manifest(capsule_dir)
+    metadata = manifest.get("metadata")
+    metadata = metadata if isinstance(metadata, dict) else {}
+    disabled = _disabled_emitters(capsule_dir)
+
+    streams: list[StreamCoverage] = []
+    for stream in _COUNTED_STREAMS:
+        text = read_required_capsule_member(
+            capsule_dir / stream, operation="evidence completeness"
+        )
+        observed, unreadable = _count_records(text or "")
+        field = _MANIFEST_COUNTS.get(stream)
+        expected = _recorded_int(manifest.get(field)) if field else None
+        # Drops are keyed by file name; the signs may overlap, so take the largest.
+        missing = max(
+            assertion.dropped_counts.get(stream, 0),
+            unreadable,
+            (expected or 0) - observed,
+        )
+        state: Literal["observed", "missing", "unsupported", "unknown"] = "unknown"
+        if missing or stream in disabled:
+            state = "missing"
+        elif observed:
+            state = "observed"
+        elif stream == TOOL_PERMISSION_EVENTS_FILE:
+            state = "unsupported"
+        streams.append(
+            StreamCoverage(
+                stream=stream,
+                state=state,
+                observed=observed,
+                missing=missing,
+                expected=expected,
+            )
+        )
+
+    capture_mode = str(manifest.get("capture_mode") or "unknown")
+    level = assertion.capture_level
+    if level == "unknown":
+        level = str(metadata.get("capture_level") or "unknown")
+    spans = None
+    if capture_mode == "otel-import":
+        spans = ImportSpans(
+            **{
+                name: _recorded_int(metadata.get(f"otlp.spans_{name}"))
+                for name in ("seen", "ingested", "skipped")
+            }
+        )
+    return CoverageReport(
+        run_id=run_id,
+        capture_mode=capture_mode,
+        capture_level=level,
+        capture_incomplete=incomplete_capsule_kind(capsule_dir),
+        import_spans=spans,
+        streams=streams,
     )
 
 
