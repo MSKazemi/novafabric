@@ -9712,10 +9712,14 @@ def create_app(
         force: bool = Query(False),
         actor_fp: str = Depends(verify_token),
     ) -> dict[str, Any]:
-        """Delete a capsule directory, subject to legal holds and retention policy."""
+        """Delete a capsule directory, subject to legal holds and retention policy.
+
+        ``force`` skips the retention-window check only, as ``nova capsule delete --force``.
+        """
         # ADR-0206 P2: the governed pipeline shared with ``DELETE /v0/capsules``
-        # — holds (always win, even with force), WORM, NovaSeal seal, then a
-        # recoverable capsule + runs-cache delete (see capsule_delete.execute_delete).
+        # — holds (always win, even with force), WORM, retention policy, NovaSeal
+        # seal, then a recoverable capsule + runs-cache delete (see
+        # capsule_delete.execute_delete).
         from novafabric.retention.derived import drop_derived_rows  # noqa: PLC0415
         from novafabric.server import capsule_delete, capsule_index  # noqa: PLC0415
 
@@ -9744,35 +9748,41 @@ def create_app(
                         f"it back to '{run_id}' beside the other capsules."
                     ),
                 )
-            raise HTTPException(status_code=404, detail=f"Capsule not found: {run_id}")
+        # A delete that was killed left the capsule aside: it is put back for the
+        # checks below, and moved aside again if one refuses.
+        with capsule_delete.interrupted_delete_restored(capsule_dir, run_id):
+            if not cap_dir.is_dir():
+                raise HTTPException(status_code=404, detail=f"Capsule not found: {run_id}")
 
-        try:
-            capsule_delete.check_deletable(capsule_dir, run_id)
-        except capsule_delete.DeleteBlockedError as exc:
-            audit.append(
-                action="capsule_delete_refused",
-                args={"run_id": run_id, "code": exc.code, "force": force, **exc.details},
-                cli_equivalent=f"nova capsule delete {run_id}",
-                actor_token_fp=actor_fp,
-                result="refused",
-                error=str(exc),
-            )
-            capsule_delete.audit_index_event(
-                True,
-                actor_fp,
-                run_id,
-                {"requested": [run_id], "refusals": [
-                    {"run_id": run_id, "code": exc.code, "details": exc.details}
-                ]},
-            )
-            # Lead with the stable refusal code, like delete_inconsistent_pending
-            # above, so a client can branch on it without parsing the prose.
-            hold_ids = exc.details.get("hold_ids")
-            message, _ = delete_refusal(exc, run_id=run_id)
-            detail = f"{exc.code}: {message}"
-            if hold_ids:
-                detail = f"{detail} {hold_ids}"
-            raise HTTPException(status_code=409, detail=detail) from exc
+            try:
+                capsule_delete.check_deletable(
+                    capsule_dir, run_id, retention_window=not force
+                )
+            except capsule_delete.DeleteBlockedError as exc:
+                audit.append(
+                    action="capsule_delete_refused",
+                    args={"run_id": run_id, "code": exc.code, "force": force, **exc.details},
+                    cli_equivalent=f"nova capsule delete {run_id}",
+                    actor_token_fp=actor_fp,
+                    result="refused",
+                    error=str(exc),
+                )
+                capsule_delete.audit_index_event(
+                    True,
+                    actor_fp,
+                    run_id,
+                    {"requested": [run_id], "refusals": [
+                        {"run_id": run_id, "code": exc.code, "details": exc.details}
+                    ]},
+                )
+                # Lead with the stable refusal code, like delete_inconsistent_pending
+                # above, so a client can branch on it without parsing the prose.
+                hold_ids = exc.details.get("hold_ids")
+                message, _ = delete_refusal(exc, run_id=run_id)
+                detail = f"{exc.code}: {message}"
+                if hold_ids:
+                    detail = f"{detail} {hold_ids}"
+                raise HTTPException(status_code=409, detail=detail) from exc
 
         conn = capsule_index.open_index(_db_path)
         try:

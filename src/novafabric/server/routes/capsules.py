@@ -700,7 +700,9 @@ async def delete_capsule(
 
     Legal holds always win: any unreleased hold in any registry refuses with
     409 ``legal_hold_active`` (holds are registry-global today — documented
-    limit), and there is no force override. An unexpired WORM lock refuses
+    limit), and there is no force override. A capsule inside any registry's
+    retention window refuses with 409 ``retention_window_active`` (``nova
+    capsule delete --force`` skips that check). An unexpired WORM lock refuses
     with 409 ``worm_hold``; a NovaSeal-sealed capsule with 409
     ``sealed_capsule`` (unless ``NOVAFABRIC_ALLOW_SEALED_DELETE=1``). Capsule
     and index rows are removed in a recoverable order (see
@@ -862,11 +864,22 @@ async def bulk_delete_capsules(
                     })
                     counts["errors"] += 1
                     continue
-                results.append({"run_id": run_id, "outcome": "not_found"})
-                counts["not_found"] += 1
-                continue
             try:
-                capsule_delete.check_deletable(capsule_dir, run_id)
+                # As DELETE /{run_id}: a killed delete's capsule is put back for
+                # the checks; a refusal (or a dry run) moves it aside again.
+                with capsule_delete.interrupted_delete_restored(
+                    capsule_dir, run_id, keep=not body.dry_run
+                ):
+                    found = capsule_delete.capsule_exists(capsule_dir, run_id)
+                    if found:
+                        capsule_delete.check_deletable(capsule_dir, run_id)
+            except OSError as exc:
+                results.append({
+                    "run_id": run_id, "outcome": "error", "code": "delete_failed",
+                    "message": client_error_text(exc, where=f"deleting capsule {run_id!r}"),
+                })
+                counts["errors"] += 1
+                continue
             except capsule_delete.DeleteBlockedError as exc:
                 # Held items are recorded in the summary counts, not one
                 # refused audit entry each (spec: keep the log bounded).
@@ -877,6 +890,10 @@ async def bulk_delete_capsules(
                 refusals.append(
                     {"run_id": run_id, "code": exc.code, "details": exc.details}
                 )
+                continue
+            if not found:
+                results.append({"run_id": run_id, "outcome": "not_found"})
+                counts["not_found"] += 1
                 continue
             if body.dry_run:
                 results.append({"run_id": run_id, "outcome": "deleted"})

@@ -11,6 +11,7 @@ run this pipeline per item, so their semantics cannot drift (serve's
    ``holds.jsonl`` refuses with ``legal_hold_active``; there is no force
    override (parity with serve and ``retention/sweep.py`` D4). Honest limit:
    holds are registry-global today, so one active hold blocks all deletion;
+   (checks 3-6 and the retention window are :func:`check_deletable`);
 4. WORM refusal — an unexpired ``LocalWormAdapter`` lock for the item
    refuses with ``worm_hold``; a configured ``worm.db`` that cannot be read
    refuses every item with ``worm_state_unavailable`` (fail closed, no override;
@@ -19,10 +20,11 @@ run this pipeline per item, so their semantics cannot drift (serve's
    sets ``deletion_mode: prohibited`` refuses with ``deletion_prohibited``; one
    that cannot be read or validated refuses with ``retention_policy_unavailable``
    (fail closed, no override). Registry-global, like holds. The retention
-   *window* is not applied here (the routes have no registry or age for a
-   capsule); ``nova capsule delete --registry`` and ``nova retention`` apply it.
-   ``nova retention apply -r <r>`` reads only its own registry's policies: a
-   sweep is per registry by design;
+   *window* (``retention_days``) is checked after step 6, against the age from
+   the manifest's ``created_at``: the routes apply every registry's window
+   (``retention_window_active``; an unreadable age counts as 0), ``nova capsule
+   delete`` applies its ``--registry``'s. ``nova retention apply -r <r>`` reads
+   only its own registry's policies: a sweep is per registry by design;
 6. sealed-capsule refusal — a NovaSeal-sealed capsule (any ``.seal`` entry:
    a directory, or — fail closed — a file, a symlink or an unstattable entry)
    refuses with ``sealed_capsule`` unless ``NOVAFABRIC_ALLOW_SEALED_DELETE=1``
@@ -67,6 +69,7 @@ except ImportError:  # Windows: a running delete cannot be told apart, so nothin
 if TYPE_CHECKING:
     from novafabric.audit import AuditLog
     from novafabric.metadata_store.interface import MetadataStore
+    from novafabric.storage._retention import RetentionPolicy
 
 logger = logging.getLogger(__name__)
 
@@ -274,14 +277,59 @@ def worm_locked_until(capsule_dir: Path, run_id: str) -> datetime | None:
     return None
 
 
+def computed_age_days(run_dir: Path) -> int | None:
+    """Whole days since the manifest's ``created_at``, or ``None`` when not measurable.
+
+    Read the way the seal binds it (the signed payload when sealed), never
+    following a link and bounded. An absent, unreadable or undated manifest, or a
+    ``created_at`` in the future, gives ``None``: unknown, never a guess.
+    """
+    from novafabric._capsule_fs import CapsuleEntryError
+    from novafabric._capsule_manifest import CapsuleManifestError, read_capsule_manifest
+
+    try:
+        manifest = read_capsule_manifest(run_dir, operation="capsule delete")
+    except (CapsuleManifestError, CapsuleEntryError, OSError) as exc:
+        logger.warning("capsule delete: cannot read the manifest of %s: %s", run_dir, exc)
+        return None
+    if manifest is None:
+        return None
+    raw = manifest.data.get("created_at")
+    try:
+        if isinstance(raw, datetime):
+            created = raw
+        elif isinstance(raw, str):
+            created = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        else:
+            return None
+    except ValueError:
+        return None
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    elapsed = datetime.now(tz=timezone.utc) - created
+    return elapsed.days if elapsed.total_seconds() >= 0 else None
+
+
 def prohibiting_policies(capsule_dir: Path) -> list[str]:
     """Every ``retention-policy.yaml``, in any registry, that sets ``deletion_mode: prohibited``.
+
+    Returned sorted, as strings. See :func:`registry_policies` for what is read.
+    """
+    return sorted(
+        str(path)
+        for path, policy in registry_policies(capsule_dir)
+        if policy.deletion_mode == "prohibited"
+    )
+
+
+def registry_policies(capsule_dir: Path) -> list[tuple[Path, RetentionPolicy]]:
+    """Every ``retention-policy.yaml`` of every registry, read and validated.
 
     Read from every registry directory in the locations holds and ``worm.db`` are
     read from (:func:`novafabric.retention.holds.hold_roots` plus this capsule
     base's ``<capsule_dir>/../registries``). Registry-global, like holds: the
-    delete routes have no registry for a capsule, so a prohibition in any
-    registry refuses. Returned sorted, as strings.
+    delete routes have no registry for a capsule, so a policy in any registry
+    applies to it.
 
     Raises:
         DeleteBlockedError: ``retention_policy_unavailable`` — a root or registry
@@ -312,7 +360,7 @@ def prohibiting_policies(capsule_dir: Path) -> list[str]:
             details={"policy": str(path), "reason": reason},
         )
 
-    found: list[str] = []
+    found: list[tuple[Path, RetentionPolicy]] = []
     for root in hold_roots((capsule_base_holds_root(capsule_dir),)):
         # A location behind a link to unmounted storage is unreadable, not absent.
         broken = unresolved_link_on_path(root)
@@ -343,9 +391,8 @@ def prohibiting_policies(capsule_dir: Path) -> list[str]:
                 raise _unavailable(
                     path, f"is unreadable or invalid: {type(exc).__name__}"
                 ) from exc
-            if policy.deletion_mode == "prohibited":
-                found.append(str(path))
-    return sorted(found)
+            found.append((path, policy))
+    return found
 
 
 def check_deletable(
@@ -354,13 +401,19 @@ def check_deletable(
     *,
     allow_sealed: bool | None = None,
     retention_policies: bool = True,
+    retention_window: bool = True,
 ) -> None:
     """Raise :class:`DeleteBlockedError` if a hold, WORM lock, retention policy or seal refuses.
 
     Holds always win — no flag bypasses this check (ADR-0206 D2). *allow_sealed*
     defaults to :func:`sealed_delete_allowed`; it never overrides a hold, WORM or
-    a prohibiting policy. *retention_policies* ``False`` skips the registry-global
-    ``deletion_mode: prohibited`` check; every shipped caller leaves it on.
+    a prohibiting policy. *retention_policies* ``False`` skips every registry
+    policy check; every shipped caller leaves it on.
+
+    *retention_window* applies every registry's ``retention_days`` to the age
+    measured from the manifest's ``created_at``; an age that cannot be measured
+    counts as 0 (fail closed). ``False`` is for ``nova capsule delete``, which
+    applies its ``--registry``'s window itself, and for the dashboard's ``force``.
     """
     holds = active_hold_ids(capsule_dir)
     if holds:
@@ -376,8 +429,9 @@ def check_deletable(
             code="worm_hold",
             details={"locked_until": locked_until.isoformat()},
         )
-    if retention_policies:
-        prohibiting = prohibiting_policies(capsule_dir)
+    policies = registry_policies(capsule_dir) if retention_policies else []
+    if policies:
+        prohibiting = sorted(str(p) for p, pol in policies if pol.deletion_mode == "prohibited")
         if prohibiting:
             raise DeleteBlockedError(
                 f"Deletion blocked: {len(prohibiting)} retention policy file(s) set "
@@ -393,6 +447,19 @@ def check_deletable(
             code="sealed_capsule",
             details={"seal_dir": SEAL_DIR_NAME, "override_env": ALLOW_SEALED_ENV},
         )
+    # Last, so that no other refusal is hidden behind the one a caller may skip.
+    if retention_window and policies:
+        age = computed_age_days(capsule_dir / run_id)
+        inside = sorted(str(p) for p, pol in policies if (age or 0) < pol.retention_days)
+        if inside:
+            required = max(pol.retention_days for _, pol in policies)
+            elapsed = "its age cannot be read" if age is None else f"{age} days elapsed"
+            raise DeleteBlockedError(
+                f"Deletion blocked: '{run_id}' is inside a retention window "
+                f"({elapsed}, {required} days required).",
+                code="retention_window_active",
+                details={"policies": inside[:3], "required_days": required},
+            )
 
 
 def inconsistent_tombstones(capsule_dir: Path, run_id: str) -> list[Path]:
@@ -456,15 +523,18 @@ def _claim_interrupted(capsule_dir: Path, run_id: str) -> tuple[Path, int] | Non
 
 
 @contextmanager
-def interrupted_delete_restored(capsule_dir: Path, run_id: str) -> Iterator[bool]:
+def interrupted_delete_restored(
+    capsule_dir: Path, run_id: str, *, keep: bool = True
+) -> Iterator[bool]:
     """Put back a capsule that a killed delete left aside, for the block's checks.
 
     A process killed mid-delete cannot roll back. A retry runs every check again
     inside this block on the capsule in place; if the block raises (a refusal),
     the capsule is moved aside again, so a refused retry changes nothing. Only a
     tombstone with an unlocked unfinished-delete marker is moved: never the
-    residue of a finished delete, and never that of a running one. Yields True
-    when a capsule was moved back.
+    residue of a finished delete, and never that of a running one. With *keep*
+    False (a dry run) it is moved aside again even when the block succeeds.
+    Yields True when a capsule was moved back.
 
     Raises:
         OSError: the tombstone cannot be renamed.
@@ -479,6 +549,15 @@ def interrupted_delete_restored(capsule_dir: Path, run_id: str) -> Iterator[bool
         yield False
         return
     tomb, fd = claimed
+
+    def _move_aside() -> None:
+        try:
+            os.rename(src, tomb)
+            fsync_dir(capsule_dir)
+            fsync_dir(tomb.parent)
+        except OSError:
+            logger.error("capsule %s could not be moved back to %s", run_id, tomb)
+
     try:
         os.rename(tomb, src)
         fsync_dir(capsule_dir)
@@ -486,13 +565,11 @@ def interrupted_delete_restored(capsule_dir: Path, run_id: str) -> Iterator[bool
         try:
             yield True
         except BaseException:
-            try:
-                os.rename(src, tomb)
-                fsync_dir(capsule_dir)
-                fsync_dir(tomb.parent)
-            except OSError:
-                logger.error("capsule %s could not be moved back to %s", run_id, tomb)
+            _move_aside()
             raise
+        if not keep:
+            _move_aside()
+            return
         # The capsule is in place and a new delete writes its own marker.
         _unfinished_marker(tomb).unlink(missing_ok=True)
     finally:

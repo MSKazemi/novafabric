@@ -11690,6 +11690,10 @@ runs `VACUUM` on those SQLite databases so deleted text does not stay on free pa
 The server and dashboard delete routes remove the same local rows. They do not run `VACUUM`,
 so deleted text can remain on free pages of those databases.
 
+Those routes apply the retention window of **every** registry's policy, not of one named
+registry, and measure the age from the manifest (`retention_window_active`, experimental).
+This command applies `--registry`'s window to `--age-days`.
+
 ```bash
 nova capsule delete cap-01JXXXXX --registry my-registry
 nova capsule delete cap-01JXXXXX --registry my-registry --age-days 1826

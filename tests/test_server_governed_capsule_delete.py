@@ -1248,3 +1248,139 @@ def test_delete_leaves_a_running_delete_alone(
 
     assert resp.status_code == 404, resp.text
     assert tomb.is_dir() and marker.exists()
+
+
+# ------------------------------------- retention window and killed deletes on every route
+
+# _write_capsule dates a capsule 2026-04-15: long past one day, well inside this.
+_WINDOW = "registry: r\nretention_days: 100000\n"
+_REFUSALS = ["legal_hold_active", "sealed_capsule", "retention_window_active"]
+
+
+def _protect(capsule_dir: Path, rid: str, code: str) -> None:
+    if code == "legal_hold_active":
+        _add_hold(capsule_dir)
+    elif code == "sealed_capsule":
+        (capsule_dir / rid / ".seal").mkdir()
+    else:
+        _policy(capsule_dir.parent / "registries", "r", _WINDOW)
+
+
+def test_core_retention_window(capsule_dir: Path) -> None:
+    _write_capsule(capsule_dir, "r1")
+    path = _policy(capsule_dir.parent / "registries", "r", _WINDOW)
+    with pytest.raises(capsule_delete.DeleteBlockedError) as err:
+        capsule_delete.check_deletable(capsule_dir, "r1")
+    assert err.value.code == "retention_window_active"
+    assert err.value.details["policies"] == [str(path)]
+    capsule_delete.check_deletable(capsule_dir, "r1", retention_window=False)
+    path.write_text(_DEFENSIBLE)
+    capsule_delete.check_deletable(capsule_dir, "r1")
+
+
+def test_core_retention_window_refuses_an_unknown_age(capsule_dir: Path) -> None:
+    cdir = _write_capsule(capsule_dir, "r1")
+    (cdir / "capsule.yaml").write_text("run_id: r1\n")  # no created_at
+    _policy(capsule_dir.parent / "registries", "r", _DEFENSIBLE)
+    with pytest.raises(capsule_delete.DeleteBlockedError) as err:
+        capsule_delete.check_deletable(capsule_dir, "r1")
+    assert err.value.code == "retention_window_active"
+
+
+def test_v0_delete_refused_inside_the_retention_window(
+    client: TestClient, store: SQLiteMetadataStore, capsule_dir: Path
+) -> None:
+    rid = _seed(client, store, capsule_dir)
+    _protect(capsule_dir, rid, "retention_window_active")
+
+    resp = client.delete(f"/v0/capsules/{rid}")
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["error"]["code"] == "retention_window_active"
+    assert str(capsule_dir.parent) not in resp.text
+    assert (capsule_dir / rid / "capsule.yaml").exists() and _store_rows(store) == 1
+
+
+@pytest.mark.parametrize("code", _REFUSALS)
+def test_bulk_delete_refusals_keep_the_capsule(
+    client: TestClient, store: SQLiteMetadataStore, capsule_dir: Path, code: str
+) -> None:
+    rid = _seed(client, store, capsule_dir)
+    _protect(capsule_dir, rid, code)
+
+    body = client.post("/v0/capsules/bulk-delete", json={"run_ids": [rid]}).json()
+
+    assert body["results"] == [{"run_id": rid, "outcome": "held", "code": code}]
+    assert (capsule_dir / rid / "capsule.yaml").exists() and _store_rows(store) == 1
+
+
+def test_bulk_delete_finishes_a_killed_delete(
+    client: TestClient, store: SQLiteMetadataStore, capsule_dir: Path
+) -> None:
+    rid = _seed(client, store, capsule_dir)
+    tomb, marker = _kill_delete(capsule_dir, rid)
+
+    dry = client.post("/v0/capsules/bulk-delete", json={"run_ids": [rid], "dry_run": True})
+    assert dry.json()["summary"]["deleted"] == 1, dry.text
+    assert (tomb / "capsule.yaml").exists() and marker.exists()
+    assert not (capsule_dir / rid).exists() and _store_rows(store) == 1
+
+    body = client.post("/v0/capsules/bulk-delete", json={"run_ids": [rid]}).json()
+
+    assert body["summary"]["deleted"] == 1, body
+    assert not tomb.exists() and not marker.exists()
+    assert not (capsule_dir / rid).exists() and _store_rows(store) == 0
+
+
+@pytest.mark.parametrize("code", _REFUSALS)
+def test_a_refused_bulk_retry_of_a_killed_delete_changes_nothing(
+    client: TestClient, store: SQLiteMetadataStore, capsule_dir: Path, code: str
+) -> None:
+    rid = _seed(client, store, capsule_dir)
+    _protect(capsule_dir, rid, code)
+    tomb, marker = _kill_delete(capsule_dir, rid)
+
+    body = client.post("/v0/capsules/bulk-delete", json={"run_ids": [rid]}).json()
+
+    assert body["results"] == [{"run_id": rid, "outcome": "held", "code": code}]
+    assert (tomb / "capsule.yaml").exists() and marker.exists()
+    assert not (capsule_dir / rid).exists() and _store_rows(store) == 1
+
+
+def test_serve_delete_finishes_a_killed_delete(
+    tmp_path: Path, capsule_dir: Path, chain: Path
+) -> None:
+    _write_capsule(capsule_dir, "srv-k")
+    tomb, marker = _kill_delete(capsule_dir, "srv-k")
+    with _serve_client(tmp_path, capsule_dir) as tc:
+        r = tc.delete("/api/runs/srv-k", headers=AUTH_HEADERS)
+    assert r.status_code == 200, r.text
+    assert not tomb.exists() and not marker.exists()
+    assert not (capsule_dir / "srv-k").exists()
+
+
+@pytest.mark.parametrize("code", _REFUSALS)
+@pytest.mark.parametrize("killed", [False, True])
+def test_serve_delete_refusals_change_nothing(
+    tmp_path: Path, capsule_dir: Path, chain: Path, code: str, killed: bool
+) -> None:
+    _write_capsule(capsule_dir, "srv-r")
+    _protect(capsule_dir, "srv-r", code)
+    where = _kill_delete(capsule_dir, "srv-r")[0] if killed else capsule_dir / "srv-r"
+    with _serve_client(tmp_path, capsule_dir) as tc:
+        r = tc.delete("/api/runs/srv-r", headers=AUTH_HEADERS)
+    assert r.status_code == 409, r.text
+    assert code in r.text
+    assert (where / "capsule.yaml").exists()
+    assert (capsule_dir / "srv-r").exists() is not killed
+
+
+def test_serve_delete_force_skips_only_the_retention_window(
+    tmp_path: Path, capsule_dir: Path, chain: Path
+) -> None:
+    _write_capsule(capsule_dir, "srv-f")
+    _protect(capsule_dir, "srv-f", "retention_window_active")
+    with _serve_client(tmp_path, capsule_dir) as tc:
+        r = tc.delete("/api/runs/srv-f", params={"force": "true"}, headers=AUTH_HEADERS)
+    assert r.status_code == 200, r.text
+    assert not (capsule_dir / "srv-f").exists()

@@ -9,8 +9,6 @@ its runs-cache rows are removed in a recoverable order. Success is printed and
 
 from __future__ import annotations
 
-import logging
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -21,12 +19,10 @@ from rich.console import Console
 from rich.markup import escape
 
 from novafabric import _paths as _nf_paths
-from novafabric._capsule_fs import CapsuleEntryError
 from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
 from novafabric.storage._retention import RetentionPolicy, RetentionPolicyEngine
 
 console = Console()
-log = logging.getLogger(__name__)
 app = typer.Typer(help="Manage capsule retention, deletion, and lifecycle.")
 
 _ACTOR = "cli-user"
@@ -87,35 +83,10 @@ def _check_retention(
 
 
 def _computed_age_days(run_dir: Path) -> int | None:
-    """Whole days since the manifest's ``created_at``, or ``None`` when not measurable.
+    """:func:`novafabric.server.capsule_delete.computed_age_days`, imported lazily."""
+    from novafabric.server.capsule_delete import computed_age_days
 
-    Read the way the seal binds it (the signed payload when sealed), never
-    following a link and bounded. An absent, unreadable or undated manifest, or a
-    ``created_at`` in the future, gives ``None``: unknown, never a guess.
-    """
-    from novafabric._capsule_manifest import CapsuleManifestError, read_capsule_manifest
-
-    try:
-        manifest = read_capsule_manifest(run_dir, operation="nova capsule delete")
-    except (CapsuleManifestError, CapsuleEntryError, OSError) as exc:
-        log.warning("capsule delete: cannot read the manifest of %s: %s", run_dir, exc)
-        return None
-    if manifest is None:
-        return None
-    raw = manifest.data.get("created_at")
-    try:
-        if isinstance(raw, datetime):
-            created = raw
-        elif isinstance(raw, str):
-            created = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-        else:
-            return None
-    except ValueError:
-        return None
-    if created.tzinfo is None:
-        created = created.replace(tzinfo=timezone.utc)
-    elapsed = datetime.now(tz=timezone.utc) - created
-    return elapsed.days if elapsed.total_seconds() >= 0 else None
+    return computed_age_days(run_dir)
 
 
 @app.command("delete")
@@ -206,7 +177,7 @@ def capsule_delete(
             # check alone could be sidestepped by naming another registry. _check_retention
             # below still applies --registry's own window.
             try:
-                core.check_deletable(store, capsule_id)
+                core.check_deletable(store, capsule_id, retention_window=False)
             except core.DeleteBlockedError as exc:
                 what = "active legal hold(s)" if exc.code == "legal_hold_active" else exc.code
                 # The worm_state_unavailable message already names the file and the reason.
