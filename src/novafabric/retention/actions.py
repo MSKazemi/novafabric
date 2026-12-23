@@ -350,6 +350,10 @@ class SweepExecutor:
             # the sweep read and the one the seal binds.
             created = decision.item.created_at
             age = capsule_delete.computed_age_days(path) if policies else None
+            # An opted-in sealed capsule whose manifest cannot be read is age 0, as
+            # for the other delete paths: the date on disk is not signed.
+            if age is None and policies and self._include_sealed and is_sealed(path):
+                age = 0
             now = datetime.now(tz=timezone.utc)
             if age is not None:
                 created = max(created, now - timedelta(days=age))
@@ -419,6 +423,7 @@ class SweepExecutor:
             None,
             actor=self._principal,
             drop_rows=lambda: drop_derived_rows(decision.item.item_id, path),
+            reap=False,  # no index connection here: it could erase another capsule
         )
         if outcome.residue is not None:
             # Never "applied" while the bytes are still on disk.

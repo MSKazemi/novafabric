@@ -79,6 +79,7 @@ from novafabric.pii.envelope import (
     subject_hash_prefix,
     subject_ref,
     utf16_encoding,
+    utf16_tail,
 )
 
 logger = logging.getLogger(__name__)
@@ -505,7 +506,10 @@ class SubjectEnvelopeStage:
             changed = changed or new != body
             out.append(new + line[len(body):])
         if changed:
-            _rewrite(root, filename, "".join(out), file_mode, encoding=encoding)
+            _rewrite(
+                root, filename, "".join(out), file_mode, encoding=encoding,
+                tail=utf16_tail(data, text, encoding),
+            )
 
     def _withhold_oversize(
         self, root: Path, filename: str, errors: list[dict[str, Any]]
@@ -563,11 +567,12 @@ def _read(root: Path, rel: str, *, max_bytes: int | None = None) -> tuple[bytes,
 
 
 def _rewrite(
-    root: Path, rel: str, text: str, file_mode: int, *, encoding: str = "utf-8"
+    root: Path, rel: str, text: str, file_mode: int, *, encoding: str = "utf-8",
+    tail: bytes = b"",
 ) -> None:
     """Replace capsule file *rel* by a rename (never written through), keeping its mode."""
     replace_capsule_file(
-        root, rel, text.encode(encoding), operation=_FILE_OPERATION, file_mode=file_mode
+        root, rel, text.encode(encoding) + tail, operation=_FILE_OPERATION, file_mode=file_mode
     )
 
 

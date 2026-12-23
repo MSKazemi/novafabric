@@ -135,3 +135,19 @@ def test_small_utf16_text_is_protected_in_its_encoding(tmp_path: Path, encoding:
 
 def test_small_integer_arrays_stay_binary() -> None:
     assert decode_text(b"".join(i.to_bytes(2, "little") for i in range(1, 32)) * 4) is None
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le", "utf-16-be"])
+def test_utf16_text_with_a_stray_trailing_byte_is_still_protected(
+    tmp_path: Path, encoding: str
+) -> None:
+    capsule = _capsule(tmp_path)
+    target = capsule / "outputs" / "stdout.txt"
+    target.write_bytes(f"hello {SUBJECT}\n".encode(encoding) + b"\n")
+
+    _run(capsule)
+
+    rewritten = target.read_bytes()
+    assert rewritten.endswith(b"\n")  # the stray byte is kept
+    text = rewritten[:-1].decode(encoding)
+    assert SUBJECT not in text and "[REDACTED:" in text
