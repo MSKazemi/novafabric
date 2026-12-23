@@ -456,13 +456,15 @@ def list_labels(
 
     With *asset_type*, explicit labels whose current target is a version of
     another type are left out, as ``latest`` already only counts that type.
+    Each record says whether its target is still ``registered``: history is
+    append-only, so a pointer outlives ``nova unregister``.
     """
     conn = _open(db_path)
     try:
         records: list[dict[str, Any]] = []
         latest_row = _latest_version_row(conn, asset_name, asset_type)
         if latest_row is not None:
-            records.append(_latest_record(latest_row, asset_name))
+            records.append({**_latest_record(latest_row, asset_name), "registered": True})
         names = [
             r["label"]
             for r in conn.execute(
@@ -475,7 +477,12 @@ def list_labels(
             row = _current_pointer_row(conn, asset_name, name)
             assert row is not None  # DISTINCT guarantees at least one row
             if _pointer_matches_type(conn, row, asset_type):
-                records.append(_row_to_record(row))
+                target = _asset_version_row(
+                    conn, asset_name, row["target_version"], asset_type
+                )
+                records.append(
+                    {**_row_to_record(row), "registered": target is not None}
+                )
         return records
     finally:
         conn.close()

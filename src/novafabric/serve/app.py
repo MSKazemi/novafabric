@@ -3396,18 +3396,9 @@ def create_app(
             if not is_safe_path_segment(val):
                 raise HTTPException(status_code=400, detail=f"invalid {param}")
 
-        from novafabric.registry.service import AssetNotFoundError
+        from novafabric.registry.service import AssetNotFoundError, latest_selector_note
         from novafabric.registry.service import get_asset as _get_asset
-
-        def _flatten_spec(d: dict[str, Any], prefix: str = "") -> dict[str, Any]:
-            result: dict[str, Any] = {}
-            for k, v in d.items():
-                key = f"{prefix}.{k}" if prefix else k
-                if isinstance(v, dict):
-                    result.update(_flatten_spec(v, key))
-                else:
-                    result[key] = v
-            return result
+        from novafabric.registry.spec_diff import spec_field_diff
 
         try:
             asset_from = _get_asset(name, from_version, db_path=db_path)
@@ -3419,34 +3410,27 @@ def create_app(
         except AssetNotFoundError as e:
             raise HTTPException(status_code=404, detail=str(e))
 
-        spec_from = _flatten_spec(_json.loads(asset_from.get("spec_json", "{}")))
-        spec_to = _flatten_spec(_json.loads(asset_to.get("spec_json", "{}")))
-
-        all_keys = sorted(set(spec_from) | set(spec_to))
-        changed: list[dict[str, Any]] = []
-        added: list[dict[str, Any]] = []
-        removed: list[dict[str, Any]] = []
-
-        for k in all_keys:
-            in_from = k in spec_from
-            in_to = k in spec_to
-            if in_from and in_to:
-                if spec_from[k] != spec_to[k]:
-                    changed.append({"key": k, "from": spec_from[k], "to": spec_to[k]})
-            elif in_to:
-                added.append({"key": k, "value": spec_to[k]})
-            else:
-                removed.append({"key": k, "value": spec_from[k]})
-
-        return {
+        added, removed, changed = spec_field_diff(
+            _json.loads(asset_from.get("spec_json") or "{}"),
+            _json.loads(asset_to.get("spec_json") or "{}"),
+        )
+        result: dict[str, Any] = {
             "name": name,
             "from_version": from_version,
             "to_version": to_version,
-            "changed": changed,
-            "added": added,
-            "removed": removed,
-            "identical": len(changed) == 0 and len(added) == 0 and len(removed) == 0,
+            "changed": [{"key": k, **v} for k, v in changed.items()],
+            "added": [{"key": k, "value": v} for k, v in added.items()],
+            "removed": [{"key": k, "value": v} for k, v in removed.items()],
+            "identical": not (added or removed or changed),
         }
+        notes = [
+            note
+            for version, asset in ((from_version, asset_from), (to_version, asset_to))
+            if (note := latest_selector_note(name, version, asset["version"], db_path=db_path))
+        ]
+        if notes:
+            result["latest_notes"] = notes
+        return result
 
     @app.get("/api/assets/{asset_id}/eval-history", dependencies=[Depends(verify_token)])
     async def eval_history_endpoint(
@@ -3538,7 +3522,7 @@ def create_app(
 
     @app.get("/api/assets/{name}/{version}", dependencies=[Depends(verify_token)])
     async def get_asset_endpoint(name: str, version: str) -> dict[str, Any]:
-        from novafabric.registry.service import AssetNotFoundError
+        from novafabric.registry.service import AssetNotFoundError, latest_selector_note
         from novafabric.registry.service import get_asset as _get_asset
         from novafabric.registry.store import get_connection
 
@@ -3566,6 +3550,9 @@ def create_app(
             ]
         finally:
             conn.close()
+        note = latest_selector_note(name, version, asset["version"], db_path=db_path)
+        if note:
+            asset["latest_note"] = note
         return asset
 
     # ---------- Evidence list / detail (GET — read-only) ----------

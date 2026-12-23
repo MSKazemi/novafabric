@@ -558,6 +558,36 @@ def get_asset(
         conn.close()
 
 
+def latest_selector_note(
+    name: str,
+    version: str | None,
+    resolved_version: str,
+    db_path: Path | None = None,
+) -> str | None:
+    """What to tell a caller whose ``latest`` is not the ``latest`` label's version.
+
+    :func:`get_asset` takes ``latest`` (or no version) as the newest
+    registration; the label is the highest version. They differ after a hotfix
+    of an older line. ``None`` when *version* is exact or the two agree.
+    """
+    if version and version != "latest":
+        return None
+    # Lazy import: most callers of this module never touch labels.
+    from novafabric.registry.labels import LabelError, get_label  # noqa: PLC0415
+
+    try:
+        labelled = get_label(name, "latest", db_path=db_path)["target_version"]
+    except (LabelError, ValueError):
+        return None
+    if labelled == resolved_version:
+        return None
+    return (
+        f"'{name}@latest' here is the newest registration, {resolved_version}; "
+        f"the 'latest' label is {labelled}, the highest version. "
+        "Name a version to be exact."
+    )
+
+
 def eval_verdict_sha256(asset_id: str, db_path: Path | None = None) -> str | None:
     """Hex sha256 of the asset's recorded eval results — the evidence the promote gate reads.
 

@@ -114,6 +114,8 @@ def _short_hash(content_hash: Optional[str]) -> str:
 def _pointer_line(record: dict[str, Any]) -> str:
     """One label pointer as Rich markup; stored values are escaped."""
     suffix = "  (auto)" if record.get("auto") else ""
+    if record.get("registered") is False:
+        suffix += "  (unregistered: does not resolve)"
     return (
         f"{escape(str(record['label']))} → {escape(str(record['target_version']))}  "
         f"({escape(_short_hash(record['content_hash']))}){suffix}"
@@ -270,7 +272,8 @@ def label_list_cmd(
     for r in records:
         table.add_row(
             escape(str(r["label"])) + (" (auto)" if r.get("auto") else ""),
-            escape(str(r["target_version"])),
+            escape(str(r["target_version"]))
+            + ("" if r["registered"] else " (unregistered)"),
             escape(_short_hash(r["content_hash"])),
             escape(str(r["moved_at"])[:19]),
             escape(str(r["moved_by"])),

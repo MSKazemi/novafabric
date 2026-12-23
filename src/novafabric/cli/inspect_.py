@@ -7,7 +7,11 @@ from rich.console import Console
 from rich.panel import Panel
 
 from novafabric.cli._markup import safe
-from novafabric.registry.service import AssetNotFoundError, get_asset
+from novafabric.registry.service import (
+    AssetNotFoundError,
+    get_asset,
+    latest_selector_note,
+)
 
 console = Console()
 
@@ -37,6 +41,10 @@ def inspect_cmd(
     except AssetNotFoundError as exc:
         console.print(f"[red]{safe(exc)}[/red]")
         raise typer.Exit(code=1)
+
+    note = latest_selector_note(name, version, asset["version"])
+    if note:
+        typer.echo(note, err=True)
 
     spec_data = json.loads(asset.get("spec_json", "{}"))
     lines = []
