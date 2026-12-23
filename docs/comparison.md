@@ -74,10 +74,13 @@ Use something else if:
   URL registry ([support matrix](architecture/replay-modes.md#support-matrix)). A strict
   replay refuses, before anything runs, a capsule holding a recorded model call it cannot
   serve; under `--permissive` such a call runs live and is counted in `model_calls_live`
-  when it goes through `httpx`, `requests` or `urllib3`. A call the capture never recorded
-  (a raw socket, or a model server on a host the URL registry does not list) in the replayed
-  Python process or a Python child is seen only as a network connection: past loopback it
-  fails a strict replay (`unserved_network`), to loopback it is only counted. Only IPv4/IPv6
+  when it goes through `httpx`, `requests` or `urllib3`. A model request the capture never
+  recorded is refused before it is sent when it goes through `httpx`, `aiohttp`, `requests`
+  or `urllib3` to a known model-API path on any host (experimental). Others
+  (a raw socket, `urllib.request`, another path on a host with no recorded call:
+  [what is not detected](architecture/replay-modes.md#the-mocked-replay-contract-adr-0300-adr-0304))
+  in the replayed Python process or a Python child are seen only as a network connection: past
+  loopback it fails a strict replay (`unserved_network`), to loopback it is only counted. Only IPv4/IPv6
   `connect` calls on Python sockets are seen: a connection native code opens itself
   (`grpcio`; `httpx.AsyncClient` on a `uvloop` event loop), a Unix socket (named as a gap, coverage `partial`) or a DNS lookup is not counted and can leave the verdict `faithful`; a datagram sent with `sendto` is counted. `--hermetic`
   (experimental, Linux) runs the replay without network access. A non-Python child process is not observed: the replay

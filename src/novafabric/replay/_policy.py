@@ -44,6 +44,17 @@ TOOL_POLICY_ENV = "NOVAFABRIC_REPLAY_TOOL_POLICY_PATH"
 #: tool dispatcher is missing, so a failed install stops the process.
 INSTALL_REQUIRED_ENV = "NOVAFABRIC_REPLAY_INSTALL_REQUIRED"
 
+#: Set for a replay that sends no model request it has no answer for although its
+#: divergence policy is ``warn`` (an intervention without ``--permissive``).
+LIVE_MODEL_CALLS_ENV = "NOVAFABRIC_REPLAY_LIVE_MODEL_CALLS"
+LIVE_MODEL_CALLS_REFUSE = "refuse"
+
+#: Set to ``1`` for a replay whose sandbox lets no send out (``--hermetic`` on the
+#: Landlock backend): a model call ``--permissive`` lets through is then blocked, not
+#: live. Never set for bubblewrap, where a server inside the sandbox or a Unix socket
+#: on a visible path can still answer.
+SENDS_BLOCKED_ENV = "NOVAFABRIC_REPLAY_SENDS_BLOCKED"
+
 #: What a dispatcher does with one intercepted call.
 ToolAction = Literal["serve", "live", "refuse"]
 

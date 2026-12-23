@@ -15,7 +15,7 @@ import httpx
 import pytest
 
 from novafabric.capture.hooks._url_registry import load_url_registry
-from novafabric.replay._client_transport import handled_upstream
+from novafabric.replay._client_transport import COUNTED_LIVE, handled_upstream
 from novafabric.replay._contract import ReplayEventLog, read_events
 from novafabric.replay._dispatcher import MockModelDispatcher
 from novafabric.replay._servability import NOT_SERVABLE, classify
@@ -96,7 +96,7 @@ def test_a_request_a_dedicated_queue_claims_is_left_to_that_queue(tmp_path: Path
     assert dispatcher.transport_target(request) == "ollama.chat"
     assert _live(log) == []
     embed = httpx.Request("POST", f"{OLLAMA}/api/embed", json={"model": "m"})
-    assert dispatcher.transport_target(embed) is None  # no queue: passed through, counted
+    assert dispatcher.transport_target(embed) == COUNTED_LIVE  # no queue: passed through
     assert len(_live(log)) == 1
 
 

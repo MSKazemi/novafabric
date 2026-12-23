@@ -207,6 +207,7 @@ export function provenanceLabel(call: ReplayCallProvenance): ProvenanceLabel {
 /** Counters of what the replay did not serve or could not observe, in reading order. */
 export const NOT_SERVED_COUNTERS: ReadonlyArray<{ key: string; label: string }> = [
   { key: 'model_calls_live', label: 'model calls ran live' },
+  { key: 'model_calls_blocked', label: 'model calls blocked by --hermetic' },
   { key: 'tool_calls_live', label: 'intercepted tool calls ran live' },
   { key: 'tool_calls_refused', label: 'tool calls refused' },
   { key: 'model_calls_unmatched', label: 'model calls with no recorded answer' },

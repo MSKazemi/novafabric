@@ -1302,8 +1302,12 @@ unsupported surface (`parse`, legacy completions, `with_raw_response`), an MCP o
 `record.tool` call with no recorded result (the live tool is not run), a
 `record.tool` call whose record cannot be served (`tool_result_not_servable`), or a
 recorded response that is never requested makes the replay `failure` with a
-`divergence_reason`. `--permissive` keeps the older warn-and-continue behaviour and
-only reports — except that an unmatched MCP or `record.tool` call runs live only if
+`divergence_reason`. A model request with no recorded answer is not sent, also when
+it goes around the SDK to a model-API path such as `/v1/chat/completions` on any
+host (experimental;
+[which requests, and what is not detected](architecture/replay-modes.md#the-mocked-replay-contract-adr-0300-adr-0304)).
+`--permissive` keeps the older warn-and-continue behaviour: it sends such a request,
+prints it and only reports — except that an unmatched MCP or `record.tool` call runs live only if
 a safety-ladder flag permits its `mutation_class` (the decorator's declared class;
 every MCP call counts as `unknown`, so it needs `--allow-unknown-mutation`).
 *Changed in v0.105.0 (ADR-0306):* `--permissive` alone used to run every unmatched

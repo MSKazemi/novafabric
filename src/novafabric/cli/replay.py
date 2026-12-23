@@ -23,6 +23,7 @@ from novafabric.replay._intervention import InterventionError
 from novafabric.replay._request_compare import TIME_ONLY_NOTE
 from novafabric.replay._result import masked_for_display
 from novafabric.replay._servability import describe_by_system, served_surface_help_items
+from novafabric.replay._unrecorded_model_call import UNRECORDED_MODEL_CALL
 from novafabric.replay.environment_gate import (
     EXIT_ENVIRONMENT_MISMATCH,
     ReplayEnvironmentMismatchError,
@@ -151,9 +152,10 @@ def replay_cmd(
         typer.Option(
             "--permissive",
             help=(
-                "mocked mode only (ADR-0300): do NOT fail on divergence. A model "
+                "mocked mode (ADR-0300): do NOT fail on divergence. A model "
                 "call with no recorded response gets an empty reply, unsupported "
-                "model surfaces run LIVE, an unmatched intercepted tool call runs "
+                "model surfaces and unanswered model requests run LIVE (printed and "
+                "counted), an unmatched intercepted tool call runs "
                 "live only if an --allow-* flag permits its mutation class (MCP: "
                 "--allow-unknown-mutation; record.tool, Google ADK, OpenAI Agents "
                 "and LangChain tools: their declared class, LangChain and Agents "
@@ -260,7 +262,9 @@ def replay_cmd(
                      Fail-closed: an extra, unmatched or unsupported call, an
                      unconsumed recording, or a changed model request
                      (--allow-request-changes to only report that one) fails
-                     the replay (--permissive to only report). replay.yaml
+                     the replay (--permissive to only report). A model request
+                     with no recorded answer (a call to a model-API path, or to a
+                     recorded model host) is refused before it is sent. replay.yaml
                      tool_overrides are enforced on every tool surface:
                      `allow: false` is never run live, `allow: true`
                      re-executes only with the --allow-* flag for its class
@@ -276,7 +280,9 @@ def replay_cmd(
       intervention — experimental: substitute one captured event per an
                      InterventionSpec, re-execute downstream under mocked
                      semantics, emit a diffable counterfactual capsule (a
-                     substituted tool result is not delivered: tools run live)
+                     substituted tool result is not delivered: tools run live).
+                     A model request with no recorded answer is refused and the
+                     replay fails; --permissive sends it
 
     Capsules written by a framework adapter or novafabric.sdk.agent
     (capture_mode: sdk-decorator) or imported from OpenTelemetry spans record
@@ -438,8 +444,8 @@ def replay_cmd(
             "[red]--intervention-file only applies to --mode intervention[/red]"
         )
         raise typer.Exit(code=1)
-    if permissive and mode is not ReplayMode.mocked:
-        console.print("[red]--permissive only applies to --mode mocked[/red]")
+    if permissive and mode not in (ReplayMode.mocked, ReplayMode.intervention):
+        console.print("[red]--permissive only applies to --mode mocked or intervention[/red]")
         raise typer.Exit(code=1)
     if allow_request_changes and mode is not ReplayMode.mocked:
         console.print("[red]--allow-request-changes only applies to --mode mocked[/red]")
@@ -610,7 +616,9 @@ def replay_cmd(
                 f"{echo.get('not_checked', 0)} not checked",
                 markup=False,
             )
-        _print_network(contract)
+        _print_network(
+            contract, blocked=(result.hermetic or {}).get("mechanism") == "landlock"
+        )
         if result.hermetic is not None:
             _print_hermetic(result.hermetic)
     if result.error and (
@@ -625,6 +633,20 @@ def replay_cmd(
     if result.divergence_reason:
         colour = "red" if result.status == "failure" else "yellow"
         console.print(f"  [{colour}]divergence: {escape(result.divergence_reason)}[/{colour}]")
+    if permissive and result.mode == "mocked":
+        contract = result.replay_contract or {}
+        _print_model_calls(
+            int(contract.get("model_calls_live") or 0), 0,
+            [str(d.get("message", "")) for d in contract.get("divergences") or []
+             if d.get("kind") == UNRECORDED_MODEL_CALL],
+            blocked=int(contract.get("model_calls_blocked") or 0),
+        )
+    if result.mode == "intervention" and result.intervention is not None:
+        _print_model_calls(
+            int(result.intervention.get("model_calls_live") or 0),
+            int(result.intervention.get("model_calls_refused") or 0),
+            [str(m) for m in result.intervention.get("model_call_messages") or []],
+        )
 
     if result.env_warnings:
         for w in result.env_warnings:
@@ -720,10 +742,36 @@ def _plural(n: int, word: str, plural: str | None = None) -> str:
     return f"{n} {word if n == 1 else (plural or word + 's')}"
 
 
-def _print_network(contract: dict[str, Any]) -> None:
+def _print_model_calls(
+    live: int, refused: int, messages: list[str], *, blocked: int = 0
+) -> None:
+    """Model calls the capsule holds no answer for: sent (``--permissive``), let through
+    but blocked by the sandbox, or refused."""
+    if live:
+        console.print(
+            f"  ✗ sent live (--permissive): {_plural(live, 'model call')}",
+            style="yellow", markup=False, highlight=False,
+        )
+    if blocked:
+        console.print(
+            f"  ✗ blocked by --hermetic (--permissive): {_plural(blocked, 'model call')}",
+            style="yellow", markup=False, highlight=False,
+        )
+    if refused:
+        console.print(
+            f"  ✗ refused, not sent: {_plural(refused, 'model call')} with no recorded "
+            "answer (--permissive lets the workload go on)",
+            style="red", markup=False, highlight=False,
+        )
+    for message in list(dict.fromkeys(messages))[:5]:
+        console.print(f"    {message}", markup=False, highlight=False)
+
+
+def _print_network(contract: dict[str, Any], *, blocked: bool = False) -> None:
     """The network line and, when children were started, what was observed of them.
 
-    ADR-0304: observed, never blocked. ADR-0319: the count covers the
+    ADR-0304: observed, never blocked by the observer (*blocked*: the Landlock sandbox
+    lets no connection out, and the line says so). ADR-0319: the count covers the
     processes that reported in; a child that did not is named as unobserved and the
     count is then a lower bound -- never a bare "0". Only ``socket.socket.connect`` /
     ``connect_ex`` on IPv4/IPv6 is counted, so the line says so; a contract with
@@ -748,7 +796,9 @@ def _print_network(contract: dict[str, Any]) -> None:
             + (f" and {_plural(observed, 'observed child process', 'observed child processes')}"
                if observed else "")
             + (f" ({where})" if where else "")
-            + " — observed, not blocked; counted: IPv4/IPv6 connect() on Python sockets "
+            + (" — observed, and blocked by --hermetic" if blocked
+               else " — observed, not blocked")
+            + "; counted: IPv4/IPv6 connect() on Python sockets "
             "and datagrams sent with sendto/sendmsg (also on a direct _socket), not native "
             "code (grpcio, uvloop), Unix sockets or DNS lookups"
         )
