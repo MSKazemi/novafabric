@@ -4,6 +4,8 @@ import { api, type CaptureLevelInfo, type PolicyInput, type PolicyDecision } fro
 import { SuggestInput } from '../../ui/SuggestInput';
 import CopyButton from '../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
+import ActionGateNote, { useActionAvailability } from '../../ui/ActionGateNote';
+import { FEATURE_CAPABILITY } from '../../../lib/featureGate';
 
 // DB-CAP-1 — Capture-level policy panel (v0.18.0, cap-004)
 function CaptureLevelPanel() {
@@ -21,6 +23,8 @@ function CaptureLevelPanel() {
       .then((r) => { setData(r); setSelected(r.current_level); })
       .catch((e) => setErr((e as Error).message));
   }, []);
+
+  const gate = useActionAvailability(FEATURE_CAPABILITY.captureLevelSet);
 
   const submit = useCallback(async () => {
     if (!selected || selected === data?.current_level) return;
@@ -102,16 +106,17 @@ function CaptureLevelPanel() {
 
           <button
             onClick={submit}
-            disabled={submitting || selected === data.current_level}
+            disabled={submitting || selected === data.current_level || !gate.enabled}
             className={clsx(
               'text-xs font-mono px-4 py-1.5 rounded border transition-colors',
-              submitting || selected === data.current_level
+              submitting || selected === data.current_level || !gate.enabled
                 ? 'border-[var(--color-border)] text-[var(--color-text-faint)] cursor-not-allowed'
                 : 'border-[var(--color-accent)] text-[var(--color-accent)] hover:bg-[var(--color-accent)] hover:text-[var(--color-accent-fg)]',
             )}
           >
             {submitting ? 'validating…' : 'Set'}
           </button>
+          <ActionGateNote availability={gate} />
 
           {result && result.level === selected && (
             <div className="rounded border border-[color-mix(in_oklab,var(--color-status-pending)_35%,transparent)] bg-[color-mix(in_oklab,var(--color-status-pending)_8%,transparent)] px-3 py-2 space-y-2">
@@ -181,6 +186,8 @@ export default function PolicyTab() {
   const [error, setError] = useState<string | null>(null);
   const [explainMode, setExplainMode] = useState(false);
   const [showTrace, setShowTrace] = useState(false);
+
+  const checkGate = useActionAvailability(FEATURE_CAPABILITY.policyCheck);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -372,7 +379,7 @@ export default function PolicyTab() {
         <div className="flex items-center gap-3">
           <button
             type="submit"
-            disabled={submitting}
+            disabled={submitting || !checkGate.enabled}
             className={clsx(
               'text-xs font-mono px-4 py-1.5 rounded border',
               submitting
@@ -392,6 +399,7 @@ export default function PolicyTab() {
             <span className="text-[10px] font-mono text-[var(--color-text-faint)] uppercase tracking-wider">explain</span>
           </label>
         </div>
+        <ActionGateNote availability={checkGate} />
       </form>
 
       {/* Error */}
@@ -496,6 +504,8 @@ function PolicyTestPanel() {
   const [result, setResult] = useState<{ ok: boolean; exit_code?: number; output: string; bundle_path?: string; backend?: string; reason?: string } | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
+  const gate = useActionAvailability(FEATURE_CAPABILITY.policyTest);
+
   const run = useCallback(async () => {
     setLoading(true);
     setErr(null);
@@ -531,12 +541,13 @@ function PolicyTestPanel() {
         />
         <button
           onClick={run}
-          disabled={loading}
+          disabled={loading || !gate.enabled}
           className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 transition-colors"
         >
           {loading ? '…' : 'Run tests'}
         </button>
       </div>
+      <ActionGateNote availability={gate} />
       {err && <p className="text-xs text-[var(--color-status-failure)] font-mono">{err}</p>}
       {result && (
         <div className="space-y-1.5">
@@ -770,6 +781,7 @@ function PolicyInventoryPanel() {
 }
 
 function PolicySignPanel() {
+  const signGate = useActionAvailability(FEATURE_CAPABILITY.policySign);
   const [keyPath, setKeyPath] = useState('');
   const [certPath, setCertPath] = useState('');
   const [proposers, setProposers] = useState('');
@@ -879,7 +891,7 @@ function PolicySignPanel() {
       </div>
       <button
         onClick={sign}
-        disabled={submitting}
+        disabled={submitting || !signGate.enabled}
         className={clsx(
           'text-xs font-mono px-4 py-1.5 rounded border transition-colors',
           submitting
@@ -889,6 +901,7 @@ function PolicySignPanel() {
       >
         {submitting ? 'signing…' : 'Sign & Store'}
       </button>
+      <ActionGateNote availability={signGate} />
       {err && <p className="text-xs text-[var(--color-status-failure)] font-mono">{err}</p>}
       {result && (
         <div className="rounded border border-[color-mix(in_oklab,var(--color-status-success)_35%,transparent)] bg-[color-mix(in_oklab,var(--color-status-success)_8%,transparent)] px-3 py-2 space-y-1">

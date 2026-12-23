@@ -91,6 +91,12 @@ export const CAPABILITY_SINCE: Readonly<Record<string, string>> = {
   trust_surfaces: '1.0',
   replay_workspace: '1.0',
   backup_status: '1.0',
+  admin_tokens: '1.9',
+  seal_bypass: '1.9',
+  erasure: '1.9',
+  registry_write: '1.9',
+  policy_actions: '1.9',
+  cost_analysis: '1.9',
 };
 
 /** Whether contract `a` is older than contract `b` (both `MAJOR.MINOR`). */
@@ -401,6 +407,36 @@ export const FEATURE_CAPABILITY = {
     feature: 'Deleting a capsule',
     cli: 'nova capsule delete CAPSULE_ID --registry REGISTRY',
   },
+  // Mutating actions with their own capability name (contract 1.9). A CLI
+  // equivalent is named only where one does the same job: serve session tokens
+  // and the erasure request queue have none.
+  issueToken: { capability: 'admin_tokens', feature: 'Issuing a token' },
+  sealBypass: {
+    capability: 'seal_bypass',
+    feature: 'Creating a SoD bypass',
+    cli: 'nova seal bypass CAPSULE_ID --reason REASON --key KEY_PEM --cert CERT_PEM',
+  },
+  erasureRequest: { capability: 'erasure', feature: 'Requesting erasure' },
+  piiErase: { capability: 'erasure', feature: 'Erasing a data key', cli: 'nova pii erase SUBJECT_ID' },
+  assetRegister: { capability: 'registry_write', feature: 'Registering an asset', cli: 'nova register SPEC_FILE' },
+  assetPromote: {
+    capability: 'registry_write',
+    feature: 'Promoting an asset',
+    cli: 'nova promote direct ASSET_REF --to STATUS',
+  },
+  captureLevelSet: {
+    capability: 'policy_actions',
+    feature: 'Choosing a capture level',
+    cli: 'nova policy capture-level set --level LEVEL',
+  },
+  policyCheck: { capability: 'policy_actions', feature: 'Checking a policy' },
+  policyTest: { capability: 'policy_actions', feature: 'Running policy tests', cli: 'nova policy test' },
+  policySign: {
+    capability: 'policy_actions',
+    feature: 'Signing a policy',
+    cli: 'nova policy sign --key KEY_PEM --cert CERT_PEM',
+  },
+  costAnalysis: { capability: 'cost_analysis', feature: 'Cost analysis' },
   // Read panels with their own route capability (serve/routers/version_contract.py).
   // No CLI equivalent is named where none produces the same view.
   forensicsTimeline: { capability: 'forensics_timeline', feature: 'Forensics timeline' },

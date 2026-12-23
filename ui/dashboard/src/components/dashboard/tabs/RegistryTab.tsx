@@ -30,6 +30,8 @@ import CompareVersionsDialog from './registry/CompareVersionsDialog';
 import ApprovalsDialog from './registry/ApprovalsDialog';
 import SuggestionDraftDialog from './registry/SuggestionDraftDialog';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
+import ActionGateNote, { useActionAvailability } from '../../ui/ActionGateNote';
+import { FEATURE_CAPABILITY } from '../../../lib/featureGate';
 
 /** A stored `score_json` value: a number, or an object with a numeric `score`. */
 function parseScore(raw: unknown): number | null {
@@ -98,6 +100,7 @@ export default function RegistryTab({
   const [suggestions, setSuggestions] = useState<RegistrationSuggestion[] | null>(null);
   const [suggestionDraftOpen, setSuggestionDraftOpen] = useState<RegistrationSuggestion | null>(null);
   const [suggestionRegisterBusy, setSuggestionRegisterBusy] = useState(false);
+  const registerGate = useActionAvailability(FEATURE_CAPABILITY.assetRegister);
   // Quick-pick suggestions shown inside the Register dialog
   const [registerSuggestions, setRegisterSuggestions] = useState<RegistrationSuggestion[]>([]);
 
@@ -209,7 +212,8 @@ export default function RegistryTab({
         <div className="flex items-center gap-2">
           <button
             onClick={() => actions.setRegisterOpen(true)}
-            className="px-3 py-1.5 rounded-md text-xs font-medium border border-[var(--color-border)] hover:border-[var(--color-border-strong)] bg-[var(--color-bg-raised)] hover:bg-[var(--color-bg)] text-[var(--color-text)]"
+            disabled={!registerGate.enabled}
+            className="px-3 py-1.5 rounded-md text-xs font-medium border border-[var(--color-border)] hover:border-[var(--color-border-strong)] bg-[var(--color-bg-raised)] hover:bg-[var(--color-bg)] text-[var(--color-text)] disabled:opacity-40 disabled:cursor-not-allowed"
           >
             + Register asset
           </button>
@@ -223,6 +227,7 @@ export default function RegistryTab({
           )}
         </div>
       </div>
+      <ActionGateNote availability={registerGate} />
       <div className="flex items-center gap-2">
         <input
           aria-label="Search assets by name, type or version"

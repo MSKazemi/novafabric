@@ -1392,6 +1392,22 @@ this server". Each message includes the CLI equivalent to run on the server host
 reported as a failure in the server's own words. The forensics timeline, replay workspace, query panel
 and secret scan report a refusal the same way.
 
+**Other actions that change something** *(experimental)*. From API contract `1.9` the server names
+these too. A server that leaves a name out gets the control disabled, with the reason. A server on an
+older contract is not judged: the control stays enabled and the server answers.
+
+| Control | Capability | CLI equivalent |
+|---|---|---|
+| Admin tab: **issue token** | `admin_tokens` | — |
+| Seal tab: **Create SoD bypass** | `seal_bypass` | `nova seal bypass CAPSULE_ID --reason REASON --key KEY_PEM --cert CERT_PEM` |
+| Compliance tab: GDPR **Erase now**, **Erase DEK** | `erasure` | **Erase DEK**: `nova pii erase SUBJECT_ID`; **Erase now**: — |
+| Registry tab: **Register**, **promote** | `registry_write` | `nova register SPEC_FILE`, `nova promote direct ASSET_REF --to STATUS` |
+| Policy tab: capture level **Set**, **run policy check**, **Run tests**, **Sign & Store** | `policy_actions` | `nova policy capture-level set --level LEVEL`, `nova policy test`, `nova policy sign --key KEY_PEM --cert CERT_PEM`; the check has none |
+| Cost analysis **Compute** | `cost_analysis` | `nova cost attribute DOCUMENT` (or `fairness`, `usage-breakdown`) |
+
+As with every gate here, this is about what the server mounts, not what the connected token may do:
+the server authorizes each request.
+
 **Stale** *(experimental)*. After a readable answer, the dashboard reads `/api/version` again when
 the page is shown again or the browser comes back online, at most once every 30 seconds and never on
 a timer. A readable re-read replaces the answer. A failed one keeps it and marks it **stale**: the
