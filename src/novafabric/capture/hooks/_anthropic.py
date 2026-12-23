@@ -109,6 +109,11 @@ class _MarkedManager:
         self._nf_inner = inner
         self._nf_surface = surface
 
+    @property  # type: ignore[misc]
+    def __class__(self) -> type:
+        # ``isinstance(manager, MessageStreamManager)`` answers as without capture.
+        return type(self._nf_inner)
+
     def __enter__(self) -> Any:
         with unserved_sdk_call(self._nf_surface):
             return self._nf_inner.__enter__()
@@ -495,6 +500,11 @@ class _RecordingManager:
         self._nf_inner = inner
         self._nf_hook = hook
         self._nf_kwargs = kwargs
+
+    @property  # type: ignore[misc]
+    def __class__(self) -> type:
+        # ``isinstance(manager, MessageStreamManager)`` answers as without capture.
+        return type(self._nf_inner)
 
     @tracked(MODEL_CALLS)
     def __enter__(self) -> Any:
