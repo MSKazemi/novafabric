@@ -300,7 +300,12 @@ def _reindex_capsule(
     the store is the source of truth, indexes are derived.
     """
     from novafabric.lineage._importer import index_capsule_lineage  # noqa: PLC0415
-    from novafabric.registry.runs_cache import rival_holder, upsert_run  # noqa: PLC0415
+    from novafabric.lineage._store import remove_run_lineage  # noqa: PLC0415
+    from novafabric.registry.runs_cache import (  # noqa: PLC0415
+        drop_if_capsule_gone,
+        rival_holder,
+        upsert_run,
+    )
     from novafabric.serve.capsule_loader import load_capsule_manifest  # noqa: PLC0415
 
     capsule_id = capsule_dir.name
@@ -339,14 +344,25 @@ def _reindex_capsule(
             )
             return
         upsert_run(conn, summary)
+        gone = drop_if_capsule_gone(conn, str(summary["run_id"]), capsule_dir)
         # Commit per capsule: holding a write transaction open across the
         # next capsule's lineage indexing (a separate connection on the same
         # SQLite file) deadlocks WAL's single-writer lock for its 5 s busy
         # timeout. Per-capsule commits keep the two writers interleaved.
         conn.commit()
-        reindex_info.runs_cache_rows += 1
+        if not gone:
+            reindex_info.runs_cache_rows += 1
     except Exception as exc:  # noqa: BLE001 — indexes are derived, never fatal
         reindex_info.errors.append(f"runs_cache {capsule_id}: {exc}")
+    finally:
+        # A delete moves the capsule away before it removes the rows, so lineage
+        # written from it meanwhile is removed again. Checked after that commit.
+        if not capsule_dir.is_dir():
+            try:
+                remove_run_lineage(conn, capsule_id)
+                conn.commit()
+            except sqlite3.Error as exc:
+                reindex_info.errors.append(f"lineage cleanup {capsule_id}: {exc}")
 
 
 def _resolve_source(
