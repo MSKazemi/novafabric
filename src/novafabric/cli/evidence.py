@@ -435,22 +435,22 @@ def _anchor_attestation(
     from datetime import datetime, timezone
 
     from novafabric.trust.ledger import anchor_capsule
+    from novafabric.trust.ledger._anchor import (
+        append_attestation_line,
+        manifest_run_id,
+        require_not_rotated_away,
+        sign_attestation_line,
+    )
 
     record = {
         "kind": "reperformance-attestation",
-        "run_id": capsule_dir.resolve().name,
+        "run_id": manifest_run_id(capsule_dir) or capsule_dir.resolve().name,
         "attestation_file": attestation_path.name,
         "attestation_sha256": hashlib.sha256(
             attestation_path.read_bytes()
         ).hexdigest(),
         "recorded_at": datetime.now(timezone.utc).isoformat(),
     }
-    from novafabric.trust.ledger._anchor import (
-        append_attestation_line,
-        require_not_rotated_away,
-        sign_attestation_line,
-    )
-
     def _line(data: bytes) -> dict[str, Any]:
         # The key may have been rotated away while the replay ran.
         require_not_rotated_away(data, signer.public_pem)

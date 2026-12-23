@@ -26,8 +26,9 @@ def _signer(tmp_path: Path, name: str) -> LocalSigner:
 
 
 def _capsule(tmp_path: Path) -> Path:
-    capsule = tmp_path / "cap"  # run_id is the directory name when no capsule.yaml exists
+    capsule = tmp_path / "cap"
     capsule.mkdir()
+    (capsule / "capsule.yaml").write_text("run_id: cap\n")
     return capsule
 
 
@@ -530,4 +531,63 @@ def test_the_current_keyid_does_not_depend_on_how_the_root_file_is_written(
     history = anchor.verify_attestation_lines(capsule, spelled)
 
     assert history.current_keyid == key.keyid
+
+
+# ── lines are bound to the manifest run_id ───────────────────────────────────
+
+
+def _renamed(tmp_path: Path) -> Path:
+    """A capsule whose directory no longer carries its run_id (``cap``)."""
+    renamed = tmp_path / "renamed"
+    _capsule(tmp_path).rename(renamed)
+    return renamed
+
+
+def test_a_line_written_by_a_released_version_in_a_renamed_directory_verifies(
+    tmp_path: Path,
+) -> None:
+    # Released versions signed the directory name; such a line must keep verifying.
+    key = _signer(tmp_path, "key")
+    capsule = _renamed(tmp_path)
+    _write(capsule, anchor.sign_attestation_line({"run_id": "renamed"}, key), _line(key))
+
+    anchor.verify_attestation_lines(capsule, key.public_pem)
+
+
+@pytest.mark.parametrize("which", ["the-rotation", "a-line-after-it"])
+def test_from_a_rotation_on_the_directory_name_is_not_enough(
+    which: str, tmp_path: Path
+) -> None:
+    old, new = _signer(tmp_path, "old"), _signer(tmp_path, "new")
+    capsule = _renamed(tmp_path)
+    if which == "the-rotation":
+        rotation = anchor.sign_key_rotation(old, new.public_pem, run_id="renamed", prior=b"")
+        _write(capsule, rotation)
+    else:
+        line = anchor.sign_attestation_line({"run_id": "renamed"}, new)
+        _write(capsule, _rotation(old, new), line)
+
+    with pytest.raises(anchor.UnsignedAttestationLineError, match="another capsule"):
+        anchor.verify_attestation_lines(capsule, old.public_pem)
+
+
+def test_a_rotation_in_a_renamed_directory_signs_the_manifest_run_id(tmp_path: Path) -> None:
+    old, new = _signer(tmp_path, "old"), _signer(tmp_path, "new")
+    capsule = _renamed(tmp_path)
+
+    anchor.rotate_key(capsule, old, new.public_pem, root_public_pem=old.public_pem)
+
+    assert json.loads(_stream(capsule))["run_id"] == "cap"
+    assert anchor.verify_attestation_lines(capsule, old.public_pem).rotations == 1
+
+
+def test_a_capsule_without_a_run_id_is_not_rotated(tmp_path: Path) -> None:
+    old, new = _signer(tmp_path, "old"), _signer(tmp_path, "new")
+    capsule = _capsule(tmp_path)
+    (capsule / "capsule.yaml").unlink()
+
+    with pytest.raises(ValueError, match="run_id"):
+        anchor.rotate_key(capsule, old, new.public_pem, root_public_pem=old.public_pem)
+
+    assert not (capsule / anchor.ATTESTATION_STREAM).exists()
 

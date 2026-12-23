@@ -426,3 +426,22 @@ def test_a_rotation_stays_valid_after_an_unseal(tmp_path: Path) -> None:
 
     assert _verify(capsule, "--root-pubkey", old_pub, "--pubkey", new_pub)[0] == 0
 
+
+# ── the manifest run_id, not the directory name ──────────────────────────────
+
+
+def test_a_renamed_capsule_rotates_and_attests_under_its_run_id(tmp_path: Path) -> None:
+    (old, old_pub), (new, new_pub) = _keys(tmp_path, "old", "new")
+    captured = _captured(tmp_path)
+    capsule = captured.rename(captured.parent / "renamed")
+    assert _attest_anchor(capsule, old, tmp_path)[0] == 0
+
+    code, output = _rotate(capsule, old, new, "--root-pubkey", old_pub)
+    assert code == 0, output
+    code, output = _attest_anchor(capsule, new, tmp_path, "--root-pubkey", old_pub)
+
+    assert code == 0, output
+    lines = [json.loads(line) for line in (capsule / STREAM).read_text().splitlines()]
+    assert [line["run_id"] for line in lines] == [captured.name] * 3
+    assert _verify(capsule, "--root-pubkey", old_pub, "--pubkey", new_pub)[0] == 0
+
