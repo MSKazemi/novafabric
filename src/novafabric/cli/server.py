@@ -753,6 +753,10 @@ def assign_role_cmd(
         typer.echo(f"Invalid role '{role}'. Choose from: {roles_str}", err=True)
         raise typer.Exit(code=1)
 
+    # Imported before the write: it needs the server extra, and a missing extra
+    # must refuse the command, not fail it after the row is stored.
+    from novafabric.server.rbac import NOT_IN_FORCE_EXPLANATION, role_assignments_in_force
+
     try:
         from novafabric.server.rbac_store import assign_role
 
@@ -760,8 +764,6 @@ def assign_role_cmd(
     except Exception as exc:  # noqa: BLE001
         typer.echo(f"Failed to assign role: {exc}", err=True)
         raise typer.Exit(code=1)
-
-    from novafabric.server.rbac import NOT_IN_FORCE_EXPLANATION, role_assignments_in_force
 
     if role_assignments_in_force(db_path=db_path):
         typer.echo(f"Role '{role}' assigned to '{user}'.")
