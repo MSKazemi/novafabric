@@ -223,7 +223,7 @@ def test_summed_report_states_what_it_did_not_check(
 
 @pytest.mark.parametrize(
     ("run_a", "run_b", "values", "count"),
-    [(OK, BAD, (False, True), 1), (BAD, BAD, (True, True), 2), (BAD, "nope", (True, None), 1)],
+    [(OK, BAD, (False, True), 1), (BAD, BAD, (True, True), 2)],
 )
 def test_compare_flags_the_broken_side(
     client: TestClient, run_a: str, run_b: str, values: tuple[Any, Any], count: int
@@ -232,6 +232,12 @@ def test_compare_flags_the_broken_side(
     row = {r["field"]: r for r in body["rows"]}["seal_invalid"]
     assert (row["value_a"], row["value_b"]) == values
     assert body["seal_invalid_count"] == count
+
+
+def test_compare_with_an_unknown_run_is_not_found(client: TestClient) -> None:
+    url = f"/api/reports/capsule-compare?run_a={BAD}&run_b=nope"
+    response = client.get(url, headers=HEADERS)
+    assert response.status_code == 404
 
 
 def test_compare_of_intact_runs_adds_nothing(client: TestClient) -> None:

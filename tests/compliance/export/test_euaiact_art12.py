@@ -314,12 +314,12 @@ class TestArt12NewRows:
 # Review findings on #324: the report must not be more generous than its rows.
 # ---------------------------------------------------------------------------
 
-#: Art. 19(1) / Art. 26(6): "at least six months" = 183 days here (6 x 30.44 = 182.6).
-SIX_MONTHS_DAYS = 183
+#: Art. 19(1) / Art. 26(6): "at least six months"; the longest six calendar months.
+SIX_MONTHS_DAYS = 184
 
 
 class TestRetentionFloor:
-    @pytest.mark.parametrize("days", [-1, 0, 1, 30, 182])
+    @pytest.mark.parametrize("days", [-1, 0, 1, 30, 180, 183])
     def test_declared_retention_below_six_months_is_not_complete(
         self, minimal_capsule_dir: Path, days: int
     ) -> None:
@@ -335,7 +335,7 @@ class TestRetentionFloor:
         assert "six months" in row.reason
         assert "Art. 19(1)" in row.reason and "Art. 26(6)" in row.reason
 
-    @pytest.mark.parametrize("days", [SIX_MONTHS_DAYS, 184, 365, 3650])
+    @pytest.mark.parametrize("days", [SIX_MONTHS_DAYS, 185, 365, 3650])
     def test_declared_retention_at_or_above_six_months_is_complete(
         self, minimal_capsule_dir: Path, days: int
     ) -> None:

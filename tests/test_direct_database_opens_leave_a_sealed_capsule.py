@@ -24,8 +24,9 @@ runner = CliRunner()
 SCHEMA = {
     "registry.db": """
         CREATE TABLE eval_results (suite_name TEXT, passed INTEGER, score_json TEXT,
-                                   run_at TEXT, novafabric_version TEXT);
-        INSERT INTO eval_results VALUES ('s', 1, '{"score": 1.0}', '2026-01-02', '1');
+                                   run_at TEXT);
+        INSERT INTO eval_results VALUES
+            ('s', 1, '{"score": 1.0, "novafabric_version": "1"}', '2026-01-02');
         CREATE TABLE policy_checks (policy_id TEXT, run_id TEXT, result TEXT,
                                     message TEXT, checked_at TEXT);
         INSERT INTO policy_checks VALUES ('p', 'r', 'pass', 'ok', '2026-01-02');

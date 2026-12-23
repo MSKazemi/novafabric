@@ -7510,7 +7510,7 @@ whether it is an AI Act duty (`ai_act`), a standards item that goes beyond the A
 | `traceability` | Art. 12(2) chapeau: traceability appropriate to the intended purpose | ai_act |
 | `input_output_records` | Recorded model inputs/outputs supporting the Art. 12(2)(a)-(c) purposes; not a separate Act duty | novafabric_evidence |
 | `tamper_evidence` | Log integrity protection (prEN 18229-1; ISO/IEC 24970); the Act does not expressly require it | standards |
-| `retention` | Art. 19(1) (providers) / Art. 26(6) (deployers): at least six months. A declared `retention_days` below 183 is `partial` and the reason names the shortfall | ai_act |
+| `retention` | Art. 19(1) (providers) / Art. 26(6) (deployers): at least six months. A declared `retention_days` below 184, the longest six calendar months, is `partial` and the reason names the shortfall | ai_act |
 | `risk_situation_events` | Art. 12(2)(a): risk situations (Art. 79(1)) and substantial modification | ai_act |
 | `post_market_monitoring_events` | Art. 12(2)(b): post-market monitoring (Art. 72) | ai_act |
 | `deployer_monitoring_events` | Art. 12(2)(c): monitoring of operation (Art. 26(5)) | ai_act |
@@ -11797,14 +11797,14 @@ Start the experimental local dashboard. Read-only browsing of capsules, registry
 | `POST /api/assets/register-from-yaml` | Register an asset directly from a YAML spec string (mirrors `nova register`). Body: `{spec_yaml: "<yaml string>"}`. Returns `{ok, name?, error?}`. |
 | `GET /api/reports/run-history` | Run history report; query params: `from`, `to` (ISO dates), `status` (`all\|ok\|error\|failed`), `agent` (name filter), `format` (`json\|csv`). Returns `{rows[], columns[], generated_at, report_type}`. |
 | `GET /api/reports/eval-regression` | Eval regression report; params: `from`, `to`, `suite`. |
-| `GET /api/reports/capsule-compare` | Side-by-side capsule diff report; params: `run_a`, `run_b`. |
+| `GET /api/reports/capsule-compare` | Side-by-side capsule diff report; params: `run_a`, `run_b`. `404` for a run that is not found; `changed` is empty when a manifest cannot be read. |
 | `GET /api/reports/cost-burn` | Runs, model calls and tool calls per agent (no money amounts); params: `from`, `to`, `format` (`json\|csv`). |
 | `GET /api/reports/throughput` | Agent throughput; params: `from`, `to`, `resolution` (`1h\|1d\|1w`; `1w` groups by calendar month). |
 | `GET /api/reports/evidence-inventory` | Evidence bundle inventory; params: `from`, `to`. `verified` is the verdict `GET /api/evidence` gives (your `NOVAFABRIC_EVIDENCE_TRUSTED_KEYS` signer list and the TSA chain check applied); `signer_trust` says whether a trusted key was checked (`unanchored` = signed, but by any key). |
 | `GET /api/reports/policy-audit` | Policy decision audit log; params: `from`, `to`, `policy_id`, `result` (`pass\|fail\|warn`). This report, `eval-regression`, `seal-verification` and `release-comparison` answer `503` when the registry database cannot be read (corrupt or locked), never an empty result. |
 | `GET /api/reports/seal-verification` | NovaSeal verification status for all capsules; params: `from`, `to`. |
 | `GET /api/reports/executive-summary` | Management summary across key metrics; params: `from`, `to`. |
-| `GET /api/reports/release-comparison` | Side-by-side release diff; params: `version_a`, `version_b`. |
+| `GET /api/reports/release-comparison` | Latest eval scores of two NovaFabric versions; params: `version_a`, `version_b`. A row with `evaluated: false` has no score on one side (`reason` says which), so its `regression: false` is not a pass. `404` for a version with no recorded eval result; results recorded by earlier releases carry no version. |
 | `GET /api/kg/entity-queue` | List all pending `ReviewItem` records from the Tier-3 human review queue. Returns `{ok, count, items[]}`. |
 | `GET /api/kg/entity-queue/stats` | Return pending/approved/rejected counts for the review queue. Returns `{ok, pending, approved, rejected}`. |
 | `POST /api/kg/entity-queue/{item_id}/approve` | Approve a review item. Body: `{canonical}`; `resolved_by` is recorded as `serve:<token fingerprint>`, not taken from the body. Returns `{ok, item_id, canonical}`. |

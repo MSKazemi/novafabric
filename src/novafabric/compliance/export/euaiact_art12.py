@@ -49,6 +49,7 @@ from pydantic import BaseModel, Field
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import is_capsule_regular_file, read_required_capsule_member
+from novafabric.compliance._retention import longest_span_days
 from novafabric.compliance.audit.engine import _has_record
 
 from ._seal_guard import (
@@ -65,10 +66,10 @@ from .models import (
 )
 from .provenance import EvidenceSource, EvidenceSourceRef, build_capsule_ref, mark
 
-#: Art. 19(1) / Art. 26(6) set a log-retention floor of "at least six months". Six
-#: calendar months are 181 to 184 days; 183 days (6 x 30.44, rounded) is the line
-#: below which a declared retention is reported as short of the floor.
-LOG_RETENTION_FLOOR_DAYS: int = 183
+#: Art. 19(1) / Art. 26(6) set a log-retention floor of "at least six months". A
+#: declared number of days meets it for every record only when it covers the longest
+#: six calendar months; below that it is reported as short of the floor.
+LOG_RETENTION_FLOOR_DAYS: int = longest_span_days(6)
 
 #: A free-text operator reference is shown in a row's reason on one line, at most
 #: this many characters.
@@ -486,7 +487,7 @@ def _render_art12(
         entries.append(_entry(
             "retention",
             f"operator-declared log retention of {retention_days} days is below the "
-            f"six months (about {LOG_RETENTION_FLOOR_DAYS} days) that Art. 19(1) / "
+            f"six months (up to {LOG_RETENTION_FLOOR_DAYS} days) that Art. 19(1) / "
             "Art. 26(6) set, unless other Union or national law provides otherwise",
             complete=False, partial=True, source=EvidenceSource.operator_asserted,
         ))

@@ -8,17 +8,20 @@ previously-uncovered surface in ``novafabric.serve.reports`` (item #4 tranche).
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
+from novafabric.registry.store import init_schema
 from novafabric.serve.reports import (
     EVAL_REGRESSION_COLS,
     POLICY_AUDIT_COLS,
     RELEASE_COMPARISON_COLS,
     SEAL_VERIFICATION_COLS,
+    ReportNotFoundError,
     ReportSourceUnreadableError,
     report_capsule_compare,
     report_eval_regression,
@@ -188,93 +191,99 @@ def test_capsule_compare_changed_and_unchanged_fields(tmp_path: Path) -> None:
     assert by_field["model_call_count"]["changed"] is False
 
 
-def test_capsule_compare_missing_runs_yield_none(tmp_path: Path) -> None:
+def test_capsule_compare_unknown_run_is_not_found(tmp_path: Path) -> None:
     caps = tmp_path / "capsules"
-    caps.mkdir()
-    _, rows = report_capsule_compare(caps, "nope1", "nope2")
-    # both manifests missing -> all values None, changed False
-    assert all(r["value_a"] is None and r["value_b"] is None for r in rows)
-    assert all(r["changed"] is False for r in rows)
+    _write_capsule(caps, "runA", status="ok")
+    for pair in (("nope1", "nope2"), ("runA", "nope"), ("", "runA")):
+        with pytest.raises(ReportNotFoundError) as raised:
+            report_capsule_compare(caps, *pair)
+        assert raised.value.status_code == 404
 
 
-def test_capsule_compare_malformed_manifest_is_treated_as_missing(tmp_path: Path) -> None:
+def test_capsule_compare_malformed_manifest_is_not_unchanged(tmp_path: Path) -> None:
     caps = tmp_path / "capsules"
     d = caps / "runBad"
     d.mkdir(parents=True)
-    # Invalid YAML -> load_capsule_manifest raises -> _find swallows -> None.
+    # Invalid YAML -> load_capsule_manifest raises -> nothing to compare.
     (d / "capsule.yaml").write_text("run_id: runBad\n  : : bad: [unclosed\n")
     _, rows = report_capsule_compare(caps, "runBad", "runBad")
     assert all(r["value_a"] is None and r["value_b"] is None for r in rows)
+    assert all(r["changed"] is None for r in rows)
 
 
 # --------------------------------------------------------------------------- #
 # report_release_comparison
 # --------------------------------------------------------------------------- #
 
-def test_release_comparison_delta_and_regression(tmp_path: Path) -> None:
-    db = _db(tmp_path)
-    _make_eval_db(db)  # gaia@0.50.0 score 0.9 ; gaia@0.51.0 malformed -> None ; swe@0.51.0 None
-    # Add a clean regression pair for gaia between two versions.
+def _release_db(tmp_path: Path, *rows: tuple[str, str, object]) -> Path:
+    """A registry as the product creates it; rows are (suite, version, score)."""
+    db = _db(tmp_path, "release.db")
     con = sqlite3.connect(str(db))
+    init_schema(con)
     con.executemany(
-        "INSERT INTO eval_results VALUES (?,?,?,?,?)",
+        "INSERT INTO eval_results (id, asset_id, suite_name, passed, score_json, run_at) "
+        "VALUES (?, 'a', ?, 1, ?, ?)",
         [
-            ("gaia", 1, '{"score": 0.95}', "2026-05-10T00:00:00Z", "vA"),
-            ("gaia", 1, '{"score": 0.80}', "2026-05-11T00:00:00Z", "vB"),
+            (str(i), suite, json.dumps({"score": score, "novafabric_version": version}),
+             f"2026-05-{i + 1:02d}T00:00:00Z")
+            for i, (suite, version, score) in enumerate(rows)
         ],
     )
     con.commit()
     con.close()
+    return db
 
+
+def test_release_comparison_delta_and_regression(tmp_path: Path) -> None:
+    db = _release_db(tmp_path, ("gaia", "vA", 0.5), ("gaia", "vA", 0.95), ("gaia", "vB", 0.8))
     cols, rows = report_release_comparison(db, "vA", "vB")
     assert cols == RELEASE_COMPARISON_COLS
-    gaia = next(r for r in rows if r["suite_name"] == "gaia")
-    assert gaia["score_a"] == 0.95
-    assert gaia["score_b"] == 0.80
-    assert gaia["delta"] == -0.15
-    assert gaia["regression"] is True
+    assert rows == [{
+        "suite_name": "gaia", "score_a": 0.95, "score_b": 0.8, "delta": -0.15,
+        "regression": True, "evaluated": True, "reason": None,
+    }]
 
 
-def test_release_comparison_missing_scores_no_delta(tmp_path: Path) -> None:
-    db = _db(tmp_path)
-    _make_eval_db(db)
-    # 0.50.0 has gaia score; a version with no rows -> score None -> delta None
-    _, rows = report_release_comparison(db, "0.50.0", "does-not-exist")
-    gaia = next(r for r in rows if r["suite_name"] == "gaia")
-    assert gaia["score_a"] == 0.9
-    assert gaia["score_b"] is None
-    assert gaia["delta"] is None
-    assert gaia["regression"] is False
-
-
-def test_release_comparison_malformed_score_json(tmp_path: Path) -> None:
-    db = _db(tmp_path)
-    con = sqlite3.connect(str(db))
-    con.execute(
-        "CREATE TABLE eval_results "
-        "(suite_name TEXT, passed INTEGER, score_json TEXT, run_at TEXT, "
-        " novafabric_version TEXT)"
-    )
-    con.executemany(
-        "INSERT INTO eval_results VALUES (?,?,?,?,?)",
-        [
-            ("gaia", 1, "not-json", "2026-05-10T00:00:00Z", "vA"),  # parse error -> None
-            ("gaia", 1, '{"score": 0.7}', "2026-05-11T00:00:00Z", "vB"),
-        ],
-    )
-    con.commit()
-    con.close()
+def test_release_comparison_without_a_score_is_not_evaluated(tmp_path: Path) -> None:
+    db = _release_db(tmp_path, ("gaia", "vA", 0.9), ("gaia", "vB", None), ("swe", "vA", 0.1))
     _, rows = report_release_comparison(db, "vA", "vB")
-    gaia = next(r for r in rows if r["suite_name"] == "gaia")
-    assert gaia["score_a"] is None  # malformed JSON swallowed -> None
-    assert gaia["score_b"] == 0.7
+    by_suite = {r["suite_name"]: r for r in rows}
+    assert by_suite["gaia"]["evaluated"] is False
+    assert by_suite["gaia"]["reason"] == "no numeric score for vB"
+    assert by_suite["swe"]["evaluated"] is False
+    assert by_suite["swe"]["reason"] == "no result for vB"
 
 
-def test_release_comparison_broken_db_returns_empty(tmp_path: Path) -> None:
+def test_release_comparison_unknown_version_is_not_found(tmp_path: Path) -> None:
+    db = _release_db(tmp_path, ("gaia", "vA", 0.9))
+    for path in (db, tmp_path / "absent.db"):
+        with pytest.raises(ReportNotFoundError) as raised:
+            report_release_comparison(path, "vA", "does-not-exist")
+        assert raised.value.status_code == 404
+
+
+def test_release_comparison_reads_what_an_eval_run_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.capture.teardown import novafabric_version
+    from novafabric.eval import runner
+
+    monkeypatch.setattr(
+        runner, "get_asset",
+        lambda *a, **k: {"id": "a", "version": "1", "spec_json": '{"spec": {"evals": ["s"]}}'},
+    )
+    db = tmp_path / "registry.db"
+    runner.run_evals("agent", "1", db_path=db)
+    version = novafabric_version()
+    _, rows = report_release_comparison(db, version, version)
+    assert [r["suite_name"] for r in rows] == ["s"]
+
+
+def test_release_comparison_without_the_table_is_not_found(tmp_path: Path) -> None:
     db = _db(tmp_path, "bad.db")
     db.write_text("")
-    cols, rows = report_release_comparison(db, "a", "b")
-    assert cols == RELEASE_COMPARISON_COLS and rows == []
+    with pytest.raises(ReportNotFoundError):
+        report_release_comparison(db, "a", "b")
 
 
 @pytest.mark.parametrize(

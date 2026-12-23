@@ -571,7 +571,7 @@ it applies:
 | Route | With an invalid seal |
 |---|---|
 | `GET /api/reports/run-history` | `seal_invalid: true` on the run's row; `seal_invalid_count` counts the rows of that page. The CSV always has a `seal_invalid` column |
-| `GET /api/reports/capsule-compare` | a `seal_invalid` row (`true`, `false`, or empty for a run that was not found) and `seal_invalid_count` |
+| `GET /api/reports/capsule-compare` | a `seal_invalid` row (`true` or `false`; a run that is not found is a `404`) and `seal_invalid_count` |
 | `GET /api/reports/executive-summary` | the runs stay in the totals; `seal_invalid_count` in the answer and a `seal_invalid_runs` column |
 | `GET /api/reports/cost-burn`, `GET /api/reports/throughput` | the runs stay in the totals; `seal_invalid_count` in the answer and a `seal_invalid_runs` column that says which agent or window holds them |
 | `GET /api/analytics/summary` | the runs stay in the totals; `seal_invalid_count` |

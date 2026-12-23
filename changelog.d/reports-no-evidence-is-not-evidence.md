@@ -10,3 +10,11 @@ section: Fixed
 - **A registry database that cannot be read is no longer an empty report.** The `policy-audit`,
   `eval-regression`, `seal-verification` and `release-comparison` reports of `nova serve` now
   answer `503` instead of returning no rows.
+- **Six months of retention are six calendar months.** The PII erasure gate counted them as
+  180 days, which could destroy a key up to four days early. The Art. 12 report now reports a
+  declared retention below 184 days as `partial` (it accepted 183).
+- **Release comparison returns results.** It selected on a column the registry never had, so it
+  was always empty. Eval runs now record the NovaFabric version; a version with no results is a
+  `404`, and a row without a score says `evaluated: false`. Results recorded earlier carry no
+  version and cannot be compared.
+- **Capsule compare of an unknown run is a `404`**, not two blank runs with nothing `changed`.
