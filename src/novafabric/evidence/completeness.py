@@ -234,8 +234,13 @@ def compute_completeness(capsule_dir: Path, run_id: str) -> CompletenessAssertio
 
     manifest = _read_manifest(capsule_dir)
     capture = manifest.get("capture", {}) if isinstance(manifest, dict) else {}
+    metadata = manifest.get("metadata")
+    metadata = metadata if isinstance(metadata, dict) else {}
     capture_level = str(
-        capture.get("level") or manifest.get("capture_level") or "unknown"
+        capture.get("level")
+        or manifest.get("capture_level")
+        or metadata.get("capture_level")  # where the importers record it
+        or "unknown"
     )
     hooks_raw = capture.get("hooks") or manifest.get("hooks") or []
     active_hooks = [str(h) for h in hooks_raw] if isinstance(hooks_raw, list) else []
@@ -342,9 +347,6 @@ def compute_coverage(capsule_dir: Path, run_id: str) -> CoverageReport:
         )
 
     capture_mode = str(manifest.get("capture_mode") or "unknown")
-    level = assertion.capture_level
-    if level == "unknown":
-        level = str(metadata.get("capture_level") or "unknown")
     spans = None
     if capture_mode == "otel-import":
         spans = ImportSpans(
@@ -356,7 +358,7 @@ def compute_coverage(capsule_dir: Path, run_id: str) -> CoverageReport:
     return CoverageReport(
         run_id=run_id,
         capture_mode=capture_mode,
-        capture_level=level,
+        capture_level=assertion.capture_level,
         capture_incomplete=incomplete_capsule_kind(capsule_dir),
         import_spans=spans,
         streams=streams,

@@ -4544,7 +4544,9 @@ nova evidence attest-replay <capsule> --key ed25519.pem --mode mocked
 nova evidence attest-replay <capsule> --key ed25519.pem --mode exact --certify --anchor
 ```
 
-**What the completeness assertion does and does not say.** `dropped_counts`
+**What the completeness assertion does and does not say.** `capture_level` is
+the level `capsule.yaml` records (an import records it under `metadata`), and
+`unknown` when it records none. `dropped_counts`
 comes from the capsule's `capture-health.json`. An empty map means no drop was
 *counted*, not that nothing was lost. It stays empty when:
 
