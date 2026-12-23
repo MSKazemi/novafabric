@@ -1,0 +1,95 @@
+"""Whether a capsule may be called archived: ``ARCHIVED`` or ``UNKNOWN``.
+
+No Airflow import and no NovaFabric import.
+
+``ARCHIVED`` needs both of these: every file and directory of the capsule was
+flushed without an error, and the bytes read back give the recorded digest.
+Anything else is ``UNKNOWN``: it is not known whether the evidence is kept.
+
+It is not a replica or a backup, and a read may be answered from the page cache.
+A checking worker on another machine is the stronger read.
+
+Nothing here raises: the archive state never changes the workload's result.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import stat
+from collections.abc import Mapping
+from pathlib import Path
+
+from novafabric_airflow.receipts import capsule_digest
+
+log = logging.getLogger(__name__)
+
+ARCHIVED = "ARCHIVED"
+UNKNOWN = "UNKNOWN"
+
+
+def persist(capsule_dir: str, capsule_root: str) -> tuple[str, str | None]:
+    """Flush the capsule and read it back: ``(state, digest)``.
+
+    The digest is ``None`` whenever the state is ``UNKNOWN``.
+    """
+    try:
+        root, capsule = _inside(capsule_dir, capsule_root)
+        _flush(capsule)
+        # The directory entries that lead to the capsule, up to the root.
+        for parent in capsule.parents:
+            _fsync(parent)
+            if parent == root:
+                break
+        return ARCHIVED, capsule_digest(capsule)
+    except (OSError, ValueError) as exc:
+        # The type only: the message can hold paths.
+        log.warning("capsule persistence not confirmed: %s", type(exc).__name__)
+        return UNKNOWN, None
+
+
+def confirm(reference: Mapping[str, object] | None, capsule_root: str) -> str:
+    """``ARCHIVED`` only if the capture said so and the capsule still matches."""
+    if not isinstance(reference, Mapping) or reference.get("archive") != ARCHIVED:
+        return UNKNOWN
+    capsule_dir = reference.get("capsule_dir")
+    if not isinstance(capsule_dir, str):
+        return UNKNOWN
+    try:
+        _, capsule = _inside(capsule_dir, capsule_root)
+        actual = capsule_digest(capsule)
+    except (OSError, ValueError):
+        return UNKNOWN
+    return ARCHIVED if actual == reference.get("capsule_digest") else UNKNOWN
+
+
+def _inside(capsule_dir: str, capsule_root: str) -> tuple[Path, Path]:
+    """Both paths resolved; the capsule must exist below the root."""
+    if not capsule_dir or not capsule_root:
+        raise ValueError("no capsule or no capsule root")
+    root = Path(capsule_root).resolve(strict=True)
+    capsule = Path(capsule_dir).resolve(strict=True)
+    if root not in capsule.parents or not capsule.is_dir():
+        raise ValueError("the capsule is not a directory below the capsule root")
+    return root, capsule
+
+
+def _flush(capsule: Path) -> None:
+    def fail(error: OSError) -> None:
+        raise error
+
+    for parent, _dirs, names in os.walk(capsule, onerror=fail):
+        for name in names:
+            path = Path(parent) / name
+            # Links and special files are never opened; the digest refuses links.
+            if stat.S_ISREG(path.lstat().st_mode):
+                _fsync(path)
+        _fsync(Path(parent))
+
+
+def _fsync(path: Path) -> None:
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)

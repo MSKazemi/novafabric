@@ -11,7 +11,7 @@ from typing import Any
 
 from airflow.sdk import BaseOperator  # type: ignore[import-not-found,unused-ignore]
 
-from novafabric_airflow import evidence, receipts
+from novafabric_airflow import archive, evidence, receipts
 
 XCOM_KEY = "nova_evidence"
 
@@ -78,7 +78,15 @@ class NovaCaptureOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
             receipts.record(
                 attempt, outcome.capsule_dir, self.capsule_root, self.receipt_root
             )
-        reference = outcome.reference(attempt)
+        state, digest = archive.UNKNOWN, None
+        # A negative status means a signal ended `nova` itself, possibly mid-write.
+        if outcome.capsule_dir and outcome.exit_code >= 0:
+            state, digest = archive.persist(outcome.capsule_dir, self.capsule_root)
+        reference = {
+            **outcome.reference(attempt),
+            "archive": state,
+            "capsule_digest": digest,
+        }
         # Pushed before raising, so a failed command still leaves its reference.
         ti.xcom_push(key=XCOM_KEY, value=reference)
         if outcome.exit_code != 0:
@@ -88,6 +96,9 @@ class NovaCaptureOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
 
 class NovaVerifyOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
     """Fail unless the capsule from *capture_task_id* is ``VALID``.
+
+    The result also says whether the capsule is ``ARCHIVED`` or ``UNKNOWN``; with
+    *require_archived*, ``UNKNOWN`` fails the task too.
 
     A mapped check looks up the same map index of the capture task. Set
     ``trigger_rule="all_done"`` to also check the capsule of a failed command,
@@ -102,6 +113,7 @@ class NovaVerifyOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
         require_seal: bool = False,
         ca_bundle: str | None = None,
         nova_executable: str | None = None,
+        require_archived: bool = False,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -112,6 +124,7 @@ class NovaVerifyOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
         self.require_seal = require_seal
         self.ca_bundle = ca_bundle
         self.nova_executable = nova_executable
+        self.require_archived = require_archived
 
     def execute(self, context: Any) -> dict[str, object]:
         ti = context["ti"]
@@ -131,8 +144,12 @@ class NovaVerifyOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
         )
         if state != evidence.VALID:
             raise EvidenceGateError(f"evidence gate: {state}")
+        archived = archive.confirm(reference, self.capsule_root)
+        if self.require_archived and archived != archive.ARCHIVED:
+            raise EvidenceGateError(f"evidence gate: archive {archived}")
         return {
             "state": state,
+            "archive": archived,
             "capsule_dir": reference["capsule_dir"],
             "seal_checked": self.require_seal,
         }
