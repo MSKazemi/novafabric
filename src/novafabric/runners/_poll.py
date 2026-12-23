@@ -51,6 +51,12 @@ def jittered_sleep(poll_interval: float, *, jitter: float = _JITTER) -> None:
 DEFAULT_WAIT_S = 3600.0
 
 
+#: How long a job's state may stay unreadable, poll after poll, before the wait ends.
+#: With an unlimited time limit there is no deadline, so this is what ends the wait
+#: for a job the scheduler no longer reports.
+UNKNOWN_STATE_LIMIT_S = DEFAULT_WAIT_S
+
+
 def wait_timeout_s(timeout_s: float | None, requested_s: float | None) -> float:
     """How long to wait for a batch job before cancelling it.
 
