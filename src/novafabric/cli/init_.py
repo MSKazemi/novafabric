@@ -110,7 +110,7 @@ def init_cmd(
     atomic_write_bytes(pub_path, pub_pem)
 
     action = "Reinitialized" if already_existed else "Initialized"
-    console.print(f"[green]{action}:[/green] {safe(root)}")
+    console.print(f"[green]{safe(action)}:[/green] {safe(root)}")
     console.print(f"  capsules  → {safe(root / 'capsules')}")
     console.print(f"  keys      → {safe(key_path)}")
     if archive_dir is not None:
@@ -134,7 +134,7 @@ def _refuse_if_key_unreadable(key_path: Path) -> None:
     except (OSError, ValueError, UnsupportedAlgorithm) as exc:
         err_console.print(
             f"[red]nova init:[/red] the signing key {safe(key_path)} cannot be read "
-            f"({type(exc).__name__}). Restore it, or run `nova init --force` to archive "
+            f"({safe(type(exc).__name__)}). Restore it, or run `nova init --force` to archive "
             "it and generate a new pair.",
             soft_wrap=True,
         )

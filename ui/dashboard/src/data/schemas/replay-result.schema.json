@@ -649,6 +649,7 @@
       },
       "description": "Error details if status is failure or aborted."
     },
+    "schema_drift_check": {"type": "string", "enum": ["not_checked"], "description": "Some declared tool schema contains pattern or patternProperties and was not evaluated (server replays), so schema_drift does not cover it. Additive, optional."},
     "schema_drift": {
       "type": "array",
       "items": {

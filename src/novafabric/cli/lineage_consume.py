@@ -125,7 +125,7 @@ def consume_cmd(
     except expected as exc:
         detail = redact_url_credentials(str(exc))
         console.print(
-            f"[red]nova lineage consume failed:[/red] {type(exc).__name__}: {safe(detail)}",
+            f"[red]nova lineage consume failed:[/red] {safe(type(exc).__name__)}: {safe(detail)}",
             soft_wrap=True,
         )
         raise typer.Exit(1) from exc
