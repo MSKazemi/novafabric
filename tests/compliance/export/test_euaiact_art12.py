@@ -450,7 +450,7 @@ class TestReasonsCiteTheRightProvision:
         (tmp_path / "capsule.yaml").write_text("run_id: r1\ncreated_at: '2024-01-01'\n")
         row = _row(build_art12_report(tmp_path, deployment_id="d"), "authority_log_access")
         assert row.status == "missing"
-        assert "no automatically-recorded event streams" in row.reason
+        assert "no automatically-recorded events" in row.reason
 
 
 class TestBasisIsPinned:

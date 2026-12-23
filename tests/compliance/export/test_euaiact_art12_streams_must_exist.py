@@ -2,7 +2,8 @@
 
 ``traceability`` and ``input_output_records`` are marked from the stream file
 (``trace.jsonl``, ``model-calls.jsonl``, or the file a ``*_ref`` key names), read
-as a regular file inside the capsule; a link or a directory does not count.
+as a regular file inside the capsule; a link or a directory does not count, and
+neither does an empty file (capture creates the streams empty for every run).
 """
 
 from __future__ import annotations
@@ -35,6 +36,21 @@ def test_both_streams_present_is_complete(minimal_capsule_dir: Path) -> None:
         assert row.evidence_source is EvidenceSource.capsule_verified, key
 
 
+def test_empty_streams_as_capture_creates_them_are_missing(minimal_capsule_dir: Path) -> None:
+    for name in ("trace.jsonl", "model-calls.jsonl", "tool-calls.jsonl"):
+        (minimal_capsule_dir / name).write_text("")
+    for key in (
+        "automatic_event_recording",
+        "traceability",
+        "input_output_records",
+        "risk_situation_events",
+        "authority_log_access",
+    ):
+        row = _row(minimal_capsule_dir, key)
+        assert row.status == "missing", key
+        assert row.evidence_source is EvidenceSource.unverifiable, key
+
+
 def test_trace_ref_without_trace_stream_is_missing(minimal_capsule_dir: Path) -> None:
     (minimal_capsule_dir / "trace.jsonl").unlink()
     row = _row(minimal_capsule_dir, "traceability")
@@ -52,7 +68,7 @@ def test_model_calls_ref_without_stream_is_missing(minimal_capsule_dir: Path) ->
 def test_a_ref_naming_another_existing_file_counts(minimal_capsule_dir: Path) -> None:
     (minimal_capsule_dir / "trace.jsonl").unlink()
     (minimal_capsule_dir / "traces").mkdir()
-    (minimal_capsule_dir / "traces" / "run.jsonl").write_text("")
+    (minimal_capsule_dir / "traces" / "run.jsonl").write_text('{"span_id": "s1"}\n')
     _set_manifest(minimal_capsule_dir, trace_ref="traces/run.jsonl")
     assert _row(minimal_capsule_dir, "traceability").status == "complete"
 

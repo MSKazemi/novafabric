@@ -5992,7 +5992,7 @@ Derives scores for all four NIST AI RMF Core functions:
   MP-2.1 reads `tool-permission-events.jsonl`, which **this version does not capture**
   (no NovaFabric producer writes it). When the file is absent the metric is reported with
   `value: null`, `compliant: null`, `measurement_method: "not_captured"` and listed under
-  `not_captured_evidence` — it is excluded from the scores and is never counted as a
+  `not_captured_evidence` (an empty file is treated the same way) — it is excluded from the scores and is never counted as a
   non-compliant metric or as `missing_evidence`. A capsule that does carry the file (written
   by your own code through `CapsuleWriter.append_tool_permission_event`) is scored as before.
   An older capsule with only the legacy `tool_permission_events.jsonl` is accepted too, and
@@ -7525,6 +7525,8 @@ recorded, but which events are relevant is set by the provider's risk management
 `traceability` and `input_output_records` need the stream itself (`trace.jsonl`,
 `model-calls.jsonl`, or the file a `trace_ref` / `model_calls_ref` key names) as a regular
 file inside the capsule; the manifest key alone, a link or a directory does not count.
+A stream also has to hold a record: capture creates the streams empty for every run, so for
+a run that recorded no events the rows read from them are `missing`.
 
 ---
 
@@ -11799,7 +11801,7 @@ Start the experimental local dashboard. Read-only browsing of capsules, registry
 | `GET /api/reports/cost-burn` | Runs, model calls and tool calls per agent (no money amounts); params: `from`, `to`, `format` (`json\|csv`). |
 | `GET /api/reports/throughput` | Agent throughput; params: `from`, `to`, `resolution` (`1h\|1d\|1w`; `1w` groups by calendar month). |
 | `GET /api/reports/evidence-inventory` | Evidence bundle inventory; params: `from`, `to`. `verified` is the verdict `GET /api/evidence` gives (your `NOVAFABRIC_EVIDENCE_TRUSTED_KEYS` signer list and the TSA chain check applied); `signer_trust` says whether a trusted key was checked (`unanchored` = signed, but by any key). |
-| `GET /api/reports/policy-audit` | Policy decision audit log; params: `from`, `to`, `policy_id`, `result` (`pass\|fail\|warn`). |
+| `GET /api/reports/policy-audit` | Policy decision audit log; params: `from`, `to`, `policy_id`, `result` (`pass\|fail\|warn`). This report, `eval-regression`, `seal-verification` and `release-comparison` answer `503` when the registry database cannot be read (corrupt or locked), never an empty result. |
 | `GET /api/reports/seal-verification` | NovaSeal verification status for all capsules; params: `from`, `to`. |
 | `GET /api/reports/executive-summary` | Management summary across key metrics; params: `from`, `to`. |
 | `GET /api/reports/release-comparison` | Side-by-side release diff; params: `version_a`, `version_b`. |

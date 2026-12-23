@@ -51,6 +51,20 @@ def _read_rows(db_path: Path, sql: str, params: list[Any]) -> list[Any]:
     return read_database(db_path, query)
 
 
+def _nothing_recorded(exc: Exception) -> None:
+    """Return when *exc* says the schema holds no such records; else raise 503.
+
+    A report emptied by a corrupt or locked database would read as "no failures".
+    """
+    import sqlite3
+
+    if isinstance(exc, sqlite3.OperationalError) and str(exc).startswith(
+        ("no such table", "no such column")
+    ):
+        return
+    raise ReportSourceUnreadableError("registry database", exc) from exc
+
+
 def _cache_conn(db_path: Path) -> Any | None:
     """Open the runs_cache index, or ``None`` to signal filesystem fallback.
 
@@ -633,7 +647,8 @@ def report_eval_regression(
                 "score": score,
             })
         return EVAL_REGRESSION_COLS, out
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 — only an absent table is empty
+        _nothing_recorded(exc)
         return EVAL_REGRESSION_COLS, []
 
 
@@ -666,7 +681,8 @@ def report_policy_audit(
         sql += " ORDER BY checked_at DESC LIMIT 500"
         rows = _read_rows(db_path, sql, params)
         return POLICY_AUDIT_COLS, [dict(r) for r in rows]
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 — only an absent table is empty
+        _nothing_recorded(exc)
         return POLICY_AUDIT_COLS, []
 
 
@@ -691,7 +707,8 @@ def report_seal_verification(
         sql += " ORDER BY proposed_at DESC LIMIT 500"
         rows = _read_rows(db_path, sql, params)
         return SEAL_VERIFICATION_COLS, [dict(r) for r in rows]
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 — only an absent table is empty
+        _nothing_recorded(exc)
         return SEAL_VERIFICATION_COLS, []
 
 
@@ -783,7 +800,8 @@ def report_release_comparison(
                 "regression": regression,
             })
         return RELEASE_COMPARISON_COLS, out
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 — only an absent table is empty
+        _nothing_recorded(exc)
         return RELEASE_COMPARISON_COLS, []
 
 

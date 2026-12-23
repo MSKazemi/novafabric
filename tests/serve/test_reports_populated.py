@@ -9,13 +9,17 @@ previously-uncovered surface in ``novafabric.serve.reports`` (item #4 tranche).
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
+
+import pytest
 
 from novafabric.serve.reports import (
     EVAL_REGRESSION_COLS,
     POLICY_AUDIT_COLS,
     RELEASE_COMPARISON_COLS,
     SEAL_VERIFICATION_COLS,
+    ReportSourceUnreadableError,
     report_capsule_compare,
     report_eval_regression,
     report_policy_audit,
@@ -271,3 +275,22 @@ def test_release_comparison_broken_db_returns_empty(tmp_path: Path) -> None:
     db.write_text("")
     cols, rows = report_release_comparison(db, "a", "b")
     assert cols == RELEASE_COMPARISON_COLS and rows == []
+
+
+@pytest.mark.parametrize(
+    ("report", "args"),
+    [
+        (report_eval_regression, ()),
+        (report_policy_audit, ()),
+        (report_seal_verification, ()),
+        (report_release_comparison, ("a", "b")),
+    ],
+)
+def test_an_unreadable_database_is_not_an_empty_report(
+    tmp_path: Path, report: Callable[..., object], args: tuple[str, ...]
+) -> None:
+    db = _db(tmp_path, "corrupt.db")
+    db.write_bytes(b"not a database" * 100)
+    with pytest.raises(ReportSourceUnreadableError) as raised:
+        report(db, *args)
+    assert raised.value.status_code == 503
