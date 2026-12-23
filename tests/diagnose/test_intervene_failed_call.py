@@ -2,13 +2,16 @@
 
 Clearing an SDK call's error leaves neither a reply nor an error to serve; a wire
 call is answered from its recorded response bytes; a recorded SDK error is raised
-whatever reply is substituted. In each the substitution never reaches the re-run,
-and the result has to say that. Loopback only.
+whatever reply is substituted; a call recorded without a response has nothing to
+serve; Bedrock refuses a reply of another length; and replay reads only some fields
+of a record. In each the substitution never reaches the re-run, and the result has to
+say that. Loopback only.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import sys
 import threading
 from collections.abc import Iterator
@@ -39,8 +42,17 @@ _BROKEN_STREAM = (
 )
 
 
+_CONVERSE = json.dumps({
+    "output": {"message": {"role": "assistant", "content": [{"text": "RECORDED"}]}},
+    "stopReason": "end_turn",
+    "usage": {"inputTokens": 1, "outputTokens": 1, "totalTokens": 2},
+    "metrics": {"latencyMs": 1},
+}).encode()
+
+
 class _BadRequest(BaseHTTPRequestHandler):
-    """Answers 400; ``/ok/`` paths answer 200; a ``stream`` request breaks part-way."""
+    """Answers 400; ``/ok/`` paths and Bedrock ``converse`` answer 200; a ``stream``
+    request breaks part-way."""
 
     def do_POST(self) -> None:
         sent = self.rfile.read(int(self.headers.get("Content-Length") or 0))
@@ -51,6 +63,8 @@ class _BadRequest(BaseHTTPRequestHandler):
             self.wfile.write(_BROKEN_STREAM)
             return
         status, body = (200, _OK) if "/ok/" in self.path else (400, _BODY)
+        if self.path.endswith("/converse"):
+            status, body = 200, _CONVERSE
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -250,3 +264,160 @@ def test_only_a_rewritten_recorded_response_reaches_a_wire_call(
     assert ignored["exit_code"] == 1
     assert delivered["substitution_delivered_to_workload"] is True
     assert delivered["exit_code"] == 0
+
+
+#: Writes the reply the workload was given to ``seen.txt``.
+_SEEN = "open('seen.txt', 'w').write({})\n"
+
+
+def _seen(tmp_path: Path) -> str:
+    return (tmp_path / "work" / "seen.txt").read_text()
+
+
+def _sdk_agent(base_url: str) -> str:
+    return (
+        "from openai import OpenAI\n"
+        f"client = OpenAI(base_url={base_url!r}, api_key='k', max_retries=0)\n"
+    )
+
+
+def test_a_call_recorded_without_a_response_is_not_delivered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, base_url: str
+) -> None:
+    """aiohttp at the default capture level: the re-run refuses the call, both when
+    ``diagnose`` clears its error and when a reply is put on it."""
+    pytest.importorskip("aiohttp")
+    url = f"{base_url}/chat/completions"
+    _register(tmp_path, monkeypatch, url)
+    capsule = _capture(tmp_path, monkeypatch, f"URL = {url!r}\n" + _WIRE_AGENTS["aiohttp"])
+
+    diagnosed = runner.invoke(
+        app,
+        ["diagnose", capsule.name, "--capsule-dir", str(tmp_path / "capsules"), "--intervene",
+         "--replay-dir", str(tmp_path / "replays"), "--output", "json"],
+    )
+    replaced = _intervene(tmp_path, capsule, {"replace_model_response": "SUBSTITUTED"})
+
+    assert diagnosed.exit_code == 0, diagnosed.output
+    verification = json.loads(diagnosed.stdout[diagnosed.stdout.index("{"):])["verification"]
+    assert verification["verdict"] == "INCONCLUSIVE", verification
+    assert "capture recorded no response" in verification["reason"]
+    result = next((tmp_path / "replays").glob("*/replay_result.yaml")).read_text()
+    assert yaml.safe_load(result)["intervention"]["substitution_delivered_to_workload"] is False
+    assert replaced["substitution_delivered_to_workload"] is False
+    assert "capture recorded no response" in str(replaced["substitution_note"])
+
+
+def test_a_reply_an_sdk_call_takes_from_such_a_record_is_delivered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, base_url: str
+) -> None:
+    """Control: the reply put on the unrecorded aiohttp call is queued for the SDK,
+    and here an SDK call takes it."""
+    pytest.importorskip("aiohttp")
+    pytest.importorskip("openai")
+    url = f"{base_url}/ok/chat/completions"
+    _register(tmp_path, monkeypatch, url)
+    capsule = _capture(tmp_path, monkeypatch, (
+        "import asyncio, aiohttp\n"
+        "async def main():\n"
+        "    async with aiohttp.ClientSession() as session:\n"
+        f"        async with session.post({url!r}, json={_REQUEST}) as reply:\n"
+        "            await reply.read()\n"
+        "try:\n"
+        "    asyncio.run(main())\n"
+        "except Exception:\n"
+        "    pass\n"
+        + _sdk_agent(f"{base_url}/ok")
+        + f"reply = client.chat.completions.create(**{_REQUEST})\n"
+        + _SEEN.format("reply.choices[0].message.content")
+    ))
+
+    intervention = _intervene(tmp_path, capsule, {"replace_model_response": "SUBSTITUTED"})
+
+    assert _seen(tmp_path) == "SUBSTITUTED"
+    assert intervention["substitution_delivered_to_workload"] is True
+
+
+def test_a_bedrock_reply_of_another_length_is_not_delivered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, base_url: str
+) -> None:
+    """Replay refuses it: the recorded content blocks no longer add up. One of the
+    recorded length is served (control)."""
+    pytest.importorskip("boto3")
+    monkeypatch.delenv("AWS_PROFILE", raising=False)
+    for name, value in {
+        "AWS_ENDPOINT_URL_BEDROCK_RUNTIME": base_url.removesuffix("/v1"),
+        "AWS_ACCESS_KEY_ID": "loopback", "AWS_SECRET_ACCESS_KEY": "loopback",
+        "AWS_EC2_METADATA_DISABLED": "true", "AWS_DEFAULT_REGION": "us-east-1",
+        "AWS_CONFIG_FILE": os.devnull, "AWS_SHARED_CREDENTIALS_FILE": os.devnull,
+    }.items():
+        monkeypatch.setenv(name, value)
+    capsule = _capture(tmp_path, monkeypatch, (
+        "import boto3\n"
+        "reply = boto3.client('bedrock-runtime').converse(\n"
+        "    modelId='m', messages=[{'role': 'user', 'content': [{'text': 'hi'}]}])\n"
+        + _SEEN.format("reply['output']['message']['content'][0]['text']")
+    ))
+    (tmp_path / "work" / "seen.txt").unlink()
+
+    refused = _intervene(tmp_path / "other", capsule, {"replace_model_response": "SUBSTITUTED"})
+    assert not (tmp_path / "work" / "seen.txt").exists()
+    served = _intervene(tmp_path, capsule, {"replace_model_response": "REPLACED"})
+
+    assert refused["substitution_delivered_to_workload"] is False
+    assert "content-block layout" in str(refused["substitution_note"])
+    assert _seen(tmp_path) == "REPLACED"
+    assert served["substitution_delivered_to_workload"] is True
+
+
+def test_an_edit_of_only_the_error_block_is_not_delivered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, base_url: str
+) -> None:
+    """The SDK exception is rebuilt from the recorded SDK detail, not from ``error``;
+    an edit of that detail is raised (control)."""
+    pytest.importorskip("openai")
+    capsule = _capture(tmp_path, monkeypatch, (
+        "import openai\n" + _sdk_agent(base_url)
+        + "try:\n"
+        + f"    client.chat.completions.create(**{_REQUEST})\n"
+        + "except openai.BadRequestError as exc:\n"
+        + "    " + _SEEN.format("str(exc)")
+    ))
+    (tmp_path / "work" / "seen.txt").unlink()
+    record = json.loads((capsule / "model-calls.jsonl").read_text().splitlines()[0])
+    error = {**record["error"], "message": "SUBSTITUTED"}
+    extensions = record["extensions"]
+    extensions["io.novafabric.sdk_error"]["message"] = "SUBSTITUTED"
+
+    ignored = _intervene(tmp_path / "ignored", capsule, {"mutate_payload": {"error": error}})
+    assert "bad request" in _seen(tmp_path)
+    delivered = _intervene(tmp_path, capsule, {"mutate_payload": {"extensions": extensions}})
+
+    assert ignored["substitution_delivered_to_workload"] is False
+    assert "its recorded failure" in str(ignored["substitution_note"])
+    assert _seen(tmp_path) == "SUBSTITUTED"
+    assert delivered["substitution_delivered_to_workload"] is True
+
+
+def test_an_edit_of_fields_replay_does_not_serve_is_not_delivered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, base_url: str
+) -> None:
+    """A successful call is served from its reply fields; another field changes
+    nothing the workload receives. A substituted reply does (control)."""
+    pytest.importorskip("openai")
+    capsule = _capture(tmp_path, monkeypatch, (
+        _sdk_agent(f"{base_url}/ok")
+        + f"reply = client.chat.completions.create(**{_REQUEST})\n"
+        + _SEEN.format("reply.choices[0].message.content")
+    ))
+    (tmp_path / "work" / "seen.txt").unlink()
+
+    ignored = _intervene(tmp_path / "ignored", capsule, {"mutate_payload": {
+        "endpoint": "http://elsewhere.invalid/", "gen_ai.response.finish_reasons": ["length"]}})
+    assert _seen(tmp_path) == "RECORDED"
+    delivered = _intervene(tmp_path, capsule, {"replace_model_response": "SUBSTITUTED"})
+
+    assert ignored["substitution_delivered_to_workload"] is False
+    assert "the recorded fields it serves" in str(ignored["substitution_note"])
+    assert _seen(tmp_path) == "SUBSTITUTED"
+    assert delivered["substitution_delivered_to_workload"] is True

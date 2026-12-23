@@ -771,9 +771,9 @@ REPLAY = Flow(
              "(served, unmatched, unconsumed, live network).",
              "<p><code>intervention</code> (experimental) runs the same machinery with one "
              "event substituted and records <code>substitution_delivered_to_workload</code>: "
-             "a substituted model response reaches the re-run unless replay still answers "
-             "that call as recorded; a substituted tool result does not, because tools run "
-             "live.</p>",
+             "a substituted model response reaches the re-run unless replay answers that "
+             "call as recorded or has nothing it can serve; a substituted tool result does "
+             "not, because tools run live.</p>",
              "replay/_result.py:write_replay_result · replay/_engine.py",
              "works today", "res", "ver"),
     ),
@@ -1209,9 +1209,9 @@ STORY = Flow(
             ("counterfactual",),
             "intervention substitutes one event and writes a counterfactual capsule; it "
             "records whether the substitute reached the workload.",
-            "<p>A substituted model response reaches the re-run unless replay still answers "
-            "that call as recorded (wire bytes, a recorded error); a substituted tool result "
-            "does not, because tools run live. "
+            "<p>A substituted model response reaches the re-run unless replay answers that "
+            "call as recorded (wire bytes, a recorded error) or has nothing it can serve; a "
+            "substituted tool result does not, because tools run live. "
             "<code>substitution_delivered_to_workload: false</code> says so. A capsule with no "
             "command to re-run (adapter, OTLP import) is refused by <code>mocked</code> before "
             "anything is spawned (exit 1, <code>CapsuleNotReplayable</code>).</p>",
