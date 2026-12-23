@@ -1771,7 +1771,7 @@ def _verify_evidence_bundle(
     if pq_check is not None:
         _print_check("Post-quantum signature (ML-DSA-65)", pq_check.ok)
         if not pq_check.ok:
-            console.print(f"    [red]✗[/red] {_archive_text(pq_check.detail)}", soft_wrap=True)
+            console.print(f"    [red]✗[/red] {safe(visible(pq_check.detail))}", soft_wrap=True)
     elif pq_unchecked:
         console.print(
             "  [yellow]⚠[/yellow] Post-quantum signature (ML-DSA-65): [yellow]NOT "
