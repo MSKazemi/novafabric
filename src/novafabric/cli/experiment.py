@@ -106,7 +106,7 @@ def _print_comparison(comparison: ExperimentComparison, as_json: bool) -> None:
         f"SPRT verdict: [{color}]{sprt.get('verdict')}[/{color}]  "
         f"llr={sprt.get('llr', 0.0):.2f}  (exit {comparison.exit_code})"
     )
-    lost = comparison.unscored_item_ids
+    lost = comparison.lost_item_ids()
     if lost:
         console.print(
             f"[red]regression:[/red] {len(lost)} item(s) scored in the baseline have no score "

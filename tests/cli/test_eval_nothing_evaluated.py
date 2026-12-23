@@ -73,11 +73,10 @@ def test_experiment_record_and_policy_input_agree_with_the_exit_code(tmp_path: P
 
     base, lost = load_experiment(str(out)), load_experiment(str(cand))
     good = compare_experiments(base, base, metric="exact_match")
-    assert (good.exit_code, good.unscored_item_ids) == (0, [])
-    assert "unscored_item_ids" not in good.model_dump(mode="json")
+    assert (good.exit_code, good.lost_item_ids()) == (0, [])
     bad = compare_experiments(base, lost, metric="exact_match")
-    assert (bad.exit_code, bad.unscored_item_ids) == (3, ["i1"])
-    assert bad.model_dump(mode="json")["unscored_item_ids"] == ["i1"]
+    assert (bad.exit_code, bad.lost_item_ids()) == (3, ["i1"])
+    assert set(bad.model_dump(mode="json")) == set(good.model_dump(mode="json"))
     assert bad.to_policy_regression_report()["regression_detected"] is True
 
 

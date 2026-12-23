@@ -10,9 +10,8 @@ section: Fixed
     and without `--baseline` when any item errored. It exited `0`.
   - `nova experiment compare` and `run --baseline` exit `3` (regression) when an item scored in
     the baseline has no score in the candidate. A candidate that crashed on those items passed.
-    The comparison record has `exit_code: 3`, lists them in `unscored_item_ids`, and its policy
-    input says `regression_detected: true`, so the promotion gate refuses it. A record with that
-    field does not validate against an earlier release's schema, which allows no extra fields.
+    The comparison record has `exit_code: 3` and its policy input says `regression_detected: true`,
+    so the promotion gate refuses it. The record's fields are unchanged.
   - A judge consensus is no longer `pass` unless the passing judges outnumber the failing and the
     errored ones together.
   - `POST /api/eval/run` returns `passed: false` when the suite's metrics contradict its verdict,

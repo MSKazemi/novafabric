@@ -107,19 +107,11 @@
     },
     "exit_code": {
       "type": "integer",
-      "description": "3 = significant regression, or unscored_item_ids is not empty; 0 otherwise.",
+      "description": "3 = significant regression, or a per_item entry with a baseline value and no candidate value; 0 otherwise.",
       "enum": [
         0,
         3
       ]
-    },
-    "unscored_item_ids": {
-      "description": "Items scored in the baseline that have no score in the candidate. Optional; present only when not empty.",
-      "type": "array",
-      "items": {
-        "type": "string",
-        "minLength": 1
-      }
     },
     "created_at": {
       "type": "string",
