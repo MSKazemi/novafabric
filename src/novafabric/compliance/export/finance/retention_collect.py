@@ -307,6 +307,7 @@ def read_worm_receipts(path: Path) -> dict[str, WormFacts]:
             confirmation=r.backend_confirmation_token,
         )
         for r in receipts
+        if r.locked_until is not None  # no lock is no evidence of retention
     }
 
 

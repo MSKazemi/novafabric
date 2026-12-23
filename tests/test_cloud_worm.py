@@ -318,6 +318,7 @@ def test_gcs_put_uploads() -> None:
     bucket = MagicMock()
     blob = MagicMock()
     blob.generation = 12345
+    blob.retention_expiration_time = None
     bucket.blob.return_value = blob
     adapter = GCSWormAdapter(bucket=bucket)
     receipt = adapter.put("cap1", b"data", retention_days=30)
@@ -333,6 +334,7 @@ def test_gcs_put_generation_none_falls_back_to_empty_string() -> None:
     bucket = MagicMock()
     blob = MagicMock()
     blob.generation = None
+    blob.retention_expiration_time = None
     bucket.blob.return_value = blob
     adapter = GCSWormAdapter(bucket=bucket)
     receipt = adapter.put("cap1", b"data", retention_days=1)

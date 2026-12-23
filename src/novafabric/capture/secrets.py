@@ -1192,18 +1192,41 @@ def mask_flag_values_in_text(text: str, argv: Sequence[str], values: Sequence[st
 
     For text that may quote the command, such as a submit client's error: without
     the flag beside it nothing says a value is a password. A value is matched as
-    is, shell-quoted, JSON-escaped and with Kubernetes' ``$$``.
+    is, shell-quoted, JSON-escaped and with Kubernetes' ``$$``. A value under
+    :data:`_MIN_EVERYWHERE` characters is masked only where it follows a secret
+    flag: replaced everywhere, ``1`` would garble the whole text.
     """
     found = _mask_flag_values(argv, "mask")[1]
     found += [(v, _replacement(str(_FLAG_RULE["id"]), "mask", v)) for v in values if v]
-    forms: dict[str, str] = {}
+    forms: dict[str, tuple[str, bool]] = {}
     for value, marker in found:
+        short = len(value) < _MIN_EVERYWHERE and value not in values
         for plain in (value, value.replace("$", "$$")):
             for form in (plain, shlex.quote(plain), json.dumps(plain)[1:-1]):
-                forms[form] = marker
+                forms[form] = (marker, short)
     for form in sorted(forms, key=len, reverse=True):
-        text = text.replace(form, forms[form])
+        marker, short = forms[form]
+        text = _mask_after_flag(text, form, marker) if short else text.replace(form, marker)
     return text
+
+
+#: A secret-flag value shorter than this is masked at the flag position only.
+_MIN_EVERYWHERE = 4
+
+
+def _mask_after_flag(text: str, value: str, marker: str) -> str:
+    """*value* masked where a secret flag precedes it, however the command is quoted:
+    ``--token 1``, ``--token=1``, ``"--token", "1"`` or a YAML list.
+    """
+    pattern = (
+        r"(?<![\w-])(?P<flag>--?[A-Za-z][\w-]*)"
+        r"""(?P<gap>(?:=|\\?["']|,|\s|\\n|-\s)+)""" + re.escape(value) + r"(?![A-Za-z0-9_])"
+    )
+    return re.sub(
+        pattern,
+        lambda m: m["flag"] + m["gap"] + marker if _is_secret_flag(m["flag"]) else m[0],
+        text,
+    )
 
 
 def redact_record_line(line: str) -> str:

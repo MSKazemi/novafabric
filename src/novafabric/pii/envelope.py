@@ -45,6 +45,7 @@ Never logs plaintext, keys or raw subject ids.
 
 from __future__ import annotations
 
+import codecs
 import hashlib
 import hmac
 import json
@@ -347,14 +348,57 @@ def _render_obj(obj: Any, path: str, ref: str, keyring: EnvelopeKeyring | None,
     return obj
 
 
+_UTF16_SAMPLE_BYTES = 4096
+
+
+def utf16_encoding(head: bytes) -> str | None:
+    """``utf-16-le``/``utf-16-be`` when *head*, a file's start, reads as UTF-16 text.
+
+    Decided by a byte order mark, else by NULs in the high byte of most characters.
+    The sample must also decode to printable text, so that arrays of small integers
+    stay binary. The byte order is named, so a mark stays in the text and a rewrite
+    keeps it.
+    """
+    sample = head[: _UTF16_SAMPLE_BYTES]
+    half = len(sample) // 2
+    if not half:
+        return None
+    if sample.startswith(codecs.BOM_UTF16_LE):
+        encoding = "utf-16-le"
+    elif sample.startswith(codecs.BOM_UTF16_BE):
+        encoding = "utf-16-be"
+    else:
+        even, odd = sample[0 : 2 * half : 2].count(0), sample[1 : 2 * half : 2].count(0)
+        if odd >= 0.7 * half and even <= 0.1 * half:
+            encoding = "utf-16-le"
+        elif even >= 0.7 * half and odd <= 0.1 * half:
+            encoding = "utf-16-be"
+        else:
+            return None
+    try:
+        # Incremental: the sample may end inside a surrogate pair.
+        text = codecs.getincrementaldecoder(encoding)().decode(sample)
+    except UnicodeDecodeError:
+        return None
+    printable = sum(c.isprintable() or c in "\t\r\n\ufeff" for c in text)
+    return encoding if printable >= 0.95 * len(text) else None
+
+
 def decode_text(data: bytes) -> tuple[str, str] | None:
     """``(text, encoding)`` for a text artifact, or ``None`` for a binary one.
 
-    UTF-8 first; a file with no NUL byte that is not valid UTF-8 is read as
+    UTF-16 (see :func:`utf16_encoding`), then UTF-8; a file with no NUL byte that
+    is not valid UTF-8 is read as
     Latin-1, which maps every byte to one character and back, so rewriting it
     keeps every byte outside a protected span. Such files were read as binary and
     skipped, leaving the subject in plaintext (review compliance-privacy-17).
     """
+    utf16 = utf16_encoding(data)
+    if utf16 is not None:
+        try:
+            return data.decode(utf16), utf16
+        except UnicodeDecodeError:
+            pass  # not UTF-16 past the sample
     if b"\x00" in data:
         return None
     try:
