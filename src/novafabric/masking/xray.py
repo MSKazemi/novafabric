@@ -70,7 +70,7 @@ class MaskingFailure(BaseModel):
 # free text from a capsule never reaches the report.
 _FAILURE_REASONS = frozenset({"raised", "timeout", "oversize", "declined_invalid"})
 # ``unreadable_proof`` is the reader's own reason; a proof cannot claim it.
-_FAILURE_ACTIONS = frozenset({"redact", "drop", "none"})
+_FAILURE_ACTIONS = frozenset({"redact", "drop"})
 
 
 class XRayReport(BaseModel):

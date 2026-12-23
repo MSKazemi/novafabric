@@ -7,7 +7,8 @@ section: Security
   It must be 20 or more letters, digits, `_` or `-` with at least one letter and one digit, so
   `git@host`, `ssh://git@host` and short user names are unchanged. A long user name that mixes
   letters and digits is redacted too. Shorter tokens and tokens with `.`, `~` or `%` are not covered.
-- **`nova capture --pii-subject` now reports a text file over 64 MiB that it does not protect**
-  (experimental): a warning, and a `masker_errors[]` entry in `redaction-proof.json` with
-  `reason: oversize` and the new `action_taken: none`. The file is unchanged, as before. A validator
-  from an earlier release rejects a proof that holds such an entry.
+- **`nova capture --pii-subject` no longer keeps a text file over 64 MiB unprotected**
+  (experimental). Its content is replaced by a marker in the capsule, capture warns, and
+  `redaction-proof.json` records a `masker_errors[]` entry (`reason: oversize`,
+  `action_taken: drop`). Before, the file was kept with its PII in plaintext and no record. The
+  workload and its own files are not affected.
