@@ -70,7 +70,9 @@ def parse_jsonl_text(text: str) -> tuple[list[tuple[int, dict[str, Any]]], int]:
             continue
         try:
             record = json.loads(stripped)
-        except ValueError:
+        except (ValueError, RecursionError):
+            # RecursionError: nested deeper than the decoder allows -- malformed
+            # like any other line, not a crash of the reconstruction.
             skipped += 1
             continue
         if isinstance(record, dict):
@@ -109,11 +111,15 @@ def _capsule_id(capsule_dir: Path) -> str:
     except CapsuleManifestError:
         return capsule_dir.name
     run_id = manifest.data.get("run_id") if manifest is not None else None
-    return run_id if isinstance(run_id, str) and run_id else capsule_dir.name
+    return _opt_str(run_id) or capsule_dir.name
 
 
 def _opt_str(value: Any) -> str | None:
-    return value if isinstance(value, str) and value else None
+    if not isinstance(value, str) or not value:
+        return None
+    # A lone surrogate is valid in JSON but not in UTF-8: the node model and the
+    # graph digest both refuse it. Escaped, the record stays in the graph.
+    return value.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 def _duration_ms(value: Any) -> int | None:

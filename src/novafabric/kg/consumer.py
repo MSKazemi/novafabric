@@ -127,9 +127,11 @@ class CapsuleEventConsumer:
                 continue
             try:
                 event = json.loads(line)
-                if isinstance(event, dict) and event.get("model_call_id") not in transport:
-                    yield event
-            except json.JSONDecodeError as exc:
+                if isinstance(event, dict):
+                    call_id = event.get("model_call_id")
+                    if not (isinstance(call_id, str) and call_id in transport):
+                        yield event
+            except (ValueError, RecursionError) as exc:
                 logger.debug("CapsuleEventConsumer: skipping bad JSON in %s: %s", jsonl_path, exc)
 
     async def _iter_from_zip(self, zip_path: Path) -> AsyncIterator[dict[str, Any]]:
@@ -162,7 +164,7 @@ class CapsuleEventConsumer:
                                     event = json.loads(line_str)
                                     if isinstance(event, dict):
                                         yield event
-                                except json.JSONDecodeError as exc:
+                                except (ValueError, RecursionError) as exc:
                                     logger.debug(
                                         "CapsuleEventConsumer: bad JSON in %s/%s: %s",
                                         zip_path,
@@ -242,7 +244,7 @@ class CapsuleEventConsumer:
                             await msg.ack()
                         else:
                             unacked.append(msg)
-                    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                    except (ValueError, RecursionError) as exc:
                         # Not nak(): an undecodable payload never decodes, and a
                         # nak'd message is redelivered at once — a drain that
                         # never ends. term() drops it from the consumer for good.
