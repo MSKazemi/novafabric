@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 from typer.testing import CliRunner
 
@@ -91,3 +92,21 @@ def test_emit_openlineage_skips_capsule_without_lineage_jsonl(tmp_path: Path) ->
     complete = json.loads(lines[1])
     assert complete["inputs"] == []
     assert complete["outputs"] == []
+
+
+@pytest.mark.parametrize(
+    ("manifest", "reason"),
+    [
+        ("run_id: [unclosed", "capsule.yaml cannot be parsed"),
+        ("- a list\n", "capsule.yaml is not a mapping"),
+        ("command: [python]\n", "capsule.yaml has no run_id"),
+    ],
+)
+def test_emit_openlineage_says_why_a_capsule_is_skipped(
+    tmp_path: Path, manifest: str, reason: str
+) -> None:
+    capsule = _make_capsule(tmp_path)
+    (capsule / "capsule.yaml").write_text(manifest)
+    result = runner.invoke(app, ["lineage", "emit-openlineage", str(capsule)])
+    assert reason in " ".join(result.output.split())
+    assert "no capsule.yaml" not in result.output
