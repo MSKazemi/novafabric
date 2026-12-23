@@ -120,12 +120,15 @@ def test_every_model_and_tool_span_is_imported_and_agent_spans_become_one_name()
 
 
 def test_limit_import_keeps_none_of_the_parent_links(tmp_path: Path) -> None:
-    graph = build_agent_graph(_imported(tmp_path))
+    capsule = _imported(tmp_path)
+    ingest_span = json.loads((capsule / "trace.jsonl").read_text())["span_id"]
+    graph = build_agent_graph(capsule)
     events = [n for n in graph.nodes if n.kind in ("model_call", "tool_call")]
     parents = {e.from_: e.to for e in graph.edges if e.type == "span_parent"}
     assert len(events) == EVENTS
     assert EDGES == 9
-    assert [parents[n.id] for n in events] == ["root"] * EVENTS
+    # Every event hangs under the capsule's own ingest span, not under its exported parent.
+    assert [parents[n.id] for n in events] == [ingest_span] * EVENTS
     # A parent that was really missing looks the same as every parent that was dropped.
     assert not any("not found" in n.detail for n in graph.reconstruction_notes)
 

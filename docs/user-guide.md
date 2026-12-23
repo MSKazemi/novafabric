@@ -388,9 +388,8 @@ OpenAI Agents and Guardrails AI OpenInference instrumentations are two, so their
   becomes two calls (and its tokens count twice). A span the exporter left out is
   noticed only if something else in the export points at it (see the table below).
   Compare against the exporter's own count if that matters.
-- Any check of value types: a wrong-typed attribute (say, a text token count) is
-  stored as sent, and `nova validate` accepts the capsule. Calls stay in the order
-  sent.
+- Any check of record schemas: `nova validate` does not check call records (see "The
+  record schemas" below). Calls stay in the order sent.
 - Span events, except for their severity.
 - Spans with nothing mappable (only counted), and agent or chain spans beyond the first
   one's name.
@@ -420,8 +419,24 @@ says something about the importing step, not about the agent.
 call's and the run's `status` (see the table below), `metadata.otlp.status_reasons`,
 `gen_ai.operation.name` when
 inferred from an OpenInference span kind (retriever and reranker spans become `embeddings`)
-or defaulted to `chat`, `tool_name` when taken from the span name, call counts and
-`lineage.jsonl`.
+or defaulted to `chat`, `tool_name` when taken from the span name or `unknown`, a
+`gen_ai.response.finish_reasons` spelling rewritten to the schema's value (`tool_call` to
+`tool_calls`; what was sent is kept in `extensions["io.novafabric.provider_finish_reasons"]`),
+call counts and `lineage.jsonl`.
+
+**Filled in by the importer** on each call record: `schema_version`, `semconv_version` (of
+the attribute names the record uses, not the exporter's), `parent_span_id` (the capsule's one
+ingest span, never the exported parent), and on tool calls `tool_version`, `tool_provider` and
+`mutation_class` as `unknown`, with `agent_call_id`, `arguments_schema_ref` and
+`result_schema_ref` null.
+
+**The record schemas.** An imported record often does not pass
+`model-call.schema.json` or `tool-call.schema.json` in full: a required field that the span
+does not report is left out, never filled with a guess. Tool records always lack
+`arguments`, `result`, `transport` and `mutates`; model records lack
+`gen_ai.request.messages` and `gen_ai.response.choices` in the default content mode. An
+operation name the schema does not list (`generate_content`, say) is kept as sent.
+`nova validate` does not check these records.
 
 **Recorded by NovaFabric at ingest:**
 

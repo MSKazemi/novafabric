@@ -451,6 +451,35 @@
       },
       "description": "NovaFabric extension: present when this call is a semantic replay judge call."
     },
+    "gen_ai.request.choice.count": {
+      "type": "integer",
+      "description": "Additive, optional. OTel gen_ai.request.choice.count: how many choices were requested."
+    },
+    "gen_ai.input.messages": {
+      "description": "Additive, optional. Written by OTLP ingest only at a capture level that stores content: the span attribute as sent."
+    },
+    "gen_ai.output.messages": {
+      "description": "Additive, optional. Written by OTLP ingest only at a capture level that stores content: the span attribute as sent."
+    },
+    "gen_ai.system_instructions": {
+      "description": "Additive, optional. Written by OTLP ingest only at a capture level that stores content: the span attribute as sent."
+    },
+    "novafabric.mapping_version": {
+      "type": "string",
+      "description": "Additive, optional. On a record written by OTLP ingest: the version of the capsule-to-OTLP mapping."
+    },
+    "otlp.unmapped": {
+      "type": "object",
+      "description": "Additive, optional. On a record written by OTLP ingest: span attributes with no typed field here, or whose value does not fit that field, by attribute key."
+    },
+    "otlp.content_withheld": {
+      "type": "object",
+      "description": "Additive, optional. On a record written by OTLP ingest: shape and keyed digest of each value that was not stored, by field or attribute key."
+    },
+    "otlp.content_digests": {
+      "type": "object",
+      "description": "Additive, optional. On a record written by OTLP ingest at a capture level that stores content: keyed digest of each content value, by field or attribute key."
+    },
     "request_artifact_ref": {
       "type": "string",
       "description": "Path under inputs/ for the full request payload when it exceeds the inline cap."

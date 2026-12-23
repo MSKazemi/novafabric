@@ -103,6 +103,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
+from novafabric.capture.hooks._finish_reason import (
+    attach_provider_finish_reasons,
+    known_finish_reason,
+)
 from novafabric.capture.log_level import (
     LogLevelSource,
     from_otel_severity,
@@ -139,6 +143,23 @@ from novafabric.otel.openinference import translate_attributes as translate_open
 
 if TYPE_CHECKING:
     from novafabric.capture.finalize import FinalizeResult
+
+#: GenAI semantic-convention version whose attribute names a model-call record
+#: uses, as for a natively captured one. Not the version the exporter used.
+SEMCONV_VERSION = "1.30.0"
+
+#: Required tool-record fields a span says nothing about, where the schema has a
+#: value for "not known" or "none declared". The other required ones
+#: (``transport``, ``mutates``, ``arguments``, ``result``) have no such value, so
+#: they stay absent: any value would be a claim about the run.
+_TOOL_NOT_REPORTED: dict[str, Any] = {
+    "tool_version": "unknown",
+    "tool_provider": "unknown",
+    "mutation_class": "unknown",
+    "agent_call_id": None,
+    "arguments_schema_ref": None,
+    "result_schema_ref": None,
+}
 
 #: capture-level label recorded on every ingested capsule (ADR-0021 §4).
 CAPTURE_LEVEL = "ingested-otlp"
@@ -185,7 +206,7 @@ def _is_text_list(value: Any) -> bool:
     return isinstance(value, list) and all(isinstance(item, str) for item in value)
 
 
-#: Model-call fields the record schema types, apart from usage and content. An
+#: Record fields the record schemas type, apart from usage and content. An
 #: attribute of another type is not written under the field's name.
 _FIELD_TYPES: dict[str, Callable[[Any], bool]] = {
     "gen_ai.system": _is_name,
@@ -202,6 +223,11 @@ _FIELD_TYPES: dict[str, Callable[[Any], bool]] = {
     "gen_ai.request.presence_penalty": _is_number,
     "gen_ai.request.seed": _is_integer,
     "gen_ai.request.stop_sequences": _is_text_list,
+    "gen_ai.request.choice.count": _is_integer,
+    "gen_ai.tool.name": _is_text,
+    "gen_ai.tool.call.id": _is_text,
+    "gen_ai.tool.description": _is_text,
+    "gen_ai.tool.type": _is_text,
 }
 
 
@@ -1158,6 +1184,29 @@ def ingest_otlp_json_by_trace(
     return [_map_spans(group, mode, digester) for group in groups.values()]
 
 
+def _keep_finish_reasons(
+    event: dict[str, Any],
+    unmapped: dict[str, Any],
+    content: _EventContent,
+    result: GenAIIngestResult,
+) -> None:
+    """Store finish reasons in the schema's enum, beside what was sent.
+
+    A list holding a reason with no known enum value is not written as the field:
+    it is carried like a mistyped value, so nothing is invented or lost.
+    """
+    key = "gen_ai.response.finish_reasons"
+    if key not in event:
+        return
+    sent: list[str] = event[key]
+    known = [value for value in map(known_finish_reason, sent) if value is not None]
+    if len(known) != len(sent):
+        _carry(key, event.pop(key), unmapped, content, result)
+        return
+    event[key] = known
+    attach_provider_finish_reasons(event, sent, known)
+
+
 def _map_spans(
     spans: list[dict[str, Any]], mode: ContentMode, digester: ContentDigester
 ) -> GenAIIngestResult:
@@ -1263,16 +1312,20 @@ def _map_spans(
         for key in sorted(_FIELD_TYPES.keys() & event.keys()):
             if not _FIELD_TYPES[key](event[key]):
                 _carry(key, event.pop(key), unmapped, gate, result)
+        _keep_finish_reasons(event, unmapped, gate, result)
         if unmapped:
             event["otlp.unmapped"] = unmapped
         gate.attach(event)
+        event["schema_version"] = CAPSULE_SCHEMA_VERSION
 
         if kind == "tool":
+            event.update(_TOOL_NOT_REPORTED)
             # A span need not have a name; the schema's tool_name may not be empty.
             event["tool_name"] = bound_name(tool_name) or "unknown"
             result.tool_calls.append(event)
         else:
             event.setdefault("gen_ai.operation.name", "chat")
+            event["semconv_version"] = SEMCONV_VERSION
             result.model_calls.append(event)
 
     # Appended per span and made unique once: a search per key was quadratic.
@@ -1434,10 +1487,17 @@ def write_ingest_capsule_finalized(
 
     writer = CapsuleWriter(run_id, base_dir)
     writer.open()
+    # The one span of this capsule's trace, so every record's parent. The
+    # exporter's own span ids and parent links are not kept.
+    root_span_id = new_span_id()
     for record in result.model_calls:
-        writer.append_model_call({"model_call_id": new_ulid(), **record})
+        writer.append_model_call(
+            {"model_call_id": new_ulid(), "parent_span_id": root_span_id, **record}
+        )
     for record in result.tool_calls:
-        writer.append_tool_call({"tool_call_id": new_ulid(), **record})
+        writer.append_tool_call(
+            {"tool_call_id": new_ulid(), "parent_span_id": root_span_id, **record}
+        )
     for record in result.guardrail_events:
         rail = GuardrailEvent(
             run_id=run_id,
@@ -1458,7 +1518,6 @@ def write_ingest_capsule_finalized(
     if not reasons and any(e.get("status", "success") != "success" for e in events):
         reasons = ["call_not_successful"]  # a result built by hand, not by ingest
 
-    root_span_id = new_span_id()
     writer.append_trace_span({
         "span_id": root_span_id,
         "parent_span_id": None,
