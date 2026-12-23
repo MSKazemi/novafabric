@@ -450,14 +450,15 @@ def rotate_key(
     outgoing: _PemSigner,
     incoming_public_pem: bytes,
     *,
-    root_public_pem: bytes | None = None,
+    root_public_pem: bytes,
 ) -> bool:
     """Append the line that hands the ledger from *outgoing* to *incoming_public_pem*.
 
     The first half of a rotation; :func:`anchor_capsule` with the incoming key is the
-    second. Without *root_public_pem* the outgoing key is the root, which holds only
-    for a first rotation. Returns False, writing nothing, when the last rotation is
-    already this one (a run that stopped before its anchor).
+    second. *root_public_pem* is required: a capsule without attestation lines records
+    no key, so only the operator's root can tell a wrong *outgoing* key from the right
+    one. Returns False, writing nothing, when the last rotation is already this one
+    (a run that stopped before its anchor).
 
     Raises:
         SealedLedgerError: the seal covers a file the rotation would write.
