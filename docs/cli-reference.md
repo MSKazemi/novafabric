@@ -11655,8 +11655,12 @@ item (`legal_hold_active`), and a hold on **any** registry holds every `purge`; 
 `deletion_mode: prohibited`; a `purge` of a capsule younger than the policy's `retention_days`
 (the longest of the copies found) is held (`retention_window`), as `nova capsule delete` refuses
 it; any matching binding with `legal_hold: true` holds the item, whatever its order or window; a
-purge removes the capsule's runs-cache and content-search rows before its files (if that fails,
-the capsule is kept and recorded `error`); a crypto-shred inside the Art.17(3)(b) window is
+purge removes the capsule's runs-cache, content-search, lineage, local metadata-store and
+query-cache rows before its files (if that fails, the capsule is kept and recorded `error`), then
+runs `VACUUM` once on those SQLite databases so deleted text does not stay on free pages (time and
+free disk grow with their size; a database that cannot be scrubbed is named on stderr; a
+PostgreSQL metadata store, non-SQLite lineage backends and `nova capsule delete` are not
+covered); a crypto-shred inside the Art.17(3)(b) window is
 `deferred`. Every decision — including every skip — appends one hash-chained
 `retention.action` audit entry (`schemas/retention-action-record.schema.json`):
 deletion is itself evidence.

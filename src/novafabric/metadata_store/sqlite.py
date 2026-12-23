@@ -62,6 +62,18 @@ def _started_at_key(value: Any) -> str | None:
     return str(value)
 
 
+def remove_run_rows(conn: sqlite3.Connection, run_id: str) -> None:
+    """Remove a purged run's rows for **every** tenant. No commit.
+
+    For a local retention sweep, which has no tenant: the capsule is gone for all
+    of them. Tenant-scoped deletes go through :meth:`SQLiteMetadataStore.delete_run`.
+    """
+    present = {row[0] for row in conn.execute("SELECT name FROM sqlite_master")}
+    for table in ("runs", "capsules", "signatures"):
+        if table in present:
+            conn.execute(f"DELETE FROM {table} WHERE run_id = ?", (run_id,))  # noqa: S608
+
+
 class SQLiteMetadataStore(MetadataStore):
     """Dev-only, single-process SQLite implementation of MetadataStore.
 

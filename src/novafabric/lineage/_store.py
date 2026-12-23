@@ -89,6 +89,36 @@ CREATE INDEX IF NOT EXISTS lineage_nodes_kind_ref ON lineage_nodes(kind, ref);
 """
 
 
+def remove_run_lineage(conn: sqlite3.Connection, run_id: str) -> None:
+    """Remove what the purged run *run_id* put in the lineage graph. No commit.
+
+    Its edges go, then every node left without an edge that no other run
+    introduced. Edges other capsules recorded stay, with the nodes they use.
+    No-op on a database without lineage tables.
+    """
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'lineage_edges'").fetchone():
+        return
+    rows = conn.execute(
+        "SELECT source_id FROM lineage_edges WHERE capsule_run_id = :run "
+        "UNION SELECT target_id FROM lineage_edges WHERE capsule_run_id = :run "
+        "UNION SELECT node_id FROM lineage_nodes WHERE first_seen_capsule_run_id = :run",
+        {"run": run_id},
+    ).fetchall()
+    conn.execute("DELETE FROM lineage_edges WHERE capsule_run_id = ?", (run_id,))
+    conn.executemany(
+        "DELETE FROM lineage_nodes WHERE node_id = :node "
+        "AND (first_seen_capsule_run_id IS NULL OR first_seen_capsule_run_id = :run) "
+        "AND NOT EXISTS (SELECT 1 FROM lineage_edges WHERE source_id = :node) "
+        "AND NOT EXISTS (SELECT 1 FROM lineage_edges WHERE target_id = :node)",
+        [{"node": row[0], "run": run_id} for row in rows],
+    )
+    conn.execute(
+        "UPDATE lineage_nodes SET first_seen_capsule_run_id = NULL "
+        "WHERE first_seen_capsule_run_id = ?",
+        (run_id,),
+    )
+
+
 class LineageGraphTooLargeError(RuntimeError):
     """Raised when a whole-graph read would exceed its explicit bound (ADR-0212).
 
