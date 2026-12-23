@@ -472,7 +472,7 @@ lists the codes, comma separated; the codes hold no value from the export.
 | An OpenInference `GUARDRAIL` span whose producer reports a pass | Counted as not ingested; no model call is recorded for it |
 | Spans out of order | The same calls, written in export order |
 | A token count that is text, negative or fractional | Not recorded as usage; kept under `otlp.unmapped` |
-| `NaN` or `Infinity` | The string `"NaN"`, `"Infinity"` or `"-Infinity"` |
+| `NaN` or `Infinity` | The string `"NaN"`, `"Infinity"` or `"-Infinity"`. In a numeric model-call field (such as `temperature`) the string is not written under that name: by default only its length and keyed digest are kept, under `otlp.content_withheld` |
 | An attribute value nested more than 32 levels, or a body that is not valid JSON or protobuf | The whole export is refused with HTTP 400; nothing is written |
 
 **One capsule per trace (experimental).** An OTLP request is a transport batch, not a run: a
