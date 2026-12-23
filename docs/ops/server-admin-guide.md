@@ -42,7 +42,8 @@ for `rate_limits:`, or `oidc.issuer_ur` — is ignored, so its setting stays at 
 loader logs a warning naming every such key path (never its value), and one for each secret key
 found in the YAML, and `nova doctor` server preflight reports them as `WARN`. A future release
 may refuse unknown keys. Under `tls`, `step_up` and `api_keys` this is already so: an unknown key
-stops the server and the message names it and the closest valid key. See [Server Deployment Guide — Scenario 2](server-deployment.md) for the
+stops the server and the message names it and the closest valid key. So does a top-level key one
+slip away from one of those three names (`tsl`, `stepup`, `api_key`). See [Server Deployment Guide — Scenario 2](server-deployment.md) for the
 Postgres backend and migration from SQLite.
 
 > **Local auth (ADR-0184, experimental — shipped 2026-07-16).** With OIDC

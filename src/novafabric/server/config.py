@@ -1011,12 +1011,33 @@ def yaml_secret_keys(raw: Mapping[Any, Any]) -> list[str]:
 _STRICT_BLOCKS = ("tls", "step_up", "api_keys")
 
 
+def _near_miss(key: str, name: str) -> bool:
+    """True when *key* is one slip from *name*, ignoring case, ``_`` and ``-``.
+
+    One slip is a character added, dropped or changed, or two neighbours swapped.
+    A similarity ratio would not do: ``tools`` scores above ``tsl`` against ``tls``.
+    """
+    a, b = (text.lower().replace("_", "").replace("-", "") for text in (key, name))
+    start = 0
+    while start < min(len(a), len(b)) and a[start] == b[start]:
+        start += 1
+    a, b = a[start:], b[start:]
+    swapped = len(a) > 1 and len(b) > 1 and a[1::-1] == b[:2] and a[2:] == b[2:]
+    return a == b or a[1:] == b or a == b[1:] or a[1:] == b[1:] or swapped
+
+
 def refused_config_keys(raw: Mapping[Any, Any]) -> list[str]:
-    """One line for each unknown key in a block that must be spelt right."""
+    """One line for each unknown key that must be spelt right: any key inside a
+    strict block, and a top-level near-miss of the block's own name."""
     refused: list[str] = []
     for path in unknown_config_keys(raw):
         block, _, key = path.partition(".")
-        if block not in _STRICT_BLOCKS or not key:
+        if not key:
+            near = next((name for name in _STRICT_BLOCKS if _near_miss(block, name)), None)
+            if near:
+                refused.append(f"{path} (did you mean {near}?)")
+            continue
+        if block not in _STRICT_BLOCKS:
             continue
         model = _model_in(ServerConfig.model_fields[block].annotation)
         assert model is not None  # every strict block is a model
@@ -1062,7 +1083,8 @@ def load_config(config_path: Path | None = None, *, strict: bool = False) -> Ser
     location is optional either way: a missing default file means defaults plus
     environment, unchanged.
 
-    An unknown key under ``tls``, ``step_up`` or ``api_keys`` raises
+    An unknown key under ``tls``, ``step_up`` or ``api_keys``, or a near-miss of
+    one of those names, raises
     :class:`ServerConfigFileError`. Other keys no config field reads, and secret
     keys that must come from the environment, are logged as a warning naming each
     key path (never a value): see :func:`unknown_config_keys`. They are still

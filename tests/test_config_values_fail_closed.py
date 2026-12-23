@@ -18,7 +18,12 @@ from novafabric.capture.media import (
 )
 from novafabric.capture.run_settings import WIRE_RESPONSES_ENV, read_run_settings
 from novafabric.pii.erasure_queue import RETENTION_MONTHS_ENV, retention_months_from_env
-from novafabric.server.config import ServerConfigFileError, load_config, refused_config_keys
+from novafabric.server.config import (
+    ServerConfig,
+    ServerConfigFileError,
+    load_config,
+    refused_config_keys,
+)
 from novafabric.storage._retention import RetentionPolicy
 from novafabric.trust.novaseal.config import (
     SealConfigError,
@@ -78,6 +83,13 @@ def test_server_yaml_refuses_an_unknown_key_in_a_security_block(tmp_path: Path) 
         load_config(path, strict=True)
 
 
+def test_server_yaml_refuses_a_near_miss_of_a_security_block() -> None:
+    for key in ("tsl", "stepup", "api_key", "API-Keys", "tls_"):
+        assert refused_config_keys({key: {}}), key
+    for key in ("stray", "tools", "ssl", "step", "keys", "rate_limit"):
+        assert refused_config_keys({key: {}}) == [], key
+
+
 def test_novaseal_yaml_refuses_an_unknown_key(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -127,7 +139,7 @@ def test_documented_and_shipped_configs_have_no_refused_key(tmp_path: Path) -> N
             if "cert_path" in data and "profile" in data:
                 seal_seen += 1
                 assert unknown_seal_keys(data) == [], doc
-            if {"tls", "step_up", "api_keys", "server"} & set(data):
+            if set(data) & set(ServerConfig.model_fields):
                 server_seen += 1
                 assert refused_config_keys(data) == [], doc
     assert seal_seen and server_seen
