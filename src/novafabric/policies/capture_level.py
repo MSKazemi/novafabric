@@ -92,7 +92,8 @@ LEVEL_EFFECTS: dict[CaptureLevel, str] = {
     CaptureLevel.AIR_GAPPED: (
         "Same as forensic, except that Anthropic thinking and other reply blocks and "
         "aiohttp response bodies are not stored. External network calls are not blocked "
-        "(planned), except those to the public Sigstore services, which are refused."
+        "(planned), except those to the public Sigstore services (timestamp authority "
+        "included), which are refused."
     ),
 }
 
@@ -116,7 +117,7 @@ def unrecognised_level_error() -> str | None:
     if not value or value in accepted:
         return None
     return (
-        "NOVA_CAPTURE_LEVEL is not a recognised level, so no outbound call is made; "
+        "NOVA_CAPTURE_LEVEL is not a recognised level, so no Sigstore or Rekor call is made;"
         f"use one of {', '.join(accepted)} (spelt exactly), or unset it"
     )
 

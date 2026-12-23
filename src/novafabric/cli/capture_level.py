@@ -9,7 +9,8 @@ At ``forensic``/``air_gapped`` the façade, framework-adapter and tool-hook path
 keep payload fields (tool arguments/results, state dicts, document text);
 otherwise they keep digests. ``minimal`` and ``standard`` behave identically,
 the per-field allowlists in ``policies/capture_level.py`` are not applied to any
-capture path, ``air_gapped`` blocks no network call, and wire-level model-call
+capture path, ``air_gapped`` is not a network block (it refuses only the public
+Sigstore services), and wire-level model-call
 capture (``model-calls.jsonl``) stores full prompts and responses at every level.
 OTLP trace ingest (``nova serve``) keeps span structure and keyed digests and
 withholds message content below ``forensic``; at ``forensic``/``air_gapped`` it

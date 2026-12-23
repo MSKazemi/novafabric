@@ -182,6 +182,32 @@ Rule of thumb (and repo policy): everything callable is configurable to a
 private endpoint, mirror, or proxy — no external service URL is hardcoded as
 a requirement. If you find a counter-example, file it as a bug.
 
+### What `air_gapped` does and does not block
+
+**Status: experimental.** `NOVA_CAPTURE_LEVEL=air_gapped` is a capture level, **not a
+network block**. Isolate the network with your firewall or network policy; the level does
+not do it for you.
+
+It refuses connections to the public Sigstore services (`sigstore.dev`, `sigstage.dev`):
+
+- keyless signing, and fetching the trust root;
+- publishing to Rekor, unless `NOVA_REKOR_URL` plainly names another host;
+- RFC 3161 requests to a TSA URL on those domains, or one too unclear to judge. The capsule
+  is still sealed, without a timestamp; `nova export-evidence --timestamp` fails unless
+  `--timestamp-optional` is given. Redirects from a TSA are not followed.
+
+The check reads host names. An alias or IP address that leads to public Sigstore is not seen.
+
+Everything else you configure is still contacted, wherever it points, for example: any other
+timestamp authority, bypass notification and alert webhooks, PagerDuty, Slack and email
+(SMTP), server webhooks, OTLP and OpenLineage export, the LLM judge, the OIDC issuer, cloud
+KMS and object stores, a NovaFabric server you point the CLI at, and whatever your own
+workload calls (the capture proxies forward it). Leave these unset, or point them inside
+your network.
+
+An unrecognised value (a misspelt `air_gapped`) applies the same Sigstore rules and also
+refuses a private Rekor. Capture runs as `standard`.
+
 ---
 
 ## 6. A minimal fully-offline server profile

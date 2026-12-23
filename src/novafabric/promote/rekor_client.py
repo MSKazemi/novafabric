@@ -64,6 +64,20 @@ def _names_a_private_host(url: str) -> bool:
     return not any(host == d or host.endswith(f".{d}") for d in PUBLIC_SIGSTORE_DOMAINS)
 
 
+def tsa_refusal(url: str) -> str | None:
+    """Why the timestamp authority at *url* is not contacted, or None if it is.
+
+    Only public Sigstore's (and an unclear URL) is refused: air_gapped is not a
+    network block, and any other TSA you configured is still asked.
+    """
+    if not air_gapped() or _names_a_private_host(url):
+        return None
+    return (
+        f"{unrecognised_level_error() or 'NOVA_CAPTURE_LEVEL=air_gapped'}: the TSA URL does not "
+        "plainly name a host outside the public Sigstore services, so it is not contacted"
+    )
+
+
 def publish_refusal() -> str | None:
     """Why the configured Rekor URL is refused, or None if it is not."""
     url = os.environ.get(REKOR_URL_ENV)
@@ -71,7 +85,7 @@ def publish_refusal() -> str | None:
         return None
     unrecognised = unrecognised_level_error()
     if unrecognised is not None:
-        return unrecognised  # no outbound call, a private Rekor included
+        return unrecognised  # a private Rekor is refused too
     if not air_gapped() or _names_a_private_host(url):
         return None
     # The URL itself is not repeated: it may carry a password.
