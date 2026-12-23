@@ -30,10 +30,10 @@ def test_a_link_before_dot_dot_is_searched_where_the_filesystem_goes(
 ) -> None:
     real = tmp_path / "real"
     (real / "capsules" / "inner").mkdir(parents=True)
-    (real / "capsules" / "other").mkdir()
+    (real / "other").mkdir()
     work = tmp_path / "work"
     work.mkdir()
-    (work / "link").symlink_to(real / "capsules" / "other")
+    (work / "link").symlink_to(real / "other")
     (work / "in").symlink_to(real / "capsules" / "inner")
     monkeypatch.chdir(work)
 
