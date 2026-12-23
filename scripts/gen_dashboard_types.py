@@ -19,7 +19,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-import yaml
+from novafabric import _bounded_yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = ROOT / "api" / "openapi-dashboard.yaml"
@@ -61,7 +61,7 @@ def render(spec: Mapping[str, Any]) -> str:
 
 
 def main(argv: list[str]) -> int:
-    text = render(yaml.safe_load(SPEC.read_text(encoding="utf-8")))
+    text = render(_bounded_yaml.safe_load(SPEC.read_text(encoding="utf-8")))
     if "--check" in argv:
         if not OUT.is_file() or OUT.read_text(encoding="utf-8") != text:
             print(f"{OUT} is stale — run: uv run python scripts/gen_dashboard_types.py")
