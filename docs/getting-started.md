@@ -85,6 +85,30 @@ than as a library, because nothing leaks into (or breaks from) any project venv:
 uv tool install novafabric   # same via: pipx install novafabric
 ```
 
+On Debian, Ubuntu and other distributions that manage their system Python, `pip install`
+outside a virtual environment stops with `externally-managed-environment`. Use a virtual
+environment, `uv tool install` or pipx there.
+
+#### Adding an extra later
+
+A `uv tool` or pipx install has its own environment, which `pip install` does not reach.
+Where `nova` asks for an extra (`nova serve`, `nova doctor --check-extras`,
+`nova doctor --check-server`), it prints the command for the way it was installed, for
+example:
+
+```bash
+uv tool install 'novafabric[serve]'          # installed with uv tool
+pipx inject novafabric 'novafabric[serve]'   # installed with pipx
+pip install 'novafabric[serve]'              # anything else: in nova's environment
+```
+
+The `uv tool` and pipx commands also carry over the extras already recorded for the
+install. Run them one at a time and take the next one from a new `nova doctor` run, so
+that the second does not undo the first. If `nova` was installed from a path or a URL,
+or with index settings, the command adds the extra to the existing environment instead;
+a later upgrade or reinstall by the tool may then remove it. Messages from other commands
+may still show the `pip` form.
+
 Confirm the install:
 
 ```bash

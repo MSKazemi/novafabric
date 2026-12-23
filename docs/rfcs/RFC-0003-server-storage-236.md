@@ -154,8 +154,10 @@ mounts are not assumed to provide it.
   mapping to existing typed ids must be stable and tenant-qualified, not a fresh random id per
   retry. SQLite stays the single-process default; Postgres is not required for local mode.
 - Listing keeps the current ordering and keyset pagination. **Works today:** the index is a separate,
-  derived SQLite file, rebuilt from the commit objects, and a damaged capsule is listed as
-  `unreadable`; an unreachable store is `503`, not an empty list. **Future design:** an explicit
+  derived SQLite file, rebuilt from the commit objects; a capsule whose commit cannot be read, or
+  whose files are not all listed at their sizes, is listed as `unreadable`, while a change at the
+  same size shows only when the capsule is read; an unreachable store is `503`, not an empty list.
+  **Future design:** an explicit
   index-freshness report (degraded or lagging).
 - A rebuild writes a separate index, compares it with an independent inventory, then publishes it.
   Without an independently held expected head or receipt, a missing tail cannot be told apart from a

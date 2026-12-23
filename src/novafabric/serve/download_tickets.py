@@ -81,6 +81,9 @@ class RedeemedTicket:
     """``token_store.digest`` of the issued token that minted it; ``None`` for the
     server token, which has no record and cannot be revoked."""
 
+    session: str | None = None
+    """The browser session that asked for it (``browser_session.session_ref``), if one did."""
+
 
 @dataclass(frozen=True)
 class _Ticket:
@@ -88,6 +91,7 @@ class _Ticket:
     subject: str
     credential_digest: str | None
     expires_at: float
+    session: str | None = None
 
 
 def _digest(ticket: str) -> bytes:
@@ -156,11 +160,19 @@ class DownloadTicketStore:
                 self._drop(digest)
                 return
 
-    def mint(self, bundle_id: str, subject: str, *, credential_digest: str | None = None) -> str:
+    def mint(
+        self,
+        bundle_id: str,
+        subject: str,
+        *,
+        credential_digest: str | None = None,
+        session: str | None = None,
+    ) -> str:
         """Issue a ticket for *bundle_id* on behalf of *subject* (an audit fingerprint).
 
         *credential_digest* names the issued token that minted it (``None`` for the
-        server token); redemption re-checks that it has not been revoked.
+        server token); redemption re-checks that it has not been revoked. *session*
+        is carried to the redeemer, which decides what an ended session means.
         """
         ticket = secrets.token_urlsafe(32)
         digest = _digest(ticket)
@@ -176,6 +188,7 @@ class DownloadTicketStore:
                 subject=subject,
                 credential_digest=credential_digest,
                 expires_at=now + self.ttl_s,
+                session=session,
             )
             self._per_subject[subject] = self._per_subject.get(subject, 0) + 1
         return ticket
@@ -200,4 +213,8 @@ class DownloadTicketStore:
             raise TicketInvalidError("invalid or expired download ticket")
         if entry.bundle_id != bundle_id:
             raise TicketBundleMismatchError("download ticket was issued for another bundle")
-        return RedeemedTicket(subject=entry.subject, credential_digest=entry.credential_digest)
+        return RedeemedTicket(
+            subject=entry.subject,
+            credential_digest=entry.credential_digest,
+            session=entry.session,
+        )

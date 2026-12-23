@@ -97,6 +97,15 @@ def _payloads_enabled(writer: Any = None) -> bool:
     return level in PAYLOAD_LEVELS
 
 
+def _error_message(message: str, writer: Any = None) -> str:
+    """*message* at a payload capture level, else a placeholder.
+
+    Exception text can quote prompts or tool data; the ``error.type`` recorded
+    beside it still says what failed. Never raises.
+    """
+    return message if _payloads_enabled(writer) else "(not recorded at this capture level)"
+
+
 def file_event(
     operation: str,
     path: str,

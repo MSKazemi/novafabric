@@ -4,7 +4,8 @@
  * A deep link with two run ids auto-runs the diff; the aligned view lists the
  * server's model/tool-call pairs with verdicts in words, highlights the first
  * divergent pair, reaches it from the keyboard, and shows the equivalent
- * `nova diff` command.
+ * `nova diff` command. A record id opens that run's event, and Back returns to
+ * the comparison.
  */
 import { test, expect } from '@playwright/test';
 import { mockApi, gotoDashboard } from './fixtures/dashboard';
@@ -62,6 +63,34 @@ test('a two-run deep link shows the aligned comparison with the first divergence
 
   await expect(view.getByText('nova diff run-001 run-002', { exact: true })).toBeVisible();
   await expect(view.getByRole('button', { name: 'Copy CLI command: nova diff run-001 run-002' })).toBeVisible();
+});
+
+test('a record id opens that event of that run, and Back returns to the comparison', async ({ page }) => {
+  const capsule = {
+    run_id: 'run-002',
+    manifest: { run_id: 'run-002', status: 'success' },
+    model_calls: ['MC-1', 'MC-2', 'MC-3'].map((id) => ({ model_call_id: id, 'gen_ai.request.model': 'model-x', status: 'success' })),
+    tool_calls: [],
+    trace: [],
+  };
+  await mockApi(page, { '/api/diff': { body: DIFF }, '/api/runs/run-002': { body: capsule } });
+  await gotoDashboard(page, 'tab=diff&run_a=run-001&run_b=run-002');
+
+  const view = page.getByTestId('aligned-diff');
+  await view.getByRole('group', { name: 'First divergence' })
+    .getByRole('link', { name: 'MC-2: open in the events of run B' })
+    .click();
+  await expect(page).toHaveURL(/tab=runs/);
+  await expect(page).toHaveURL(/run=run-002/);
+  await expect(page).toHaveURL(/event=model(%3A|:)MC-2/);
+  await expect(page).not.toHaveURL(/run_a=/);
+  const events = page.getByRole('listbox', { name: 'Run events in recorded order' });
+  await expect(events.getByRole('option', { selected: true })).toBeVisible();
+  await expect(page.getByTestId('event-missing')).toHaveCount(0);
+
+  await page.goBack();
+  await expect(page).toHaveURL(/run_a=run-001/);
+  await expect(page.getByTestId('aligned-diff').getByText('Step 1: model call changed (response)')).toBeVisible();
 });
 
 test('an older server without first_divergence shows "not derivable", never identical', async ({ page }) => {

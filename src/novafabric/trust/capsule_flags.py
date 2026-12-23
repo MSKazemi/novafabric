@@ -43,8 +43,26 @@ from novafabric._capsule_fs import CapsuleRequiredFileError, read_required_capsu
 log = logging.getLogger(__name__)
 
 
+def _removed_seal_flags(capsule_dir: Path) -> dict[str, Any]:
+    """For a capsule with no ``.seal/``: ``{}``, unless ``nova verify`` would reject it
+    because the seal was removed and no record explains it. That is not "unsealed"."""
+    try:
+        from novafabric.trust.novaseal.removed_seal import (  # noqa: PLC0415
+            removed_seal_finding_here,
+            unexplained_seal_finding,
+        )
+
+        finding = unexplained_seal_finding(capsule_dir) or removed_seal_finding_here(capsule_dir)
+    except Exception:  # noqa: BLE001 — a check that cannot run is not "unsealed"
+        log.warning("removed-seal check failed for %s", capsule_dir, exc_info=True)
+        return {"signature_ok": False, "valid": False}
+    return {} if finding is None else {"signature_ok": False, "valid": False}
+
+
 def _seal_flags(capsule_dir: Path) -> dict[str, Any]:
     """NovaSeal verification flags, or ``{}`` when the capsule is unsealed.
+
+    A capsule whose seal was removed is not unsealed: it fails the Signature axis.
 
     Runs :func:`~novafabric.trust.novaseal.capsule_verify.verify_capsule`, the
     function ``nova verify <capsule-dir>`` reports from, so the radar can never
@@ -55,7 +73,8 @@ def _seal_flags(capsule_dir: Path) -> dict[str, Any]:
     """
     seal_dir = capsule_dir / ".seal"
     if not seal_dir.is_dir():
-        return {}  # unsealed → the three seal axes stay n/a, not fail
+        # unsealed → the three seal axes stay n/a, not fail
+        return _removed_seal_flags(capsule_dir)
 
     # Verification is self-contained (ADR-0297 S2), as in `nova verify`: the
     # profile only adds the sealer's log and operator anchors. A config that

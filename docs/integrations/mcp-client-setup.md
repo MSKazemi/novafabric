@@ -269,9 +269,9 @@ From v0.111.0 it exposes five tools, each annotated `readOnlyHint: true`, `destr
 | Tool | Gives the client |
 |---|---|
 | `list_capsules` | Capsule directory names under the scope directories, and whether each has a seal (not whether it verifies). |
-| `get_capsule_summary` | Allowlisted manifest fields (run id, status, times, exit code, call counts), the names of withheld fields, and the evidence file names. It does not check the seal. |
+| `get_capsule_summary` | Allowlisted manifest fields (run id, status, times, exit code, call counts), the names of withheld fields, and the evidence file names. It does not verify the seal. |
 | `diff_capsules` | What two capsules' manifests claim, compared: summary fields that are the same, different or on one side only, and evidence files only on one side or with a different digest (by name; no digest value). It does not check either seal. |
-| `get_capsule_lineage` | The lineage edges recorded inside one capsule, structural fields only (ids, edge type, direction, endpoint kind, run id, asset reference), and the manifest's parent, replay and session links. Free-form blocks, registry locations, and values not of their field's form (paths, URLs, sentences) are withheld and named. It does not read the registry lineage store and does not check the seal. |
+| `get_capsule_lineage` | The lineage edges recorded inside one capsule, structural fields only (ids, edge type, direction, endpoint kind, run id, asset reference), and the manifest's parent, replay and session links. Free-form blocks, registry locations, and values not of their field's form (paths, URLs, sentences) are withheld and named. It does not read the registry lineage store and does not verify the seal. |
 | `verify_capsule` | An offline seal check of one capsule, with each check's result and the reasons for a failure. |
 
 It never:

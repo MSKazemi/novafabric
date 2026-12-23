@@ -64,5 +64,6 @@ The capsule's own `run_id` identifies this one execution attempt.
 - In an async actor, concurrent methods share one set of process-wide hooks. Check
   `metadata.wire_capture`: anything other than `installed` means the model-call stream of that
   capsule may be incomplete or mixed.
-- An exception message is stored in the capsule after the secret scan.
+- An exception message is stored only at the `forensic` and `air_gapped` capture levels, after the
+  secret scan. Below them the capsule records the error type.
 - These capsules cannot re-run the task: replay has no command to start.

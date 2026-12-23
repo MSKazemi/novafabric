@@ -285,7 +285,12 @@ class NovaObjectStore:
         return any(item["Key"] == key for item in resp.get("Contents", []))
 
     def list_keys(self, prefix: str) -> Iterator[str]:
-        """Every key under *prefix*, across all ``ListObjectsV2`` pages.
+        """Every key under *prefix*; raises like :meth:`list_entries`."""
+        for key, _size, _etag in self.list_entries(prefix):
+            yield key
+
+    def list_entries(self, prefix: str) -> Iterator[tuple[str, int | None, str | None]]:
+        """``(key, size, ETag)`` of every object under *prefix*, across all pages.
 
         Raises:
             ObjectListingIncompleteError: a truncated page gives no new
@@ -297,7 +302,7 @@ class NovaObjectStore:
         while True:
             resp = client.list_objects_v2(**kwargs)
             for item in resp.get("Contents", []):
-                yield item["Key"]
+                yield item["Key"], item.get("Size"), item.get("ETag")
             if not resp.get("IsTruncated"):
                 return
             token = resp.get("NextContinuationToken")

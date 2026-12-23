@@ -26,6 +26,8 @@ from typing import Any
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 
+from novafabric.serve.response_headers import CREDENTIAL_HEADERS
+
 
 def compute_etag(payload: Any) -> str:
     """Strong ETag for *payload* — a quoted sha256 of its canonical JSON."""
@@ -60,15 +62,22 @@ def conditional_json(
     *max_age* seconds populates ``Cache-Control: private, max-age=…`` so a
     browser can serve the response from its own cache without a round trip
     until it expires. ``private`` keeps per-user dashboard data out of shared
-    proxies. A payload that depends on the credential passes ``max_age=0``
-    (revalidate every time; the ETag still saves the body) and
-    ``vary="Authorization"``, so a browser never answers a request made with
-    another token from a response cached for this one.
+    proxies. ``Vary`` always names the headers that carry a credential, so a
+    browser never answers a request made with another token or session from a
+    response cached for this one; *vary* adds further names. A payload that must
+    follow a change at once passes ``max_age=0`` (revalidate every time; the ETag
+    still saves the body).
     """
     etag = compute_etag(payload)
-    headers = {"ETag": etag, "Cache-Control": f"private, max-age={max_age}"}
-    if vary:
-        headers["Vary"] = vary
+    names = list(CREDENTIAL_HEADERS)
+    for name in (vary or "").split(","):
+        if name.strip() and name.strip().lower() not in {n.lower() for n in names}:
+            names.append(name.strip())
+    headers = {
+        "ETag": etag,
+        "Cache-Control": f"private, max-age={max_age}",
+        "Vary": ", ".join(names),
+    }
     if _if_none_match_matches(request.headers.get("if-none-match"), etag):
         return Response(status_code=304, headers=headers)
     return JSONResponse(content=payload, headers=headers)

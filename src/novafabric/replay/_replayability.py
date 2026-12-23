@@ -25,6 +25,9 @@ from __future__ import annotations
 
 import hashlib
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path, PurePath
 from typing import Any, Literal
@@ -77,6 +80,26 @@ GUARDS: tuple[str, ...] = (
     "entry_changed",
     "entry_not_verifiable",
 )
+
+#: Set while a service answers for a caller: see :func:`entry_files_unread`.
+_ENTRY_FILES_UNREAD: ContextVar[bool] = ContextVar("nova_entry_files_unread", default=False)
+
+
+@contextmanager
+def entry_files_unread() -> Iterator[None]:
+    """Read no file a capsule names while this is active.
+
+    For a service that replays a capsule on a caller's behalf: comparing the
+    recorded entry file with the one on the host would tell the caller whether a
+    host file exists and has a chosen digest. A process invocation with an entry
+    file is then refused (``entry_not_verifiable``), whatever the host holds.
+    """
+    token = _ENTRY_FILES_UNREAD.set(True)
+    try:
+        yield
+    finally:
+        _ENTRY_FILES_UNREAD.reset(token)
+
 
 #: The marker the secret scanner leaves in a redacted string (ADR-0009).
 _REDACTION_MARKER = "[REDACTED:"
@@ -202,6 +225,13 @@ def _check_invocation(raw: Any, *, home: Path) -> ReexecutionPlan | _GuardFailur
                 "entry_not_verifiable",
                 "the capsule records no digest of the entry file, so an edited program "
                 "could not be detected",
+            )
+        if _ENTRY_FILES_UNREAD.get():
+            return _GuardFailure(
+                "entry_not_verifiable",
+                "a server reads no file a capsule names, so the entry file cannot be "
+                "compared with its recorded digest; run `nova replay` where the command "
+                "may run",
             )
         entry_file = Path(_expand_home(inv.entry_file, home))
         if not entry_file.is_file():

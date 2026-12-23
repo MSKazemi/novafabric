@@ -7,6 +7,9 @@ name: Require green CI
 # being released, in a run on main started before the tag was pushed and at most
 # 24 hours old (docs/release-process.md).
 #
+# A second job then waits for the one result only the tag itself produces: the smoke of
+# the wheel publish-pypi.yml built. Nothing is published on any channel unless it passed.
+#
 # Why: v0.106.0 was tagged, signed and published while CI's
 # `unit` job was red on the tagged commit, and v0.109.0 while Collector CI was.
 on:
@@ -14,6 +17,10 @@ on:
     inputs:
       publishes:
         description: "false only for a run that publishes nothing: then only ci.yml is required"
+        type: boolean
+        default: true
+      wheel-smoke:
+        description: "false only for publish-pypi.yml, which runs that smoke itself"
         type: boolean
         default: true
     outputs:
@@ -56,3 +63,28 @@ jobs:
           mode=""
           if [ "$PUBLISHES" = "false" ]; then mode="--ci-only"; fi
           python3 scripts/require_green_ci.py --sha "${GITHUB_SHA}" ${mode:+"$mode"}
+
+  wheel-smoke:
+    name: built wheel
+    needs: ci-green
+    if: github.repository == 'MSKazemi/novafabric' && inputs.publishes && inputs.wheel-smoke
+    runs-on: ubuntu-24.04
+    # publish-pypi.yml gets there through the same gate, a 10 min build and a 10 min smoke.
+    # The script's own --timeout (40 min) fires first and names what it saw.
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          sparse-checkout: scripts/require_green_ci.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Require the smoke of the wheel publish-pypi.yml built for this tag
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/require_green_ci.py --sha "${GITHUB_SHA}" --wheel-smoke --timeout 2400

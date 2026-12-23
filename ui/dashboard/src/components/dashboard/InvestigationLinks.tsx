@@ -24,6 +24,8 @@ export interface InvestigationLinksProps {
   /** Targets to offer, in order. The current view is shown but marked `aria-current`. */
   targets: readonly InvestigationTarget[];
   current?: InvestigationTarget;
+  /** Names the run where a view shows two ("Run A"): the landmark and its lead text. */
+  name?: string;
   /** In-app navigation. Without it the link navigates as a normal page load. */
   onOpen?: (target: InvestigationTarget, ctx: InvestigationLinkContext) => void;
   className?: string;
@@ -38,7 +40,7 @@ export function isPlainLeftClick(e: MouseEvent): boolean {
 }
 
 export default function InvestigationLinks({
-  runId, eventKey, targets, current, onOpen, className,
+  runId, eventKey, targets, current, name, onOpen, className,
 }: InvestigationLinksProps) {
   // Fail closed: an ID that cannot name a run gets no links at all.
   if (!isValidRunId(runId)) return null;
@@ -46,12 +48,12 @@ export default function InvestigationLinks({
   const ctx: InvestigationLinkContext = { runId, eventKey: event };
   return (
     <nav
-      aria-label="Investigation context"
+      aria-label={name ? `Investigation context, ${name}` : 'Investigation context'}
       data-testid="investigation-links"
       className={className ?? 'flex flex-wrap items-center gap-2 text-2xs'}
     >
       <span className="text-[var(--color-text-faint)]">
-        Investigating run <code className="font-mono text-[var(--color-text)] break-all">{runId}</code>
+        {name ? `${name}:` : 'Investigating run'} <code className="font-mono text-[var(--color-text)] break-all">{runId}</code>
         {event && (
           <>
             {' '}· event <code className="font-mono text-[var(--color-text)] break-all">{event}</code>

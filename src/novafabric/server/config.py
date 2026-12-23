@@ -228,9 +228,10 @@ class ApiKeysConfig(BaseModel):
 
     ``enforce_workspace_binding`` — when true, a request authenticated by an
     ADR-0193 API key that carries a workspace binding is refused (403) if the
-    bound workspace does not exist, or if the request declares a different
-    workspace (``X-NovaFabric-Workspace`` header or ``workspace`` query
-    parameter). Default false: the binding stays attribution-only.
+    bound workspace does not exist, if the request declares a different
+    workspace, or if the route is not open to bound keys
+    (``server.key_binding.ROUTE_BINDING``). Default false: the binding stays
+    attribution-only.
     """
 
     enforce_workspace_binding: bool = False

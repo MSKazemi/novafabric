@@ -156,7 +156,7 @@ without a command, and `error.guard` names the guard:
 | `long_lived_host` | the entry is a known host (`replay/_replayability.py:LONG_LIVED_HOSTS`: `ipykernel_launcher`, `ipykernel`, `jupyter`, `jupyter-notebook`, `jupyter-lab`, `jupyter-execute`, `ipython`, `pytest`, `py.test`, `uvicorn`, `gunicorn`, `hypercorn`, `streamlit`, `celery`), or a notebook kernel, pytest session, xdist worker or Streamlit app was loaded |
 | `argv_redacted` | an argument was redacted as a secret at capture |
 | `not_first_adapter_run` | the capsule is the second or later adapter run of its process |
-| `entry_file_missing` / `entry_changed` / `entry_not_verifiable` | the entry file is not on this host, its SHA-256 differs from capture, or no digest was recorded |
+| `entry_file_missing` / `entry_changed` / `entry_not_verifiable` | the entry file is not on this host, its SHA-256 differs from capture, or no digest was recorded. A server replay (`POST /v0/replays`) reads no file a capsule names, so it refuses every `script` and `module` invocation as `entry_not_verifiable`, whether or not the file is there |
 
 In the re-run process the adapters write **no** capsule (the replay writes its own
 replay capsule, ADR-0321); they report each run to the replay. A process that makes
@@ -1262,6 +1262,15 @@ hook in the replayed process(es). The result distinguishes:
 | `differs` | a recorded effect was compared and differs, or the replay left a moved file at its old name | `false` |
 | `not_observed` | the observation is missing or incomplete: no usable record, the replay's effects unknown, a recorded effect the replay did not repeat, a file it did not change, a file written and then deleted, one too large or unreadable, or one absent for no observed reason | `null` |
 
+**A confined replay reads only its working directory** (experimental). These
+checks run outside the sandbox, over paths the capsule records and paths the
+replayed processes report. Under `--hermetic` and in a server replay, only a
+regular file inside the replay's working directory, reached through no symbolic
+link, is read or looked up. A recorded effect on any other path, or behind a
+link, is not compared (`not_observed`), and a path only the replay wrote is listed
+with `replayed: not compared`. A replay without `--hermetic` reads the paths as
+recorded, wherever they are.
+
 **Nothing is excluded for its name, or because it was deleted.** A file the run
 wrote and then deleted may have held an output, so it is `not_compared`. Opens
 made by NovaFabric's own code are not the workload's and are not recorded.
@@ -1595,12 +1604,25 @@ describe the bwrap backend; how Landlock differs follows them:
   `$XDG_RUNTIME_DIR` are empty (host Unix sockets such as Docker's and D-Bus's live
   there). Two directories are writable: the working directory `nova replay` runs in
   (the workload's outputs, such as `output/*.json`, are written there **for real** --
-  they reach the host) and the replay result directory. A write anywhere else fails
+  they reach the host) and a temporary directory for the replay's own queues and
+  event log. The replay result directory is not writable: it is created after the
+  command has exited. A write anywhere else fails
   with `EROFS` (or `ENOENT` under a masked directory). There is no flag to make more
-  writable. A working directory that would undo the protection -- `/`, a masked
+  writable. **Everything under the directory you run the replay from is writable**,
+  including capsules or a `registry.db` kept there: run it from a directory that
+  holds only the workload, not from your home directory. A server replay
+  (`POST /v0/replays`, mode `mocked`) runs each job in a new empty directory
+  instead, which is removed when the job ends. A working directory that would undo the protection -- `/`, a masked
   directory or one of its ancestors, anything under `/run` -- is refused
-  (`check: writable-path`): run the replay from the workload's own directory.
-  `stdout` and `stderr` are captured as usual.
+  (`check: writable-path`): run the replay from the workload's own directory. An
+  adapter capsule is re-run in the directory it recorded, and that directory is
+  writable only when you run `nova replay` from it; from anywhere else the replay
+  is refused with the same check.
+  The fidelity file checks read only the working directory
+  (see [file effects](#file-effects)).
+  `stdout` and `stderr` are captured as usual. The event log is read back without
+  following links, and a log that cannot be trusted (a link in its place, a line
+  nested too deeply, an odd ledger) counts as lost lines (`event_log_incomplete`).
 - **Processes and environment:** new pid/ipc/uts/user namespaces, no nested user
   namespace, killed with the replay; `SSH_AUTH_SOCK`, `DBUS_SESSION_BUS_ADDRESS` and
   `DOCKER_HOST` are not passed in.
@@ -1608,14 +1630,18 @@ describe the bwrap backend; how Landlock differs follows them:
 **Under Landlock** every TCP connect and bind is denied, loopback included (so a
 server the workload starts inside is not reachable either), and seccomp denies UDP,
 raw, ICMP, SCTP, MPTCP and Unix socket creation, `listen()`, TCP Fast Open sends and
-`io_uring_setup`. Writes outside the working directory and the result directory fail.
-Host `/tmp` and `/run` stay readable (`TMPDIR` points into the replay's temp
-directory), and a daemonised grandchild can outlive the replay; the result lists both
-in `hermetic.not_enforced`.
+`io_uring_setup`. Writing, creating and removing files outside the working directory
+and the temporary directory fail. **Metadata changes are not blocked**: the command can
+still change the permissions, ownership, timestamps and extended attributes of any file
+its user could change, anywhere on the host. Host `/tmp` and `/run` stay readable
+(`TMPDIR` points into the replay's temp directory), and a daemonised grandchild can
+outlive the replay; the result lists all three in `hermetic.not_enforced`
+(`filesystem.metadata`, `filesystem.read_hidden_dirs`, `processes.lifetime`). Server
+replays therefore do not use Landlock.
 
 The result carries `hermetic: {enabled: true, mechanism: bwrap, bwrap_version, network:
 none, filesystem: read-only, writable_paths: [{role: working_directory, path}, {role:
-replay_result_dir, path}], counting: none, …}` and `nova replay` prints a `hermetic:`
+replay_temp_dir, path}], counting: strace|none, …}` and `nova replay` prints a `hermetic:`
 line. Under Landlock, `mechanism` is `landlock`, with `landlock_abi`; both backends
 report `enforced` and `not_enforced`. If no backend can be set up -- the platform is
 not Linux, `bwrap` is missing or its preflight `bwrap … -- true` fails (an AppArmor
@@ -1656,10 +1682,20 @@ unprivileged user namespace restrictions before you choose this over leaving
 `--hermetic` unavailable. Setting `kernel.apparmor_restrict_unprivileged_userns=0`
 lifts the restriction for every program and is broader still.
 
-Not yet (planned, ADR-0322): counting blocked attempts from outside the process
-(`counting: none`; `connections_blocked`, `unix_connects_outside` and `writes_blocked`
-are `null` -- not measured, never 0; the in-process observers still report the
-attempts they see), a copy-on-write overlay of the working directory (so a replay's
+Counting from outside the process (ADR-0367, bubblewrap only): when `strace` is
+installed, it runs outside the sandbox and `connections_blocked` is the number of
+IPv4/IPv6 `connect()` calls, by any process of the replay, that failed with `ENETUNREACH`,
+`EHOSTUNREACH`, `EACCES` or `EPERM` (`counting: strace`). `EINPROGRESS` (still under way)
+and `ECONNREFUSED` are not counted, so a connection to a host loopback service, which
+meets the sandbox's own empty loopback, is not in the count. A blocked UDP `sendto` /
+`sendmsg` without a `connect` is not counted either: only `connect()` is traced. Without
+a `strace` that can trace the sandbox (none installed, or ptrace denied), and under Landlock, `counting` is `none` and `connections_blocked` is `null` --
+not measured, never 0. `unix_connects_outside` and `writes_blocked` stay `null`. The
+in-process observers still report the attempts they see. Verified as root on a disposable
+Ubuntu 24.04 VM only: an unprivileged `bwrap` cannot bring up the loopback in its network
+namespace there (`Failed RTM_NEWADDR: Operation not permitted`), so such hosts use Landlock.
+
+Not yet (planned, ADR-0322): a copy-on-write overlay of the working directory (so a replay's
 writes there do not touch the real files), and a fidelity `isolation` check. Under
 bwrap, a Unix socket under a path that stays visible (for example in `$HOME` or the
 working directory) remains connectable.

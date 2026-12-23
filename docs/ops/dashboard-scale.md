@@ -194,6 +194,34 @@ reached about 1.4 GB. To need less, lower the `--max-diff-*` limits. The limits 
 routes listed in the [API reference](../api-reference.md#long-runs-paging-and-the-comparison-limits),
 and not the size of `outputs/` or `inputs/`.
 
+**One large file, by route** *(measured 2026-12-22; the limits work today)*. Added peak resident
+memory of one request on a shared server with default limits, one run whose named file is 200 MB (AWS
+`c7i.8xlarge`, CPython 3.12, synthetic sealed capsule, one measurement each, the request's response
+discarded as it is sent):
+
+| File (200 MB) | Request | Added before these limits | Now |
+|---|---|---|---|
+| `redaction-proof.json` | `GET /api/runs/{id}/redaction-xray` | 2.4 GB | refused (413) |
+| `redaction-proof.json` | `GET /api/runs/{id}/trust-radar`, `GET /api/assure/{id}`, `POST /api/runs/{id}/validate`, `POST /api/evidence/{id}` | about 900 MB each | refused (413) |
+| `redaction-proof.json` | `POST /api/evidence/{id}/verify`, on the bundle | 896 MB | refused (413) |
+| `model-calls.jsonl` | `GET /api/runs/{id}/forensics-timeline` | 762 MB | refused (413) |
+| `replay_result.yaml` | `POST /api/compliance/export/rocrate` | 582 MB | refused (413) |
+| a file in `outputs/` | `POST /api/evidence/{id}/verify`, on the bundle | 524 MB | 3 MB |
+
+A request on a run whose files are inside the limits can still need what the table above this one
+shows. The lineage edges of one `run-lineage` answer are held to 8,000,000 bytes; an answer just
+under that added about 50 MB, and `POST /api/lineage/export-prov` on a 12 MB `lineage.jsonl` about
+85 MB. `POST /api/runs/{id}/verify` hashes files a piece at a time: it added at most 70 MB (a 12 MB
+redaction proof), and about 2 MB for a 200 MB output. 
+**The EU AI Act export and the cost report** *(measured 2026-12-23)*. One run with a 200 MB
+`model-calls.jsonl`, the two functions called directly (Linux laptop, AMD Ryzen 5 PRO 4650U,
+CPython 3.14, one measurement each, added peak resident memory):
+
+| Read | Before | Now |
+|---|---|---|
+| `POST /api/compliance/euaiact/export`, exporter only | 390 MB | 1 MB |
+| `GET /api/cost/report` from the capsule files, shared-server default limits | 676 MB (no limit) | refused |
+
 **The 100,000-calls-per-run case needs raised limits on a shared server.** It is 400,000 records,
 78 MB and about 8,800,000 values with these small records, so the shared-server default refuses it
 and `nova diff` compares it. With

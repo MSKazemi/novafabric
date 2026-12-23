@@ -7,14 +7,14 @@
  * reveals a bounded chunk at a time.
  *
  * Rules that keep the view truthful:
- * - only `unchanged` pairs are ever hidden; every changed, added and removed pair
- *   (and so the first divergence) is always an item of kind `row`;
+ * - only `unchanged` pairs are ever hidden; every changed, added, removed and
+ *   not-compared pair (and so the first divergence) is always an item of kind `row`;
  * - the pairs' verdicts are the server's and are not touched; this only decides
  *   what is mounted;
  * - a gap states its first and last pair number and its size, and the table
  *   caption still counts every pair.
  */
-import type { AlignedRow } from './alignedComparison';
+import { isDifference, type AlignedRow } from './alignedComparison';
 
 /** A run of at least this many consecutive unchanged pairs collapses into a gap. */
 export const COLLAPSE_MIN = 50;
@@ -84,16 +84,18 @@ export function windowStartFor(start: number, index: number, length: number, siz
   return Math.max(0, Math.min(length - size, index - Math.floor(size / 2)));
 }
 
-/** How many pairs a slice of items stands for, and how many of them differ. */
-export function tallyItems(items: readonly WindowItem[]): { pairs: number; differing: number } {
+/** How many pairs a slice of items stands for, how many differ and how many were not compared. */
+export function tallyItems(items: readonly WindowItem[]): { pairs: number; differing: number; notCompared: number } {
   let pairs = 0;
   let differing = 0;
+  let notCompared = 0;
   for (const item of items) {
     if (item.kind === 'gap') pairs += item.count;
     else {
       pairs += 1;
-      if (item.row.verdict !== 'unchanged') differing += 1;
+      if (isDifference(item.row)) differing += 1;
+      else if (item.row.verdict === 'not_compared') notCompared += 1;
     }
   }
-  return { pairs, differing };
+  return { pairs, differing, notCompared };
 }

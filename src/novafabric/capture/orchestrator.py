@@ -472,7 +472,25 @@ class CaptureOrchestrator:
         created_at = _now()
         t0 = time.monotonic()
 
-        writer = CapsuleWriter(run_id=run_id, base_dir=self._base_dir)
+        # A killed earlier run is only named here, never rewritten (nova doctor --recover).
+        try:
+            from novafabric.capture.recover import warning_for
+
+            _waiting = warning_for(self._base_dir)
+            if _waiting:
+                import sys as _sys
+
+                print(f"[novafabric] ⚠ {_waiting}", file=_sys.stderr)
+        except Exception:  # noqa: BLE001 -- a warning never stops a capture
+            pass
+
+        # Owner-only while unfinished, when the workload runs as this user (the local
+        # runner); a container may run as another user and needs the directory as it is.
+        writer = CapsuleWriter(
+            run_id=run_id,
+            base_dir=self._base_dir,
+            private=bool(getattr(self._runner, "same_user", False)),
+        )
         writer.open()
         capsule_dir = writer.capsule_dir
 
@@ -594,6 +612,7 @@ class CaptureOrchestrator:
                 env=runner_env,
                 runner_options=runner_options,
                 timeout_s=timeout_s,
+                inherit_fds=(writer.lock_fd,) if writer.lock_fd is not None else (),
             ))
         except (KeyboardInterrupt, SystemExit) as exc:
             stopped = interrupted_result(exc)
@@ -671,7 +690,7 @@ class CaptureOrchestrator:
         env_executor.shutdown(wait=False)
         writer.write_text("env.lock", yaml.dump(env_lock, allow_unicode=True))
 
-        scanner = SecretScannerV0(capsule_dir=capsule_dir, run_id=run_id)
+        scanner = SecretScannerV0(capsule_dir=capsule_dir, run_id=run_id, all_streams=True)
         proof = record_tamper_in_proof(scanner.scan_and_redact(), tamper)
         # ADR-0135: operator-registered maskers run after the built-in scanner
         # (built-ins are never disabled) and before the proof is written, so no

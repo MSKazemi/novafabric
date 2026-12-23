@@ -47,6 +47,12 @@ missing, unlisted and duplicate members, `manifest_hash`, DSSE Ed25519 signature
 lineage subjects recomputed from the bundle's own files, the manifest's run claims, and the
 signed members statement.
 
+It also fails, as `nova verify` does, a bundle holding a capsule whose capture stopped part way
+(`metadata.capture_incomplete` in a capsule copy's `capsule.yaml` or signed manifest; on `main`,
+v0.122.0 and earlier check this in neither). The page reads only the block-style `capsule.yaml`
+NovaFabric writes: for one with comments, flow or block-scalar values, tags or merge keys it
+answers NOT VERIFIED.
+
 A bundle must also have **exactly one reading**, in both verifiers: every byte belongs to a
 listed member or to the ZIP index, there is no ZIP comment, each member's header agrees
 with that index, and the index marks no member as a link or another special file or gives it a setuid, setgid
@@ -65,8 +71,8 @@ revocation, NovaSeal seals inside the capsule copy, custody or admissibility blo
 Schema conformance, or whether the captured content is true. Use `nova verify` for timestamps.
 
 It refuses, as NOT VERIFIED, what `nova verify` may accept: bundles over 256 MiB, ZIP64
-archives, compression other than store or deflate, non-integer numbers in hashed JSON, and
-unfamiliar ZIP name encodings.
+archives, compression other than store or deflate, non-integer numbers in hashed JSON,
+unfamiliar ZIP name encodings, and a `capsule.yaml` in a form it does not read.
 
 ## Threat model
 

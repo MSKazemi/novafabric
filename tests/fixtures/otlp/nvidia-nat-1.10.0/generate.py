@@ -7,10 +7,13 @@ throwaway environment, with no network beyond loopback, model or credential::
         nvidia-nat-core==1.10.0 nvidia-nat-opentelemetry==1.10.0
     DO_NOT_TRACK=1 NAT_TELEMETRY_ENABLED=false /tmp/nat/bin/python -I generate.py <this directory>
 
-One workflow of plain Python functions: it calls a function that succeeds and
-one that raises. The toolkit's own ``otelcollector`` exporter sends the spans
-over OTLP/HTTP to a capture server on loopback. No model and no framework
-plugin is involved, so no LLM or framework tool span is produced.
+Two workflows of plain Python functions. ``workflow.pb``: a function that
+succeeds and one that raises. ``guardrails.pb``: three guardrail steps, emitted
+with the toolkit's ``trace_middleware(..., guardrail=True)`` as its guardrails
+middleware does: one that passes, one that reports ``blocked`` and one whose
+rail raises. The toolkit's own ``otelcollector`` exporter sends the spans over
+OTLP/HTTP to a capture server on loopback. No model and no framework plugin is
+involved, so no LLM or framework tool span is produced, and no real rail runs.
 """
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ from nat.builder.workflow_builder import WorkflowBuilder  # noqa: E402
 from nat.cli.register_workflow import register_function  # noqa: E402
 from nat.data_models.config import Config, GeneralConfig  # noqa: E402
 from nat.data_models.function import FunctionBaseConfig  # noqa: E402
+from nat.middleware.telemetry import trace_middleware  # noqa: E402
 from nat.runtime.session import SessionManager  # noqa: E402
 
 PINNED = "1.10.0"
@@ -99,12 +103,39 @@ async def _agent(config: SyntheticAgent, builder: Builder):  # type: ignore[no-u
     yield FunctionInfo.from_fn(call, description="synthetic")
 
 
-async def _run(endpoint: str) -> None:
+class GuardedAgent(FunctionBaseConfig, name="guarded_agent"):
+    pass
+
+
+@register_function(config_type=GuardedAgent)
+async def _guarded(config: GuardedAgent, builder: Builder):  # type: ignore[no-untyped-def]
+    def rail(name: str, status: str | None = None, fails: bool = False) -> None:
+        with trace_middleware(
+            name, input_data="CANARY-PROMPT", function_name="guarded_agent", guardrail=True
+        ) as trace:
+            if fails:
+                raise RuntimeError("CANARY-ERRORTEXT")
+            if status:
+                trace.status = status
+
+    async def call(q: str) -> str:
+        rail("guardrails.input")
+        rail("guardrails.output", status="blocked")
+        try:
+            rail("guardrails.output.stream", fails=True)
+        except RuntimeError:
+            pass
+        return "CANARY-RESPONSE"
+
+    yield FunctionInfo.from_fn(call, description="synthetic")
+
+
+async def _run(endpoint: str, workflow: FunctionBaseConfig, functions: dict[str, Any]) -> None:
     exporter = otel.OtelCollectorTelemetryExporter(project="synthetic-agent", endpoint=endpoint)
     config = Config(
         general=GeneralConfig(telemetry={"tracing": {"otel": exporter}}),
-        functions={"read_metrics": ReadMetrics(), "search_logs": SearchLogs()},
-        workflow=SyntheticAgent(),
+        functions=functions,
+        workflow=workflow,
     )
     async with WorkflowBuilder.from_config(config) as builder:
         sessions = await SessionManager.create(config=config, shared_builder=builder)
@@ -121,7 +152,19 @@ def main() -> None:
     dest = Path(sys.argv[1]).resolve()
     server = http.server.HTTPServer(("127.0.0.1", 0), _Capture)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    asyncio.run(_run(f"http://127.0.0.1:{server.server_port}/v1/traces"))
+    endpoint = f"http://127.0.0.1:{server.server_port}/v1/traces"
+    runs: dict[str, tuple[FunctionBaseConfig, dict[str, Any]]] = {
+        "workflow.pb": (
+            SyntheticAgent(),
+            {"read_metrics": ReadMetrics(), "search_logs": SearchLogs()},
+        ),
+        "guardrails.pb": (GuardedAgent(), {}),
+    }
+    files = {}
+    for name, (workflow, functions) in runs.items():
+        BODIES.clear()
+        asyncio.run(_run(endpoint, workflow, functions))
+        files[name] = nvidia_pb.normalise(BODIES)
     server.shutdown()
     producer = {
         "name": "nvidia-nat-opentelemetry",
@@ -129,7 +172,7 @@ def main() -> None:
         "license": "Apache-2.0",
         "wheel_sha256": WHEEL_SHA256,
     }
-    nvidia_pb.write_manifest(dest, producer, {"workflow.pb": nvidia_pb.normalise(BODIES)})
+    nvidia_pb.write_manifest(dest, producer, files)
 
 
 if __name__ == "__main__":

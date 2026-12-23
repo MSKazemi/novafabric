@@ -65,13 +65,19 @@ from novafabric.replay._fidelity import compute_fidelity, load_proof, recorded_f
 from novafabric.replay._fidelity import not_run as fidelity_not_run
 from novafabric.replay._flags import REPLAY_MODES, ReplayFlags
 from novafabric.replay._hermetic import (
+    MECHANISM,
+    ConnectTrace,
+    HermeticSandbox,
     HermeticUnavailableError,
     Sandbox,
+    check_recorded_directory,
     check_writable,
+    read_only_host_required,
     select_sandbox,
 )
 from novafabric.replay._launched_program import LaunchedProgram, launched_program_problem
 from novafabric.replay._policy import INSTALL_REQUIRED_ENV, TOOL_POLICY_ENV, PolicyEvaluator
+from novafabric.replay._reach import Reach
 from novafabric.replay._replay_capsule import (
     REPLAY_CAPSULE_FILE,
     write_mocked_replay_capsule,
@@ -296,7 +302,14 @@ class ReplayEngine:
             ``$NOVAFABRIC_HOME/replays`` (``default_replays_dir()``).
         actor: The identity the ``replay_mutating`` policy gate evaluates and the
             audit log records.
+        work_dir: The directory the replayed command runs in and, under
+            ``--hermetic``, may write, instead of this process's working directory
+            or a capsule's recorded one. A service passes a new empty directory per
+            replay, so that nothing else it holds is writable.
     """
+
+    #: Set by ``work_dir``; a class default for callers that bypass ``__init__``.
+    _work_dir: Path | None = None
 
     def __init__(
         self,
@@ -304,7 +317,9 @@ class ReplayEngine:
         flags: ReplayFlags,
         base_dir: Path | None = None,
         actor: str = "cli",
+        work_dir: Path | None = None,
     ) -> None:
+        self._work_dir = work_dir
         self._capsule_dir = capsule_dir
         self._flags = flags
         self._base_dir = base_dir or default_replays_dir()
@@ -772,9 +787,12 @@ class ReplayEngine:
             if self._flags.hermetic:
                 # ADR-0322 D7: the dry run runs the same preflight as the real run.
                 try:
-                    sandbox = select_sandbox(self._flags.hermetic_backend)
+                    if message is None:
+                        self._check_recorded_cwd(require_reexecution_plan(manifest, "mocked"))
+                    sandbox = self._select_sandbox()
+                    scratch_like = Path(tempfile.gettempdir()) / f"nf_replay_{replay_id}"
                     check_writable(
-                        [path for _role, path in self._hermetic_writable(result_dir)],
+                        [p for _r, p in self._hermetic_writable(scratch_like, self._work_dir)],
                         runtime_dir=os.environ.get("XDG_RUNTIME_DIR"),
                     )
                 except HermeticUnavailableError as exc:
@@ -786,8 +804,9 @@ class ReplayEngine:
                         f"Hermetic (ADR-0322): {sandbox.label()} preflight passed; the "
                         "replayed process tree would run with no network beyond its own "
                         "loopback (none at all under landlock) and a read-only filesystem "
-                        f"except the working directory ({Path.cwd()}) and the replay result "
-                        "directory.\n"
+                        f"except the working directory ({self._work_dir or Path.cwd()}) "
+                        "and the replay's "
+                        "temporary directory.\n"
                     )
         elif self._flags.mode == "intervention":
             reason = not_reexecutable_reason(manifest)
@@ -1086,17 +1105,29 @@ class ReplayEngine:
         # ADR-0322: --hermetic runs only inside a sandbox that the preflight
         # proved can be built here; otherwise it is refused, never run un-isolated.
         sandbox: Sandbox | None = None
-        writable = self._hermetic_writable(
-            result_dir, plan.cwd if plan.source == "process_invocation" else None
-        )
+        self._connections_blocked: int | None = None  # ADR-0367: set by the spawn below
+        recorded_cwd = plan.cwd if plan.source == "process_invocation" else None
+        # A sandboxed command gets a temporary directory of its own for the
+        # replay's queues and event log, never the result directory, which is
+        # created only after it has exited.
+        scratch: tempfile.TemporaryDirectory[str] | None = None
+        writable: list[tuple[str, Path]] = []
         if self._flags.hermetic:
+            scratch = tempfile.TemporaryDirectory(
+                prefix="nf_replay_", ignore_cleanup_errors=True
+            )
+            writable = self._hermetic_writable(
+                Path(scratch.name), self._work_dir or recorded_cwd
+            )
             try:
-                sandbox = select_sandbox(self._flags.hermetic_backend)
+                self._check_recorded_cwd(plan)
+                sandbox = self._select_sandbox()
                 check_writable(
                     [path for _role, path in writable],
                     runtime_dir=os.environ.get("XDG_RUNTIME_DIR"),
                 )
             except HermeticUnavailableError as exc:
+                scratch.cleanup()
                 refused = ReplayResult(
                     replay_id=replay_id,
                     replay_of_run_id=run_id,
@@ -1120,25 +1151,37 @@ class ReplayEngine:
         policy = self._flags.divergence_policy
         # ADR-0321: how the recorded files are before anything runs, so that a file
         # left as the capture wrote it is not read as written by the replay.
+        files_cwd = self._work_dir or Path.cwd()
+        # A sandboxed or service replay: what the capsule or the command names is
+        # read only inside the command's working directory (`_reach.py`).
+        confined_to = writable[0][1] if writable else self._work_dir  # writable: hermetic
+        reach = None if confined_to is None else Reach(confined_to)
         files_before = recorded_file_signatures(
-            self._capsule_dir, manifest, cwd=Path.cwd(), home=Path.home()
+            self._capsule_dir, manifest, cwd=files_cwd, home=Path.home(), reach=reach
         )
-        exit_code, run_error, events, outputs = self._run_replay_subprocess(
-            plan.command, _mark_rewritten_calls(self._capsule_dir, model_calls), tool_calls,
-            divergence_policy=policy,
-            tool_policy=evaluator.tool_policy_table(),
-            install_required=evaluator.has_deny_override(),
-            sandbox=sandbox,
-            writable=[path for _role, path in writable],
-            plan=plan,
-        )
+        try:
+            exit_code, run_error, events, outputs = self._run_replay_subprocess(
+                plan.command, _mark_rewritten_calls(self._capsule_dir, model_calls),
+                tool_calls,
+                divergence_policy=policy,
+                tool_policy=evaluator.tool_policy_table(),
+                install_required=evaluator.has_deny_override(),
+                sandbox=sandbox,
+                writable=[path for _role, path in writable],
+                plan=plan,
+            )
+        finally:
+            if scratch is not None:
+                scratch.cleanup()
         report = summarize(
             model_calls, tool_calls, events,
             divergence_policy=policy, substitute_tools=True,
             adapter_runs_expected=plan.adapter_runs_expected,
             # Resolved as the replay launched it, before any sandbox wrap.
             launched_program=LaunchedProgram(launched_program_problem(
-                plan.command, cwd=plan.cwd or Path.cwd(), path=os.environ.get("PATH"),
+                plan.command,
+                cwd=self._work_dir or plan.cwd or Path.cwd(),
+                path=os.environ.get("PATH"),
             )),
         )
         if unenforceable:  # --permissive: a warning on the result, not a failure
@@ -1224,11 +1267,12 @@ class ReplayEngine:
                 stdout=stdout,
                 stderr=stderr,
                 replay_capsule=replay_capsule,
-                # The replayed command ran in this process's working directory.
-                cwd=Path.cwd(),
+                # Where the replayed command's relative paths were resolved.
+                cwd=files_cwd,
                 home=Path.home(),
                 files_before=files_before,
                 enforce_requests=not self._flags.allow_request_changes,
+                reach=reach,
             )
             result = ReplayResult(
                 replay_id=replay_id,
@@ -1244,7 +1288,7 @@ class ReplayEngine:
                 schema_drift=schema_drift or None,
                 fidelity=fidelity.as_dict(),
                 replay_capsule_ref=REPLAY_CAPSULE_FILE,
-                hermetic=sandbox.describe(writable) if sandbox is not None else None,
+                hermetic=self._hermetic_block(sandbox, writable),
                 capsule_seal=self._source_seal,
                 **_contract_fields(report),
             )
@@ -1319,10 +1363,10 @@ class ReplayEngine:
         resolved ``replay.yaml`` override table the dispatcher enforces
         (ADR-0306 D8); ``install_required`` stops the process if the
         dispatchers cannot be installed even under ``--permissive``.
-        ``sandbox`` (ADR-0322) runs the command inside bubblewrap, where only
-        ``writable`` (the working directory and the replay result directory) can be
-        written; the temp dir holding the queues and the event log is then created
-        inside the last of them, so it needs no bind of its own.
+        ``sandbox`` (ADR-0322) runs the command confined, where only ``writable``
+        (the working directory and the replay's temporary directory) can be written;
+        the temp dir holding the queues and the event log is then created inside the
+        last of them, so it needs no bind of its own.
         A *plan*
         from an adapter capsule's recorded process invocation (ADR-0306 Q7) runs
         in the recorded working directory with stdin closed, and tells the
@@ -1342,7 +1386,10 @@ class ReplayEngine:
             }, [], None
         if temp_parent is not None:
             temp_parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix="nf_replay_", dir=temp_parent) as tmp:
+        # The sandboxed command can write here: what it left is never followed on cleanup.
+        with tempfile.TemporaryDirectory(
+            prefix="nf_replay_", dir=temp_parent, ignore_cleanup_errors=True
+        ) as tmp:
             site_dir = Path(tmp) / "site"
             site_dir.mkdir()
             write_replay_site(site_dir)
@@ -1397,33 +1444,71 @@ class ReplayEngine:
             existing = env.get("PYTHONPATH", "")
             env["PYTHONPATH"] = f"{site_dir}:{existing}" if existing else str(site_dir)
 
-            spawn_cwd = (
+            recorded_cwd = (
                 plan.cwd if plan is not None and plan.source == "process_invocation" else None
             )
+            spawn_cwd = self._work_dir or recorded_cwd
+            trace: ConnectTrace | None = None
             if sandbox is not None:
                 env = sandbox.environment(env, Path(tmp))
-                command = sandbox.wrap(
-                    command, writable=writable or [Path(tmp)], cwd=spawn_cwd or Path.cwd()
-                )
+                binds = writable or [Path(tmp)]
+                command = sandbox.wrap(command, writable=binds, cwd=spawn_cwd or Path.cwd())
+                # ADR-0367: strace outside the bubblewrap sandbox counts its failed connects.
+                if isinstance(sandbox, HermeticSandbox):
+                    trace = sandbox.trace_connects(command, writable=binds)
+                    command = trace.command
             if spawn_cwd is not None:
                 code, error, outputs = self._spawn(
-                    command, env, cwd=spawn_cwd, stdin_devnull=True
+                    command, env, cwd=spawn_cwd, stdin_devnull=recorded_cwd is not None
                 )
             else:
                 code, error, outputs = self._spawn(command, env)
+            if trace is not None:
+                self._connections_blocked = trace.blocked()
             return code, error, read_events(events_path), outputs
+
+    def _hermetic_block(
+        self, sandbox: Sandbox | None, writable: list[tuple[str, Path]]
+    ) -> dict[str, Any] | None:
+        """The result's ``hermetic`` block; only bwrap can carry strace's count (ADR-0367)."""
+        if sandbox is None:
+            return None
+        if isinstance(sandbox, HermeticSandbox):
+            return sandbox.describe(
+                writable, connections_blocked=getattr(self, "_connections_blocked", None)
+            )
+        return sandbox.describe(writable)
+
+    def _select_sandbox(self) -> Sandbox:
+        """The backend ``--hermetic-backend`` names. With a ``work_dir`` (the server)
+        only bubblewrap: the host tree must be read-only, which Landlock does not
+        give for permissions, ownership or timestamps."""
+        if self._work_dir is None:
+            return select_sandbox(self._flags.hermetic_backend)
+        try:
+            return select_sandbox(MECHANISM)
+        except HermeticUnavailableError as exc:
+            raise read_only_host_required(exc) from exc
+
+    def _check_recorded_cwd(self, plan: ReexecutionPlan) -> None:
+        """``--hermetic`` without a ``work_dir``: a recorded working directory is
+        writable only when this process runs from it."""
+        if self._work_dir is None and plan.source == "process_invocation" and plan.cwd:
+            check_recorded_directory(plan.cwd, invoking=Path.cwd())
 
     @staticmethod
     def _hermetic_writable(
-        result_dir: Path, cwd: Path | None = None
+        temp_dir: Path, cwd: Path | None = None
     ) -> list[tuple[str, Path]]:
-        """ADR-0322 (owner, 2026-11-20): the directories ``--hermetic`` makes
-        writable -- the replayed process's working directory (its outputs; an
-        adapter capsule's recorded one, ADR-0306 Q7) and the replay result
-        directory; the rest of the host stays read-only."""
+        """ADR-0322 (owner, 2026-11-20): the directories
+        ``--hermetic`` makes writable -- the replayed process's working directory (its
+        outputs; the engine's ``work_dir``, else an adapter capsule's recorded one,
+        ADR-0306 Q7, which :meth:`_check_recorded_cwd` holds to this process's, else
+        this process's) and the replay's temporary directory; the rest of the host
+        stays read-only."""
         return [
             ("working_directory", (cwd or Path.cwd()).resolve()),
-            ("replay_result_dir", result_dir.resolve()),
+            ("replay_temp_dir", temp_dir.resolve()),
         ]
 
     @staticmethod

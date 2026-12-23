@@ -223,6 +223,18 @@ def test_a_capture_that_stopped_part_way_is_incomplete(tmp_path: Path) -> None:
     assert data["completeness"] == "incomplete"
 
 
+def test_a_sound_seal_over_a_stopped_capture_is_incomplete_not_a_bad_seal(
+    tmp_path: Path, home: Path
+) -> None:
+    cap = tmp_path / "cap"
+    manifest = corpus.manifest(metadata={"capture_incomplete": True})
+    corpus.seal(cap, corpus.write(cap, corpus.files(), manifest))
+    data = _assure(cap, 1)
+    assert data["integrity"] == "digests_match"
+    assert data["completeness"] == "incomplete"
+    assert data["overall_status"] == "FAIL"
+
+
 @pytest.mark.parametrize("torn", [False, True], ids=["intact", "torn"])
 def test_the_text_report_states_completeness_and_signer(
     tmp_path: Path, home: Path, torn: bool

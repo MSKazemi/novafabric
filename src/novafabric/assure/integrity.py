@@ -27,6 +27,9 @@ class IntegrityResult:
     signer_trust: str = "not_checked"
     #: Files in the capsule that a verifying seal does not cover (added after sealing).
     not_covered: list[str] = field(default_factory=list)
+    #: The signed manifest or capsule.yaml says the capture stopped part way. It is a
+    #: completeness gap, not a fault of the seal.
+    capture_incomplete: bool = False
 
 
 def _bounded(names: list[str]) -> list[str]:
@@ -92,7 +95,7 @@ def _check(capsule_dir: Path) -> IntegrityResult:
         return _failed(
             "digest_mismatch" if compared else "unverifiable", binding.failure_reasons()
         )
-    if not report.valid:
+    if not report.seal_valid:
         return _failed("seal_invalid" if compared else "unverifiable", report.all_errors())
     if not binding.digests_present:
         return _failed(
@@ -105,6 +108,7 @@ def _check(capsule_dir: Path) -> IntegrityResult:
         "digests_match",
         signer_trust=report.result.identity_trust,
         not_covered=_bounded(list(files_not_covered(binding))),
+        capture_incomplete=report.capture_incomplete,
     )
 
 

@@ -425,6 +425,7 @@ def kg_ingest_cmd(
         )
         raise typer.Exit(1)
 
+    from novafabric._capsule_incomplete import UnredactedCapsuleError  # noqa: PLC0415
     from novafabric.kg.capsule_ingest import (  # noqa: PLC0415
         capsule_event_files,
         ingest_capsule_dir,
@@ -439,9 +440,13 @@ def kg_ingest_cmd(
         )
         raise typer.Exit(1)
 
-    result = ingest_capsule_dir(
-        pipeline, capsule_dir, novaseal_valid=novaseal_verified, operation="nova kg ingest"
-    )
+    try:
+        result = ingest_capsule_dir(
+            pipeline, capsule_dir, novaseal_valid=novaseal_verified, operation="nova kg ingest"
+        )
+    except UnredactedCapsuleError as exc:
+        console.print(str(exc), style="red", markup=False)
+        raise typer.Exit(1) from exc
     for name in result.unreadable:
         console.print(
             f"[yellow]Warning:[/yellow] {name} is a link, FIFO or directory — not read.",

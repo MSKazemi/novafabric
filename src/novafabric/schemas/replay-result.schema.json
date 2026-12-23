@@ -594,7 +594,7 @@
             "writable-path",
             "no-backend"
           ],
-          "description": "ADR-0322, on error.type HermeticUnavailable: the precondition that failed (writable-path: the working directory or the result directory would make the host root, a masked directory or a socket directory writable; landlock-abi: Landlock absent or older than ABI 4; no-backend: --hermetic-backend auto found neither bwrap nor Landlock usable, see attempts)."
+          "description": "ADR-0322, on error.type HermeticUnavailable: the precondition that failed (writable-path: the working directory or the replay's temporary directory would make the host root, a masked directory or a socket directory writable, or a capsule's recorded working directory is not the one the replay is run from; landlock-abi: Landlock absent or older than ABI 4; no-backend: --hermetic-backend auto found neither bwrap nor Landlock usable, see attempts)."
         },
         "stderr": {
           "type": "string",
@@ -857,7 +857,7 @@
         },
         "writable_paths": {
           "type": "array",
-          "description": "The directories bound read-write: the replayed process's working directory and the replay result directory (which also holds the replay's temp dir during the run). Writes anywhere else fail.",
+          "description": "The directories bound read-write: the replayed process's working directory (role working_directory) and a temporary directory holding the replay's queues and event log (role replay_temp_dir; reports from earlier releases name the replay result directory instead, role replay_result_dir). Writes anywhere else fail.",
           "items": {
             "type": "object",
             "required": [
@@ -869,7 +869,8 @@
                 "type": "string",
                 "enum": [
                   "working_directory",
-                  "replay_result_dir"
+                  "replay_result_dir",
+                "replay_temp_dir"
                 ]
               },
               "path": {
@@ -899,6 +900,7 @@
                   "network.unix_visible_paths",
                   "filesystem.write",
                   "filesystem.read_hidden_dirs",
+                  "filesystem.metadata",
                   "processes.signal",
                   "processes.ptrace",
                   "processes.lifetime"
@@ -929,6 +931,7 @@
               "network.unix_visible_paths",
               "filesystem.write",
               "filesystem.read_hidden_dirs",
+              "filesystem.metadata",
               "processes.signal",
               "processes.ptrace",
               "processes.lifetime"
@@ -938,9 +941,10 @@
         "counting": {
           "type": "string",
           "enum": [
-            "none"
+            "none",
+            "strace"
           ],
-          "description": "Blocked attempts counted from outside the process: not implemented, so the counts below are null (not measured), never 0."
+          "description": "Blocked attempts counted from outside the process. \"strace\": bwrap only, when strace ran outside the sandbox (ADR-0367), and connections_blocked is its count of IPv4/IPv6 connects that failed with ENETUNREACH, EHOSTUNREACH, EACCES or EPERM (not EINPROGRESS or ECONNREFUSED; a UDP sendto is not traced). \"none\": not counted, so the counts below are null (not measured), never 0."
         },
         "connections_blocked": {
           "type": [

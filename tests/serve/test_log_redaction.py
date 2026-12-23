@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import logging
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import patch
@@ -47,6 +48,29 @@ def _restore_record_factory() -> Iterator[None]:
         (f"/x?TOKEN={SECRET}", f"/x?TOKEN={REDACTED}"),
         (f'"/x?token={SECRET}"', f'"/x?token={REDACTED}"'),
         (f"token={SECRET}", f"token={REDACTED}"),
+        # Not accepted as URL credentials; redacted in case a client sends one anyway.
+        (f"/x?api_key={SECRET}", f"/x?api_key={REDACTED}"),
+        (f"/x?apikey={SECRET}&a=1", f"/x?apikey={REDACTED}&a=1"),
+        (f"/x?API-Key={SECRET}", f"/x?API-Key={REDACTED}"),
+        (f"/x?client_secret={SECRET}", f"/x?client_secret={REDACTED}"),
+        (f"/x?password={SECRET}", f"/x?password={REDACTED}"),
+        (f"/x?page_key={SECRET}", f"/x?page_key={REDACTED}"),
+        # A percent-encoded name: the server decodes it to a credential's name.
+        (f"/x?to%6Ben={SECRET}", f"/x?to%6Ben={REDACTED}"),
+        (f"/x?a=1&%74%6F%6B%65%6E={SECRET}&b=2", f"/x?a=1&%74%6F%6B%65%6E={REDACTED}&b=2"),
+        (f"/x?client%5Fsecret={SECRET}", f"/x?client%5Fsecret={REDACTED}"),
+        (f"/x?pass%77ord={SECRET}", f"/x?pass%77ord={REDACTED}"),
+        (f"/x?api%2Dkey={SECRET}", f"/x?api%2Dkey={REDACTED}"),
+        (f"/x?page%5Fkey={SECRET}", f"/x?page%5Fkey={REDACTED}"),
+        (f"/x?tick%65t={SECRET}#tv5", f"/x?tick%65t={REDACTED}#tv5"),
+        (f"a=1;to%6Ben={SECRET}", f"a=1;to%6Ben={REDACTED}"),
+        # A percent-encoded value of a named credential, its encoded "&" included.
+        (f"/x?token=%41%26{SECRET}&x=1", f"/x?token={REDACTED}&x=1"),
+        # A parameter encoded inside a value (a URL in a URL), or behind an encoded "=".
+        (f"/x?next=%2Fy%3Ftoken%3D{SECRET}&a=1", f"/x?next={REDACTED}&a=1"),
+        (f"/x?next=%252Fy%253Ftoken%253D{SECRET}", f"/x?next={REDACTED}"),
+        (f"/x?q=1&u=token%3D{SECRET}", f"/x?q=1&u={REDACTED}"),
+        (f"/x?token%3D{SECRET}", REDACTED),
     ],
 )
 def test_token_values_are_redacted(text: str, expected: str) -> None:
@@ -54,7 +78,22 @@ def test_token_values_are_redacted(text: str, expected: str) -> None:
     assert SECRET not in redact_token_query(text)
 
 
-@pytest.mark.parametrize("text", ["/api/runs?limit=5", "/x?tok=1", "token=", "no query at all"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "/api/runs?limit=5",
+        "/x?tok=1",
+        "/x?key=1",
+        "/x?secretary=1",
+        "token=",
+        "no query at all",
+        "/x?to%6Ben=",
+        "/x?n%61me=1",
+        "/x?q=a%20b&r=100%",
+        "/x?next=%2Fruns%3Flimit%3D5",
+        "/x?input%5Ftokens=5",
+    ],
+)
 def test_text_without_a_token_value_is_unchanged(text: str) -> None:
     assert redact_token_query(text) == text
 
@@ -88,6 +127,27 @@ def test_an_access_log_line_is_written_redacted(monkeypatch: pytest.MonkeyPatch)
         200,
     )
     assert lines == [f'127.0.0.1:5555 - "GET /api/runs/stream?token={REDACTED} HTTP/1.1" 200']
+
+
+def test_an_access_log_line_with_an_encoded_name_is_written_redacted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    name = "novafabric.tests.access-redaction-encoded"
+    target, lines = _capture(name)
+    monkeypatch.setattr(target, "filters", [])
+    install_token_redaction([name])
+    # uvicorn logs the query string as the client sent it, not decoded.
+    target.info('"GET %s" %d', f"/api/runs/stream?to%6Ben={SECRET}", 401)
+    assert lines == [f'"GET /api/runs/stream?to%6Ben={REDACTED}" 401']
+
+
+def test_a_long_query_is_redacted_in_linear_time() -> None:
+    # A request line is the client's to choose: many parameters must not make
+    # the filter quadratic. Generous bound; the quadratic form takes far longer.
+    text = "/x?" + "a%41=%41;" * 40_000 + f"&to%6Ben={SECRET}"
+    started = time.perf_counter()
+    assert SECRET not in redact_token_query(text)
+    assert time.perf_counter() - started < 5
 
 
 def test_the_message_and_mapping_args_are_redacted_too() -> None:

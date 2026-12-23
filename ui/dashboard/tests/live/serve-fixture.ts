@@ -65,6 +65,8 @@ export interface StartOptions {
   port?: number;
   /** Extra `nova serve` flags (e.g. `--topology`). */
   serveArgs?: string[];
+  /** Extra environment for the server, on top of the cleaned one. */
+  env?: Record<string, string>;
   /**
    * One entry per seeded capsule: the model that capsule's run called, or `null` for a run
    * that called none. The topology graph links each run to the models it called, so runs
@@ -250,7 +252,7 @@ async function waitHealthy(base: string, child: ChildProcess, ms: number): Promi
 export async function startServer(capsules = 2, opts: StartOptions = {}): Promise<LiveServer> {
   const py = pythonBin();
   const home = mkdtempSync(join(tmpdir(), 'nova-live-e2e-'));
-  const env = cleanEnv(home);
+  const env = { ...cleanEnv(home), ...opts.env };
   let child: ChildProcess | null = null;
   let token = '';
   const chunks: Buffer[] = [];

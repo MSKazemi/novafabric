@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { clsx } from 'clsx';
 import { diffReport as fixtureDiffReport, capsules, type DiffReport } from '../../lib/fixtures';
-import { approximateNotice, approximateStreamsOf } from '../diff/alignedComparison';
+import { approximateNotice, approximateStreamsOf, notComparedNotice } from '../diff/alignedComparison';
 
 // ---- word-level diff helpers (D-1) ----
 
@@ -344,6 +344,10 @@ function BoundedPairList<T>({ pairs, differs, className, renderPair }: {
 export function DiffSection({ report }: { report?: DiffReport } = {}) {
   const d = report ?? fixtureDiffReport;
   const approximate = approximateNotice(approximateStreamsOf(d.approximate_alignment));
+  const uncompared = notComparedNotice([
+    ...d.sections.model_calls.pairs.flatMap(p => (p.not_compared ? [p.not_compared] : [])),
+    ...d.sections.tool_calls.pairs.flatMap(p => (p.content_not_comparable ? [p.content_not_comparable] : [])),
+  ]);
   return (
     <div>
       <header className="flex items-center justify-between mb-4">
@@ -366,6 +370,7 @@ export function DiffSection({ report }: { report?: DiffReport } = {}) {
           {approximate}
         </p>
       )}
+      {uncompared && <p className="mb-3 text-xs text-[var(--color-status-pending)]">{uncompared}</p>}
 
       <div className="space-y-3">
         <DiffPanel title="Environment" change_count={d.sections.environment.changes.length}>
@@ -406,7 +411,7 @@ export function DiffSection({ report }: { report?: DiffReport } = {}) {
           <BoundedPairList
             key={`${d.run_a_id}:${d.run_b_id}`}
             pairs={d.sections.model_calls.pairs}
-            differs={pair => pair.changes.length > 0}
+            differs={pair => pair.changes.length > 0 || Boolean(pair.not_compared)}
             className="space-y-3"
             renderPair={(pair) => (
               <li key={pair.index} className="rounded border border-[var(--color-border)] p-3 bg-[var(--color-bg-raised)]">
@@ -414,8 +419,11 @@ export function DiffSection({ report }: { report?: DiffReport } = {}) {
                   <code className="text-[var(--color-text)] font-mono">model_call[{pair.index}]</code>
                   <code className="text-[var(--color-text-faint)]">{pair.a_call_id} → {pair.b_call_id}</code>
                 </header>
+                {pair.not_compared && (
+                  <p className="text-xs text-[var(--color-status-pending)] mb-2">content not compared: {pair.not_compared}</p>
+                )}
                 {pair.changes.length === 0 ? (
-                  <p className="text-xs text-[var(--color-status-success)]">no changes</p>
+                  pair.not_compared ? null : <p className="text-xs text-[var(--color-status-success)]">no changes</p>
                 ) : (
                   <ul className="space-y-2">
                     {pair.changes.map((c, i) => {
@@ -462,19 +470,21 @@ export function DiffSection({ report }: { report?: DiffReport } = {}) {
               <BoundedPairList
                 key={`${d.run_a_id}:${d.run_b_id}`}
                 pairs={d.sections.tool_calls.pairs}
-                differs={p => Boolean(p.changed || p.added || p.removed || p.result_changed)}
+                differs={p => Boolean(p.changed || p.added || p.removed || p.result_changed || p.content_not_comparable)}
                 className="space-y-1.5"
                 renderPair={(p, i) => {
                   // `changed` also covers a change of arguments or status alone.
                   const changed = p.changed || p.result_changed;
-                  const tone = p.added ? 'success' : p.removed ? 'failure' : changed ? 'pending' : 'muted';
+                  const unknown = Boolean(p.content_not_comparable);
+                  const tone = p.added ? 'success' : p.removed ? 'failure' : changed || unknown ? 'pending' : 'muted';
                   const toneClasses: Record<string, string> = {
                     success: 'border-[color-mix(in_oklab,var(--color-status-success)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-success)_5%,transparent)]',
                     failure: 'border-[color-mix(in_oklab,var(--color-status-failure)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-failure)_5%,transparent)]',
                     pending: 'border-[color-mix(in_oklab,var(--color-status-pending)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-pending)_5%,transparent)]',
                     muted: 'border-[var(--color-border)] bg-transparent',
                   };
-                  const badge = p.added ? '+ added' : p.removed ? '− removed' : p.result_changed ? '~ result changed' : changed ? '~ changed' : '= unchanged';
+                  const found = p.added ? '+ added' : p.removed ? '− removed' : p.result_changed ? '~ result changed' : changed ? '~ changed' : null;
+                  const badge = !unknown ? found ?? '= unchanged' : found ? `${found} · content not compared` : '? content not compared';
                   const badgeClasses: Record<string, string> = {
                     success: 'text-[var(--color-status-success)]',
                     failure: 'text-[var(--color-status-failure)]',

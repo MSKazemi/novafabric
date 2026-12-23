@@ -5,14 +5,13 @@ ends the process with a segmentation fault that Python cannot catch. A long-live
 server therefore never opens the store: :class:`IsolatedKG` starts one
 :mod:`novafabric.kg.worker` process per operation and runs them one at a time.
 
-A worker that dies, hangs, or cannot open the store disables the knowledge graph
-for the life of this object, with one log message saying how to recover. A store
-locked by another process is only busy, and is tried again next time.
-
-One failure is treated differently: a worker that dies *while closing* the store.
-By then its writes are committed to the store's log, so the graph is only paused,
-for a time that doubles with each crash in a row, and the next call after the pause
-tries again. A call that finishes cleanly ends the streak.
+A worker that cannot be started, dies, hangs, or cannot open the store pauses the
+graph: calls are refused for a time that doubles with each failure in a row, up to
+a cap, and the first call after the pause tries again. After
+:data:`CRASH_LOOP_LIMIT` failures in a row the graph stays off until the server
+restarts. A call that returns a result ends the streak. A store locked by another
+process is only busy, and an operation that raises inside the worker fails only
+that call; neither counts as a failure.
 """
 from __future__ import annotations
 
@@ -37,7 +36,7 @@ IDLE_TIMEOUT_S = 300.0
 WAIT_TIMEOUT_S = 30.0
 #: How long :meth:`IsolatedKG.stop` lets a worker finish before killing it.
 STOP_GRACE_S = 10.0
-#: The pause after a worker died while closing the store; doubled by each crash in a row.
+#: The pause after a failed worker; doubled by each failure in a row.
 CLOSE_CRASH_RETRY_S = 60.0
 #: The longest that pause grows to.
 CLOSE_CRASH_RETRY_MAX_S = 3600.0

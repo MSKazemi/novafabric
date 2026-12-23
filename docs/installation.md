@@ -133,8 +133,8 @@ nova doctor --check-extras
 
 Prefer the latest supported tagged release, as described in the
 [support policy](support-policy.md). An isolated CLI-only installation
-via `uv tool install novafabric` is another option; see
-[Getting Started](getting-started.md). Fetching packages from PyPI needs
+via `uv tool install novafabric` or `pipx install novafabric` is another
+option; see [Getting Started](getting-started.md#adding-an-extra-later). Fetching packages from PyPI needs
 network access at installation time; an [offline wheelhouse](ops/air-gapped-install.md)
 avoids that dependency at the installation site.
 
@@ -546,12 +546,20 @@ digest it verified. It signs the bundle keyless, as it signs the release manifes
 attaches it to the GitHub Release as `novafabric-compose-<version>.tar.gz`, with
 `novafabric-compose-<version>.tar.gz.sigstore.json`. The first release built with the
 script, v0.110.0, gets one once its image is published. Earlier releases have none.
-Check the signature before you unpack it (cosign 3.x):
+Because the check runs daily, the newest release may not carry the bundle yet.
+
+No GitHub login is needed. The commands below take the newest release that has the
+bundle (from the public releases API, which limits anonymous requests per hour), download
+it with `curl`, and check the signature before you unpack it (cosign 3.x):
 
 ```bash
-V=0.110.0
-gh release download "v$V" --repo MSKazemi/novafabric \
-  --pattern "novafabric-compose-$V.tar.gz" --pattern "novafabric-compose-$V.tar.gz.sigstore.json"
+V=$(curl -fsSL "https://api.github.com/repos/MSKazemi/novafabric/releases?per_page=30" \
+  | grep -oE '"name": *"novafabric-compose-[0-9]+\.[0-9]+\.[0-9]+\.tar\.gz"' \
+  | head -n 1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
+echo "$V"   # empty: no bundle found, stop here
+for f in "novafabric-compose-$V.tar.gz" "novafabric-compose-$V.tar.gz.sigstore.json"; do
+  curl -fLO "https://github.com/MSKazemi/novafabric/releases/download/v$V/$f"
+done
 cosign verify-blob "novafabric-compose-$V.tar.gz" \
   --bundle "novafabric-compose-$V.tar.gz.sigstore.json" \
   --certificate-identity https://github.com/MSKazemi/novafabric/.github/workflows/verify-release.yml@refs/heads/main \
@@ -568,10 +576,11 @@ it from a source checkout and compare. A maintainer (or you) builds it like
 this:
 
 ```bash
-python3 scripts/build_compose_bundle.py build --version 0.110.0 \
+# V is the release version; run from a checkout of its tag (git checkout "v$V").
+python3 scripts/build_compose_bundle.py build --version "$V" \
   --digest ghcr.io/mskazemi/novafabric=sha256:<64 hex> \
   --out dist/
-python3 scripts/build_compose_bundle.py check dist/novafabric-compose-0.110.0.tar.gz
+python3 scripts/build_compose_bundle.py check "dist/novafabric-compose-$V.tar.gz"
 ```
 
 The digests are inputs: the script never looks them up, makes no network
@@ -688,18 +697,20 @@ you load or install anything. No release publishes such a directory yet; you
 assemble it on a connected machine:
 
 ```bash
+# V as set by the download commands above; run them first, in this directory.
 mkdir novafabric-airgap
-cp dist/novafabric-0.110.0-py3-none-any.whl dist/novafabric-compose-0.110.0.tar.gz novafabric-airgap/
+cp "novafabric-compose-$V.tar.gz" novafabric-airgap/
+pip download --no-deps "novafabric==$V" -d novafabric-airgap
 # One OCI-layout archive per image the Compose bundle pins. On Docker with the
 # containerd image store, `docker save` writes this layout and keeps the registry
 # digest; saving by name:tag also records the name. The check below fails if the
 # saved digest is not the one the Compose bundle pins.
-docker pull ghcr.io/mskazemi/novafabric:0.110.0
-docker save -o novafabric-airgap/novafabric.oci.tar ghcr.io/mskazemi/novafabric:0.110.0
+docker pull "ghcr.io/mskazemi/novafabric:$V"
+docker save -o novafabric-airgap/novafabric.oci.tar "ghcr.io/mskazemi/novafabric:$V"
 docker pull postgres:16-alpine
 docker save -o novafabric-airgap/postgres.oci.tar postgres:16-alpine
 python3 scripts/release_manifest.py generate --dir novafabric-airgap \
-  --version 0.110.0 --git-sha "$(git rev-parse HEAD)" \
+  --version "$V" --git-sha "$(git rev-parse "v$V^{commit}")" \
   --image ghcr.io/mskazemi/novafabric@sha256:<64 hex> --out release-manifest.json
 ```
 

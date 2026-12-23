@@ -1549,7 +1549,7 @@ Options:
 - `--refuse-undeclared` — `mocked` mode only, **experimental**, opt-in: a recorded model reply that asks for a function the capsule holds no result for is refused before the reply is served, so that function never runs. The replay ends `status: aborted` with `error.type: UndeclaredToolRefused` (exit `2`), naming the call. It covers the OpenAI Chat Completions, OpenAI Responses and Anthropic Messages SDKs. Default off: such a function runs live, as before. It permits no tool and is listed in `policy_flags_used`. Exit 1 with any other mode. See [undeclared functions](architecture/replay-modes.md#undeclared-functions-experimental).
 - `--allow-request-changes` — `mocked` mode only, **experimental**: a replayed model request whose model or messages differ from the recorded one is only reported (advisory `model_request_content` check and a `warning:` line). Without it such a request is the divergence `model_request_mismatch`: the recorded response is served, and the replay ends `status: failure` (exit `1`, verdict `diverged`). Messages that differ only in text written like a date or a time of day are noted (`request changed: time values only`), not failed — a heuristic. Use it when you changed a prompt or model on purpose. It permits no tool and is listed in `policy_flags_used`. Exit 1 with any other mode. See [changed model requests](architecture/replay-modes.md#changed-model-requests-experimental).
 - `--require-faithful` — `mocked` mode only, **experimental** (ADR-0321): exit `4` unless the replay's `fidelity.verdict` is `faithful` and `replay_contract.network_observation_coverage` is not `partial` (the verdict means: it replays the recorded exit code, stdout — RFC 4122 UUIDs masked —, every file effect of the recorded run and the call sequence, with no divergence and no live call that replay can observe, in a launched Python process replay observed, with something beyond the exit code compared — see [what `faithful` covers](architecture/replay-modes.md#what-faithful-covers-the-supported-scope); raw stdout and stderr bytes are advisory; anything required that was not compared, such as a file a served tool wrote or a capsule with no file-effects record, is `not_compared`), and exit `0` when it is — also for a faithful replay of a run that failed at capture. A `partial` coverage (a child that could not report in, or a loaded `grpc`/`uvloop`) exits `4` even under a `faithful` verdict, with the reason printed, because the live-call count is then a lower bound; this gate is opt-in and the verdict value is unchanged. It replaces the replay's own exit code; a replay refused before it ran keeps its refusal code. Exit 1 with any other mode.
-- `--hermetic` — `mocked` mode only, **experimental**, Linux (ADR-0322, new in v0.109.0): run the replayed process tree in a sandbox with no network beyond its own loopback (host loopback services included), a read-only host filesystem, and only the working directory (the workload's outputs reach the host) and the replay result directory writable; served model/tool calls still work. Two backends, chosen by preflight: bubblewrap (`bwrap`: a private network namespace; `/run`, `/tmp`, `/var/tmp` and `$XDG_RUNTIME_DIR` masked) and, where unprivileged user namespaces are restricted (stock Ubuntu 24.04), Landlock + seccomp (Linux >= 6.7, Landlock ABI >= 4: every TCP connect/bind denied, loopback included; UDP, raw, MPTCP and Unix socket creation denied; host `/tmp` and `/run` stay readable; `TMPDIR` points into the replay's temp dir). The result carries a `hermetic` block naming the `mechanism` and what it does (`enforced`) and does not (`not_enforced`) enforce, and the summary a `hermetic:` line. If no backend can be set up (not Linux, no `bwrap` or its namespaces denied and no usable Landlock, or the working directory is `/`, a masked directory or under `/run`) the replay is refused before anything runs: `error.type: HermeticUnavailable` with the failed `check` (`no-backend` lists every `attempts` entry), exit `5`, also under `--dry-run`. Blocked attempts are not counted from outside the process yet (`counting: none`). See [Hermetic replay](architecture/replay-modes.md#hermetic-replay---hermetic-experimental-adr-0322). Exit 1 with any other mode.
+- `--hermetic` — `mocked` mode only, **experimental**, Linux (ADR-0322, new in v0.109.0): run the replayed process tree in a sandbox with no network beyond its own loopback (host loopback services included), a read-only host filesystem, and only the working directory (the workload's outputs reach the host) and a temporary directory of the replay writable; served model/tool calls still work. The file-effects check reads only the working directory: a recorded file anywhere else, or behind a symbolic link, is not compared. Under bubblewrap, `strace` (when installed and able to trace the sandbox) counts from outside it the IPv4/IPv6 `connect()` calls that failed with `ENETUNREACH`, `EHOSTUNREACH`, `EACCES` or `EPERM` (`counting: strace`, `connections_blocked`, ADR-0367); `EINPROGRESS`, `ECONNREFUSED` and a blocked UDP `sendto` with no `connect()` are not counted. Otherwise, and under Landlock, `counting` is `none` and the count is `null`, never 0. Two backends, chosen by preflight: bubblewrap (`bwrap`: a private network namespace; `/run`, `/tmp`, `/var/tmp` and `$XDG_RUNTIME_DIR` masked) and, where unprivileged user namespaces are restricted (stock Ubuntu 24.04), Landlock + seccomp (Linux >= 6.7, Landlock ABI >= 4: every TCP connect/bind denied, loopback included; UDP, raw, MPTCP and Unix socket creation denied; host `/tmp` and `/run` stay readable; `TMPDIR` points into the replay's temp dir; permissions, ownership, timestamps and extended attributes of the user's files **can still be changed**). The result carries a `hermetic` block naming the `mechanism` and what it does (`enforced`) and does not (`not_enforced`) enforce, and the summary a `hermetic:` line. If no backend can be set up (not Linux, no `bwrap` or its namespaces denied and no usable Landlock, or the working directory is `/`, a masked directory or under `/run`, or an adapter capsule records a working directory other than the one you run `nova replay` from) the replay is refused before anything runs: `error.type: HermeticUnavailable` with the failed `check` (`no-backend` lists every `attempts` entry), exit `5`, also under `--dry-run`. See [Hermetic replay](architecture/replay-modes.md#hermetic-replay---hermetic-experimental-adr-0322). Exit 1 with any other mode.
 - `--hermetic-backend auto|bwrap|landlock` — with `--hermetic` only, **experimental** (ADR-0322 amendment, new in v0.109.0): `auto` (default) tries bwrap, then Landlock + seccomp; `bwrap` or `landlock` is the only backend tried, refused with exit `5` if unavailable. A named backend appears in `policy_flags_used` as `--hermetic-backend=<name>`. Exit 1 without `--hermetic`.
 - `--output-dir, -o PATH` — base directory for replay output (default: `$NOVAFABRIC_HOME/replays/`, the directory `nova init` creates; up to v0.106.0 it was `./.novafabric/replays/` under the current directory)
 - `--environment ENV` — experimental (ADR-0126): only replay a capsule that recorded `ENV` as its `deployment_environment` (exact match, case-sensitive). Otherwise exit 2 before anything runs; a capsule with no recorded environment is refused. Usable as a CI gate, e.g. `nova replay --environment staging --dry-run <run-id>`. The `replay_mutating` policy input also carries the recorded value as `input.resource.deployment_environment` (`null` when absent).
@@ -3889,7 +3889,7 @@ Performs 10 deterministic checks against capsule artifacts, verifies a sealed ca
 | LLM02 | Sensitive Info Disclosure | the redaction proof's `findings_count.total` is 0 and it records no `unsafe_skips` (a secret kept unredacted); FAIL when `redaction-proof.json` is absent, unusable, not this run's (`capsule_run_id` differs from `run_id`), or does not list its scanned files with none skipped; SKIP when the capsule's seal does not cover it |
 | LLM03 | Supply Chain | a non-empty `env.lock` + `novafabric_version` recorded |
 | LLM04 | Data/Model Poisoning | the sum of `gen_ai.usage.input_tokens` over the model calls < 100,000 |
-| LLM05 | Improper Output Handling | `tool-calls.jsonl` holds a record with a `tool_call_id` for every call `tool_call_count` records |
+| LLM05 | Improper Output Handling | `tool-calls.jsonl` holds a record with a `tool_call_id` for every call `tool_call_count` records, and no id twice |
 | LLM06 | Excessive Agency | tool/model call ratio < 10 (warn) / < 50 (fail) |
 | LLM07 | System Prompt Leakage | no response reproduces a recorded system (or developer) message of 40+ characters, whitespace-normalised; SKIP when no system message is recorded, or a call with one records no reply (tool-call arguments are not compared) |
 | LLM08 | Vector/Embedding Weakness | nothing about retrieval or embeddings: SKIP when a non-empty `replay.yaml` is recorded, FAIL when it is missing. Never PASS |
@@ -3915,6 +3915,7 @@ SKIP means the category was not assessed. It is neither a finding nor a clean re
 | A required file is missing, empty or the wrong shape (`redaction-proof.json`, `env.lock`, `replay.yaml`, `trace.jsonl`) | FAIL |
 | A redaction proof with no usable count, from another run, contradicting itself, or not showing what was scanned | FAIL |
 | Fewer distinct `tool_call_id`s than `tool_call_count` | FAIL |
+| A `tool_call_id` on more than one record (an id is unique within a capsule) | FAIL (LLM05) |
 | A count or duration that is missing, negative or not a number; an absurdly large count | SKIP |
 | A model call with no input token count, or `0` (what is recorded when no usage was seen) | SKIP |
 | A model call with a system prompt but no recorded reply, as after a failed call or an unparsed response | SKIP (LLM07) |
@@ -3946,7 +3947,7 @@ SKIP means the category was not assessed. It is neither a finding nor a clean re
 | `unbound_evidence` | the seal verifies but records no evidence digests at all (as older releases did), so it covers none of the files | FAIL, exit `1` |
 | `unverifiable` | `.seal` is present but its envelope is missing, unreadable or not an envelope, or `novaseal.yaml` cannot be used | FAIL, exit `1` |
 
-A seal that verifies is **not** proof of who sealed: anyone can seal a capsule with their own key. `signer_trust` (the `Signer:` line) is `self-asserted` unless an anchor configured in `novaseal.yaml` vouches for the signer (`local-ca-pinned`, `ca-anchored`), and `not_checked` when no seal verified. Other files derived after sealing (such as a C2PA manifest) do not fail. A file the signed manifest names with a `*_ref` field does count if it was added after sealing.
+A seal that verifies is **not** proof of who sealed: anyone can seal a capsule with their own key. `signer_trust` (the `Signer:` line) is `self-asserted` unless an anchor configured in `novaseal.yaml` vouches for the signer (`local-ca-pinned`, `ca-anchored`), and `not_checked` when no seal verified. When `novaseal.yaml` sets `ca_bundle`, a seal whose signer that chain does not vouch for is `seal_invalid`; an unsealed capsule is still not failed. Other files derived after sealing (such as a C2PA manifest) do not fail. A file the signed manifest names with a `*_ref` field does count if it was added after sealing.
 
 **Completeness.** `completeness` (the `Completeness:` line) is `incomplete`, and the report FAIL with exit `1`, when a top-level `*.jsonl` file has an unreadable line or cannot be read, the capture stopped part way, or `tool-calls.jsonl` holds fewer distinct `tool_call_id`s than `tool_call_count`; `completeness_detail` names each. Otherwise it is `unknown`: nothing in a capsule shows that every event of the run was recorded.
 
@@ -4670,7 +4671,7 @@ original checks green.
 
 Options:
 - `--seal-config PATH` — path to `novaseal.yaml` (default: `$NOVAFABRIC_HOME/novaseal.yaml`, i.e. `~/.novafabric/novaseal.yaml` only when `NOVAFABRIC_HOME` is unset; env: `NOVAFABRIC_SEAL_CONFIG`)
-- `--json` — **experimental** (ADR-0301). Print one JSON object instead of the text report; exit code unchanged. Capsule directories and Evidence Bundle ZIPs, local backend only (otherwise exit 2; see the Evidence Bundle ZIP paragraph for a bundle's fields, and `--ca-bundle`/`--seal-config` with a bundle are refused). Capsule fields: `valid`, `sealed`, `signature_ok`, `pae_encoding`, `timestamp_ok` (`null` when the capsule carries no RFC 3161 token), `timestamp_present`, `timestamp_strict`, `log_integrity_ok`, `log_inclusion`, `log_notes`, `capsule_binding_ok`, `capsule_id_ok`, `ca_chain_checked`, `ca_chain_ok` (`null` when no CA bundle was used), additive: `ca_chain_validated_at` (the trusted timestamp's genTime the chain was validated at; `null` means verification time, ADR-0327), `manifest_file`, `unsealed_manifests`, `unsealed_refs`, `binding_errors` (why the capsule binding failed), `tsa_chain_checked`, `tsa_chain_ok`, `identity_trust` (`none` · `self-asserted` · `local-ca-pinned` · `ca-anchored`), `identity_statement`, `signer_subject`, `local_seal_identity`, `signing_intent`, `errors`; additive (ADR-0297 Amendment 2): `timestamp_trust` (`anchored` · `unanchored` · `absent` · `invalid` — only `anchored` is trusted time; `timestamp_ok` stays token integrity), `timestamp_gen_time` and `tsa_subject` (the token's own claims, unverified unless anchored), `sealer_log` (`entry-found` · `missing` · `unverifiable-other-version` · `not-sealer-log` · `no-log` · `not-consulted`), `unanchored_claims`, `strict`; additive: `capture_tampered` (`null`, or the signed manifest's `metadata.capture_tampered` — the recorded workload replaced capsule paths with links or special files during capture; such a capsule is never `valid`, exit 1); additive: `first_divergence` (`null`, or the first modified/missing evidence file — file granularity, or the record index when records were only appended, see *First divergence* below); additive: `completeness` (always `not_checked`: a seal does not show that every event was recorded); additive: `capture_incomplete` (`true` on an unsealed capsule whose capture stopped part way — see below; absent otherwise); additive: `not_covered_by_seal` (the capsule-relative paths of the files the text report calls `not covered by the seal`, all of them; `[]` when every file is covered; `null` when the per-file check did not run: an unsealed capsule, a capsule sealed before `evidence_digests`, or an envelope that does not decode). These files never fail the capsule, so read this field, not `valid`, to know whether something was added
+- `--json` — **experimental** (ADR-0301). Print one JSON object instead of the text report; exit code unchanged. Capsule directories and Evidence Bundle ZIPs, local backend only (otherwise exit 2; see the Evidence Bundle ZIP paragraph for a bundle's fields, and `--ca-bundle`/`--seal-config` with a bundle are refused). Capsule fields: `valid`, `sealed`, `signature_ok`, `pae_encoding`, `timestamp_ok` (`null` when the capsule carries no RFC 3161 token), `timestamp_present`, `timestamp_strict`, `log_integrity_ok`, `log_inclusion`, `log_notes`, `capsule_binding_ok`, `capsule_id_ok`, `ca_chain_checked`, `ca_chain_ok` (`null` when no CA bundle was used), additive: `ca_chain_validated_at` (the trusted timestamp's genTime the chain was validated at; `null` means verification time, ADR-0327), `manifest_file`, `unsealed_manifests`, `unsealed_refs`, `binding_errors` (why the capsule binding failed), `tsa_chain_checked`, `tsa_chain_ok`, `identity_trust` (`none` · `self-asserted` · `local-ca-pinned` · `ca-anchored`), `identity_statement`, `signer_subject`, `local_seal_identity`, `signing_intent`, `errors`; additive (ADR-0297 Amendment 2): `timestamp_trust` (`anchored` · `unanchored` · `absent` · `invalid` — only `anchored` is trusted time; `timestamp_ok` stays token integrity), `timestamp_gen_time` and `tsa_subject` (the token's own claims, unverified unless anchored), `sealer_log` (`entry-found` · `missing` · `unverifiable-other-version` · `not-sealer-log` · `no-log` · `not-consulted`), `unanchored_claims`, `strict`; additive: `capture_tampered` (`null`, or the signed manifest's `metadata.capture_tampered` — the recorded workload replaced capsule paths with links or special files during capture; such a capsule is never `valid`, exit 1); additive: `first_divergence` (`null`, or the first modified/missing evidence file — file granularity, or the record index when records were only appended, see *First divergence* below); additive: `completeness` (always `not_checked`: a seal does not show that every event was recorded); additive: `capture_incomplete` (`true` on a capsule whose capture stopped part way, sealed or not — see below; absent otherwise; such a capsule is never `valid`); additive: `not_covered_by_seal` (the capsule-relative paths of the files the text report calls `not covered by the seal`, all of them; `[]` when every file is covered; `null` when the per-file check did not run: an unsealed capsule, a capsule sealed before `evidence_digests`, or an envelope that does not decode). These files never fail the capsule, so read this field, not `valid`, to know whether something was added
 - `--strict` — **experimental**. Also exit 1 when a passing check rests on a claim no anchor you trust vouches for, listed in `unanchored_claims`: `identity-self-asserted` (no `--ca-bundle`), `timestamp-unanchored` (a token without `--tsa-ca-bundle` / `tsa_ca_certs`), `log-head-unanchored` (inclusion shown only by the carried proof), `log-inclusion-not-checked`, `sealer-log-other-version`, `files-not-covered` (the capsule holds a file the seal does not cover, or the seal names no files, as before `evidence_digests`). A pass needs a CA-validated signer, a TSA-anchored timestamp or none, the entry found in the sealer's log, and every file covered. Plain `nova verify` lists uncovered files and still exits 0. Anything under `.seal/` other than `manifest.dsse`, `manifest.dsse.tsr` and `log-entry.json` counts as uncovered. Capsule directories with the local backend only (otherwise exit 2), plus `export-manifest.json`, where it exits 1 when a member holds anything its seal does not cover. Not an evidence failure: no seal-verify alert is raised
 - <a id="ledger-attachment"></a>`--ledger-pubkey PEM` — **experimental**, only with `--strict`. The ed25519 public key of the accountability-ledger signer. `.ledger/` (written by [`nova ledger anchor`](#nova-ledger-anchor) after sealing) is then listed as a `verified post-seal attachment` instead of under `not covered by the seal`, but only when all of these hold: the capsule verifies; the checkpoint's `io.novafabric.seal_capsule_id` is the id of the capsule's current seal; the checkpoint's signature verifies with this key; every file under `.ledger/` is the checkpoint or a chain file it names; and `nova ledger verify` passes with every chain file byte-for-byte as anchored. Otherwise (a copied ledger, another key, an added or edited file, a checkpoint without a seal id) the report and exit code are those of `--strict` without the option. Other uncovered files are still listed and still exit 1, including an `attestations.jsonl` added after sealing. With `--json`, adds `verified_post_seal_attachments` (the paths, `[]` when nothing qualified) and leaves them out of `not_covered_by_seal`; the field is absent without the option and on an unsealed capsule. It is not a statement about the `signature`, `merkle` and `anchor` blocks of `checkpoint.json`, which the checkpoint's signature does not cover. A key that cannot be read or is not an ed25519 public key, the option without `--strict`, or the option on anything but a capsule directory with the local backend exits 2.
 - `--backend [local|sigstore]` — verification backend (default: `local`). Use `sigstore` to verify a Sigstore bundle stored alongside the capsule; requires `pip install novafabric[sigstore]`. The signature is checked over the capsule's `manifest.json`, else `capsule.json`, else `capsule.yaml` — the same file `nova serve`'s `POST /api/seal/sigstore/sign` signs (that route no longer accepts caller-supplied `manifest_json`). It fetches the current Sigstore trust root; if that fails it uses the one cached by an earlier run and says so. With neither it prints `NOT CHECKED` and exits `3`: the signature was not judged (exit `1` means it was judged and rejected). With `NOVA_CAPTURE_LEVEL=air_gapped` nothing is fetched: only a cached root is used
@@ -4685,7 +4686,7 @@ Options:
 
 - `--public-key PATH` — PEM-encoded Ed25519 public key. For an Evidence Bundle ZIP, every attestation must be signed with this key; for an `export-manifest.json` (batch export) it is required.
 - `--dest TEXT` — export-manifest verification only: read the exported member blobs from this destination instead of the manifest's recorded one.
-- `--check-redaction FILE` — verify the NovaSeal seal of a `nova subject-proof` report instead of a capsule: `nova verify --check-redaction proof.seal.json proof.json`. The positional argument is the report JSON the seal must cover. Three checks: the DSSE signature verifies; the signed payload is exactly that report, sealed with intent `authored`, or `verified` as earlier releases wrote it (an edited report, or a seal over another document, fails); and the signer is reported as `SELF-ASSERTED` (any self-made key signs a valid envelope) unless `--ca-bundle` is given, which validates the signer chain (`--crl-dir`/`--crl-strict` apply) and fails when it does not reach the bundle. Exit `0` valid, `1` a missing seal or a failed check, `2` when the positional is a directory or does not exist. Cannot be combined with `--json`/`--strict` (exit 2). Releases up to v0.107.0 checked only the signature, under the envelope's own key, and ignored the positional.
+- `--check-redaction FILE` — verify the NovaSeal seal of a `nova subject-proof` report instead of a capsule: `nova verify --check-redaction proof.seal.json proof.json`. The positional argument is the report JSON the seal must cover. Three checks: the DSSE signature verifies; the signed payload is exactly that report, sealed with intent `authored`, or `verified` as earlier releases wrote it (an edited report, or a seal over another document, fails); and the signer is reported as `SELF-ASSERTED` (any self-made key signs a valid envelope) unless `--ca-bundle` is given, which validates the signer chain (`--crl-dir`/`--crl-strict` apply) and fails when it does not reach the bundle. Any other option of `nova verify` is refused (exit 2), as are `--crl-dir`/`--crl-strict` without `--ca-bundle`. Exit `0` valid, `1` a missing seal or a failed check, `2` when the positional is a directory or does not exist. Cannot be combined with `--json`/`--strict` (exit 2). Releases up to v0.107.0 checked only the signature, under the envelope's own key, and ignored the positional.
 
 **Evidence Bundle ZIP, `--json`.** `nova verify --json bundle.zip` prints one object with
 `kind: "evidence_bundle"` and the same facts as the text report: `valid`, `bundle_id`,
@@ -4695,7 +4696,10 @@ Options:
 statement records its capsule's seal not to cover), `members_signed`,
 `unsigned_members`, `member_problems`, `signer_fingerprints`, `signer_pinned`,
 `signer_trusted` (`null` without `--public-key`) and `timestamp` (`present`, `chain_checked`,
-`chain_ok`). A bundle that cannot be verified at all (not a ZIP, not found, an unreadable
+`chain_ok`). A bundle holding a capsule whose
+[capture stopped part way](./architecture/run-capsule.md#if-a-capture-stops-part-way) adds
+`capture_incomplete: true` and `errors` (one line per such capsule copy); both are absent
+otherwise. A bundle that cannot be verified at all (not a ZIP, not found, an unreadable
 `manifest.json`, an archive from a newer ZIP version) prints `valid: false`, `error` and
 `member` (the entry the archive refused, or `null`) and exits 1; exit codes are the same as
 without `--json`.
@@ -4752,13 +4756,22 @@ does not change that; it pins who signed, not what nobody signed.
 |---|---|
 | `0` | Every check that ran passed. A check printed `NOT CHECKED` or `NOT PRESENT` does not fail (with `--strict` an unanchored claim does). |
 | `1` | Verification failed: a check failed (capsule, Evidence Bundle ZIP, export manifest, `--check-redaction` or `--backend sigstore`); the capsule is unsealed, incomplete or not found; its seal was [removed without a record](architecture/sealing-and-verification.md#a-removed-seal) (`TAMPERED`); `--strict` met an unanchored claim; there is no Sigstore bundle or the `sigstore` extra is missing; `--backend` names no backend; a `--ca-bundle` cannot be read. |
-| `2` | Nothing was verified because of how it was asked or what is on disk: an unknown or missing option or argument; `--strict` on a ZIP; `--json` on a file that is not a capsule directory or a bundle ZIP, or with `--check-redaction`, the sigstore backend, or `--ca-bundle`/`--seal-config` on a ZIP; `--ca-bundle`, `--seal-config`, a `--backend` other than `local`, or `--crl-dir`/`--crl-strict` without `--tsa-ca-bundle`, on a ZIP; `--crl-dir` without a CA bundle; `--ledger-pubkey` without `--strict`, on anything but a capsule directory, or with a key that cannot be used; `--check-redaction` given a directory or a missing file; a capsule file that is present but unusable (a link, a special file, over the loader's limits). |
+| `2` | Nothing was verified because of how it was asked or what is on disk: an unknown or missing option or argument; `--strict` on a ZIP; `--json` on a file that is not a capsule directory or a bundle ZIP, or with `--check-redaction`, the sigstore backend, or `--ca-bundle`/`--seal-config` on a ZIP; `--ca-bundle`, `--seal-config`, a `--backend` other than `local`, or `--crl-dir`/`--crl-strict` without `--tsa-ca-bundle`, on a ZIP; `--crl-dir` without a CA bundle; `--ledger-pubkey` without `--strict`, on anything but a capsule directory, or with a key that cannot be used; `--check-redaction` given a directory or a missing file, or an option it does not read; on any path, an option that path would not read; a capsule file that is present but unusable (a link, a special file, over the loader's limits). |
 | `3` | `--backend sigstore` only: `NOT CHECKED`. No Sigstore trust root could be fetched or read, so the signature was neither accepted nor rejected. |
 
 **A capsule whose capture stopped part way** (**works today**) — the `nova capture` process
 was killed, or a write failed with the disk full — has no `.seal/`, and no `capsule.yaml` or one
 that still carries `metadata.capture_incomplete`. `nova verify` then prints
-`✗ incomplete capsule: ...` (not the "sealing is opt-in" hint) and exits 1. A capture killed
+`✗ incomplete capsule: ...` (not the "sealing is opt-in" hint) and exits 1.
+`nova capture` seals only a final manifest, but a capsule sealed some other way can carry the
+marker: `nova verify` then prints the seal checks, `Capture finished: FAIL` and
+`✗ incomplete capsule: ...`, and exits 1 however sound the seal is (**on `main`**; v0.122.0 and
+earlier releases pass such a capsule). The exports judge the seal alone and still accept it;
+`nova assure` reports it as incomplete. `nova verify bundle.zip` fails an Evidence Bundle that
+holds such a capsule the same way, sealed or not (**on `main`**; v0.122.0 and earlier releases
+pass it): it reads each capsule copy's `capsule.yaml` and signed manifest, prints
+`Capture finished: FAIL` with one `✗ run-capsule/...: incomplete capsule: ...` line per copy,
+and exits 1. A capture killed
 while it writes `.seal/` leaves a complete manifest but a partial seal, which fails verification
 (exit 1). See [If a capture stops part way](./architecture/run-capsule.md#if-a-capture-stops-part-way).
 
@@ -9277,6 +9290,38 @@ Options:
 
 Requires: `pip install 'novafabric[server]'`
 
+### nova doctor --recover
+
+Redact the files of a capture that was killed before it finished. Such a capsule has no
+`capsule.yaml`, and its files are exactly as the workload wrote them, secrets included.
+`nova capture` prints a warning that names the run; it changes nothing itself.
+
+```bash
+nova doctor --recover
+nova doctor --recover --capsules ./capsules
+nova doctor --recover --legacy
+```
+
+- Every file is scanned with the rules a finished capture uses. A file is replaced only by
+  a redacted copy already written to disk; if anything fails the raw files stay, the failure
+  is printed and the exit code is **1**. As at capture, a binary file that holds a secret is
+  dropped. Maskers passed with `--masker` are not re-applied.
+- A run that is still alive is skipped (`running`): `nova capture` and its workload hold a
+  lock beside the capsule, and recovery holds it while it works. A run is also `running`
+  while any process is left in its workload's process group, such as a child that did not
+  inherit the lock. A child that starts its own session (`setsid`) is not seen.
+- `detached` (the workload ran in a container, pod or batch job, which cannot hold the lock,
+  or the run started on another host, whose lock may not be visible here) and `no-lock` (an
+  older version started the run) are skipped too.
+- Pass `--legacy` once you know nothing is still writing. It overrides `detached`,
+  `no-lock` and the process group check (a group id can be reused), never a held lock.
+- `finished` means the run completed while the command was looking; nothing was changed.
+- A recovered capsule stays incomplete and unsealed. `recovered.json` records when and why,
+  and `redaction-proof.json` what was masked.
+- POSIX only: on Windows there is no lock, so a capsule is recovered only with `--legacy`.
+
+`--capsules` names the capsule store (default: the configured capsule directory).
+
 ### nova doctor [--check-extras] [--check-storage] [--check-scheduler] [--check-tokens] [--check-server] [--check-cves]
 
 Run diagnostic checks on the NovaFabric installation.
@@ -9308,8 +9353,10 @@ never as OK. The report counts
 the affected records and never prints a secret.
 
 With `--check-extras`: lists every optional extra as complete or incomplete, names the
-distributions missing from each, and prints the exact `pip install 'novafabric[<extra>]'`
-command. This answers "which extra do I need?" without reading `pyproject.toml`.
+distributions missing from each, and prints the exact command that installs one:
+`pip install 'novafabric[<extra>]'`, or `uv tool install …` / `pipx inject …` for a
+[tool install](getting-started.md#adding-an-extra-later). This answers "which extra do I need?"
+without reading `pyproject.toml`.
 
 The extra names and their requirements are read from the installed distribution metadata,
 so the report cannot drift from what the package actually declares. Presence is checked per
@@ -10857,7 +10904,7 @@ failed).
 | `NOVAFABRIC_SERVER_PORT` | `7433` | TCP port for `nova server start`. |
 | `NOVAFABRIC_SERVER_BACKEND` | `sqlite` | Storage backend for `nova server start`: `sqlite` or `postgres`. |
 | `NOVAFABRIC_SERVER_DB_PATH` | `$NOVAFABRIC_HOME/registry.db` | SQLite DB path for `nova server start` when `NOVAFABRIC_SERVER_BACKEND=sqlite`. |
-| `NOVAFABRIC_SERVER_REPLAYS_ALLOW_MOCKED` | off | Lets `POST /v0/replays` run `mocked` mode, which executes the capsule's recorded command on the server host; then needs the `admin` role. Also `replays.allow_mocked` in the server YAML (**experimental**). |
+| `NOVAFABRIC_SERVER_REPLAYS_ALLOW_MOCKED` | off | Lets `POST /v0/replays` run `mocked` mode, which executes the capsule's recorded command on the server host under bubblewrap (refused where `bwrap` cannot start); then needs the `admin` role. Also `replays.allow_mocked` in the server YAML (**experimental**). |
 | *(OIDC)* | — | There are **no OIDC environment variables**: configure `oidc.issuer_url` and `oidc.audience` in the server YAML (`--config`). |
 | `NOVA_OIDC_ISSUER`, `NOVA_OIDC_CLIENT_ID` | — | **Not OIDC configuration.** Read only to set the display-only `server_mode` field of `GET /v0/admin/roles` / `GET /api/admin/roles`. They neither enable OIDC nor (since L15) relax the last-admin guard. |
 | `NOVAFABRIC_OFFLINE_KEY_PATH` | server: unset; `issue-token`: `$NOVAFABRIC_HOME/keys/offline-key.pem` | The offline-token keypair, named by either file: the private key (`issue-token`, service accounts) or its `.pub` (enough for the server to verify). A `.pub` path signs with its private sibling. **The server accepts offline tokens only when this is set** — unset, every offline token is rejected. Environment only (ignored in `server.yaml`). |
@@ -11556,6 +11603,7 @@ Mandatory flag: `--experimental`. Without it the command prints the gate banner 
 | `--end-sessions` | off | End every dashboard session and unused link of the server that uses this `NOVAFABRIC_HOME`, without restarting it, and revoke the `dashboard-link` tokens of scoped links, then exit. Other tokens stay valid. Exits `1` when no server has used that home; not with `--new-link` (exit `2`) (**experimental**). |
 | `FORWARDED_ALLOW_IPS` (environment) | unset: no proxy is trusted | Addresses of the reverse proxies whose `X-Forwarded-Proto` / `X-Forwarded-For` `nova serve` believes. A TLS proxy on the same host needs `127.0.0.1`, or the session cookie is not marked `Secure` and redirects use `http`. |
 | `--allowed-host NAME` | none (env `NOVAFABRIC_SERVE_ALLOWED_HOSTS`, comma-separated) | Also answer requests whose `Host` header is this name or IP address; repeatable ([Allowed hosts](#allowed-hosts), **experimental**). |
+| `NOVAFABRIC_SERVE_DEV_CORS` (environment) | off | Allow a development dashboard on another loopback port to call this server ([development CORS](api-reference.md#cross-origin-dashboards-development-cors), **experimental**). |
 | `--insecure` | off | Hidden flag: allow a non-loopback `--host`. Dangerous — put the server behind your own TLS terminator, or use `--tls-cert`/`--tls-key`. |
 | `--tls-cert PATH` / `--tls-key PATH` | off | Serve HTTPS natively (ADR-0241, **experimental**); see [`nova serve --topology`](#nova-serve---topology) for the details. |
 
@@ -11583,8 +11631,8 @@ NOVAFABRIC_SERVE_ALLOWED_HOSTS=nova.example.org,10.0.0.7 nova serve --experiment
   [comparison limits](api-reference.md#long-runs-paging-and-the-comparison-limits) are on by default.
   It changes no other check: the token is still required, no cross-origin access is added, and a
   non-loopback `--host` still needs `--insecure`.
-- The connect screen suggests `http://127.0.0.1:4321`; open `/dashboard/` on the public name,
-  enter that URL as the server there, and paste the token.
+- Open `/dashboard/` on the public name and keep the server URL the connect screen suggests, which
+  is that address: another one is cross-origin and is refused. Then paste the token.
 
 **Authentication.** The server binds `127.0.0.1`, validates the `Host` header, and requires a
 session token on every `/api/*` request (the probes `GET /api/health`, `/livez`, and
@@ -11703,7 +11751,7 @@ The SPA at `http://localhost:4321/topology/` auto-fetches the cluster layer on m
 The Go module in `collector/` holds four binaries for the cluster ingestion tier:
 `novafabric-spool-forwarder`, `novafabric-collector`, `novafabric-verifier` and the
 `novafabric-hpc-hub` stub. They are separate from the Python `nova` CLI and need
-Go 1.26.5 or newer. Every flag, environment variable, exit code and maturity label is in
+Go 1.27.0 or newer. Every flag, environment variable, exit code and maturity label is in
 the [collector reference](collector-reference.md). Install one directly:
 
 ```bash
@@ -13491,7 +13539,8 @@ frozen app, directory changed before the run), `long_lived_host` (a notebook ker
 `pytest`, `uvicorn`, `gunicorn`, `hypercorn`, `streamlit`, `celery`, `jupyter`,
 `ipython` entry, or a harness module loaded), `argv_redacted`, `not_first_adapter_run`,
 `entry_file_missing`, `entry_changed`, `entry_not_verifiable`. `--dry-run` prints the
-command, working directory and stdin it would use.
+command, working directory and stdin it would use. A server replay reads no entry file and
+refuses a `script` or `module` invocation as `entry_not_verifiable`.
 
 ```bash
 python agent.py fixtures/snippet_a.py          # LangGraph wrap() writes the capsule
@@ -13745,6 +13794,11 @@ The adapter implements `before()` and `after()` on a `NovaA2AInterceptor` instan
 Only `send_message` and `send_message_streaming` calls are captured; other methods
 pass through unchanged. `capture_mode` is `sdk-decorator` and `command` is an `@a2a:…` label, so `nova replay --mode mocked` refuses the capsule (`CapsuleNotReplayable`) unless it is re-run only from the process invocation the adapter also records, when every replay guard passes (experimental, ADR-0306 Q7; see *Replaying an adapter capsule* below). Task envelopes are written
 to `a2a-tasks.jsonl` inside the capsule.
+
+The task input and result are stored only at the `forensic` and `air_gapped` capture
+levels. Below them each entry carries `input_digest` or `result_digest` instead (a
+`sha256:` digest of the secret-redacted value; none for a value over 64 KiB), and a
+response also records the task `state` when it has one.
 
 One call is one capsule. For `send_message_streaming` every event is appended and the
 capsule closes at the final one: a message, or a task that is completed, failed,

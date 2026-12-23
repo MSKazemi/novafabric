@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from novafabric._capsule_incomplete import incomplete_capsule_message
 from novafabric.assure.checks import ALL_CHECKS, BaseCheck, read_yaml_mapping
 from novafabric.assure.completeness import completeness_gaps
 from novafabric.assure.integrity import check_integrity, uncovered_evidence
@@ -27,6 +28,10 @@ class AssuranceChecker:
         ]
         integrity = check_integrity(capsule_dir)
         gaps = completeness_gaps(capsule_dir, results)
+        # The seal check also reads the signed manifest: its answer is never dropped.
+        stopped = incomplete_capsule_message("marker")
+        if integrity.capture_incomplete and stopped not in gaps:
+            gaps.insert(0, stopped)
         return AssuranceReport(
             run_id=run_id,
             capsule_path=str(capsule_dir),

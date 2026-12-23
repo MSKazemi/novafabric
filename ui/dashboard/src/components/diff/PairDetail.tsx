@@ -4,6 +4,7 @@ import { clsx } from 'clsx';
 import type { AlignedRow } from './alignedComparison';
 import {
   CONTENT_ASPECTS,
+  contentNotStored,
   findRecord,
   pairFieldRows,
   readableJson,
@@ -115,6 +116,10 @@ export default function PairDetail({
   const fields = useMemo(() => pairFieldRows(row.stream, recA, recB), [row.stream, recA, recB]);
   const differing = fields.filter(f => f.differs).length;
   const hiddenAspects = row.aspects.filter(a => CONTENT_ASPECTS[row.stream].includes(a));
+  const notStored = ([['A', recA], ['B', recB]] as const).flatMap(([side, record]) => {
+    const what = record ? contentNotStored(row.stream, record) : null;
+    return what ? [{ side, what }] : [];
+  });
 
   return (
     <section aria-labelledby={headingId} data-testid="pair-detail" className="space-y-2 rounded border border-[var(--color-border)] bg-[var(--color-bg)] p-3">
@@ -133,6 +138,9 @@ export default function PairDetail({
       </p>
       <SideNote side="A" lookup={lookupA} />
       <SideNote side="B" lookup={lookupB} />
+      {notStored.map(({ side, what }) => (
+        <p key={side} className="text-[11px] text-[var(--color-text-muted)]">Run {side} did not store {what}.</p>
+      ))}
 
       {fields.length > 0 && (
         <div className="overflow-x-auto">
@@ -167,9 +175,19 @@ export default function PairDetail({
           </p>
         </div>
       )}
+      {row.notCompared !== null && (
+        <p className="text-[11px] text-[var(--color-status-pending)]">
+          The server could not compare this pair's content ({row.notCompared}), so it is not known whether the content is the same.
+        </p>
+      )}
+      {row.aspects.includes('content') && (
+        <p className="text-[11px] text-[var(--color-text-muted)]">
+          The server found a content difference by comparing keyed digests; these records may not hold the content itself.
+        </p>
+      )}
       {row.verdict === 'changed' && hiddenAspects.length > 0 && (
         <p className="text-[11px] text-[var(--color-text-muted)]">
-          The server reports a {hiddenAspects.join(' and ')} change. Part of it may be in content this table does not list; open the records below to read them in full.
+          The server reports a {hiddenAspects.join(' and ')} change. Part of it may be in content this table does not list; open the records below to {notStored.length > 0 ? 'see what each run stored' : 'read them in full'}.
         </p>
       )}
 

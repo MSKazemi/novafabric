@@ -128,6 +128,32 @@ Things it still cannot cover, so a tag run is their first execution:
 
 After a release, check those in the run log rather than assuming them.
 
+### The built wheel is run before it is uploaded (experimental: no tag run has executed it yet)
+
+`publish-pypi.yml` builds its own wheel and sdist, so CI's wheel jobs say nothing about the files
+that are uploaded. Its `smoke` job installs the built wheel into a clean venv, with the core
+dependencies at the versions and hashes in `uv.lock`, and `publish` does not run unless all of
+this holds (`scripts/smoke_built_wheel.py`):
+
+- the wheel's requirements are satisfied (`uv pip check`);
+- the installed version is the tag's version, and `nova --version` names the tagged commit;
+- every `force-include` target in `pyproject.toml` is in the installed package;
+- `nova capture` of a trivial command writes one capsule, and `nova validate` accepts it.
+
+The sdist is not installed on its own: `uv build` builds the wheel from it. A user's install
+resolves dependencies afresh, which this job does not; `verify-release.yml` does, after
+publication.
+
+**The other three channels wait for the same job.** In `release.yml`, `release-image.yml` and
+`publish-chart.yml` the reusable gate has a second job, `built wheel`
+(`require_green_ci.py --wheel-smoke`). It reads the newest `publish-pypi.yml` run of this tag and
+commit, and passes only when its `Smoke the built wheel` job concluded `success`. A failed,
+skipped or cancelled smoke, a finished run without it, an unreadable answer, no run of the tag
+within 5 minutes, or no result within 40 minutes fails it, and those workflows publish nothing.
+No wheel is built or smoked a second time. `publish-pypi.yml` turns that job off
+(`wheel-smoke: false`), since its `publish` job already needs `smoke`. A manual run of the image
+or chart workflow on a tag reads the same result. See "If the gate refuses" for recovery.
+
 ### The build commit is stamped into every artifact (works today)
 
 A release candidate and the release cut from it carry the same version, so each release
@@ -500,6 +526,10 @@ Each job that publishes (the GitHub Release, the PyPI upload, the chart push and
 promotion) refuses after that deadline, or when the gate recorded none. So "Re-run failed jobs",
 which keeps the passed gate job, cannot publish on stale checks days later.
 
+The checks above are all evidence from before the tag. One result exists only after it: the smoke
+of the wheel the tag built (§1c, "The built wheel is run before it is uploaded"), which the GitHub
+Release, the image and the chart also wait for.
+
 A manual run (`workflow_dispatch`) of `publish-pypi.yml` or `publish-chart.yml` on a ref that is
 not a `v*` tag publishes nothing: the gate fails it, and the jobs that hold a publishing
 permission also require a `v*` tag themselves. `release.yml` starts on a tag push only. A manual
@@ -574,6 +604,11 @@ jobs pass.
   keeps the passed gate job, before the gate's deadline (above). After it, the publishing job
   refuses, and "Re-run all jobs" runs the gate again, which refuses evidence older than 24 hours.
   The channel then stays unpublished for that version: cut the next patch version.
+- **The `built wheel` job fails in the release, image or chart workflow:** open the
+  `publish-pypi.yml` run of the tag. If its smoke (or its gate) failed for a transient reason,
+  "Re-run failed jobs" there first, then in each of the other three workflows. If it is only still
+  running, re-run the other three once it has passed. If the wheel does not work, nothing was
+  published on any channel: fix it and cut the next patch version.
 
 The image job also fails closed on the vulnerability scan: when `release-image.yml` fails in its
 scan step, **no image tag for that version exists** in GHCR or Docker Hub (see §1c, "The image

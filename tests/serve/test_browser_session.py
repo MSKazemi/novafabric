@@ -29,6 +29,7 @@ from novafabric.serve.browser_session import (  # noqa: E402
     SESSION_TTL_S,
     BrowserSessions,
 )
+from novafabric.serve.stream_auth import StreamRefusedError  # noqa: E402
 
 TOKEN = "session-server-token-0123456789"
 VIEWER = "session-viewer-token-abcdefghij"
@@ -436,6 +437,48 @@ def test_the_cookie_mints_a_stream_ticket_but_does_not_open_a_stream(built: Buil
     assert res.status_code == 200, res.text
     # EventSource sends the cookie and cannot send the header: a ticket is still needed.
     assert client.get("/api/runs/stream").status_code == 401
+
+
+def _run_ticket(client: TestClient, headers: dict[str, str]) -> str:
+    res = client.post("/api/stream-ticket", json={"stream": "runs"}, headers=headers)
+    assert res.status_code == 200, res.text
+    return str(res.json()["ticket"])
+
+
+def _redeems(built: Built, ticket: str) -> bool:
+    try:
+        built.app.state.stream_auth.redeem_ticket(ticket, "/api/runs/stream")
+    except StreamRefusedError:
+        return False
+    return True
+
+
+def test_logout_ends_the_stream_tickets_of_that_session_only(built: Built) -> None:
+    client, page = built.signed_in()
+    other, other_page = built.signed_in()
+    mine = _run_ticket(client, page)
+    theirs = _run_ticket(other, other_page)
+    by_bearer = _run_ticket(built.client(), {"authorization": f"Bearer {TOKEN}"})
+
+    assert client.delete("/api/session", headers=page).status_code == 200
+
+    assert not _redeems(built, mine)
+    assert _redeems(built, theirs)
+    assert _redeems(built, by_bearer), "a ticket minted with no session does not end with one"
+
+
+def test_signing_in_again_keeps_the_stream_tickets_of_other_tabs(built: Built) -> None:
+    client, page = built.signed_in()
+    ticket = _run_ticket(client, page)
+    assert built.exchange(client, page).status_code == 200
+    assert _redeems(built, ticket)
+
+
+def test_ending_all_sessions_ends_their_stream_tickets(built: Built, tmp_path: Path) -> None:
+    client, page = built.signed_in()
+    ticket = _run_ticket(client, page)
+    link_files.end_all_sessions(tmp_path / "links")
+    assert not _redeems(built, ticket)
 
 
 def test_the_public_sign_in_body_is_bounded(built: Built) -> None:

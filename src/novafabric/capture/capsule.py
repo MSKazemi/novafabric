@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from novafabric._capsule_fs import open_capsule_file_for_write, replace_capsule_file
+from novafabric.capture import _run_lock
 from novafabric.capture._jsonable import json_default, to_jsonable
 from novafabric.capture._line_append import append_line
 from novafabric.capture._locks import CaptureBusy, CaptureLock
@@ -40,6 +41,10 @@ def _dumps(record: dict) -> str:  # type: ignore[type-arg]
         return json.dumps(to_jsonable(record), separators=_SEPARATORS)
 
 
+#: Streams made at open; private (0600) while the capsule is unfinished.
+_PRIVATE_STREAMS = ("model-calls.jsonl", "tool-calls.jsonl", "trace.jsonl", "assets.jsonl")
+
+
 class CapsuleWriter:
     """Writes one capsule's files, and never follows a link while doing so.
 
@@ -53,7 +58,12 @@ class CapsuleWriter:
     """
 
     def __init__(
-        self, run_id: str, base_dir: Path, *, content_policy: RunContentPolicy | None = None
+        self,
+        run_id: str,
+        base_dir: Path,
+        *,
+        content_policy: RunContentPolicy | None = None,
+        private: bool = True,
     ) -> None:
         # Guard against an empty/blank run_id: ``base_dir / "" == base_dir`` would
         # write capsule files (model-calls.jsonl, tool-calls.jsonl, …) directly
@@ -65,6 +75,9 @@ class CapsuleWriter:
         self._base_dir = base_dir
         self._dir: Path | None = None
         self._root_identity: tuple[int, int] | None = None
+        self._private_requested = private
+        self._private = False
+        self._lock_fd: int | None = None
         self._lock = CaptureLock()
         # Set as an in-process capsule is finalised; a late callback writes nothing.
         self._appends_sealed = False
@@ -161,15 +174,79 @@ class CapsuleWriter:
             )
         say_uncovered(self._base_dir)  # a new capsule under a sealed one adds to it
         self._dir = self._base_dir / self._run_id
+        fresh = not self._dir.exists()
         self._dir.mkdir(parents=True, exist_ok=True)
+        # Raw until finalize redacts it: only its owner may enter an unfinished capsule.
+        # A directory that already existed (a runner made it, a container may use it as
+        # another user) keeps its mode; so does a writer asked not to (``private=False``).
+        self._private = bool(self._private_requested and fresh)
+        if self._private:
+            self._dir.chmod(0o700)  # mkdir's mode is filtered by the umask
         (self._dir / "inputs").mkdir(exist_ok=True)
         (self._dir / "outputs").mkdir(exist_ok=True)
-        (self._dir / "model-calls.jsonl").touch()
-        (self._dir / "tool-calls.jsonl").touch()
-        (self._dir / "trace.jsonl").touch()
-        (self._dir / "assets.jsonl").touch()
+        for stream in _PRIVATE_STREAMS:
+            self._touch_stream(stream)
+        # A lock beside the capsule for as long as this process, or a workload it hands
+        # the descriptor to, is alive: ``nova doctor --recover`` leaves such a run alone.
+        # ``private=False`` is also how a runner whose workload cannot hold it says so.
+        self._lock_fd = _run_lock.take(
+            self._base_dir, self._run_id, detached=not self._private_requested
+        )
         st = os.lstat(self._dir)
         self._root_identity = (st.st_dev, st.st_ino)
+
+    def _touch_stream(self, name: str) -> None:
+        """Create the stream empty; at ``0o600`` while the capsule is private."""
+        path = self.capsule_dir / name
+        if not self._private:
+            path.touch()
+            return
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            os.fchmod(fd, 0o600)  # the open() mode is filtered by the umask
+        finally:
+            os.close(fd)
+
+    @property
+    def lock_fd(self) -> int | None:
+        """The descriptor holding this run's lock; a runner may pass it to the workload."""
+        return self._lock_fd
+
+    def publish(self) -> None:
+        """The capsule is finished and redacted: give it the modes it always had; drop the lock.
+
+        Never raises: a failure leaves the capsule private, which is the safe side.
+        """
+        if self._private and self._dir is not None:
+            umask = os.umask(0)
+            os.umask(umask)
+            try:
+                for name in _PRIVATE_STREAMS:
+                    target = self._dir / name
+                    if target.is_file() and not target.is_symlink():
+                        target.chmod(0o666 & ~umask)
+                self._dir.chmod(0o777 & ~umask)
+            except OSError:
+                _log.warning("capture: could not widen the modes of a finished capsule")
+            self._private = False
+        self.release_lock()
+
+    def release_lock(self, *, keep_file: bool = False) -> None:
+        """Remove the run's lock file and let go of it. Idempotent.
+
+        *keep_file* lets go of it and leaves the file, for a capsule that was not
+        scanned: ``nova doctor --recover`` takes it then without ``--legacy``.
+        """
+        fd, self._lock_fd = self._lock_fd, None
+        if fd is None:
+            return
+        if not keep_file:
+            _run_lock.release(self._base_dir, self._run_id, fd)
+            return
+        try:
+            os.close(fd)
+        except OSError:
+            _log.warning("capture: could not close the run lock of an unfinished capsule")
 
     @property
     def root_identity(self) -> tuple[int, int] | None:

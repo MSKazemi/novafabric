@@ -30,6 +30,7 @@ otherwise have to re-read on every change:
 
 from __future__ import annotations
 
+import base64
 import re
 from collections.abc import Iterator, Mapping
 from pathlib import Path
@@ -509,3 +510,67 @@ def test_the_default_backup_profile_covers_the_database(backend: str, profile: s
     default = _load(ROLE / "defaults" / "main.yml")["novafabric_backup_profile"]
     rendered = jinja2.Environment().from_string(default).render(novafabric_backend=backend)
     assert rendered.strip() == profile
+
+
+# --------------------------------------------------------------------- reinstall over data
+
+
+def _takes_reinstall_backup(record: str | None, **settings: Any) -> bool:
+    """Evaluate the role's own expressions for the backup taken after the install."""
+    jinja2 = pytest.importorskip("jinja2")
+    env = jinja2.Environment(undefined=jinja2.StrictUndefined)
+    env.filters["bool"] = lambda v: str(v).strip().lower() in ("1", "true", "yes", "on")
+    env.filters["b64decode"] = lambda v: base64.b64decode(v).decode()
+    install = _load(ROLE / "tasks" / "install.yml")
+    (fact,) = [
+        t
+        for t in install
+        if "novafabric_recorded_release" in (t.get("ansible.builtin.set_fact") or {})
+    ]
+    (backup,) = [
+        t
+        for t in install[install.index(fact) :]
+        if (_command_args(t) or [])[:2] == ["backup", "create"]
+    ]
+    slurped = {} if record is None else {"content": base64.b64encode(record.encode()).decode()}
+    values: dict[str, Any] = {
+        "novafabric_version": "0.2.0",
+        "novafabric_upgrading": False,
+        "novafabric_backup_before_upgrade": True,
+        "novafabric_recorded_release_file": slurped,
+        **settings,
+    }
+    template = fact["ansible.builtin.set_fact"]["novafabric_recorded_release"]
+    values["novafabric_recorded_release"] = env.from_string(template).render(values).strip()
+    return all(env.compile_expression(expr)(**values) for expr in backup["when"])
+
+
+@pytest.mark.parametrize(
+    ("record", "settings", "expected"),
+    [
+        # uninstall.yml keeps the data and removes the virtualenv; so does a broken pip run
+        ("0.1.0 sqlite\n", {}, True),
+        (None, {}, False),  # fresh host: nothing to back up
+        ("0.2.0 sqlite\n", {}, False),  # same release: the migrations change nothing
+        ("0.1.0 sqlite\n", {"novafabric_upgrading": True}, False),  # already backed up
+        ("0.1.0 sqlite\n", {"novafabric_backup_before_upgrade": False}, False),
+        ("0.1.0 sqlite\n", {"novafabric_backup_before_upgrade": "false"}, False),
+    ],
+)
+def test_data_of_another_release_is_backed_up_when_none_is_installed(
+    record: str | None, settings: dict[str, Any], expected: bool
+) -> None:
+    assert _takes_reinstall_backup(record, **settings) is expected
+
+
+def test_the_reinstall_backup_runs_after_the_install_and_before_the_migrations() -> None:
+    install = _load(ROLE / "tasks" / "install.yml")
+    pip = next(i for i, t in enumerate(install) if "ansible.builtin.pip" in t)
+    backups = [
+        i for i, t in enumerate(install) if (_command_args(t) or [])[:2] == ["backup", "create"]
+    ]
+    assert len(backups) == 2 and backups[0] < pip < backups[1], backups
+    # install.yml runs before service.yml (which migrates): pinned by the migration test.
+    assert _runs_in_systemd(install[backups[1]])
+    read = next(t for t in install if "ansible.builtin.slurp" in t)
+    assert read["ansible.builtin.slurp"]["src"] == "{{ novafabric_migration_record_path }}"

@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://novafabric.ai/schemas/dashboard-version.schema.json",
+  "$comment": "The body of `GET /api/version` on `nova serve` (experimental). Forward compatible: a later server may add fields and capability names, and a reader ignores the ones it does not know. A reader that meets another identity.format_version ignores `identity` and reads the rest. A different api_contract MAJOR is well-formed here: compatibility is a rule about the version, not about the shape.",
+  "title": "DashboardVersion",
+  "description": "What a nova serve server is, the dashboard API contract it speaks and the capabilities it serves.",
+  "type": "object",
+  "required": ["service", "version", "build_sha", "api_contract", "capabilities", "flag_dependent"],
+  "properties": {
+    "service": { "const": "nova-serve" },
+    "version": { "type": "string", "minLength": 1 },
+    "build_sha": { "type": "string", "minLength": 1 },
+    "build_sha_source": { "enum": ["stamp", "git", "unknown"] },
+    "api_contract": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+$" },
+    "capabilities": { "$ref": "#/$defs/names" },
+    "flag_dependent": { "$ref": "#/$defs/names" },
+    "identity": { "$ref": "#/$defs/identity" }
+  },
+  "$defs": {
+    "names": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "protocolIds": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$" }
+    },
+    "identity": {
+      "description": "Optional, added in contract 1.8. Absent means the server does not report it, never that a value is empty.",
+      "type": "object",
+      "required": ["format_version", "artifact_schemas"],
+      "properties": {
+        "format_version": { "const": 1 },
+        "artifact_schemas": {
+          "description": "The schema version the server's writers stamp. It is independent of the release and of api_contract.",
+          "type": "object",
+          "required": ["run_capsule"],
+          "properties": {
+            "run_capsule": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" }
+          }
+        },
+        "topology_protocols": {
+          "description": "Present only when the topology stream is mounted.",
+          "type": "object",
+          "required": ["tdp", "ads_schema_ids"],
+          "properties": {
+            "tdp": { "$ref": "#/$defs/protocolIds" },
+            "ads_schema_ids": { "$ref": "#/$defs/protocolIds" }
+          }
+        }
+      }
+    }
+  }
+}

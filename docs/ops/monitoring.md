@@ -141,7 +141,9 @@ registered yet.
 - **`nova server`:** `/metrics` requires the `reader` role by default
   (ADR-0182 D1). To scrape without credentials, set the operator exemption —
   `observability.metrics_exempt: true` in `server.yaml`, or
-  `NOVAFABRIC_SERVER_METRICS_EXEMPT=1`.
+  `NOVAFABRIC_SERVER_METRICS_EXEMPT=1`. With
+  `api_keys.enforce_workspace_binding` on, scrape with an API key that has no
+  workspace binding: a bound key is refused (403).
 - **`nova serve`:** `/metrics` sits behind the existing dashboard token.
 
 ### Scraping with Prometheus

@@ -29,6 +29,10 @@ A check with no such run fails after a short grace; a run that is still going is
 for, up to ``--timeout``; an API error or an answer that cannot be read is a failure.
 A mandatory check that is not implemented blocks: none is skipped.
 
+``--wheel-smoke`` waits for one more result, which only the tag produces: ``publish-pypi.yml``
+runs the wheel it built before uploading it, and the other channels publish nothing unless
+that job succeeded for this tag and commit.
+
 ``--pre-tag vX.Y.Z --sha <commit>`` asks the same question before the tag exists.
 ``--ci-only`` (a run that publishes nothing) asks only whether ``ci.yml`` passed.
 
@@ -1149,6 +1153,78 @@ def wait_for_release(
         sleep(interval)
 
 
+# ---------------------------------------------------------------------------
+# The built wheel. Only the tag's own publish-pypi.yml run builds the files that are
+# uploaded, so their smoke cannot be evidence from before the tag. Every other channel
+# waits for that one job instead: no second build, no second verdict.
+# ---------------------------------------------------------------------------
+WHEEL_SMOKE_WORKFLOW = "publish-pypi.yml"
+WHEEL_SMOKE_JOB = "Smoke the built wheel"
+
+
+def _wheel_smoke(fetch: Fetch, repo: str, tag: str, sha: str) -> tuple[str, str]:
+    """(``pass`` | ``fail`` | ``wait`` | ``absent``, why) for the smoke of *tag* at *sha*."""
+    listing = fetch(
+        f"/repos/{repo}/actions/workflows/{WHEEL_SMOKE_WORKFLOW}/runs?head_sha={sha}&per_page=100"
+    )
+    runs = [
+        r
+        for r in parse_runs(listing)
+        if r["head_sha"] == sha
+        and r["head_branch"] == tag
+        and r["event"] in ("push", "workflow_dispatch")
+        and r["path"] == f"{_WF}{WHEEL_SMOKE_WORKFLOW}"
+        and (r["head_repository"] or {}).get("full_name") == CANONICAL_REPO
+    ]
+    if not runs:
+        return "absent", f"no {WHEEL_SMOKE_WORKFLOW} run of {tag} on {sha[:12]}"
+    latest = _newest(runs)
+    url = latest.get("html_url", f"run {latest['id']}")
+    jobs = parse_jobs(fetch(f"/repos/{repo}/actions/runs/{latest['id']}/jobs?per_page=100"))
+    smoke = [j for j in jobs if j["name"] == WHEEL_SMOKE_JOB]
+    # Every job of the name: a green one must not hide a failed one.
+    bad = [j for j in smoke if j["status"] == "completed" and j["conclusion"] != "success"]
+    if bad:
+        return "fail", f"{WHEEL_SMOKE_JOB!r} concluded {bad[0]['conclusion']!r}: {url}"
+    if smoke and all(j["status"] == "completed" for j in smoke):
+        return "pass", f"{WHEEL_SMOKE_JOB!r} passed for {tag}: {url}"
+    if latest["status"] == "completed":
+        return "fail", f"the run ended without a successful {WHEEL_SMOKE_JOB!r}: {url}"
+    return "wait", f"{WHEEL_SMOKE_JOB!r} has not finished: {url}"
+
+
+def wait_for_wheel_smoke(
+    fetch: Fetch,
+    repo: str,
+    tag: str,
+    sha: str,
+    *,
+    timeout: float,
+    grace: float,
+    interval: float,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> Verdict:
+    """Pass only when the wheel built for *tag* at *sha* was installed and run successfully."""
+    if not _RELEASE_TAG.fullmatch(tag):
+        return Verdict("fail", f"{tag!r} is not a release tag vX.Y.Z")
+    start = clock()
+    while True:
+        try:
+            state, why = _wheel_smoke(fetch, repo, tag, sha)
+        except _FETCH_ERRORS as exc:
+            return Verdict("fail", f"cannot read the wheel smoke: {type(exc).__name__}: {exc}")
+        waited = clock() - start
+        if state in ("pass", "fail"):
+            return Verdict(state, why)
+        if state == "absent" and waited >= grace:
+            return Verdict("fail", why)
+        if waited >= timeout:
+            return Verdict("fail", f"gave up after {timeout:.0f}s: {why}")
+        print(f"require-green-ci: {why}; checking again in {interval:.0f}s", flush=True)
+        sleep(interval)
+
+
 def pre_tag_report(fetch: Fetch, repo: str, tag: str, sha: str) -> tuple[bool, list[str]]:
     """Would the gate accept *tag* on *sha* if it were pushed now? Asks before the tag exists."""
     if not _RELEASE_TAG.fullmatch(tag):
@@ -1189,6 +1265,11 @@ def main(argv: list[str] | None = None) -> int:
         "--ci-only",
         action="store_true",
         help="only require ci.yml; for a run that publishes nothing (refused on a tag)",
+    )
+    mode.add_argument(
+        "--wheel-smoke",
+        action="store_true",
+        help="on a release tag: wait until publish-pypi.yml ran the wheel it built",
     )
     mode.add_argument(
         "--pre-tag",
@@ -1252,7 +1333,22 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     on_tag = args.ref.startswith("refs/tags/")
-    if args.ci_only and not on_tag:
+    if args.wheel_smoke:
+        tag_ref = _TAG_REF.match(args.ref)
+        result = (
+            wait_for_wheel_smoke(
+                _github_fetch(token),
+                args.repo,
+                tag_ref.group(1),
+                args.sha,
+                timeout=args.timeout,
+                grace=args.grace,
+                interval=args.interval,
+            )
+            if tag_ref
+            else Verdict("fail", f"ref {args.ref!r} is not a release tag refs/tags/vX.Y.Z")
+        )
+    elif args.ci_only and not on_tag:
         result = wait_for_green(
             _github_fetch(token),
             args.repo,

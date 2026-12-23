@@ -23,6 +23,8 @@ from a2a.client.base_client import BaseClient  # noqa: E402
 from a2a.types.a2a_pb2 import (  # noqa: E402
     AgentCapabilities,
     AgentCard,
+    Message,
+    Part,
     SendMessageRequest,
     SendMessageResponse,
     StreamResponse,
@@ -172,3 +174,93 @@ def test_a_stream_advanced_one_task_per_event_stays_open(tmp_path: Path) -> None
     (manifest,) = _manifests(tmp_path)
     assert manifest["status"] == "success"
     assert len(_responses(tmp_path)) == 2
+
+
+# ── what the task stream keeps at each capture level ──────────────────────────
+
+# Not all hex digits: the streams are searched for it, and they hold random span ids.
+_CANARY = "ZQ-4471"
+_TEXT = f"the user asked about order {_CANARY}"
+_REPLY = f"order {_CANARY} ships to Via Roma 1"
+
+
+def _exchange(tmp_path: Path, request_text: str, reply_text: str) -> list[dict]:
+    """One non-streaming call that ends completed; the task-stream entries."""
+    reply = SendMessageResponse(
+        task=Task(
+            id="t1",
+            status=TaskStatus(
+                state=TaskState.TASK_STATE_COMPLETED,
+                message=Message(message_id="m2", parts=[Part(text=reply_text)]),
+            ),
+        )
+    )
+
+    async def _main() -> None:
+        async for _ in _client(tmp_path, [reply], streaming=False).send_message(
+            SendMessageRequest(message=Message(message_id="m1", parts=[Part(text=request_text)]))
+        ):
+            pass
+
+    asyncio.run(_main())
+    (log,) = tmp_path.glob("*/a2a-tasks.jsonl")
+    return [json.loads(line) for line in log.read_text().splitlines()]
+
+
+def _level(monkeypatch: pytest.MonkeyPatch, level: str | None) -> None:
+    if level is None:
+        monkeypatch.delenv("NOVA_CAPTURE_LEVEL", raising=False)
+    else:
+        monkeypatch.setenv("NOVA_CAPTURE_LEVEL", level)
+
+
+@pytest.mark.parametrize("level", [None, "minimal", "standard"])
+def test_below_forensic_the_task_stream_holds_digests_not_payloads(
+    level: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _level(monkeypatch, level)
+    request, response = _exchange(tmp_path, _TEXT, _REPLY)
+
+    assert "input" not in request and "result" not in response
+    assert request["input_digest"].startswith("sha256:")
+    assert response["result_digest"].startswith("sha256:")
+    # A digest says nothing about how the task ended, so the state is kept.
+    assert response["state"] == "TASK_STATE_COMPLETED"
+    for path in tmp_path.rglob("*"):
+        if path.is_file():
+            content = path.read_bytes()
+            assert _CANARY.encode() not in content, path.name
+
+
+def test_the_task_stream_digests_follow_the_content(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _level(monkeypatch, None)
+    first = _exchange(tmp_path / "a", _TEXT, _REPLY)
+    same = _exchange(tmp_path / "b", _TEXT, _REPLY)
+    other = _exchange(tmp_path / "c", _TEXT + "?", _REPLY + "?")
+
+    assert first[0]["input_digest"] == same[0]["input_digest"] != other[0]["input_digest"]
+    assert first[1]["result_digest"] == same[1]["result_digest"] != other[1]["result_digest"]
+
+
+def test_an_oversized_payload_keeps_neither_content_nor_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _level(monkeypatch, None)
+    request, response = _exchange(tmp_path, "x " * 40_000, _REPLY)
+
+    assert set(request) == {"direction", "method", "agent"}
+    assert response["result_digest"].startswith("sha256:")
+
+
+@pytest.mark.parametrize("level", ["forensic", "air_gapped"])
+def test_at_a_payload_level_the_task_stream_holds_the_payloads(
+    level: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _level(monkeypatch, level)
+    request, response = _exchange(tmp_path, _TEXT, _REPLY)
+
+    assert request["input"]["message"]["parts"][0]["text"] == _TEXT
+    assert response["result"]["task"]["status"]["message"]["parts"][0]["text"] == _REPLY
+    assert "input_digest" not in request and "result_digest" not in response

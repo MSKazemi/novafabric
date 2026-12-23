@@ -445,6 +445,7 @@ _CAPSULE_WRITERS: dict[str, tuple[str, ...]] = {
         "evidence/c2pa_exporter.py:export",
         "lineage/_writer.py:write",
         "registry/service.py:record_asset_consumption",
+        "replay/_result.py:write_replay_result",
     ),
     "part of recording a run, before the capsule is sealed": (
         "capture/capsule.py:_append",

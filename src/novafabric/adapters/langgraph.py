@@ -51,7 +51,7 @@ from novafabric.capture.env import capture_environment, host_info
 from novafabric.capture.finalize import finalize_in_process_capsule
 from novafabric.capture.hooks._lifecycle import finaliser_safe, guarded
 from novafabric.capture.process_invocation import attach_facet, begin_adapter_run
-from novafabric.capture.record import _payloads_enabled
+from novafabric.capture.record import _error_message, _payloads_enabled
 from novafabric.capture.record_roles import count_logical_model_calls_in_file
 from novafabric.capture.teardown import TeardownSteps, novafabric_version, open_capsule_writer
 
@@ -231,7 +231,11 @@ class _GraphRun:
 
     def fail(self, exc: BaseException) -> None:
         self.exit_code = 1
-        self.error = {"type": type(exc).__name__, "message": str(exc), "traceback_ref": None}
+        self.error = {
+            "type": type(exc).__name__,
+            "message": _error_message(str(exc), self.writer),
+            "traceback_ref": None,
+        }
 
     def mark_partial(self, reason: str) -> None:
         if self.error is None:

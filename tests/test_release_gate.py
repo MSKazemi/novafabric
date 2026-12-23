@@ -695,13 +695,13 @@ def test_every_enforced_check_can_be_run_on_main_before_the_tag(key: str) -> Non
 def test_the_reusable_gate_checks_everything_unless_told_nothing_is_published() -> None:
     declared = _triggers("require-green-ci.yml")["workflow_call"]["inputs"]["publishes"]
     assert declared == {**declared, "type": "boolean", "default": True}
-    (job,) = _workflow("require-green-ci.yml")["jobs"].values()
+    job = _workflow("require-green-ci.yml")["jobs"]["ci-green"]
     step = job["steps"][-1]
     assert step["env"]["PUBLISHES"] == "${{ inputs.publishes }}"
     assert '[ "$PUBLISHES" = "false" ]' in step["run"]
 
 
-@pytest.mark.parametrize("name", ["release.yml", "publish-pypi.yml", "publish-chart.yml"])
+@pytest.mark.parametrize("name", ["release.yml", "publish-chart.yml"])
 def test_a_publisher_cannot_ask_for_less_than_the_full_gate(name: str) -> None:
     assert "with" not in _workflow(name)["jobs"]["ci-green"]
 
@@ -783,7 +783,7 @@ def test_the_reusable_gate_hands_the_deadline_to_its_caller() -> None:
     assert called["outputs"]["publish-before"]["value"] == (
         "${{ jobs.ci-green.outputs.publish-before }}"
     )
-    (job,) = _workflow("require-green-ci.yml")["jobs"].values()
+    job = _workflow("require-green-ci.yml")["jobs"]["ci-green"]
     assert job["outputs"] == {"publish-before": "${{ steps.gate.outputs.publish-before }}"}
     assert job["steps"][-1]["id"] == "gate"
 
@@ -854,3 +854,231 @@ def test_the_deadline_step_publishes_only_before_a_recorded_deadline(
         check=False,
     )
     assert (done.returncode == 0) is allowed, done.stdout + done.stderr
+
+
+# ============================ the built wheel, for every channel =====================
+# publish-pypi.yml installs and runs the wheel it is about to upload. The image, chart and
+# GitHub Release wait for that one result, so a wheel that does not work releases nothing.
+
+SMOKE = "Smoke the built wheel"
+PYPI_PATH = ".github/workflows/publish-pypi.yml"
+
+
+def pypi_run(**over: Any) -> dict[str, Any]:
+    """The publish-pypi run that pushing the tag started; still going, as it usually is."""
+    return {
+        "id": 500,
+        "status": "in_progress",
+        "conclusion": None,
+        "created_at": iso(TAGGED),
+        "head_sha": SHA,
+        "head_branch": TAG,
+        "event": "push",
+        "path": PYPI_PATH,
+        "head_repository": {"full_name": CANON},
+        "html_url": "https://example.invalid/pypi",
+    } | over
+
+
+def smoke_job(status: str = "completed", conclusion: str | None = "success") -> dict[str, Any]:
+    return {"name": SMOKE, "status": status, "conclusion": conclusion}
+
+
+class PyPi:
+    """The runs of publish-pypi.yml and their jobs; ``later`` edits them after a sleep."""
+
+    def __init__(self, runs: list[dict[str, Any]] | None = None) -> None:
+        self.runs = [pypi_run()] if runs is None else runs
+        self.jobs: dict[int, list[dict[str, Any]]] = {500: [smoke_job()]}
+        self.broken = False
+
+    def __call__(self, path: str) -> dict[str, Any]:
+        if self.broken:
+            raise OSError("HTTP 502")
+        if "/actions/workflows/publish-pypi.yml/runs?" in path:
+            assert f"head_sha={SHA}" in path
+            return {"total_count": len(self.runs), "workflow_runs": self.runs}
+        if "/actions/runs/" in path:
+            items = self.jobs.get(int(path.split("/actions/runs/")[1].split("/")[0]), [])
+            return {"total_count": len(items), "jobs": items}
+        raise AssertionError(f"unexpected API call {path}")
+
+
+def smoke_on(api: PyPi, *, clock: Clock | None = None, later: Any = None, **over: Any) -> Any:
+    clock = clock or Clock()
+
+    def sleep(seconds: float) -> None:
+        clock.sleep(seconds)
+        if later:
+            later(api)
+
+    kwargs: dict[str, Any] = {
+        "timeout": 600,
+        "grace": 60,
+        "interval": 30,
+        "clock": clock,
+        "sleep": sleep,
+    }
+    kwargs.update(over)
+    return gate.wait_for_wheel_smoke(api, CANON, TAG, SHA, **kwargs)
+
+
+def test_a_passed_smoke_of_this_tags_wheel_passes_while_pypi_is_still_running() -> None:
+    clock = Clock()
+    result = smoke_on(PyPi(), clock=clock)
+    assert result.state == "pass", result.message
+    assert clock.sleeps == 0
+
+
+@pytest.mark.parametrize("conclusion", ["failure", "cancelled", "skipped", "timed_out", None])
+def test_a_smoke_that_did_not_succeed_fails_at_once(conclusion: str | None) -> None:
+    api = PyPi()
+    api.jobs[500] = [smoke_job(conclusion=conclusion)]
+    clock = Clock()
+    result = smoke_on(api, clock=clock)
+    assert result.state == "fail" and SMOKE in result.message
+    assert clock.sleeps == 0
+
+
+def test_a_green_job_does_not_hide_a_failed_one_of_the_same_name() -> None:
+    api = PyPi()
+    api.jobs[500] = [smoke_job(conclusion="failure"), smoke_job()]
+    assert smoke_on(api).state == "fail"
+
+
+@pytest.mark.parametrize("conclusion", ["success", "failure", "cancelled"])
+def test_a_finished_run_without_the_smoke_job_fails(conclusion: str) -> None:
+    api = PyPi([pypi_run(status="completed", conclusion=conclusion)])
+    api.jobs[500] = [{"name": "Build distribution", "status": "completed", "conclusion": "success"}]
+    clock = Clock()
+    assert smoke_on(api, clock=clock).state == "fail"
+    assert clock.sleeps == 0
+
+
+@pytest.mark.parametrize("jobs", [[], [smoke_job("queued", None)], [smoke_job("in_progress", None)]])
+def test_a_smoke_still_to_finish_is_waited_for_past_the_grace(jobs: list[dict[str, Any]]) -> None:
+    api = PyPi()
+    api.jobs[500] = jobs
+    clock = Clock()
+
+    def finish(a: PyPi) -> None:
+        if clock.now >= 120:
+            a.jobs[500] = [smoke_job()]
+
+    result = smoke_on(api, clock=clock, later=finish)
+    assert result.state == "pass" and clock.now == 120
+
+
+def test_a_smoke_that_never_finishes_fails_at_the_timeout() -> None:
+    api = PyPi()
+    api.jobs[500] = []
+    clock = Clock()
+    result = smoke_on(api, clock=clock)
+    assert result.state == "fail" and "gave up" in result.message
+    assert clock.now == 600
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"head_branch": "main"},
+        {"head_branch": "v0.109.0"},
+        {"head_sha": OTHER_SHA},
+        {"event": "pull_request"},
+        {"path": ".github/workflows/ci.yml"},
+        {"head_repository": {"full_name": "someone/novafabric"}},
+        {"head_repository": None},
+    ],
+    ids=["branch", "other-tag", "sha", "event", "workflow", "fork", "no-repo"],
+)
+def test_a_run_that_is_not_this_releases_is_no_evidence(other: dict[str, Any]) -> None:
+    clock = Clock()
+    result = smoke_on(PyPi([pypi_run(**other)]), clock=clock)
+    assert result.state == "fail" and "no publish-pypi.yml run" in result.message
+    assert clock.now == 60  # the grace, not the timeout
+
+
+def test_the_newest_run_of_the_tag_decides() -> None:
+    newer = pypi_run(id=501, created_at=iso(NOW), event="workflow_dispatch")
+    api = PyPi([pypi_run(), newer])
+    api.jobs[501] = [smoke_job(conclusion="failure")]
+    assert smoke_on(api).state == "fail"
+    api.jobs = {500: [smoke_job(conclusion="failure")], 501: [smoke_job()]}
+    assert smoke_on(api).state == "pass"
+
+
+def test_an_api_error_or_an_unreadable_answer_is_no_smoke() -> None:
+    api = PyPi()
+    api.broken = True
+    assert smoke_on(api).state == "fail"
+    assert smoke_on(PyPi([pypi_run(created_at="yesterday")])).state == "fail"
+    api = PyPi()
+    api.jobs[500] = [{"name": SMOKE}]
+    assert smoke_on(api).state == "fail"
+
+
+@pytest.mark.parametrize("tag", ["v0.110.0-rc1", "main"])
+def test_only_a_release_tag_has_a_wheel_to_wait_for(tag: str) -> None:
+    result = gate.wait_for_wheel_smoke(PyPi(), CANON, tag, SHA, timeout=1, grace=0, interval=1)
+    assert result.state == "fail" and "not a release tag" in result.message
+
+
+@pytest.mark.parametrize(
+    ("ref", "conclusion", "code"),
+    [
+        (f"refs/tags/{TAG}", "success", 0),
+        (f"refs/tags/{TAG}", "failure", 1),
+        ("refs/heads/main", "success", 1),
+        ("", "success", 1),
+    ],
+)
+def test_the_cli_waits_for_the_smoke_only_on_a_release_tag(
+    cli: Api, monkeypatch: pytest.MonkeyPatch, ref: str, conclusion: str, code: int
+) -> None:
+    api = PyPi()
+    api.jobs[500] = [smoke_job(conclusion=conclusion)]
+    monkeypatch.setattr(gate, "_github_fetch", lambda token: api)
+    argv = ["--repo", CANON, "--sha", SHA, "--ref", ref, "--wheel-smoke", "--grace", "0"]
+    assert gate.main(argv) == code
+
+
+def test_the_script_waits_for_the_job_that_publish_pypi_runs() -> None:
+    assert gate.WHEEL_SMOKE_WORKFLOW == "publish-pypi.yml"
+    jobs = _workflow(gate.WHEEL_SMOKE_WORKFLOW)["jobs"]
+    assert jobs["smoke"]["name"] == gate.WHEEL_SMOKE_JOB == SMOKE
+
+
+def test_the_reusable_gate_waits_for_the_wheel_unless_told_not_to() -> None:
+    declared = _triggers("require-green-ci.yml")["workflow_call"]["inputs"]["wheel-smoke"]
+    assert declared == {**declared, "type": "boolean", "default": True}
+    jobs = _workflow("require-green-ci.yml")["jobs"]
+    assert set(jobs) == {"ci-green", "wheel-smoke"}
+    job = jobs["wheel-smoke"]
+    assert job["needs"] == "ci-green"
+    assert " ".join(job["if"].split()) == (
+        "github.repository == 'MSKazemi/novafabric' && inputs.publishes && inputs.wheel-smoke"
+    )
+    assert job["permissions"] == {"actions": "read", "contents": "read"}
+    assert "continue-on-error" not in job
+    assert not any(s.get("continue-on-error") or s.get("if") for s in job["steps"])
+    assert "scripts/require_green_ci.py" in job["steps"][-1]["run"]
+    assert "--wheel-smoke" in job["steps"][-1]["run"]
+
+
+@pytest.mark.parametrize(
+    ("workflow", "job"),
+    [p[:2] for p in PUBLISHERS if p[0] != "publish-pypi.yml"],
+)
+def test_every_other_channel_waits_for_the_smoked_wheel(workflow: str, job: str) -> None:
+    jobs = _workflow(workflow)["jobs"]
+    assert "wheel-smoke" not in jobs["ci-green"].get("with", {})  # the default: wait
+    needs = jobs[job]["needs"]
+    assert "ci-green" in ([needs] if isinstance(needs, str) else needs)
+    assert "always()" not in str(jobs[job].get("if"))
+
+
+def test_pypi_runs_the_smoke_itself_and_so_does_not_wait_for_it() -> None:
+    jobs = _workflow("publish-pypi.yml")["jobs"]
+    # Waiting for its own later job would never end.
+    assert jobs["ci-green"]["with"] == {"wheel-smoke": False}
+    assert "smoke" in jobs["publish"]["needs"]

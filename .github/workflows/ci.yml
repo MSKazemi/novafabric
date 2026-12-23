@@ -943,6 +943,25 @@ jobs:
           NOVAFABRIC_TEST_POSTGRES_DSN: postgresql://postgres:test@localhost:5432/novafabric_test
         run: uv run pytest tests/integration/ -v
 
+      # The `unit` runners have no bubblewrap, so every bwrap end-to-end replay test
+      # (ADR-0322) skips there and the run stays green. They run here, and a skip fails.
+      - name: Install bubblewrap and strace
+        # strace: hermetic replay counts the connections the sandbox refused with it.
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap strace
+
+      - name: Hermetic bwrap replay, end to end (a skip fails)
+        # As root: stock Ubuntu 24.04 denies unprivileged bwrap ("loopback: Failed
+        # RTM_NEWADDR"), and root needs no kernel or AppArmor setting change. Root inside
+        # the sandbox's user namespace has no override over the runner user's files, so it
+        # needs traverse (not read) permission on a 750 home. No pytest cache or bytecode,
+        # so root leaves nothing in the checkout.
+        run: |
+          chmod o+x "$HOME"
+          sudo env "PATH=$PATH" PYTHONDONTWRITEBYTECODE=1 \
+            .venv/bin/python -m pytest tests/replay/test_hermetic_replay.py -v -rs \
+            -p no:cacheprovider --junitxml="$RUNNER_TEMP/hermetic.xml"
+          python3 scripts/ci_test_report.py require-ran "$RUNNER_TEMP/hermetic.xml"
+
   # --------------------------------------------------------------------------
   # TypeScript SDK (packages/nova-sdk-ts, ADR-0194). Here, not in a path-filtered
   # workflow of its own, so that ci-ok waits for it: src/types.gen.ts is generated

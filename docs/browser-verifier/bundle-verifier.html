@@ -556,12 +556,231 @@ source you trust, not from whoever sent you the bundle.</p>
     return problems;
   }
 
+  // ── did the capture finish? (_capsule_incomplete.py) ──
+  // nova verify reads capsule.yaml with PyYAML. This reads only the block YAML NovaFabric writes;
+  // anything else is Unreadable, never "not marked".
+  class Unreadable extends Error {}
+  const MARKER = "capture_incomplete";
+  const INCOMPLETE = "incomplete capsule: the capture did not finish writing it (metadata.capture_incomplete) "
+    + "— it stopped before the final manifest was written (its process was killed, or a write failed, "
+    + "e.g. with the disk full)";
+  const MAX_YAML_BYTES = 4 * 1024 * 1024;
+  const MAX_YAML_DEPTH = 100;
+  const ODD_CHARS = /[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029\ufeff\ufffe\uffff]/;
+
+  const ESCAPES = { 0: "\0", a: "\x07", b: "\b", t: "\t", "\t": "\t", n: "\n", v: "\v", f: "\f", r: "\r",
+    e: "\x1b", " ": " ", '"': '"', "/": "/", "\\": "\\", N: "\x85", _: "\xa0", L: "\u2028", P: "\u2029" };
+
+  /** The text of a quoted scalar. Folded line breaks are left as they are: no key is matched across one. */
+  function unquote({ quote, text }) {
+    if (quote === "'") return text.replaceAll("''", "'");
+    return text.replace(/\\(\n *|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[\s\S])/g, (_, code) => {
+      if (code[0] === "\n") return "";
+      if (code.length > 1) return String.fromCodePoint(parseInt(code.slice(1), 16));
+      if (!Object.hasOwn(ESCAPES, code)) throw new Unreadable("unknown escape");
+      return ESCAPES[code];
+    });
+  }
+
+  /** The root node of a block document. Map, Array, null, or {quote, text} / {text} for a scalar. */
+  function readYaml(source) {
+    const fail = () => { throw new Unreadable("unfamiliar YAML"); };
+    const lines = source.split("\n");
+    if (ODD_CHARS.test(source) || lines.some((l) => /^(%|(---|\.\.\.)($| ))/.test(l))) fail();
+    const anchors = new Map();
+    const indent = (row) => /^ */.exec(lines[row])[0].length;
+    const next = (row) => { while (row < lines.length && /^ *$/.test(lines[row])) row++; return row; };
+    const isDash = (text) => text === "-" || text.startsWith("- ");
+    /** What a plain scalar may not hold: a second mapping, a comment or a tab. */
+    const notPlain = (text) => /: |:$| #|\t/.test(text);
+
+    /** A one-line mapping key at the start of *text*: {key, after}, or null. */
+    function keyAt(text) {
+      const quoted = /^('(?:[^'\t]|'')*'|"(?:[^"\\\t]|\\.)*") *:( |$)/.exec(text);
+      if (quoted) {
+        const key = unquote({ quote: quoted[1][0], text: quoted[1].slice(1, -1) });
+        return { key, after: quoted[0].length };
+      }
+      if (/^([,[\]{}#&*!|>'"%@`]|[-?:]($| ))/.test(text)) return null;
+      const colon = /:( |$)/.exec(text);
+      if (!colon) return null;
+      const key = text.slice(0, colon.index).replace(/ +$/, "");
+      if (key === "<<" || / #|\t/.test(key)) return null;
+      return { key, after: colon.index + colon[0].length };
+    }
+
+    function quotedScalar(row, col) {
+      const quote = lines[row][col];
+      let text = "", at = col + 1;
+      for (;;) {
+        const line = lines[row];
+        while (at < line.length) {
+          if (quote === '"' && line[at] === "\\") { text += line.slice(at, at + 2); at += 2; continue; }
+          if (line[at] === quote) {
+            if (quote === "'" && line[at + 1] === "'") { text += "''"; at += 2; continue; }
+            if (!/^ *$/.test(line.slice(at + 1))) fail();
+            return [{ quote, text }, row + 1];
+          }
+          text += line[at++];
+        }
+        if (++row >= lines.length) fail();
+        text += "\n";
+        at = 0;
+      }
+    }
+
+    function plainScalar(row, col, parent) {
+      const parts = [lines[row].slice(col).trimEnd()];
+      if (notPlain(parts[0])) fail();
+      let end = row + 1;
+      for (let n = next(end); n < lines.length && indent(n) > parent; n = next(end)) {
+        const more = lines[n].trim();
+        if (notPlain(more) || more.startsWith("#")) fail();
+        parts.push(more);
+        end = n + 1;
+      }
+      return [{ text: parts.join(" ") }, end];
+    }
+
+    /** The node after column *col* of *row*; *parent* is the indentation it belongs to.
+        After a key, a mapping cannot start on the same line and a sequence may sit at *parent*. */
+    function value(row, col, parent, afterKey, depth) {
+      if (depth > MAX_YAML_DEPTH) fail();
+      const line = lines[row];
+      while (line[col] === " ") col++;
+      if (col >= line.length) {
+        const n = next(row + 1);
+        if (n < lines.length && indent(n) > parent) return value(n, indent(n), parent, false, depth + 1);
+        if (afterKey && n < lines.length && indent(n) === parent && isDash(lines[n].slice(parent))) {
+          return sequence(n, parent, depth + 1);
+        }
+        return [null, row + 1];
+      }
+      const rest = line.slice(col);
+      const anchor = /^&([A-Za-z0-9_-]+)( +|$)/.exec(rest);
+      if (anchor) {
+        const after = col + anchor[0].length;
+        if (anchors.has(anchor[1]) || keyAt(line.slice(after))) fail();
+        const [node, end] = value(row, after, parent, afterKey, depth + 1);
+        anchors.set(anchor[1], node);
+        return [node, end];
+      }
+      const alias = /^\*([A-Za-z0-9_-]+) *$/.exec(rest);
+      if (alias) {
+        if (!anchors.has(alias[1])) fail();
+        return [anchors.get(alias[1]), row + 1];
+      }
+      if (!afterKey) {
+        if (rest.startsWith("? ") || keyAt(rest)) return mapping(row, col, depth + 1);
+        if (isDash(rest)) return sequence(row, col, depth + 1);
+      }
+      if (/^\{\} *$/.test(rest)) return [new Map(), row + 1];
+      if (/^\[\] *$/.test(rest)) return [[], row + 1];
+      if (rest[0] === '"' || rest[0] === "'") return quotedScalar(row, col);
+      if (/^([,[\]{}#&*!|>%@`]|[-?:]($| ))/.test(rest)) fail();
+      return plainScalar(row, col, parent);
+    }
+
+    function sequence(row, col, depth) {
+      const items = [];
+      for (;;) {
+        const [item, end] = value(row, col + 1, col, false, depth);
+        items.push(item);
+        row = next(end);
+        if (row >= lines.length || indent(row) < col) return [items, row];
+        if (indent(row) > col) fail();
+        if (!isDash(lines[row].slice(col))) return [items, row];
+      }
+    }
+
+    function mapping(row, col, depth) {
+      const out = new Map();
+      for (;;) {
+        const rest = lines[row].slice(col);
+        let key, node, end;
+        if (rest.startsWith("? ")) {
+          // PyYAML writes a key of 128 characters or more this way.
+          const [name, after] = value(row, col + 2, col, false, depth);
+          const colon = next(after);
+          if (!name || typeof name.text !== "string" || colon >= lines.length || indent(colon) !== col
+              || !/^:( |$)/.test(lines[colon].slice(col))) fail();
+          key = name.quote ? unquote(name) : name.text;
+          [node, end] = value(colon, col + 1, col, false, depth);
+        } else {
+          const found = keyAt(rest) || fail();
+          key = found.key;
+          [node, end] = value(row, col + found.after, col, true, depth);
+        }
+        out.set(key, node); // the last of a repeated key wins, as in PyYAML
+        row = next(end);
+        if (row >= lines.length || indent(row) < col) return [out, row];
+        if (indent(row) > col) fail();
+      }
+    }
+
+    const start = next(0);
+    if (start >= lines.length) return null;
+    if (indent(start)) fail();
+    const [root, end] = value(start, 0, -1, false, 0);
+    if (next(end) < lines.length) fail();
+    return root;
+  }
+
+  /** Python's truth of a YAML 1.1 node: what metadata.get("capture_incomplete") is tested for. */
+  function yamlTruthy(node) {
+    if (node === null) return false;
+    if (node instanceof Map) return node.size > 0;
+    if (Array.isArray(node)) return node.length > 0;
+    const { quote, text } = node;
+    if (quote) {
+      if (quote === '"' && /^(\\\n *)+$/.test(text)) throw new Unreadable("an empty folded string");
+      return text !== "";
+    }
+    if (/^(~|null|Null|NULL|false|False|FALSE|no|No|NO|off|Off|OFF)$/.test(text)) return false;
+    if (!/[0-9]/.test(text) || !/^[-+]?[0-9_.:xXbBeE+-]+$/.test(text) || /[1-9]/.test(text)) return true;
+    if (/^[-+]?(0+|0\.0*|\.0+|0x0+|0b0+)$/.test(text)) return false;
+    throw new Unreadable("an unfamiliar zero");
+  }
+
+  function manifestMarked(bytes) {
+    if (bytes.length > MAX_YAML_BYTES) throw new Unreadable("too large");
+    const metadata = get(readYaml(utf8(bytes)), "metadata");
+    return isMap(metadata) && metadata.has(MARKER) && yamlTruthy(metadata.get(MARKER));
+  }
+
+  /** The same question of the manifest the capsule's own seal signed. */
+  function signedMarked(bytes) {
+    const payload = JSON.parse(utf8(bytes)).payload || "";
+    const standard = payload.replace(/-/g, "+").replace(/_/g, "/");
+    const signed = JSON.parse(utf8(base64(standard + "=".repeat((4 - (standard.length % 4)) % 4))));
+    const object = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+    if (!object(signed) || !object(signed.metadata)) return false;
+    const mark = signed.metadata[MARKER];
+    return object(mark) || Array.isArray(mark) ? Object.keys(mark).length > 0 : Boolean(mark);
+  }
+
+  /** {incomplete: the capsule copies marked, unread: the members this page cannot answer for}. */
+  function captureState(copies, names, read) {
+    const incomplete = [], unread = [];
+    for (const copy of [...new Set(copies)].sort(compareCodePoints)) {
+      const unknown = [];
+      let marked = false;
+      for (const [name, isMarked] of [["capsule.yaml", manifestMarked], [".seal/manifest.dsse", signedMarked]]) {
+        if (marked || !names.has(copy + name)) continue;
+        try { marked = isMarked(read(copy + name)); } catch { unknown.push(copy + name); }
+      }
+      if (marked) incomplete.push(copy);
+      else unread.push(...unknown);
+    }
+    return { incomplete, unread };
+  }
+
   // ── recipe steps 1, 3 and 4 ──
   async function checkSignatures(manifest, read, names, trusted) {
     const r = {
       manifestHashOk: false, checked: 0, unsigned: [], badSignatures: [], badSubjects: [],
       fingerprints: [], notTrusted: [], errors: [], signedMembers: new Set(),
-      membersPredicate: null, membersPromised: false,
+      membersPredicate: null, membersPromised: false, copies: [],
     };
     const stored = get(manifest, "manifest_hash");
     if (!truthy(stored)) {
@@ -590,7 +809,7 @@ source you trust, not from whoever sent you the bundle.</p>
       if (h) capsuleHashes.add(bare(h));
       if (s.has("run_id")) labels.set(bare(h), s.get("run_id"));
     }
-    const copies = [], signedRuns = [];
+    const copies = r.copies, signedRuns = [];
     for (const att of attestations) {
       const path = get(att, "path");
       if (!isMap(att) || typeof path !== "string") {
@@ -750,12 +969,14 @@ source you trust, not from whoever sent you the bundle.</p>
     const unlisted = [...names].filter((n) => !listed.has(n)).sort(compareCodePoints);
     const s = await checkSignatures(manifest, read, names, trusted);
     const m = await checkMembers(manifest, s, digestOf, names);
+    const capture = captureState(s.copies, names, read);
 
     const signaturesOk = s.checked > 0 && !s.unsigned.length && !s.badSignatures.length;
     const ok = !modified.length && !missing.length && !unlisted.length && !duplicates.length
       && s.manifestHashOk && signaturesOk && !s.badSubjects.length && !s.notTrusted.length
-      && !s.errors.length && !m.problems.length;
-    const verdict = !ok ? "failed" : m.signed ? "passed" : "passed_signed_content_only";
+      && !s.errors.length && !m.problems.length && !capture.incomplete.length;
+    const verdict = !ok ? "failed" : capture.unread.length ? "not_verified"
+      : m.signed ? "passed" : "passed_signed_content_only";
     const signerTrust = s.checked === 0 ? "none"
       : trusted === null ? "unanchored" : s.notTrusted.length ? "untrusted" : "anchored";
 
@@ -771,6 +992,8 @@ source you trust, not from whoever sent you the bundle.</p>
       check("Every file is covered by the signed members statement", m.problems.length > 0, m.signed),
       check("Signer is the trusted key you gave", s.notTrusted.length > 0,
             trusted !== null && signaturesOk),
+      check("Capture finished (the manifest is the final one)", capture.incomplete.length > 0,
+            s.copies.length > 0 && !capture.unread.length),
     ];
     const problems = [
       ...modified.map((p) => `artifact modified: ${p}`),
@@ -784,6 +1007,9 @@ source you trust, not from whoever sent you the bundle.</p>
       ...s.notTrusted.map((p) => `signer is not a trusted key: ${p}`),
       ...s.errors,
       ...m.problems.map((p) => `members: ${p}`),
+      ...capture.incomplete.map((copy) => `${copy}: ${INCOMPLETE}`),
+      ...capture.unread.map((name) =>
+        `this page cannot tell whether the capture finished from ${name}; use nova verify`),
     ];
     const notChecked = [...NOT_CHECKED];
     if (trusted === null) notChecked.unshift("Who signed: no trusted key was given");

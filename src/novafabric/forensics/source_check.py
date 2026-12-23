@@ -5,8 +5,9 @@ record names a ``source_capsule``, but nothing in the merge core opens that caps
 written by hand, or edited after the fact, renders exactly like one collected from sealed
 evidence. :func:`check_sources` closes the part of that gap NovaFabric can close offline — for
 every distinct capsule the timeline names, it looks the capsule up under a caller-given root and
-verifies its seal the way ``nova verify`` does, from the capsule alone (no local Merkle log, no
-network).
+verifies its seal the way ``nova verify`` does, from the capsule alone (no network). A capsule
+with no ``.seal/`` is also asked about a removed seal, as ``nova verify`` asks: that reads this
+host's configured log, and a removed seal is ``failed``, not ``unsealed``.
 
 What a ``verified`` status establishes, and what it does not:
 
@@ -27,7 +28,13 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from novafabric._oneline import visible
 from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError, safe_child
+from novafabric.trust.novaseal.removed_seal import (
+    ConfiguredLog,
+    removed_seal_finding_here,
+    unexplained_seal_finding,
+)
 
 #: Upper bound on distinct capsules verified for one timeline. Verifying a capsule reads and
 #: hashes its files, so an unbounded document would turn a read-only view into an unbounded scan.
@@ -63,7 +70,7 @@ def _novaseal_verifier(capsule_dir: Path) -> tuple[bool, str | None]:
     return False, (str(errors[0]) if errors else "seal verification failed")
 
 
-def _check_one(root: Path, name: str, verifier: Verifier) -> SourceCheck:
+def _check_one(root: Path, name: str, verifier: Verifier, log: ConfiguredLog) -> SourceCheck:
     try:
         directory = safe_child(root, name, field="source_capsule")
     except (UnsafePathSegmentError, PathEscapeError) as exc:
@@ -85,6 +92,16 @@ def _check_one(root: Path, name: str, verifier: Verifier) -> SourceCheck:
             capsule=name, status="failed", detail=f".seal not readable: {exc.strerror}"
         )
     if seal_mode is None:
+        try:
+            removed = unexplained_seal_finding(directory) or removed_seal_finding_here(
+                directory, log
+            )
+        except Exception as exc:  # noqa: BLE001 - one capsule must not abort the timeline
+            return SourceCheck(
+                capsule=name, status="failed", detail=f"verification error: {type(exc).__name__}"
+            )
+        if removed is not None:
+            return SourceCheck(capsule=name, status="failed", detail=visible(removed))
         return SourceCheck(capsule=name, status="unsealed", detail="no .seal/ directory")
     if not stat.S_ISDIR(seal_mode):
         # NovaFabric never writes a linked or special .seal: it is refused, not followed.
@@ -116,6 +133,7 @@ def check_sources(
     """
     check = verifier if verifier is not None else _novaseal_verifier
     results: list[SourceCheck] = []
+    log = ConfiguredLog()  # read once for this timeline
     for index, name in enumerate(sorted(set(capsule_names))):
         if index >= limit:
             results.append(
@@ -126,7 +144,7 @@ def check_sources(
                 )
             )
             continue
-        results.append(_check_one(root, name, check))
+        results.append(_check_one(root, name, check, log))
     return results
 
 

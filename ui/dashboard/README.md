@@ -78,11 +78,16 @@ reports.
 ```bash
 nvm use                 # Node >=22.23.4 (matches package.json engines and CI)
 npm ci
-npm run dev             # localhost:4321 — open /dashboard/
+npm run dev             # localhost:4321, or 4322 when 4321 is taken — open /dashboard/
 ```
 
-Point the dev dashboard at a running `nova serve --experimental` by pasting the
-URL and token it prints into the connect screen.
+Point the dev dashboard at a running server by pasting its URL and token into the
+connect screen. The dev server is another origin, so start that server with
+development CORS on (it is off by default):
+
+```bash
+NOVAFABRIC_SERVE_DEV_CORS=1 nova serve --experimental
+```
 
 ## Test
 

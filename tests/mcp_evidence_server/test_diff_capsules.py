@@ -48,6 +48,8 @@ def test_fields_are_split_into_same_different_and_one_sided(runs: Path) -> None:
         "capsule": "a",
         "manifest_source": "capsule.yaml",
         "sealed": False,
+        "capture_incomplete": False,
+        "capture_tampered": False,
     }
     assert diff["b"]["capsule"] == "b"
     assert diff["signature_checked"] is False

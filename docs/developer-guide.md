@@ -589,6 +589,17 @@ npm run test:unit   # vitest + jsdom (primitives, hooks, nav invariants)
 npx playwright test tests/e2e --reporter=line
 ```
 
+To work against a running server with hot reload, start it with development CORS on, then start the
+dev server and paste the server URL and token into the connect screen:
+
+```bash
+NOVAFABRIC_SERVE_DEV_CORS=1 nova serve --experimental   # terminal 1
+cd ui/dashboard && npm run dev                          # terminal 2: open the URL it prints, /dashboard/
+```
+
+The dev server uses port 4321, or 4322 when `nova serve` already has 4321; those are the only
+ports [development CORS](api-reference.md#cross-origin-dashboards-development-cors) allows.
+
 > **On a machine already running `nova serve` on the Playwright port**, the
 > config's `reuseExistingServer` will silently test *that* server's (possibly
 > stale) bundle instead of your working tree. Pass `PW_PORT=<free port>` to get
@@ -1573,12 +1584,12 @@ module.
 > no collector at all — see the capture data flow in
 > [the architecture overview](./architecture.md).
 
-The collector is a separate Go module at `collector/`; its `go.mod` declares `go 1.26.5`, so
-you need Go 1.26.5 or newer. Install Go:
+The collector is a separate Go module at `collector/`; its `go.mod` declares `go 1.27.0`, so
+you need Go 1.27.0 or newer. Install Go:
 
 ```bash
-# Download Go 1.26.5 to ~/go/ (no root required)
-curl -fsSL https://go.dev/dl/go1.26.5.linux-amd64.tar.gz | tar -xz -C ~
+# Download Go 1.27.5 to ~/go/ (no root required)
+curl -fsSL https://go.dev/dl/go1.27.5.linux-amd64.tar.gz | tar -xz -C ~
 export PATH=$HOME/go/bin:$PATH   # add to ~/.bashrc for persistence
 ```
 

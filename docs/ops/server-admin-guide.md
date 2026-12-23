@@ -137,10 +137,38 @@ replays:
 ```
 
 With the setting on, `mocked` still needs the `admin` role (`403 forbidden`
-otherwise). Turn it on only where every capsule in the store is trusted to run
-on that host, with that environment: the setting adds no sandbox. `forensic` and
-`dry_run` run nothing and keep needing `writer`. To replay without giving the
-server this power, run `nova replay` where the command may run.
+otherwise). The command runs under bubblewrap (`bwrap`, ADR-0322): no network beyond
+its own loopback, a read-only host file system (file permissions and timestamps
+included), and writes only in two directories made for that job, both outside the
+capsule store and removed when the job ends: an empty working directory and a temporary
+directory for the replay's own files. The server's working directory and the capsule's
+recorded one are not used, so a command that reads or writes files by a relative path
+does not find them, and the files it writes are discarded.
+
+**bubblewrap is required.** Where it cannot start, the replay ends `aborted` with
+`error.type: HermeticUnavailable` and the command does not run; Landlock is not used
+instead, because it does not block metadata changes, and there is no opt-out. The
+server host needs `bwrap` on the server's `PATH` and permission to create
+unprivileged user namespaces. **Neither shipped deployment provides this as it is:**
+
+- the server container image does not include bubblewrap, and container runtimes'
+  default seccomp profiles (the Helm chart uses `RuntimeDefault`) commonly deny the
+  namespaces it needs;
+- the Ansible role's `novafabric.service` sets `RestrictNamespaces=yes` and
+  `SystemCallFilter=@system-service`, which are expected to stop `bwrap` starting;
+- Ubuntu 23.10 and later restrict unprivileged user namespaces with AppArmor (see
+  [Hermetic replay](../architecture/replay-modes.md#hermetic-replay---hermetic-experimental-adr-0322)).
+
+Relaxing any of these weakens the host's or the service's hardening; decide that
+deliberately. Environment variables are not cleared, and the sandbox does not limit
+reads of other capsules; turn the setting on only where every capsule in the store is
+trusted to run. The server's own file checks read only the job's working directory, so
+a recorded file anywhere else is reported as not compared; the command itself can still
+read what the sandbox leaves readable. `forensic` and `dry_run` run nothing and keep
+needing `writer` (`dry_run` does not check for bubblewrap). In every mode the server
+reads no entry file a capsule names: an adapter capsule started as a script or module
+is refused (`entry_not_verifiable`). To replay without giving the server this power,
+run `nova replay` where the command may run.
 
 ### Long-lived streams re-check the credential
 

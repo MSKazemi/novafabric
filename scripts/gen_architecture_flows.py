@@ -532,11 +532,11 @@ DATA = Flow(
         Node("a1", 192, 76, 176, 104, "Authenticate",
              ("API key → AuthContext", "may carry a workspace", "binding (ADR-0178)"), "seal"),
         Node("a2", 388, 76, 196, 104, "enforce_key_binding",
-             ("opt-in; bound keys only", "bound workspace exists?", "declared = binding?"),
+             ("bound workspace exists?", "declared = binding?", "route open to bound keys?"),
              "seal"),
         Node("a3", 604, 76, 200, 104, "403",
              ("workspace_binding_invalid", "workspace_binding_mismatch",
-              "audit ≤ 1 per 60 s per key"), "warn", style="warn"),
+              "workspace_binding_org_scope"), "warn", style="warn"),
         Node("a4", 824, 76, 134, 104, "require_role",
              ("reader: list", "writer: upload"), "ver"),
         Node("b0", 22, 226, 170, 104, "POST /v0/capsules",
@@ -566,7 +566,7 @@ DATA = Flow(
         Edge("ea2", "M368 128 H386", "seal"),
         Edge("ea3", "M584 112 H602", "warn", "deny"),
         Edge("ea4", "M486 180 V198 H891 V182", "ver",
-             label="unbound key, or declared workspace matches", lx=600, ly=213),
+             label="unbound key, or an open route", lx=600, ly=213),
         Edge("eb1", "M192 278 H210", "amb"),
         Edge("eb2", "M322 330 V344", "warn", "deny"),
         Edge("eb3", "M432 278 H450", "amb"),
@@ -585,21 +585,22 @@ DATA = Flow(
              "server/auth.py · server/key_binding.py:enforce_key_binding",
              "experimental", "a1", "seal"),
         Step(("a2", "a3"), ("ea2", "ea3"),
-             "With enforcement on, a bound key whose workspace does not exist, or that "
-             "names another workspace, gets 403 and an audit entry.",
+             "With enforcement on, a bound key is refused (403, audited) for a missing or "
+             "other workspace, or a closed route.",
              "<p>The declared workspace comes from the <code>X-NovaFabric-Workspace</code> "
              "header or the <code>workspace</code> query parameter. An unreadable workspace "
              "store fails closed. Refusals are audited as <code>api_key.binding_refused</code>, "
-             "at most once per (subject, reason, requested) per 60 s.</p>",
-             "server/key_binding.py:enforce_key_binding · _audit_refusal",
-             "experimental", "a2", "warn"),
+             "at most once per (subject, reason, requested, operation) per 60 s.</p>",
+             "server/key_binding.py:enforce_key_binding · ROUTE_BINDING",
+             "experimental", "a2", "warn", unreleased=True),
         Step(("a4",), ("ea4",),
-             "Unbound keys, non-key credentials and matching requests go on to the route's "
-             "role check.",
-             "<p>Binding scopes what a key may <em>name</em>; it does not narrow list results. "
-             "The capsule store is not partitioned by workspace (ADR-0178).</p>",
-             "server/routes/capsules.py:require_role",
-             "experimental", "a4", "ver"),
+             "Unbound keys, non-key credentials and requests a bound key may make go on to "
+             "the role check.",
+             "<p>Capsules, assets, lineage, evidence, seals and replays record no workspace "
+             "(ADR-0178), so a bound key is refused those routes; it can still upload a "
+             "capsule. A route with no decision is refused.</p>",
+             "server/key_binding.py:ROUTE_BINDING",
+             "experimental", "a4", "ver", unreleased=True),
         Step(("b0", "b1", "b2"), ("eb1", "eb2"),
              "Upload: global, workspace and org budgets are all checked; any hard limit "
              "rejects with 429 quota_exceeded.",

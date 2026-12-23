@@ -318,7 +318,9 @@ def test_wire_capture_state_covers_all_five_outcomes(tmp_path: Path) -> None:
     }
 
 
-def test_a2a_interceptor_records_real_protobuf_messages(tmp_path: Path) -> None:
+def test_a2a_interceptor_records_real_protobuf_messages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Review eval-adapters-query-01: with a2a-sdk >= 1.1, ``BeforeArgs.input`` is a protobuf
     ``SendMessageRequest``; ``json.dumps`` raised, the SDK awaits the interceptor
     unguarded, so every ``send_message`` failed — and the wire hooks stayed installed."""
@@ -330,6 +332,7 @@ def test_a2a_interceptor_records_real_protobuf_messages(tmp_path: Path) -> None:
 
     from novafabric.adapters.a2a import NovaA2AInterceptor
 
+    monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "forensic")  # keep the converted messages
     request = a2a_types.SendMessageRequest(
         message=a2a_types.Message(message_id="m1", role="ROLE_USER")
     )

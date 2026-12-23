@@ -59,6 +59,11 @@ def _is_reserved_root_name(rel: str) -> bool:
     return "/" not in rel and rel.rstrip(". ").casefold() in _RESERVED_ROOT_NAMES
 
 
+def is_crate_file(rel: str) -> bool:
+    """True when the crate packs capsule file *rel*: top level, ``.seal/`` or ``seal/``."""
+    return "/" not in rel or (rel.count("/") == 1 and rel.split("/")[0] in (".seal", "seal"))
+
+
 class RoCrateReservedNameError(_capsule_fs.CapsuleEntryError):
     """The capsule holds a top-level file named like the crate's own metadata.
 
@@ -217,11 +222,7 @@ def _write_crate(
     listing = _capsule_fs.list_capsule(capsule_dir, operation=_OPERATION)
 
     # Top-level files plus the .seal/ (or seal/) subdirectory, as before.
-    selected = [
-        rel
-        for rel in listing.files
-        if "/" not in rel or (rel.count("/") == 1 and rel.split("/")[0] in (".seal", "seal"))
-    ]
+    selected = [rel for rel in listing.files if is_crate_file(rel)]
     reserved = sorted(rel for rel in selected if _is_reserved_root_name(rel))
     if reserved:
         # The directory name only: the API returns this message (HTTP 422), and

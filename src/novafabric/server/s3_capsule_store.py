@@ -10,6 +10,11 @@ whole or not at all and a stored one is never replaced. Publishing reads every
 file back before the commit. Reading downloads into a temporary directory and
 checks the sizes, the digests, the run id and the capsule's own seal.
 
+The list and the parent check download no capsule. They compare the commit with
+what the bucket lists: a commit that is unreadable, or names a file that is gone
+or has another size, is never reported as whole. A file changed in place at the
+same size shows only when the capsule is read.
+
 Rules:
 
 * only capsules whose NovaSeal seal verifies are taken;
@@ -26,6 +31,7 @@ when this store is configured (extra ``worm-s3`` or ``scale``).
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import secrets
@@ -68,6 +74,12 @@ _MAX_COMMIT_BYTES = 32 * 1024 * 1024
 _MAX_ENTRIES = 100_000
 _MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 _MANIFEST = "capsule.yaml"
+#: Beside ``runs_cache`` in the derived index: what a row was read from, so that
+#: a later listing can tell whether it still holds without reading the capsule.
+_SEEN_DDL = (
+    "CREATE TABLE IF NOT EXISTS capsule_files "
+    "(run_id TEXT PRIMARY KEY, commit_stamp TEXT NOT NULL, files TEXT NOT NULL)"
+)
 _CLIENT_OPTIONS: dict[str, Any] = {
     "connect_timeout": 10,
     "read_timeout": 60,
@@ -150,7 +162,11 @@ def _walk(root: Path) -> tuple[list[str], list[str]]:
 
 
 def _seal_problem(capsule_dir: Path) -> str | None:
-    """Why *capsule_dir* does not carry a seal that verifies, or None."""
+    """Why *capsule_dir* does not carry a seal that verifies, or None.
+
+    Only a ``bound`` seal is taken, so a removed seal cannot pass as a good one here: it
+    is refused like a capsule that was never sealed, without the shared removed-seal check.
+    """
     from novafabric.trust.novaseal.capsule_verify import capsule_seal_verdict  # noqa: PLC0415
     from novafabric.trust.novaseal.config import load_signing_profile  # noqa: PLC0415
 
@@ -242,8 +258,17 @@ class S3CapsuleStore:
             return self._objects.object_exists(key)
 
     def has_capsule(self, run_id: str, *, field: str = "run_id") -> bool:
+        """True when the capsule of *run_id* is there with every file at its size.
+
+        False also for a damaged capsule, whose run id :meth:`exists` still
+        reports as taken. A store that does not answer raises.
+        """
         require_path_segment(run_id, field)
-        return self.exists(run_id)
+        try:
+            self._complete_commit(run_id)
+        except (CapsuleNotStoredError, CapsuleStoreIntegrityError):
+            return False
+        return True
 
     def publish(self, staged: Path, run_id: str) -> None:
         """Store the capsule tree at *staged*; return only once the commit is confirmed.
@@ -328,7 +353,9 @@ class S3CapsuleStore:
         base = db_path if db_path is not None else registry_db_path()
         where = f"{self._objects.endpoint_url}\n{self._objects.bucket}\n{self._prefix}"
         tag = hashlib.sha256(where.encode()).hexdigest()[:12]
-        return capsule_index.open_index(base.with_name(f"{base.stem}.capsules-{tag}.db"))
+        conn = capsule_index.open_index(base.with_name(f"{base.stem}.capsules-{tag}.db"))
+        conn.execute(_SEEN_DDL)
+        return conn
 
     def index_published(
         self, db_path: Path | None, run_id: str, manifest: dict[str, Any]
@@ -336,20 +363,49 @@ class S3CapsuleStore:
         """Nothing to do: :meth:`sync_index` backfills from the commits."""
 
     def sync_index(self, conn: sqlite3.Connection) -> None:
-        stored = set(self._run_ids())
-        rows = conn.execute("SELECT run_id, status FROM runs_cache").fetchall()
-        for row in rows:
-            if row["run_id"] not in stored:
-                capsule_index.remove_run(conn, row["run_id"])
-        # An unreadable capsule is looked at again, in case the bucket was repaired.
-        known = {r["run_id"] for r in rows if r["status"] != UNREADABLE_STATUS}
-        for run_id in sorted(stored - known):
-            self._index_one(conn, run_id, self._listed_manifest(run_id))
+        # Commits first: a file is written before the commit that names it, so
+        # every commit listed here has its files in the later listing.
+        commits = self._commits()
+        stored = self._sizes(f"{self._prefix}blobs/")
+        listed = {
+            row["run_id"]: row["status"]
+            for row in conn.execute("SELECT run_id, status FROM runs_cache")
+        }
+        seen = {
+            row["run_id"]: (row["commit_stamp"], row["files"])
+            for row in conn.execute("SELECT run_id, commit_stamp, files FROM capsule_files")
+        }
+        for run_id in listed.keys() - commits.keys():
+            capsule_index.remove_run(conn, run_id)
+        conn.executemany(
+            "DELETE FROM capsule_files WHERE run_id = ?",
+            [(run_id,) for run_id in seen.keys() - commits.keys()],
+        )
+        for run_id, stamp in sorted(commits.items()):
+            # An unreadable capsule is looked at again, in case the bucket was repaired.
+            if (
+                run_id in seen
+                and seen[run_id][0] == stamp
+                and listed.get(run_id, UNREADABLE_STATUS) != UNREADABLE_STATUS
+                and all(
+                    stored.get(self._blob_key(run_id, sha256)) == size
+                    for sha256, size in json.loads(seen[run_id][1])
+                )
+            ):
+                continue
+            manifest, files = self._listed(run_id)
+            if self._index_one(conn, run_id, manifest) and files is not None:
+                conn.execute(
+                    "INSERT OR REPLACE INTO capsule_files VALUES (?, ?, ?)",
+                    (run_id, stamp, json.dumps(files)),
+                )
+            else:
+                conn.execute("DELETE FROM capsule_files WHERE run_id = ?", (run_id,))
         conn.commit()
 
     def scan_manifests(self) -> Iterator[dict[str, Any]]:
-        for run_id in sorted(self._run_ids(), reverse=True):
-            yield self._listed_manifest(run_id)
+        for run_id in sorted(self._commits(), reverse=True):
+            yield self._listed(run_id)[0]
 
     # ---------- internals ----------
 
@@ -466,16 +522,37 @@ class S3CapsuleStore:
             raise self._damaged(run_id, f"its {_MANIFEST} is not a mapping")
         return manifest
 
-    def _run_ids(self) -> list[str]:
-        head = f"{self._prefix}commits/"
+    def _entries(self, prefix: str) -> list[tuple[str, int | None, str | None]]:
         with self._reaching("a listing"):
-            names = [key[len(head) :] for key in self._objects.list_keys(head)]
-        stems = (name[: -len(".json")] for name in names if name.endswith(".json"))
-        return [stem for stem in stems if is_safe_path_segment(stem)]
+            return list(self._objects.list_entries(prefix))
+
+    def _sizes(self, prefix: str) -> dict[str, int | None]:
+        return {key: size for key, size, _etag in self._entries(prefix)}
+
+    def _commits(self) -> dict[str, str]:
+        """Each committed run id, with a stamp that changes when its commit does."""
+        head = f"{self._prefix}commits/"
+        commits = {}
+        for key, size, etag in self._entries(head):
+            name = key[len(head) :]
+            run_id = name[: -len(".json")]
+            if name.endswith(".json") and is_safe_path_segment(run_id):
+                commits[run_id] = f"{size}:{etag}"
+        return commits
+
+    def _complete_commit(self, run_id: str) -> _Commit:
+        """The commit of *run_id*, once every file it names is listed at its size."""
+        commit = self._load_commit(run_id)
+        stored = self._sizes(f"{self._prefix}blobs/{run_id}/")
+        for entry in commit.files:
+            if stored.get(self._blob_key(run_id, entry.sha256)) != entry.size:
+                raise self._damaged(run_id, f"{entry.path!r} is missing or has another size")
+        return commit
 
     def _index_one(
         self, conn: sqlite3.Connection, run_id: str, manifest: dict[str, Any]
-    ) -> None:
+    ) -> bool:
+        """Write the list row of *run_id*; False when it had to be written as unreadable."""
         where = f"s3://{self._objects.bucket}/{self._commit_key(run_id)}"
         try:
             upsert_run(conn, capsule_index.summary_row(run_id, manifest, where))
@@ -484,13 +561,19 @@ class S3CapsuleStore:
             logger.warning("capsule_store_unindexable_manifest run_id=%r", run_id)
             unreadable = {"run_id": run_id, "status": UNREADABLE_STATUS}
             upsert_run(conn, capsule_index.summary_row(run_id, unreadable, where))
+            return False
+        return True
 
-    def _listed_manifest(self, run_id: str) -> dict[str, Any]:
-        """The manifest for the list. A damaged capsule is listed as unreadable."""
+    def _listed(
+        self, run_id: str
+    ) -> tuple[dict[str, Any], list[tuple[str, int]] | None]:
+        """The manifest for the list, and the files it stands on.
+
+        A damaged or incomplete capsule is listed as unreadable, with no files.
+        """
         try:
-            entry = next(
-                (f for f in self._load_commit(run_id).files if f.path == _MANIFEST), None
-            )
+            commit = self._complete_commit(run_id)
+            entry = next((f for f in commit.files if f.path == _MANIFEST), None)
             if entry is None:
                 raise self._damaged(run_id, f"it has no {_MANIFEST}")
             self._staging_dir.mkdir(parents=True, exist_ok=True)
@@ -500,8 +583,9 @@ class S3CapsuleStore:
                 self._download(run_id, entry, Path(scratch) / _MANIFEST)
                 manifest = self._manifest_of(run_id, Path(scratch) / _MANIFEST)
         except (CapsuleStoreIntegrityError, CapsuleNotStoredError):
-            return {"run_id": run_id, "status": UNREADABLE_STATUS}
-        return {**manifest, "run_id": run_id}
+            return {"run_id": run_id, "status": UNREADABLE_STATUS}, None
+        files = [(f.sha256, f.size) for f in commit.files]
+        return {**manifest, "run_id": run_id}, files
 
 
 @contextmanager

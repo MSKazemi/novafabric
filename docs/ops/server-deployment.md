@@ -687,7 +687,9 @@ an Ansible role:
 - a systemd unit with `NoNewPrivileges`, `ProtectSystem=strict` and
   `ReadWritePaths=/var/lib/novafabric` (the data directory) as the only writable path;
 - on an upgrade (a different `novafabric_version`), a backup set with the installed
-  release first (on by default), then the service is stopped before pip replaces it;
+  release first (on by default), then the service is stopped before pip replaces it. With no installed
+  release but data another one migrated (after `uninstall.yml`), the set is taken with
+  the new release, before the migrations;
 - both migration tracks on every run, before any restart: `nova db upgrade --backend
   <backend>` (MetadataStore) first, then `nova db upgrade --track registry --backend
   <backend>`, the same order as the Docker image and the Helm chart. A failed migration
@@ -739,6 +741,14 @@ flowchart TD
 
 `insecure_no_auth: true` (never in production) replaces the last step with anonymous
 admin access. Roles then come from the credential, as described below.
+
+**Response headers** *(planned for the release after v0.122.0)*. Every response carries
+`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`
+and a `Content-Security-Policy` that loads and runs nothing. An answer to a request with an
+`Authorization` header that names no cache policy of its own is sent with
+`Cache-Control: private, no-store`. Over TLS (on the server or at a trusted proxy) a
+non-loopback host name also gets `Strict-Transport-Security: max-age=31536000`, so do not
+reuse that name for plain HTTP. An unhandled server error (500) carries none of these.
 
 ---
 
@@ -1004,8 +1014,15 @@ What changes with `backend: s3`:
   it is `409`, also when the content is the same.
 - A get downloads the capsule into a temporary directory and checks every size
   and digest, the run id and the seal. A failed check is
-  `500 capsule_integrity_failed`; the list shows such a capsule as
-  `unreadable`.
+  `500 capsule_integrity_failed`.
+- The list downloads no capsule, so it checks less than a get. It shows a capsule
+  as `unreadable` when its commit cannot be read, or names a file that the bucket
+  no longer lists at that size; putting the same bytes back under the same key
+  restores the row. A child capsule whose parent is in that state is treated as
+  having no stored parent. A file changed in place at the same size, or a broken
+  seal, is **not** seen by the list: only a get, an export or a seal
+  verification finds it. Each list request lists all commits and file objects
+  under the prefix (one request to the store per 1,000 objects).
 - A store that does not answer is `503 capsule_store_unavailable`. Nothing is
   read from or written to the local capsule directory instead.
 - **Evidence export** (`POST /v0/evidence`) and **seal verification**

@@ -31,6 +31,10 @@ statement existed) still verifies its signed content but reports ``members_signe
 False`` and its ``unsigned_members``; one whose run statement names the statement but
 lacks it fails.
 
+A capsule copy of a capture that stopped part way (``metadata.capture_incomplete``)
+fails too, as ``nova verify`` fails the capsule directory: its files can be exactly
+the signed ones and still not be the whole run.
+
 :func:`verify_bundle_archive` runs the whole recipe (step 2's digests too) over an open
 ZIP. It is the one verifier behind both ``nova verify <bundle>.zip`` and ``nova serve``'s
 ``POST /api/evidence/{bundle_id}/verify``, whose anchor is the operator trust list read by
@@ -50,7 +54,7 @@ import re
 import stat
 import zipfile
 import zlib
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final, Literal
@@ -59,6 +63,10 @@ from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from novafabric._capsule_incomplete import (
+    incomplete_capsule_message,
+    manifest_bytes_mark_incomplete,
+)
 from novafabric.evidence.bundle import (
     MEMBERS_CERTIFICATE,
     MEMBERS_ENVELOPE,
@@ -75,7 +83,7 @@ from novafabric.evidence.bundle import (
     seal_notes_of,
 )
 from novafabric.evidence.intoto import dsse_verify
-from novafabric.evidence.merkle import ROOT_VERSIONS, root_over_files
+from novafabric.evidence.merkle import roots_over_streams
 from novafabric.evidence.signing import verify_with_pem
 from novafabric.evidence.zip_layout import layout_problems
 
@@ -107,6 +115,9 @@ class BundleSignatureReport:
     #: What verified run statements record their capsule's seal not to cover. A note
     #: does not fail the bundle; a reader must not take the run as fully sealed.
     seal_notes: list[str] = field(default_factory=list)
+    #: The capsule copies a verified run statement signs: ``run-capsule/``, or
+    #: ``run-capsule/<run_id>/`` for each member of a capsule set.
+    capsule_copies: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -184,6 +195,7 @@ def verify_bundle_signatures(
     trusted_public_pem: bytes | None = None,
     *,
     trusted_public_pems: Sequence[bytes] = (),
+    chunks: Callable[[str], Iterable[bytes]] | None = None,
 ) -> BundleSignatureReport:
     """Run recipe steps 1, 3 and 4 over a bundle's manifest and members.
 
@@ -195,6 +207,8 @@ def verify_bundle_signatures(
     Args:
         manifest: the parsed ``manifest.json``.
         read: returns the bytes of a bundle member by its path.
+        chunks: returns a member in pieces, for the contents that are only hashed;
+            unset, they are read with *read*, one member at a time.
         names: every member path present in the bundle.
         trusted_public_pem: optional PEM public key the signer must match.
         trusted_public_pems: further PEM public keys (an operator trust list); with
@@ -223,7 +237,7 @@ def verify_bundle_signatures(
     trusted_fps = {_public_key_fingerprint(pem) for pem in anchors} or None
     capsule_hashes = _capsule_hashes(manifest)
     subject_run_ids = _subject_run_ids(manifest)
-    covered_copies: list[str] = []
+    covered_copies = report.capsule_copies
     signed_runs: list[_SignedRun] = []
 
     for att in raw_attestations:
@@ -268,7 +282,9 @@ def verify_bundle_signatures(
             report.signer_not_trusted.append(path)
         problem = (
             _subject_problem(statement, att, capsule_hashes)
-            or _content_problem(statement, names, read, covered_copies)
+            or _content_problem(
+                statement, names, read, chunks or (lambda n: (read(n),)), covered_copies
+            )
             or _run_id_problem(statement, subject_run_ids)
             or _members_statement_problem(statement, path, sig, report)
         )
@@ -501,6 +517,7 @@ def _content_problem(
     statement: object,
     names: set[str],
     read: Callable[[str], bytes],
+    chunks: Callable[[str], Iterable[bytes]],
     covered_copies: list[str],
 ) -> str:
     """Why a signed subject does not match the bundle's own files; "" when it does.
@@ -522,15 +539,12 @@ def _content_problem(
             prefix = _CAPSULE_COPY
             if run_id and any(n.startswith(f"{_CAPSULE_COPY}{run_id}/") for n in names):
                 prefix = f"{_CAPSULE_COPY}{run_id}/"
-            members = [
-                (n[len(prefix):], read(n))
-                for n in names
-                if n.startswith(prefix) and not n.endswith("/")
-            ]
+            members = [n for n in names if n.startswith(prefix) and not n.endswith("/")]
             if not members:
                 return f"the bundle has no capsule copy under {prefix}"
-            roots = {_bare(root_over_files(members, version=v)) for v in ROOT_VERSIONS}
-            if not digests & roots:
+            # One member at a time: the copy holds the run's outputs, of any size.
+            roots = roots_over_streams((n[len(prefix):], chunks(n)) for n in members)
+            if not digests & {_bare(root) for root in roots}:
                 return f"the capsule copy under {prefix} does not hash to the signed subject"
             covered_copies.append(prefix)
         elif predicate_type == PREDICATE_LINEAGE:
@@ -539,7 +553,7 @@ def _content_problem(
             present = [c for c in candidates if c in names]
             if len(present) != 1:
                 return f"expected one lineage edges.jsonl for this run, found {len(present)}"
-            if hashlib.sha256(read(present[0])).hexdigest() not in digests:
+            if _chunks_digest(chunks(present[0])) not in digests:
                 return f"{present[0]} does not hash to the signed subject"
         elif predicate_type == PREDICATE_REDACTION:
             proof = _copied_file(statement, "redaction-proof.json", names)
@@ -552,11 +566,18 @@ def _content_problem(
             receipts = _copied_file(statement, "energy-receipts.jsonl", names)
             if receipts is None:
                 return "the capsule copy has no energy-receipts.jsonl"
-            if hashlib.sha256(read(receipts)).hexdigest() not in digests:
+            if _chunks_digest(chunks(receipts)) not in digests:
                 return f"{receipts} does not hash to the signed subject"
     except (KeyError, ValueError, OSError, RecursionError) as exc:
         return f"cannot read the signed content ({type(exc).__name__}: {exc})"
     return ""
+
+
+def _chunks_digest(chunks: Iterable[bytes]) -> str:
+    digest = hashlib.sha256()
+    for chunk in chunks:
+        digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _copied_file(statement: dict[str, Any], name: str, names: set[str]) -> str | None:
@@ -649,6 +670,8 @@ class BundleVerification:
     unreadable: list[str] = field(default_factory=list)
     #: Why the archive does not have exactly one reading (:mod:`.zip_layout`).
     container_problems: list[str] = field(default_factory=list)
+    #: Capsule copies of a capture that stopped part way (``metadata.capture_incomplete``).
+    incomplete_captures: list[str] = field(default_factory=list)
 
     @property
     def digests_ok(self) -> bool:
@@ -670,7 +693,11 @@ class BundleVerification:
 
     @property
     def signed_content_ok(self) -> bool:
-        """Every recipe step except the members statement check passed."""
+        """Every recipe step except the members statement check passed.
+
+        Whether the files are the signed ones, not whether a capture finished:
+        re-signing a bundle asks this.
+        """
         return (
             self.digests_ok
             and self.complete
@@ -681,12 +708,17 @@ class BundleVerification:
 
     @property
     def ok(self) -> bool:
-        """Every recipe step passed (and, when anchored, every signer is trusted).
+        """Every recipe step passed (and, when anchored, every signer is trusted),
+        and every capsule copy is of a finished capture.
 
         A legacy bundle without a members statement can be ``ok`` with
         ``members_signed`` False; :attr:`fully_verified` is the stronger verdict.
         """
-        return self.signed_content_ok and not self.member_problems
+        return (
+            self.signed_content_ok
+            and not self.member_problems
+            and not self.incomplete_captures
+        )
 
     @property
     def fully_verified(self) -> bool:
@@ -717,7 +749,13 @@ class BundleVerification:
         out += [f"signer is not a trusted key: {p}" for p in s.signer_not_trusted]
         out += list(s.errors)
         out += [f"members: {p}" for p in self.member_problems]
+        out += self.incomplete_errors()
         return out
+
+    def incomplete_errors(self) -> list[str]:
+        """One line per capsule copy of a capture that stopped part way."""
+        message = incomplete_capsule_message("marker")
+        return [f"{copy}: {message}" for copy in self.incomplete_captures]
 
 
 def _members_check(
@@ -769,6 +807,29 @@ def _members_check(
             "(manifest_core_sha256)"
         )
     return problems, not problems, []
+
+
+def _incomplete_captures(
+    copies: list[str], read: Callable[[str], bytes], names: set[str]
+) -> list[str]:
+    """The *copies* whose ``capsule.yaml`` or signed manifest is marked incomplete."""
+    from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
+        signed_capture_incomplete,
+    )
+
+    marks = (
+        ("capsule.yaml", manifest_bytes_mark_incomplete),
+        (".seal/manifest.dsse", signed_capture_incomplete),
+    )
+    found: list[str] = []
+    for copy in sorted(set(copies)):
+        for name, marked in marks:
+            member = copy + name
+            # A member that cannot be read has already failed the content check.
+            if member in names and marked(read(member)):
+                found.append(copy)
+                break
+    return found
 
 
 #: What reading a damaged member raises: a bad CRC or header, a corrupt deflate,
@@ -833,6 +894,19 @@ def _member_reader(zf: zipfile.ZipFile) -> Callable[[str], bytes]:
             raise ValueError(f"{name}: damaged archive member ({type(exc).__name__})") from exc
 
     return read
+
+
+def _member_chunks(zf: zipfile.ZipFile) -> Callable[[str], Iterator[bytes]]:
+    """A member in pieces, raising as :func:`_member_reader` does for a damaged one."""
+
+    def chunks(name: str) -> Iterator[bytes]:
+        try:
+            with zf.open(name) as handle:
+                yield from iter(lambda: handle.read(1 << 20), b"")
+        except MEMBER_READ_ERRORS as exc:
+            raise ValueError(f"{name}: damaged archive member ({type(exc).__name__})") from exc
+
+    return chunks
 
 
 def _check_member_offsets(zf: zipfile.ZipFile) -> None:
@@ -999,8 +1073,10 @@ def verify_bundle_archive(
             modified.append(rel)
     # An addition is a modification too: a file the manifest never accounted for fails.
     unlisted = sorted(names - {str(a.get("path", "")) for a in artifacts} - {"manifest.json"})
+    read = _member_reader(zf)
     signatures = verify_bundle_signatures(
-        manifest, _member_reader(zf), names, trusted_public_pems=trusted_public_pems
+        manifest, read, names, trusted_public_pems=trusted_public_pems,
+        chunks=_member_chunks(zf),
     )
     has_token = "manifest.dsse.tsr" in names and zf.getinfo("manifest.dsse.tsr").file_size > 0
     member_problems, members_signed, unsigned_members = _members_check(
@@ -1024,6 +1100,7 @@ def verify_bundle_archive(
         members_signed=members_signed,
         unsigned_members=unsigned_members,
         container_problems=container_problems,
+        incomplete_captures=_incomplete_captures(signatures.capsule_copies, read, names),
     )
 
 

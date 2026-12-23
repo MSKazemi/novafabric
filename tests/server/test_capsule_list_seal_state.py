@@ -103,13 +103,13 @@ def test_only_the_returned_page_is_verified(
     from novafabric.serve import seal_listing
 
     checked: list[str] = []
-    real = seal_listing.capsule_seal_verdict
+    real = seal_listing.seal_verdict
 
     def _spy(capsule_dir: Path, **kwargs: Any) -> Any:
         checked.append(capsule_dir.name)
         return real(capsule_dir, **kwargs)
 
-    monkeypatch.setattr(seal_listing, "capsule_seal_verdict", _spy)
+    monkeypatch.setattr(seal_listing, "seal_verdict", _spy)
 
     assert len(_items(client, {"limit": 1})) == 1
 

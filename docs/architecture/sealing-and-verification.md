@@ -261,17 +261,22 @@ with no `.seal/` and no record explaining the removal is reported as `TAMPERED`,
 when the configured NovaSeal log holds a seal for its `run_id`. `--json` gives
 `"valid": false, "sealed": false, "tampered": true`, and `POST /api/runs/{run_id}/verify`
 answers `"sealed": false, "tampered": true`. `nova assure` reports the integrity state
-`seal_invalid`, an export refuses with reason `seal_removed`, and a regulatory report is written
+`seal_invalid`, an export refuses with reason `seal_removed`, the trust radar fails the Signature
+axis, `nova forensics timeline` lists the cited capsule as `failed`, and a regulatory report is written
 with `seal_status: invalid`. The match is on `run_id` alone, so a copy of a
 sealed capsule made without its `.seal/` reads the same way. A removal recorded by
 `nova redact --force-unseal` still reads as `UNSEALED`. The check needs the log on this host
 and an entry that records `run_id`: a capsule sealed by an earlier release, or verified where
-no log is configured, still reads as not sealed.
+no log is configured, still reads as not sealed. A capsule with no `.seal/` whose
+`capsule.yaml` cannot be parsed has no `run_id` to match: where the log names any run, it
+is reported the same way, because nothing tells whether it was sealed.
 
 A seal **renamed** away (a `.seal.unsealed-*` directory that no unseal record names, or a record
 that cannot be used) needs no log. `nova verify` reports `UNSEALED` and exits `1`; `nova assure`,
 the exports and the regulatory reports treat it as a removed seal (`seal_invalid`,
-`seal_removed`, `seal_status: invalid`).
+`seal_removed`, `seal_status: invalid`), and the
+[MCP evidence server](../integrations/mcp-evidence-server.md) returns `tampered: true` for both
+cases, a deleted seal and a renamed one.
 
 **What the sealer's log check can and cannot decide (`sealer_log`).** The record's
 `root_version` lives in `log-entry.json`, which whoever wrote the capsule controls,
@@ -319,7 +324,10 @@ run, and a signed run the manifest omits fails. A run statement must sign its
 the bundle, so pass `--public-key` to pin the signer; without it the report says the
 signer is not pinned. It also accepts an `export-manifest.json` from a batch export.
 `POST /api/evidence/{bundle_id}/verify` in `nova serve` calls the same
-`verify_bundle_archive`, so the dashboard and the CLI cannot disagree. Its anchor is the
+`verify_bundle_archive`, so the dashboard and the CLI cannot disagree. That verdict also fails
+a capsule copy marked `metadata.capture_incomplete`, in its `capsule.yaml` or its signed
+manifest: the packaged files can be exactly the signed ones and still not be the whole run (on
+`main`; v0.122.0 and earlier releases pass such a bundle). Its anchor is the
 operator's trust list (`NOVAFABRIC_EVIDENCE_TRUSTED_KEYS`, default
 `$NOVAFABRIC_HOME/evidence-trusted-keys.pem`, PEM public keys), never a key in the request:
 `signer_trust` is `anchored`, `unanchored` (no list: consistency only), `untrusted` (fails)

@@ -134,6 +134,11 @@ SEAL_INVALID_MESSAGE = (
     "seal_invalid is not proof that nothing was edited."
 )
 
+SEAL_REMOVED_MESSAGE = (
+    "the capsule's .seal was removed and no record explains it, so none of its files is "
+    "seal evidence — run `nova verify <capsule>` for the reasons."
+)
+
 SEAL_UNBOUND_MESSAGE = (
     "the capsule's .seal verifies, but it does not name some or all of the capsule's "
     "evidence streams (it was made before evidence digests, or a stream was added after "
@@ -144,11 +149,14 @@ SEAL_UNBOUND_MESSAGE = (
 
 
 def seal_verdict_of_evidence(capsule_dir: Path) -> SealVerdict:
-    """:func:`seal_coverage_of_evidence` with the reason (``SealVerdict.reason``)."""
-    from novafabric.kg.capsule_ingest import capsule_event_files  # noqa: PLC0415
-    from novafabric.trust.novaseal.capsule_verify import capsule_seal_verdict  # noqa: PLC0415
+    """:func:`seal_coverage_of_evidence` with the reason (``SealVerdict.reason``).
 
-    return capsule_seal_verdict(capsule_dir, must_cover=capsule_event_files(capsule_dir))
+    The exports' verdict, so a removed seal is ``invalid``, not ``absent``.
+    """
+    from novafabric.compliance.export._seal_guard import seal_verdict  # noqa: PLC0415
+    from novafabric.kg.capsule_ingest import capsule_event_files  # noqa: PLC0415
+
+    return seal_verdict(capsule_dir, capsule_event_files(capsule_dir))
 
 
 def seal_coverage_of_evidence(capsule_dir: Path) -> SealCoverage:
@@ -186,7 +194,11 @@ def _findings_from_verdicts(verdicts: Sequence[tuple[Path, SealVerdict]]) -> lis
                 AuditFinding(
                     code="seal_invalid",
                     capsule_id=cd.name,
-                    message=SEAL_INVALID_MESSAGE,
+                    message=(
+                        SEAL_REMOVED_MESSAGE
+                        if verdict.reason == "seal_removed"
+                        else SEAL_INVALID_MESSAGE
+                    ),
                     reason=verdict.reason,
                 )
             )

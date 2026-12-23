@@ -37,6 +37,11 @@ from novafabric._capsule_fs import (
     open_capsule_file,
     read_capsule_file,
 )
+from novafabric._capsule_incomplete import (
+    capture_incomplete_note,
+    incomplete_capsule_message,
+    manifest_marks_incomplete,
+)
 from novafabric._capsule_manifest import (
     MANIFEST_NAMES,
     parse_manifest_bytes,
@@ -203,6 +208,10 @@ class CapsuleVerification:
     # (during capture past the sweep, or after sealing). None is followed; each
     # fails the verification.
     special_entries: tuple[str, ...] = ()
+    # ``metadata.capture_incomplete`` in the signed manifest or in capsule.yaml:
+    # the capture stopped part way, so the capsule does not verify even where
+    # the seal over what was written does (:attr:`seal_valid`).
+    capture_incomplete: bool = False
 
     @property
     def capsule_id_ok(self) -> bool:
@@ -238,6 +247,15 @@ class CapsuleVerification:
     @property
     def valid(self) -> bool:
         """The overall verdict ``nova verify`` exits on (0 when True, 1 when False)."""
+        return self.seal_valid and not self.capture_incomplete
+
+    @property
+    def seal_valid(self) -> bool:
+        """:attr:`valid` without the question of whether the capture finished.
+
+        What the exports and evidence checks act on: they ask whether the files are
+        the ones that were sealed. ``nova assure`` reports incompleteness itself.
+        """
         return (
             self.result.valid
             and self.binding.ok
@@ -277,6 +295,8 @@ class CapsuleVerification:
         if self.capture_tampered is not None:
             errors.append(capture_tampered_error(self.capture_tampered))
         errors.extend(special_entry_errors(self.special_entries))
+        if self.capture_incomplete:
+            errors.append(incomplete_capsule_message("marker"))
         return errors
 
 
@@ -320,6 +340,17 @@ def signed_capture_tampered(dsse_bytes: bytes) -> str | None:
     metadata = signed.get("metadata") if signed is not None else None
     value = metadata.get("capture_tampered") if isinstance(metadata, dict) else None
     return str(value) if value else None
+
+
+def signed_capture_incomplete(dsse_bytes: bytes) -> bool:
+    """True when the signed manifest in *dsse_bytes* carries the in-progress marker."""
+    signed, _ = _signed_manifest(dsse_bytes)
+    return capture_incomplete_note(signed) is not None
+
+
+def _capture_incomplete(capsule_dir: Path, dsse_bytes: bytes) -> bool:
+    """True when the signed manifest, or ``capsule.yaml``, carries the in-progress marker."""
+    return signed_capture_incomplete(dsse_bytes) or manifest_marks_incomplete(capsule_dir)
 
 
 def derive_capsule_id(dsse_bytes: bytes) -> str:
@@ -1013,6 +1044,7 @@ def verify_capsule(
         errors=read_errors,
         capture_tampered=signed_capture_tampered(dsse_bytes),
         special_entries=capsule_special_entries(capsule_dir),
+        capture_incomplete=_capture_incomplete(capsule_dir, dsse_bytes),
     )
 
 
@@ -1030,7 +1062,7 @@ def capsule_seal_verifies(capsule_dir: Path) -> bool:
     try:
         if not (capsule_dir / ".seal").is_dir():
             return False
-        return verify_capsule(capsule_dir).valid
+        return verify_capsule(capsule_dir).seal_valid
     except Exception:  # noqa: BLE001 — evidence is absent, never a crash
         logger.debug("seal verification failed for %s", capsule_dir, exc_info=True)
         return False
@@ -1142,7 +1174,7 @@ def capsule_seal_verdict(
         return SealVerdict("invalid", "seal_not_a_directory")
     try:
         result = verify_capsule(capsule_dir, profile_loader() if profile_loader else None)
-        if not result.valid:
+        if not result.seal_valid:
             errors = result.all_errors()
             return SealVerdict("invalid", _failure_reason(result), errors[0] if errors else "")
         unlisted = sorted(set(must_cover) & set(result.binding.unlisted))

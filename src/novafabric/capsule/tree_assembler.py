@@ -148,7 +148,9 @@ class CapsuleTreeAssembler:
     def _status(self, manifest: dict[str, Any]) -> str:
         """The run's status: the signed manifest's when sealed, else capsule.json's."""
         directory = self._dirs.get(manifest["run_id"])
-        if directory is not None and os.path.lexists(directory / SEALED_ENVELOPE):
+        if directory is None:
+            return str(manifest.get("status", "unknown"))
+        if os.path.lexists(directory / SEALED_ENVELOPE):
             try:
                 sealed = read_capsule_manifest(directory, operation="capsule tree assembly")
             except CapsuleManifestError:
@@ -156,6 +158,11 @@ class CapsuleTreeAssembler:
                 return "unknown"
             if sealed is not None:
                 return str(sealed.data.get("status", "unknown"))
+        else:
+            from novafabric.compliance.export._seal_guard import seal_verdict  # noqa: PLC0415
+
+            if seal_verdict(directory).coverage == "invalid":
+                return "unknown"  # a removed seal: capsule.json is not the run's word
         return str(manifest.get("status", "unknown"))
 
     def _membership_verified(self, run_id: str) -> bool | None:
@@ -166,14 +173,11 @@ class CapsuleTreeAssembler:
         directory = self._dirs.get(run_id)
         if directory is None:
             return None  # a synthetic placeholder: no capsule on disk
-        from novafabric.trust.novaseal.capsule_verify import capsule_seal_verdict  # noqa: PLC0415
-        from novafabric.trust.novaseal.config import load_signing_profile  # noqa: PLC0415
+        from novafabric.compliance.export._seal_guard import seal_verdict  # noqa: PLC0415
 
         # The profile `nova verify` loads, so a pinned signer CA applies: a seal from
         # a signer the profile does not trust vouches for nothing.
-        coverage = capsule_seal_verdict(
-            directory, must_cover=(_MEMBERSHIP_FILE,), profile_loader=load_signing_profile
-        ).coverage
+        coverage = seal_verdict(directory, (_MEMBERSHIP_FILE,)).coverage
         return None if coverage == "absent" else coverage == "bound"
 
     def is_sealed(self, run_id: str) -> bool:

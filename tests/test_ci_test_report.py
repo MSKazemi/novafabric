@@ -166,3 +166,25 @@ def test_summary_of_a_green_run(tmp_path: Path) -> None:
     res = _run("summary", str(xml))
     assert "✅ passed" in res.stdout
     assert "Failures" not in res.stdout
+
+
+@pytest.mark.parametrize(
+    ("body", "code"),
+    [
+        ('<testcase name="a"/>', 0),
+        ('<testcase name="a"/><testcase name="b"><skipped message="no bwrap"/></testcase>', 1),
+        ('<testcase name="a"><failure/></testcase>', 1),
+        ("", 1),  # nothing ran is not a pass
+    ],
+    ids=["all-ran", "one-skipped", "one-failed", "empty"],
+)
+def test_require_ran_fails_on_a_skip_a_failure_or_nothing(
+    tmp_path: Path, body: str, code: int
+) -> None:
+    report = tmp_path / "junit.xml"
+    report.write_text(f"<testsuites><testsuite>{body}</testsuite></testsuites>")
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "require-ran", str(report)],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == code, result.stderr

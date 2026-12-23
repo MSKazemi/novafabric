@@ -24,6 +24,12 @@ token that made it work, at exactly the moment a user needed it, and it did so
 silently in five call sites. :func:`rich_install_command` escapes the brackets so
 the extra name survives; use it for anything printed through Rich.
 
+**Hints that work where ``nova`` is installed.** ``uv tool install`` and pipx give
+``nova`` its own environment, which ``pip install`` does not reach — on a
+distribution-managed Python it refuses outright (PEP 668). Both tools leave a record
+in that environment, so :func:`install_command` names the tool's own command and
+carries over what the record says is installed, because both can drop it otherwise.
+
 **Extras read from installed metadata, never hardcoded.** The set changes, and a
 hardcoded copy goes wrong quietly. :func:`declared_extras` and
 :func:`extra_requirements` read ``Provides-Extra`` and ``Requires-Dist`` from the
@@ -35,8 +41,13 @@ nothing.
 
 from __future__ import annotations
 
+import json
 import re
+import shlex
+import sys
+import tomllib
 from importlib.metadata import PackageNotFoundError, distribution, metadata
+from pathlib import Path
 
 __all__ = [
     "declared_extras",
@@ -57,14 +68,101 @@ _EXTRA_MARKER = re.compile(r"""extra\s*==\s*['"](?P<extra>[^'"]+)['"]""")
 _DIST_NAME = re.compile(r"^\s*(?P<name>[A-Za-z0-9._-]+)")
 
 
+#: A recorded pipx spec that can be repeated: the package from an index, not a
+#: path or URL (which this command could not reproduce, and which may hold a token).
+_INDEX_SPEC = re.compile(
+    r"^novafabric(?:\[(?P<extras>[A-Za-z0-9._,-]*)\])?(?P<version>(?:[=<>!~]=?)[0-9A-Za-z.*+!,<>=~-]+)?$"
+)
+
+
+def _spec(name: str, extras: set[str], version: str = "") -> str:
+    return f"{name}[{','.join(sorted(extras))}]{version}" if extras else f"{name}{version}"
+
+
+def _uv_tool_reinstall(receipt: Path, extra: str) -> str | None:
+    """``uv tool install …`` reproducing ``receipt`` plus ``extra``, or ``None``.
+
+    ``uv tool install`` replaces the whole requirement set, so this answers only
+    when every recorded setting can be repeated on the command line.
+    """
+    try:
+        data = tomllib.loads(receipt.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    tool = data.get("tool")
+    if not isinstance(tool, dict) or tool.get("options"):
+        return None
+    if set(tool) - {"requirements", "entrypoints", "python", "options"}:
+        return None
+    extras, version, others = {extra}, "", []
+    for req in tool.get("requirements") or []:
+        if not isinstance(req, dict) or set(req) - {"name", "extras", "specifier"}:
+            return None
+        name, req_extras = str(req.get("name", "")), set(map(str, req.get("extras") or []))
+        if name == _DIST:
+            extras |= req_extras
+            version = str(req.get("specifier", ""))
+        else:
+            others.append(_spec(name, req_extras, str(req.get("specifier", ""))))
+    command = ["uv", "tool", "install"]
+    if "python" in tool:
+        command += ["--python", shlex.quote(str(tool["python"]))]
+    command.append(shlex.quote(_spec(_DIST, extras, version)))
+    for other in others:
+        command += ["--with", shlex.quote(other)]
+    return " ".join(command)
+
+
+def _pipx_inject(record: Path, venv: str, extra: str) -> str | None:
+    """``pipx inject …`` for ``extra``, or ``None`` when the source cannot be repeated.
+
+    Injecting the package into its own environment rewrites the spec pipx records
+    for it, so the extras already recorded go along.
+    """
+    try:
+        data = json.loads(record.read_text(encoding="utf-8"))
+        main = data["main_package"]
+        injected = (data.get("injected_packages") or {}).get(_DIST)
+        if main.get("pip_args"):
+            return None
+        extras, version = {extra}, ""
+        for entry in (main, injected):
+            if entry is None:
+                continue
+            match = _INDEX_SPEC.match(str(entry["package_or_url"]))
+            if match is None:
+                return None
+            extras |= {e for e in (match["extras"] or "").split(",") if e}
+            version = match["version"] or version
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return f"pipx inject {shlex.quote(venv)} {shlex.quote(_spec(_DIST, extras, version))}"
+
+
 def install_command(extra: str) -> str:
-    """The literal shell command that installs ``extra``.
+    """The literal shell command that installs ``extra`` where ``nova`` runs.
 
     Quoted because most shells treat ``[`` and ``]`` as glob characters, so an
     unquoted ``pip install novafabric[serve]`` fails or silently installs nothing
     in zsh.
+
+    When a ``uv tool`` or pipx record cannot be repeated (installed from a path or
+    URL, or with index settings), the command adds the extra to the existing
+    environment instead of reinstalling it.
     """
-    return f"pip install 'novafabric[{extra}]'"
+    prefix = Path(sys.prefix)
+    wanted = shlex.quote(_spec(_DIST, {extra}))
+    receipt = prefix / "uv-receipt.toml"
+    if receipt.is_file():
+        return _uv_tool_reinstall(receipt, extra) or (
+            f"uv pip install --python {shlex.quote(sys.executable)} {wanted}"
+        )
+    record = prefix / "pipx_metadata.json"
+    if record.is_file():
+        return _pipx_inject(record, prefix.name, extra) or (
+            f"pipx runpip {shlex.quote(prefix.name)} install {wanted}"
+        )
+    return f"pip install {wanted}"
 
 
 def rich_install_command(extra: str) -> str:

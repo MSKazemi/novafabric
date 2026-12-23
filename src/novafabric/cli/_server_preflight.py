@@ -40,6 +40,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
+from novafabric.cli._extras import install_command
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
@@ -119,7 +121,7 @@ def check_server_extra() -> PreflightResult:
             "server-extra",
             "FAIL",
             f"missing: {', '.join(missing)}",
-            "pip install 'novafabric[server]'",
+            install_command("server"),
         )
     return _result("server-extra", "PASS", "fastapi and uvicorn are installed")
 
@@ -141,7 +143,7 @@ def check_config(config_path: Path | None) -> tuple[PreflightResult, ServerConfi
                 "config",
                 "FAIL",
                 f"server config module unavailable: {exc}",
-                "pip install 'novafabric[server]'",
+                install_command("server"),
             ),
             None,
         )
@@ -452,7 +454,7 @@ def check_database(cfg: ServerConfig) -> PreflightResult:
                 "database",
                 "FAIL",
                 "backend is postgres but psycopg is not installed",
-                "pip install 'novafabric[server]'",
+                install_command("server"),
             )
         target: str | Path = cfg.postgres_dsn
     elif backend == "sqlite":

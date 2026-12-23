@@ -96,3 +96,22 @@ describe('EuAiActExportPanel retention', () => {
     expect(text()).not.toContain('Retention floor: 120');
   });
 });
+
+describe('EuAiActExportPanel incomplete answers', () => {
+  it('says how many records are incomplete and what each one lacks', async () => {
+    exportLogs.mockResolvedValue({
+      ok: true, count: 2, mode: 'deployer', retention_months: 6, incomplete_records: 2,
+      records: [
+        { run_id: 'run-a', created_at: 'x', status: 'ok', logging_event_type: ['output_record'],
+          not_examined: ['a line of tool-calls.jsonl is over the API bytes limit of 10'] },
+        { run_id: 'run-b', manifest_error: 'capsule.yaml is not a readable YAML mapping' },
+      ],
+    });
+    render(<EuAiActExportPanel />);
+    fireEvent.click(screen.getByRole('button', { name: 'Export' }));
+    await screen.findByRole('alert');
+    expect(text()).toContain('2 records are incomplete');
+    expect(text()).toContain('a line of tool-calls.jsonl is over the API bytes limit of 10');
+    expect(text()).toContain('capsule.yaml is not a readable YAML mapping');
+  });
+});

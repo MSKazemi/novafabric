@@ -167,10 +167,11 @@ def test_an_unreadable_workspace_binding_is_503_not_a_missing_workspace(
     key = _api_key(tmp_path, workspace="default")
     workspace_store.ensure_default(db_path=tmp_path / "registry.db")
     client = _client(tmp_path, binding=True)
-    assert _get(client, key).status_code == 200
+    headers = {"Authorization": f"Bearer {key}"}  # /v0/version: open to a bound key
+    assert client.get("/v0/version", headers=headers).status_code == 200
     _break(monkeypatch, workspace_store, name)
 
-    _assert_unavailable(_get(client, key))
+    _assert_unavailable(client.get("/v0/version", headers=headers))
 
 
 OFFLINE_LOOKUPS = [

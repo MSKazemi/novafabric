@@ -21,6 +21,7 @@ from novafabric._capsule_fs import (
     read_capsule_file,
     refuse_capsule_links,
 )
+from novafabric._capsule_incomplete import holds_unredacted_streams
 from novafabric._hashutil import sha256_file_prefixed, sha256_prefixed
 from novafabric._safe_path import UnsafePathSegmentError, fsync_dir, require_path_segment
 from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
@@ -350,6 +351,64 @@ def _decoded_texts(data: bytes, name: str) -> list[str]:
     return texts
 
 
+def _is_ed25519_signature(value: str) -> bool:
+    """64 bytes in canonical base64, as the writer of carried DSSE envelopes signs them."""
+    try:
+        raw = base64.b64decode(value, validate=True)
+    except ValueError:
+        return False
+    return len(raw) == 64 and base64.b64encode(raw).decode() == value
+
+
+def _dsse_signatures(document: object) -> list[str]:
+    """``signatures[].sig`` of *document* (JSON objects read as their pairs) when it is a
+    DSSE envelope and nothing more, else nothing.
+    """
+
+    def fields(item: object, *names: str) -> dict[str, object] | None:
+        if not (isinstance(item, list) and all(isinstance(pair, tuple) for pair in item)):
+            return None
+        found = dict(item)
+        # A repeated or an unknown key makes it something else.
+        return found if len(found) == len(item) and set(found) <= set(names) else None
+
+    envelope = fields(document, "payloadType", "payload", "signatures")
+    if envelope is None or not (
+        isinstance(envelope.get("payloadType"), str) and isinstance(envelope.get("payload"), str)
+    ):
+        return []
+    entries = envelope.get("signatures")
+    if not isinstance(entries, list):
+        return []
+    signatures: list[str] = []
+    for entry in entries:
+        signature = (fields(entry, "keyid", "sig") or {}).get("sig")
+        if not (isinstance(signature, str) and _is_ed25519_signature(signature)):
+            return []
+        signatures.append(signature)
+    return signatures
+
+
+def _without_signatures(data: bytes) -> bytes:
+    """*data* as the rules are to read it. A DSSE signature is random base64 that the
+    shape-only key rules match by chance, so one that only they match is replaced by a
+    filler. One that any other rule matches, or that also stands elsewhere in the file,
+    is left to be read.
+    """
+    from novafabric.capture.secrets import signature_filler  # noqa: PLC0415
+
+    try:
+        text = data.decode("utf-8")
+        signatures = _dsse_signatures(json.loads(text, object_pairs_hook=list))
+    except (ValueError, RecursionError):
+        return data  # not UTF-8 JSON: the scan refuses it
+    for signature in set(signatures):
+        mark = signature_filler(signature)
+        if mark is not None and text.count(signature) == signatures.count(signature):
+            text = text.replace(signature, mark)
+    return text.encode("utf-8")
+
+
 def _carry_bytes(path: Path, name: str) -> bytes:
     """The bytes of a derived file, once the capture rule pack finds nothing in them.
 
@@ -364,7 +423,7 @@ def _carry_bytes(path: Path, name: str) -> bytes:
         data = path.read_bytes()
     except OSError as exc:
         raise CarriedFileRefusedError(f"{name} cannot be read, so it is not exported") from exc
-    rules = scan_text_rule_ids("\n".join(_decoded_texts(data, name)))
+    rules = scan_text_rule_ids("\n".join(_decoded_texts(_without_signatures(data), name)))
     if rules:
         raise CarriedFileRefusedError(
             f"{name} has a secret-scan finding ({', '.join(sorted(set(rules)))}); "
@@ -624,6 +683,13 @@ class EvidenceBundleBuilder:
         capsule_dir = capsule_dir or self._capsule_dir
         # First: nothing below may read through a link the capsule holds.
         _refuse_symlinks(capsule_dir, capsule_dir.name)
+        # Before the required files: a killed capture lacks them, and the cause is what helps.
+        from novafabric.compliance.export._seal_guard import (  # noqa: PLC0415
+            CapsuleUnredactedError,
+        )
+
+        if holds_unredacted_streams(capsule_dir):
+            raise CapsuleUnredactedError(capsule_dir)
         missing: list[str] = []
         for name in REQUIRED_CAPSULE_FILES:
             if not (capsule_dir / name).exists():

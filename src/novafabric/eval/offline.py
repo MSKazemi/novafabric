@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from novafabric._capsule_fs import read_required_capsule_text
+from novafabric._capsule_incomplete import is_unfinished_capture, unredacted_capsule_message
 from novafabric._jsonschema_offline import SchemaRefUnresolved, offline_validator
 from novafabric.eval.card import EvalCard, card_digest
 from novafabric.eval.scores import Score, ScoreSource, ScoreValueType
@@ -85,6 +86,8 @@ def _read_jsonl(capsule_dir: Path, rel: str) -> list[dict[str, Any]]:
     :class:`~novafabric._capsule_fs.CapsuleRequiredFileError`: no score is
     emitted over records nobody read (an empty record set scores 1.0).
     """
+    if is_unfinished_capture(capsule_dir):
+        raise CapsuleRecordError(unredacted_capsule_message("nova eval offline"))
     text = read_required_capsule_text(capsule_dir, rel, operation="offline eval")
     if text is None:
         return []

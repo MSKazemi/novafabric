@@ -225,7 +225,9 @@ TOOLS: Final[list[dict[str, Any]]] = [
             "Return allowlisted manifest fields of one capsule (run id, status, times, "
             "call counts, usage totals) and the names of evidence files. Never returns "
             "prompts, responses, tool arguments, the command line, host or paths; "
-            "withheld fields are named. Does not check the seal: use verify_capsule."
+            "withheld fields are named. capture_incomplete or capture_tampered true "
+            "means the record is not to be trusted as complete; tampered true means its "
+            "seal was removed. Does not verify a seal: use verify_capsule."
         ),
         "inputSchema": {
             "type": "object",
@@ -242,8 +244,8 @@ TOOLS: Final[list[dict[str, Any]]] = [
             "Compare what two capsules' manifests claim: the summary fields (same, "
             "different, or on one side only) and the evidence files (only on one side, "
             "or with a different digest). Opens no evidence file and returns no digest "
-            "value, prompt, response or path. Does not check either seal: use "
-            "verify_capsule on each side."
+            "value, prompt, response or path. A side with tampered true had its seal "
+            "removed. Does not check either seal: use verify_capsule on each side."
         ),
         "inputSchema": {
             "type": "object",
@@ -267,8 +269,10 @@ TOOLS: Final[list[dict[str, Any]]] = [
             "endpoint kind, run id, asset reference), plus the manifest's parent, replay "
             "and session links. Free-form blocks, registry locations, and any value not of "
             "its field's expected form (such as a path, URL or sentence) are left out and "
-            "named. The registry lineage store is not read. Does not check the seal: use "
-            "verify_capsule."
+            "named. The registry lineage store is not read. seal_check says how the file "
+            "compares with the signed manifest; no edges are returned for one changed or "
+            "added after sealing, or for a capsule whose seal was removed (tampered "
+            "true). Does not verify the seal: use verify_capsule."
         ),
         "inputSchema": {
             "type": "object",

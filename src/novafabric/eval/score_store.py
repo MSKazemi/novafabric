@@ -72,10 +72,9 @@ def broken_seal_message(capsule_dir: Path) -> str | None:
     The verdict is the one ``nova verify`` would give; the text names the capsule directory
     and the reason code only.
     """
-    from novafabric.trust.novaseal.capsule_verify import capsule_seal_verdict  # noqa: PLC0415
-    from novafabric.trust.novaseal.config import load_signing_profile  # noqa: PLC0415
+    from novafabric.compliance.export._seal_guard import seal_verdict  # noqa: PLC0415
 
-    verdict = capsule_seal_verdict(capsule_dir, profile_loader=load_signing_profile)
+    verdict = seal_verdict(Path(capsule_dir))
     if verdict.coverage != "invalid":
         return None
     name = Path(capsule_dir).resolve().name
@@ -330,13 +329,14 @@ def score_target(capsule_dir: str | Path, data_dir: Path | None = None) -> Score
     """
     capsule_dir = Path(capsule_dir)
     store = score_store(data_dir)
-    if not is_sealed(capsule_dir):
-        return ScoreTarget(capsule_dir / SCORES_FILENAME, store, None)
+    # Asked before is_sealed: a removed seal is broken too, and leaves no .seal/.
     broken = broken_seal_message(capsule_dir)
     if broken is not None:
         raise ScoreSealBrokenError(
             f"{broken}; nothing was written. Run `nova verify` on the capsule to list the problem."
         )
+    if not is_sealed(capsule_dir):
+        return ScoreTarget(capsule_dir / SCORES_FILENAME, store, None)
     key = _key_for(capsule_dir, SEALED_ENVELOPE)
     if key is None:
         raise ScoreStoreError(

@@ -194,6 +194,15 @@ def whole_run_detail(
     )
 
 
+def rocrate_too_large_detail(limit: int, found: int) -> str:
+    """What a 413 says when the files an RO-Crate would pack are over the byte limit."""
+    return (
+        f"Not done: the top-level and seal files an RO-Crate of this run would pack are "
+        f"{found:,} bytes, above the API limit of {limit:,} bytes (nova serve --max-diff-bytes, or "
+        f"{ENV_MAX_DIFF_BYTES}). The `nova` command line has no such limit."
+    )
+
+
 def whole_file_detail(measure: str, limit: int, name: str) -> str:
     """What is said of one capsule file that is over a read limit."""
     option, env = {
@@ -201,9 +210,10 @@ def whole_file_detail(measure: str, limit: int, name: str) -> str:
         "values": ("--max-diff-values", ENV_MAX_DIFF_VALUES),
         "depth": ("--max-diff-depth", ENV_MAX_DIFF_DEPTH),
         "records": ("--max-diff-calls", ENV_MAX_DIFF_CALLS),
+        "manifest_bytes": ("--max-diff-manifest-bytes", ENV_MAX_DIFF_MANIFEST_BYTES),
     }[measure]
     return (
-        f"{name} is over the API {measure} limit of {limit:,} "
+        f"{name} is over the API {measure.replace('_', ' ')} limit of {limit:,} "
         f"(nova serve {option}, or {env}). The `nova` command line has no such limit."
     )
 

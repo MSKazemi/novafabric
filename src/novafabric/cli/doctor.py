@@ -120,6 +120,38 @@ def doctor_cmd(
             ),
         ),
     ] = False,
+    recover: Annotated[
+        bool,
+        typer.Option(
+            "--recover",
+            help=(
+                "Redact the streams of a capture that was killed before it finished. "
+                "A run that is still alive is never touched; a raw file is replaced only "
+                "by a redacted one already written to disk, and any failure keeps the raw "
+                "file and is reported. Exits 1 if any capsule could not be recovered."
+            ),
+        ),
+    ] = False,
+    capsules: Annotated[
+        Optional[Path],
+        typer.Option(
+            "--capsules",
+            help="Capsule store for --recover (default: the configured capsule directory).",
+            show_default=False,
+            file_okay=False,
+        ),
+    ] = None,
+    legacy: Annotated[
+        bool,
+        typer.Option(
+            "--legacy",
+            help=(
+                "With --recover: also recover a capsule whose run cannot be proved dead "
+                "(no lock file, as an older nova left it; or a workload that ran in a "
+                "container, pod or batch job). Only when you know nothing is still writing."
+            ),
+        ),
+    ] = False,
     advisory_snapshot: Annotated[
         Optional[Path],
         typer.Option(
@@ -212,7 +244,10 @@ def doctor_cmd(
     # state location is exactly what a plain `nova doctor` should surface.
     _print_other_state_root_report()
     if not any(
-        (check_storage, check_scheduler, check_extras, check_tokens, check_server, check_cves)
+        (
+            check_storage, check_scheduler, check_extras, check_tokens, check_server,
+            check_cves, recover,
+        )
     ):
         console.print(
             "[yellow]Hint:[/yellow] pass [bold]--check-extras[/bold] to see which "
@@ -227,7 +262,8 @@ def doctor_cmd(
         return
 
     failed = False
-
+    if recover and not _print_recovery(capsules, legacy=legacy):
+        failed = True
     if check_server and not _print_server_preflight(server_config):
         failed = True
 
@@ -271,6 +307,34 @@ def doctor_cmd(
     if failed:
         _print_troubleshooting_pointer()
         raise typer.Exit(1)
+
+
+def _print_recovery(capsules: Optional[Path], *, legacy: bool) -> bool:
+    """Run ``--recover``; False if any capsule could not be recovered."""
+    from novafabric._paths import default_capsule_dir
+    from novafabric.capture.recover import recover_capsules
+
+    store = capsules if capsules is not None else default_capsule_dir()
+    outcomes = recover_capsules(store, legacy=legacy)
+    if not outcomes:
+        console.print("recover: no unfinished capsule needs recovery.", style="green", markup=False)
+        return True
+    ok = True
+    for outcome in outcomes:
+        detail = f": {outcome.detail}" if outcome.detail else ""
+        if outcome.status == "failed":
+            ok = False
+            console.print(
+                f"recover failed {outcome.run_id}{detail} (the raw files were kept)",
+                style="red", markup=False,
+            )
+        elif outcome.status == "recovered":
+            console.print(f"recovered {outcome.run_id}{detail}", style="green", markup=False)
+        else:
+            console.print(
+                f"{outcome.status} {outcome.run_id}{detail}", style="yellow", markup=False
+            )
+    return ok
 
 
 def _print_troubleshooting_pointer(*sections: str) -> None:

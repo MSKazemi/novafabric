@@ -5,6 +5,7 @@ The tests count the bytes read from the file, not time or memory.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from collections.abc import Iterator
@@ -13,10 +14,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from _sealed_capsule import seal_home, sealed_capsule
 
 pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 
+from novafabric.compliance.export._seal_guard import files_outside_seal  # noqa: E402
 from novafabric.serve.app import _evidence_facts, create_app  # noqa: E402
 from novafabric.serve.diff_limits import DEFAULT_MAX_DIFF_BYTES  # noqa: E402
 
@@ -24,6 +27,7 @@ TOKEN = "bounded-read-token-0123456789abcdefABCDEF"
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 PROOF = "redaction-proof.json"
 CALLS = "model-calls.jsonl"
+OTHER = "replay_result.yaml"
 LIMIT = 10_000
 
 
@@ -60,7 +64,7 @@ def bytes_read(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, int]]:
     def counting(fd: int, *args: Any, **kwargs: Any) -> Any:
         name = os.path.basename(os.readlink(f"/proc/self/fd/{fd}"))
         handle = fdopen(fd, *args, **kwargs)
-        return _Counted(handle, name, read) if name in (PROOF, CALLS) else handle
+        return _Counted(handle, name, read) if name in (PROOF, CALLS, OTHER) else handle
 
     if not os.path.isdir("/proc/self/fd"):
         pytest.skip("needs /proc to name the file being read")
@@ -181,3 +185,103 @@ def test_topology_seed_leaves_out_the_calls_of_an_oversize_run_unread(
     assert body["edges_added"] == 0
     assert any("run-a" in e and "--max-diff-bytes" in e for e in body["errors"]), body
     assert bytes_read.get(CALLS, 0) == 0
+
+
+#: The other routes that load the proof, one request each.
+PROOF_LOADERS = [
+    ("GET", "/api/runs/run-a/redaction-xray", None),
+    ("GET", "/api/runs/run-a/trust-radar", None),
+    ("POST", "/api/runs/run-a/validate", {}),
+    ("GET", "/api/assure/run-a", None),
+    ("POST", "/api/evidence/run-a", {"confirmed": True}),
+    ("POST", "/api/compliance/export/rocrate", {"run_id": "run-a"}),
+]
+
+
+@pytest.mark.parametrize(("method", "route", "body"), PROOF_LOADERS)
+def test_every_route_that_loads_the_proof_holds_it_to_the_byte_limit(
+    tmp_path: Path, bytes_read: dict[str, int], method: str, route: str, body: Any
+) -> None:
+    _run(tmp_path, proof_pad=100_000)
+    with _client(tmp_path, loopback_bind=True, max_diff_bytes=LIMIT) as client:
+        bytes_read.clear()  # the startup work is not the request
+        response = client.request(method, route, json=body, headers=AUTH)
+    assert response.status_code == 413, response.text
+    assert "--max-diff-bytes" in response.json()["detail"]
+    assert PROOF in response.json()["detail"]
+    assert bytes_read.get(PROOF, 0) == 0
+
+
+@pytest.mark.parametrize(("method", "route", "body"), PROOF_LOADERS)
+def test_a_local_server_with_no_limit_set_still_loads_a_large_proof(
+    tmp_path: Path, method: str, route: str, body: Any
+) -> None:
+    _run(tmp_path, proof_pad=100_000)
+    with _client(tmp_path, loopback_bind=True) as client:
+        response = client.request(method, route, json=body, headers=AUTH)
+    assert response.status_code != 413, response.text
+
+
+def test_rocrate_holds_every_file_it_packs_to_the_byte_limit(
+    tmp_path: Path, bytes_read: dict[str, int]
+) -> None:
+    cdir = _run(tmp_path)
+    (cdir / OTHER).write_text("note: " + "x" * 100_000 + "\n", encoding="utf-8")
+    with _client(tmp_path, loopback_bind=True, max_diff_bytes=LIMIT) as client:
+        bytes_read.clear()
+        response = client.post(
+            "/api/compliance/export/rocrate", json={"run_id": "run-a"}, headers=AUTH
+        )
+    assert response.status_code == 413, response.text
+    assert "--max-diff-bytes" in response.json()["detail"]
+    assert "RO-Crate" in response.json()["detail"]
+    assert bytes_read.get(OTHER, 0) == 0
+
+
+def test_forensics_timeline_refuses_an_oversize_call_file_unread(
+    tmp_path: Path, bytes_read: dict[str, int]
+) -> None:
+    _run(tmp_path, call_pad=100_000)
+    with _client(tmp_path, loopback_bind=True, max_diff_bytes=LIMIT) as client:
+        bytes_read.clear()
+        response = client.get("/api/runs/run-a/forensics-timeline", headers=AUTH)
+    assert response.status_code == 413, response.text
+    assert "--max-diff-bytes" in response.json()["detail"]
+    assert bytes_read.get(CALLS, 0) == 0
+
+
+def test_forensics_timeline_on_a_local_server_reads_a_large_call_file(tmp_path: Path) -> None:
+    _run(tmp_path, call_pad=100_000)
+    with _client(tmp_path, loopback_bind=True) as client:
+        response = client.get("/api/runs/run-a/forensics-timeline", headers=AUTH)
+    assert response.status_code == 200, response.text
+
+
+def test_a_file_the_seal_does_not_cover_is_hashed_in_pieces(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seal_home(tmp_path / "home", monkeypatch)
+    capsule = sealed_capsule(tmp_path / "capsule")
+    added = b"y" * (3 * (1 << 20))
+    (capsule / "outputs" / "added.bin").write_bytes(added)
+    largest = {"read": 0}
+    fdopen = os.fdopen
+
+    def counting(fd: int, *args: Any, **kwargs: Any) -> Any:
+        handle = fdopen(fd, *args, **kwargs)
+        if os.path.basename(os.readlink(f"/proc/self/fd/{fd}")) != "added.bin":
+            return handle
+        read = handle.read
+
+        def counted(*size: int) -> bytes:
+            data = read(*size)
+            largest["read"] = max(largest["read"], len(data))
+            return data
+
+        handle.read = counted
+        return handle
+
+    monkeypatch.setattr(os, "fdopen", counting)
+    listed = {f.path: f.sha256 for f in files_outside_seal(capsule)}
+    assert listed["outputs/added.bin"] == "sha256:" + hashlib.sha256(added).hexdigest()
+    assert 0 < largest["read"] <= 1 << 20

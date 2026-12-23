@@ -39,6 +39,12 @@ Honesty rules (ADR-0021 §4, ADR-0009):
   under the event's ``otlp.unmapped`` key and enumerated in the result;
   other-namespace span attributes are dropped but their keys are enumerated, and
   so are content keys on a tool or agent span, which no record carries.
+- A NeMo Guardrails rail span or an OpenInference ``GUARDRAIL`` span that
+  blocked, failed, or does not say it passed becomes a ``GuardrailEvaluated``
+  record in ``guardrail_events.jsonl`` (name, a rail's type and outcome only),
+  and the run is ``partial`` (``guardrail_blocked``,
+  ``guardrail_outcome_unknown``). Checks that report a pass, and action spans,
+  are only counted.
 - ``success`` is never recorded for a failed or unknown outcome. A call whose span
   failed is ``error``; one whose span has no usable end time or an unrecognised
   status is ``partial`` (model) or ``error`` (tool, whose schema has no
@@ -85,6 +91,7 @@ One request is one capsule, unless the server sets :data:`ENV_SPLIT_TRACES`
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import re
@@ -121,6 +128,11 @@ from novafabric.otel.genai_emitter import (
     OUTCOME_ATTR,
     SEVERITY_NUMBER_ATTR,
     SEVERITY_TEXT_ATTR,
+)
+from novafabric.otel.openinference import (
+    AGENT_TOOLKIT_KIND_KEY,
+    SPAN_KIND_KEY,
+    is_workflow_function,
 )
 from novafabric.otel.openinference import translate_attributes as translate_openinference
 
@@ -237,8 +249,26 @@ _KNOWN_KEYS = _MODEL_KEYS | _CONTENT_KEYS | _TOOL_KEYS | _AGENT_KEYS | _MARKER_K
 
 _MODEL_OPERATIONS = frozenset({"chat", "text_completion", "generate_content", "embeddings"})
 _AGENT_OPERATIONS = frozenset({"invoke_agent", "create_agent"})
-#: A guardrail check is not a model call: the span is counted, not recorded.
+#: A guardrail check is not a model call. One that passed is only counted.
 GUARDRAIL_OPERATION = "guardrail"
+
+#: NeMo Guardrails 0.25.0 rail span (``nemoguardrails/tracing/constants.py``).
+#: ``rail.stop`` is true on a rail that blocked. The IORails engine writes it only
+#: then (``guardrails/telemetry.py:mark_rail_stop``); LLMRails writes a boolean on
+#: every rail (``tracing/spans.py``). So absent or false means "did not block".
+_RAIL_SPAN_NAME = "guardrails.rail"
+_RAIL_STOP_KEY = "rail.stop"
+_RAIL_NAME_KEY = "rail.name"
+_RAIL_TYPE_KEY = "rail.type"
+
+#: Where a producer puts its verdict on an OpenInference ``GUARDRAIL`` span; the
+#: conventions name none. NeMo Agent Toolkit 1.10.0 writes ``status`` in the
+#: ``nat.metadata`` JSON: ``ok``, ``blocked`` or the class name of what the rail
+#: raised (``nat/middleware/telemetry.py:trace_middleware``). NeMo Relay 0.11.3
+#: and 1.0.1 write two booleans under each of their ``end`` payloads.
+_TOOLKIT_METADATA_KEY = "nat.metadata"
+_RELAY_ALLOWED_KEYS = ("nemo_relay.end.output.allowed", "nemo_relay.end.data.allowed")
+_RELAY_REJECTED_KEYS = ("nemo_relay.end.output.rejected", "nemo_relay.end.data.rejected")
 
 # ── outcome ──────────────────────────────────────────────────────────────────
 
@@ -527,6 +557,8 @@ class GenAIIngestResult:
 
     model_calls: list[dict[str, Any]] = field(default_factory=list)
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
+    #: rails that blocked or whose verdict is unknown (name, type, outcome, time).
+    guardrail_events: list[dict[str, Any]] = field(default_factory=list)
     #: manifest metadata from the first ``invoke_agent``/``create_agent`` span.
     agent: dict[str, Any] | None = None
     #: total spans in the payload, GenAI or not.
@@ -556,8 +588,100 @@ class GenAIIngestResult:
 
     @property
     def genai_spans(self) -> int:
-        """GenAI spans that were actually consumed (events + agent metadata)."""
-        return len(self.model_calls) + len(self.tool_calls) + self.agent_span_count
+        """Spans that were actually consumed (call and guardrail records + agent metadata).
+
+        A request a rail blocked without any model call is still evidence, so its
+        guardrail record makes the export worth a capsule.
+        """
+        return (
+            len(self.model_calls)
+            + len(self.tool_calls)
+            + self.agent_span_count
+            + len(self.guardrail_events)
+        )
+
+
+def _toolkit_status(attrs: dict[str, Any]) -> Any:
+    """The toolkit's ``status`` of a guardrail step, ``None`` when unreadable."""
+    raw = attrs.get(_TOOLKIT_METADATA_KEY)
+    if not isinstance(raw, str):
+        return None
+    try:
+        return json.loads(raw)["status"]
+    except (ValueError, TypeError, KeyError, RecursionError):
+        return None
+
+
+def _openinference_guardrail_outcome(
+    span: dict[str, Any], attrs: dict[str, Any]
+) -> str | None:
+    """``blocked`` or ``error`` for a ``GUARDRAIL`` span that does not show a pass.
+
+    A span status of OK is not a verdict: the toolkit leaves it OK on a step that
+    blocked or raised. So only a pass that a known producer reports is a pass.
+    """
+    kind = attrs.get(SPAN_KIND_KEY)
+    if not isinstance(kind, str) or kind.strip().upper() != "GUARDRAIL":
+        return None
+    if attrs.get(AGENT_TOOLKIT_KIND_KEY) == "GUARDRAIL":
+        status = _toolkit_status(attrs)
+        blocked, passed = status == "blocked", status == "ok"
+    else:
+        blocked = any(attrs.get(k) is True for k in _RELAY_REJECTED_KEYS) or any(
+            attrs.get(k) is False for k in _RELAY_ALLOWED_KEYS
+        )
+        passed = (
+            attrs.get(_RELAY_ALLOWED_KEYS[0]) is True
+            and attrs.get(_RELAY_REJECTED_KEYS[0]) is False
+        )
+    if blocked:
+        return "blocked"
+    return None if passed and not span["error"] and not span["unknown"] else "error"
+
+
+def _guardrail_outcome(span: dict[str, Any], attrs: dict[str, Any]) -> str | None:
+    """``blocked`` or ``error`` for a check that did not show the request passed.
+
+    ``None`` for one that passed and for a span that is no check. For a
+    Guardrails rail, a ``rail.stop`` that is not a boolean, or a span that failed
+    or does not say how it ended, is ``error``.
+    """
+    if span["name"] != _RAIL_SPAN_NAME and _RAIL_STOP_KEY not in attrs:
+        return _openinference_guardrail_outcome(span, attrs)
+    stop = attrs.get(_RAIL_STOP_KEY, False)
+    if stop is True:
+        return "blocked"
+    if stop is not False or span["error"] or span["unknown"]:
+        return "error"
+    return None
+
+
+def _guardrail_record(
+    span: dict[str, Any], attrs: dict[str, Any], outcome: str
+) -> dict[str, Any]:
+    """The guardrail record of a check's span, without the capsule's own ids.
+
+    Only the check's name and a rail's type are copied: its decisions, reason
+    and input can hold request text. The schema has no "unknown" outcome, so
+    ``error`` also stands for a check nobody reported on. Such a record says so
+    in ``details``, so that it does not read as a check that failed: the check
+    may have passed.
+    """
+    name = attrs.get(_RAIL_NAME_KEY)
+    category = attrs.get(_RAIL_TYPE_KEY)
+    status = None
+    if attrs.get(AGENT_TOOLKIT_KIND_KEY) == "GUARDRAIL":
+        status = _toolkit_status(attrs)
+    # The toolkit writes the class name of what a rail raised as its status.
+    raised = isinstance(status, str) and status not in ("", "ok", "blocked")
+    unreported = outcome == "error" and not span["error"] and not raised
+    return {
+        "timestamp_utc": _iso(span["start_unix_nano"]),
+        "guardrail_name": bound_name(name if isinstance(name, str) and name else span["name"]),
+        "category": bound_name(category) if isinstance(category, str) else None,
+        "outcome": outcome,
+        "details": {"reason": "no_verdict_reported"} if unreported else None,
+    }
 
 
 def _requested_tool_calls(
@@ -604,6 +728,11 @@ class _TraceCheck:
         if span["error"]:
             self.reasons.add("span_error")
         self.reasons.update(span["unknown"])
+        outcome = _guardrail_outcome(span, attrs)
+        if outcome == "blocked":
+            self.reasons.add("guardrail_blocked")
+        elif outcome == "error":
+            self.reasons.add("guardrail_outcome_unknown")
         trace_id, span_id = span["trace_id"], span["span_id"]
         if trace_id:
             self.traces.add(trace_id)
@@ -832,6 +961,38 @@ def _classify(attrs: dict[str, Any]) -> str:
     return "unclassified"
 
 
+def _framework_tool_spans(spans: list[dict[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
+    """NeMo Agent Toolkit ``TOOL`` spans by ``(trace_id, span_id)``."""
+    return {
+        (s["trace_id"], s["span_id"]): s
+        for s in spans
+        if s["span_id"] and s["attributes"].get(AGENT_TOOLKIT_KIND_KEY) == "TOOL"
+    }
+
+
+def _repeats_framework_tool_call(
+    span: dict[str, Any], tools: dict[tuple[str, str], dict[str, Any]]
+) -> bool:
+    """True when *span* is the function a framework's tool span already reports.
+
+    A framework plugin opens a ``TOOL`` span around the toolkit function it
+    calls, and the function's own span nests under it: one call, two spans. A
+    function span that failed or has an unknown outcome while the tool span
+    reads as a success is kept, so the failure stays on a record.
+    """
+    attrs = span["attributes"]
+    if attrs.get(AGENT_TOOLKIT_KIND_KEY) != "FUNCTION":
+        return False
+    parent = tools.get((span["trace_id"], span["parent_span_id"] or ""))
+    if parent is None:
+        return False
+    name = attrs.get("nat.function.name")
+    if not name or name != parent["attributes"].get("nat.subspan.name"):
+        return False
+    failed = bool(span["error"] or span["unknown"])
+    return not failed or bool(parent["error"] or parent["unknown"])
+
+
 def _as_count(value: Any) -> int | None:
     """A token count: a non-negative integer, or its digits. ``None`` otherwise."""
     if isinstance(value, str) and value.isascii() and value.isdigit() and len(value) <= 18:
@@ -932,6 +1093,7 @@ def _map_spans(
         content_digest_unavailable=digester.unavailable,
     )
     check = _TraceCheck()
+    framework_tools = _framework_tool_spans(spans)
     for span in spans:
         result.spans_seen += 1
         attrs = span["attributes"]
@@ -943,7 +1105,17 @@ def _map_spans(
         attrs = translate_openinference(attrs)
         attrs = _fill_provider(attrs)
         check.span(span, attrs)
-        if not any(k.startswith("gen_ai.") for k in attrs):
+        genai = any(k.startswith("gen_ai.") for k in attrs)
+        outcome = _guardrail_outcome(span, attrs)
+        if outcome is not None:
+            result.guardrail_events.append(_guardrail_record(span, attrs, outcome))
+            # Recorded here, unless the span is also a model or tool call.
+            if not genai or _classify(attrs) == "unclassified":
+                copied = {_RAIL_STOP_KEY, _RAIL_NAME_KEY, _RAIL_TYPE_KEY}
+                for key in span["attributes"].keys() - copied:
+                    _note(result.dropped_keys, key)
+                continue
+        if not genai or _repeats_framework_tool_call(span, framework_tools):
             result.skipped_spans += 1
             continue
 
@@ -959,7 +1131,7 @@ def _map_spans(
 
         if kind == "agent":
             result.agent_span_count += 1
-            if result.agent is None:
+            if result.agent is None and not is_workflow_function(attrs):
                 agent_name = attrs.get("gen_ai.agent.name")
                 result.agent = {
                     "agent_name": bound_name(str(agent_name) if agent_name else span["name"]),
@@ -1161,6 +1333,7 @@ def write_ingest_capsule_finalized(
     from novafabric.capture._ulid import new_span_id, new_ulid
     from novafabric.capture.capsule import CapsuleWriter
     from novafabric.capture.env import capture_environment, host_info
+    from novafabric.capture.events import GuardrailEvent
     from novafabric.capture.finalize import finalize_in_process_capsule
     from novafabric.capture.orchestrator import _now
     from novafabric.capture.replay import minimal_replay_policy
@@ -1183,6 +1356,21 @@ def write_ingest_capsule_finalized(
         writer.append_model_call({"model_call_id": new_ulid(), **record})
     for record in result.tool_calls:
         writer.append_tool_call({"tool_call_id": new_ulid(), **record})
+    for record in result.guardrail_events:
+        rail = GuardrailEvent(
+            run_id=run_id,
+            capsule_id=run_id,
+            # Like created_at: the ingest time when the span carries none.
+            **{**record, "timestamp_utc": record["timestamp_utc"] or now},
+        )
+        writer.append_jsonl(
+            "guardrail_events.jsonl",
+            {
+                "event_type": "GuardrailEvaluated",
+                **rail.model_dump(),
+                "novafabric.mapping_version": MAPPING_VERSION,
+            },
+        )
 
     reasons = list(result.status_reasons)
     if not reasons and any(e.get("status", "success") != "success" for e in events):

@@ -263,7 +263,9 @@ def test_a_guardrail_span_is_not_recorded_as_a_model_call() -> None:
     )
     result = ingest_otlp_json(export(agent(), guard))
     assert result.model_calls == []
-    assert result.unclassified_spans == 1
+    # It reports no verdict, so it is recorded as one whose outcome is unknown.
+    assert [e["outcome"] for e in result.guardrail_events] == ["error"]
+    assert result.status_reasons == ["guardrail_outcome_unknown"]
 
 
 @pytest.mark.parametrize(

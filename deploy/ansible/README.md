@@ -17,7 +17,7 @@ deploys Slurm prolog/epilog scripts and is unchanged.
 | Service account | System user and group `novafabric`, shell `/usr/sbin/nologin`, home = the data dir |
 | Package | `novafabric[server]==<novafabric_version>` from PyPI (or your mirror) into `/opt/novafabric/venv`, owned by root. There is no default version: you pin it |
 | Config | `/etc/novafabric/server.yaml` (0640 root:novafabric, no secrets), `novafabric.env` (0644, paths), `secrets.env` (0600 root:root, DSN and tokens from your vault) |
-| Upgrade | When `novafabric_version` differs from the installed release: a backup set with the installed release (`novafabric_backup_before_upgrade`, on by default), then the service is stopped, then pip replaces the release |
+| Upgrade | When `novafabric_version` differs from the installed release: a backup set with the installed release (`novafabric_backup_before_upgrade`, on by default), then the service is stopped, then pip replaces the release. With no readable installed release but data an earlier one migrated (after `uninstall.yml`, or a failed pip run), the set is taken with the new release, before the migrations |
 | Migrations | On every run, before the server is (re)started: `nova db upgrade --backend <backend>` (MetadataStore), then `nova db upgrade --track registry --backend <backend>` (the registry the server opens). At head they change nothing |
 | Secrets | Only in `secrets.env`. The service, the backup unit and every `nova` command that needs a secret (migrations, restore, the pre-upgrade backup) read it through systemd: those commands run as transient units (`systemd-run --wait --pipe`) as the service user, under the service's sandbox. No secret is in an Ansible task's arguments or environment |
 | Service | `novafabric.service`: `NoNewPrivileges`, `ProtectSystem=strict`, `ReadWritePaths=` the data dir only, `ProtectHome`, `PrivateTmp`, `PrivateDevices`, an empty capability set, `@system-service` syscall filter, `Restart=on-failure` |
@@ -109,6 +109,14 @@ If the migration fails, the play stops and the service stays stopped. Fix the ca
 re-run: the migration runs again on every run, so the new release never starts on the
 old schema. See also the [upgrade guide](../../docs/ops/upgrade-guide.md).
 
+If there is no installed release to back up with (you ran `uninstall.yml`, which keeps the
+data, or a pip run failed), the role reads which release last migrated the data
+(`.ansible-migrated`). If it differs from `novafabric_version`, the role installs the new
+release and takes the backup set with it, before any migration. A failed backup stops the
+play with the schema unchanged; re-running tries again. The same happens when a migration
+failed and you run `site.yml` again: that later set may hold a partly migrated database, so
+roll back to the first set taken for the upgrade.
+
 ### Rollback
 
 There is no in-place downgrade. Installing an older `novafabric_version` alone does not
@@ -116,7 +124,7 @@ work: the older release refuses to start on the schema the newer one migrated
 (`E-SKEW-AHEAD`), and no schema downgrade is supported. To roll back:
 
 1. run `restore.yml` with the pre-upgrade set (`novafabric_restore_force=true`); it is
-   the newest `nova-backup-*` set in `/var/backups/novafabric/` from before the upgrade;
+   the first `nova-backup-*` set taken for that upgrade, in `/var/backups/novafabric/`;
 2. then set `novafabric_version` back to the older release and run `site.yml`.
 
 Both steps are needed, in that order; any data written after the upgrade is lost.
@@ -272,7 +280,8 @@ To rebuild a lost host: run `site.yml` on the new host with the same inventory, 
 ansible-playbook -i inventory.yml uninstall.yml
 ```
 
-Stops and removes the service and backup units, the virtualenv and the role's nginx site. The data directory,
+Stops and removes the service and backup units, the virtualenv and the role's nginx site. A later `site.yml`
+with another release backs the kept data up before migrating it ([Upgrade](#upgrade)). The data directory,
 the backup directory and the user are always kept; `/etc/novafabric` too, unless
 `-e novafabric_uninstall_remove_config=true`. Delete the data by hand, and only once you
 hold a verified backup elsewhere.

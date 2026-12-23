@@ -88,7 +88,6 @@ from novafabric.serve.allowed_hosts import (
 from novafabric.serve.anonymous import OpenAPIGuard, may_read, may_see_paths
 from novafabric.serve.auth import (
     extract_bearer,
-    is_localhost_host,
     oidc_configured,
     token_fingerprint,
     token_matches,
@@ -114,12 +113,14 @@ from novafabric.serve.capsule_loader import (
     mark_capture_incomplete,
     mark_sealed,
 )
+from novafabric.serve.dev_cors import dev_cors_origins
 from novafabric.serve.diff_limits import (
     DIFF_RETRY_AFTER_S,
     busy_detail,
     concurrency_bound,
     is_shared_server,
     read_bounds,
+    rocrate_too_large_detail,
     too_large_detail,
     whole_file_detail,
     whole_run_detail,
@@ -161,6 +162,10 @@ from novafabric.serve.pagination import (
     page_items,
 )
 from novafabric.serve.refusal_text import delete_refusal, score_refusal
+from novafabric.serve.response_headers import (
+    SECURITY_HEADERS as SECURITY_HEADERS,  # re-exported: the tests read it here
+)
+from novafabric.serve.response_headers import SecurityHeadersMiddleware
 from novafabric.serve.routers.admin_keys import build_admin_keys_router
 from novafabric.serve.routers.alerts import build_alerts_router
 from novafabric.serve.routers.analytics import build_analytics_router
@@ -207,11 +212,13 @@ from novafabric.serve.stream_auth import (
     TooManyStreamsError,
     recheck_seconds,
 )
+from novafabric.serve.topology import TDP_SUBPROTOCOL
 from novafabric.serve.unsent import UnsentReportsMiddleware, unsent_reports_dependency
 from novafabric.serve.validation_errors import install_bounded_validation_errors
 
 if TYPE_CHECKING:
     from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
+    from novafabric.diff._engine import ReadLimits
     from novafabric.serve.evidence_verify import BundleVerdictCache
     from novafabric.trust.novaseal.sigstore_signer import SigstoreVerificationResult
 
@@ -227,25 +234,6 @@ _RUN_AGGREGATE_REPORTS: frozenset[str] = frozenset(
 # crafted id can never escape the evidence directory via traversal or encoded
 # separators, independent of FastAPI's own path-param decoding.
 _BUNDLE_ID_RE = re.compile(r"^[A-Za-z0-9_-]+\Z")
-
-
-#: Browser security headers on every ``nova serve`` response (review frontend-dashboard-01,
-#: defence in depth). No plugins, no ``<base>`` hijack, no framing (click-jacking), no
-#: MIME sniffing, and no Referer: a link ticket is in the URL until the page removes it
-#: (and someone may still type a ``?token=`` link), and a Referer would hand it to any
-#: site the dashboard links to. The ``Content-Security-Policy``
-#: here is the base policy; every response gets a stricter one with a ``script-src``
-#: from :mod:`novafabric.serve.csp`: per-build hashes of the dashboard's inline
-#: scripts (issue #278), or no script at all on ``/api/docs``.
-SECURITY_HEADERS: dict[str, str] = {
-    "Content-Security-Policy": _csp.BASE_POLICY,
-    "X-Content-Type-Options": "nosniff",
-    "X-Frame-Options": "DENY",
-    "Referrer-Policy": "no-referrer",
-}
-
-#: One year, this host name only (no ``includeSubDomains``).
-HSTS_VALUE = "max-age=31536000"
 
 
 #: Body of the 401 a request gets when ``?token=`` was its only credential.
@@ -1425,17 +1413,16 @@ def create_app(
     app.state.browser_sessions = sessions
     app.add_middleware(SessionCookieMiddleware, sessions=sessions)
 
-    # CORS: only same-origin and localhost dev servers (Astro at :4321 by default)
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=[
-            "http://localhost:4321", "http://127.0.0.1:4321",
-            "http://localhost:4322", "http://127.0.0.1:4322",
-        ],
-        allow_methods=["GET", "POST", "DELETE"],
-        allow_headers=["*"],
-        allow_credentials=False,
-    )
+    # CORS: none by default, since the dashboard is served from this origin. A development
+    # dashboard on another loopback port is opted in (novafabric.serve.dev_cors).
+    if dev_origins := dev_cors_origins():
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(dev_origins),
+            allow_methods=["GET", "POST", "DELETE"],
+            allow_headers=["*"],
+            allow_credentials=False,
+        )
 
     # A required capsule file (capsule.yaml, a primary stream) that is present
     # but unusable (a link, FIFO, directory) fails the request: 422, never an
@@ -1504,25 +1491,6 @@ def create_app(
         csp_static_dir if csp_static_dir is not None else static_dir
     )
     dashboard_csp = _csp.build_content_security_policy(_csp_hashes)
-
-    @app.middleware("http")
-    async def security_headers(request: Request, call_next):  # type: ignore[no-untyped-def]
-        # Registered after the host guard, so it wraps that guard's 403s too; a
-        # route that sets one of these headers itself keeps its own value.
-        response = await call_next(request)
-        response.headers.setdefault("Content-Security-Policy", dashboard_csp)
-        for name, value in SECURITY_HEADERS.items():
-            response.headers.setdefault(name, value)
-        # An HTML page names the hashed files of one build. Without this the static mount
-        # sends only validators, and a browser may keep an old page after an upgrade and
-        # ask for files the new release no longer holds. The hashed files are not touched.
-        if response.headers.get("content-type", "").startswith("text/html"):
-            response.headers.setdefault("Cache-Control", "no-cache")
-        # Over TLS (here or at a trusted proxy) only. Never for a loopback name: a
-        # browser applies it to the name on every port, plain HTTP services included.
-        if request.url.scheme == "https" and not is_localhost_host(request.headers.get("host")):
-            response.headers.setdefault("Strict-Transport-Security", HSTS_VALUE)
-        return response
 
     @app.middleware("http")
     async def request_bounds(request: Request, call_next):  # type: ignore[no-untyped-def]
@@ -1610,10 +1578,37 @@ def create_app(
                 run_reads, _proof_document, cdir, bounds
             )
         except ComparisonTooLargeError as exc:
-            if exc.measure == "depth":  # as a proof too deep to parse is answered
-                raise HTTPException(status_code=422, detail=_UNUSABLE_PROOF_DETAIL) from exc
-            over = whole_file_detail(exc.measure, exc.limit, "redaction-proof.json")
-            raise HTTPException(status_code=413, detail=f"Not done: {over}") from exc
+            raise _proof_refused(exc.measure, exc.limit) from exc
+
+    def _proof_refused(measure: str, limit: int) -> HTTPException:
+        if measure == "depth":  # as a proof too deep to parse is answered
+            return HTTPException(status_code=422, detail=_UNUSABLE_PROOF_DETAIL)
+        over = whole_file_detail(measure, limit, "redaction-proof.json")
+        return HTTPException(status_code=413, detail=f"Not done: {over}")
+
+    async def _hold_proof_to_limits(cdir: Path, request: Request) -> None:
+        """Refuse an over-limit redaction proof before a route that parses it (ADR-0339).
+
+        A missing, linked or unreadable proof is left to the route to report.
+        """
+        bounds = read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
+        if bounds is None:
+            return
+        from novafabric.diff._engine import (  # noqa: PLC0415
+            ComparisonTooLargeError,
+            ReadLimits,
+        )
+        from novafabric.serve.run_detail_read import read_bounded_file  # noqa: PLC0415
+
+        def check() -> None:  # returns nothing, so the bytes are not held
+            read_bounded_file(cdir, "redaction-proof.json", ReadLimits(*bounds))
+
+        try:
+            await asyncio.get_running_loop().run_in_executor(run_reads, check)
+        except ComparisonTooLargeError as exc:
+            raise _proof_refused(exc.measure, exc.limit) from exc
+        except (OSError, CapsuleEntryError):
+            return
 
     def _lineage_scan(request: Request) -> LineageScan:
         """A scan of the runs' lineage files, limited as the run reads are (ADR-0339)."""
@@ -1867,6 +1862,10 @@ def create_app(
                 'Authorization header"'
             },
         )
+
+    # Added after every other middleware, so it wraps them: the host guard's 403 and the
+    # query-token 401 carry the headers like a route's answer.
+    app.add_middleware(SecurityHeadersMiddleware, content_security_policy=dashboard_csp)
 
     @app.get("/livez", include_in_schema=False)
     async def livez() -> dict[str, str]:
@@ -3433,7 +3432,11 @@ def create_app(
 
     # One verdict cache per app (never module-global): the list and detail routes
     # report the shared verifier's verdict without re-verifying an unchanged file.
-    _evidence_verdicts = BundleVerdictCache()
+    # A verdict is cached per archive, so its proof limit is the server's, not a request's.
+    _verdict_bounds = read_bounds(diff_configured, shared=diff_shared, headers={})
+    _evidence_verdicts = BundleVerdictCache(
+        proof_limits=None if _verdict_bounds is None else _read_limits(_verdict_bounds)
+    )
 
     @app.get("/api/evidence", dependencies=[Depends(verify_token)])
     async def list_evidence_endpoint(
@@ -3458,7 +3461,7 @@ def create_app(
     # Tickets and token re-checks for the live streams. The log filter is also
     # installed here, for an app run under uvicorn without ``nova serve``.
     install_token_redaction()
-    _stream_auth = StreamAuth(token, recheck_s=recheck_seconds())
+    _stream_auth = StreamAuth(token, recheck_s=recheck_seconds(), session_live=sessions.is_live)
     app.state.stream_auth = _stream_auth
     app.include_router(build_stream_tickets_router(verify_token, stream_auth=_stream_auth))
     app.include_router(build_browser_session_router(sessions))
@@ -3795,6 +3798,7 @@ def create_app(
             TrustedKeysError,
         )
         from novafabric.serve.evidence_verify import (  # noqa: PLC0415
+            BundleProofTooLargeError,
             evidence_trust_anchors,
             verify_bundle_file,
         )
@@ -3810,6 +3814,7 @@ def create_app(
                 status_code=500,
                 detail=client_error_text(exc, where="Reading the evidence signer trust list"),
             ) from exc
+        bounds = read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
         try:
             check = await asyncio.to_thread(
                 verify_bundle_file,
@@ -3817,11 +3822,15 @@ def create_app(
                 bundle_id,
                 trusted_public_pems=anchors,
                 tsa_chain_check=_bundle_tsa_chain_ok,
+                proof_limits=None if bounds is None else _read_limits(bounds),
             )
         except FileNotFoundError as exc:
             raise HTTPException(
                 status_code=404, detail=f"Evidence bundle '{bundle_id}' not found."
             ) from exc
+        except BundleProofTooLargeError as exc:
+            over = whole_file_detail(exc.measure, exc.limit, exc.name)
+            raise HTTPException(status_code=413, detail=f"Not verified: {over}") from exc
         except BundleTooLargeError as exc:
             raise HTTPException(status_code=413, detail=_too_large_text(exc)) from exc
         except (
@@ -4522,7 +4531,10 @@ def create_app(
     # capsule; resolve_capsule injected so this module has no serve.app import.
     app.include_router(
         build_forensics_router(
-            verify_token, capsule_dir=capsule_dir, resolve_capsule=_resolve_capsule
+            verify_token,
+            capsule_dir=capsule_dir,
+            resolve_capsule=_resolve_capsule,
+            hold_run=_hold_to_run_limits,
         )
     )
 
@@ -4564,7 +4576,10 @@ def create_app(
     # the ADR-0183 freeze — the inline-count guard enforces it.
     app.include_router(
         build_trust_surfaces_router(
-            verify_token, capsule_dir=capsule_dir, resolve_capsule=_resolve_capsule
+            verify_token,
+            capsule_dir=capsule_dir,
+            resolve_capsule=_resolve_capsule,
+            hold_proof=_hold_proof_to_limits,
         )
     )
 
@@ -4897,6 +4912,7 @@ def create_app(
 
             check_export_directory(out_default.parent)
         cdir = _resolve_capsule(run_id, capsule_dir)
+        await _hold_proof_to_limits(cdir, request)
         await _hold_to_run_limits(cdir, request)
         try:
             from novafabric.compliance.export._seal_guard import (
@@ -5767,6 +5783,7 @@ def create_app(
         from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
 
         cdir = _resolve_capsule(run_id, capsule_dir)
+        await _hold_proof_to_limits(cdir, request)
         await _hold_to_run_limits(cdir, request)
 
         # Reading and schema checks are slow: off the event loop, one at a time.
@@ -10165,6 +10182,7 @@ def create_app(
             raise
         if not (cap / "capsule.yaml").is_file():
             return not_found
+        await _hold_proof_to_limits(cap, request)
         await _hold_to_run_limits(cap, request)
 
         try:
@@ -10431,6 +10449,7 @@ def create_app(
 
     @app.post("/api/compliance/euaiact/export", dependencies=[Depends(verify_token)])
     async def euaiact_export_endpoint(
+        request: Request,
         body: dict[str, Any] = Body(...),
     ) -> dict[str, Any]:
         """Export EU AI Act Art.12 structured log records (ADR-0076)."""
@@ -10456,10 +10475,21 @@ def create_app(
                 message="invalid date format; use ISO 8601 (YYYY-MM-DD)",
             )
             raise HTTPException(status_code=422, detail=detail) from exc
+        bounds = read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
         try:
-            exporter = EuAiActExporter(capsule_dir)
-            records = exporter.export(from_dt=from_dt, to_dt=to_dt)
+            from novafabric.diff._engine import ReadLimits  # noqa: PLC0415
+
+            limits = None if bounds is None else ReadLimits(*bounds)
+            exporter = EuAiActExporter(capsule_dir, limits=limits, say=whole_file_detail)
+            # One at a time with the other run reads, and off the event loop.
+            records = await asyncio.get_running_loop().run_in_executor(
+                run_reads, copy_context().run, exporter.export, from_dt, to_dt
+            )
+            incomplete = sum(
+                1 for r in records if "not_examined" in r or "manifest_error" in r
+            )
             return {
+                **({"incomplete_records": incomplete} if incomplete else {}),
                 "ok": True,
                 "records": records,
                 "count": len(records),
@@ -10496,7 +10526,15 @@ def create_app(
                 detail=client_error_text(exc, where="POST /api/compliance/export/rocrate"),
             ) from exc
         cap_dir = _resolve_capsule(run_id, capsule_dir)
+        await _hold_proof_to_limits(cap_dir, request)
         await _hold_to_run_limits(cap_dir, request)
+        # The crate is built and sent from memory, with every file it packs.
+        bounds = read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
+        if bounds is not None:
+            size = await asyncio.to_thread(_crate_bytes, cap_dir)
+            if size > bounds[1]:
+                detail = rocrate_too_large_detail(bounds[1], size)
+                raise HTTPException(status_code=413, detail=detail)
 
         def build_zip() -> tuple[str, int]:
             """The crate in base64 and its size. Blocking: runs off the event loop."""
@@ -11849,7 +11887,7 @@ def create_app(
             Arrow IPC (unchanged).  The heartbeat batch_checkpoint is also binary.
             """
             proto = websocket.headers.get("sec-websocket-protocol", "")
-            if "nova-tdp-v1" not in proto:
+            if TDP_SUBPROTOCOL not in proto:
                 await websocket.close(code=4400)
                 return
 
@@ -11881,7 +11919,7 @@ def create_app(
                 return
 
             try:
-                await websocket.accept(subprotocol="nova-tdp-v1")
+                await websocket.accept(subprotocol=TDP_SUBPROTOCOL)
             except BaseException:
                 release()
                 raise
@@ -12996,7 +13034,9 @@ def create_app(
         to_ts: str | None = Query(default=None, alias="to"),
         format: str = Query(default="json"),
     ) -> Any:
-        cols, rows = _reports.report_evidence_inventory(from_ts, to_ts)
+        cols, rows = _reports.report_evidence_inventory(
+            from_ts, to_ts, verdicts=_evidence_verdicts
+        )
         if format == "csv":
             return _csv_response(cols, rows, "evidence-inventory.csv")
         return {"columns": cols, "rows": rows, "count": len(rows)}
@@ -13574,6 +13614,31 @@ def _evidence_facts(
         "recorded_inputs": {"input_files": inputs, "asset_records": assets},
         "capture_incomplete": None if kind is None else incomplete_capsule_message(kind),
     }
+
+
+def _read_limits(bounds: tuple[int, int, int, int, int]) -> "ReadLimits":
+    from novafabric.diff._engine import ReadLimits  # noqa: PLC0415
+
+    return ReadLimits(*bounds)
+
+
+def _crate_bytes(cdir: Path) -> int:
+    """The bytes of the files an RO-Crate of *cdir* could pack, from their sizes."""
+    from novafabric.compliance.export.ro_crate import is_crate_file  # noqa: PLC0415
+
+    total = 0
+    for folder in ("", ".seal", "seal"):
+        try:
+            if folder and (cdir / folder).is_symlink():
+                continue  # the export refuses a link
+            with os.scandir(cdir / folder) as entries:
+                for entry in entries:
+                    rel = f"{folder}/{entry.name}" if folder else entry.name
+                    if entry.is_file(follow_symlinks=False) and is_crate_file(rel):
+                        total += entry.stat(follow_symlinks=False).st_size
+        except OSError:  # no such folder, or one the export reports
+            continue
+    return total
 
 
 _UNUSABLE_PROOF_DETAIL = (

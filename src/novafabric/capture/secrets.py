@@ -1395,9 +1395,21 @@ def merge_scan_results(
     return recompute_chain_hash(proof)
 
 
-#: Rules that know a key only by its length and alphabet. A thinking block's
-#: ``signature`` is random base64 that they match by chance, so it is exempt from them.
+#: Rules that know a key only by its length and alphabet. A signature is random base64
+#: that they match by chance, so a thinking block's and a DSSE envelope's are exempt.
 _SHAPE_ONLY_IDS = frozenset(str(r["id"]) for r in _RULES if r.get("shape_only"))
+
+
+def signature_filler(signature: str) -> str | None:
+    """What the rules are to read in place of *signature*, when only shape-only rules
+    match it: a filler of the same length that no rule matches. None when they must read
+    the signature itself.
+    """
+    found = set(scan_text_rule_ids(signature))
+    if not found or not found <= _SHAPE_ONLY_IDS:
+        return None
+    # Random, so it stands for this signature only.
+    return f"~{os.urandom(8).hex()}~".ljust(len(signature), "~")
 
 
 def exempt_signature(block: Any) -> Any:
@@ -1410,12 +1422,8 @@ def exempt_signature(block: Any) -> Any:
     signature = block.get("signature")
     if not isinstance(signature, str):
         return block
-    found = set(scan_text_rule_ids(signature))
-    if not found or not found <= _SHAPE_ONLY_IDS:
-        return block
-    # Random, so it stands for this signature only; no rule matches it.
-    mark = f"~{os.urandom(8).hex()}~".ljust(len(signature), "~")
-    return {**block, "signature": mark}
+    mark = signature_filler(signature)
+    return block if mark is None else {**block, "signature": mark}
 
 
 def _shield_line(line: str, originals: dict[str, str]) -> str:
@@ -1462,9 +1470,17 @@ class SecretScannerV0:
         capsule_dir: Path,
         run_id: str,
         strategy_overrides: dict[str, str] | None = None,
+        *,
+        all_streams: bool = False,
     ) -> None:
+        """*all_streams*: the main pass also scans every other ``*.jsonl`` at the capsule's
+        root. Capture passes it, so ``capsule.yaml``, written after that pass, is never on
+        disk beside a raw stream. ``nova redact`` does not: a finished capsule may hold
+        signed files added after capture.
+        """
         self._dir = capsule_dir
         self._run_id = run_id
+        self._all_streams = all_streams
         self._overrides: dict[str, str] = {}
         for rule_id, strategy in (strategy_overrides or {}).items():
             if strategy not in _VALID_STRATEGIES:
@@ -2119,7 +2135,15 @@ class SecretScannerV0:
             total_bytes_scanned += target["bytes_scanned"]
             total_bytes_redacted += removed
 
-        for path, ref, kind in list(self._artifact_targets()):
+        artifacts = list(self._artifact_targets())
+        if self._all_streams:
+            listed = {name for name, _ in (*_SCAN_TARGETS, *ARTIFACT_SCAN_TARGETS)}
+            artifacts += [
+                (path, path.name, OTHER_FILE_KIND)
+                for path in sorted(self._dir.glob("*.jsonl"))
+                if path.name not in listed and path.is_file() and not path.is_symlink()
+            ]
+        for path, ref, kind in artifacts:
             target, file_findings, removed = self._scan_artifact(path, ref, kind)
             targets.append(target)
             findings.extend(file_findings)

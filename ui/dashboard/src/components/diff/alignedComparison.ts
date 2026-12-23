@@ -10,11 +10,12 @@
  * Where the response cannot say something, the result says so: a missing
  * `first_divergence` key (an older server) is `not_derivable`, and record lines
  * the engine skipped as malformed make the comparison `incomplete`, so a changed
- * or partial diff is never shown as "identical".
+ * or partial diff is never shown as "identical". A pair whose content the engine
+ * could not compare (`content_not_comparable`) is `not_compared`, not `unchanged`.
  */
 
 export type StreamKey = 'model_calls' | 'tool_calls';
-export type Verdict = 'changed' | 'added' | 'removed' | 'unchanged';
+export type Verdict = 'changed' | 'added' | 'removed' | 'unchanged' | 'not_compared';
 
 export interface AlignedRow {
   /** Stable DOM-safe key: `<stream>-<position>`. */
@@ -27,6 +28,11 @@ export interface AlignedRow {
   aspects: string[];
   /** Sampling parameters that changed (model calls only). */
   changedParams: string[];
+  /**
+   * Why the engine could not compare this pair's content, else null. Set beside
+   * `changed` too: something else differs and the content is still unknown.
+   */
+  notCompared: string | null;
   idA: string | null;
   idB: string | null;
   /** Tool name for tool calls; null for model calls (the server sends none). */
@@ -100,11 +106,13 @@ const ASPECTS: Record<StreamKey, Array<[string, string]>> = {
     ['provider_changed', 'provider'],
     ['params_changed', 'params'],
     ['status_changed', 'status'],
+    ['content_changed', 'content'],
   ],
   tool_calls: [
     ['arguments_changed', 'arguments'],
     ['result_changed', 'result'],
     ['status_changed', 'status'],
+    ['content_changed', 'content'],
   ],
 };
 
@@ -118,7 +126,14 @@ function verdictOf(pair: Obj): Verdict {
   if (pair.added === true) return 'added';
   if (pair.removed === true) return 'removed';
   if (pair.changed === true) return 'changed';
+  // Nothing was found to differ, but the content was not looked at either.
+  if (typeof pair.content_not_comparable === 'string') return 'not_compared';
   return 'unchanged';
+}
+
+/** True for a changed, added or removed pair: what the server found to differ. */
+export function isDifference(row: AlignedRow): boolean {
+  return row.verdict === 'changed' || row.verdict === 'added' || row.verdict === 'removed';
 }
 
 function buildRows(stream: StreamKey, raw: unknown): AlignedRow[] {
@@ -133,6 +148,7 @@ function buildRows(stream: StreamKey, raw: unknown): AlignedRow[] {
       verdict,
       aspects: verdict === 'changed' ? ASPECTS[stream].filter(([flag]) => pair[flag] === true).map(([, name]) => name) : [],
       changedParams: asList(pair.changed_params).filter((p): p is string => typeof p === 'string'),
+      notCompared: asStr(pair.content_not_comparable),
       idA: asStr(pair[idKeyA]),
       idB: asStr(pair[idKeyB]),
       toolName: stream === 'tool_calls' ? asStr(pair.tool_name) : null,
@@ -215,7 +231,9 @@ export function buildAlignedComparison(raw: unknown, requested?: { runA?: string
 
   const environmentChanges = asList(report.env_changes ?? asObj(sections.environment).changes).length;
   const outputChanges = asList(report.output_changes ?? asObj(sections.outputs).changes).length;
-  const differingRows = [...rows.model_calls, ...rows.tool_calls].filter(r => r.verdict !== 'unchanged').length;
+  const allRows = [...rows.model_calls, ...rows.tool_calls];
+  const differingRows = allRows.filter(isDifference).length;
+  const uncompared = allRows.some(r => r.notCompared !== null);
   const anyRowDiffers = differingRows > 0;
   // The server's verdict wins; without one, any listed difference counts. Never
   // "no changes" because a flag was missing.
@@ -234,7 +252,7 @@ export function buildAlignedComparison(raw: unknown, requested?: { runA?: string
     : 'first_divergence' in wrapper ? wrapper.first_divergence : undefined;
   if (fdRaw === undefined) {
     firstDivergence = { kind: 'not_derivable', why: 'This server does not report a first divergence; upgrade nova serve, or run the CLI command below.' };
-  } else if (fdRaw === null && !anyRowDiffers && (serverIncomplete || approximateStreams.length > 0)) {
+  } else if (fdRaw === null && !anyRowDiffers && (serverIncomplete || approximateStreams.length > 0 || uncompared)) {
     firstDivergence = { kind: 'not_derivable', why: 'The comparison is incomplete, so finding no divergent call does not show that the calls agree.' };
   } else if (fdRaw === null) {
     firstDivergence = anyRowDiffers
@@ -275,7 +293,36 @@ export type ComparisonVerdictKind = 'differs' | 'no_differences' | 'incomplete';
  * is approximate and listed no difference.
  */
 export function isIncomplete(c: AlignedComparison): boolean {
-  return c.serverIncomplete || c.skippedLines > 0 || (c.approximateStreams.length > 0 && !c.hasChanges);
+  return c.serverIncomplete || c.skippedLines > 0
+    || (!c.hasChanges && (c.approximateStreams.length > 0 || notComparedRows(c).length > 0));
+}
+
+/** The pairs whose content the engine could not compare, in display order. */
+export function notComparedRows(c: AlignedComparison): AlignedRow[] {
+  return [...c.rows.model_calls, ...c.rows.tool_calls].filter(r => r.notCompared !== null);
+}
+
+/**
+ * True when a pair whose content was not compared may come before the first
+ * divergence: earlier in the same stream, or anywhere in the other one, which has
+ * no order against it in the response.
+ */
+export function mayHaveDivergedEarlier(c: AlignedComparison): boolean {
+  if (c.firstDivergence.kind !== 'found') return false;
+  const { detail, rowKey } = c.firstDivergence;
+  const at = c.rows[detail.stream].find(r => r.key === rowKey)?.position;
+  return notComparedRows(c).some(r => r.verdict === 'not_compared'
+    && (r.stream !== detail.stream || at === undefined || r.position < at));
+}
+
+export const EARLIER_DIVERGENCE_NOTE = 'This is the first difference the server could establish: an earlier call may differ in content it could not compare.';
+
+/** What a view says when some pairs' content was not compared; null when all was. */
+export function notComparedNotice(reasons: string[]): string | null {
+  const n = reasons.length;
+  if (n === 0) return null;
+  const why = [...new Set(reasons)].join('; ');
+  return `The content of ${n} call pair${n !== 1 ? 's' : ''} could not be compared (${why}), so ${n !== 1 ? 'those calls are' : 'that call is'} not known to be the same.`;
 }
 
 /**
@@ -290,9 +337,13 @@ export function isIncomplete(c: AlignedComparison): boolean {
 export function comparisonVerdict(c: AlignedComparison): { kind: ComparisonVerdictKind; label: string } {
   const n = c.differenceCount;
   const counted = n > 0 ? `${n} difference${n !== 1 ? 's' : ''}` : 'differs';
-  const differences = c.approximateStreams.length > 0 ? `${counted} · approximate` : counted;
+  const qualifiers = [
+    ...(c.approximateStreams.length > 0 ? ['approximate'] : []),
+    ...(notComparedRows(c).length > 0 ? ['content not compared'] : []),
+  ];
+  const differences = [counted, ...qualifiers].join(' · ');
   if (isIncomplete(c)) {
-    const nothing = c.approximateStreams.length > 0 ? 'incomplete · approximate' : 'incomplete';
+    const nothing = ['incomplete', ...qualifiers].join(' · ');
     return { kind: 'incomplete', label: c.hasChanges ? `${differences} · incomplete` : nothing };
   }
   return c.hasChanges ? { kind: 'differs', label: differences } : { kind: 'no_differences', label: 'no differences' };
@@ -305,7 +356,7 @@ export function comparisonVerdict(c: AlignedComparison): { kind: ComparisonVerdi
  * earliest one is `firstDivergence`, which the engine computes.
  */
 export function differenceKeys(c: AlignedComparison): string[] {
-  return [...c.rows.model_calls, ...c.rows.tool_calls].filter(r => r.verdict !== 'unchanged').map(r => r.key);
+  return [...c.rows.model_calls, ...c.rows.tool_calls].filter(isDifference).map(r => r.key);
 }
 
 /** POSIX-shell quoting: bare when safe, else `'…'` (same rule as the Commands tab). */
@@ -331,6 +382,7 @@ const VERDICT_WORDS: Record<Verdict, string> = {
   added: 'Added in B',
   removed: 'Removed in B',
   unchanged: 'Unchanged',
+  not_compared: 'Content not compared',
 };
 
 /** The verdict in words — the view never relies on colour alone. */
@@ -343,6 +395,8 @@ export function describeRow(row: AlignedRow): string {
   if (row.verdict === 'added') return 'only in run B';
   if (row.verdict === 'removed') return 'only in run A';
   if (row.verdict === 'unchanged') return '—';
+  const unknown = row.notCompared !== null ? `content not compared: ${row.notCompared}` : null;
+  if (row.verdict === 'not_compared') return unknown ?? '—';
   const parts = row.aspects.map(a => {
     if (a === 'params' && row.changedParams.length > 0) return `params (${row.changedParams.join(', ')})`;
     // The engine also compares the error type, so equal statuses can differ.
@@ -350,6 +404,7 @@ export function describeRow(row: AlignedRow): string {
     if (a === 'status' && (row.statusA !== null || row.statusB !== null)) return `status ${row.statusA ?? '—'} → ${row.statusB ?? '—'}`;
     return a;
   });
+  if (unknown) parts.push(unknown);
   return parts.length > 0 ? parts.join(', ') : 'changed (no detail reported)';
 }
 

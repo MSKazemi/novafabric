@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+import tempfile
 import threading
 import time
 import uuid
@@ -326,18 +327,31 @@ def _run_replay_job(
     try:
         from novafabric.replay._engine import ReplayEngine
         from novafabric.replay._flags import ReplayFlags
+        from novafabric.replay._replayability import entry_files_unread
 
         # "dry_run" is `nova replay --dry-run`: the mocked checks, nothing run.
+        # A mocked run that executes the capsule's command runs in the same
+        # hermetic sandbox as `nova replay --hermetic`; where none can start the
+        # engine refuses it (status aborted, nothing run), never runs it bare.
         flags = (
             ReplayFlags(mode="mocked", dry_run=True) if mode == "dry_run"
+            else ReplayFlags(mode="mocked", hermetic=True) if mode == "mocked"
             else ReplayFlags(mode=mode)  # type: ignore[arg-type]
         )
-        engine = ReplayEngine(
-            capsule_dir=capsule_path,
-            flags=flags,
-            base_dir=capsule_path.parent,
-        )
-        result = engine.run()
+        # A new empty directory per job: the server's own working directory holds
+        # its data and is never the replayed command's.
+        with tempfile.TemporaryDirectory(
+            prefix="nf_server_replay_", ignore_cleanup_errors=True
+        ) as work:
+            engine = ReplayEngine(
+                capsule_dir=capsule_path,
+                flags=flags,
+                base_dir=capsule_path.parent,
+                work_dir=Path(work),
+            )
+            # The caller learns nothing about server files from the capsule's claims.
+            with entry_files_unread():
+                result = engine.run()
         if hasattr(result, "model_dump"):
             report = result.model_dump(mode="json")
         else:  # pragma: no cover

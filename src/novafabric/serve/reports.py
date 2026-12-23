@@ -10,7 +10,7 @@ import io
 from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
 
@@ -27,6 +27,9 @@ from novafabric.serve.capsule_loader import (
     list_run_summaries_bounded,
 )
 from novafabric.serve.seal_listing import SEAL_INVALID_FIELD, SealListing
+
+if TYPE_CHECKING:
+    from novafabric.serve.evidence_verify import BundleVerdictCache
 
 # ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -560,6 +563,8 @@ EVIDENCE_COLS = ["bundle_id", "run_id", "created_at", "size_bytes", "verified", 
 def report_evidence_inventory(
     from_ts: str | None = None,
     to_ts: str | None = None,
+    *,
+    verdicts: BundleVerdictCache | None = None,
 ) -> tuple[list[str], list[dict[str, Any]]]:
     """One row per Evidence Bundle, with the verdict ``GET /api/evidence`` gives it.
 
@@ -571,7 +576,7 @@ def report_evidence_inventory(
     """
     from novafabric.serve.app import _list_evidence_bundles  # noqa: PLC0415
 
-    listed, _total = _list_evidence_bundles()
+    listed, _total = _list_evidence_bundles(verdicts=verdicts)
     out = [
         {
             "bundle_id": item["bundle_id"],

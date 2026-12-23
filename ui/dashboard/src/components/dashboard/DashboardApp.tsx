@@ -400,8 +400,8 @@ function DashboardInner() {
     (runId: string) => handleOpenInvestigation('run', { runId }),
     [handleOpenInvestigation],
   );
-  // #276: an evidence link in an alert's triage panel is a journey the operator returns
-  // from. The panel closes with the Alerts view, so focus moves to the main region (#280).
+  // #276: an evidence link in an alert's triage panel, or in a comparison, is a journey
+  // the operator returns from. The view holding the link closes, so focus moves to the main region (#280).
   const handleOpenFromAlert = useCallback((target: InvestigationTarget, ctx: InvestigationLinkContext) => {
     handleOpenInvestigation(target, ctx, { newEntry: true });
     document.getElementById('main-content')?.focus({ preventScroll: true });
@@ -563,7 +563,7 @@ function DashboardInner() {
               onInvestigate={handleOpenInvestigation}
             />
           )}
-          {tab === 'diff' && <DiffTab initialIds={diffIds.length > 0 ? diffIds : undefined} />}
+          {tab === 'diff' && <DiffTab initialIds={diffIds.length > 0 ? diffIds : undefined} onOpenInvestigation={handleOpenFromAlert} />}
           {tab === 'capture' && <CaptureTab />}
           {tab === 'evidence' && <EvidenceTab onNavigate={handleTabChange} onCountChange={handleCountChange('evidence')} />}
           {tab === 'audit' && (

@@ -13,6 +13,7 @@ pins a result that a second guard also produces (a regression pin).
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import io
 import json
@@ -32,6 +33,9 @@ from typing import Any
 import _bundle_layout as one_reading
 import _golden_capsule as gc
 import pytest
+import yaml
+from seal.test_verify_bundle_incomplete import _MARKER, _sealed_capture
+from seal.test_verify_evidence_bundle import _files, _make_bundle
 
 from novafabric.evidence.bundle import (
     CapsuleSetBundleBuilder,
@@ -291,6 +295,183 @@ def test_the_page_cannot_reach_the_network() -> None:
         "innerHTML",
     ):
         assert not re.search(forbidden, page), forbidden
+
+
+# ── a capture that stopped part way ──────────────────────────────────────────────────────
+
+_FINISHED_CHECK = "Capture finished (the manifest is the final one)"
+
+#: A command whose manifest needs multi-line quoted YAML, and that only *mentions* the marker.
+_AWKWARD = (
+    'print("a: b # c")\n\n\nif True:\n\tx = "' + "long " * 40 + '"\n'
+    "\tprint('é ☃ \\\\ metadata: capture_incomplete: yes')"
+)
+
+
+def _captured_bundle(
+    built: dict[str, Any], tmp_path: Path, name: str, marker: dict[str, str], *, sealed: bool
+) -> Path:
+    """A bundle the real builder makes from a real capture."""
+    capsule = _sealed_capture(tmp_path, name, marker, code=_AWKWARD)
+    if not sealed:
+        shutil.rmtree(capsule / ".seal")
+    signer = LocalSigner(built["root"] / "keys" / "ed25519.pem")
+    return EvidenceBundleBuilder(capsule, signer, built["root"] / f"{name}.zip").build()
+
+
+@pytest.fixture
+def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
+
+
+@pytest.mark.parametrize("sealed", [True, False])
+def test_an_incomplete_capture_fails_in_both(
+    built: dict[str, Any], tmp_path: Path, isolated_home: None, sealed: bool
+) -> None:
+    bundle = _captured_bundle(built, tmp_path, f"stopped-{sealed}", _MARKER, sealed=sealed)
+
+    result = _same(built, bundle, built["key"])
+
+    assert result["verdict"] == "failed"
+    assert any(p.startswith("run-capsule/: incomplete capsule") for p in result["problems"])
+    assert {c["name"]: c["status"] for c in result["checks"]}[_FINISHED_CHECK] == "failed"
+
+
+@pytest.mark.parametrize("sealed", [True, False])
+def test_a_finished_capture_passes_in_both(
+    built: dict[str, Any], tmp_path: Path, isolated_home: None, sealed: bool
+) -> None:
+    bundle = _captured_bundle(built, tmp_path, f"finished-{sealed}", {}, sealed=sealed)
+
+    result = _same(built, bundle, built["key"])
+
+    assert result["verdict"] == "passed", result["problems"]
+    assert {c["name"]: c["status"] for c in result["checks"]}[_FINISHED_CHECK] == "ok"
+
+
+def test_a_capsule_set_names_the_member_that_stopped_in_both(
+    built: dict[str, Any], tmp_path: Path, isolated_home: None
+) -> None:
+    done = _sealed_capture(tmp_path, "set-done", {})
+    stopped = _sealed_capture(tmp_path, "set-stopped", _MARKER)
+    run_id = yaml.safe_load((stopped / "capsule.yaml").read_text())["run_id"]
+    signer = LocalSigner(built["root"] / "keys" / "ed25519.pem")
+    out = built["root"] / "set-stopped.zip"
+    CapsuleSetBundleBuilder([done, stopped], signer, out).build()
+
+    result = _same(built, out, built["key"])
+
+    named = [p.split(": ", 1)[0] for p in result["problems"] if "incomplete capsule" in p]
+    assert named == [f"run-capsule/{run_id}/"]
+
+
+def _with_manifest(built: dict[str, Any], name: str, text: str, **more: bytes) -> Path:
+    files = {**_files(), "run-capsule/capsule.yaml": text.encode()}
+    files.update({f"run-capsule/{k}": v for k, v in more.items()})
+    return _make_bundle(built["root"] / f"form-{name}.zip", files)
+
+
+_SHARED = ["x"]
+
+#: Manifests that carry the marker, in forms the page reads.
+_MARKED = {
+    "yaml-dump": yaml.dump(
+        {"run_id": "r1", "metadata": {"capture_incomplete": "stopped " * 40, "n": "a\n\nb"}}
+    ),
+    "anchored": yaml.dump({"a": _SHARED, "metadata": {"capture_incomplete": _SHARED}}),
+    "quoted-key": "metadata:\n  'capture_incomplete': \"x\"\n",
+    "space-before-colon": "metadata :\n  capture_incomplete : x\n",
+    "complex-key": "metadata:\n  ? capture_incomplete\n  : x\n",
+    "value-on-the-next-line": "metadata:\n  capture_incomplete:\n    x\n",
+    "last-key-wins": "metadata: {}\nmetadata:\n  capture_incomplete: true\n",
+    "escaped-key": 'metadata:\n  "capture\\x5fincomplete": x\n',
+    "folded-key": 'metadata:\n  ? "capture_\\\n    incomplete"\n  : x\n',
+}
+
+#: Manifests that do not: nothing here may fail a bundle.
+_UNMARKED = {
+    "empty-string": "metadata:\n  capture_incomplete: ''\n",
+    "false": "metadata:\n  capture_incomplete: false\n",
+    "null": "metadata:\n  capture_incomplete: null\n",
+    "zero": "metadata:\n  capture_incomplete: 0\n",
+    "no-value": "metadata:\n  capture_incomplete:\n",
+    "empty-metadata": "metadata: {}\n",
+    "metadata-is-a-list": "metadata:\n- capture_incomplete: x\n",
+    "one-level-deeper": "metadata:\n  sub:\n    capture_incomplete: x\n",
+    "under-another-key": "other:\n  metadata:\n    capture_incomplete: x\n",
+    "text-in-a-string": yaml.dump({"command": ["x\nmetadata:\n  capture_incomplete: y"]}),
+    # Keys PyYAML writes double-quoted, with escapes.
+    "escaped-keys": yaml.safe_dump(
+        {"evidence_digests": {"outputs/\u00e9.txt": {"sha256": "x"}}, "metadata": {"a\nb": "v"}}
+    ),
+    "long-keys": yaml.dump(
+        {
+            "evidence_digests": {
+                "outputs/" + "deep/" * 40 + "a file": {"sha256": "x", "size_bytes": 1}
+            },
+            "metadata": {"k": "v"},
+        }
+    ),
+}
+
+#: PyYAML reads the marker in each; the page does not read these forms and must say so.
+_UNREAD = {
+    "flow": "{metadata: {capture_incomplete: x}}\n",
+    "unicode-line-break": "metadata:\n  note: a\u2028  capture_incomplete: x\n",
+    "merge-key": "b: &b\n  capture_incomplete: x\nmetadata:\n  <<: *b\n",
+    "block-scalar": "metadata:\n  capture_incomplete: |\n    x\n",
+    "comment": "# note\nmetadata:\n  capture_incomplete: x\n",
+    "crlf": "metadata:\r\n  capture_incomplete: x\r\n",
+    "tag": "metadata:\n  capture_incomplete: !!str x\n",
+}
+
+
+@pytest.mark.parametrize("name", sorted(_MARKED))
+def test_each_marked_manifest_fails_in_both(built: dict[str, Any], name: str) -> None:
+    bundle = _with_manifest(built, name, _MARKED[name])
+    assert _same(built, bundle, None)["verdict"] == "failed"
+
+
+@pytest.mark.parametrize("name", sorted(_UNMARKED))
+def test_each_unmarked_manifest_passes_in_both(built: dict[str, Any], name: str) -> None:
+    bundle = _with_manifest(built, name, _UNMARKED[name])
+    assert _same(built, bundle, None)["verdict"] == "passed_signed_content_only"
+
+
+@pytest.mark.parametrize("name", sorted(_UNREAD))
+def test_a_manifest_the_page_cannot_read_is_never_passed(
+    built: dict[str, Any], name: str
+) -> None:
+    bundle = _with_manifest(built, name, _UNREAD[name])
+    assert _python(bundle, None)[0] == "failed"
+
+    result = _browser(built, bundle)
+
+    assert result["verdict"] == "not_verified", result
+    assert any("cannot tell whether the capture finished" in p for p in result["problems"])
+
+
+def test_an_unread_manifest_does_not_hide_another_failure(built: dict[str, Any]) -> None:
+    source = _with_manifest(built, "unread-and-edited", _UNREAD["comment"])
+    members = _members_of(source)
+    members["README.md"] = b"edited\n"
+    source.write_bytes(_pack(members))
+
+    assert _browser(built, source)["verdict"] == "failed"
+
+
+def test_the_signed_marker_fails_in_both_when_the_copy_dropped_it(
+    built: dict[str, Any],
+) -> None:
+    signed = json.dumps({"run_id": "r1", "metadata": _MARKER}).encode()
+    envelope = {"payload": base64.b64encode(signed).decode(), "signatures": []}
+    bundle = _with_manifest(
+        built, "signed-only", "run_id: r1\n",
+        **{".seal/manifest.dsse": json.dumps(envelope).encode()},
+    )
+
+    assert _same(built, bundle, None)["verdict"] == "failed"
 
 
 # ── hostile archives: the bundle is untrusted input ──────────────────────────────────────

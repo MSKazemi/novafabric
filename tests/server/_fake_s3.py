@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
@@ -76,7 +77,14 @@ class FakeS3:
         size = min(self.page_size, MaxKeys or self.page_size)
         page = keys[:size]
         answer: dict[str, Any] = {
-            "Contents": [{"Key": k} for k in page],
+            "Contents": [
+                {
+                    "Key": k,
+                    "Size": len(self.objects[k]),
+                    "ETag": f'"{hashlib.md5(self.objects[k], usedforsecurity=False).hexdigest()}"',
+                }
+                for k in page
+            ],
             "IsTruncated": len(keys) > size,
         }
         if answer["IsTruncated"]:

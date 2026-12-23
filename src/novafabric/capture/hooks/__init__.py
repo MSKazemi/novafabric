@@ -705,6 +705,7 @@ def _discard_unwritten_capsule(writer: "CapsuleWriter") -> None:
             elif p.stat().st_size:
                 return
         shutil.rmtree(d)
+        writer.release_lock()
     except Exception:  # noqa: BLE001 — cleanup must not mask the refusal
         _log.debug("capture: could not discard the refused capsule", exc_info=True)
 

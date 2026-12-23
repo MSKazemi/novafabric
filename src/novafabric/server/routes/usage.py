@@ -41,6 +41,7 @@ from novafabric.server.auth import AuthContext, registry_check, verify_token
 from novafabric.server.config import ServerConfig
 from novafabric.server.deps import get_capsule_dir, get_config, get_db_path
 from novafabric.server.errors import BadRequestError, error_response
+from novafabric.server.key_binding import bound_workspace
 from novafabric.server.pagination import (
     InvalidCursorError,
     clamp_limit,
@@ -165,6 +166,7 @@ async def _require_usage_viewer(
 
 @router.get("", response_model=None)
 async def get_usage(
+    request: Request,
     period: str | None = Query(default=None),
     workspace: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=500),
@@ -195,8 +197,12 @@ async def get_usage(
         )
 
     rows = usage.usage_for_period(period, db_path=db_path)
-    privileged = bool(_PRIVILEGED_ROLES & set(auth.roles))
-    if not privileged:
+    # A bound key sees its own workspace only, never the org-wide figures.
+    binding = bound_workspace(request, auth)
+    privileged = bool(_PRIVILEGED_ROLES & set(auth.roles)) and binding is None
+    if binding is not None:
+        rows = [r for r in rows if r["workspace"] == binding]
+    elif not privileged:
         visible = _member_workspace_slugs(auth.subject, db_path)
         rows = [r for r in rows if r["workspace"] in visible]
     if workspace is not None:
@@ -298,6 +304,7 @@ async def get_usage(
     },
 )
 async def export_usage(
+    request: Request,
     period_from: str | None = Query(
         default=None,
         alias="from",
@@ -347,7 +354,11 @@ async def export_usage(
             "the usage registry could not be read; retry later",
         )
 
-    if not (_PRIVILEGED_ROLES & set(auth.roles)):
+    # A bound key exports its own workspace only.
+    binding = bound_workspace(request, auth)
+    if binding is not None:
+        rows = [r for r in rows if r.workspace == binding]
+    elif not (_PRIVILEGED_ROLES & set(auth.roles)):
         visible = _member_workspace_slugs(auth.subject, db_path)
         rows = [r for r in rows if r.workspace in visible]
 

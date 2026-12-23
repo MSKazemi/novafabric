@@ -487,6 +487,44 @@ def test_a_ticket_is_not_a_token(build: Any) -> None:
     assert client.get("/api/runs", headers=as_bearer).status_code == 401
 
 
+def _signed_in_then_out(app: FastAPI, stream: str) -> str:
+    """A ticket minted by a dashboard session that has since logged out."""
+    client = TestClient(app, base_url=f"http://{HOST}")
+    opened = client.post(
+        "/api/session",
+        json={"ticket": app.state.browser_sessions.mint_link_ticket()},
+        headers={"x-nova-session": "new", "sec-fetch-site": "same-origin"},
+    )
+    assert opened.status_code == 200, opened.text
+    page = {"x-nova-session": opened.json()["page_key"], "sec-fetch-site": "same-origin"}
+    ticket = _ticket(client, stream, page)
+    assert client.delete("/api/session", headers=page).status_code == 200
+    return ticket
+
+
+@pytest.mark.parametrize("path", SSE_STREAMS)
+def test_a_ticket_of_a_logged_out_session_opens_no_event_stream(build: Any, path: str) -> None:
+    built = build()
+    ticket = _signed_in_then_out(built.app, STREAM_NAMES[path])
+    assert asyncio.run(_status(built.app, path, f"ticket={ticket}")) == 401
+
+
+@pytest.mark.parametrize(
+    ("name", "path"), [("topology", "/topology/stream"), ("tv5", "/api/tv5/ws")]
+)
+def test_a_ticket_of_a_logged_out_session_opens_no_websocket(
+    build: Any, name: str, path: str
+) -> None:
+    built = build()
+    ticket = _signed_in_then_out(built.app, name)
+    with pytest.raises(WebSocketDisconnect) as refused:
+        with built.client.websocket_connect(
+            f"{path}?ticket={ticket}", headers={"host": HOST}, subprotocols=["nova-tdp-v1"]
+        ):
+            pass
+    assert refused.value.code == 4401
+
+
 @pytest.mark.parametrize(
     ("name", "path"), [("topology", "/topology/stream"), ("tv5", "/api/tv5/ws")]
 )

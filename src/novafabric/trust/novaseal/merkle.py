@@ -731,6 +731,19 @@ def _entries_where(entry_jsons: Iterable[str], member: str, value: str) -> list[
     return found
 
 
+def _group_by_run(entry_jsons: Iterable[str]) -> dict[str, list[dict[str, Any]]]:
+    """The parsed entries under each non-empty string ``run_id``; others are left out."""
+    by_run: dict[str, list[dict[str, Any]]] = {}
+    for entry_json in entry_jsons:
+        try:
+            entry = json.loads(entry_json)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(entry, dict) and isinstance(run_id := entry.get("run_id"), str) and run_id:
+            by_run.setdefault(run_id, []).append(entry)
+    return by_run
+
+
 def _any_entry_has(entry_jsons: Iterable[str], member: str, value: str) -> bool:
     """True when a parsed entry's *member* equals the non-empty string *value*.
 
@@ -952,6 +965,15 @@ class MerkleLog:
     def run_entries(self, run_id: str) -> list[dict[str, Any]]:
         """Every stored seal entry whose ``run_id`` equals *run_id* exactly."""
         return _entries_where(self._entry_jsons(), "run_id", run_id)
+
+    @_one_state
+    def entries_by_run(self) -> dict[str, list[dict[str, Any]]]:
+        """:meth:`run_entries` of every run the log names, from one read."""
+        return _group_by_run(self._entry_jsons())
+
+    def names_a_run(self) -> bool:
+        """True when a stored seal entry carries a ``run_id``."""
+        return bool(self.entries_by_run())
 
     def _entry_jsons(self) -> Iterator[str]:
         for (entry_json,) in self._conn.execute("SELECT entry_json FROM leaves"):
@@ -1588,6 +1610,10 @@ class PostgresMerkleLog:
     def run_entries(self, run_id: str) -> list[dict[str, Any]]:
         """Every stored seal entry whose ``run_id`` equals *run_id* exactly."""
         return _entries_where(self._entry_jsons(), "run_id", run_id)
+
+    def names_a_run(self) -> bool:
+        """True when a stored seal entry carries a ``run_id``."""
+        return bool(_group_by_run(self._entry_jsons()))
 
     def _entry_jsons(self) -> Iterator[str]:
         self._ensure_connected()

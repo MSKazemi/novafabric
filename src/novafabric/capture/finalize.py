@@ -47,6 +47,7 @@ from novafabric._capsule_fs import (
 from novafabric._capsule_incomplete import (
     CAPTURE_INCOMPLETE_KEY,
     CAPTURE_INCOMPLETE_NOTE,
+    holds_unredacted_streams,
 )
 from novafabric.capture.event_recorder import suppressed_capture
 from novafabric.capture.secrets import (
@@ -349,6 +350,34 @@ def finalize_capsule(
     digests: Callable[[Path], dict[str, Any]] | None = None,
     seal: Callable[[Path, dict[str, Any]], str | None] | None = None,
 ) -> FinalizeResult:
+    """Finalize the capsule, then give it the modes of a finished one (see the body below).
+
+    An unfinished capsule is private (``CapsuleWriter.open``). It is widened only after
+    every scan ran and the manifest gate passed; an exception leaves it private.
+    """
+    result = _finalize_capsule(
+        capsule_dir, manifest, run_id=run_id, writer=writer, scanner=scanner, proof=proof,
+        masking_pipeline=masking_pipeline, before_residual=before_residual,
+        before_digests=before_digests, digests=digests, seal=seal,
+    )
+    getattr(writer, "publish", lambda: None)()
+    return result
+
+
+def _finalize_capsule(
+    capsule_dir: Path,
+    manifest: dict[str, Any],
+    *,
+    run_id: str,
+    writer: Any,
+    scanner: SecretScannerV0,
+    proof: dict[str, Any],
+    masking_pipeline: Any = None,
+    before_residual: Callable[[], None] | None = None,
+    before_digests: Callable[[], None] | None = None,
+    digests: Callable[[Path], dict[str, Any]] | None = None,
+    seal: Callable[[Path, dict[str, Any]], str | None] | None = None,
+) -> FinalizeResult:
     """Lineage, late scans, residual pass, proof, digests, manifest gate, seal.
 
     Call after ``capsule.yaml`` was written by :func:`write_redacted_manifest`
@@ -480,21 +509,27 @@ def _redact_mapping(value: Any) -> Any:
     return value
 
 
+def _with_finalization_error(manifest: dict[str, Any], reason: str) -> dict[str, Any]:
+    """*manifest* with ``metadata.finalization_error``, redacted with the built-in rules
+    (an exception message is not trusted, and neither is the rest of the manifest)."""
+    out = dict(manifest)
+    metadata = dict(out.get("metadata") or {})
+    metadata[FINALIZATION_ERROR_KEY] = reason
+    out["metadata"] = metadata
+    redacted: dict[str, Any] = _redact_mapping(out)
+    return redacted
+
+
 def _record_unsealed(
     capsule_dir: Path, manifest: dict[str, Any], writer: Any, reason: str
 ) -> dict[str, Any]:
     """Leave the capsule unsealed and say why in ``metadata.finalization_error``.
 
     A partial ``.seal/`` is removed: the manifest is rewritten here, so no
-    signature in it could match. The reason is redacted with the built-in rules
-    (an exception message is not trusted), as is the rest of the manifest.
+    signature in it could match.
     """
     shutil.rmtree(capsule_dir / ".seal", ignore_errors=True)
-    out = dict(manifest)
-    metadata = dict(out.get("metadata") or {})
-    metadata[FINALIZATION_ERROR_KEY] = reason
-    out["metadata"] = metadata
-    redacted: dict[str, Any] = _redact_mapping(out)
+    redacted = _with_finalization_error(manifest, reason)
     writer.write_text("capsule.yaml", yaml.dump(redacted, allow_unicode=True))
     return redacted
 
@@ -527,6 +562,18 @@ def finalize_in_process_capsule(
         )
     finally:
         getattr(writer, "_seal_writes", lambda: None)()
+        _let_go_of_run_lock(capsule_dir, writer)
+
+
+def _let_go_of_run_lock(capsule_dir: Path, writer: Any) -> None:
+    """This process is done with the capsule, however finalization ended.
+
+    A successful one has already dropped the lock (``publish``). An unscanned
+    capsule keeps the lock file, unlocked, so recovery sees a run that is over.
+    """
+    release = getattr(writer, "release_lock", None)
+    if release is not None:
+        release(keep_file=holds_unredacted_streams(capsule_dir))
 
 
 def _finalize_written_capsule(
@@ -547,8 +594,12 @@ def _finalize_written_capsule(
 
     Any exception is caught: the capsule is left unsealed, the reason is recorded
     in ``metadata.finalization_error`` and logged, and the caller's own result or
-    exception is untouched. A gate refusal or a failed seal is recorded the same
-    way; a capsule with no signing profile is simply unsealed (ADR-0301).
+    exception is untouched. If the main secret scan itself did not complete, no
+    ``capsule.yaml`` is written: its presence is what says the streams were scanned
+    (:func:`~novafabric._capsule_incomplete.holds_unredacted_streams`), so commands
+    refuse the capsule until ``nova doctor --recover`` redacts it. A gate refusal
+    or a failed seal is recorded the same way; a capsule with no signing profile
+    is simply unsealed (ADR-0301).
 
     *incomplete_reason* is for a caller whose own capture step failed (an
     ``env.lock`` that could not be written): every scan still runs, but the
@@ -560,7 +611,7 @@ def _finalize_written_capsule(
         # NovaFabric's own traffic here (a timestamp request, a KMS signature) is
         # not evidence of this run or of any run still open (ADR-0224).
         with suppressed_capture():
-            scanner = SecretScannerV0(capsule_dir=capsule_dir, run_id=run_id)
+            scanner = SecretScannerV0(capsule_dir=capsule_dir, run_id=run_id, all_streams=True)
             proof = scanner.scan_and_redact()
             manifest, proof = write_redacted_manifest(
                 manifest, scanner=scanner, proof=proof, writer=writer, run_id=run_id
@@ -577,8 +628,17 @@ def _finalize_written_capsule(
             "novafabric: in-process capsule %s left unsealed: %s",
             run_id, redact_secrets_in_text(reason),
         )
+        if proof is None:  # the streams may be raw: see the docstring
+            logger.warning(
+                "novafabric: capsule %s was not scanned for secrets and has no capsule.yaml; "
+                "run `nova doctor --recover` to redact it", run_id,
+            )
+            return FinalizeResult(
+                manifest=_with_finalization_error(manifest, reason),
+                sealed=False, unsealed_reason=reason,
+            )
         try:
-            if proof is not None and not (capsule_dir / "redaction-proof.json").exists():
+            if not (capsule_dir / "redaction-proof.json").exists():
                 writer.write_text("redaction-proof.json", json.dumps(proof, indent=2))
             manifest = _record_unsealed(capsule_dir, manifest, writer, reason)
         except Exception:  # noqa: BLE001 — the disk itself may be the failure

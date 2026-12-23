@@ -182,7 +182,8 @@ export const TOPOLOGY_READY = "novafabric:topology-ready";
 export const TOPOLOGY_TOKEN = "novafabric:topology-token";
 /**
  * The origins a dashboard on another origin than this page can be served from: the
- * CORS list of `nova serve` (`serve/app.py`; a test there pins the two together).
+ * development CORS list of `nova serve` (`serve/dev_cors.py`, off unless
+ * `NOVAFABRIC_SERVE_DEV_CORS` is on; a test there pins the two together).
  * A dashboard anywhere else cannot connect to this server, so it has no token to
  * give. Fixed here so that nothing the opening window controls can widen it.
  */

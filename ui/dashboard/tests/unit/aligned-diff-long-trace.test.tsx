@@ -62,7 +62,7 @@ function bodyRows(): HTMLTableRowElement[] {
 
 describe('collapseUnchanged (pure)', () => {
   const row = (position: number, verdict: AlignedRow['verdict']): AlignedRow => ({
-    key: `model_calls-${position}`, stream: 'model_calls', position, verdict, aspects: [], changedParams: [],
+    key: `model_calls-${position}`, stream: 'model_calls', position, verdict, aspects: [], changedParams: [], notCompared: null,
     idA: `MC-${position}`, idB: `MC-${position}`, toolName: null, statusA: null, statusB: null,
     placeholderA: null, placeholderB: null, isFirstDivergence: false,
   });

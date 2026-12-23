@@ -1468,6 +1468,16 @@ components:
       - type
       title: ValidationError
       type: object
+    VersionArtifactSchemas:
+      description: The schema version each of the server's writers stamps.
+      properties:
+        run_capsule:
+          title: Run Capsule
+          type: string
+      required:
+      - run_capsule
+      title: VersionArtifactSchemas
+      type: object
     VersionContractResponse:
       description: '``GET /api/version`` — what this server is and what it serves.'
       properties:
@@ -1495,6 +1505,9 @@ components:
             type: string
           title: Flag Dependent
           type: array
+        identity:
+          $ref: '#/components/schemas/VersionIdentity'
+          title: Identity
         service:
           title: Service
           type: string
@@ -1509,6 +1522,41 @@ components:
       - capabilities
       - flag_dependent
       title: VersionContractResponse
+      type: object
+    VersionIdentity:
+      description: Versions that move independently of the release and of the API contract.
+      properties:
+        artifact_schemas:
+          $ref: '#/components/schemas/VersionArtifactSchemas'
+        format_version:
+          const: 1
+          title: Format Version
+          type: integer
+        topology_protocols:
+          $ref: '#/components/schemas/VersionTopologyProtocols'
+          title: Topology Protocols
+      required:
+      - format_version
+      - artifact_schemas
+      title: VersionIdentity
+      type: object
+    VersionTopologyProtocols:
+      description: The wire protocols of the mounted topology stream.
+      properties:
+        ads_schema_ids:
+          items:
+            type: string
+          title: Ads Schema Ids
+          type: array
+        tdp:
+          items:
+            type: string
+          title: Tdp
+          type: array
+      required:
+      - tdp
+      - ads_schema_ids
+      title: VersionTopologyProtocols
       type: object
     ViewsListResponse:
       properties:
@@ -1687,7 +1735,7 @@ info:
     name: Apache-2.0
   title: NovaFabric Dashboard API (serve)
   version: 0.122.0
-  x-nova-api-contract: '1.7'
+  x-nova-api-contract: '1.8'
   x-nova-capabilities:
     alerts: GET /api/alerts/recent
     analytics: GET /api/analytics/summary
