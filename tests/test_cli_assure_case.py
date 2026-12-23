@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
@@ -122,6 +123,22 @@ def test_malformed_defeater_exits_two(tmp_path):
     }
     result = runner.invoke(app, ["assure-case", str(_write(tmp_path, doc))])
     assert result.exit_code == 2, result.output
+
+
+@pytest.mark.parametrize(
+    "key", ["defeater", "Defeaters", "resolvable_digest", "currrency", "conformence"]
+)
+def test_a_mistyped_document_key_is_refused_not_ignored(tmp_path, key):
+    doc = {"case": _valid_case(), key: []}
+    result = runner.invoke(app, ["assure-case", str(_write(tmp_path, doc))])
+    assert result.exit_code == 2, result.output
+    assert key in result.output
+
+
+def test_an_unrelated_extra_key_is_still_accepted(tmp_path):
+    doc = {"case": _valid_case(), "resolvable_digests": ["a" * 64], "notes": "reviewed"}
+    result = runner.invoke(app, ["assure-case", str(_write(tmp_path, doc))])
+    assert result.exit_code == 0, result.output
 
 
 def test_json_output_is_machine_readable(tmp_path):

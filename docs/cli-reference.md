@@ -5402,6 +5402,9 @@ The document is a JSON object with:
 - `conformance` (optional) — `{entries[]}`, standard/clause mappings
 - `defeaters` (optional) — recorded challenges to nodes
 
+A key that looks like a misspelling of one of these (`defeater`, `Defeaters`) exits
+`2`, because it would be ignored. Other extra keys are allowed.
+
 ```bash
 nova assure-case case.json
 nova assure-case case.json --as-of 2026-06-01T00:00:00Z
