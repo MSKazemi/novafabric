@@ -1,6 +1,6 @@
 """Read-only evidence lookups over an explicit capsule-directory scope (issue #244).
 
-**Experimental.** These are the six tools the stdio MCP evidence server
+**Experimental.** These are the seven tools the stdio MCP evidence server
 (:mod:`novafabric.mcp.evidence_server`) exposes. They are plain functions over an
 :class:`EvidenceScope`, with no protocol code in them, so the safety rules can
 be tested without a client.
@@ -25,7 +25,9 @@ The rules every tool follows:
   on a machine without ``novaseal.yaml``. The one read outside the scope is the
   host's configured NovaSeal log, opened read-only and only for a capsule with no
   ``.seal``: without it a deleted seal would read as never made. ``verify_bundle``
-  also reads the operator's evidence trust list, if one is configured. No other database
+  also reads the operator's evidence trust list, if one is configured. ``replay_support``
+  applies ``nova replay``'s own seal check, which reads this host's NovaSeal
+  configuration and log. No other database
   is opened, and the network is used only if that log is configured as Postgres.
 * **No content.** No tool returns prompt, response, tool-argument or tool-result
   content. The summary returns an allowlist of manifest fields
@@ -63,9 +65,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO, Final
 
+import yaml
+
+from novafabric import _bounded_yaml
 from novafabric._bounded_yaml import YamlLimitError
 from novafabric._capsule_fs import (
     CapsuleEntryError,
+    CapsuleFileTooLargeError,
     CapsuleLinkError,
     is_capsule_regular_file,
     iter_capsule_dirs,
@@ -96,6 +102,7 @@ from novafabric._safe_path import (
 
 __all__ = [
     "BUNDLE_VERIFICATION_LEVEL",
+    "REPLAY_SUPPORT_BASIS",
     "ERROR_CODES",
     "MAX_SCOPE_ROOTS",
     "SUMMARY_FIELDS",
@@ -190,6 +197,24 @@ MAX_BUNDLE_BYTES: Final[int] = 1024 * 1024 * 1024
 #: may hold in a file the verifier parses whole.
 _BUNDLE_PARSE_LIMITS: Final[tuple[int, int, int, int, int]] = (
     1_000_000, 64 * 1024 * 1024, 2_000_000, 100, 16 * 1024 * 1024
+)
+
+#: What ``replay_support`` reads, stated in every result.
+REPLAY_SUPPORT_BASIS: Final[str] = (
+    "nova replay's up-front refusals with default flags, read from the capsule and this "
+    "host's NovaSeal configuration; nothing is executed. no_known_blocker is not a "
+    "prediction that a replay would succeed or match. Not checked: the replay policy "
+    "gate and --allow-* flags, --environment, --hermetic, --refuse-undeclared, whether "
+    "the program and its dependencies exist on the replay host, and any entry file "
+    "a capsule names"
+)
+#: Largest capsule file ``replay_support`` reads, and most records per call stream.
+#: Past either the answer is ``unknown``, never a guess from part of the file.
+MAX_REPLAY_FILE_BYTES: Final[int] = 16 * 1024 * 1024
+MAX_REPLAY_RECORDS: Final[int] = 50_000
+#: ``nova replay``'s modes, in the order ``replay_support`` reports them.
+_REPLAY_MODES: Final[tuple[str, ...]] = (
+    "forensic", "semantic", "exact", "mocked", "intervention",
 )
 
 #: What ``diff_capsules`` compares, stated in every diff result.
@@ -698,6 +723,209 @@ def _lineage_seal_check(
     return "match" if isinstance(entry, dict) and entry.get("sha256") == actual else "modified"
 
 
+class _ReplayInput(Exception):
+    """A file replay reads that ``replay_support`` cannot use: ``(code, file name)``."""
+
+    def __init__(self, code: str, name: str) -> None:
+        super().__init__(code)
+        self.code = code
+        self.name = name
+
+
+def _replay_file(directory: Path, name: str) -> str | None:
+    """The text of one capsule file replay reads, bounded; None when absent."""
+    try:
+        data = read_capsule_file(
+            directory, name, max_bytes=MAX_REPLAY_FILE_BYTES, operation=_OPERATION
+        )
+        return data.decode("utf-8")
+    except FileNotFoundError:
+        return None
+    except CapsuleFileTooLargeError:
+        raise _ReplayInput("input_too_large", name) from None
+    except (CapsuleEntryError, OSError, ValueError):
+        raise _ReplayInput("required_file_unusable", name) from None
+
+
+def _replay_yaml(name: str, text: str) -> Any:
+    try:
+        return _bounded_yaml.safe_load(text)
+    except YamlLimitError:
+        raise _ReplayInput("input_too_large", name) from None
+    except (yaml.YAMLError, ValueError, RecursionError):
+        raise _ReplayInput("required_file_unusable", name) from None
+
+
+def _replay_mapping(directory: Path, name: str) -> dict[str, Any] | None:
+    text = _replay_file(directory, name)
+    if text is None:
+        return None
+    value = _replay_yaml(name, text) or {}
+    if not isinstance(value, dict):
+        raise _ReplayInput("required_file_unusable", name)
+    return value
+
+
+def _replay_records(directory: Path, name: str) -> list[dict[str, Any]]:
+    """The records of one call stream. An unparseable line is passed over, as
+    ``nova replay`` does; a line that is JSON but no object is unusable."""
+    records: list[dict[str, Any]] = []
+    for line in (_replay_file(directory, name) or "").splitlines():
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        except (ValueError, RecursionError):
+            raise _ReplayInput("required_file_unusable", name) from None
+        if not isinstance(record, dict):
+            raise _ReplayInput("required_file_unusable", name)
+        if len(records) == MAX_REPLAY_RECORDS:
+            raise _ReplayInput("input_too_large", name)
+        records.append(record)
+    return records
+
+
+def _response_texts(model_calls: list[dict[str, Any]]) -> int:
+    """How many recorded model calls hold a response ``--mode semantic`` would score."""
+    count = 0
+    for record in model_calls:
+        choices = record.get("gen_ai.response.choices")
+        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+            message = choices[0].get("message")
+            count += isinstance(message, dict)
+    return count
+
+
+def _replay_modes(directory: Path, seal_invalid: bool) -> dict[str, Any]:
+    """Per mode, what stops ``nova replay`` up front. Codes and counts only.
+
+    Calls the checks the engine calls, in the engine's order, and writes nothing.
+    No message of theirs is returned: they quote the command line and tool names.
+    """
+    from novafabric.capture.record_roles import logical_model_calls  # noqa: PLC0415
+    from novafabric.capture.schema_validation import revalidate_tool_calls  # noqa: PLC0415
+    from novafabric.replay._contract import (  # noqa: PLC0415
+        interceptable_tool_calls,
+        not_served_tool_calls,
+    )
+    from novafabric.replay._echo_recovery import (  # noqa: PLC0415
+        recover_tool_results_from_echo,
+    )
+    from novafabric.replay._engine import _withheld_refusal, exact_findings  # noqa: PLC0415
+    from novafabric.replay._errors import CapsuleNotReplayableError  # noqa: PLC0415
+    from novafabric.replay._flags import ReplayFlags  # noqa: PLC0415
+    from novafabric.replay._policy import (  # noqa: PLC0415
+        PolicyEvaluator,
+        ReplayPolicyMalformedError,
+    )
+    from novafabric.replay._replayability import (  # noqa: PLC0415
+        entry_files_unread,
+        require_reexecution_plan,
+    )
+    from novafabric.replay._servability import not_servable_by_system  # noqa: PLC0415
+
+    manifest = _replay_mapping(directory, "capsule.yaml")
+    if manifest is None:
+        raise _ReplayInput("required_file_missing", "capsule.yaml")
+    policy = _replay_mapping(directory, "replay.yaml") or {}
+    lock_text = _replay_file(directory, "env.lock")
+    env_lock = None if lock_text is None else _replay_yaml("env.lock", lock_text)
+    recorded = _replay_records(directory, "model-calls.jsonl")
+    model_calls = logical_model_calls(recorded)
+    tool_calls = _replay_records(directory, "tool-calls.jsonl")
+
+    modes: dict[str, dict[str, Any]] = {
+        name: {"blockers": [], "notes": []} for name in _REPLAY_MODES
+    }
+
+    def block(mode: str, code: str, **detail: Any) -> None:
+        modes[mode]["blockers"].append({"code": code, **detail})
+
+    if seal_invalid:
+        block("mocked", "capsule_seal_invalid")
+        block("intervention", "capsule_seal_invalid")
+    if _response_texts(model_calls) < 2:
+        modes["semantic"]["notes"].append("no_score_fewer_than_two_responses")
+
+    drift = revalidate_tool_calls(tool_calls, directory)
+    with entry_files_unread():
+        for code, _message in exact_findings(
+            env_lock if isinstance(env_lock, dict) else {}, model_calls, drift, manifest
+        ):
+            if not any(b["code"] == code for b in modes["exact"]["blockers"]):
+                block("exact", code)
+        guard: str | None = None
+        reexecutes = True
+        try:
+            require_reexecution_plan(manifest, "mocked")
+        except CapsuleNotReplayableError as exc:
+            reexecutes, guard = False, exc.guard
+    # A server reads no file a capsule names, so this one guard cannot be decided here.
+    undecided = guard == "entry_not_verifiable"
+    if not reexecutes:
+        detail = {} if guard is None else {"guard": guard}
+        if undecided:
+            modes["mocked"]["notes"].append("entry_file_not_checked")
+        else:
+            block("mocked", "no_reexecutable_command", **detail)
+        modes["intervention"]["notes"].append(
+            "entry_file_not_checked" if undecided else "workload_not_reexecuted"
+        )
+    modes["intervention"]["notes"].append("needs_intervention_file")
+    if undecided:
+        modes["exact"]["blockers"] = [
+            b for b in modes["exact"]["blockers"] if b["code"] != "no_reexecutable_command"
+        ]
+        modes["exact"]["notes"].append("entry_file_not_checked")
+    if _withheld_refusal(recorded, tool_calls) is not None:
+        block("intervention", "content_withheld")
+
+    served = recover_tool_results_from_echo(tool_calls, recorded)
+    try:
+        evaluator = PolicyEvaluator(policy, ReplayFlags(mode="mocked"))
+    except ReplayPolicyMalformedError:
+        block("mocked", "replay_policy_malformed")
+    else:
+        coverage = evaluator.coverage(served)
+        unservable = not_servable_by_system(recorded, coverage)
+        if unservable:
+            block(
+                "mocked",
+                "model_call_not_servable",
+                count=sum(int(v.get("count", 0)) for v in unservable.values()),
+                lifted_by="--permissive",
+            )
+        withheld = _withheld_refusal(recorded, interceptable_tool_calls(served), coverage)
+        if withheld is not None:
+            block("mocked", "content_withheld")
+        not_served = not_served_tool_calls(served, coverage)
+        if not_served:
+            block("mocked", "tool_surface_not_served", lifted_by="--permissive")
+        unenforceable = evaluator.unenforceable_overrides(served)
+        if unenforceable:
+            block(
+                "mocked",
+                "tool_override_unenforceable",
+                count=len(unenforceable),
+                lifted_by="--permissive",
+            )
+
+    for name, mode in modes.items():
+        mode["status"] = (
+            "blocked"
+            if mode["blockers"]
+            else "unknown"
+            if undecided and name in ("mocked", "exact")
+            else "no_known_blocker"
+        )
+        mode["reexecutes_workload"] = name == "mocked" or (
+            name == "intervention" and reexecutes
+        )
+    return modes
+
+
 def _int_arg(name: str, value: object, *, default: int, low: int, high: int) -> int:
     if value is None:
         return default
@@ -1150,6 +1378,44 @@ class EvidenceScope:
         if match is None:
             raise EvidenceToolError(INVALID_ARGUMENT, "cursor is not one this server returned")
         return int(match.group(1))
+
+    def replay_support(self, capsule: object, root: object = None) -> dict[str, Any]:
+        """Which ``nova replay`` modes have no known blocker. Executes nothing.
+
+        ``status`` per mode is ``blocked``, ``unknown`` or ``no_known_blocker``;
+        the last says only that no up-front refusal was found.
+        """
+        from novafabric.replay._capsule_seal import read_capsule_seal  # noqa: PLC0415
+
+        index, directory = self.resolve(capsule, root)
+        if not is_capsule_regular_file(directory, ".seal/manifest.dsse") and os.path.lexists(
+            directory / ".seal"
+        ):
+            seal = {"state": "invalid"}  # emptied or linked: nothing is opened through it
+        else:
+            seal = read_capsule_seal(directory).as_dict()
+        flags: dict[str, bool] = {}
+        try:
+            modes = _replay_modes(directory, seal["state"] == "invalid")
+            flags = _capture_flags(_replay_mapping(directory, "capsule.yaml") or {})
+        except _ReplayInput as exc:
+            status = "unknown" if exc.code == "input_too_large" else "blocked"
+            modes = {
+                name: {"status": status, "blockers": [{"code": exc.code, "file": exc.name}]}
+                for name in _REPLAY_MODES
+            }
+        return self._clean(
+            {
+                "root": index,
+                "capsule": directory.name,
+                "basis": REPLAY_SUPPORT_BASIS,
+                "executed": False,
+                "seal": seal,
+                **flags,
+                **_tampered_flag(directory),
+                "modes": modes,
+            }
+        )
 
     def verify_capsule(self, capsule: object, root: object = None) -> dict[str, Any]:
         """Verify one capsule offline, from the capsule alone. Fails closed."""

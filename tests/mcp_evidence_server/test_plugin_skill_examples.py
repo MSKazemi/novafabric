@@ -97,6 +97,7 @@ NOT_RESULT_FIELDS = frozenset(
         "get_capsule_lineage",
         "verify_capsule",
         "verify_bundle",
+        "replay_support",
         "bundle",
         "ambiguous_bundle",
         "bundle_not_found",

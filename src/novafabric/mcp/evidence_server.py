@@ -9,7 +9,7 @@ Run it as::
 
 An MCP client (an IDE assistant, an agent host) starts this process and talks
 newline-delimited JSON-RPC 2.0 over its stdin/stdout, the MCP stdio transport.
-It offers six tools, all implemented in :mod:`novafabric.mcp.evidence_tools`:
+It offers seven tools, all implemented in :mod:`novafabric.mcp.evidence_tools`:
 
 * ``list_capsules`` — the capsules directly under the scope directories, paged;
 * ``get_capsule_summary`` — allowlisted manifest fields of one capsule;
@@ -20,7 +20,9 @@ It offers six tools, all implemented in :mod:`novafabric.mcp.evidence_tools`:
 * ``verify_capsule`` — offline seal verification of one capsule, from the
   capsule alone;
 * ``verify_bundle`` — offline verification of one Evidence Bundle ``.zip`` in a
-  scope directory.
+  scope directory;
+* ``replay_support`` — which ``nova replay`` modes have no known blocker for one
+  capsule, and why the others do; executes nothing.
 
 This is **not** ``nova mcp-proxy`` (a recording proxy between a client and
 another MCP server) and it is not advertised by the SEP-1649 Server Card that
@@ -91,6 +93,7 @@ from typing import Any, BinaryIO, Final
 
 from novafabric.mcp.evidence_tools import (
     BUNDLE_VERIFICATION_LEVEL,
+    REPLAY_SUPPORT_BASIS,
     VERIFICATION_LEVEL,
     EvidenceScope,
     EvidenceToolError,
@@ -329,6 +332,23 @@ TOOLS: Final[list[dict[str, Any]]] = [
         },
         "annotations": _READ_ONLY,
     },
+    {
+        "name": "replay_support",
+        "title": "Report one capsule's replay support",
+        "description": (
+            "Report, per nova replay mode, whether it is blocked, unknown or has "
+            "no_known_blocker for one capsule, with reason codes. Scope: "
+            + REPLAY_SUPPORT_BASIS
+            + "."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": _CAPSULE_ARGS,
+            "required": ["capsule"],
+            "additionalProperties": False,
+        },
+        "annotations": _READ_ONLY,
+    },
 ]
 
 _TOOL_ARGS: Final[dict[str, frozenset[str]]] = {
@@ -338,6 +358,7 @@ _TOOL_ARGS: Final[dict[str, frozenset[str]]] = {
     "get_capsule_lineage": frozenset({"capsule", "root", "cursor", "limit"}),
     "verify_capsule": frozenset({"capsule", "root"}),
     "verify_bundle": frozenset({"bundle", "root"}),
+    "replay_support": frozenset({"capsule", "root"}),
 }
 
 _INSTRUCTIONS: Final[str] = (
@@ -648,6 +669,10 @@ class EvidenceServer:
                     arguments.get("root"),
                     arguments.get("cursor"),
                     arguments.get("limit"),
+                )
+            elif name == "replay_support":
+                outcome.payload = self._scope.replay_support(
+                    arguments.get("capsule"), arguments.get("root")
                 )
             elif name == "verify_bundle":
                 outcome.payload = self._scope.verify_bundle(

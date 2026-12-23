@@ -39,7 +39,9 @@ REFERENCE = DOCS / "mcp-evidence-server.md"
 CHECKLIST = DOCS / "mcp-registry-checklist.md"
 
 _NUMBER_WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven"}
-_TOOL_NAME = re.compile(r"`((?:list|get|diff|verify)_capsule\w*)`")
+_TOOL_NAME = re.compile(
+    r"`((?:list|get|diff|verify)_capsule\w*|verify_bundle|replay_support)`"
+)
 
 
 def _text(path: Path) -> str:

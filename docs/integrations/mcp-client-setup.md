@@ -123,7 +123,7 @@ allowed, over three synthetic sealed capsules, one of them edited after sealing.
 `evidence file modified after sealing: trace.jsonl`. Unlike the other checks on this page, a model
 takes part here, so the tool results went to its provider. Not exercised by this run: a server
 registered with `claude mcp add`, an interactive session and its permission prompts, and the
-Claude Code plugin's skills, and `verify_bundle`, which did not exist then.
+Claude Code plugin's skills, and `verify_bundle` and `replay_support`, which did not exist then.
 
 Two details that matter:
 
@@ -205,7 +205,7 @@ also `2026-07-28`, which has no handshake. See
 This is the client used for the "MCP Python SDK 1.30.0" rows above. The SDK is not a NovaFabric
 dependency; install the 1.x line wherever you run the client, with `pip install "mcp>=1.30,<2"`.
 SDK 2.x renamed the result attributes (`protocol_version`, `structured_content`), so this script
-fails on it. It calls all six tools; the third argument is an Evidence Bundle file name in the scope:
+fails on it. It calls all seven tools; the third argument is an Evidence Bundle file name in the scope:
 
 ```python
 import asyncio
@@ -242,6 +242,9 @@ async def main(python: str, scope: str, bundle: str) -> None:
             checked = await session.call_tool("verify_bundle", {"bundle": bundle})
             print("bundle valid =", checked.structuredContent["valid"],
                   checked.structuredContent["signer_trust"])
+            support = await session.call_tool("replay_support", {"capsule": names[0]})
+            print("replay", {mode: entry["status"]
+                             for mode, entry in support.structuredContent["modes"].items()})
 
 
 asyncio.run(main(*sys.argv[1:4]))
@@ -267,7 +270,7 @@ back as `isError: true`.
 
 **Two tools and one option are new in v0.111.0.** v0.110.0 has three tools: `list_capsules`, `get_capsule_summary` and `verify_capsule`. `diff_capsules`, `get_capsule_lineage` and `--call-timeout` first ship in v0.111.0.
 
-It exposes six tools (`verify_bundle` is new after v0.122.0), each annotated `readOnlyHint: true`, `destructiveHint: false`,
+It exposes seven tools (`verify_bundle` and `replay_support` are new after v0.122.0), each annotated `readOnlyHint: true`, `destructiveHint: false`,
 `idempotentHint: true` and `openWorldHint: false`:
 
 | Tool | Gives the client |
@@ -278,6 +281,7 @@ It exposes six tools (`verify_bundle` is new after v0.122.0), each annotated `re
 | `get_capsule_lineage` | The lineage edges recorded inside one capsule, structural fields only (ids, edge type, direction, endpoint kind, run id, asset reference), and the manifest's parent, replay and session links. Free-form blocks, registry locations, and values not of their field's form (paths, URLs, sentences) are withheld and named. It does not read the registry lineage store and does not verify the seal. |
 | `verify_capsule` | An offline seal check of one capsule, with each check's result and the reasons for a failure. |
 | `verify_bundle` | An offline check of one Evidence Bundle `.zip` that sits directly in a scope directory, as `nova verify` does it, with who the signer is trusted as. |
+| `replay_support` | Per `nova replay` mode, whether it is blocked, unknown or has no known blocker, with reason codes. It executes nothing and does not say a replay would succeed. |
 
 It never:
 

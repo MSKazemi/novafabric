@@ -338,6 +338,54 @@ def _load_env_lock(capsule_dir: Path) -> Any:
     return {} if value is None else value
 
 
+def exact_findings(
+    env_lock: dict[str, Any],
+    model_calls: list[dict[str, Any]],
+    schema_drift: list[dict[str, Any]] | None,
+    manifest: dict[str, Any] | None,
+) -> list[tuple[str, str]]:
+    """Why a capsule is not eligible for ``--mode exact``, as ``(code, message)``.
+
+    Empty when it is. Pure, so a caller that must not write a replay result (the
+    MCP ``replay_support`` tool) applies the same rules as the engine.
+    """
+    findings: list[tuple[str, str]] = []
+    # A byte-exact re-run needs something to re-run.
+    not_reexecuted = None if manifest is None else not_reexecutable_reason(manifest)
+    if not_reexecuted is not None:
+        findings.append((
+            "no_reexecutable_command",
+            f"{not_reexecuted} — exact replay needs a re-runnable command",
+        ))
+    # "mode" is the canonical field name (environment.schema.json).
+    # Old capsules (pre-v0.2) may omit it; treat as "best-effort".
+    env_mode = env_lock.get("mode") or env_lock.get("lock_mode") or "best-effort"
+    if env_mode != "deterministic":
+        findings.append((
+            "env_lock_not_deterministic",
+            f"env.lock mode is '{env_mode}' — exact replay requires mode=deterministic",
+        ))
+    for mc in model_calls:
+        # Records use flat OTel-GenAI keys; the seed is gen_ai.request.seed.
+        if mc.get("gen_ai.request.seed") in (None, ""):
+            findings.append((
+                "model_call_without_seed",
+                f"model_call {mc.get('model_call_id', '?')[:10]} has no seed — "
+                "exact reproduction of remote LLM responses is not guaranteed",
+            ))
+            break  # one warning is enough to flag the issue
+    # ADR-0128: a stored tool result that no longer conforms to its
+    # declared schema is a hard refusal in exact mode (fail-closed).
+    for finding in schema_drift or []:
+        tool_call_id = str(finding.get("tool_call_id") or "?")
+        findings.append((
+            "schema_drift",
+            f"tool_call {tool_call_id[:10]} does not conform to its declared "
+            "schema_ref — schema drift blocks exact replay (ADR-0128)",
+        ))
+    return findings
+
+
 class ReplayEngine:
     """Replay or inspect one capsule: the engine behind ``nova replay``.
 
@@ -1029,43 +1077,13 @@ class ReplayEngine:
         replay_id = new_ulid()
         result_dir = self._base_dir / replay_id
 
-        reasons: list[str] = []
-        # A byte-exact re-run needs something to re-run.
-        not_reexecuted = None if manifest is None else not_reexecutable_reason(manifest)
-        if not_reexecuted is not None:
-            reasons.append(f"{not_reexecuted} — exact replay needs a re-runnable command")
-        # "mode" is the canonical field name (environment.schema.json).
-        # Old capsules (pre-v0.2) may omit it; treat as "best-effort".
-        env_mode = env_lock.get("mode") or env_lock.get("lock_mode") or "best-effort"
-        if env_mode != "deterministic":
-            reasons.append(
-                f"env.lock mode is '{env_mode}' — "
-                "exact replay requires mode=deterministic"
-            )
-
-        hash_count = 0
-        for mc in model_calls:
-            # Records use flat OTel-GenAI keys; the request is the set of
-            # gen_ai.request.* attributes, and the seed is gen_ai.request.seed.
-            # hash_count is the number of requests that carry inputs to hash; a
-            # digest computed and thrown away verified nothing, so none is kept.
-            if any(k.startswith("gen_ai.request.") for k in mc):
-                hash_count += 1
-            if mc.get("gen_ai.request.seed") in (None, ""):
-                reasons.append(
-                    f"model_call {mc.get('model_call_id', '?')[:10]} has no seed — "
-                    "exact reproduction of remote LLM responses is not guaranteed"
-                )
-                break  # one warning is enough to flag the issue
-
-        # ADR-0128: a stored tool result that no longer conforms to its
-        # declared schema is a hard refusal in exact mode (fail-closed).
-        for finding in schema_drift or []:
-            tool_call_id = str(finding.get("tool_call_id") or "?")
-            reasons.append(
-                f"tool_call {tool_call_id[:10]} does not conform to its declared "
-                "schema_ref — schema drift blocks exact replay (ADR-0128)"
-            )
+        reasons = [
+            message
+            for _code, message in exact_findings(env_lock, model_calls, schema_drift, manifest)
+        ]
+        hash_count = sum(
+            1 for mc in model_calls if any(k.startswith("gen_ai.request.") for k in mc)
+        )
 
         eligible = len(reasons) == 0
 

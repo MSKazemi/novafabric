@@ -132,9 +132,9 @@ No tool presents evidence as better than it is:
 
 **Two tools and one option are new in v0.111.0.** v0.110.0 has three tools: `list_capsules`, `get_capsule_summary` and `verify_capsule`. `diff_capsules`, `get_capsule_lineage` and `--call-timeout` first ship in v0.111.0.
 
-`verify_bundle` is new after v0.122.0. The server now has six tools.
+`verify_bundle` and `replay_support` are new after v0.122.0. The server now has seven tools.
 
-All six tools are declared `readOnlyHint: true`, `destructiveHint: false`,
+All seven tools are declared `readOnlyHint: true`, `destructiveHint: false`,
 `idempotentHint: true`, `openWorldHint: false`, and accept no arguments other than the ones listed.
 
 | Tool | Arguments | Returns |
@@ -145,6 +145,7 @@ All six tools are declared `readOnlyHint: true`, `destructiveHint: false`,
 | `get_capsule_lineage` | `capsule`, `root` (optional), `cursor` (optional), `limit` (1–200, default 50) | One page of the edges in the capsule's own `lineage.jsonl` (`edges`, and `count`, the number on this page), with only structural fields: `edge_id`, `edge_type`, `direction`, `created_at`, `confidence`, `schema_version`, `capsule_run_id`, `emitter` (`name`, `version`), `source` and `target` (`kind`, `run_id`, `asset_ref`) and `evidence_refs`. Also `withheld_edge_fields` (`{names, count, truncated}`), `skipped_lines`, `next_cursor`, `run_links` (`parent_run_id`, `replay_of_run_id`, `replay_mode`, `session_id` from the manifest), `withheld_run_links`, `lineage_file` (`present`, `absent` or `unusable`), `basis`, `manifest_source`, `sealed`, `seal_check`, `capture_incomplete`, `capture_tampered`, `tampered` for a removed seal, and `signature_checked`, always `false`. |
 | `verify_capsule` | `capsule`, `root` (optional) | `valid`, `sealed`, `signature_ok`, `capsule_binding_ok`, `capsule_id_ok`, `timestamp_ok`, `timestamp_trust`, `log_inclusion`, `identity_trust`, `unanchored_claims`, `errors`, `verification_level`, which says what was checked, `not_covered_by_seal`, `completeness`, `capture_incomplete`, `capture_tampered` and, for a removed seal, `tampered`. |
 | `verify_bundle` | `bundle`, `root` (optional) | `valid`, `signer_trust` (`anchored`, `untrusted`, `unanchored` or `none`), `signer_fingerprints`, `run_ids` (runs a verified statement signs), `signature_ok`, `manifest_hash_ok`, `artifacts_ok`, `complete` (no listed artifact is missing), `no_extras`, `subjects_ok`, `attestations_verified`, `members_signed`, `unsigned_members` (`{names, count, truncated}`), `seal_notes`, `timestamp_ok`, `errors`, `errors_truncated`, `verification_level`, and `completeness`, always `not_checked`. |
+| `replay_support` | `capsule`, `root` (optional) | **Experimental.** `modes`: for each of `forensic`, `semantic`, `exact`, `mocked` and `intervention`, a `status` (`blocked`, `unknown` or `no_known_blocker`), `blockers` (a `code`, and where it applies `count`, `guard`, `file` or `lifted_by`), `notes` and `reexecutes_workload`. Also `seal` (`state`, `reason`), `executed`, always `false`, `basis`, and `tampered` for a removed seal. |
 
 `capsule` is the capsule's directory name exactly as `list_capsules` returns it. `root` is the
 index of a `--scope` directory in the order you gave them. You need `root` only when two scope
@@ -157,6 +158,18 @@ scope directory: one path segment ending in `.zip`, never a link. The check is t
 server reads it, although it is outside the scope, and a bundle signed by another key is not valid.
 Without one, `valid: true` shows that the bundle is consistent, not who made it. No TSA trust chain
 is checked. Files over 1 GiB are refused.
+
+`replay_support` answers "what would `nova replay` refuse up front?" for each mode, with default
+flags. It runs no command and writes no replay result. It calls the checks the replay engine
+calls, on `capsule.yaml`, `replay.yaml`, `env.lock` and the two call streams (16 MiB and 50,000
+records at most; past that every mode is `unknown`), and returns codes and counts, never the
+engine's messages, which quote the command line and tool names. `no_known_blocker` does not mean a
+replay would succeed or match: the policy gate, `--environment`, `--hermetic`,
+`--refuse-undeclared`, the program and its dependencies are not checked. For an adapter capsule
+whose entry file would have to be compared with its recorded digest, `mocked` and `exact` are
+`unknown`, because the server reads no file a capsule names. Its seal check is `nova replay`'s own,
+so it reads this host's NovaSeal configuration and log. When a file it needs cannot be read,
+`modes` holds only `status` and `blockers`.
 
 A sealed capsule's summary is read from the signed payload in `.seal/manifest.dsse`, not from
 `capsule.yaml`, so an edited `capsule.yaml` cannot change it, and it is returned only when the
@@ -258,7 +271,8 @@ reasons in `errors`.
   string `"[value omitted: too large to summarize]"`, never cut part-way.
 - **Read only.** The server does not open any file for writing or start a subprocess. The one
   thing it reads outside the scope is this host's configured NovaSeal log, opened read-only and
-  only for a capsule with no `.seal/` (see `tampered`, above); it opens no other database.
+  only for a capsule with no `.seal/` (see `tampered`, above), and by `replay_support`, whose seal
+  check also reads this host's NovaSeal configuration; it opens no other database.
   `verify_bundle` also reads the operator's evidence trust list, if one is configured. It uses
   the network only if that log is configured as Postgres (experimental). A test runs it as a
   process and checks that the scope directory and an isolated `HOME` are unchanged afterwards.

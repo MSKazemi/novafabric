@@ -73,6 +73,7 @@ _TOOL_NAMES = {
     "get_capsule_lineage",
     "verify_capsule",
     "verify_bundle",
+    "replay_support",
 }
 
 
