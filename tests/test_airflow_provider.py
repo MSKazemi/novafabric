@@ -144,10 +144,62 @@ def test_capture_then_verify(operators: ModuleType, tmp_path: Path) -> None:
     )
     result = verify.execute({"ti": _TaskInstance("check", store)})
     assert result["state"] == evidence.VALID and result["seal_checked"] is False
+    # The real `nova validate` does not write into the capsule it checked.
+    assert result["archive"] == "ARCHIVED"
 
     Path(result["capsule_dir"], "capsule.yaml").write_text("{not yaml", encoding="utf-8")
     with pytest.raises(operators.EvidenceGateError, match=evidence.INVALID):
         verify.execute({"ti": _TaskInstance("check", store)})
+
+
+def _capture_and_verify(
+    operators: ModuleType, root: Path, monkeypatch: pytest.MonkeyPatch,
+    exit_code: int, *, require_archived: bool = False,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Capture (stubbed), then verify with the structure check stubbed ``VALID``."""
+    capsule = root / "01MAHV03GR9WB4G9YZR1YXFRFF"
+    capsule.mkdir(exist_ok=True)
+    (capsule / "capsule.yaml").write_text("run_id: x\n", encoding="utf-8")
+    monkeypatch.setattr(
+        evidence, "capture",
+        lambda *a, **k: evidence.Outcome(exit_code, evidence.CAPTURED, str(capsule), ""),
+    )
+    monkeypatch.setattr(evidence, "check", lambda *a, **k: evidence.VALID)
+    store: dict[str, Any] = {}
+    op = operators.NovaCaptureOperator(
+        task_id="run", command=["x"], capsule_root=str(root)
+    )
+    if exit_code:
+        with pytest.raises(operators.WorkloadFailedError):
+            op.execute({"ti": _TaskInstance("run", store)})
+    else:
+        op.execute({"ti": _TaskInstance("run", store)})
+    verify = operators.NovaVerifyOperator(
+        task_id="check", capture_task_id="run", capsule_root=str(root),
+        require_archived=require_archived,
+    )
+    result = verify.execute({"ti": _TaskInstance("check", store)})
+    return store[operators.XCOM_KEY], result
+
+
+@pytest.mark.parametrize(
+    "exit_code, state", [(0, "ARCHIVED"), (7, "ARCHIVED"), (-9, "UNKNOWN")]
+)
+def test_archive_state_is_separate_from_the_command_result(
+    operators: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    exit_code: int, state: str,
+) -> None:
+    reference, result = _capture_and_verify(operators, tmp_path, monkeypatch, exit_code)
+    assert reference["exit_code"] == exit_code
+    assert reference["archive"] == result["archive"] == state
+
+
+def test_require_archived_fails_closed_on_unknown(
+    operators: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _capture_and_verify(operators, tmp_path, monkeypatch, 0, require_archived=True)
+    with pytest.raises(operators.EvidenceGateError, match="archive UNKNOWN"):
+        _capture_and_verify(operators, tmp_path, monkeypatch, -9, require_archived=True)
 
 
 def test_verify_without_a_reference_fails_closed(

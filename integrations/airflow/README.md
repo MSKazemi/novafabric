@@ -61,6 +61,28 @@ hide the failed command.
 you accept; without it any signer passes. Sealing must already be configured on
 the capturing worker (`nova seal init`).
 
+## Archive state
+
+*Status: experimental.* Besides the command's exit code, the XCom reference
+carries `archive` (`ARCHIVED` or `UNKNOWN`) and `capsule_digest`, and
+`NovaVerifyOperator` returns `archive`. The three are separate: a command can
+fail and leave an `ARCHIVED` capsule, or succeed and leave `UNKNOWN` evidence.
+
+- **At capture**, `ARCHIVED` means every file and directory of the capsule was
+  flushed to storage without an error and then read back to the digest.
+- **At the check**, it stays `ARCHIVED` only if the capsule the checking worker
+  reads still has that digest.
+- **Everything else is `UNKNOWN`:** no reference (for example a killed worker),
+  no capsule, `nova` ended by a signal, a storage error, a partial or changed
+  capsule.
+
+With `require_archived=True`, `NovaVerifyOperator` also fails on `UNKNOWN`. The
+default is `False`, and then a `VALID` capsule passes whatever its archive state.
+
+`ARCHIVED` is not a replica, a backup or a retention guarantee, and a read may be
+answered from the page cache. The digest comes through XCom unsigned. Nothing
+uploads the capsule: it stays under `capsule_root`.
+
 ## Correlation receipts
 
 *Status: experimental.* Pass `receipt_root="/mnt/receipts"` to
