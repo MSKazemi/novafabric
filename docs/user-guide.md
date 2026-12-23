@@ -544,6 +544,10 @@ retry of an export the server already accepted makes a second capsule.
 offline verification against an expected outcome written by hand
 (`tests/fixtures/otlp/synthetic-agent/`).
 
+For a TypeScript agent built with the Vercel AI SDK, see
+[what was checked and what the import leaves out](integrations/typescript-ai-sdk.md)
+(experimental).
+
 Content attributes are stored only at `NOVA_CAPTURE_LEVEL=forensic` or `air_gapped`, and
 only when the export carries them. The usual secret scan runs before the capsule is
 finalized and rewrites matches, so a stored value can differ from the export; it is not a
