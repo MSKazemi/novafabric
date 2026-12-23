@@ -487,7 +487,7 @@ kubectl port-forward svc/nova-novafabric 4321:4321
 # The default mode is `server` (REST API, no /dashboard). The local bearer token
 # is NOT printed to the logs in a container (only a fingerprint); read it from
 # $NOVAFABRIC_HOME/.server-token inside the pod:
-TOKEN=$(kubectl exec deploy/nova-novafabric -- sh -c 'cat "$NOVAFABRIC_HOME/.server-token"')
+TOKEN=$(kubectl exec svc/nova-novafabric -- sh -c 'cat "$NOVAFABRIC_HOME/.server-token"')
 curl -H "Authorization: Bearer $TOKEN" http://localhost:4321/v0/version
 ```
 

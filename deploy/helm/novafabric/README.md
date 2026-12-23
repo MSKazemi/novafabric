@@ -76,7 +76,7 @@ not printed to the logs (only a fingerprint); read it from the pod:
 
 ```bash
 kubectl port-forward svc/nova-novafabric 4321:4321
-TOKEN=$(kubectl exec deploy/nova-novafabric -- sh -c 'cat "$NOVAFABRIC_HOME/.server-token"')
+TOKEN=$(kubectl exec svc/nova-novafabric -- sh -c 'cat "$NOVAFABRIC_HOME/.server-token"')
 curl -H "Authorization: Bearer $TOKEN" http://localhost:4321/v0/version
 ```
 

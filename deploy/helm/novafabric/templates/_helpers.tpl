@@ -35,6 +35,17 @@ app.kubernetes.io/name: {{ include "novafabric.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
+{{/*
+The one label that only the app pod carries. The bundled Postgres pod has the same
+selector labels plus component=postgres, and a Service selector cannot require a label
+to be absent. Not app.kubernetes.io/component: the NetworkPolicy and the disruption
+budget select the app pod by that key being absent. Never add it to a matchLabels,
+which is immutable on upgrade.
+*/}}
+{{- define "novafabric.appPodLabel" -}}
+novafabric.ai/component: app
+{{- end }}
+
 {{- define "novafabric.serviceAccountName" -}}
 {{- if .Values.serviceAccount.create }}
 {{- default (include "novafabric.fullname" .) .Values.serviceAccount.name }}

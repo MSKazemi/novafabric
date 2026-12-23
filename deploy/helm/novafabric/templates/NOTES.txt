@@ -14,7 +14,7 @@ NovaFabric is installed. {{ if eq .Values.mode "server" }}The multi-user REST AP
 {{- if eq .Values.mode "server" }}
    # Without OIDC the server uses a generated local bearer token (only its
    # fingerprint is logged). Read it from the pod:
-   TOKEN=$(kubectl --namespace {{ .Release.Namespace }} exec deploy/{{ include "novafabric.fullname" . }} -- sh -c 'cat "$NOVAFABRIC_HOME/.server-token"')
+   TOKEN=$(kubectl --namespace {{ .Release.Namespace }} exec svc/{{ include "novafabric.fullname" . }} -- sh -c 'cat "$NOVAFABRIC_HOME/.server-token"')
    curl -H "Authorization: Bearer $TOKEN" http://localhost:{{ .Values.service.port }}/v0/version
 {{- else }}
    # then open http://localhost:{{ .Values.service.port }}/dashboard
@@ -26,7 +26,7 @@ NovaFabric is installed. {{ if eq .Values.mode "server" }}The multi-user REST AP
 3. `nova serve` runs in --insecure mode. Its admin-scope access token is not in the pod
    logs (they show only its fingerprint); read it from the pod, in your own terminal:
 
-   kubectl --namespace {{ .Release.Namespace }} exec deploy/{{ include "novafabric.fullname" . }} -- sh -c 'cat "$NOVAFABRIC_HOME/.serve-token"'
+   kubectl --namespace {{ .Release.Namespace }} exec svc/{{ include "novafabric.fullname" . }} -- sh -c 'cat "$NOVAFABRIC_HOME/.serve-token"'
 
    then open /dashboard and paste it into the connect form (not into a URL).
    Do not paste it into tickets or chats.

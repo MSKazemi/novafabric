@@ -23,6 +23,7 @@ spec:
     metadata:
       labels:
         {{- include "novafabric.selectorLabels" . | nindent 8 }}
+        {{- include "novafabric.appPodLabel" . | nindent 8 }}
     spec:
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
