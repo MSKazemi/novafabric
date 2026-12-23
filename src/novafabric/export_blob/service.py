@@ -60,6 +60,7 @@ from novafabric.export_blob.models import (
     MANIFEST_PAYLOAD_TYPE,
     SCHEMA_VERSION,
     SEAL_COVERAGE_EXTENSION,
+    TRUST_FLAGS_EXTENSION,
     WORM_UNLOCKED_EXTENSION,
     DsseEnvelope,
     ExportManifest,
@@ -77,6 +78,7 @@ from novafabric.export_blob.packing import (
     pack_capsule,
 )
 from novafabric.object_capsule_store.cas import compute_sha256
+from novafabric.trust.trust_flags import CaptureFlags, capsule_trust_flags, capture_flags
 
 log = logging.getLogger(__name__)
 
@@ -453,8 +455,32 @@ def seal_coverage_notes(extensions: dict[str, Any] | None) -> list[str]:
     return notes
 
 
-def _member_coverage_note(content_hash: str, data: bytes) -> str | None:
-    """What the seal inside a verified member does not cover, read from the member.
+def trust_flag_notes(extensions: dict[str, Any] | None) -> list[str]:
+    """One line per flag an export recorded, for ``export-blob`` to print."""
+    records = (extensions or {}).get(TRUST_FLAGS_EXTENSION)
+    notes: list[str] = []
+    for record in records if isinstance(records, list) else []:
+        flags = CaptureFlags(
+            capture_incomplete=bool(record.get("capture_incomplete")),
+            capture_tampered=record.get("capture_tampered"),
+        )
+        notes.extend(f"{record.get('content_hash')}: {line}" for line in flags.problems())
+    return notes
+
+
+@dataclass
+class _MemberFindings:
+    """What a verified member's own bytes say beyond its hash."""
+
+    #: What its seal does not cover.
+    note: str | None = None
+    #: What its capture recorded about itself, one line each.
+    flags: list[str] = field(default_factory=list)
+    unsealed: bool = False
+
+
+def _member_findings(content_hash: str, data: bytes) -> _MemberFindings:
+    """What the seal and manifest inside a verified member say, read from the member.
 
     Derived from the bytes the signed manifest pins (the member's own seal, and the
     global headers naming what was left out), never from the manifest's unsigned
@@ -472,14 +498,18 @@ def _member_coverage_note(content_hash: str, data: bytes) -> str | None:
             # A batch from an earlier release packed such files instead.
             excluded += [f.as_record() for f in files_outside_seal(capsule_dir)]
             record = _seal_coverage_record(capsule_dir, excluded)
+            found = _MemberFindings(
+                flags=[f"{content_hash}: {p}" for p in capture_flags(capsule_dir).problems()],
+                unsealed=not os.path.lexists(capsule_dir / ".seal"),
+            )
         except (UnpackError, OSError, ValueError, TypeError, tarfile.TarError) as exc:
-            return f"{content_hash}: seal coverage could not be read ({exc})"
-    if record is None:
-        return None
-    entry = {"content_hash": content_hash, **record}
-    lines = seal_coverage_notes({SEAL_COVERAGE_EXTENSION: [entry]})
-    said = "; ".join(line.removeprefix(f"{content_hash}: ") for line in lines)
-    return f"{content_hash}: {said}"
+            return _MemberFindings(note=f"{content_hash}: seal coverage could not be read ({exc})")
+    if record is not None:
+        entry = {"content_hash": content_hash, **record}
+        lines = seal_coverage_notes({SEAL_COVERAGE_EXTENSION: [entry]})
+        said = "; ".join(line.removeprefix(f"{content_hash}: ") for line in lines)
+        found.note = f"{content_hash}: {said}"
+    return found
 
 
 def export_batch(
@@ -513,6 +543,7 @@ def export_batch(
     seen: dict[str, tuple[str, Path]] = {}  # capsule_id -> first (content_hash, dir)
     payloads: dict[str, bytes] = {}
     coverage: dict[str, dict[str, Any]] = {}  # content_hash -> seal coverage record
+    trust: dict[str, dict[str, Any]] = {}  # content_hash -> trust flags
     from novafabric.compliance.export._seal_guard import (  # noqa: PLC0415
         files_outside_seal,
         note_seal_limits,
@@ -573,6 +604,10 @@ def export_batch(
         payloads[content_hash] = data
         if record is not None:
             coverage[content_hash] = {"content_hash": content_hash, **record}
+        trust[content_hash] = {
+            "content_hash": content_hash,
+            **capsule_trust_flags(capsule_dir).fields(),
+        }
     members = sort_members(members)
 
     written = skipped = 0
@@ -609,6 +644,8 @@ def export_batch(
         ]
     if coverage:
         extensions[SEAL_COVERAGE_EXTENSION] = [coverage[key] for key in sorted(coverage)]
+    if trust:
+        extensions[TRUST_FLAGS_EXTENSION] = [trust[key] for key in sorted(trust)]
     manifest = ExportManifest(
         export_id=export_id,
         created_at=_now_rfc3339(),
@@ -660,6 +697,11 @@ class VerifyReport:
     members_ok: int = 0
     #: What the members' seals do not cover, read from the members; not problems.
     notes: list[str] = field(default_factory=list)
+    #: What the members' captures recorded about themselves (incomplete, tampered).
+    flags: list[str] = field(default_factory=list)
+    #: Verified members that carry no seal: their bytes are the signed batch's, but
+    #: nothing checked them against what was captured.
+    unsealed: int = 0
 
 
 def verify_export_manifest(
@@ -748,6 +790,8 @@ def verify_export_manifest(
 
     members_ok = 0
     notes: list[str] = []
+    flags: list[str] = []
+    unsealed = 0
     for member in manifest.members:
         try:
             data = dest.get_blob(member.content_hash)
@@ -774,9 +818,11 @@ def verify_export_manifest(
             )
             continue
         members_ok += 1
-        note = _member_coverage_note(member.content_hash, data)
-        if note is not None:
-            notes.append(note)
+        found = _member_findings(member.content_hash, data)
+        if found.note is not None:
+            notes.append(found.note)
+        flags.extend(found.flags)
+        unsealed += found.unsealed
 
     status = VerifyStatus.VALID if not problems else VerifyStatus.INCOMPLETE
     return VerifyReport(
@@ -785,6 +831,8 @@ def verify_export_manifest(
         members_total=len(manifest.members),
         members_ok=members_ok,
         notes=notes,
+        flags=flags,
+        unsealed=unsealed,
     )
 
 

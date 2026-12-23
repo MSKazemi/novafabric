@@ -7204,6 +7204,10 @@ def create_app(
                 status_code=500, detail=client_error_text(exc, where="Sigstore signing")
             ) from exc
 
+        from novafabric.trust.trust_flags import capsule_trust_flags  # noqa: PLC0415
+
+        flags = await asyncio.to_thread(capsule_trust_flags, cdir)
+
         log_index: int | None = None
         try:
             tlog_entries = bundle.get("verificationMaterial", {}).get("tlogEntries", [])
@@ -7242,6 +7246,7 @@ def create_app(
             "log_index": log_index,
             "identity": identity,
             "signed_file": signed_file,
+            **flags.fields(),
             "note": (
                 "Sigstore Bundle v0.3 stored; "
                 "verify with nova verify --backend sigstore"
@@ -7303,7 +7308,8 @@ def create_app(
             sigstore_signing_payload,
         )
 
-        payload = sigstore_signing_payload(_resolve_capsule(capsule_id, capsule_dir))
+        cdir = _resolve_capsule(capsule_id, capsule_dir)
+        payload = sigstore_signing_payload(cdir)
         if payload is None:
             return {
                 "ok": False, "capsule_id": capsule_id, "valid": False, "identity": None,
@@ -7368,13 +7374,20 @@ def create_app(
         except TrustRootUnavailableError as exc:
             raise unavailable from exc
 
+        from novafabric.trust.trust_flags import capsule_trust_flags  # noqa: PLC0415
+
+        flags = await asyncio.to_thread(capsule_trust_flags, cdir)
+        problems = flags.problems()
         return {
             "ok": True,
             "capsule_id": capsule_id,
-            "valid": result.valid,
+            # As `nova verify`: a good signature over a flagged capsule does not pass.
+            "valid": result.valid and not problems,
+            "signature_valid": result.valid,
+            **flags.fields(),
             "identity": result.identity,
             "rekor_log_index": result.rekor_log_index,
-            "error": result.error,
+            "error": "; ".join([result.error] if result.error else problems) or None,
         }
 
     @app.post("/api/seal/{capsule_id}/verify", dependencies=[Depends(verify_token)])

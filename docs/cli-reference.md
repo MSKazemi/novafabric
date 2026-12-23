@@ -4755,7 +4755,7 @@ does not change that; it pins who signed, not what nobody signed.
 | Exit | Meaning |
 |---|---|
 | `0` | Every check that ran passed. A check printed `NOT CHECKED` or `NOT PRESENT` does not fail (with `--strict` an unanchored claim does). |
-| `1` | Verification failed: a check failed (capsule, Evidence Bundle ZIP, export manifest, `--check-redaction` or `--backend sigstore`); the capsule is unsealed, incomplete or not found; its seal was [removed without a record](architecture/sealing-and-verification.md#a-removed-seal) (`TAMPERED`); `--strict` met an unanchored claim; there is no Sigstore bundle or the `sigstore` extra is missing; `--backend` names no backend; a `--ca-bundle` cannot be read. |
+| `1` | Verification failed: a check failed (capsule, Evidence Bundle ZIP, export manifest, `--check-redaction` or `--backend sigstore`); the capsule is unsealed, incomplete or not found; its seal was [removed without a record](architecture/sealing-and-verification.md#a-removed-seal) (`TAMPERED`); `--strict` met an unanchored claim; there is no Sigstore bundle or the `sigstore` extra is missing; `--backend sigstore` over a capsule whose seal fails or whose capture is incomplete or tampered, even with a good signature; `--backend` names no backend; a `--ca-bundle` cannot be read. |
 | `2` | Nothing was verified because of how it was asked or what is on disk: an unknown or missing option or argument; `--strict` on a ZIP; `--json` on a file that is not a capsule directory or a bundle ZIP, or with `--check-redaction`, the sigstore backend, or `--ca-bundle`/`--seal-config` on a ZIP; `--ca-bundle`, `--seal-config`, a `--backend` other than `local`, or `--crl-dir`/`--crl-strict` without `--tsa-ca-bundle`, on a ZIP; `--crl-dir` without a CA bundle; `--ledger-pubkey` without `--strict`, on anything but a capsule directory, or with a key that cannot be used; `--check-redaction` given a directory or a missing file, or an option it does not read; on any path, an option that path would not read; a capsule file that is present but unusable (a link, a special file, over the loader's limits). |
 | `3` | `--backend sigstore` only: `NOT CHECKED`. No Sigstore trust root could be fetched or read, so the signature was neither accepted nor rejected. |
 
@@ -6540,6 +6540,11 @@ Options:
 Bundles stored at `$NOVAFABRIC_HOME/sigstore/<capsule_id>.bundle.json`.
 Verify with `nova verify --backend sigstore --capsule-id <id>`.
 
+The signature covers the capsule's manifest alone. Both commands also say what the capsule itself
+shows: whether its seal verifies (`not checked` when it has none), and `capture_incomplete` or
+`capture_tampered`. `nova verify --backend sigstore` exits `1` on a failed seal or either flag.
+`nova seal sign` prints them and still signs (a seal that fails verification is refused first).
+
 A manifest file that sits in a capsule whose seal fails verification (for example,
 edited after sealing) is refused: the command exits `2`, says nothing was signed and
 contacts no one, as the dashboard's sign route does (`409`). A capsule with no seal is
@@ -7097,6 +7102,12 @@ must cover everything. An unsealed member still exports, and `export-blob` has n
 `--require-seal`. That list is informational: it is **not covered by the manifest signature**. `nova verify`
 does not read it; it derives the same notes from each member's own seal, inside the bytes the
 signed manifest pins, so removing or adding an entry changes nothing it reports.
+`extensions["dev.novafabric.trust_flags"]` has one entry per member: `seal_check` (`verified`, or
+`absent` for a member with no seal, which was not checked against one), `capture_incomplete` and
+`capture_tampered`. A flagged capsule still exports, and `nova export-blob` prints its flags.
+`nova verify` reads the flags from the member itself, prints them with the number of members that
+carry no seal, and under `--strict` exits `1` on a capture flag. A missing seal alone does not
+fail `--strict`.
 The store that imports a batch keeps one capsule per id, so two **different** capsules with the
 same id (for example an edited copy of a capsule directory in the scan root) refuse the batch
 (exit 2), and `nova import` refuses a manifest that lists one id with two contents. A capsule
