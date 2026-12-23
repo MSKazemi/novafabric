@@ -550,10 +550,13 @@ def _read_jsonl(capsule_dir: Path, name: str, operation: str) -> list[Any]:
     """Records of a capsule JSONL stream, as the replay engine reads them: absent =
     none; an unusable member (a link, FIFO) raises; an undecodable line is skipped."""
     from novafabric._capsule_fs import read_required_capsule_member
+    from novafabric._record_limit import check_record_count
 
     text = read_required_capsule_member(capsule_dir / name, operation=operation)
     records: list[Any] = []
-    for line in (text or "").splitlines():
+    lines = (text or "").splitlines()
+    check_record_count(lines, capsule_dir / name)
+    for line in lines:
         if line.strip():
             try:
                 records.append(json.loads(line))
