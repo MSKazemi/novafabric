@@ -85,10 +85,19 @@ def export_graph_cmd(
     store = LineageStore()
     try:
         if ref is not None:
+            # Imported here: cli.lineage imports this module to register the command.
+            from novafabric.cli.lineage import _resolve_ref, _warn_cut_by_depth
+
+            ref = _resolve_ref(store, ref, kind)
             nodes, edges = collect_subgraph(store, ref, kind=kind, depth=depth)
             if not nodes:
                 console.print(f"[red]x[/red] Unknown ref: {safe(ref)}")
                 raise typer.Exit(code=1)
+            # The export holds both directions, so either one can be cut.
+            if store.cut_by_depth(ref, kind, depth) or store.cut_by_depth(
+                ref, kind, depth, downstream=True
+            ):
+                _warn_cut_by_depth(depth)
         else:
             nodes, edges = store.all_nodes(), store.all_edges()
     except LineageGraphTooLargeError as exc:
