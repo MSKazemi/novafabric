@@ -222,3 +222,16 @@ def test_a_future_dated_snapshot_is_flagged_not_called_fresh(
     out = _flat(_doctor("--advisory-snapshot", str(path)).output)
     assert "as of 2999-01-01 (dated in the future" in out
     assert "0 days old" not in out
+
+
+def test_no_snapshot_says_the_builder_needs_a_source_checkout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The builder script is not in the wheel; a pip user must be told so."""
+    monkeypatch.delenv("NOVAFABRIC_ADVISORY_SNAPSHOT", raising=False)
+    result = _doctor()
+    assert result.exit_code == 1, result.output
+    out = _flat(result.output)
+    assert "Nothing was checked" in out
+    assert "not in the installed package: run it from a source checkout" in out
+    assert "PASS" not in out
