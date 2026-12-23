@@ -17,6 +17,8 @@ import os
 import re
 from typing import Any
 
+from novafabric.policies.capture_level import unrecognised_level_error
+
 # Third private copy of the base64 decoder, now consolidated: the payload hash
 # published to Rekor is computed from it, so a decoder that drifts from the
 # encoder writes a wrong hash into a transparency log.
@@ -65,7 +67,12 @@ def _names_a_private_host(url: str) -> bool:
 def publish_refusal() -> str | None:
     """Why the configured Rekor URL is refused, or None if it is not."""
     url = os.environ.get(REKOR_URL_ENV)
-    if not url or not air_gapped() or _names_a_private_host(url):
+    if not url:
+        return None
+    unrecognised = unrecognised_level_error()
+    if unrecognised is not None:
+        return unrecognised  # no outbound call, a private Rekor included
+    if not air_gapped() or _names_a_private_host(url):
         return None
     # The URL itself is not repeated: it may carry a password.
     return (

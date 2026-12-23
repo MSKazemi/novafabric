@@ -13365,6 +13365,9 @@ nova policy capture-level get
 **Status: experimental.** Validate a level and print the variable to export. It **persists nothing** —
 there is no policy store, and the level comes only from the environment of the process that captures,
 read once as each run starts. An unknown level exits `1`.
+At run time an unknown non-empty `NOVA_CAPTURE_LEVEL` (spelling and case are exact) captures as
+`standard`, and the Sigstore and Rekor calls that `air_gapped` guards are refused, a private Rekor
+included. Unset or empty means `standard`.
 
 ```bash
 nova policy capture-level set --level forensic

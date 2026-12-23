@@ -105,6 +105,22 @@ def level_enforcement() -> dict[str, dict[str, Any]]:
     }
 
 
+def unrecognised_level_error() -> str | None:
+    """Why ``NOVA_CAPTURE_LEVEL`` is not a level, or None when it is one or unset.
+
+    Capture carries on at ``standard``. Outbound calls are refused: the value may
+    be a misspelt ``air_gapped``.
+    """
+    value = os.getenv("NOVA_CAPTURE_LEVEL", "")
+    accepted = [level.value for level in CaptureLevel]
+    if not value or value in accepted:
+        return None
+    return (
+        "NOVA_CAPTURE_LEVEL is not a recognised level, so no outbound call is made; "
+        f"use one of {', '.join(accepted)} (spelt exactly), or unset it"
+    )
+
+
 # Fields exempt from the allowlist check at all levels.
 _EXEMPT_FIELDS: frozenset[str] = frozenset(
     {"schema_version", "allowed_processing_regions"}
@@ -143,7 +159,7 @@ class CaptureLevelPolicy:
     @classmethod
     def from_env(cls) -> CaptureLevelPolicy:
         """Read NOVA_CAPTURE_LEVEL env var; default standard."""
-        level_str = os.getenv("NOVA_CAPTURE_LEVEL", "standard")
+        level_str = os.getenv("NOVA_CAPTURE_LEVEL") or "standard"
         try:
             level = CaptureLevel(level_str)
         except ValueError:
