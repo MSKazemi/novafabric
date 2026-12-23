@@ -3595,6 +3595,11 @@ def create_app(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="the token that minted this download ticket has been revoked",
             )
+        if redeemed.session is not None and not sessions.is_live(redeemed.session):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="the browser session that minted this download ticket has ended",
+            )
         return redeemed.subject
 
     def _issued_credential_digest(t: str | None, authorization: str | None) -> str | None:
@@ -4971,6 +4976,11 @@ def create_app(
         # filesystem: the key is read from a read root, the bundle is written to
         # a write root (serve.paths). Server-chosen defaults are not confined.
         key_pem_default = _nf_paths.local_key_path()
+        if body.key_path:
+            # Choosing the signing key is key handling: admin, not the route's operate.
+            from novafabric.serve.authz import Scope, require_held_scope  # noqa: PLC0415
+
+            require_held_scope(request, Scope.admin, capability="sign with a chosen key_path")
         key_path = _confine_key(body.key_path) if body.key_path else key_pem_default
         out_default = _nf_paths.nova_home() / "evidence" / f"{run_id}.zip"
         output_path = _confine_write(body.output_path) if body.output_path else out_default

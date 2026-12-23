@@ -10531,7 +10531,7 @@ resolves the key before any JWT parsing, so keys work in both OIDC and local
 modes.
 
 Options:
-- `--owner TEXT` (required) — owning principal (user or `svc:<name>`)
+- `--owner TEXT` (required) — owning principal (user or `svc:<name>`). A `svc:<name>` key is refused once the service account of that name is disabled; no account record is needed to create one
 - `--roles TEXT` — comma-separated roles (default: `reader`)
 - `--workspace TEXT` — optional workspace scope (ADR-0178). Used for usage attribution; enforced at request time only when the server sets `api_keys.enforce_workspace_binding` (ADR-0294, experimental)
 - `--expires-in TEXT` — optional lifetime, e.g. `90d`, from 1 to 3650 days like the REST API's `expires_in_days` (default: no expiry)
