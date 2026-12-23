@@ -431,7 +431,7 @@ def _manifest_docs(path: Path, run_id: str, stream: str, left: _Left) -> list[Do
         left.over_manifest += 1
         return []
     try:
-        manifest = _bounded_yaml.safe_load(raw.decode("utf-8", errors="replace")) or {}
+        manifest = _bounded_yaml.safe_load_capsule(raw.decode("utf-8", errors="replace")) or {}
     except yaml.YAMLError:
         left.unusable += 1
         return []
