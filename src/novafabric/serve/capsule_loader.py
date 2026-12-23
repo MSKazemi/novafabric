@@ -402,8 +402,10 @@ def summarize_manifest(capsule_dir: Path, m: dict[str, Any]) -> dict[str, Any]:
 
 
 def _summary_fields(capsule_dir: Path, m: dict[str, Any]) -> dict[str, Any]:
+    run_id = m.get("run_id", capsule_dir.name)
     return {
-        "run_id": m.get("run_id", capsule_dir.name),
+        # Text, as the index stores it: a bare number here broke the text search.
+        "run_id": None if run_id is None else str(run_id),
         "status": m.get("status"),
         "created_at": stored_time(m.get("created_at")),
         "finished_at": stored_time(m.get("finished_at")),

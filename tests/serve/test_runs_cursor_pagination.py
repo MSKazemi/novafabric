@@ -283,3 +283,16 @@ def test_yaml_timestamps_list_the_same_with_and_without_the_index(tmp_path: Path
     assert _names(_page(index, "/api/runs", cursor=head["next_cursor"])) == ["unquoted", "date"]
     for route in ("stats", "reports/run-history", "reports/throughput", "reports/cost-burn"):
         _page(scan, f"/api/{route}")
+
+
+@pytest.mark.parametrize(("path", "field"), _PATHS)
+def test_scan_searches_a_numeric_run_id(tmp_path: Path, path: str, field: str) -> None:
+    base = tmp_path / "capsules"
+    (base / "seven").mkdir(parents=True)
+    (base / "seven" / "capsule.yaml").write_text("run_id: 7\ncommand: [a]\n", encoding="utf-8")
+    client = TestClient(
+        create_app(token=TOKEN, capsule_dir=base, db_path=tmp_path / "r.db", static_dir=None)
+    )
+
+    assert [r["run_id"] for r in _page(client, path, q="7")[field]] == ["7"]
+    assert _page(client, path, q="zzz")[field] == []
