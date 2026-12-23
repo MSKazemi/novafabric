@@ -33,6 +33,7 @@ import typer
 from rich.console import Console
 
 from novafabric import _paths as _nf_paths
+from novafabric._safe_path import in_store_tombstones
 from novafabric.cli._capsule_check import require_readable_capsule
 from novafabric.cli._markup import safe as escape
 from novafabric.cli.pii_erasure_queue import app as erasure_queue_app
@@ -83,6 +84,8 @@ def _find_capsule_ids_for_subject(subject_id: str, capsule_dir: Path) -> list[st
     if not capsule_dir.is_dir():
         return capsule_ids
     for manifest_path in sorted(capsule_dir.rglob("redaction_manifest.json")):
+        if in_store_tombstones(manifest_path.relative_to(capsule_dir)):
+            continue
         try:
             text = read_capsule_member_or_none(manifest_path, operation="nova pii erase")
             data = json.loads(text) if text else None
@@ -197,7 +200,7 @@ def erase_cmd(
         raise typer.Exit(code=1) from exc
 
     from novafabric.pii.erasure_queue import retention_months_from_env
-    from novafabric.retention.holds import capsule_base_holds_root
+    from novafabric.retention.holds import capsule_base_holds_roots
 
     if retention_months is None:
         try:
@@ -212,7 +215,7 @@ def erase_cmd(
             subject_id=subject_id,
             capsule_ids=capsule_ids,
             retention_months=retention_months,
-            hold_roots=(capsule_base_holds_root(capsule_dir),),
+            hold_roots=capsule_base_holds_roots(capsule_dir),
         )
     except KeyError as exc:
         err_console.print(f"[red]✗[/red] {exc}")

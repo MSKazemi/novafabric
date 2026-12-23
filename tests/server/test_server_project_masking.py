@@ -28,7 +28,7 @@ from novafabric.server.routes import replays  # noqa: E402
 RUN_ID = "01JZZZZZZZZZZZZZZZZZZZZZZZ"
 
 
-@pytest.mark.parametrize("run_id", [".novafabric", ".NovaFabric"])
+@pytest.mark.parametrize("run_id", [".novafabric", ".NovaFabric", ".deleting", ".Deleting"])
 def test_an_upload_cannot_take_the_project_directory_name(tmp_path: Path, run_id: str) -> None:
     """A store that is also the working directory would read the upload as its config."""
     store = tmp_path / "capsules"

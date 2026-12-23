@@ -58,7 +58,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from novafabric._safe_path import fsync_dir, is_safe_path_segment
+from novafabric._safe_path import (
+    STORE_STATE_DIRNAME,
+    STORE_TOMBSTONE_PARTS,
+    fsync_dir,
+    is_safe_path_segment,
+)
 from novafabric.capsule._manifest_write import UNSEALED_SEAL_PREFIX
 from novafabric.eval.score_store import keys_removed_with, remove_stored_scores
 from novafabric.server import capsule_index
@@ -85,8 +90,9 @@ ALLOW_SEALED_ENV = "NOVAFABRIC_ALLOW_SEALED_DELETE"
 #: that are mid-delete. Outside ``capsule_dir`` so no scanner mistakes a
 #: tombstone for a live capsule. A capsule dir that is its own mount cannot use
 #: the sibling (a rename does not cross mounts, and the parent may be read-only):
-#: its capsules then go to ``<capsule_dir>/.deleting``, one level too deep for a
-#: ``*/capsule.yaml`` scan, removed again once empty.
+#: its capsules then go to ``<capsule_dir>/.novafabric/deleting``, under the
+#: reserved name, two levels too deep for a ``*/capsule.yaml`` scan, and removed
+#: again once empty.
 TOMBSTONE_DIRNAME = ".deleting"
 
 #: What says "not from here": try the tombstone directory inside the store.
@@ -225,9 +231,10 @@ def audit_index_event(
 def is_valid_run_id(run_id: str) -> bool:
     """True when *run_id* is one safe path segment, so it can never traverse the store.
 
-    The tombstone directory is not a run: deleting it would erase every tombstone.
+    The store's state directory is not a run: deleting it would erase every
+    tombstone in it, whatever the case the file system accepts.
     """
-    return is_safe_path_segment(run_id) and run_id != TOMBSTONE_DIRNAME
+    return is_safe_path_segment(run_id) and run_id.rstrip(" .").casefold() != STORE_STATE_DIRNAME
 
 
 def capsule_exists(capsule_dir: Path, run_id: str) -> bool:
@@ -247,9 +254,9 @@ def active_hold_ids(capsule_dir: Path) -> list[str]:
     ``__corrupt__:<registry>`` hold, so a damaged ledger refuses deletion.
     """
     from novafabric.retention.holds import active_hold_ids as _store_active_hold_ids
-    from novafabric.retention.holds import capsule_base_holds_root
+    from novafabric.retention.holds import capsule_base_holds_roots
 
-    return _store_active_hold_ids(extra_roots=(capsule_base_holds_root(capsule_dir),))
+    return _store_active_hold_ids(extra_roots=capsule_base_holds_roots(capsule_dir))
 
 
 def worm_locked_until(capsule_dir: Path, run_id: str) -> datetime | None:
@@ -264,7 +271,7 @@ def worm_locked_until(capsule_dir: Path, run_id: str) -> datetime | None:
         DeleteBlockedError: ``worm_state_unavailable`` — a configured WORM database
             cannot be read, so unknown retention state never reads as "unlocked".
     """
-    from novafabric.retention.holds import capsule_base_holds_root
+    from novafabric.retention.holds import capsule_base_holds_roots
     from novafabric.retention.worm_state import (
         WormStateUnavailableError,
         read_worm_locks,
@@ -273,7 +280,7 @@ def worm_locked_until(capsule_dir: Path, run_id: str) -> datetime | None:
 
     try:
         locks = read_worm_locks(
-            worm_db_paths(None, extra_roots=(capsule_base_holds_root(capsule_dir),))
+            worm_db_paths(None, extra_roots=capsule_base_holds_roots(capsule_dir))
         )
     except WormStateUnavailableError as exc:
         raise DeleteBlockedError(
@@ -356,7 +363,7 @@ def registry_policies(capsule_dir: Path) -> list[tuple[Path, RetentionPolicy]]:
         RETENTION_POLICY_FILENAME,
         UNRESOLVED_LINK_REASON,
         RegistryStateUnreadableError,
-        capsule_base_holds_root,
+        capsule_base_holds_roots,
         entry_present,
         hold_roots,
         link_does_not_resolve,
@@ -372,7 +379,7 @@ def registry_policies(capsule_dir: Path) -> list[tuple[Path, RetentionPolicy]]:
         )
 
     found: list[tuple[Path, RetentionPolicy]] = []
-    for root in hold_roots((capsule_base_holds_root(capsule_dir),)):
+    for root in hold_roots(capsule_base_holds_roots(capsule_dir)):
         # A location behind a link to unmounted storage is unreadable, not absent.
         broken = unresolved_link_on_path(root)
         if broken is not None:
@@ -504,15 +511,33 @@ def check_retention_window(
 
 def _tombstone_dirs(capsule_dir: Path) -> tuple[Path, Path]:
     """The sibling tombstone directory, then the one inside the store."""
-    return capsule_dir.parent / TOMBSTONE_DIRNAME, capsule_dir / TOMBSTONE_DIRNAME
+    # ``Path(".").parent`` is ``.`` and ``Path("x/..").parent`` is ``x``: either would
+    # put the "sibling" inside the store. A named path keeps its own parent, so the
+    # tombstones of a linked store stay where they are.
+    named = capsule_dir.resolve() if capsule_dir.name in ("", "..") else capsule_dir
+    return named.parent / TOMBSTONE_DIRNAME, capsule_dir.joinpath(*STORE_TOMBSTONE_PARTS)
+
+
+def _linked_place(capsule_dir: Path, tomb_dir: Path) -> Path | None:
+    """The symbolic link that *tomb_dir* would be reached through, if any.
+
+    Nothing is listed, reaped or moved through one: it leads wherever whoever
+    planted it wants. The capsule dir itself may be a link the operator made.
+    """
+    sibling, inside = _tombstone_dirs(capsule_dir)
+    parts = (tomb_dir.parent, tomb_dir) if tomb_dir == inside else (tomb_dir,)
+    return next((p for p in parts if os.path.islink(p)), None)
 
 
 def _tombstones(capsule_dir: Path) -> list[Path]:
-    """Every entry of both tombstone directories; an unlistable one has none."""
+    """Every real entry of both tombstone directories; a linked or unlistable one has none."""
     found: list[Path] = []
     for base in _tombstone_dirs(capsule_dir):
+        if _linked_place(capsule_dir, base) is not None:
+            logger.warning("capsule delete: %s is reached through a link; not used", base)
+            continue
         with suppress(OSError):
-            found.extend(sorted(base.iterdir()))
+            found.extend(sorted(e for e in base.iterdir() if not e.is_symlink()))
     return found
 
 
@@ -526,6 +551,16 @@ def inconsistent_tombstones(capsule_dir: Path, run_id: str) -> list[Path]:
         if len(parts) == 3 and parts[0] == run_id:
             found.append(entry)
     return found
+
+
+def inconsistent_store_tombstones(capsule_dir: Path) -> list[Path]:
+    """Every ``*.inconsistent`` tombstone inside the store: each may be an only copy."""
+    inside = _tombstone_dirs(capsule_dir)[1]
+    return [
+        entry
+        for entry in _tombstones(capsule_dir)
+        if entry.parent == inside and entry.name.endswith(INCONSISTENT_SUFFIX)
+    ]
 
 
 def _unfinished_marker(tomb: Path) -> Path:
@@ -565,6 +600,24 @@ def _claim_interrupted(capsule_dir: Path, run_id: str) -> tuple[Path, int] | Non
     for _, fd in claimed:
         os.close(fd)
     return None
+
+
+def resumable_run_id(capsule_dir: Path, tomb: Path) -> str | None:
+    """The id with which ``nova capsule delete`` would finish *tomb*, else ``None``.
+
+    ``None`` for a leftover past its commit point (the command says "not found"),
+    for an id that is stored again (it would delete that capsule instead), and
+    wherever :func:`interrupted_delete_restored` cannot pick this tombstone.
+    """
+    run_id = tomb.name.removesuffix(INCONSISTENT_SUFFIX).rsplit(".", 2)[0]
+    if not is_valid_run_id(run_id) or os.path.lexists(capsule_dir / run_id):
+        return None
+    claimed = _claim_interrupted(capsule_dir, run_id)
+    if claimed is None:
+        return None
+    entry, fd = claimed
+    os.close(fd)
+    return run_id if entry == tomb else None
 
 
 @contextmanager
@@ -621,19 +674,73 @@ def interrupted_delete_restored(
         os.close(fd)
 
 
-def unfinished_tombstones(capsule_dir: Path) -> list[Path]:
-    """Capsules a killed delete left aside: marker present, no process holding it."""
+def _lock_for_purge(tomb: Path) -> int | None:
+    """``flock`` the tombstone itself while it is erased: its marker is gone by then.
+
+    ``None`` where a directory cannot be locked (Windows, some network file
+    systems): a sweep then reports it, as it would a real leftover.
+    """
+    if fcntl is None:
+        return None
+    try:
+        fd = os.open(tomb, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def _purging_or_gone(tomb: Path) -> bool:
+    """True while a running delete erases *tomb*, and once it has."""
+    if fcntl is not None:
+        try:
+            fd = os.open(tomb, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        try:
+            # Shared: two sweeps must not hide a real leftover from each other.
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        except OSError:  # a mount without flock: report it
+            pass
+        finally:
+            os.close(fd)
+    return not os.path.lexists(tomb)  # erased while we looked
+
+
+def leftover_tombstones(capsule_dir: Path) -> list[Path]:
+    """Every capsule, or part of one, still in a tombstone directory.
+
+    Its bytes are on disk whatever the index says: a killed delete, a failed
+    purge, or a failed rollback. Only a delete that is running now is left out.
+    """
     found: list[Path] = []
     for entry in _tombstones(capsule_dir):
         if not entry.is_dir():
             continue
         try:
-            fd, locked = _lock_marker(_unfinished_marker(entry))
-        except OSError:  # no marker: that delete finished
+            fd = os.open(_unfinished_marker(entry), os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
+        except OSError:  # no marker: past its commit point
+            if not _purging_or_gone(entry):
+                found.append(entry)
             continue
-        os.close(fd)
-        if locked:
-            found.append(entry)
+        try:
+            if fcntl is not None:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            continue  # running
+        except OSError:  # a mount without flock: report it
+            pass
+        finally:
+            os.close(fd)
+        found.append(entry)
     return found
 
 
@@ -756,9 +863,10 @@ def reap_tombstones(
 
 def _drop_empty_in_store(capsule_dir: Path, tomb_dir: Path) -> None:
     """Leave no ``.deleting`` in the store for its scanners; a used one stays."""
-    if tomb_dir.parent == capsule_dir:
-        with suppress(OSError):
-            tomb_dir.rmdir()
+    if tomb_dir == _tombstone_dirs(capsule_dir)[1]:
+        for empty in (tomb_dir, tomb_dir.parent):
+            with suppress(OSError):
+                empty.rmdir()
 
 
 def _move_to_tombstone(capsule_dir: Path, run_id: str) -> tuple[Path, int]:
@@ -771,6 +879,13 @@ def _move_to_tombstone(capsule_dir: Path, run_id: str) -> tuple[Path, int]:
         tomb = tomb_dir / f"{run_id}.{int(time.time())}.{secrets.token_hex(4)}"
         marker = _unfinished_marker(tomb)
         lock_fd: int | None = None
+        link = _linked_place(capsule_dir, tomb_dir)
+        if link is not None:
+            raise DeleteFailedError(
+                f"could not remove capsule '{run_id}': {link} is a symbolic link",
+                code="delete_failed",
+                details={"stage": "tombstone"},
+            )
         try:
             tomb_dir.mkdir(parents=True, exist_ok=True)
             # Without flock the delete still runs; a restore then refuses to guess.
@@ -793,6 +908,11 @@ def _move_to_tombstone(capsule_dir: Path, run_id: str) -> tuple[Path, int]:
                 code="delete_failed",
                 details={"stage": "tombstone"},
             ) from exc
+        # Step 2 syncs both again and rolls back if it cannot; a failure here must
+        # not leave the tombstone without its marker.
+        with suppress(OSError):
+            fsync_dir(capsule_dir)
+            fsync_dir(tomb_dir)
         return tomb, lock_fd
     raise AssertionError("unreachable")  # pragma: no cover
 
@@ -819,8 +939,8 @@ def execute_delete(
     destroyed while an index step can still fail):
 
     1. **tombstone** — atomically rename ``capsule_dir/<run_id>`` into
-       ``<capsule_dir>/../.deleting/`` (inside the store when that is another
-       mount, see :data:`TOMBSTONE_DIRNAME`). The capsule is now invisible to every
+       ``<capsule_dir>/../.deleting/`` (under the store's state directory when
+       that is another mount, see :data:`TOMBSTONE_DIRNAME`). The capsule is now invisible to every
        reader. A failure here changes nothing (``delete_failed``).
     2. **index rows** — runs-cache, then MetadataStore, then *drop_rows* (further
        derived rows the caller owns, run here so that a refused or failed delete
@@ -885,6 +1005,8 @@ def execute_delete(
         )
         remove_stored_scores(score_keys)  # the delete stands, whatever the purge leaves
         residue: str | None = None
+        # Held before the marker goes, so no sweep sees an unlocked, markerless purge.
+        purge_fd = _lock_for_purge(tomb)
         try:
             # Commit point, before the purge: a partly purged capsule must not be
             # restorable. If the marker stays, so do all the bytes.
@@ -894,6 +1016,9 @@ def execute_delete(
         except OSError:
             logger.warning("capsule %s deleted but residue remains at %s", run_id, tomb)
             residue = str(tomb)
+        finally:
+            if purge_fd is not None:
+                os.close(purge_fd)
     finally:
         os.close(lock_fd)
         _drop_empty_in_store(capsule_dir, tomb_dir)

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -45,7 +46,7 @@ from novafabric.retention.holds import (
     WORM_DB_FILENAME,
     RegistryStateUnreadableError,
     canonical_registry_file,
-    capsule_base_holds_root,
+    capsule_base_holds_roots,
     preferred_registry_file,
     retention_policy_paths,
     warn_legacy_registry_file,
@@ -140,7 +141,7 @@ def _resolve_registry_files(
 ) -> _RegistryFiles:
     from novafabric.retention.holds import InvalidRegistryNameError
 
-    extra = (capsule_base_holds_root(capsule_dir),)
+    extra = capsule_base_holds_roots(capsule_dir)
     try:
         policy = preferred_registry_file(registry, RETENTION_POLICY_FILENAME)
         policies = tuple(retention_policy_paths(registry, extra_roots=extra))
@@ -183,7 +184,7 @@ def _discover_worm_dbs(
     """
     if worm_db is not None:
         return (worm_db,), (worm_db,)
-    extra = (capsule_base_holds_root(capsule_dir),)
+    extra = capsule_base_holds_roots(capsule_dir)
     return tuple(worm_db_paths(registry, extra_roots=extra)), ()
 
 
@@ -194,6 +195,31 @@ def _default_capsule_dir() -> Path:
 
 def _nova_home() -> Path:
     return _nf_paths.nova_home()
+
+
+def _leftover_advice(
+    capsule_dir: Path, tomb: Path, registry: str, given_dir: Path | None
+) -> str:
+    """What to do about *tomb*: name ``nova capsule delete`` only where it can finish it."""
+    from novafabric.server.capsule_delete import computed_age_days, resumable_run_id
+
+    run_id = resumable_run_id(capsule_dir, tomb)
+    if run_id is None:
+        return (
+            "No command can finish it: check what it holds, then restore or remove "
+            "the directory by hand."
+        )
+    command = ["nova", "capsule", "delete", run_id, "--registry", registry]
+    if given_dir is not None:
+        command += ["--capsule-dir", str(given_dir)]
+    # Without it the command counts the age as 0 and any retention window refuses;
+    # it uses the smaller of this and the manifest's age, so it cannot shorten one.
+    age = computed_age_days(tomb)
+    if age is not None:
+        command += ["--age-days", str(age)]
+    return (
+        f"Finish it with `{shlex.join(command)}`, or remove the directory once you are sure."
+    )
 
 
 def _pii_pepper() -> bytes | None:
@@ -214,12 +240,12 @@ def _read_active_hold_ids(registry: Optional[str], capsule_dir: Path) -> list[st
     from novafabric.retention.holds import (
         InvalidRegistryNameError,
         active_hold_ids,
-        capsule_base_holds_root,
+        capsule_base_holds_roots,
     )
 
     try:
         return active_hold_ids(
-            registry, extra_roots=(capsule_base_holds_root(capsule_dir),)
+            registry, extra_roots=capsule_base_holds_roots(capsule_dir)
         )
     except InvalidRegistryNameError as exc:
         console.print(f"[red]✗[/red] {exc}")
@@ -243,7 +269,7 @@ def _apply_time_hold_check(
     """
     from novafabric.retention.holds import active_hold_ids
 
-    extra = (capsule_base_holds_root(capsule_dir),)
+    extra = capsule_base_holds_roots(capsule_dir)
 
     def check(decision: PlannedDecision) -> Optional[str]:  # noqa: UP045
         scope = None if decision.action is RetentionAction.PURGE else registry
@@ -649,8 +675,8 @@ def apply_cmd(
     (`skipped: sealed_capsule`) unless --include-sealed; a sealed capsule purged
     on that opt-in records the sealed manifest's `seal_root_digest`.
 
-    Exit code 1: a purge failed (outcome `error`); the capsule, or bytes of it,
-    are still on disk.
+    Exit code 1: a purge failed (outcome `error`), or an earlier delete left
+    capsule data behind (warned with its path); the data is still on disk.
 
     Exit code 4: something was purged while a PostgreSQL metadata store is
     configured (NOVAFABRIC_METADATA_BACKEND=postgres). That store is not cleared,
@@ -735,7 +761,7 @@ def apply_cmd(
             receipt_dir=_nova_home() / "evidence" / "erasure",
             retention_months=retention_months,
             hold_check=_apply_time_hold_check(registry, resolved_dir, worm_db),
-            hold_roots=(capsule_base_holds_root(resolved_dir),),
+            hold_roots=capsule_base_holds_roots(resolved_dir),
             pepper=_pii_pepper(),
             include_sealed=include_sealed,
         )
@@ -747,13 +773,14 @@ def apply_cmd(
         if dek_store is not None:
             dek_store.close()
 
-    from novafabric.server.capsule_delete import unfinished_tombstones
+    from novafabric.server.capsule_delete import leftover_tombstones
 
     # The sweep cannot see these, so say that they were not erased.
-    for tomb in unfinished_tombstones(resolved_dir):
+    leftovers = leftover_tombstones(resolved_dir)
+    for tomb in leftovers:
         typer.echo(
-            f"Warning: a delete did not finish; the capsule is still at {tomb}. "
-            "Finish it with `nova capsule delete <id> --registry <name>`.",
+            f"Warning: a delete did not finish; capsule data is still at {tomb}. "
+            + _leftover_advice(resolved_dir, tomb, registry, capsule_dir),
             err=True,
         )
     for failure in executor.scrub_failures:
@@ -790,6 +817,8 @@ def apply_cmd(
         for r in records
     ):
         typer.echo("Error: a purge failed; see the records with outcome error.", err=True)
+        raise typer.Exit(code=1)
+    if leftovers and not dry_run:
         raise typer.Exit(code=1)
     if left:
         raise typer.Exit(code=EXIT_INCOMPLETE)

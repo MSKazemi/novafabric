@@ -1210,6 +1210,7 @@ def create_app(
     max_diff_manifest_bytes: int | None = None,
     allowed_hosts: Sequence[str] | None = None,
     browser_sessions: BrowserSessions | None = None,
+    hold_store: Path | None = None,
 ) -> FastAPI:
     """Build the FastAPI app. Pure factory; no side effects beyond app creation.
 
@@ -1240,6 +1241,10 @@ def create_app(
     caller that mounts the site itself passes the directory it mounts, or the
     dashboard's inline scripts are blocked by the browser.
     """
+    # The capsule store as the operator wrote it. ``nova serve`` hands over a
+    # resolved ``capsule_dir``, which drops a store link, and the legal holds
+    # beside that link's target must still be found when its storage goes away.
+    hold_store = hold_store or capsule_dir
 
     _db_path = db_path  # capture for lifespan closure
 
@@ -4751,7 +4756,7 @@ def create_app(
     # The router carries the same paths/auth/behavior; serve injects its
     # shared-token dependency, server/ can mount it behind OIDC/RBAC.
 
-    app.include_router(build_holds_router(verify_token, capsule_dir=capsule_dir))
+    app.include_router(build_holds_router(verify_token, capsule_dir=hold_store))
 
     # ---------- analytics summary (dashboard analytics slice) ----------
     # New route group per the ADR-0183 freeze: lands as a router, not inline.
@@ -8407,13 +8412,13 @@ def create_app(
                     reason=body.reason,
                     requested_by=actor_fp,
                 )
-            from novafabric.retention.holds import capsule_base_holds_root
+            from novafabric.retention.holds import capsule_base_holds_roots
 
             record = eq.execute_request(
                 queue,
                 record,
                 home=home,
-                hold_roots=(capsule_base_holds_root(capsule_dir),),
+                hold_roots=capsule_base_holds_roots(hold_store),
             )
         finally:
             queue.close()
@@ -9903,7 +9908,7 @@ def create_app(
         # One safe path segment, the same rule as DELETE /v0/capsules and every
         # other run route: never ``.``, ``..``, a separator, NUL or a control
         # character, so the id can only name a direct child of the capsule dir.
-        if not is_safe_path_segment(run_id):
+        if not capsule_delete.is_valid_run_id(run_id):
             raise HTTPException(status_code=400, detail="invalid run_id")
 
         cap_dir = capsule_dir / run_id
@@ -9921,7 +9926,7 @@ def create_app(
                     detail=(
                         f"delete_inconsistent_pending: capsule '{run_id}' is absent from "
                         f"the store but a failed delete left its only copy as "
-                        f"{stranded[0].name} in the store's .deleting directory; rename "
+                        f"{stranded[0].name} in the store's tombstone directory; rename "
                         f"it back to '{run_id}' beside the other capsules."
                     ),
                 )
@@ -11287,13 +11292,13 @@ def create_app(
             ) from exc
         try:
             from novafabric.pii.dek.store import ErasureHeldReceipt  # noqa: PLC0415
-            from novafabric.retention.holds import capsule_base_holds_root  # noqa: PLC0415
+            from novafabric.retention.holds import capsule_base_holds_roots  # noqa: PLC0415
 
             receipt = open_dek_store().erase_subject(
                 subject_id,
                 capsule_ids,
                 retention_months,
-                hold_roots=(capsule_base_holds_root(capsule_dir),),
+                hold_roots=capsule_base_holds_roots(hold_store),
             )
             # Every outcome is recorded, as `nova pii erase` does (review serve-04).
             # The DEK may already be gone, so a failed append is reported, not raised.
