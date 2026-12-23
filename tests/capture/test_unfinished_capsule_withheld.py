@@ -278,7 +278,7 @@ def test_recovery_from_a_project_with_maskers_withholds_a_run_with_no_record(
     tmp_path: Path, config: str | None
 ) -> None:
     runs = tmp_path / "runs"
-    capsule = runs / "01KILLEDRUN00000000000000"
+    capsule = runs / "01HZZZZZZZZZZZZZZZZZZZZZZZ"
     (capsule / "outputs").mkdir(parents=True)
     (capsule / "outputs" / "stdout.txt").write_text(EMAIL + "\n")
     (capsule / "tool-calls.jsonl").write_text(json.dumps({"to": EMAIL}) + "\n")
@@ -297,13 +297,14 @@ def test_recovery_from_a_project_with_maskers_withholds_a_run_with_no_record(
     ("config", "expected"),
     [
         (None, False),
-        ("masking:\n  enabled: false\n", False),
-        ("masking:\n  enabled: true\n", False),
+        ("masking:\n  enabled: false\n  maskers: []\n", False),
+        ("masking:\n  enabled: true\n  maskers: []\n", False),
+        ("masking:\n  enabled: true\n", True),  # not a config capture would accept
         (CONFIG, True),
         ("masking:\n  enabled: true\n  maskers:\n    - id: no_such_package:Nope\n", True),
         ("masking: [unclosed\n", True),
     ],
-    ids=["absent", "disabled", "no-maskers", "configured", "unloadable", "unreadable"],
+    ids=["absent", "disabled", "empty", "no-maskers-key", "configured", "unloadable", "unreadable"],
 )
 def test_what_counts_as_configured_maskers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: str | None, expected: bool
@@ -326,9 +327,10 @@ def test_a_masked_replay_capsule_is_recorded_as_one_until_it_is_finished(
         command=[sys.executable, "-c", "print('x')"]
     ).capsule_dir
     spec = tmp_path / "intervention.yaml"
-    (source / "model-calls.jsonl").write_text(
-        json.dumps({"model_call_id": "m1", "model": "m", "status": "ok"}) + "\n"
-    )
+    if mode == "intervention":  # a mocked replay would refuse a call with no content
+        (source / "model-calls.jsonl").write_text(
+            json.dumps({"model_call_id": "m1", "model": "m", "status": "ok"}) + "\n"
+        )
     spec.write_text(
         "target: {stream: model-calls, event_index: 0}\nmutate_payload: {model: other}\n"
     )
