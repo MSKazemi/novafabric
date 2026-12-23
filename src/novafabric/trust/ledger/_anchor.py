@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -97,6 +98,13 @@ class NotCurrentKeyError(ValueError):
 
 
 def _keyid(public_pem: bytes) -> str:
+    """As ``LocalSigner.keyid``: of the key's canonical PEM, not of the bytes of a file."""
+    try:
+        public_pem = serialization.load_pem_public_key(public_pem).public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+        )
+    except (ValueError, UnsupportedAlgorithm):
+        pass  # a rotation line may name something that is no key; name those bytes
     return "sha256:" + hashlib.sha256(public_pem).hexdigest()
 
 
@@ -185,6 +193,38 @@ def refuse_rewriting_sealed_files(
         raise SealedLedgerError(named_files(covered), remedy)
 
 
+class LedgerNotWritableError(ValueError):
+    """The ledger cannot be written, so nothing else may be written either."""
+
+
+def require_writable_ledger(capsule_dir: Path) -> None:
+    """Refuse, before the first write, what would stop an anchor half way.
+
+    A rotation and ``attest-replay --anchor`` append their line before the anchor runs.
+
+    Raises:
+        LedgerNotWritableError: nothing may be written.
+    """
+    ledger = capsule_dir / LEDGER_DIRNAME
+    target, problem = capsule_dir, ""
+    if os.path.lexists(ledger):
+        if ledger.is_dir():
+            target = ledger
+        else:
+            problem = f"{LEDGER_DIRNAME} is not a directory"
+    if not problem and not os.access(target, os.W_OK | os.X_OK):
+        problem = f"{target.name} is not writable"
+    if not problem:
+        outputs = anchor_output_names(capsule_dir) | {
+            f"{LEDGER_DIRNAME}/{Path(ATTESTATION_STREAM).stem}.chain.json"
+        }
+        taken = sorted(name for name in outputs if (capsule_dir / name).is_dir())
+        if taken:
+            problem = f"{taken[0]} is a directory"
+    if problem:
+        raise LedgerNotWritableError(f"{problem}. Nothing was written.")
+
+
 def _line_bytes(record: dict[str, Any]) -> bytes:
     # Lazy, here and below: the evidence package imports this one back.
     from novafabric.evidence.intoto import dsse_pae  # noqa: PLC0415
@@ -208,12 +248,19 @@ KEY_ROTATION_TYPE = "key_rotation"
 
 
 def sign_key_rotation(
-    outgoing: _PemSigner, incoming_public_pem: bytes, *, run_id: str, prior: bytes
+    outgoing: _PemSigner,
+    incoming_public_pem: bytes,
+    *,
+    run_id: str,
+    prior: bytes,
+    seal_capsule_id: str | None = None,
 ) -> dict[str, Any]:
     """A rotation line, signed by *outgoing*, that hands over to *incoming_public_pem*.
 
     *prior* is every byte of the stream before the line; its hash is signed, so the
-    incoming key cannot change what was there when it took over.
+    incoming key cannot change what was there when it took over. *seal_capsule_id* is
+    the id of the capsule's seal, when it has one: two capsules can share a name, and
+    the hash of no lines, but not a seal.
     """
     record = {
         "run_id": run_id,
@@ -221,6 +268,8 @@ def sign_key_rotation(
         "incoming_public_pem": incoming_public_pem.decode("ascii"),
         "prior_sha256": hashlib.sha256(prior).hexdigest(),
     }
+    if seal_capsule_id is not None:
+        record["seal_capsule_id"] = seal_capsule_id
     return sign_attestation_line(record, outgoing)
 
 
@@ -298,11 +347,13 @@ def verify_attestation_lines(capsule_dir: Path, public_pem: bytes) -> KeyHistory
             verifies, names another capsule, or is a key rotation that is not acceptable.
         CapsuleEntryError: the stream is a link or not a regular file.
     """
-    return _key_history(attestation_stream_bytes(capsule_dir), public_pem, _run_ids(capsule_dir))
+    return _key_history(attestation_stream_bytes(capsule_dir), public_pem, capsule_dir)
 
 
-def _key_history(data: bytes, root: bytes, run_ids: set[str]) -> KeyHistory:
+def _key_history(data: bytes, root: bytes, capsule_dir: Path) -> KeyHistory:
     from novafabric.evidence.signing import verify_with_pem  # noqa: PLC0415
+
+    run_ids = _run_ids(capsule_dir)
 
     # Only the last key signs: a rotation retires the key that signed it, while the
     # lines it signed before the rotation stay valid. A stranger's rotation fails the
@@ -336,7 +387,55 @@ def _key_history(data: bytes, root: bytes, run_ids: set[str]) -> KeyHistory:
             )
         if record.get("type") == KEY_ROTATION_TYPE:
             keys.append(_incoming_key(record, number, data[:start], keys))
+            _require_rotation_of_this_seal(record, number, capsule_dir)
     return KeyHistory(tuple(keys))
+
+
+def _seal_covers_attestations(capsule_dir: Path) -> bool:
+    """Whether the seal holds ``attestations.jsonl`` exactly as it is now."""
+    from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
+        capsule_digest_binding,
+        files_not_covered,
+    )
+
+    binding = capsule_digest_binding(capsule_dir)
+    return (
+        binding is not None
+        and binding.digests_present
+        and ATTESTATION_STREAM not in files_not_covered(binding)
+    )
+
+
+def _require_rotation_of_this_seal(
+    record: dict[str, Any], number: int, capsule_dir: Path
+) -> None:
+    """Refuse a rotation line that was signed for another capsule of the same name.
+
+    With a seal, the line must name it, or the seal must cover it (the rotation came
+    first). The unseal record is not asked then: anyone can write one. Without a seal
+    there is nothing to hold a line that names none; a line that names one must name a
+    seal this capsule had removed.
+    """
+    from novafabric._capsule_manifest import SEALED_ENVELOPE  # noqa: PLC0415
+    from novafabric.trust.ledger._seal_binding import (  # noqa: PLC0415
+        carried_seal_ids,
+        current_seal_id,
+    )
+
+    named = record.get("seal_capsule_id")
+    if os.path.lexists(capsule_dir / SEALED_ENVELOPE):
+        if named is not None and named == current_seal_id(capsule_dir):
+            return
+        if _seal_covers_attestations(capsule_dir):
+            return
+    elif named is None or (isinstance(named, str) and named in carried_seal_ids(capsule_dir)):
+        return
+    raise UnsignedAttestationLineError(
+        number,
+        "is a key rotation that was not signed for this capsule's seal, "
+        "and the seal does not cover it",
+        _BAD_ROTATION_REMEDY,
+    )
 
 
 def _incoming_key(
@@ -466,8 +565,18 @@ def rotate_key(
         ValueError: a key is unusable, *outgoing* is not current, or the incoming key
             was already used. Nothing is written by any of these.
     """
+    from novafabric._capsule_manifest import SEALED_ENVELOPE  # noqa: PLC0415
+    from novafabric.trust.ledger._seal_binding import current_seal_id  # noqa: PLC0415
+
     root = operator_root(root_public_pem, outgoing)
     refuse_rewriting_sealed_files(capsule_dir, appending=True, remedy=_NO_ROTATION_REMEDY)
+    require_writable_ledger(capsule_dir)
+    seal_id = current_seal_id(capsule_dir)
+    if seal_id is None and os.path.lexists(capsule_dir / SEALED_ENVELOPE):
+        raise ValueError(
+            f"{SEALED_ENVELOPE} holds no readable seal to sign into the rotation line. "
+            "Nothing was written."
+        )
     history = verify_attestation_lines(capsule_dir, root)
     if (
         history.rotations
@@ -480,12 +589,16 @@ def rotate_key(
 
     def _line(data: bytes) -> dict[str, Any]:
         # Judged again on the very bytes the line commits to.
-        now = _key_history(data, root, _run_ids(capsule_dir))
+        now = _key_history(data, root, capsule_dir)
         _require_rotatable(now, outgoing.public_pem, incoming_public_pem)
         # append_line ends an unterminated last line first, so that newline is prior too.
         prior = data if not data or data.endswith(b"\n") else data + b"\n"
         return sign_key_rotation(
-            outgoing, incoming_public_pem, run_id=capsule_dir.resolve().name, prior=prior
+            outgoing,
+            incoming_public_pem,
+            run_id=capsule_dir.resolve().name,
+            prior=prior,
+            seal_capsule_id=seal_id,
         )
 
     append_attestation_line(capsule_dir, _line, operation="nova ledger anchor --rotate-from")
@@ -573,6 +686,7 @@ def anchor_capsule(
     root = operator_root(root_public_pem, signer)
     refuse_linked_outputs(capsule_dir)
     refuse_rewriting_sealed_files(capsule_dir)
+    require_writable_ledger(capsule_dir)
     history = verify_attestation_lines(capsule_dir, root)
     if root_public_pem is not None:
         require_current_key(history, signer.public_pem)

@@ -470,3 +470,64 @@ def test_attest_replay_without_a_root_refuses_a_retired_key(tmp_path: Path) -> N
 
     with pytest.raises(typer.Exit):
         _require_anchorable(capsule, old)
+
+
+# ── lines the checkpoint says nothing about ──────────────────────────────────
+
+
+@pytest.mark.parametrize("anchored_with_root", [False, True])
+def test_lines_with_no_head_in_the_checkpoint_fail_from_the_root(
+    anchored_with_root: bool, tmp_path: Path
+) -> None:
+    # A retired key writes the whole stream after the anchor: a line of its own, and a
+    # rotation to the key that signed the checkpoint.
+    old, new = _signer(tmp_path, "old"), _signer(tmp_path, "new")
+    capsule = _anchorable(tmp_path)
+    signer = old if anchored_with_root else new
+    root = signer.public_pem if anchored_with_root else None
+    anchor.anchor_capsule(capsule, signer, root_public_pem=root)
+    forged = _line(old, "forged")
+    if anchored_with_root:
+        _write(capsule, forged)
+    else:
+        _write(capsule, forged, _rotation(old, new, forged))
+
+    verdict = verify_ledger(
+        capsule, root_public_pem=old.public_pem, pinned_public_pem=signer.public_pem
+    )
+
+    assert verdict.exit is LedgerExit.TAMPER, verdict.reasons
+    assert "signs no head" in verdict.reasons[0]
+
+
+def test_blank_lines_need_no_head_in_the_checkpoint(tmp_path: Path) -> None:
+    key = _signer(tmp_path, "key")
+    capsule = _anchorable(tmp_path)
+    anchor.anchor_capsule(capsule, key, root_public_pem=key.public_pem)
+    (capsule / anchor.ATTESTATION_STREAM).write_bytes(b"\n \n")
+
+    verdict = verify_ledger(capsule, root_public_pem=key.public_pem)
+
+    assert verdict.ok, verdict.reasons
+
+
+# ── the keyid is the key's, not the file's ───────────────────────────────────
+
+
+@pytest.mark.parametrize("spelling", ["crlf", "trailing-blank-line", "leading-text"])
+def test_the_current_keyid_does_not_depend_on_how_the_root_file_is_written(
+    spelling: str, tmp_path: Path
+) -> None:
+    key = _signer(tmp_path, "key")
+    pem = key.public_pem
+    spelled = {
+        "crlf": pem.replace(b"\n", b"\r\n"),
+        "trailing-blank-line": pem + b"\n\n",
+        "leading-text": b"the first key\n" + pem,
+    }[spelling]
+    capsule = _anchorable(tmp_path)
+
+    history = anchor.verify_attestation_lines(capsule, spelled)
+
+    assert history.current_keyid == key.keyid
+

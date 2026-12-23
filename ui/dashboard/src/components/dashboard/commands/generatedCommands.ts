@@ -9205,7 +9205,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "root-pubkey",
         "label": "--root-pubkey",
         "type": "text",
-        "hint": "Operator-held root public key (PEM) of a ledger whose key may have been rotated: checks the attestation lines and verifies the checkpoint with the current key. Alone it does not detect a rotation the old key removed.",
+        "hint": "Operator-held root public key (PEM) of a ledger whose key may have been rotated: checks the attestation lines and verifies the checkpoint with the current key. Alone it does not detect a rotation the old key removed, or a copy of the capsule from before a rotation.",
         "flag": "--root-pubkey"
       },
       {

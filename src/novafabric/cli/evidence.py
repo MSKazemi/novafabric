@@ -131,6 +131,7 @@ def _require_anchorable(
         refuse_linked_outputs,
         refuse_rewriting_sealed_files,
         require_current_key,
+        require_writable_ledger,
         verify_attestation_lines,
     )
 
@@ -138,6 +139,7 @@ def _require_anchorable(
         root = operator_root(root_public_pem, signer)
         refuse_linked_outputs(capsule_dir)
         refuse_rewriting_sealed_files(capsule_dir, appending=True)
+        require_writable_ledger(capsule_dir)
         # With or without a root: the line --anchor appends must be one the ledger accepts.
         require_current_key(verify_attestation_lines(capsule_dir, root), signer.public_pem)
     except (SealedLedgerError, UnsignedAttestationLineError, ValueError) as exc:
