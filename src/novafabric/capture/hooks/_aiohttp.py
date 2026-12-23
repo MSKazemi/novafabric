@@ -72,6 +72,7 @@ from novafabric.capture.hooks._url_registry import (
 from novafabric.capture.hooks._wire_body import (
     WireBodySink,
     mark_generic,
+    mark_stream_failed,
     recording_off_reason,
     records_body,
 )
@@ -291,7 +292,10 @@ class AiohttpHook:
                 else getattr(response, "status", 200) if response is not None else 0
             )
             if not request.generic:
-                self._write_record(request, status_code, started, duration_ms)
+                if not self._defer_request_only(
+                    request, kwargs, response, status_code, started, t0
+                ):
+                    self._write_record(request, status_code, started, duration_ms)
             else:
                 wire = self._wire_now(session, request, kwargs, response, refusal,
                                       status_code, started, t0)
@@ -318,7 +322,7 @@ class AiohttpHook:
 
     def _write_record(
         self, request: _Request, status_code: int, started: str, duration_ms: int,
-        *, wire: dict[str, Any] | None = None,
+        *, wire: dict[str, Any] | None = None, stream_error: BaseException | None = None,
     ) -> None:
         """One model-call record; ``wire``: ``apply_response`` keywords of a
         generic-wire call, whose record also carries the match key."""
@@ -342,7 +346,39 @@ class AiohttpHook:
             record.setdefault("extensions", {})[RESPONSE_NOT_RECORDED_EXT] = (
                 request.not_recorded
             )
+        if stream_error is not None:
+            mark_stream_failed(record, stream_error)
         get_current_writer(self._writer).append_model_call(stamp_wire_record(record))
+
+    def _defer_request_only(
+        self, request: _Request, kwargs: dict[str, Any], response: Any,
+        status_code: int, started: str, t0: float,
+    ) -> bool:
+        """A call whose response is not kept: record it when the workload's read ends,
+        so that a body that breaks is not a success. False to record now."""
+        if (
+            response is None or not 0 < status_code < 400
+            or current_sdk_call_id() is not None or is_websocket(kwargs)
+            or is_empty_body(response)
+            or isinstance(getattr(response, "_body", None), (bytes, bytearray))
+            or untappable_reason(response, auto_decompress=True) is not None
+        ):
+            return False
+
+        def done(
+            _sink: Any, _count: int, _first_ms: int | None, _complete: bool,
+            error: BaseException | None = None,
+        ) -> None:
+            with fail_open(_LIBRARY, MODEL_CALLS_STREAM):
+                self._write_record(
+                    request, status_code, started, int((time.monotonic() - t0) * 1000),
+                    stream_error=error,
+                )
+
+        tap_response(response, _StreamState(
+            WireBodySink(not_recorded=_NOT_RECORDED), done,
+            CaptureBinding.capture(self.is_live)))
+        return True
 
     def _wire_now(
         self, session: Any, request: _Request, kwargs: dict[str, Any], response: Any,
@@ -369,14 +405,14 @@ class AiohttpHook:
             sink.add(body)
             return {"reason": reason, "headers": headers, "sink": sink,
                     "streamed": False, "complete": True}
-        if recording_off_reason() is not None:
-            return _no_response(recording_off_reason())
+        off = recording_off_reason()
         auto = kwargs.get("auto_decompress")
         if auto is None:
             auto = getattr(session, "_auto_decompress", True)
         why = untappable_reason(response, auto_decompress=bool(auto))
-        if why is not None:
-            return _no_response(why)
+        # A body that cannot be kept is still watched: the read can fail.
+        if (off or why) and untappable_reason(response, auto_decompress=True) is not None:
+            return _no_response(off or why)
         declared = getattr(response, "content_length", None)
 
         def done(
@@ -397,10 +433,11 @@ class AiohttpHook:
                             if error is not None else None
                         ),
                     },
+                    stream_error=error,
                 )
 
         tap_response(response, _StreamState(
-            WireBodySink(), done, CaptureBinding.capture(self.is_live)))
+            WireBodySink(not_recorded=off or why), done, CaptureBinding.capture(self.is_live)))
         return None
 
 

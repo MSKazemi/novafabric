@@ -222,7 +222,8 @@ def tap_response(response: Any, state: Any) -> None:
 
     response.release = ending("release")
     response.close = ending("close")
-    weakref.finalize(response, tap.finish)
+    # A response collected without a release: the reader still holds why it broke.
+    weakref.finalize(response, lambda: tap.finish(error=content.exception()))
 
     def on_eof() -> None:
         if not buffer:  # everything had been read when the end arrived

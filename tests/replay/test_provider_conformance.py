@@ -393,11 +393,6 @@ def test_gemini_a_cut_stream_is_not_served(cut_run: Run, tmp_path: Path) -> None
     assert replay.result["model_calls_not_servable"] == 1
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError,
-    reason="generic wire takes status from the HTTP status alone: a stream that raised "
-    "part-way is recorded as success, with no error block",
-)
 def test_gemini_a_cut_stream_is_recorded_as_an_error(cut_run: Run) -> None:
     (record,) = cut_run.records
     assert record["status"] == "error"

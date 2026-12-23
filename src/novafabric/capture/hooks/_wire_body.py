@@ -45,6 +45,9 @@ WIRE_RESPONSE_EXT = "io.novafabric.wire.response"
 #: Reverse-DNS extension key (additive, optional): the SDK method a wire call was made
 #: through, when mocked replay refuses that method and so never serves the record.
 UNSERVED_SURFACE_EXT = "io.novafabric.unserved_sdk_surface"
+#: Reverse-DNS extension key: ``true`` on a wire record whose response body raised
+#: part-way. Replay reads it so that such a record takes no SDK queue position.
+STREAM_FAILED_EXT = "io.novafabric.stream_failed"
 #: The values capture writes there (the dispatcher's names for the refused methods).
 UNSERVED_SDK_SURFACES: frozenset[str] = frozenset(
     f"anthropic.beta.messages.{method}"
@@ -228,10 +231,11 @@ class WireBodySink:
 
     def __init__(
         self, *, encoding: str = "", library_decodes: Collection[str] = (),
-        decompressor: Any = None,
+        decompressor: Any = None, not_recorded: str | None = None,
     ) -> None:
         self.chunks: list[str] = []
-        self.not_recorded: str | None = None
+        #: Set from the start when only the read's outcome is wanted, not the body.
+        self.not_recorded = not_recorded
         #: Whether the next ``add`` receives bytes the library already decoded.
         self.decoded = False
         self._chars = 0
@@ -375,6 +379,22 @@ class WireBodySink:
     # ``_StreamState`` accumulator protocol (``add`` above, ``response`` here).
     def response(self) -> WireBodySink:
         return self
+
+
+def mark_stream_failed(record: dict[str, Any], error: BaseException) -> None:
+    """The response body raised part-way: the call failed, whatever its HTTP status.
+
+    Only an exception from the read gets here; a workload that stops reading early
+    raises none. The exception's text is left out: it can quote body bytes.
+    """
+    kind = type(error).__name__
+    record["status"] = "error"
+    record["error"] = {
+        "type": kind,
+        "message": f"the response stream failed part-way ({kind})",
+        "traceback_ref": None,
+    }
+    record.setdefault("extensions", {})[STREAM_FAILED_EXT] = True
 
 
 def mark_generic(record: dict[str, Any], method: str, url: str, body: bytes | str | None) -> None:

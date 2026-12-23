@@ -42,6 +42,7 @@ from novafabric.capture.hooks._sdk_streams import (
 )
 from novafabric.capture.hooks._wire_body import (
     GENERIC_WIRE_SURFACE,
+    STREAM_FAILED_EXT,
     UNSERVED_SDK_SURFACES,
     UNSERVED_SURFACE_EXT,
     has_wire_response,
@@ -302,14 +303,17 @@ def is_replayable_model_error(record: dict[str, Any]) -> bool:
     An intercepted surface, not a transport record, a non-success status and an
     ``error`` block -- the SDK hook's record of a call that raised. Mocked replay
     raises the recorded exception at that position (``_model_errors``), or fails
-    closed when it cannot rebuild it. Wire records never carry an ``error``
-    block, so an HTTP attempt the SDK retried is never an error position; whole-
+    closed when it cannot rebuild it. A wire record carries an ``error`` block only
+    for a response body that broke part-way, is marked so, and is not a position;
+    an HTTP attempt the SDK retried is never one either; whole-
     capsule classification (:func:`served_model_records`) additionally drops
     records ADR-0305's legacy fallback identifies as transport.
     """
     if is_transport_record(record):
         return False
     if model_queue_key(record) in (None, GENERIC_WIRE_SURFACE):
+        return False
+    if (record.get("extensions") or {}).get(STREAM_FAILED_EXT) is True:
         return False
     return is_recorded_model_error(record)
 

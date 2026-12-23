@@ -84,6 +84,7 @@ from novafabric.capture.hooks._wire_body import (
     WireBodySink,
     content_encoding,
     mark_generic,
+    mark_stream_failed,
     recording_off_reason,
     records_body,
 )
@@ -298,6 +299,10 @@ class HttpxHook:
                 record, surface, body, status_code, response, error,
                 streamed_result, stream_error, not_recorded,
             )
+        # ``_apply_ollama`` says nothing of the failure when it could not parse the
+        # body, which a stream cut inside a line cannot be.
+        if stream_error is not None and record["status"] != "error":
+            mark_stream_failed(record, stream_error)
         get_current_writer(self._writer).append_model_call(stamp_wire_record(record))
 
     @staticmethod
@@ -414,7 +419,7 @@ class HttpxHook:
         self, request: Any, url: str, status_code: int, started: str, duration_ms: int,
         *, response: Any = None, error: BaseException | None = None,
         sink: WireBodySink | None = None, streamed: bool = False, complete: bool = True,
-        not_recorded: str | None = None,
+        not_recorded: str | None = None, stream_error: BaseException | None = None,
     ) -> None:
         record = build_record_envelope(
             model_call_id=new_ulid(),
@@ -446,18 +451,21 @@ class HttpxHook:
             headers=getattr(response, "headers", None), sink=sink, streamed=streamed,
             complete=complete, not_recorded=not_recorded,
         )
+        if stream_error is not None:
+            mark_stream_failed(record, stream_error)
         get_current_writer(self._writer).append_model_call(stamp_wire_record(record))
 
     def _defer_wire_record(
         self, request: Any, response: Any, url: str, status_code: int,
         started: str, t0: float | None,
     ) -> bool:
-        """Copy an unread generic-wire body as the workload reads it; record at the end.
+        """Watch an unread generic-wire body as the workload reads it; record at the end.
 
         True when the record is now deferred; False to record now (no response, a body
-        already read, recording off, a content encoding capture does not decode, or no
-        wrappable stream)."""
-        if response is None or status_code == 0 or recording_off_reason() is not None:
+        already read, or no wrappable stream). A body that is not kept (recording off,
+        a content encoding capture does not decode) is watched all the same: the read
+        can still fail."""
+        if response is None or status_code == 0:
             return False
         if _buffered_content(response) is not None:
             return False
@@ -476,9 +484,8 @@ class HttpxHook:
             return False
         encoding = content_encoding(getattr(response, "headers", None))
         body = WireBodySink(
-            encoding=encoding, decompressor=self._library_decompressor(encoding))
-        if body.not_recorded is not None:
-            return False
+            encoding=encoding, decompressor=self._library_decompressor(encoding),
+            not_recorded=recording_off_reason())
         start_t = t0 if t0 is not None else time.monotonic()
 
         def done(
@@ -494,6 +501,7 @@ class HttpxHook:
                         f"the response stream failed part-way ({type(error).__name__})"
                         if error is not None else None
                     ),
+                    stream_error=error,
                 )
 
         state = _StreamState(body, done, CaptureBinding.capture(self.is_live))
