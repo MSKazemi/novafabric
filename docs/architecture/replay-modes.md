@@ -124,11 +124,15 @@ created on first use), and the CLI and the dashboard show the same withheld valu
   why. A key file is never replaced.
 - Digests compare only on the same installation and under the same `key_id`.
 - **Not covered:** the replay capsule's and the intervention capsule's call streams
-  follow capture's own rules (operator maskers, a `nova capture` option, run on neither
-  capsule, so what the replayed program prints and an intervention substitution are stored
-  with only the built-in secret rules applied); tool names, check names, field paths, error text, the
-  `replay_contract` block and the SHA-256 digests of output streams and file contents
-  are written as before. Results written by earlier releases are unchanged.
+  follow capture's own rules, so without project maskers what the replayed program prints
+  and an intervention substitution are stored with only the built-in secret rules applied;
+  tool names, check names, field paths, error text, the `replay_contract` block and the
+  SHA-256 digests of output streams and file contents are not part of this rule and are
+  written as before. Results written by earlier releases are unchanged.
+- **Project maskers** (experimental, ADR-0135): when `.novafabric/masking.yaml` is in the
+  directory `nova replay` runs in, a `mocked` or `intervention` replay runs its maskers
+  over the replay capsule and over the run-derived text of `replay_result.yaml`. A config
+  that cannot be loaded refuses the replay before the command runs.
 
 ## The modes
 
@@ -1250,7 +1254,7 @@ is not empty. A capsule that carries ADR-0251 `evidence_digests` binds every
 file it holds, so an absent stream there was empty; in an older capsule an
 absent file cannot be told apart from an unrecorded one, and the check is
 `null` (`not_compared`). A stream that no longer matches its evidence digest,
-one operator maskers (ADR-0135) changed, or one the secret scanner redacted
+one operator maskers (ADR-0135) changed at capture or in the replay capsule, or one the secret scanner redacted
 under a different rule pack than the replay's is not compared either. The
 replayed streams go through the same built-in secret scanner before they are
 stored, so a secret the scanner redacted at capture compares equal.

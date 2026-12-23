@@ -432,15 +432,7 @@ def capture_cmd(
     # ADR-0135 (experimental): resolve the custom masking pipeline before the
     # workload runs — registration is fail-closed, so a mis-configured masker
     # aborts capture at start rather than silently skipping expected masking.
-    _default_masking_yaml = Path(".novafabric") / "masking.yaml"
-    _masking_requested = (
-        bool(masker)
-        or masking_config is not None
-        or _default_masking_yaml.is_file()
-    )
-    pipeline: Any = None
-    if _masking_requested:
-        pipeline = _build_masking_pipeline(masker, masking_config, _default_masking_yaml)
+    pipeline: Any = _build_masking_pipeline(masker, masking_config)
     if pii_subject is not None:
         pipeline = _add_pii_envelope_stage(pipeline, pii_subject)
 
@@ -716,7 +708,6 @@ def _add_pii_envelope_stage(pipeline: Any, subject_id: str) -> Any:
 def _build_masking_pipeline(
     maskers: list[str] | None,
     masking_config: Path | None,
-    default_path: Path,
 ) -> "MaskingPipeline | None":
     """Resolve the ADR-0135 masking pipeline for this capture (fail-closed).
 
@@ -727,28 +718,12 @@ def _build_masking_pipeline(
     """
     from novafabric.masking import (
         MaskerRegistrationError,
-        MaskerSpec,
         MaskingConfigError,
-        MaskingPipeline,
-        load_maskers,
-        load_masking_config,
+        load_project_pipeline,
     )
 
-    config_path = masking_config
-    if config_path is None and default_path.is_file():
-        config_path = default_path
-
     try:
-        specs: list[MaskerSpec] = []
-        if config_path is not None:
-            cfg = load_masking_config(config_path)
-            if cfg.masking.enabled:
-                specs.extend(cfg.masking.maskers)
-        for name in maskers or []:
-            specs.append(MaskerSpec(id=name))
-        if not specs:
-            return None
-        return MaskingPipeline(load_maskers(specs))
+        return load_project_pipeline(masking_config, maskers or ())
     except (MaskingConfigError, MaskerRegistrationError) as exc:
         console.print(f"[red]Masking pipeline error (fail-closed):[/red] {escape(str(exc))}")
         raise typer.Exit(code=2) from exc

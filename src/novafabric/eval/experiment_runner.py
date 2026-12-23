@@ -238,11 +238,19 @@ def run_experiment(
     mismatched ref raises :class:`~novafabric.eval.score_config_pin.ScoreConfigPinError`
     (never silently dropped). ``None`` ⇒ no pin, exactly the pre-P4 behavior.
 
+    Each item capsule is masked by the project's ``.novafabric/masking.yaml``
+    (ADR-0135), as ``nova capture`` in the same directory would mask it; the
+    exact-match scorer reads the masked output. A config or masker that cannot be
+    loaded raises ``MaskingConfigError`` / ``MaskerRegistrationError`` before any
+    item runs.
+
     A capsule whose seal does not verify takes no score: the item keeps its result and its
     ``score_id``, nothing is stored, and *on_score_refused* is told the item id and why.
     """
     from novafabric.capture.orchestrator import CaptureOrchestrator
+    from novafabric.masking import load_project_pipeline
 
+    masking = load_project_pipeline()
     pin: ScoreConfig | None = None
     if score_config_ref is not None:
         pin = resolve_score_config_pin(
@@ -252,7 +260,6 @@ def run_experiment(
             db_path=score_config_db_path,
         )
 
-    orchestrator = CaptureOrchestrator(base_dir=runs_dir)
     facet_base = DatasetProvenanceFacet(
         name=dataset.dataset_ref.name,
         version=dataset.dataset_ref.version,
@@ -271,6 +278,11 @@ def run_experiment(
     runs: list[ItemRun] = []
     collected: list[Score] = []
     for item in dataset.items:
+        # One pipeline per capsule: its match_hash key must not link two of them.
+        orchestrator = CaptureOrchestrator(
+            base_dir=runs_dir,
+            masking_pipeline=None if masking is None else masking.fresh(),
+        )
         try:
             result = orchestrator.run(
                 command=render_command(command, item),

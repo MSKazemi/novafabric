@@ -2,9 +2,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
+
+if TYPE_CHECKING:
+    from novafabric.masking import MaskingPipeline
 
 
 @dataclass
@@ -130,11 +133,51 @@ class ReplayResult:
         return d
 
 
-def write_replay_result(result: ReplayResult, output_dir: Path) -> Path:
+#: The fields whose text comes from the run or the replayed process. Ids, mode,
+#: status and times are the replay's own and stay readable.
+_RUN_TEXT_FIELDS = (
+    "env_warnings",
+    "divergence_reason",
+    "replay_contract",
+    "error",
+    "intervention",
+    "exact_reasons",
+    "schema_drift",
+    "fidelity",
+    "hermetic",
+)
+
+
+def masked_by_maskers(
+    result: ReplayResult, pipeline: MaskingPipeline | None
+) -> ReplayResult:
+    """*result* with the project's maskers (ADR-0135) over its run-derived text.
+
+    ``replay_result.yaml`` is written after the replay capsule's redaction proof,
+    so what a masker changes here is not listed in that proof.
+    """
+    if pipeline is None:
+        return result
+    values = {
+        name: getattr(result, name)
+        for name in _RUN_TEXT_FIELDS
+        if getattr(result, name) is not None
+    }
+    # Fail-closed inside: a masker that fails withholds the value.
+    masked, _findings, _errors = pipeline.mask_mapping(
+        values, "replay_result.yaml", "replay-result", result.replay_of_run_id
+    )
+    return replace(result, **masked)
+
+
+def write_replay_result(
+    result: ReplayResult, output_dir: Path, masking_pipeline: MaskingPipeline | None = None
+) -> Path:
     from novafabric._capsule_fs import replace_capsule_file  # noqa: PLC0415
     from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
     from novafabric.capture.secrets import redact_identifiers  # noqa: PLC0415
 
+    result = masked_by_maskers(result, masking_pipeline)
     check_export_target(output_dir / "replay_result.yaml")
     output_dir.mkdir(parents=True, exist_ok=True)
     path = output_dir / "replay_result.yaml"

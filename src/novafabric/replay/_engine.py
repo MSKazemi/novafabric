@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 from importlib import resources
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 
@@ -102,7 +102,7 @@ from novafabric.replay._request_compare import (
     mark_rewritten,
     masked_sides,
 )
-from novafabric.replay._result import ReplayResult, write_replay_result
+from novafabric.replay._result import ReplayResult, masked_by_maskers, write_replay_result
 from novafabric.replay._result_content import ResultContent, resolve_result_content
 from novafabric.replay._servability import (
     count_content_withheld,
@@ -189,6 +189,12 @@ def write_replay_site(site_dir: Path) -> None:
         encoding="utf-8"
     )
     (site_dir / f"{_CHILD_OBSERVER_MODULE}.py").write_text(source, encoding="utf-8")
+
+if TYPE_CHECKING:
+    from novafabric.masking import MaskingPipeline
+
+#: ``error.type`` of a replay refused because the project's maskers cannot be loaded.
+MASKING_ERROR_TYPE = "MaskingPipelineError"
 
 #: How long a mocked/intervention replay subprocess may run before it is killed.
 #: Named because the timeout is now reported as a distinct outcome rather than
@@ -416,6 +422,8 @@ class ReplayEngine:
 
     #: Set by ``work_dir``; a class default for callers that bypass ``__init__``.
     _work_dir: Path | None = None
+    #: The project's maskers for what this run writes (ADR-0135); same reason.
+    _masking: MaskingPipeline | None = None
 
     def __init__(
         self,
@@ -469,13 +477,15 @@ class ReplayEngine:
         if seal.state == "invalid" and self._flags.mode in SERVING_MODES:
             return self._refuse_seal(manifest, seal)
         self._source_seal = seal.as_dict()
+        self._masking = None
         result = self._run_mode(manifest)
         result.capsule_seal = seal.as_dict()
         # A replay capsule's result is written once, before its seal: writing it
         # again here would change a sealed file.
         if result.replay_capsule_ref is None:
-            write_replay_result(result, self._base_dir / result.replay_id)
-        return result
+            write_replay_result(result, self._base_dir / result.replay_id, self._masking)
+        # What the caller shows or stores is what the file holds.
+        return masked_by_maskers(result, self._masking)
 
     def _refuse_seal(self, manifest: dict[str, Any], seal: CapsuleSeal) -> ReplayResult:
         refusal = CapsuleSealError(self._capsule_dir, str(seal.reason), seal.detail)
@@ -602,6 +612,12 @@ class ReplayEngine:
                 manifest=manifest,
             )
 
+        # The two modes that run the command and write a capsule. Resolved before
+        # either does anything, as `nova capture` resolves it (ADR-0135).
+        refused = self._load_maskers(run_id, env_warnings)
+        if refused is not None:
+            return refused
+
         if self._flags.mode == "intervention":
             return self._intervention(
                 manifest, run_id, model_calls, tool_calls, env_warnings,
@@ -623,6 +639,39 @@ class ReplayEngine:
                 recorded_model_records, interceptable_tool_calls(tool_calls), coverage
             ),
         )
+
+    def _load_maskers(self, run_id: str, env_warnings: list[Any]) -> ReplayResult | None:
+        """Load the project's maskers; the refusal to return when they cannot be."""
+        from novafabric.masking import (
+            MaskerRegistrationError,
+            MaskingConfigError,
+            load_project_pipeline,
+        )
+
+        try:
+            self._masking = load_project_pipeline()
+        except (MaskingConfigError, MaskerRegistrationError) as exc:
+            now = _now()
+            return ReplayResult(
+                replay_id=new_ulid(),
+                replay_of_run_id=run_id,
+                mode=self._flags.mode,
+                status="aborted",
+                start_time=now,
+                end_time=now,
+                duration_ms=0,
+                policy_flags_used=self._flags.active_flag_names(),
+                env_warnings=[w.as_dict() for w in env_warnings],
+                error={
+                    "type": MASKING_ERROR_TYPE,
+                    "message": f"Masking pipeline error (fail-closed): {exc}",
+                },
+                fidelity=(
+                    fidelity_not_run("the replay was refused before the command ran").as_dict()
+                    if self._flags.mode == "mocked" else None
+                ),
+            )
+        return None
 
     def _intervention(
         self,
@@ -673,7 +722,7 @@ class ReplayEngine:
                     "the replay was refused before the command ran"
                 ).as_dict(),
             )
-            write_replay_result(refused, result_dir)
+            write_replay_result(refused, result_dir, self._masking)
             return refused
 
         spec = load_intervention_spec(self._flags.intervention_file)
@@ -714,7 +763,7 @@ class ReplayEngine:
                     ),
                 },
             )
-            write_replay_result(result, result_dir)
+            write_replay_result(result, result_dir, self._masking)
             return result
 
         exit_code: int | None = None
@@ -776,7 +825,7 @@ class ReplayEngine:
                 "type": "NonZeroExit",
                 "message": f"Replayed command exited with code {exit_code}",
             }
-        write_replay_result(result, result_dir)
+        write_replay_result(result, result_dir, self._masking)
         def _finish_capsule(removed: str | None) -> None:
             # The capsule's last file, so it is not written again after a seal.
             if removed is None:
@@ -785,7 +834,7 @@ class ReplayEngine:
                 intervention_meta["output_capsule_removed"] = removed
                 result.replay_capsule_ref = None
             result.capsule_seal = self._source_seal
-            write_replay_result(result, result_dir)
+            write_replay_result(result, result_dir, self._masking)
 
         write_intervention_capsule(
             result_dir=result_dir,
@@ -800,6 +849,7 @@ class ReplayEngine:
             finish=_finish_capsule,
             source_tool_calls=tool_calls,
             keep_content=self._content.keep,
+            masking_pipeline=self._masking,
         )
         return result
 
@@ -1168,7 +1218,7 @@ class ReplayEngine:
                     "the replay was refused before the command ran"
                 ).as_dict(),
             )
-            write_replay_result(refused, result_dir)
+            write_replay_result(refused, result_dir, self._masking)
             return refused
 
         # ADR-0319: a recorded model call replay cannot serve would run live
@@ -1193,7 +1243,7 @@ class ReplayEngine:
                 schema_drift=schema_drift or None,
                 error=surface_error.as_error(),
             )
-            write_replay_result(refused, result_dir)
+            write_replay_result(refused, result_dir, self._masking)
             return refused
 
         # A capsule that does not store its content is refused under --permissive
@@ -1220,7 +1270,7 @@ class ReplayEngine:
                     "the replay was refused before the command ran"
                 ).as_dict(),
             )
-            write_replay_result(refused, result_dir)
+            write_replay_result(refused, result_dir, self._masking)
             return refused
 
         # ADR-0306 r3 amendment: recorded observed tool calls (LangChain tools
@@ -1248,7 +1298,7 @@ class ReplayEngine:
                     "the replay was refused before the command ran"
                 ).as_dict(),
             )
-            write_replay_result(refused, result_dir)
+            write_replay_result(refused, result_dir, self._masking)
             return refused
 
         # ADR-0306 D8 / owner Q5: an `allow: false` override on a transport
@@ -1275,7 +1325,7 @@ class ReplayEngine:
                     "the replay was refused before the command ran"
                 ).as_dict(),
             )
-            write_replay_result(refused, result_dir)
+            write_replay_result(refused, result_dir, self._masking)
             return refused
 
         # ADR-0322: --hermetic runs only inside a sandbox that the preflight
@@ -1332,7 +1382,7 @@ class ReplayEngine:
                         "the replay was refused before the command ran"
                     ).as_dict(),
                 )
-                write_replay_result(refused, result_dir)
+                write_replay_result(refused, result_dir, self._masking)
                 return refused
 
         policy = self._flags.divergence_policy
@@ -1495,7 +1545,7 @@ class ReplayEngine:
                     "type": "NonZeroExit",
                     "message": f"Replayed command exited with code {exit_code}",
                 }
-            write_replay_result(result, result_dir)
+            write_replay_result(result, result_dir, self._masking)
             return result
 
         written = write_mocked_replay_capsule(
@@ -1516,6 +1566,7 @@ class ReplayEngine:
             command_environ=(
                 None if self._work_dir is None else server_env(os.environ, self._work_dir)
             ),
+            masking_pipeline=self._masking,
         )
         if copy_dir is not None:  # read by the fidelity check above, then discarded
             copy_dir.cleanup()

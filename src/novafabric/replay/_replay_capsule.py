@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, TypeVar
@@ -174,6 +175,15 @@ def _environment(
         return None
 
 
+def remove_unscanned_files(result_dir: Path) -> None:
+    """Remove all a replay wrote into its own *result_dir* but ``replay_result.yaml``."""
+    for path in result_dir.iterdir():
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path, ignore_errors=True)
+        elif path.name != "replay_result.yaml":
+            path.unlink(missing_ok=True)
+
+
 def write_mocked_replay_capsule(
     *,
     result_dir: Path,
@@ -191,6 +201,7 @@ def write_mocked_replay_capsule(
     finished_at: str,
     finish: Callable[[Path | None], _T],
     command_environ: Mapping[str, str] | None = None,
+    masking_pipeline: Any = None,
 ) -> _T:
     """Write the mocked replay's capsule into *result_dir* and return what *finish* does.
 
@@ -246,14 +257,21 @@ def write_mocked_replay_capsule(
             raise
 
     finalize_in_process_capsule(
-        result_dir, manifest, run_id=replay_id, writer=writer, before_digests=_last_file
+        result_dir, manifest, run_id=replay_id, writer=writer, before_digests=_last_file,
+        masking_pipeline=masking_pipeline,
     )
     if failed:
         raise failed[0]
     scanned = (result_dir / "redaction-proof.json").is_file()
     if not scanned:  # never leave replayed output on disk unscanned
-        logger.warning("novafabric: replay capsule secret scan failed; output streams removed")
-        for name in ("stdout.txt", "stderr.txt"):
-            (result_dir / "outputs" / name).unlink(missing_ok=True)
+        if masking_pipeline is None:
+            logger.warning("novafabric: replay capsule secret scan failed; output streams removed")
+            for name in ("stdout.txt", "stderr.txt"):
+                (result_dir / "outputs" / name).unlink(missing_ok=True)
+        else:  # nor unmasked: the streams and env.lock go too
+            logger.warning(
+                "novafabric: replay capsule secret scan or masking failed; capsule removed"
+            )
+            remove_unscanned_files(result_dir)
     # Finalization stopped before the last file (the capsule is unsealed).
     return finished[0] if finished else finish(result_dir if scanned else None)

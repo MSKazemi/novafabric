@@ -233,6 +233,7 @@ def experiment_run_cmd(
     from novafabric.eval.experiment_dataset import DatasetError, load_dataset
     from novafabric.eval.experiment_runner import run_experiment
     from novafabric.eval.score_config_pin import ScoreConfigPinError
+    from novafabric.masking import MaskerRegistrationError, MaskingConfigError
 
     full_command = list(command) + list(ctx.args)
     try:
@@ -271,6 +272,9 @@ def experiment_run_cmd(
         )
     except ScoreConfigPinError as exc:
         _fail(str(exc))
+    except (MaskingConfigError, MaskerRegistrationError) as exc:
+        console.print(f"[red]Masking pipeline error (fail-closed):[/red] {escape(str(exc))}")
+        raise typer.Exit(code=2) from exc
     try:
         path = save_experiment(experiment, experiments_dir)
     except SealedCapsuleError as exc:  # the store became a sealed capsule while the items ran

@@ -115,6 +115,10 @@ class MaskingPipeline:
         #: Maskers that overran their budget once: skipped (fail-closed) from then on.
         self._timed_out: set[str] = set()
 
+    def fresh(self) -> MaskingPipeline:
+        """The same maskers for another capsule, with its own ``match_hash`` key."""
+        return MaskingPipeline(self._maskers, self._tenant)
+
     # -- public entry point -------------------------------------------------
 
     def run(
