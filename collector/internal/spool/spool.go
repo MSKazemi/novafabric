@@ -152,8 +152,13 @@ func NewSpool(dir string, maxBytes int64, metrics SpoolMetrics) (*Spool, error) 
 	// Find the first segment that has NOT been fully acknowledged.
 	// If no segment has ever been acknowledged (fresh spool), start from 0.
 	readIdx := 0
+	var readOffset int64
 	if cp.HasAcked() {
 		for i, seg := range segments {
+			if partlyAcked(seg, cp) {
+				readIdx, readOffset = i, cp.LastAckOffset()
+				break
+			}
 			if seqFromPath(seg) > cp.LastAckSeq() {
 				readIdx = i
 				break
@@ -173,6 +178,7 @@ func NewSpool(dir string, maxBytes int64, metrics SpoolMetrics) (*Spool, error) 
 		metrics:      metrics,
 		readSegments: segments,
 		readIdx:      readIdx,
+		readOffset:   readOffset,
 	}, nil
 }
 
