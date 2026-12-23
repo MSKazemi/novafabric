@@ -18,6 +18,8 @@ import json
 import logging
 import os
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
@@ -35,6 +37,8 @@ logger = logging.getLogger(__name__)
 
 SESSION_MANIFEST_FILENAME = "session.json"
 SESSION_SCHEMA_VERSION = "0.1.0"
+#: Empty file beside ``session.json``; only its ``flock`` matters.
+SESSION_LOCK_FILENAME = ".session.lock"
 
 _ULID_PATTERN = re.compile(r"^[0-7][0-9A-HJKMNP-TV-Z]{25}\Z")
 _CAPSULE_REF_PATTERN = re.compile(r"^(?:(?P<path>.+)@)?sha256:(?P<digest>[0-9a-f]{64})\Z")
@@ -196,6 +200,45 @@ def new_session(
     )
 
 
+@contextmanager
+def session_lock(session_id: str, root: Path | None = None) -> Iterator[None]:
+    """Hold one session's writer lock around a load, change and save.
+
+    :func:`save_session` replaces the whole manifest, so two processes that load
+    it at the same time each write a member list without the other's member.
+    Without ``fcntl`` (Windows), or on a filesystem that refuses ``flock``,
+    nothing is locked. A session that does not exist is left for
+    :func:`load_session` to report.
+
+    Raises:
+        SessionIntegrityError: *session_id* is not a ULID.
+    """
+    session_dir = session_manifest_path(session_id, root).parent
+    try:
+        import fcntl  # noqa: PLC0415 - absent on Windows
+    except ImportError:
+        yield
+        return
+    if not (session_dir / SESSION_MANIFEST_FILENAME).is_file():
+        yield
+        return
+    from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+    check_export_directory(session_dir)
+    fd = -1
+    try:
+        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(session_dir / SESSION_LOCK_FILENAME, flags, 0o666)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    except OSError as exc:
+        logger.warning("session %s is written without a lock: %s", session_id, exc)
+    try:
+        yield
+    finally:
+        if fd >= 0:
+            os.close(fd)  # also releases the lock
+
+
 def save_session(manifest: SessionManifest, root: Path | None = None) -> Path:
     """Write ``session.json`` atomically (after re-checking ordering).
 
@@ -355,7 +398,7 @@ def add_member(
     Reads the member capsule (never writes it — one capsule, one writer),
     auto-assigns the next ``sequence``, and records a content-addressed
     ``capsule_ref`` (relative path + sha256 of ``capsule.yaml``). The caller
-    persists with :func:`save_session`.
+    persists with :func:`save_session`, holding :func:`session_lock` from the load.
 
     Raises:
         SessionFinalizedError: The session is finalized and ``reopen`` is False.

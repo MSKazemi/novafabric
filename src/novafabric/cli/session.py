@@ -44,6 +44,7 @@ from novafabric.session import (
     replay_session,
     resolve_members,
     save_session,
+    session_lock,
     session_stats,
     verify_session_bundle,
     write_session_replay_result,
@@ -175,9 +176,12 @@ def add_cmd(
             )
             raise typer.Exit(code=1)
     try:
-        manifest = load_session(session_id, root=session_dir)
-        member = add_member(manifest, capsule_dir, root=session_dir, role=role, reopen=reopen)
-        save_session(manifest, root=session_dir)
+        with session_lock(session_id, root=session_dir):
+            manifest = load_session(session_id, root=session_dir)
+            member = add_member(
+                manifest, capsule_dir, root=session_dir, role=role, reopen=reopen
+            )
+            save_session(manifest, root=session_dir)
     except SessionError as exc:
         console.print(f"[red]Session error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc

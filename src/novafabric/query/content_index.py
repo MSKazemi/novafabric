@@ -603,6 +603,11 @@ def _tables_present(conn: sqlite3.Connection) -> bool:
 
 def _delete_run_rows(conn: sqlite3.Connection, run_id: str) -> None:
     """FTS5 external-content delete protocol + content/state row removal."""
+    # Take the write lock before reading: sqlite3 only opens a transaction at the
+    # first write, so two processes could both read the same rows and both send
+    # the FTS5 'delete' for them, which corrupts the index.
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
     rows = conn.execute(
         "SELECT doc_id, text FROM capsule_docs WHERE run_id = ?", (run_id,)
     ).fetchall()
