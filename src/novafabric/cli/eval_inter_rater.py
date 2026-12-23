@@ -17,6 +17,8 @@ from typing import Annotated
 
 import typer
 
+from novafabric.cli._capsule_check import require_readable_capsule
+
 
 def _format(report_value: float | None) -> str:
     return "n/a" if report_value is None else f"{report_value:.3f}"
@@ -59,6 +61,8 @@ def eval_inter_rater_cmd(
     if not capsule.is_dir():
         typer.echo(f"Error: capsule directory not found: {capsule}", err=True)
         raise typer.Exit(2)
+    # A bare directory has its own answer here ("No human scores").
+    require_readable_capsule(capsule, "nova eval inter-rater", code=2, manifest_optional=True)
     try:
         scores = capsule_scores(capsule)
     except (ValueError, OSError) as exc:
