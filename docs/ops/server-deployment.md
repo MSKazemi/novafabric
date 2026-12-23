@@ -92,6 +92,9 @@ are dropped from it on load:
 export NOVAFABRIC_POSTGRES_DSN="postgresql://nova_user:s3cr3t@db.example.com:5432/novafabric"
 ```
 
+With the `postgres` backend and no DSN, the server does not start: `nova server start`
+exits `2`, names `NOVAFABRIC_POSTGRES_DSN` and creates no database.
+
 See [ADR-0029](../decisions.md) for the config design and the
 [config file reference](#config-file-reference) below for every key.
 

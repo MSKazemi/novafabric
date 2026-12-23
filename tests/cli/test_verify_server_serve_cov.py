@@ -337,6 +337,7 @@ class TestServerStartWorkers:
             i_accept_shared_capsule_store = False
             local_token = None
             tls = TlsConfig()  # ADR-0241: read by _ssl_paths at launch
+            postgres_dsn = "postgresql://nova@db.invalid:5432/nova"
 
             class oidc:
                 enabled = True  # skip the local-token block in the parent

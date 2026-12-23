@@ -176,8 +176,10 @@ def start_cmd(
         from novafabric.server.app import create_app
         from novafabric.server.config import (
             InsecureBindError,
+            MissingPostgresDsnError,
             ServerConfigFileError,
             check_insecure_bind,
+            check_postgres_dsn,
             load_config,
         )
     except ImportError as exc:
@@ -215,7 +217,8 @@ def start_cmd(
     # ADR-0184: re-check after CLI overrides (assignment skips model validation).
     try:
         check_insecure_bind(cfg)
-    except InsecureBindError as exc:
+        check_postgres_dsn(cfg)
+    except (InsecureBindError, MissingPostgresDsnError) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=2)
 
