@@ -142,16 +142,22 @@ created on first use), and the CLI and the dashboard show the same withheld valu
   failing masker cannot change what a replay is judged to be. A config that cannot be
   loaded refuses the replay before the command runs, and so does one that is present but
   unusable (a directory, a dangling or looping link, an unreadable `.novafabric/`).
-- **Nothing is loaded from the capsule:** a config or masker module inside the capsule
-  being replayed, or a capsule directory on the process's import path, refuses the replay.
+- **Loading and running maskers takes no code from the capsule:** a config or masker module
+  inside the capsule being replayed, or a capsule directory on the process's import path when
+  the maskers load, refuses the replay.
   The same holds for what a masker imports: a module found inside the capsule (through a
   link too, or a capsule directory that shares the module's name with `PYTHONPATH=.`) is
-  not imported. While the maskers load, that refuses the replay; inside `mask()`, the
-  masker has failed, so what it would have seen is withheld.
+  not imported while the maskers load or a `mask()` call runs. While they load, that refuses
+  the replay; inside `mask()`, the masker has failed, so what it would have seen is withheld.
   This checks imports, not other ways a masker may read or run a file.
-  Limitation: the import guard is active only while a masker loads or runs, so an import made
-  later by a thread the masker started is not covered, and neither is code already imported
-  from another capsule.
+  **Limit: the import guard is up only while the maskers load and while `mask()` runs.** A
+  thread a masker starts can import later, outside the guard, between two `mask()` calls or
+  after the replay, also from the replayed capsule. That code then runs in the `nova`
+  process, nothing records it and the replay is not refused. It takes an unusual masker, one
+  whose own thread imports a name the capsule supplies, and an import path that leads to the
+  capsule at that moment: the directory holding the capsule is on it already (for example
+  through `PYTHONPATH`), or the masker's code adds it. Code already imported from another
+  capsule is not covered either.
 - **One refused import stops masking for the whole process.** A masker may have carried on
   without the module and kept that choice for later, so after a refusal no masker is loaded
   or called again in that process: every later replay that has project maskers is refused,
