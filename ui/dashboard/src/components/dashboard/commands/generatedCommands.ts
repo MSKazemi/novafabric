@@ -5190,6 +5190,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Output file (default: stdout / cwd)",
         "flag": "--output"
+      },
+      {
+        "key": "coverage",
+        "label": "--coverage",
+        "type": "toggle",
+        "hint": "Report each stream as observed, missing, unsupported or unknown (experimental; not signed, so not with --key).",
+        "flag": "--coverage"
       }
     ],
     "docsPath": "/docs/cli-reference/",
