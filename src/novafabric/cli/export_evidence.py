@@ -27,6 +27,7 @@ from novafabric.evidence.bundle import (
     UnusableProofError,
     reseal_bundle_members,
 )
+from novafabric.evidence.pq_signature import PqSignatureError, PqSigner, sign_bundle
 from novafabric.evidence.signing import LocalSigner
 from novafabric.policy import PolicyDeniedError
 from novafabric.trust._rfc3161 import DEFAULT_TSA_URL, TimestampError, add_rfc3161_timestamp
@@ -425,6 +426,18 @@ def export_evidence_cmd(
             "Opt-in: without this flag the bundle output is byte-for-byte unchanged."
         ),
     ),
+    pq_key: Path | None = typer.Option(
+        None,
+        "--pq-key",
+        exists=True,
+        dir_okay=False,
+        readable=True,
+        help=(
+            "Experimental. PEM ML-DSA-65 private key: also write <bundle>.mldsa.json, a "
+            "post-quantum signature over the finished ZIP. The ed25519 signatures and "
+            "the ZIP itself are unchanged. Check it with `nova verify --pq-public-key`."
+        ),
+    ),
 ) -> None:
     """Build a signed Evidence Bundle ZIP from a capsule.
 
@@ -469,6 +482,19 @@ def export_evidence_cmd(
     except Exception as exc:
         console.print(f"[red]✗[/red] failed to load signing key: {exc}")
         raise typer.Exit(code=1) from exc
+
+    # Loaded before anything is written, so a key that cannot sign leaves no bundle.
+    pq_signer: PqSigner | None = None
+    if pq_key is not None:
+        try:
+            pq_signer = PqSigner(pq_key)
+        except (PqSignatureError, OSError) as exc:
+            console.print(
+                f"[red]✗[/red] --pq-key: {escape(str(exc))} — no bundle written.",
+                soft_wrap=True,
+                highlight=False,
+            )
+            raise typer.Exit(code=1) from exc
 
     # Resolved before anything is written: a config.yaml that cannot be read stops
     # the export instead of timestamping with a TSA the operator did not choose.
@@ -580,6 +606,18 @@ def export_evidence_cmd(
         dsse_path = Path(str(out_path) + ".dsse.json")
         dsse_path.write_text(json.dumps(envelope, indent=2), encoding="utf-8")
         console.print(f"[green]✓[/green] DSSE envelope written: {dsse_path}")
+
+    # Last: every step above that rewrites the ZIP would invalidate it.
+    if pq_signer is not None:
+        try:
+            pq_path = sign_bundle(out_path, pq_signer)
+        except OSError as exc:
+            console.print(
+                f"[red]✗[/red] bundle written, but NOT signed with ML-DSA: {escape(str(exc))}",
+                soft_wrap=True,
+            )
+            raise typer.Exit(code=1) from exc
+        console.print(f"[green]✓[/green] ML-DSA-65 signature written: {escape(str(pq_path))}")
 
     console.print(
         f"[green]✓[/green] evidence bundle written: {out_path} "
