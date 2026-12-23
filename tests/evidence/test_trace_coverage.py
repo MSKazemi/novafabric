@@ -70,7 +70,8 @@ def test_otlp_import_states_its_span_denominator_and_is_never_complete(tmp_path:
     assert report.import_spans.model_dump() == {"seen": 5, "ingested": 1, "skipped": 4}
     assert _states(report)["model-calls.jsonl"].state == "observed"
     dumped = report.model_dump_json()
-    assert "complete" not in dumped and "percent" not in dumped
+    # Quoted: the field name capture_incomplete contains the word.
+    assert '"complete"' not in dumped and "percent" not in dumped
 
 
 def test_cli_prints_the_report_and_will_not_sign_it(tmp_path: Path) -> None:
