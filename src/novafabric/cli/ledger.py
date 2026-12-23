@@ -26,11 +26,11 @@ from typing import Annotated, Optional
 import typer
 from rich.console import Console
 
+from novafabric._capsule_fs import CapsuleEntryError
 from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.cli._markup import safe
 from novafabric.compliance.export._seal_guard import StrictCoverageError, refuse_uncovered
 from novafabric.evidence.signing import LocalSigner, verify_with_pem
-from novafabric._capsule_fs import CapsuleEntryError
 from novafabric.trust.ledger._anchor import (
     NotCurrentKeyError,
     anchor_capsule,

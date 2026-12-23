@@ -1256,7 +1256,8 @@ STORY = Flow(
             "in-toto attestations into one ZIP.",
             "<p>Its <code>manifest.json</code> carries a verification recipe that needs only a "
             "SHA-256 tool, an Ed25519 verifier and some code, so a third party can check it "
-            "without NovaFabric; nova verify runs all of it. A capsule without <code>redaction-proof.json</code> cannot be "
+            "without NovaFabric; nova verify runs all of it. A capsule without "
+            "<code>redaction-proof.json</code> cannot be "
             "exported.</p>",
             "cli/export_evidence.py:export_evidence_cmd · evidence/bundle.py:EvidenceBundleBuilder "
             "· evidence/intoto.py",
