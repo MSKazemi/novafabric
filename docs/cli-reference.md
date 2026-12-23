@@ -11547,7 +11547,8 @@ Delete a capsule: removes the capsule directory and its runs-cache index rows th
 same governed core as `DELETE /v0/capsules/{run_id}` and the dashboard delete route
 (ADR-0206), and reports success only once the capsule is actually gone. A delete that fails
 keeps the capsule together with its lineage, metadata-store and query-cache rows (works today);
-run the command again once the cause is fixed.
+run the command again once the cause is fixed. Ctrl-C puts the capsule back the same way, and
+after a killed process the command finds the capsule where the delete left it and starts over.
 
 The command also removes the run's lineage, local metadata-store and query-cache rows, then
 runs `VACUUM` on those SQLite databases so deleted text does not stay on free pages.

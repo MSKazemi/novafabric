@@ -195,6 +195,14 @@ def capsule_delete(
         console.print(f"[red]Invalid capsule id: {capsule_id!r}[/red]")
         raise typer.Exit(code=1)
 
+    # A delete that was killed left the capsule aside; put it back, so that every
+    # check below applies to it and this run clears its rows.
+    try:
+        core.restore_interrupted_delete(store, capsule_id)
+    except OSError as exc:
+        console.print(f"[red]Delete failed:[/red] {escape(str(exc))}", soft_wrap=True)
+        raise typer.Exit(code=1) from None
+
     # Holds always win — every registry, --force included (ADR-0206 D2) — then WORM,
     # deletion_mode: prohibited in ANY registry, and seals. Checked before existence
     # so a held id is reported as held. Registry-global like the server routes: a
