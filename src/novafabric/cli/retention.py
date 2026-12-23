@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -194,6 +195,31 @@ def _default_capsule_dir() -> Path:
 
 def _nova_home() -> Path:
     return _nf_paths.nova_home()
+
+
+def _leftover_advice(
+    capsule_dir: Path, tomb: Path, registry: str, given_dir: Path | None
+) -> str:
+    """What to do about *tomb*: name ``nova capsule delete`` only where it can finish it."""
+    from novafabric.server.capsule_delete import computed_age_days, resumable_run_id
+
+    run_id = resumable_run_id(capsule_dir, tomb)
+    if run_id is None:
+        return (
+            "No command can finish it: check what it holds, then restore or remove "
+            "the directory by hand."
+        )
+    command = ["nova", "capsule", "delete", run_id, "--registry", registry]
+    if given_dir is not None:
+        command += ["--capsule-dir", str(given_dir)]
+    # Without it the command counts the age as 0 and any retention window refuses;
+    # it uses the smaller of this and the manifest's age, so it cannot shorten one.
+    age = computed_age_days(tomb)
+    if age is not None:
+        command += ["--age-days", str(age)]
+    return (
+        f"Finish it with `{shlex.join(command)}`, or remove the directory once you are sure."
+    )
 
 
 def _pii_pepper() -> bytes | None:
@@ -754,8 +780,7 @@ def apply_cmd(
     for tomb in leftovers:
         typer.echo(
             f"Warning: a delete did not finish; capsule data is still at {tomb}. "
-            "Finish it with `nova capsule delete <id> --registry <name>`, or remove "
-            "the directory once you are sure.",
+            + _leftover_advice(resolved_dir, tomb, registry, capsule_dir),
             err=True,
         )
     for failure in executor.scrub_failures:

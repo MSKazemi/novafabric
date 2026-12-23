@@ -154,12 +154,12 @@ def is_reserved_store_name(name: str) -> bool:
 
 
 def in_store_tombstones(rel: PurePath | str) -> bool:
-    """True when *rel*, a path inside a store, is in its tombstone area.
+    """True when *rel*, a path relative to a store's root, is in its tombstone area.
 
-    What is there is being erased: no backup, scan or export may read it.
+    What is there is being erased: no backup, scan or export may read it. Only the
+    store's own area counts: the same names deeper down are a capsule's data.
     """
-    parts = [_folded(p) for p in PurePath(rel).parts]
-    return any(pair == STORE_TOMBSTONE_PARTS for pair in zip(parts, parts[1:]))
+    return tuple(_folded(p) for p in PurePath(rel).parts[:2]) == STORE_TOMBSTONE_PARTS
 
 
 def require_path_segment(value: object, field: str = "name") -> str:

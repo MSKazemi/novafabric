@@ -12065,8 +12065,9 @@ rows are dropped, then its bytes. A failure to drop the rows puts the capsule ba
 bytes cannot be removed, the record is `error` and names where they are. A failed purge
 exits with code 1. A purge killed
 midway leaves the capsule in `.deleting/`, where the sweep no longer lists it: `apply` warns
-with the path, and `nova capsule delete <id> --registry <name>` finishes it (capsules with a
-`capsule.yaml`). When the capsule directory is its own mount, the move stays inside
+with the path, and with the `nova capsule delete` command that finishes it when one can
+(a capsule with a `capsule.yaml`, its id not stored again); otherwise it says to check the
+directory and restore or remove it by hand. When the capsule directory is its own mount, the move stays inside
 it, in `<capsule-dir>/.novafabric/deleting/`. A purge run by the sweep does not clear older
 leftovers; a later `nova capsule delete` or server delete does, or remove them by hand.
 While any leftover remains, `apply` warns with its path and exits 1.
