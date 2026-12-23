@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
+import yaml
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -197,14 +198,38 @@ class LedgerNotWritableError(ValueError):
     """The ledger cannot be written, so nothing else may be written either."""
 
 
-def require_writable_ledger(capsule_dir: Path) -> None:
+def _stream_problem(capsule_dir: Path, *, appending: bool) -> str:
+    """Why the anchor could not chain every stream, or "" when it can."""
+    for name in discover_jsonl_streams(capsule_dir):
+        path = capsule_dir / f"{name}.jsonl"
+        if not path.is_file():
+            return f"{path.name} is not a regular file"
+        if not os.access(path, os.R_OK):
+            return f"{path.name} is not readable"
+    # The checkpoint covers every chain in .ledger/, so each needs its stream.
+    for chain in sorted((capsule_dir / LEDGER_DIRNAME).glob("*.chain.json")):
+        stream = chain.name.removesuffix(".chain.json") + ".jsonl"
+        if appending and stream == ATTESTATION_STREAM:
+            continue  # the caller's line creates it
+        if not (capsule_dir / stream).exists():
+            return (
+                f"{LEDGER_DIRNAME}/{chain.name} was made over {stream}, which is gone "
+                "(restore the stream)"
+            )
+    return ""
+
+
+def require_writable_ledger(capsule_dir: Path, *, appending: bool = False) -> None:
     """Refuse, before the first write, what would stop an anchor half way.
 
-    A rotation and ``attest-replay --anchor`` append their line before the anchor runs.
+    A rotation and ``attest-replay --anchor`` append their line before the anchor runs;
+    they pass *appending*.
 
     Raises:
         LedgerNotWritableError: nothing may be written.
+        CapsuleEntryError: a link or special file where the ledger writes.
     """
+    refuse_linked_outputs(capsule_dir)
     ledger = capsule_dir / LEDGER_DIRNAME
     target, problem = capsule_dir, ""
     if os.path.lexists(ledger):
@@ -221,6 +246,7 @@ def require_writable_ledger(capsule_dir: Path) -> None:
         taken = sorted(name for name in outputs if (capsule_dir / name).is_dir())
         if taken:
             problem = f"{taken[0]} is a directory"
+    problem = problem or _stream_problem(capsule_dir, appending=appending)
     if problem:
         raise LedgerNotWritableError(f"{problem}. Nothing was written.")
 
@@ -300,7 +326,7 @@ def _run_ids(capsule_dir: Path) -> set[str]:
         manifest = safe_load(
             read_capsule_file(capsule_dir, "capsule.yaml", operation=_OPERATION)
         )
-    except (OSError, ValueError, CapsuleEntryError):
+    except (OSError, ValueError, CapsuleEntryError, yaml.YAMLError):  # UnicodeError too
         return names
     if isinstance(manifest, dict) and isinstance(manifest.get("run_id"), str):
         names.add(manifest["run_id"])
@@ -593,7 +619,7 @@ def rotate_key(
 
     root = operator_root(root_public_pem, outgoing)
     refuse_rewriting_sealed_files(capsule_dir, appending=True, remedy=_NO_ROTATION_REMEDY)
-    require_writable_ledger(capsule_dir)
+    require_writable_ledger(capsule_dir, appending=True)
     seal_id = current_seal_id(capsule_dir)
     if seal_id is None and os.path.lexists(capsule_dir / SEALED_ENVELOPE):
         raise ValueError(

@@ -14599,7 +14599,8 @@ as before, and nothing already signed is re-signed. New capsules start with the 
 **Refusals and failures.** A rotation is refused, with exit `1` and nothing written, when
 `--root-pubkey` is missing, when `--rotate-from` is not the current key, when `--key` was already used in the capsule, when a line
 of the stream is not acceptable, or when the seal covers `attestations.jsonl` or the ledger, or
-when `.ledger/` is not a writable directory (`attest-replay --anchor` checks that too). A rotation
+when `.ledger/` is not a writable directory, when a `*.jsonl` stream is not a readable file, or when a
+chain file is left from a stream that is gone (`attest-replay --anchor` checks these too). A rotation
 line without `prior_sha256` is refused too: earlier releases could write one through the
 library. In a sealed capsule a rotation line must be signed for that seal or be covered by it (it was
 written before sealing). A rotation line, and every line after it, must name the manifest's
@@ -14615,7 +14616,9 @@ the seal's signed payload) inside its signed body, and `nova ledger verify` exit
 for a checkpoint that names a seal the capsule does not carry: a `.ledger/` copied from another
 capsule, or left behind when the seal was removed. Seals that `nova redact` renamed away count as
 carried. A checkpoint written before this, or on an unsealed capsule, has no binding and is not
-judged. The binding does not make `.ledger/` covered by the seal: `nova verify --strict` still
+judged. `nova ledger verify` does not verify the seal itself, so another capsule's `.seal/`
+copied next to such a checkpoint still passes it; `nova verify` rejects that capsule.
+The binding does not make `.ledger/` covered by the seal: `nova verify --strict` still
 reports it unless you pass the signer's key with
 [`--ledger-pubkey`](#ledger-attachment), and the checkpoint's signature still has to be checked
 with that key (`--pubkey` here).

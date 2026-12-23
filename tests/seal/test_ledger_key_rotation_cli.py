@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -321,8 +322,9 @@ def test_an_unwritable_ledger_stops_every_anchor_before_a_line_is_written(
         _ledger("anchor", str(capsule), "--key", old),
         _attest_anchor(capsule, old, tmp_path),
     ):
-        assert code == 1, output
-        assert "Nothing was written" in output
+        # A link or a wrong kind of file ends in the root command's `error:` line.
+        assert code != 0, output
+        assert ".ledger" in output and "Traceback" not in output, output
     assert _state(capsule) == before
     assert not (capsule / STREAM).exists()
 
@@ -445,3 +447,120 @@ def test_a_renamed_capsule_rotates_and_attests_under_its_run_id(tmp_path: Path) 
     assert [line["run_id"] for line in lines] == [captured.name] * 3
     assert _verify(capsule, "--root-pubkey", old_pub, "--pubkey", new_pub)[0] == 0
 
+
+
+# ── a stream that cannot be chained ─────────────────────────────────────────
+
+
+def _break_a_stream(capsule: Path, what: str, key: str) -> Path:
+    extra = capsule / "extra.jsonl"
+    if what == "directory":
+        extra.mkdir()
+        return extra
+    extra.write_text('{"a": 1}\n')
+    if what == "unreadable":
+        extra.chmod(0)
+    else:  # a chain left behind by a stream that is gone
+        code, output = _ledger("anchor", str(capsule), "--key", key)
+        assert code == 0, output
+        extra.unlink()
+    return extra
+
+
+@pytest.mark.parametrize(
+    ("what", "cause"),
+    [
+        ("directory", "extra.jsonl is not a regular file"),
+        ("unreadable", "extra.jsonl is not readable"),
+        ("stale-chain", "made over extra.jsonl, which is gone"),
+    ],
+)
+def test_a_stream_that_cannot_be_chained_stops_before_a_line_is_written(
+    what: str, cause: str, tmp_path: Path
+) -> None:
+    if what == "unreadable" and os.geteuid() == 0:
+        pytest.skip("root reads any file")
+    (old, old_pub), (new, _new_pub) = _keys(tmp_path, "old", "new")
+    capsule = _captured(tmp_path)
+    extra = _break_a_stream(capsule, what, old)
+
+    try:
+        for code, output in (
+            _rotate(capsule, old, new, "--root-pubkey", old_pub),
+            _attest_anchor(capsule, old, tmp_path),
+        ):
+            assert code == 1, output
+            assert cause in output and "Nothing was written" in output, output
+    finally:
+        if what == "unreadable":
+            extra.chmod(0o600)
+    assert not (capsule / STREAM).exists()
+
+
+def _disk_full(*_args: object, **_kwargs: object) -> None:
+    raise OSError("no space left")
+
+
+def test_the_retry_advice_after_a_rotation_names_the_cause(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (old, old_pub), (new, _new_pub) = _keys(tmp_path, "old", "new")
+    capsule = _anchored(tmp_path, old)
+    monkeypatch.setattr(ledger_cli, "anchor_capsule", _disk_full)
+
+    code, output = _rotate(capsule, old, new, "--root-pubkey", old_pub)
+
+    assert code == 1, output
+    assert "Fix what stopped the anchor (no space left), then run the same command" in output
+
+
+def test_a_failed_anchor_after_the_attestation_line_says_how_to_finish(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ((old, _old_pub),) = _keys(tmp_path, "old")
+    capsule = _captured(tmp_path)
+    monkeypatch.setattr("novafabric.trust.ledger.anchor_capsule", _disk_full)
+
+    code, output = _attest_anchor(capsule, old, tmp_path)
+
+    assert code == 1, output
+    assert "The attestation line is recorded but not anchored" in output
+    assert "(no space left)" in output
+    code, output = _ledger("anchor", str(capsule), "--key", old)  # not patched
+    assert code == 0, output
+
+
+# ── a manifest or a seal that is not this capsule's ─────────────────────────
+
+
+@pytest.mark.parametrize("manifest", [b"a: [\n", b"\xff\xfe\x00"], ids=["yaml", "bytes"])
+def test_verify_gives_a_verdict_for_a_manifest_it_cannot_parse(
+    manifest: bytes, tmp_path: Path
+) -> None:
+    (old, old_pub), (new, _new_pub) = _keys(tmp_path, "old", "new")
+    capsule = _anchored(tmp_path, old)
+    code, output = _rotate(capsule, old, new, "--root-pubkey", old_pub)
+    assert code == 0, output
+    (capsule / "capsule.yaml").write_bytes(manifest)
+
+    result = runner.invoke(
+        app,
+        ["ledger", "verify", str(capsule), "--root-pubkey", old_pub],
+        terminal_width=400,
+    )
+
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert result.exit_code == 3, result.output
+
+
+def test_a_copied_seal_passes_ledger_verify_but_not_nova_verify(tmp_path: Path) -> None:
+    ((old, old_pub),) = _keys(tmp_path, "old")
+    capsule = _anchored(tmp_path, old)  # anchored before any seal: no seal id to judge
+    other = _captured(tmp_path)
+    _seal(other, tmp_path)
+    shutil.copytree(other / ".seal", capsule / ".seal")
+
+    code, output = _verify(capsule, "--pubkey", old_pub)
+
+    assert code == 0, output
+    assert runner.invoke(app, ["verify", str(capsule)]).exit_code != 0

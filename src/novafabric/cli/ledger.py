@@ -30,6 +30,7 @@ from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.cli._markup import safe
 from novafabric.compliance.export._seal_guard import StrictCoverageError, refuse_uncovered
 from novafabric.evidence.signing import LocalSigner, verify_with_pem
+from novafabric._capsule_fs import CapsuleEntryError
 from novafabric.trust.ledger._anchor import (
     NotCurrentKeyError,
     anchor_capsule,
@@ -91,6 +92,14 @@ def _read_public_key(path: Path, what: str) -> bytes:
         console.print(f"[red]Failed to read {safe(what)}:[/red] {safe(exc)}", soft_wrap=True)
         raise typer.Exit(code=1) from exc
     return pem
+
+
+def _advise_after_rotation(cause: Exception) -> None:
+    console.print(
+        "The rotation line is recorded. Fix what stopped the anchor "
+        f"({safe(cause)}), then run the same command again.",
+        soft_wrap=True,
+    )
 
 
 @ledger_app.command("anchor")
@@ -218,8 +227,12 @@ def ledger_anchor_cmd(
     except (OSError, ValueError) as exc:  # sealed or unwritable files, a line, a key
         console.print(f"[red]✗[/red] {safe(exc)}", soft_wrap=True)
         if rotated:
-            console.print("The rotation line is recorded; run the same command again.")
+            _advise_after_rotation(exc)
         raise typer.Exit(code=1) from exc
+    except CapsuleEntryError as exc:  # the root command prints it and sets the exit code
+        if rotated:
+            _advise_after_rotation(exc)
+        raise
     path = checkpoint_path(capsule_dir)
     if root_pem is None:
         try:

@@ -69,6 +69,8 @@ from enum import IntEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, TypeGuard
 
+import yaml
+
 from novafabric._capsule_fs import CapsuleEntryError
 from novafabric.evidence.intoto import (
     DSSE_PAYLOAD_TYPE,
@@ -431,11 +433,11 @@ def _key_history_or_failure(
         history = verify_attestation_lines(capsule_dir, root)
     except UnsignedAttestationLineError as exc:
         return LedgerVerdict(ok=False, exit=LedgerExit.TAMPER, reasons=[exc.reason])
-    except (CapsuleEntryError, OSError) as exc:
+    except (CapsuleEntryError, OSError, UnicodeError, yaml.YAMLError) as exc:
         return LedgerVerdict(
             ok=False,
             exit=LedgerExit.TAMPER,
-            reasons=[f"attestations.jsonl cannot be read: {exc}"],
+            reasons=[f"attestations.jsonl or capsule.yaml cannot be read: {exc}"],
         )
     if pinned is not None and not same_key(history.current, pinned):
         return LedgerVerdict(

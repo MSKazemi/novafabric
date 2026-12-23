@@ -145,7 +145,7 @@ def _require_anchorable(
         root = operator_root(root_public_pem, signer)
         refuse_linked_outputs(capsule_dir)
         refuse_rewriting_sealed_files(capsule_dir, appending=True)
-        require_writable_ledger(capsule_dir)
+        require_writable_ledger(capsule_dir, appending=True)
         # With or without a root: the line --anchor appends must be one the ledger accepts.
         require_current_key(verify_attestation_lines(capsule_dir, root), signer.public_pem)
     except (SealedLedgerError, UnsignedAttestationLineError, ValueError) as exc:
@@ -433,6 +433,14 @@ def evidence_attest_replay_cmd(
     except NotCurrentKeyError as exc:  # rotated while the replay ran
         console.print(f"[red]✗[/red] {safe(exc)}", soft_wrap=True)
         raise typer.Exit(code=1) from exc
+    except (OSError, ValueError, CapsuleEntryError) as exc:  # changed while it ran
+        console.print(f"[red]✗[/red] {safe(exc)}", soft_wrap=True)
+        console.print(
+            "The attestation file is written; no line was appended to the capsule. Fix "
+            f"what stopped the anchor ({safe(exc)}), then run the same command again.",
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=1) from exc
     if anchor and sealed_capsule_containing(capsule_dir) is not None:
         typer.echo(
             "warning: attestations.jsonl and .ledger/ are not covered by the seal; "
@@ -465,12 +473,16 @@ def _anchor_attestation(
 
     from novafabric.trust.ledger import anchor_capsule
     from novafabric.trust.ledger._anchor import (
+        NotCurrentKeyError,
         append_attestation_line,
         manifest_run_id,
         require_not_rotated_away,
+        require_writable_ledger,
         sign_attestation_line,
     )
 
+    # Again: the capsule can have changed while the replay ran.
+    require_writable_ledger(capsule_dir, appending=True)
     record = {
         "kind": "reperformance-attestation",
         "run_id": manifest_run_id(capsule_dir) or capsule_dir.resolve().name,
@@ -487,7 +499,19 @@ def _anchor_attestation(
 
     append_attestation_line(capsule_dir, _line, operation="nova evidence attest-replay")
 
-    checkpoint = anchor_capsule(capsule_dir, signer, root_public_pem=root_public_pem)
+    try:
+        checkpoint = anchor_capsule(capsule_dir, signer, root_public_pem=root_public_pem)
+    except NotCurrentKeyError:
+        raise
+    except (OSError, ValueError, CapsuleEntryError) as exc:
+        console.print(f"[red]✗[/red] {safe(exc)}", soft_wrap=True)
+        console.print(
+            "The attestation line is recorded but not anchored. Fix what stopped the anchor "
+            f"({safe(exc)}), then run `nova ledger anchor` on this capsule with the same "
+            "--key; attest-replay would add a second line.",
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=1) from exc
     console.print(
         f"[green]✓[/green] Anchored attestation digest into ledger "
         f"(checkpoint {safe(checkpoint.checkpoint_id)})"
