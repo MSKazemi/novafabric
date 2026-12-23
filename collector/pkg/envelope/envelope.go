@@ -112,6 +112,10 @@ type EventEnvelope struct {
 	// EmitterNodeID is the hostname or node identifier of the emitting node.
 	// Empty/nil when unavailable.
 	EmitterNodeID string `json:"emitter_node_id,omitempty"`
+
+	// CloudEventsExtensions keeps CloudEvents context attributes that have no envelope
+	// field, under the key the Python mapper uses, so a round-trip does not lose them.
+	CloudEventsExtensions map[string]interface{} `json:"cloudevents_extensions,omitempty"`
 }
 
 // New constructs a minimal EventEnvelope with mandatory fields pre-filled.

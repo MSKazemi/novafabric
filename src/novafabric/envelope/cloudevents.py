@@ -14,6 +14,8 @@ Spec anchor: src-205 (CNCF CloudEvents v1.0.2).
 
 from __future__ import annotations
 
+import base64
+import json
 import re
 from typing import Any
 
@@ -23,6 +25,8 @@ _SPEC_VERSION = "1.0"
 _DATA_CONTENT_TYPE = "application/json"
 _DATA_SCHEMA = "https://novafabric.io/schemas/event-envelope/1"
 _SOURCE_PREFIX = "nova://agent/"
+# Longest data_base64 text that is decoded (about 3 MiB of payload).
+_MAX_DATA_BASE64_CHARS = 4 * 1024 * 1024
 
 # CloudEvents reserved (context) attribute names handled explicitly; everything
 # else in a CloudEvents object is an extension attribute.
@@ -36,6 +40,7 @@ _RESERVED_ATTRS = frozenset({
     "dataschema",
     "subject",
     "data",
+    "data_base64",
 })
 
 # Mapping of nullable EventEnvelope fields -> CloudEvents extension name.
@@ -129,6 +134,21 @@ def to_cloudevents(envelope: EventEnvelope) -> dict[str, Any]:
     return ce
 
 
+def _payload_from_base64(encoded: Any) -> dict[str, Any]:
+    """Decode ``data_base64``, the form the Go SDK writes for a byte payload."""
+    if not isinstance(encoded, str) or len(encoded) > _MAX_DATA_BASE64_CHARS:
+        raise ValueError(
+            f"data_base64 must be a string of at most {_MAX_DATA_BASE64_CHARS} characters"
+        )
+    try:
+        payload = json.loads(base64.b64decode(encoded, validate=True))
+    except (ValueError, RecursionError) as exc:
+        raise ValueError(f"data_base64 does not hold base64-encoded JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise ValueError("data_base64 must hold a JSON object")
+    return payload
+
+
 def from_cloudevents(event: dict[str, Any]) -> EventEnvelope:
     """Reconstruct an ``EventEnvelope`` from a CloudEvents structured-mode object.
 
@@ -138,9 +158,18 @@ def from_cloudevents(event: dict[str, Any]) -> EventEnvelope:
     ``subject``, and a ``dataschema`` or ``datacontenttype`` other than the ones
     this mapper emits.
 
-    Raises ``ValueError`` if a required attribute is missing or the ``source``
-    does not match ``nova://agent/<id>``.
+    The payload is read from ``data`` or ``data_base64``.
+
+    Raises ``ValueError`` if a required attribute is missing, ``specversion`` is
+    not ``1.0``, the ``source`` does not match ``nova://agent/<id>``, both data
+    members are present, or ``data_base64`` is too long or does not hold a
+    base64-encoded JSON object.
     """
+    # Another version names its attributes differently (0.3 has ``schemaurl``), so
+    # reading it, or an event that names none, as 1.0 would be a guess.
+    version = event.get("specversion")
+    if version != _SPEC_VERSION:
+        raise ValueError(f"unsupported CloudEvent specversion {version!r} (want {_SPEC_VERSION!r})")
     for required in ("id", "source", "type", "time", "novarunglobal", "novarun"):
         if required not in event or event[required] in (None, ""):
             raise ValueError(f"CloudEvent missing required attribute {required!r}")
@@ -182,7 +211,11 @@ def from_cloudevents(event: dict[str, Any]) -> EventEnvelope:
     if "novabatchkid" in event and event["novabatchkid"] is not None:
         data["nova.batch.signing_key_id"] = event["novabatchkid"]
 
-    if "data" in event and event["data"] is not None:
+    if "data_base64" in event:
+        if "data" in event:
+            raise ValueError("CloudEvent has both 'data' and 'data_base64'")
+        data["payload"] = _payload_from_base64(event["data_base64"])
+    elif event.get("data") is not None:
         data["payload"] = event["data"]
 
     # Preserve foreign extension attributes (anything not reserved or owned).

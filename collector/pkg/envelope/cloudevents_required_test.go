@@ -1,6 +1,7 @@
 package envelope_test
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -155,4 +156,54 @@ func TestToCloudEvent_OmitsTraceparentForMalformedIDs(t *testing.T) {
 			assert.False(t, has, "no traceparent for trace=%q span=%q", ids[0], ids[1])
 		})
 	}
+}
+
+func TestFromCloudEvent_RefusesSpecVersion03(t *testing.T) {
+	ce := validEvent()
+	ce.SetSpecVersion("0.3")
+	require.Equal(t, "0.3", ce.SpecVersion(), "precondition: the event is version 0.3")
+
+	e, err := envelope.FromCloudEvent(ce)
+
+	require.Error(t, err)
+	assert.Nil(t, e)
+	assert.Contains(t, err.Error(), "specversion")
+}
+
+func TestCloudEventRoundTrip_KeepsProducerContextAttributes(t *testing.T) {
+	ce := validEvent()
+	ce.SetSubject("order-17")
+	ce.SetDataSchema("https://example.com/schema/2")
+	require.NoError(t, ce.SetData("application/json", []byte(`{"k":"v"}`)))
+	ce.SetDataContentType("application/vnd.example+json")
+
+	e, err := envelope.FromCloudEvent(ce)
+	require.NoError(t, err)
+	// Through the envelope's JSON form, which is what travels between services.
+	raw, err := json.Marshal(e)
+	require.NoError(t, err)
+	var decoded envelope.EventEnvelope
+	require.NoError(t, json.Unmarshal(raw, &decoded))
+
+	out, err := envelope.ToCloudEvent(&decoded)
+
+	require.NoError(t, err)
+	assert.Equal(t, "order-17", out.Subject())
+	assert.Equal(t, "https://example.com/schema/2", out.DataSchema())
+	assert.Equal(t, "application/vnd.example+json", out.DataContentType())
+}
+
+func TestFromCloudEvent_StoresNoDefaultContextAttributes(t *testing.T) {
+	ce := validEvent()
+	ce.SetDataContentType("application/json")
+
+	e, err := envelope.FromCloudEvent(ce)
+	require.NoError(t, err)
+	assert.Nil(t, e.CloudEventsExtensions)
+
+	out, err := envelope.ToCloudEvent(e)
+	require.NoError(t, err)
+	assert.Empty(t, out.Subject())
+	assert.Empty(t, out.DataSchema())
+	assert.Equal(t, "application/json", out.DataContentType())
 }

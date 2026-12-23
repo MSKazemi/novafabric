@@ -12,6 +12,7 @@ Python <-> Go interop holds over the same Kafka/NATS topic.
 
 from __future__ import annotations
 
+import base64
 import re
 from typing import Any
 
@@ -255,6 +256,7 @@ def test_no_unknown_extension_means_no_extras_block() -> None:
 def test_a_missing_required_extension_is_a_valueerror_not_a_keyerror(missing: str) -> None:
     # review misc-2-12: the docstring promises ValueError, callers catching it crashed on KeyError.
     event = {
+        "specversion": "1.0",
         "id": "e1", "source": "nova://agent/a1", "type": "nova.run.started",
         "time": "2026-07-01T00:00:00Z", "novarunglobal": "g1", "novarun": "r1",
     }
@@ -289,6 +291,7 @@ def test_default_context_attributes_are_not_stashed() -> None:
     ulid = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
     first = from_cloudevents(
         {
+            "specversion": "1.0",
             "id": ulid,
             "source": "nova://agent/a",
             "type": "model_call",
@@ -303,3 +306,74 @@ def test_default_context_attributes_are_not_stashed() -> None:
 
     assert "cloudevents_extensions" not in again.to_wire()
     assert "subject" not in to_cloudevents(again)
+
+
+@pytest.mark.parametrize("version", ["0.3", "2.0", "", None, 1.0])
+def test_from_cloudevents_rejects_another_specversion(version: Any) -> None:
+    ce = to_cloudevents(EventEnvelope(**_minimal_event()))
+    ce["specversion"] = version
+    with pytest.raises(ValueError, match="specversion"):
+        from_cloudevents(ce)
+
+
+def test_producer_datacontenttype_survives_the_envelope_wire_format() -> None:
+    ce = to_cloudevents(EventEnvelope(**_minimal_event()))
+    ce["datacontenttype"] = "application/vnd.example+json"
+    wire = from_cloudevents(ce).to_wire()
+
+    out = to_cloudevents(EventEnvelope(**wire))
+
+    assert out["datacontenttype"] == "application/vnd.example+json"
+
+
+def test_from_cloudevents_requires_specversion() -> None:
+    ce = to_cloudevents(EventEnvelope(**_minimal_event()))
+    del ce["specversion"]
+    with pytest.raises(ValueError, match="specversion"):
+        from_cloudevents(ce)
+
+
+def _base64_event(raw: bytes) -> dict[str, Any]:
+    """The structured form the Go SDK writes for a byte payload: data_base64, no data."""
+    ce = to_cloudevents(EventEnvelope(**_minimal_event()))
+    ce["data_base64"] = base64.b64encode(raw).decode("ascii")
+    return ce
+
+
+def test_from_cloudevents_reads_data_base64() -> None:
+    restored = from_cloudevents(_base64_event(b'{"k":"v"}'))
+
+    assert restored.payload == {"k": "v"}
+    out = to_cloudevents(restored)
+    assert out["data"] == {"k": "v"}
+    assert "data_base64" not in out
+
+
+@pytest.mark.parametrize("data", [{"k": "v"}, None])
+def test_from_cloudevents_refuses_data_and_data_base64(data: Any) -> None:
+    ce = _base64_event(b'{"k":"v"}')
+    ce["data"] = data
+    with pytest.raises(ValueError, match="both"):
+        from_cloudevents(ce)
+
+
+@pytest.mark.parametrize(
+    "encoded",
+    [
+        None,
+        7,
+        "not base64!",
+        base64.b64encode(b"not json").decode("ascii"),
+        base64.b64encode(b"\xff\xfe\xfd").decode("ascii"),
+        base64.b64encode(b"[1]").decode("ascii"),
+        base64.b64encode(b"null").decode("ascii"),
+        base64.b64encode(b"[" * 100_000).decode("ascii"),
+        "A" * (4 * 1024 * 1024 + 4),
+    ],
+    ids=["null", "number", "alphabet", "text", "utf8", "array", "json-null", "deep", "too-big"],
+)
+def test_from_cloudevents_refuses_unusable_data_base64(encoded: Any) -> None:
+    ce = to_cloudevents(EventEnvelope(**_minimal_event()))
+    ce["data_base64"] = encoded
+    with pytest.raises(ValueError, match="data_base64"):
+        from_cloudevents(ce)
