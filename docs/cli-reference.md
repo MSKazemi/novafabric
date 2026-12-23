@@ -8935,6 +8935,10 @@ importer refuses every sealed capsule.
 A capsule that holds a symlink, or a `--capsule` path that is itself one, is refused the same way:
 nothing is written through it or beside it.
 
+**One import per capsule** (works today): a capsule that already holds an
+`extensions/org.inspect/import.json` is refused with exit 2 and nothing is written, because a
+second import would replace the first one's record. Import each log into its own capsule.
+
 **Input bounds** (works today): the log must be a regular file of at most 256 MiB, nested no more
 than 512 levels; otherwise the command exits 2 and writes nothing.
 

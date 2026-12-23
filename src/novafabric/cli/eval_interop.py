@@ -62,6 +62,9 @@ def import_inspect_cmd(
     says. A directory inside a sealed capsule, and a capsule that is a symlink or
     holds one, are refused.
 
+    One capsule takes one import: a second one would replace the first one's
+    import record, so it is refused and nothing is written.
+
     \b
     Examples:
       nova eval import-inspect ./logs/hello.json --capsule ./my-capsule
@@ -96,6 +99,15 @@ def import_inspect_cmd(
     if outer is not None:
         raise typer.BadParameter(
             f"{capsule} is in the sealed capsule {outer}. Nothing was written."
+        )
+
+    # The record is one file: a second import replaced the first one's ledger.
+    # A link is not a record: refused above, and replaced, not followed, below.
+    earlier = capsule / IMPORT_RECORD_PATH
+    if not sealed and earlier.is_file() and not earlier.is_symlink():
+        raise typer.BadParameter(
+            f"{capsule} already holds an Inspect import ({IMPORT_RECORD_PATH}); "
+            "import into another capsule directory. Nothing was written."
         )
 
     try:

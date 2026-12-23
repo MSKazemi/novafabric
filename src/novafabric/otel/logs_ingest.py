@@ -197,25 +197,26 @@ def parse_otlp_logs_json(payload: Any) -> list[dict[str, Any]]:
     hex or None), ``event_name``.
 
     Raises:
-        OTLPLogsIngestError: not an object with a ``resourceLogs`` list, or more
-            than :data:`MAX_RECORDS_PER_REQUEST` records.
+        OTLPLogsIngestError: not an object with a ``resourceLogs`` list, an entry
+            or log record that is not an object, or more than
+            :data:`MAX_RECORDS_PER_REQUEST` records.
     """
     if not isinstance(payload, dict) or not isinstance(payload.get("resourceLogs"), list):
         raise OTLPLogsIngestError("payload is not an OTLP logs export (no resourceLogs list)")
     records: list[dict[str, Any]] = []
     for rl in payload["resourceLogs"]:
         if not isinstance(rl, dict):
-            continue
+            raise OTLPLogsIngestError("each resourceLogs entry must be an object")
         resource = rl.get("resource")
         resource_attrs = _decode_attributes(
             resource.get("attributes") if isinstance(resource, dict) else None
         )
         for sl in _log_list(rl, "scopeLogs"):
             if not isinstance(sl, dict):
-                continue
+                raise OTLPLogsIngestError("each scopeLogs entry must be an object")
             for lr in _log_list(sl, "logRecords"):
                 if not isinstance(lr, dict):
-                    continue
+                    raise OTLPLogsIngestError("each log record must be an object")
                 if len(records) >= MAX_RECORDS_PER_REQUEST:
                     raise OTLPLogsIngestError(
                         f"export carries more than {MAX_RECORDS_PER_REQUEST} log records; "
@@ -360,6 +361,17 @@ def _shape(
     body_bytes = body_text.encode("utf-8")
     attrs = record["attributes"]
     keys = sorted(str(k) for k in attrs)
+    # A key is exporter text as much as a value is: mask it too, and keep two keys
+    # that mask to the same name apart.
+    names: dict[str, str] = {}
+    taken: set[str] = set()
+    for key in keys[:MAX_ATTRIBUTE_KEYS]:
+        masked = redact(key, MAX_ATTRIBUTE_VALUE_CHARS)
+        name, n = masked, 2
+        while name in taken:
+            name, n = f"{masked}~{n}", n + 1
+        taken.add(name)
+        names[key] = name
     out: dict[str, Any] = {
         "schema": LOG_RECORD_SCHEMA,
         "ingested_at": ingested_at,
@@ -375,14 +387,21 @@ def _shape(
             # confirmed by hashing guesses. Not passed through ``redact``.
             "content_digest": digester.block(BODY_DIGEST_FIELD, body_text),
         },
-        "attribute_keys": keys[:MAX_ATTRIBUTE_KEYS],
+        "attribute_keys": list(names.values()),
     }
     if len(keys) > MAX_ATTRIBUTE_KEYS:
         out["attribute_keys_truncated"] = len(keys) - MAX_ATTRIBUTE_KEYS
     if capsule_state is not None:
         out["capsule_state"] = capsule_state
     number = record["severity_number"]
-    if isinstance(number, (int, str)) and not isinstance(number, bool):
+    # A string is kept only when it is an enum name; any other one is free text.
+    if (isinstance(number, int) and not isinstance(number, bool)) or (
+        isinstance(number, str)
+        and (
+            number == "SEVERITY_NUMBER_UNSPECIFIED"
+            or isinstance(_severity_number(number), int)
+        )
+    ):
         out["severity_number"] = number
     text = record["severity_text"]
     if isinstance(text, str) and text:
@@ -400,14 +419,14 @@ def _shape(
             out["body"]["text"] = redact(body_text, MAX_BODY_CHARS)
             out["body"]["truncated"] = len(body_text) > MAX_BODY_CHARS
         values: dict[str, Any] = {}
-        for key in keys[:MAX_ATTRIBUTE_KEYS]:
+        for key, name in names.items():
             value = attrs[key]
             if isinstance(value, str):
-                values[key] = redact(value, MAX_ATTRIBUTE_VALUE_CHARS)
+                values[name] = redact(value, MAX_ATTRIBUTE_VALUE_CHARS)
             elif isinstance(value, (bool, int, float)) or value is None:
-                values[key] = value
+                values[name] = value
             else:
-                values[key] = redact(
+                values[name] = redact(
                     json.dumps(value, sort_keys=True, default=str), MAX_ATTRIBUTE_VALUE_CHARS
                 )
         out["attributes"] = values
