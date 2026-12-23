@@ -161,3 +161,121 @@ def test_deepcopy_of_a_wrapped_agent_uses_its_own_executor(tmp_path: Path) -> No
             assert executor.initiate_chat() == "copy"
 
     assert _statuses(tmp_path) == ["success"]
+
+
+@pytest.mark.parametrize(
+    ("module", "function", "cls", "sync_name", "async_name"),
+    [
+        ("dspy", "wrap_program", _Program, "forward", "aforward"),
+        ("llamaindex", "wrap_engine", _Engine, "query", "aquery"),
+        ("haystack", "wrap_pipeline", _Pipeline, "run", "run_async"),
+        ("pydantic_ai", "wrap_agent", _Agent, "run_sync", "run"),
+    ],
+)
+def test_shallow_copy_runs_the_copy_and_stays_captured(
+    tmp_path: Path, module: str, function: str, cls: type, sync_name: str, async_name: str
+) -> None:
+    with patch.dict("sys.modules", FRAMEWORKS):
+        original = _wrap(module, function, cls("orig"), tmp_path)
+        clone = copy.copy(original)
+        clone.tag = "copy"
+        second = copy.copy(clone)
+        second.tag = "second"
+
+        assert getattr(clone, sync_name)("q") == "copy:q"
+        assert asyncio.run(getattr(clone, async_name)("q")) == "copy:q"
+        assert getattr(second, sync_name)("q") == "second:q"
+        assert getattr(original, sync_name)("q") == "orig:q"
+
+    assert _statuses(tmp_path) == ["success"] * 4
+
+
+def test_shallow_copy_keeps_the_classes_own_copy_hook(tmp_path: Path) -> None:
+    class _Own(_Program):
+        def __copy__(self) -> _Own:
+            clone = _Own.__new__(_Own)
+            clone.__dict__.update(self.__dict__, tag="own-hook")
+            return clone
+
+    with patch.dict("sys.modules", FRAMEWORKS):
+        original = _wrap("dspy", "wrap_program", _Own("orig"), tmp_path)
+        assert copy.copy(original).forward("q") == "own-hook:q"
+
+    # An instance that was never wrapped is copied as before.
+    assert copy.copy(_Own("plain")).forward("q") == "own-hook:q"
+    assert _statuses(tmp_path) == ["success"]
+
+
+def test_pydantic_model_copy_runs_the_copy(tmp_path: Path) -> None:
+    pydantic = pytest.importorskip("pydantic")
+
+    class _Model(pydantic.BaseModel):
+        tag: str
+
+        def forward(self, q: str) -> str:
+            return f"{self.tag}:{q}"
+
+    with patch.dict("sys.modules", FRAMEWORKS):
+        original = _wrap("dspy", "wrap_program", _Model(tag="orig"), tmp_path)
+        assert original.model_copy(update={"tag": "copy"}).forward("q") == "copy:q"
+        assert original.forward("q") == "orig:q"
+
+    assert _statuses(tmp_path) == ["success"] * 2
+
+
+def test_unwrapped_instances_and_subclasses_copy_as_before_the_patch(tmp_path: Path) -> None:
+    class _Base(_Program):
+        pass
+
+    class _Slotted(_Base):
+        __slots__ = ("extra",)
+
+    class _Reduced(_Base):
+        def __reduce__(self) -> tuple[Any, ...]:
+            return (_Reduced, ("reduced",))
+
+    class _Own(_Base):
+        def __copy__(self) -> _Own:
+            return _Own("own")
+
+    with patch.dict("sys.modules", FRAMEWORKS):
+        _wrap("dspy", "wrap_program", _Base("wrapped"), tmp_path)
+        patched = _Base.__dict__["__copy__"]
+        _wrap("dspy", "wrap_program", _Base("again"), tmp_path)
+    assert _Base.__dict__["__copy__"] is patched  # patched once
+
+    plain = _Base("plain")
+    plain.items = []  # type: ignore[attr-defined]
+    clone = copy.copy(plain)
+    assert type(clone) is _Base and clone.__dict__ == plain.__dict__
+    assert clone.items is plain.items  # type: ignore[attr-defined]
+    slotted = _Slotted("s")
+    slotted.extra = 1
+    assert copy.copy(slotted).extra == 1
+    assert copy.copy(_Reduced("x")).tag == "reduced"
+    assert copy.copy(_Own("x")).tag == "own"
+
+    # A __copy__ a parent gains after the patch is still the one used.
+    _Program.__copy__ = lambda self: _Base("late")  # type: ignore[attr-defined]
+    try:
+        assert copy.copy(plain).tag == "late"
+    finally:
+        del _Program.__copy__  # type: ignore[attr-defined]
+
+
+def test_a_class_that_refuses_the_patch_is_still_wrapped_and_runs(tmp_path: Path) -> None:
+    class _Refusing(type):
+        def __setattr__(cls, name: str, value: Any) -> None:
+            raise RuntimeError("frozen class")
+
+    class _Sealed(metaclass=_Refusing):
+        tag = "sealed"
+
+        def forward(self, q: str) -> str:
+            return f"{self.tag}:{q}"
+
+    with patch.dict("sys.modules", FRAMEWORKS):
+        wrapped = _wrap("dspy", "wrap_program", _Sealed(), tmp_path)
+        assert copy.copy(wrapped).forward("q") == "sealed:q"
+    assert "__copy__" not in _Sealed.__dict__
+    assert _statuses(tmp_path) == ["success"]

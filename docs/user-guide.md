@@ -936,7 +936,8 @@ pass the tools through `novafabric.adapters.langchain_tools.wrap_tools([...], {"
 and give the result to both `bind_tools` and `ToolNode`. Under capture each tool call is
 recorded (payloads at `NOVA_CAPTURE_LEVEL=forensic`); under `nova replay` the recorded
 body result is returned — LangChain still builds the `ToolMessage` — and the tool body
-never runs. Unmatched or unservable calls are refused (fail closed), and the mutation class
+never runs. A tool that returns a `ToolMessage` with `status="error"` is recorded as
+`status: error` and is still served (experimental). Unmatched or unservable calls are refused (fail closed), and the mutation class
 that gates `--permissive` and `replay.yaml` `allow: true` is declared in `wrap_tools`.
 **Limits:** LangChain has no hook that can answer a call for every caller, so each copy's
 class is a generated subclass of the tool's class — NovaFabric's construction, checked

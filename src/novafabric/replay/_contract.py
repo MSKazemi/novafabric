@@ -406,6 +406,19 @@ def is_interceptable_tool_call(record: dict[str, Any]) -> bool:
     return tool_surface(record) is not None
 
 
+def is_unserved_failure(record: dict[str, Any]) -> bool:
+    """A failure a framework seam never serves: the call raised. A LangChain tool
+    that *returned* an error ``ToolMessage`` has a result like any other."""
+    if record.get("status", "success") == "success":
+        return False
+    ext = record.get("extensions")
+    return not (
+        isinstance(ext, dict)
+        and ext.get(_tool_codec.RETURNED_ERROR_EXT) is True
+        and tool_surface(record) == TOOL_SURFACE_LANGCHAIN
+    )
+
+
 def not_servable_reason(record: dict[str, Any]) -> str | None:
     """Why an intercepted record cannot be served, or ``None`` if it can.
 
@@ -421,7 +434,7 @@ def not_servable_reason(record: dict[str, Any]) -> str | None:
     ext = record.get("extensions")
     ext = ext if isinstance(ext, dict) else {}
     if ext.get(_tool_codec.RESULT_CODEC_EXT) == _tool_codec.CODEC_JSON:
-        if record.get("status", "success") == "success" and not isinstance(
+        if not is_unserved_failure(record) and not isinstance(
             record.get("result"), dict
         ):
             return "the record holds no result value"
@@ -440,7 +453,7 @@ def not_servable_reason(record: dict[str, Any]) -> str | None:
         stripped, reason = without is None, without
     if stripped:
         # The only obstacle was policy (round 2, or nesting); the value was kept.
-        if record.get("status", "success") == "success":
+        if not is_unserved_failure(record):
             result = record.get("result")
             if not (isinstance(result, dict) and "value" in result):
                 return "the record holds no result value"
@@ -517,7 +530,7 @@ def _only_nested(record: dict[str, Any], ext: dict[str, Any], reason: Any) -> bo
         return False
     if reason != _tool_codec.legacy_nested_reason(nested):
         return False
-    if record.get("status", "success") == "success":
+    if not is_unserved_failure(record):
         result = record.get("result")
         return isinstance(result, dict) and "value" in result
     return True
@@ -574,7 +587,7 @@ def serves_on_match(record: dict[str, Any]) -> bool:
     nested = ext.get(_tool_codec.NESTED_RECORDS_EXT) if isinstance(ext, dict) else None
     if type(nested) is not int or nested <= 0:
         return False
-    return surface == TOOL_SURFACE_PYTHON or record.get("status", "success") == "success"
+    return surface == TOOL_SURFACE_PYTHON or not is_unserved_failure(record)
 
 
 @dataclass(frozen=True)
@@ -704,7 +717,7 @@ def observed_not_served_reason(record: dict[str, Any]) -> str | None:
     if not is_observed_tool_record(record):
         return None
     reason = not_servable_reason(record)
-    if reason is None and record.get("status", "success") != "success":
+    if reason is None and is_unserved_failure(record):
         label = OBSERVED_SURFACE_LABELS.get(str(tool_surface(record)), "tool")
         reason = f"the record is a failure, and {label} tool failures are not served"
     return reason
