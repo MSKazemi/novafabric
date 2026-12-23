@@ -35,6 +35,24 @@ CREATE TABLE IF NOT EXISTS ingest_state (
 """
 
 
+def forget_tracked_capsules(store_path: Path) -> None:
+    """Empty the tracker beside *store_path*, which is about to be created.
+
+    A new store holds no capsule, so rows left by a deleted one would make every
+    ingest skip its capsule and report success over an empty graph.
+    """
+    tracker = store_path.parent / "ingest_tracker.db"
+    if not tracker.is_file():
+        return
+    conn = connect_sqlite(tracker)
+    try:
+        with conn:
+            conn.execute(_CREATE_SQL)
+            conn.execute("DELETE FROM ingest_state")
+    finally:
+        conn.close()
+
+
 class IngestTracker:
     """Thread-safe SQLite-backed set of already-ingested capsule directory paths."""
 

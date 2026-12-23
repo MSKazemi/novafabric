@@ -29,3 +29,10 @@ class AbstractLineageStore(abc.ABC):
     @abc.abstractmethod
     def replay_chain(self, run_id: str) -> list[NodeRow]:
         """Return ordered replay-chain nodes anchored at *run_id*."""
+
+    def replay_chain_cut(self, run_id: str) -> bool:
+        """Might :meth:`replay_chain` have stopped at its 100-step bound?
+
+        A backend that can tell a cut chain from one of exactly 100 overrides this.
+        """
+        return len(self.replay_chain(run_id)) >= 100

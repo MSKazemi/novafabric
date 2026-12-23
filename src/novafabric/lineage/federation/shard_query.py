@@ -56,10 +56,18 @@ def _build_router(store: AbstractLineageStore, site_id: str) -> APIRouter:
         try:
             if req.query_type == "provenance":
                 raw = _store.provenance(run_id=req.root_run_id, depth=req.max_depth)
+                # One hop further finds more only when the limit left nodes out.
+                beyond = _store.provenance(run_id=req.root_run_id, depth=req.max_depth + 1)
+                partial = len(beyond) > len(raw)
             elif req.query_type == "blast_radius":
                 raw = _store.blast_radius(run_id=req.root_run_id, max_depth=req.max_depth)
+                beyond = _store.blast_radius(
+                    run_id=req.root_run_id, max_depth=req.max_depth + 1
+                )
+                partial = len(beyond) > len(raw)
             else:
                 raw = _store.replay_chain(run_id=req.root_run_id)
+                partial = _store.replay_chain_cut(req.root_run_id)
             rows = [_to_node_row(r) for r in raw]
         except Exception:  # noqa: BLE001
             partial = True

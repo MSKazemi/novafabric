@@ -20,8 +20,8 @@ A message whose event yields an edge is acked only after the flush that writes
 that edge. After a failed flush each message is written alone; one that fails for any
 reason but its own data is left unacked and JetStream redelivers it after
 ``ack_wait``; a stopped consumer's unflushed messages are redelivered too.
-Delivery is at-least-once: a crash between the write and the ack writes an edge
-twice.
+Delivery is at-least-once; an edge already stored (same source, target and type)
+is not written again, so a redelivery after a crash adds nothing.
 
 SCALE-ADR-001 dedup: at-least-once JetStream delivery is compensated for on
 two levels — server-side, the stream this consumer creates carries an
@@ -498,37 +498,39 @@ class LineageConsumer:
     def _new_edges(
         edges: list[dict[str, Any]], kuzu_conn: Any
     ) -> list[dict[str, Any]]:
-        """*edges* without ``CONSUMED_BY`` pairs that are repeated or already stored.
+        """*edges* without ``(src, dst, type)`` repeats of each other or of stored ones.
 
         A relationship ``COPY`` always appends, so a redelivered event or an input
         read twice would be stored again. The event id is not part of the identity.
+        Types this consumer does not derive are passed through.
         """
-        consumed = [e for e in edges if e["edge_type"] == "CONSUMED_BY"]
-        if not consumed:
+        known = [e for e in edges if e["edge_type"] in _NODE_KINDS_BY_EDGE_TYPE]
+        if not known:
             return edges
-        seen: set[tuple[Any, Any]] = set()
+        seen: set[tuple[Any, Any, Any]] = set()
         try:
             res = kuzu_conn.execute(
                 "MATCH (a:LineageNode)-[e:LineageEdge]->(b:LineageNode) "
-                "WHERE e.edge_type = 'CONSUMED_BY' AND a.id IN $srcs AND b.id IN $dsts "
-                "RETURN a.id, b.id",
+                "WHERE e.edge_type IN $types AND a.id IN $srcs AND b.id IN $dsts "
+                "RETURN a.id, b.id, e.edge_type",
                 {
-                    "srcs": sorted({e["src"] for e in consumed}),
-                    "dsts": sorted({e["dst"] for e in consumed}),
+                    "types": sorted({e["edge_type"] for e in known}),
+                    "srcs": sorted({e["src"] for e in known}),
+                    "dsts": sorted({e["dst"] for e in known}),
                 },
             )
         except (ValueError, TypeError) as exc:  # endpoints that cannot be bound
             raise EdgeDataError(f"edge rows cannot be built: {exc}") from exc
         while res.has_next() is True:
-            src, dst = res.get_next()
-            seen.add((src, dst))
+            src, dst, edge_type = res.get_next()
+            seen.add((src, dst, edge_type))
         kept: list[dict[str, Any]] = []
         for edge in edges:
-            if edge["edge_type"] == "CONSUMED_BY":
-                pair = (edge["src"], edge["dst"])
-                if pair in seen:
+            if edge["edge_type"] in _NODE_KINDS_BY_EDGE_TYPE:
+                key = (edge["src"], edge["dst"], edge["edge_type"])
+                if key in seen:
                     continue
-                seen.add(pair)
+                seen.add(key)
             kept.append(edge)
         return kept
 
