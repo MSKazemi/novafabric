@@ -10916,8 +10916,10 @@ diagnostics tarball for support (ADR-0187).
 
 Create a backup set covering **every persistent local store** (ADR-0216):
 registry, capsules, incidents, metadata, the PII DEK store, seal transparency
-log, TSA nonces, ratchet state, dashboard state, spool, the audit log, and a
-secret-redacted config. SQLite stores are snapshotted with the online-backup
+log, TSA nonces, ratchet state, dashboard state, spool, erasure receipts, the
+erasure queue, import receipts, the audit log, and a secret-redacted config.
+API tokens, `url_registry.yaml`, `promote-signers.yaml` and
+`evidence-trusted-keys.pem` are not in a set. SQLite stores are snapshotted with the online-backup
 API, so live writers are safe; `dashboard.duckdb` is snapshotted via DuckDB's
 own consistent-copy mechanism (skipped honestly when a live `nova serve`
 holds the writer lock — it is a rebuildable derived cache). The signed
