@@ -8176,6 +8176,40 @@ one it does not establish who signed. It does not fail a capsule for files the s
 name (`nova verify --strict` does).
 `POST /api/eval/run` applies the same rule and lists the reason in `findings`.
 
+### nova eval evidence-gate (experimental)
+
+A **report-only** verdict on whether a candidate
+[experiment](#nova-experiment-run--list--show--compare-experimental-adr-0120) may be considered,
+given the evidence under its scores. It blocks and writes nothing, and **exits `0` for every
+verdict** (`2` only for a command line it cannot parse), so a CI step that runs it never fails on
+the result.
+
+```bash
+nova eval evidence-gate <baseline_id> <candidate_id> \
+    --metric exact_match --direction higher-better [--json]
+```
+
+| Verdict | When |
+|---|---|
+| `FAIL` | A capsule was altered (for example `evidence_modified`, `signature_invalid`, `seal_removed`), or the ADR-0080 gate finds a significant regression |
+| `UNKNOWN` | Anything is missing or cannot be checked: an experiment or capsule, a seal, a finished capture, a scored item, the same items on both sides, a comparable score config, or enough items to decide |
+| `PASS_CANDIDATE` | None of the above, the gate answers `accept_h0`, and the observed pass rate is at least `--p0` |
+
+`PASS_CANDIDATE` is not an approval: a person decides whether to promote.
+
+Options: `--metric` and `--direction higher-better|lower-better` (both required), `--p0`, `--p1`,
+`--alpha`, `--beta` (as for `experiment compare`), `--experiments-dir`,
+`--accept-unsigned-scores`, `--json`.
+
+**Unsigned scores.** A score added after a capsule was sealed, which includes what
+`nova experiment run` writes for a sealed capsule, is in the [score store](#score-store-experimental),
+which no seal covers. It gives `UNKNOWN` unless you pass `--accept-unsigned-scores`.
+
+**Not covered:** only boolean, higher-is-better metrics are judged (anything else is `UNKNOWN`);
+experiment records are not signed; a seal is checked as `nova verify` checks it, so without a
+pinned CA it does not say who signed; judge calibration and the score's subject are not checked;
+no MLflow call is made.
+
 ### nova eval cost \<document\>
 
 Render a self-reported eval-cost / compute disclosure (ADR-0154 D2, NF-229,

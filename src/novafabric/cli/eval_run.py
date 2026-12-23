@@ -75,6 +75,7 @@ from novafabric.cli.eval_card import card_app, score_app  # noqa: E402
 from novafabric.cli.eval_contamination import contamination_check_cmd  # noqa: E402
 from novafabric.cli.eval_cost import eval_cost_cmd  # noqa: E402
 from novafabric.cli.eval_dataset_version import dataset_version_app  # noqa: E402
+from novafabric.cli.eval_evidence_gate import evidence_gate_cmd  # noqa: E402
 from novafabric.cli.eval_inter_rater import eval_inter_rater_cmd  # noqa: E402
 from novafabric.cli.eval_interop import export_inspect_cmd, import_inspect_cmd  # noqa: E402
 from novafabric.cli.eval_offline import offline_cmd  # noqa: E402
@@ -82,6 +83,8 @@ from novafabric.cli.eval_offline import offline_cmd  # noqa: E402
 eval_app.add_typer(card_app, name="card")
 eval_app.add_typer(score_app, name="score")
 eval_app.command("offline")(offline_cmd)
+# Report-only: weighs the evidence under an experiment comparison.
+eval_app.command("evidence-gate")(evidence_gate_cmd)
 # NF-028 (ADR-0108): benchmark-contamination flag over dataset_provenance facets.
 eval_app.command("contamination-check")(contamination_check_cmd)
 # NF-024 (ADR-0108): Inspect-AI eval-log interop (score-level bridge).
