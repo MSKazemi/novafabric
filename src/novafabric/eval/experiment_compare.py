@@ -52,7 +52,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+)
 
 from novafabric.eval.experiment import (
     DatasetRef,
@@ -146,16 +152,23 @@ class ExperimentComparison(BaseModel):
     metric: str = Field(min_length=1)
     per_item: list[ComparisonItem]
     significance: dict[str, Any]
-    #: 3 significant regression; 2 no regression found, but ``unscored_item_ids``
-    #: is not empty, so it is not a pass; 0 otherwise.
-    exit_code: Literal[0, 2, 3]
-    #: Items scored in the baseline that have no score in the candidate.
+    exit_code: Literal[0, 3]
+    #: Items scored in the baseline that have no score in the candidate. Any such
+    #: item is a regression (``exit_code`` 3). Left out of the JSON when empty, so
+    #: a record without lost items still loads in an earlier release.
     unscored_item_ids: list[str] = Field(default_factory=list)
     created_at: str
     score_config: ScoreConfigComparability | None = None
 
+    @model_serializer(mode="wrap")
+    def _omit_empty_unscored(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if not self.unscored_item_ids:
+            data.pop("unscored_item_ids", None)
+        return data
+
     def is_regression(self) -> bool:
-        """True when the comparison is not a pass: a regression, or lost items."""
+        """True for a significant regression, or when baseline-scored items were lost."""
         return self.exit_code != 0
 
     def to_policy_regression_report(self) -> dict[str, Any]:
@@ -374,7 +387,7 @@ def compare_experiments(
     # The SPRT sees paired items only, so a candidate that crashed on most items
     # and passed the rest would otherwise read as "no regression".
     unscored = [i.item_id for i in per_item if i.baseline is not None and i.candidate is None]
-    exit_code: Literal[0, 2, 3] = 3 if diff.exit_code() == 3 else (2 if unscored else 0)
+    exit_code: Literal[0, 3] = 3 if unscored or diff.exit_code() == 3 else 0
     return ExperimentComparison(
         comparison_of=ComparisonOf(
             baseline_experiment_id=baseline.experiment_id,

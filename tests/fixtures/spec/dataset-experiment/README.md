@@ -26,7 +26,7 @@ so they exercise the actual `pattern` constraints.
 | `experiment-invalid-unknown-key.json` | experiment | reject | unknown top-level key (closed schema) |
 | `comparison-valid.json` | comparison | valid | per-item alignment + `CONTINUE` verdict, `exit_code: 0` |
 | `comparison-valid-regression-exit3.json` | comparison | valid | `ACCEPT_H1` regression, `exit_code: 3` |
-| `comparison-invalid-bad-exit-code.json` | comparison | reject | `exit_code` outside `{0,2,3}` |
+| `comparison-invalid-bad-exit-code.json` | comparison | reject | `exit_code` outside `{0,3}` |
 | `comparison-invalid-bad-baseline-id.json` | comparison | reject | `comparison_of.baseline_experiment_id` not a ULID |
 | `comparison-invalid-unknown-key.json` | comparison | reject | unknown top-level key |
 | `experiment-valid-score-config-pinned.json` | experiment | valid | ADR-0117 P4 pin: resolved `score_config_ref` + real `score_config_digest`; real `content_hash` (also parses as the model) |

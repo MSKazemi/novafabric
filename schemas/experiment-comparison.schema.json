@@ -107,15 +107,14 @@
     },
     "exit_code": {
       "type": "integer",
-      "description": "3 = significant regression; 2 = not a pass because unscored_item_ids is not empty; 0 otherwise.",
+      "description": "3 = significant regression, or unscored_item_ids is not empty; 0 otherwise.",
       "enum": [
         0,
-        2,
         3
       ]
     },
     "unscored_item_ids": {
-      "description": "Items scored in the baseline that have no score in the candidate. Optional; absent on earlier records.",
+      "description": "Items scored in the baseline that have no score in the candidate. Optional; present only when not empty.",
       "type": "array",
       "items": {
         "type": "string",

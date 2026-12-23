@@ -62,7 +62,7 @@ def test_candidate_that_crashes_on_a_baseline_item_does_not_clear_the_gate(
     assert _experiment(tmp_path, _PASS, "--out", str(out)) == 0
     assert _experiment(tmp_path, _PASS, "--baseline", str(out)) == 0
     crash_one = "import sys; v = sys.argv[1]; print(v) if v == '0' else sys.exit(1)"
-    assert _experiment(tmp_path, crash_one, "--baseline", str(out)) == 2
+    assert _experiment(tmp_path, crash_one, "--baseline", str(out)) == 3
 
 
 def test_experiment_record_and_policy_input_agree_with_the_exit_code(tmp_path: Path) -> None:
@@ -74,8 +74,10 @@ def test_experiment_record_and_policy_input_agree_with_the_exit_code(tmp_path: P
     base, lost = load_experiment(str(out)), load_experiment(str(cand))
     good = compare_experiments(base, base, metric="exact_match")
     assert (good.exit_code, good.unscored_item_ids) == (0, [])
+    assert "unscored_item_ids" not in good.model_dump(mode="json")
     bad = compare_experiments(base, lost, metric="exact_match")
-    assert (bad.exit_code, bad.unscored_item_ids) == (2, ["i1"])
+    assert (bad.exit_code, bad.unscored_item_ids) == (3, ["i1"])
+    assert bad.model_dump(mode="json")["unscored_item_ids"] == ["i1"]
     assert bad.to_policy_regression_report()["regression_detected"] is True
 
 
