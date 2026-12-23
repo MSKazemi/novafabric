@@ -47,7 +47,7 @@ STORY_END = "/* END generated story */"
 MATURITY = ("works today", "experimental", "planned", "future design")
 # The last tagged release. Steps marked ``unreleased`` describe behaviour on main
 # after it; bump this (and clear those flags) when the next release is cut.
-LAST_RELEASE = "v0.122.0"
+LAST_RELEASE = "v0.123.0"
 
 WIDTH = 980
 SLOT_SECONDS = 3.4  # how long each step stays lit
@@ -592,7 +592,7 @@ DATA = Flow(
              "store fails closed. Refusals are audited as <code>api_key.binding_refused</code>, "
              "at most once per (subject, reason, requested, operation) per 60 s.</p>",
              "server/key_binding.py:enforce_key_binding · ROUTE_BINDING",
-             "experimental", "a2", "warn", unreleased=True),
+             "experimental", "a2", "warn"),
         Step(("a4",), ("ea4",),
              "Unbound keys, non-key credentials and requests a bound key may make go on to "
              "the role check.",
@@ -600,7 +600,7 @@ DATA = Flow(
              "(ADR-0178), so a bound key is refused those routes; it can still upload a "
              "capsule. A route with no decision is refused.</p>",
              "server/key_binding.py:ROUTE_BINDING",
-             "experimental", "a4", "ver", unreleased=True),
+             "experimental", "a4", "ver"),
         Step(("b0", "b1", "b2"), ("eb1", "eb2"),
              "Upload: global, workspace and org budgets are all checked; any hard limit "
              "rejects with 429 quota_exceeded.",

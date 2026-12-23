@@ -89,7 +89,7 @@ Desktop, Cursor, VS Code), what was verified with each, and troubleshooting are 
 
 ## What a result vouches for
 
-*The behaviour in this section is on `main`; v0.122.0 and earlier releases do not have it.*
+*The behaviour in this section is in v0.123.0 and later; v0.122.0 and earlier releases do not have it.*
 
 No tool presents evidence as better than it is:
 

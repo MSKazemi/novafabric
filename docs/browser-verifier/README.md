@@ -48,7 +48,7 @@ lineage subjects recomputed from the bundle's own files, the manifest's run clai
 signed members statement.
 
 It also fails, as `nova verify` does, a bundle holding a capsule whose capture stopped part way
-(`metadata.capture_incomplete` in a capsule copy's `capsule.yaml` or signed manifest; on `main`,
+(`metadata.capture_incomplete` in a capsule copy's `capsule.yaml` or signed manifest; since v0.123.0,
 v0.122.0 and earlier check this in neither). The page reads only the block-style `capsule.yaml`
 NovaFabric writes: for one with comments, flow or block-scalar values, tags or merge keys it
 answers NOT VERIFIED.

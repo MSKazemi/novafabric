@@ -29,7 +29,7 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | **rejected** | Considered and declined; kept as provenance. |
 
 
-**343 decisions recorded** — **312** accepted · **28** proposed · **3** superseded.
+**348 decisions recorded** — **318** accepted · **27** proposed · **3** superseded.
 
 | ADR | Title | Status | Date |
 |---|---|---|---|
@@ -363,8 +363,8 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | `ADR-0350` | Ansible role installs wheel under systemd | accepted | 2026-12-19 |
 | `ADR-0352` | Epilog spool drain at job end | proposed | — |
 | `ADR-0354` | One state root for seal state, with a reporting fallback and an explicit migration | accepted | 2026-12-23 |
-| `ADR-0355` | Ledger attachment after seal | proposed | — |
-| `ADR-0356` | Removed seal reads as tampering | proposed | — |
+| `ADR-0355` | Ledger attachment after seal | accepted | 2026-12-23 |
+| `ADR-0356` | Removed seal reads as tampering | accepted | 2026-12-23 |
 | `ADR-0357` | Ledger anchor key rotation | proposed | — |
 | `ADR-0358` | Server capsule storage seam | proposed | — |
 | `ADR-0359` | Topology viewer read only credential | proposed | — |
@@ -375,4 +375,9 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | `ADR-0364` | Bundled ui revalidates html and publishes compatibility matrix | proposed | — |
 | `ADR-0365` | No second organization without acknowledgement | proposed | — |
 | `ADR-0366` | A failed knowledge-graph worker pauses the graph and retries | proposed | 2026-12-22 |
+| `ADR-0367` | Count hermetic replay's blocked connections from outside the process | accepted | 2026-12-23 |
 | `ADR-0368` | Carry post-seal derived files in an Evidence Bundle, outside the sealed capsule | proposed | 2026-12-23 |
+| `ADR-0369` | An unfinished capsule is private, and an explicit command redacts a killed run's streams | accepted | 2026-12-23 |
+| `ADR-0370` | An enabled server replay of a mocked run is sandboxed, or refused | accepted | 2026-12-23 |
+| `ADR-0371` | Version identity and capability compatibility contract of the dashboard API | accepted | 2026-12-23 |
+| `ADR-0372` | Ledger key rotation: one command, and the current key is enforced | proposed | 2026-12-23 |
