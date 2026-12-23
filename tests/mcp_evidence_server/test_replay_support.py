@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from novafabric.capture import schema_validation
 from novafabric.mcp import evidence_tools
 from novafabric.mcp.evidence_server import EvidenceServer
 from novafabric.mcp.evidence_tools import EvidenceScope, EvidenceToolError
@@ -109,3 +110,35 @@ def test_the_server_offers_the_tool(runs: Path) -> None:
     assert response is not None
     assert response["result"]["isError"] is False
     assert response["result"]["structuredContent"]["executed"] is False
+
+
+@pytest.mark.parametrize("declares", [True, False], ids=["declared-schema", "no-schema"])
+def test_a_capsule_schema_is_never_evaluated_in_the_server(
+    runs: Path, monkeypatch: pytest.MonkeyPatch, declares: bool
+) -> None:
+    """A capsule's own "pattern" can backtrack for hours holding the GIL, past any timeout."""
+    capsule = _capsule(runs, command=["true"])
+    (capsule / "env.lock").write_text("mode: deterministic\n")
+    (capsule / "slow.json").write_text(
+        json.dumps({"properties": {"q": {"type": "string", "pattern": "^(a+)+$"}}})
+    )
+    call = {
+        "tool_call_id": "t1", "tool_name": "search", "status": "success",
+        "arguments": {"q": "a" * 64 + "!"},
+    }  # fmt: skip
+    if declares:
+        call["arguments_schema_ref"] = "slow.json"
+    (capsule / "tool-calls.jsonl").write_text(json.dumps(call) + "\n")
+    evaluated: list[str] = []
+
+    def record(payload: object, ref: str, *args: object, **kwargs: object) -> bool:
+        evaluated.append(ref)  # never run here: the real check would not return
+        return True
+
+    monkeypatch.setattr(schema_validation, "_check_target", record)
+    exact = _scope(runs).replay_support("r1")["modes"]["exact"]
+
+    assert evaluated == []
+    assert exact["blockers"] == []
+    assert ("schema_drift_not_checked" in exact["notes"]) is declares
+    assert exact["status"] == ("unknown" if declares else "no_known_blocker")

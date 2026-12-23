@@ -10,6 +10,7 @@ from __future__ import annotations
 import io
 import json
 import struct
+import tracemalloc
 import zipfile
 from collections.abc import Callable
 from functools import partial
@@ -21,6 +22,7 @@ from evidence.test_bundle_has_one_reading import _build
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
+from novafabric.cli.verify import _bundle_tsa_check
 from novafabric.evidence.bundle import _canonical_manifest_hash
 from seal.test_verify_evidence_bundle import _files, _make_bundle
 
@@ -335,3 +337,28 @@ def test_a_deeply_nested_redaction_proof_is_reported(tmp_path: Path) -> None:
 
     _assert_refused(result)
     assert "cannot read the signed content (RecursionError" in " ".join(result.output.split())
+
+
+@pytest.mark.parametrize("bomb", ["manifest.dsse.tsr", "attestations/run.intoto.json"])
+def test_the_timestamp_check_does_not_inflate_a_bzip2_member(tmp_path: Path, bomb: str) -> None:
+    """``--tsa-ca-bundle`` reads two members itself, even after verification has failed."""
+    archive = tmp_path / "bomb.zip"
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name in ("manifest.dsse.tsr", "attestations/run.intoto.json"):
+            if name == bomb:
+                zf.writestr(name, b" " * (64 * 1024 * 1024), zipfile.ZIP_BZIP2)
+            else:
+                zf.writestr(name, b"small")
+
+    tracemalloc.start()
+    try:
+        with zipfile.ZipFile(archive) as zf:
+            ok, detail, _ = _bundle_tsa_check(
+                zf, set(zf.namelist()), tmp_path / "ca.pem", crl_dir=None, crl_strict=False
+            )
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    assert (ok, detail) == (False, "timestamp input is unreadable: NotImplementedError")
+    assert peak < 8 * 1024 * 1024, peak

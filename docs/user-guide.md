@@ -1926,8 +1926,12 @@ appended. There is no `redaction-proof.json` for such a capsule, and the scan ha
 **HTTP mode refuses browser pages (works today), in `nova api-proxy` too.** A request is forwarded only if its
 `Host` is a loopback name, the `--listen` host, a name given with `--allowed-host`, or —
 on a network bind such as `0.0.0.0` — an IPv4 address; and if it has no `Origin` header
-or one naming that same host and port (or an `--allowed-host`). Anything else gets 403.
-MCP and LLM API clients send no `Origin`. A client that reaches the proxy by another name (a
+or one naming that same host and port (or an `--allowed-host`); and if it has no
+`Sec-Fetch-Site` header or one saying `same-origin` or `none`, which also stops a page on
+another port or subdomain. Anything else gets 403. MCP and LLM API clients send neither
+header. A browser adds `Sec-Fetch-Site` only for `https`, `localhost` and loopback
+addresses, so on a plain-HTTP network bind a cross-site `GET` without `Origin` is still
+forwarded. A client that reaches the proxy by another name (a
 container or service name) needs `--allowed-host NAME`. There is no client
 authentication: anyone who can open a connection to the listener can use it, so keep it
 on `127.0.0.1` unless the network is trusted.

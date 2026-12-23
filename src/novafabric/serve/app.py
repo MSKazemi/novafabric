@@ -3743,7 +3743,9 @@ def create_app(
 
     def _bounded_member(zf: Any, name: str, limit: int) -> bytes:
         """Read archive member *name*, refusing more than *limit* bytes (413)."""
-        with zf.open(name) as member:
+        from novafabric.evidence.bundle_verify import open_member  # noqa: PLC0415
+
+        with open_member(zf, name) as member:
             data = member.read(limit + 1)
         if len(data) > limit:
             raise HTTPException(

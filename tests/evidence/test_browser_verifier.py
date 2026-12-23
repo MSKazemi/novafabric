@@ -34,6 +34,7 @@ import _bundle_layout as one_reading
 import _golden_capsule as gc
 import pytest
 import yaml
+from _sealed_capsule import seal_home, sealed_capsule
 from seal.test_verify_bundle_incomplete import _MARKER, _sealed_capture
 from seal.test_verify_evidence_bundle import _files, _make_bundle
 
@@ -43,6 +44,7 @@ from novafabric.evidence.bundle import (
     _canonical_manifest_hash,
 )
 from novafabric.evidence.bundle_verify import verify_bundle_archive
+from novafabric.evidence.intoto import dsse_sign
 from novafabric.evidence.signing import LocalSigner, generate_keypair
 
 PAGE = Path(__file__).resolve().parents[2] / "docs" / "browser-verifier" / "bundle-verifier.html"
@@ -58,10 +60,15 @@ for (const name of ["fetch", "XMLHttpRequest", "WebSocket", "EventSource"]) {
 if (process.env.NF_WITHOUT) {
   Object.defineProperty(globalThis, process.env.NF_WITHOUT, { value: undefined, configurable: true });
 }
+let digests = 0;
+if (globalThis.crypto && globalThis.crypto.subtle) {
+  const digest = globalThis.crypto.subtle.digest.bind(globalThis.crypto.subtle);
+  globalThis.crypto.subtle.digest = (...args) => { digests++; return digest(...args); };
+}
 new Function(source)();
 const key = process.argv[4] ? fs.readFileSync(process.argv[4], "utf8") : "";
 globalThis.NovaBundleVerifier.verifyBundle(new Uint8Array(fs.readFileSync(process.argv[3])), key)
-  .then((r) => process.stdout.write(JSON.stringify(r)));
+  .then((r) => process.stdout.write(JSON.stringify({ ...r, digests })));
 """
 
 
@@ -101,7 +108,7 @@ def built(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
     finally:
         mp.undo()
     (root / "harness.js").write_text(HARNESS)
-    return {"root": root, "key": public, "other_key": other_public, **bundles}
+    return {"root": root, "key": public, "other_key": other_public, "private": private, **bundles}
 
 
 def _browser(
@@ -247,6 +254,207 @@ def test_both_refuse_what_would_cost_the_verifier(
     result = _same(built, _rewrite(built, edit.__name__, edit), built["key"])
     assert result["verdict"] == "failed"
     assert any(problem in line for line in result["problems"]), result["problems"]
+
+
+def _unpack(members: dict[str, bytes]) -> dict[str, Any]:
+    manifest: dict[str, Any] = json.loads(members["manifest.json"])
+    return manifest
+
+
+def _relist(members: dict[str, bytes], manifest: dict[str, Any]) -> None:
+    """List every member with its digest, as anyone can: the manifest is unsigned."""
+    manifest["artifacts"] = [
+        {"path": name, "sha256": "sha256:" + hashlib.sha256(data).hexdigest()}
+        for name, data in members.items()
+        if name != "manifest.json"
+    ]
+    members["manifest.json"] = json.dumps(manifest).encode()
+    _refresh_manifest(members)
+
+
+def _sign(
+    built: dict[str, Any], members: dict[str, bytes], kind: str, predicate_type: str, digest: str
+) -> None:
+    """Attestation *kind* over *digest*, signed with the bundle's own key."""
+    manifest = _unpack(members)
+    path = f"attestations/{kind}.intoto.json"
+    cert = f"signatures/{kind}.cert"
+    statement = {
+        "_type": "https://in-toto.io/Statement/v1",
+        "subject": [{"name": kind, "digest": {"sha256": digest}}],
+        "predicateType": predicate_type,
+        "predicate": {},
+    }
+    signer = LocalSigner(built["private"])
+    envelope = dsse_sign(statement, signer)
+    members[path] = json.dumps(envelope).encode()
+    members[f"signatures/{kind}.sig"] = base64.b64decode(envelope["signatures"][0]["sig"])
+    members[cert] = signer.public_pem
+    manifest["attestations"] = [a for a in manifest["attestations"] if a["path"] != path]
+    manifest["attestations"].append(
+        {"path": path, "predicate_type": predicate_type, "subject_hashes": ["sha256:" + digest]}
+    )
+    manifest["signatures"] = [s for s in manifest["signatures"] if s["envelope_path"] != path]
+    manifest["signatures"].append(
+        {"envelope_path": path, "certificate_path": cert,
+         "signature_path": f"signatures/{kind}.sig"}
+    )  # fmt: skip
+    _relist(members, manifest)
+
+
+def _unclaimed_derived_file(built: dict[str, Any], members: dict[str, bytes]) -> None:
+    members["derived/forged.json"] = b'{"verified": true}'
+    _relist(members, _unpack(members))
+
+
+def _only_a_lineage_statement(built: dict[str, Any], members: dict[str, bytes]) -> None:
+    keep = "attestations/lineage.intoto.json"
+    manifest = _unpack(members)
+    manifest["attestations"] = [a for a in manifest["attestations"] if a["path"] == keep]
+    manifest["signatures"] = [s for s in manifest["signatures"] if s["envelope_path"] == keep]
+    manifest.pop("subject", None)
+    manifest.pop("run_id", None)
+    for name in [n for n in members if n.startswith("run-capsule/")]:
+        del members[name]
+    _relist(members, manifest)
+
+
+def _wrong_chain_hash(built: dict[str, Any], members: dict[str, bytes]) -> None:
+    _sign(built, members, "redaction", "https://novafabric.io/redaction-proof/v0", "0" * 64)
+
+
+def _energy_without_receipts(built: dict[str, Any], members: dict[str, bytes]) -> None:
+    _sign(built, members, "energy", "https://novafabric.io/energy-receipts/v0", "0" * 64)
+
+
+def _unreadable_member_listed_as_unreadable(
+    built: dict[str, Any], members: dict[str, bytes]
+) -> None:
+    manifest = _unpack(members)
+    for entry in manifest["artifacts"]:
+        if entry["path"] == "README.md":
+            entry["sha256"] = "unreadable"
+    members["manifest.json"] = json.dumps(manifest).encode()
+    _refresh_manifest_hash_only(members)
+
+
+def _refresh_manifest_hash_only(members: dict[str, bytes]) -> None:
+    manifest = _unpack(members)
+    manifest["manifest_hash"] = _canonical_manifest_hash(manifest)
+    members["manifest.json"] = json.dumps(manifest).encode()
+
+
+def _damage_crc(bundle: Path, name: str) -> None:
+    """Change *name*'s CRC in both headers: the layout holds and the member cannot be read."""
+    raw = bytearray(bundle.read_bytes())
+    with zipfile.ZipFile(bundle) as zf:
+        local = zf.getinfo(name).header_offset
+    central = raw.rindex(name.encode()) - 46
+    for at in (local + 14, central + 16):
+        raw[at] ^= 0xFF
+    bundle.write_bytes(bytes(raw))
+
+
+@pytest.mark.parametrize(
+    ("edit", "problem"),
+    [
+        (_unclaimed_derived_file, "derived/forged.json is not named"),
+        (_only_a_lineage_statement, "no verified run attestation"),
+        (_wrong_chain_hash, "chain_hash"),
+        (_energy_without_receipts, "energy-receipts.jsonl"),
+    ],
+)
+def test_what_python_refuses_the_page_refuses(
+    built: dict[str, Any], edit: Callable[[dict[str, Any], dict[str, bytes]], None], problem: str
+) -> None:
+    """A legacy bundle: no members statement stands between the edit and a pass."""
+    name = edit.__name__.strip("_")
+    bundle = _rewrite(built, name, lambda members: edit(built, members), source="legacy")
+    result = _same(built, bundle, built["key"])
+    assert result["verdict"] == "failed"
+    assert any(problem in line for line in result["problems"]), result["problems"]
+
+
+def test_a_member_that_cannot_be_read_matches_no_declared_digest(built: dict[str, Any]) -> None:
+    edit = _unreadable_member_listed_as_unreadable
+    bundle = _rewrite(
+        built, "unreadable-listed", lambda members: edit(built, members), source="legacy"
+    )
+    _damage_crc(bundle, "README.md")
+    result = _same(built, bundle, built["key"])
+    assert result["verdict"] == "failed"
+    assert any("artifact modified: README.md" in line for line in result["problems"])
+
+
+def test_genuine_energy_receipts_and_carried_files_pass_in_both(
+    built: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seal_home(tmp_path / "home", monkeypatch)
+    capsule = sealed_capsule(tmp_path / "run")
+    (capsule / "c2pa-manifest.json").write_text('{"claim_generator": "test"}', encoding="utf-8")
+    signer = LocalSigner(built["private"])
+    carried = EvidenceBundleBuilder(
+        capsule, signer, tmp_path / "carried.zip", include_derived=True
+    ).build()
+    with zipfile.ZipFile(carried) as zf:
+        assert "derived/c2pa-manifest.json" in zf.namelist()
+    receipts = {"energy-receipts.jsonl": '{"measurement_source": "test"}\n'}
+    measured = sealed_capsule(tmp_path / "measured", receipts)
+    energy = EvidenceBundleBuilder(measured, signer, tmp_path / "energy.zip").build()
+    with zipfile.ZipFile(energy) as zf:
+        assert "attestations/energy.intoto.json" in zf.namelist()
+    for bundle in (carried, energy):
+        assert _same(built, bundle, built["key"])["verdict"] == "passed"
+
+
+@pytest.mark.parametrize(
+    ("case", "form", "accepted"),
+    [
+        ("no-final-newline", lambda pem: pem.rstrip(), True),
+        ("crlf", lambda pem: pem.replace(b"\n", b"\r\n"), True),
+        ("text-before", lambda pem: b"text\n" + pem, False),
+        ("text-after", lambda pem: pem + b"text\n", False),
+        ("newline-before", lambda pem: b"\n" + pem, False),
+        ("newline-after", lambda pem: pem + b"\n", False),
+        ("blank-line-inside", lambda pem: pem.replace(b"KEY-----\n", b"KEY-----\n\n", 1), False),
+        ("space-inside", lambda pem: pem.replace(b"KEY-----\n", b"KEY-----\n ", 1), False),
+        ("two-blocks", lambda pem: pem + pem, False),
+    ],
+)
+def test_both_read_one_certificate_form(
+    built: dict[str, Any], case: str, form: Callable[[bytes], bytes], accepted: bool
+) -> None:
+    def edit(members: dict[str, bytes]) -> None:
+        members["signatures/run.cert"] = form(members["signatures/run.cert"])
+        _relist(members, _unpack(members))
+
+    bundle = _rewrite(built, f"cert-{case}", edit, source="legacy")
+    result = _same(built, bundle, built["key"])
+    assert (result["verdict"] != "failed") is accepted, result["problems"]
+
+
+def test_the_page_hashes_the_capsule_once_however_many_attestations_sign_it(
+    built: dict[str, Any],
+) -> None:
+    def copies(count: int) -> dict[str, Any]:
+        def edit(members: dict[str, bytes]) -> None:
+            manifest = _unpack(members)
+            path = "attestations/run.intoto.json"
+            att = next(a for a in manifest["attestations"] if a["path"] == path)
+            sig = next(s for s in manifest["signatures"] if s["envelope_path"] == path)
+            for i in range(count):
+                copy = f"attestations/copy-{i}.intoto.json"
+                members[copy] = members[path]
+                manifest["attestations"].append({**att, "path": copy})
+                manifest["signatures"].append({**sig, "envelope_path": copy})
+            _relist(members, manifest)
+
+        return _same(built, _rewrite(built, f"copies-{count}", edit, source="legacy"), built["key"])
+
+    one, many = copies(1), copies(21)
+    assert one["verdict"] == many["verdict"] != "failed"
+    # 20 more attestations: 20 more members to digest, and no more capsule roots.
+    assert many["digests"] - one["digests"] <= 20
 
 
 def test_another_signers_key_fails_in_both(built: dict[str, Any]) -> None:

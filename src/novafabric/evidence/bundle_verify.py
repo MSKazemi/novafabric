@@ -194,6 +194,13 @@ MAX_ATTESTATIONS: Final = 20_000
 #: A certificate (a public key in PEM) or a detached signature: about 100 and 64 bytes
 #: as the builders write them.
 MAX_KEY_MEMBER_BYTES: Final = 64 * 1024
+#: The one certificate form, which the builders write: a single PEM block and nothing
+#: else (the final newline may be missing). The loader also takes text around the block
+#: and a second block; the browser verifier could not agree on that.
+_CERTIFICATE_PEM: Final = re.compile(
+    rb"-----BEGIN PUBLIC KEY-----\r?\n(?:[A-Za-z0-9+/=]+\r?\n)+"
+    rb"-----END PUBLIC KEY-----(?:\r?\n)?"
+)
 
 
 def verify_bundle_signatures(
@@ -292,7 +299,9 @@ def verify_bundle_signatures(
         try:
             envelope = json.loads(read(path))
             cert = key_member(cert_path)
-            statement = dsse_verify(envelope, lambda pae, s, c=cert: verify_with_pem(c, pae, s))
+            if not _CERTIFICATE_PEM.fullmatch(cert):
+                raise ValueError("not one PEM public key")
+            statement =dsse_verify(envelope, lambda pae, s, c=cert: verify_with_pem(c, pae, s))
             if detached and (
                 not isinstance(detached, str)
                 or detached not in names

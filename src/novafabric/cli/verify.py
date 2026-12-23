@@ -1878,7 +1878,10 @@ def _bundle_tsa_check(
     The token timestamps ``attestations/run.intoto.json`` (ADR-0030), so its
     message imprint must equal that entry's SHA-256. Reads are size-bounded.
     """
-    from novafabric.evidence.bundle_verify import MEMBER_READ_ERRORS  # noqa: PLC0415
+    from novafabric.evidence.bundle_verify import (  # noqa: PLC0415
+        MEMBER_READ_ERRORS,
+        open_member,
+    )
     from novafabric.trust.novaseal.tsa_token import MAX_TOKEN_BYTES  # noqa: PLC0415
 
     if "manifest.dsse.tsr" not in names:
@@ -1887,9 +1890,9 @@ def _bundle_tsa_check(
         return False, "bundle has a timestamp token but no attestations/run.intoto.json", []
     digest = hashlib.sha256()
     try:
-        with zf.open("manifest.dsse.tsr") as handle:
+        with open_member(zf, "manifest.dsse.tsr") as handle:
             token = handle.read(MAX_TOKEN_BYTES + 1)
-        with zf.open("attestations/run.intoto.json") as handle:
+        with open_member(zf, "attestations/run.intoto.json") as handle:
             for chunk in iter(lambda: handle.read(1 << 20), b""):
                 digest.update(chunk)
     except MEMBER_READ_ERRORS as exc:

@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import tracemalloc
 import zipfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -536,3 +537,31 @@ def test_oversize_tsr_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         rc.read_bundle(path)
     monkeypatch.setattr(rc, "_TSR_MAX_BYTES", len(TSR_GRANTED))
     assert rc.read_bundle(path)[2].tsr_present is True
+
+
+def test_a_bzip2_member_is_refused_not_inflated(tmp_path: Path) -> None:
+    path = tmp_path / "bomb.zip"
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("manifest.json", json.dumps({"subject": {"run_id": "r"}}))
+        zf.writestr("manifest.dsse.tsr", b" " * (64 * 1024 * 1024), zipfile.ZIP_BZIP2)
+    _understate(path, "manifest.dsse.tsr", 10)
+
+    tracemalloc.start()
+    try:
+        with pytest.raises(rc.CorruptEvidenceError, match="compression method"):
+            rc.read_bundle(path)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    assert peak < 8 * 1024 * 1024, peak
+
+
+def _understate(path: Path, name: str, told: int) -> None:
+    """Declare *told* bytes for *name* in both headers (offset 22 local, 24 central)."""
+    raw = bytearray(path.read_bytes())
+    with zipfile.ZipFile(path) as zf:
+        local = zf.getinfo(name).header_offset
+    for at in (local + 22, raw.rindex(name.encode()) - 46 + 24):
+        raw[at : at + 4] = told.to_bytes(4, "little")
+    path.write_bytes(bytes(raw))

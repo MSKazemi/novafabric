@@ -52,6 +52,8 @@ def layout_problems(zf: zipfile.ZipFile) -> list[str]:
     for info in infos:
         if info.header_offset != position:
             found.append(OUTSIDE)
+            if info.header_offset < position:
+                break  # shared bytes: going on would inflate them once per entry
         position = _member_end(handle, info, found)
     directory = int(zf.start_dir)
     if position != directory:
