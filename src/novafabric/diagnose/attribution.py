@@ -35,6 +35,7 @@ from novafabric._capsule_fs import (
     read_required_capsule_member,
     read_required_capsule_text,
 )
+from novafabric._record_limit import check_record_count
 from novafabric.capture.record_roles import logical_model_calls
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -252,7 +253,9 @@ def _read_jsonl_counted(capsule_dir: Path, ref: str) -> tuple[list[dict[str, Any
         return [], 0
     out: list[dict[str, Any]] = []
     skipped = 0
-    for line in text.splitlines():
+    lines = text.splitlines()
+    check_record_count(lines, capsule_dir / ref)
+    for line in lines:
         line = line.strip()
         if not line:
             continue

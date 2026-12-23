@@ -171,7 +171,7 @@ def serve_cmd(
             "GET /api/runs/{id} holds one run to the --max-diff limits too. "
             "Default (or NOVA_SERVE_MAX_DIFF_CALLS): none on a local server, 100000 on a "
             "shared server (other bind, OIDC, a listed host or a proxied request). "
-            "`nova diff` has no limit.",
+            "`nova diff` is not held to it.",
         ),
     ] = None,
     max_diff_bytes: Annotated[
@@ -185,7 +185,7 @@ def serve_cmd(
             "is refused above ten times this, never answered short. "
             "Default (or NOVA_SERVE_MAX_DIFF_BYTES): none on a local server, 60000000 on a "
             "shared server (other bind, OIDC, a listed host or a proxied request). "
-            "`nova diff` has no limit.",
+            "`nova diff` is not held to it.",
         ),
     ] = None,
     max_diff_values: Annotated[
@@ -196,7 +196,7 @@ def serve_cmd(
             help="Most values GET /api/diff parses for one comparison (in JSON each { or [ "
             "counts two and each , or : one; each YAML value counts eight); more is a 413. "
             "Default (or NOVA_SERVE_MAX_DIFF_VALUES): none on a local server, 2400000 on "
-            "a shared server. `nova diff` has no limit.",
+            "a shared server. `nova diff` is not held to it.",
         ),
     ] = None,
     max_diff_depth: Annotated[
@@ -235,7 +235,7 @@ def serve_cmd(
             min=1,
             help="Most GET /api/diff requests answered at once; a further one is refused "
             "with 503 and Retry-After. Default (or NOVA_SERVE_MAX_DIFF_CONCURRENCY): none "
-            "on a loopback bind, 2 on a shared server. `nova diff` has no limit.",
+            "on a loopback bind, 2 on a shared server. `nova diff` is not held to it.",
         ),
     ] = None,
     new_link: Annotated[

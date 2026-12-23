@@ -20,6 +20,7 @@ from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_required_capsule_member
 from novafabric._capsule_manifest import CapsuleManifestError
 from novafabric._paths import default_replays_dir
+from novafabric._record_limit import check_record_count
 from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
 from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.capture._tool_codec import MUTATION_CLASSES, is_withheld_tool_record
@@ -253,7 +254,9 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     records = []
     text = read_required_capsule_member(path, operation="nova replay")
     if text is not None:
-        for line in text.splitlines():
+        lines = text.splitlines()
+        check_record_count(lines, path)
+        for line in lines:
             line = line.strip()
             if line:
                 try:
