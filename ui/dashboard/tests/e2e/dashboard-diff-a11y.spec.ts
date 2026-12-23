@@ -47,12 +47,13 @@ function diffBody(a: string, b: string, changed = 1) {
 const capsule = (runId: string, ms: number) => ({
   run_id: runId,
   manifest: { run_id: runId, status: 'success' },
-  model_calls: ['MC-1', 'MC-2', 'MC-new'].map((id) => ({
+  model_calls: ['MC-1', 'MC-2', 'MC-new'].map((id, i) => ({
+    started_at: `2026-01-01T10:00:0${i * 2}.000+00:00`,
     model_call_id: id, 'gen_ai.request.model': 'model-x', status: 'success', latency_ms: ms,
     'gen_ai.request.messages': [{ role: 'user', content: `summarise the report of ${runId} for the team` }],
     'gen_ai.response.choices': [{ index: 0, message: { role: 'assistant', content: `Summary ${ms}. ${'unchanged words '.repeat(40)}` } }],
   })),
-  tool_calls: [{ tool_call_id: 'TC-1', tool_name: 'fetch', status: 'success' }],
+  tool_calls: [{ tool_call_id: 'TC-1', tool_name: 'fetch', status: 'success', started_at: '2026-01-01T10:00:01.000+00:00' }],
   trace: [
     { span_id: 's1', name: 'root', duration_ms: ms * 4 },
     { span_id: 's2', parent_span_id: 's1', name: 'model_call', duration_ms: ms },
@@ -97,6 +98,12 @@ async function openPairView(page: Page) {
   await expect(page.getByTestId('word-diff').locator('del').first()).toBeVisible();
   await page.getByRole('button', { name: /Trace comparison/ }).click();
   await expect(page.getByText(/Spans matched by tree path/)).toBeVisible();
+  await openTimeline(page);
+}
+
+async function openTimeline(page: Page) {
+  await page.getByRole('button', { name: 'Show calls in time order' }).click();
+  await expect(page.getByRole('region', { name: 'Calls in time order' }).getByRole('table')).toBeVisible();
 }
 
 for (const theme of ['light', 'dark'] as const) {
@@ -120,6 +127,7 @@ for (const theme of ['light', 'dark'] as const) {
         await gotoDashboard(page, runIds(n));
         await expect(multiTable(page, n).getByRole('button', { name: `Open pair: baseline and run ${n}` })).toBeVisible();
         await expect(page.getByText(/diffing…|comparing…/)).toHaveCount(0);
+        await openTimeline(page);
         expect(await violations(page)).toEqual([]);
       });
     }
