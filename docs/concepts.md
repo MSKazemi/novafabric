@@ -402,6 +402,12 @@ call that bypasses a known SDK (or uses a version whose surface changed) is stil
 recorded once at the transport layer. Because the hooks reach down to `urllib3`,
 capture does not depend on your choice of HTTP client library.
 
+A transport hook writes one record per call your program makes, with the final status.
+Retries and redirects that the HTTP library handles inside that call (`urllib3` retries,
+`requests` and `httpx` redirects) are not listed separately. `urllib3.PoolManager` follows
+a redirect with a new request per hop, and each hop is recorded with its own status
+(**works today**).
+
 A call made through the OpenAI or Anthropic SDK passes through both layers, so it
 leaves two kinds of record: the SDK hook's **logical** record (with the response) and
 one wire-level **transport** record per HTTP attempt beneath it, retries included.

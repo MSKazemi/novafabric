@@ -1,0 +1,209 @@
+"""A retried or redirected HTTP call is recorded once, with its final status.
+
+urllib3 retries and follows redirects by calling ``self.urlopen`` again, and
+``requests`` follows redirects by calling ``self.send`` again. Both landed back in
+the capture hook, so a 503 that was retried read as two successful calls and no
+503. The other HTTP hooks (httpx, aiohttp) record one record per call the workload
+made; these two now do the same.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import pytest
+import requests
+import urllib3
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
+
+from novafabric.capture.capsule import CapsuleWriter
+from novafabric.capture.event_recorder import EventRecorder, set_current_recorder
+from novafabric.capture.hooks._requests import RequestsHook
+from novafabric.capture.hooks._url_registry import UrlRegistry, UrlRegistryEntry
+from novafabric.capture.hooks._urllib3 import Urllib3Hook
+
+RUN_ID = "01HXTEST000000000000000000"
+BODY = b'{"model":"m","messages":[]}'
+
+
+class _Handler(BaseHTTPRequestHandler):
+    """``/v1/flaky`` 503 then 200, ``/v1/down`` always 503, ``/v1/drop`` closes the
+    first connection unanswered, ``/v1/moved`` 307 to ``/v1/ok``, ``/v1/gone`` 307
+    to ``/v1/down``."""
+
+    protocol_version = "HTTP/1.1"
+    seen: list[str] = []
+
+    def do_POST(self) -> None:  # noqa: N802 -- http.server's name
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        first = self.path not in self.seen
+        self.seen.append(self.path)
+        if self.path == "/v1/drop" and first:
+            self.close_connection = True
+            return
+        status, location = 200, None
+        if self.path == "/v1/down" or (self.path == "/v1/flaky" and first):
+            status = 503
+        elif self.path in ("/v1/moved", "/v1/gone"):
+            status, location = 307, "/v1/ok" if self.path == "/v1/moved" else "/v1/down"
+        self.send_response(status)
+        if location:
+            self.send_header("Location", location)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"{}")
+
+    def log_message(self, *_args: Any) -> None:
+        pass
+
+
+class _Capture:
+    def __init__(self, base: str, capsule_dir: Path) -> None:
+        self.base = base
+        self._dir = capsule_dir
+
+    def _lines(self, name: str) -> list[dict[str, Any]]:
+        path = self._dir / name
+        text = path.read_text() if path.exists() else ""
+        return [json.loads(line) for line in text.splitlines() if line.strip()]
+
+    def calls(self) -> list[str]:
+        return [r["status"] for r in self._lines("model-calls.jsonl")]
+
+    def network(self) -> list[tuple[str, int | None]]:
+        return [
+            (e["url"].removeprefix(self.base), e["status_code"])
+            for e in self._lines("network_events.jsonl")
+        ]
+
+
+@contextmanager
+def _captured(tmp_path: Path) -> Iterator[_Capture]:
+    """A local server registered as a model host, with both hooks installed."""
+    _Handler.seen = []
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    registry = UrlRegistry(patterns=[UrlRegistryEntry(match=base, gen_ai_system="openai")])
+    writer = CapsuleWriter(run_id=RUN_ID, base_dir=tmp_path)
+    writer.open()
+    set_current_recorder(EventRecorder(writer.capsule_dir, RUN_ID, RUN_ID))
+    hooks = [
+        Urllib3Hook(writer=writer, parent_span_id="0" * 16, registry=registry),
+        RequestsHook(writer=writer, parent_span_id="0" * 16, registry=registry),
+    ]
+    for hook in hooks:
+        hook.install()
+    try:
+        yield _Capture(base, writer.capsule_dir)
+    finally:
+        for hook in reversed(hooks):
+            hook.uninstall()
+        set_current_recorder(None)
+        server.shutdown()
+        server.server_close()
+
+
+def _retry(**kwargs: Any) -> Retry:
+    return Retry(total=2, status_forcelist=[503], allowed_methods=None, **kwargs)
+
+
+def _session(**adapter: Any) -> requests.Session:
+    session = requests.Session()
+    session.trust_env = False
+    if adapter:
+        session.mount("http://", HTTPAdapter(**adapter))
+    return session
+
+
+def _urlopen(base: str, path: str, **kwargs: Any) -> Any:
+    host, port = base.removeprefix("http://").split(":")
+    pool = urllib3.HTTPConnectionPool(host, int(port))
+    return pool.urlopen("POST", path, body=BODY, **kwargs)
+
+
+@pytest.mark.parametrize("path", ["/v1/flaky", "/v1/drop", "/v1/moved"])
+def test_urllib3_retry_or_redirect_is_one_call(tmp_path: Path, path: str) -> None:
+    with _captured(tmp_path) as cap:
+        assert _urlopen(cap.base, path, retries=_retry()).status == 200
+        assert cap.calls() == ["success"]
+        assert cap.network() == [(path, 200)]
+
+
+def test_urllib3_exhausted_retries_are_one_failed_call(tmp_path: Path) -> None:
+    with _captured(tmp_path) as cap:
+        returned = _urlopen(cap.base, "/v1/down", retries=_retry(raise_on_status=False))
+        assert returned.status == 503
+        with pytest.raises(urllib3.exceptions.MaxRetryError):
+            _urlopen(cap.base, "/v1/down", retries=_retry())
+        assert cap.calls() == ["error", "error"]
+        assert cap.network() == [("/v1/down", 503), ("/v1/down", 599)]
+
+
+def test_urllib3_pool_manager_records_each_redirect_hop(tmp_path: Path) -> None:
+    """``PoolManager`` follows redirects above ``urlopen``: two calls, two statuses."""
+    with _captured(tmp_path) as cap:
+        response = urllib3.PoolManager().request("POST", cap.base + "/v1/moved", body=BODY)
+        assert response.status == 200
+        assert cap.network() == [("/v1/moved", 307), ("/v1/ok", 200)]
+
+
+def test_urllib3_request_made_while_retrying_is_still_recorded(tmp_path: Path) -> None:
+    """Only urllib3's own re-entry is skipped, not the workload's requests."""
+    with _captured(tmp_path) as cap:
+        host, port = cap.base.removeprefix("http://").split(":")
+        pool = urllib3.HTTPConnectionPool(host, int(port), maxsize=2)
+
+        class _Refreshing(Retry):
+            def sleep(self, response: Any = None) -> None:
+                pool.urlopen("POST", "/v1/ok", body=BODY, retries=False)
+
+        retries = _Refreshing(total=2, status_forcelist=[503], allowed_methods=None)
+        assert pool.urlopen("POST", "/v1/flaky", body=BODY, retries=retries).status == 200
+        assert cap.network() == [("/v1/ok", 200), ("/v1/flaky", 200)]
+
+
+@pytest.mark.parametrize("path,status", [("/v1/moved", "success"), ("/v1/gone", "error")])
+def test_requests_redirect_is_one_call(tmp_path: Path, path: str, status: str) -> None:
+    with _captured(tmp_path) as cap:
+        response = _session().post(cap.base + path, data=BODY)
+        assert [r.status_code for r in response.history] == [307]
+        assert cap.calls() == [status]
+        assert cap.network() == [(path, response.status_code)]
+
+
+def test_requests_over_urllib3_retry_is_one_call(tmp_path: Path) -> None:
+    with _captured(tmp_path) as cap:
+        session = _session(max_retries=_retry())
+        assert session.post(cap.base + "/v1/flaky", data=BODY).status_code == 200
+        assert cap.calls() == ["success"]
+        assert cap.network() == [("/v1/flaky", 200)]
+
+
+def test_requests_call_made_during_a_redirect_is_still_recorded(tmp_path: Path) -> None:
+    with _captured(tmp_path) as cap:
+        session = _session()
+
+        def on_response(response: requests.Response, **_kwargs: Any) -> None:
+            if response.url.endswith("/v1/ok"):
+                _session().post(cap.base + "/v1/other", data=BODY)
+
+        session.post(cap.base + "/v1/moved", data=BODY, hooks={"response": on_response})
+        assert cap.network() == [("/v1/other", 200), ("/v1/moved", 200)]
+
+
+def test_requests_redirect_followed_by_hand_records_each_hop(tmp_path: Path) -> None:
+    with _captured(tmp_path) as cap:
+        session = _session()
+        first = session.post(cap.base + "/v1/moved", data=BODY, allow_redirects=False)
+        assert first.next is not None
+        session.send(first.next)
+        assert cap.network() == [("/v1/moved", 307), ("/v1/ok", 200)]
