@@ -60,3 +60,24 @@ def test_an_unreadable_path_is_not_scanned(tmp_path: Path, command: str, kind: s
     assert result.exit_code == 2
     assert isinstance(result.exception, SystemExit)
     assert "Not scanned" in result.output
+
+
+@pytest.mark.parametrize("command", ["scan", "risk-report"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"tools": ' + "[" * 100_000 + "]" * 100_000 + "}",
+        '{"tools": [{"name": "t", "inputSchema": ' + '{"a":' * 20_000 + "1" + "}" * 20_001 + "]}",
+        '{"tools": [{"name": "t", "inputSchema": {"d": ' + "9" * 5000 + "}}]}",
+    ],
+    ids=["deep", "deep-schema", "huge-integer"],
+)
+def test_json_python_cannot_parse_is_not_scanned(
+    tmp_path: Path, command: str, text: str
+) -> None:
+    """Exit 1 means "findings at the threshold", so a traceback must not produce it."""
+    path = tmp_path / "tools.json"
+    path.write_text(text)
+    result = CliRunner().invoke(app, ["mcp", command, str(path)])
+    assert result.exit_code == 2, result.exception
+    assert "Not scanned" in result.output

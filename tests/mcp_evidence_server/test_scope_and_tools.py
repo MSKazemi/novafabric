@@ -440,3 +440,11 @@ def test_no_tool_writes_anything(
     after = snapshot(tmp_path)
     assert not [p for p in after if p.endswith(("-wal", "-shm", "-journal"))]
     assert after == before
+
+
+@pytest.mark.parametrize("cursor", ["²/x", "9" * 5000 + "/x", "1/x", "0/"])
+def test_a_malformed_cursor_is_an_invalid_argument(runs: Path, cursor: str) -> None:
+    scope = evidence_tools.EvidenceScope.from_paths([runs])
+    with pytest.raises(evidence_tools.EvidenceToolError) as caught:
+        scope.list_capsules(cursor=cursor)
+    assert caught.value.code == "invalid_argument"

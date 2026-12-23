@@ -410,18 +410,24 @@ class MCPProxy:
             },
         }
         if is_error:
-            err = response_envelope.get("error") or {}
-            record["error"] = {
-                "type": "JsonRpcError",
-                "message": str(err.get("message", "")),
-                "traceback_ref": None,
-            }
+            record["error"] = _jsonrpc_error(response_envelope.get("error"))
         else:
             result = response_envelope.get("result")
             if isinstance(result, dict):
                 record["result"] = result
                 _mark_tool_error(record, result)
         return record
+
+
+def _jsonrpc_error(err: Any) -> dict[str, Any]:
+    """The record's ``error`` for a response carrying *err*, of whatever type: a peer
+    that sends ``"error": "invalid_token"`` must not cost the record of its call."""
+    message = err.get("message", "") if isinstance(err, dict) else err
+    return {
+        "type": "JsonRpcError",
+        "message": str(message if message is not None else ""),
+        "traceback_ref": None,
+    }
 
 
 def _mark_tool_error(record: dict[str, Any], result: dict[str, Any]) -> None:
@@ -461,6 +467,19 @@ def _safe_parse(raw: bytes) -> Any:
 # upstream MCP HTTP server. SSE responses are aggregated into one
 # tool-calls.jsonl record per tools/call (per the design committed in
 # v0.6.2 release notes).
+
+
+def _parse_http_request(raw: bytes) -> Any:
+    """:func:`_safe_parse` for the HTTP listener, where nothing else catches.
+
+    JSON too deeply nested, or with an integer longer than Python converts, is
+    still the client's message: it is forwarded, and noted as not recorded.
+    """
+    try:
+        return _safe_parse(raw)
+    except (ValueError, RecursionError) as exc:
+        note_capture_failure("mcp-proxy", "tool-calls", exc)
+        return None
 
 
 def _record_from_http_call(
@@ -530,14 +549,7 @@ def _record_from_http_call(
             "chunk_count": chunk_count,
         }
     if is_error:
-        err = response_envelope.get("error")
-        # An OAuth-style 401 body carries ``"error": "invalid_token"``, a string.
-        message = err.get("message", "") if isinstance(err, dict) else err
-        record["error"] = {
-            "type": "JsonRpcError",
-            "message": str(message if message is not None else ""),
-            "traceback_ref": None,
-        }
+        record["error"] = _jsonrpc_error(response_envelope.get("error"))
     else:
         result = response_envelope.get("result")
         if isinstance(result, dict):
@@ -687,7 +699,7 @@ class MCPHttpProxy:
         import httpx
 
         upstream_headers = self._upstream_headers(request_headers)
-        request_msg = _safe_parse(request_body)
+        request_msg = _parse_http_request(request_body)
 
         started_at = _now()
         t0 = time.monotonic()
@@ -729,7 +741,7 @@ class MCPHttpProxy:
         """
         import httpx
 
-        request_msg = _safe_parse(request_body)
+        request_msg = _parse_http_request(request_body)
         # Keep the bytes only for an answer the proxy reads: a long stream of
         # anything else is relayed without being held.
         keep = _is_tools_call(request_msg) or _is_initialize(request_msg)
@@ -943,9 +955,8 @@ class MCPHttpProxy:
             }
         try:
             self._writer.append_tool_call(record)
-        except Exception:
-            # Bookkeeping failure must never break the proxy.
-            pass
+        except Exception as exc:  # noqa: BLE001 - bookkeeping never breaks the proxy
+            note_capture_failure("mcp-proxy", "tool-calls", exc)
 
     def _capture_initialize(self, result: dict[str, Any]) -> None:
         server_info = result.get("serverInfo")

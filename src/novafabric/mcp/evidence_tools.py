@@ -1114,7 +1114,9 @@ class EvidenceScope:
         if not isinstance(cursor, str) or "/" not in cursor:
             raise EvidenceToolError(INVALID_ARGUMENT, "cursor is not one this server returned")
         head, _, name = cursor.partition("/")
-        if not head.isdigit() or not name or int(head) not in indices:
+        # Compared as text: int() raises on "²" (which isdigit accepts) and on
+        # a digit string past Python's conversion limit.
+        if not name or head not in {str(index) for index in indices}:
             raise EvidenceToolError(INVALID_ARGUMENT, "cursor is not one this server returned")
         return int(head), name
 
