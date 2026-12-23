@@ -717,6 +717,8 @@ class ReplayEngine:
             tool_calls=mutated_tool_calls,
             check_outcomes=check_outcomes,
             finish=_finish_capsule,
+            source_tool_calls=tool_calls,
+            keep_content=self._content.keep,
         )
         return result
 

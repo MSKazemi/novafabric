@@ -376,6 +376,46 @@ def run_checks(
     return outcomes
 
 
+def _stored_without_payloads(record: Any) -> bool:
+    """Whether capture kept only digests of this tool record (level below forensic)."""
+    from novafabric.capture import _tool_codec as codec
+    from novafabric.capture.hooks._python_tool import PAYLOADS_OFF_REASON
+
+    ext = record.get("extensions") if isinstance(record, dict) else None
+    return isinstance(ext, dict) and (
+        codec.ARGUMENTS_DIGEST_EXT in ext
+        or codec.RESULT_DIGEST_EXT in ext
+        or PAYLOADS_OFF_REASON in str(ext.get(codec.NOT_SERVABLE_REASON_EXT, ""))
+    )
+
+
+def _digests_only(recorded: dict[str, Any], record: dict[str, Any]) -> dict[str, Any]:
+    """*record* with what the substitution put into it replaced as capture would
+    have: digests for the arguments and result, no error message."""
+    from novafabric.capture import _tool_codec as codec
+    from novafabric.capture.record import _error_message
+
+    out = dict(record)
+    ext = out.get("extensions")
+    ext = dict(ext if isinstance(ext, dict) else recorded["extensions"])
+    if out.get("arguments"):
+        ext[codec.ARGUMENTS_DIGEST_EXT] = codec.redacted_arguments_digest(out["arguments"])
+        out["arguments"] = {}
+    if out.get("result") is not None:
+        digest = codec.encode_result(out["result"], keep_value=False).digest
+        ext.pop(codec.RESULT_DIGEST_EXT, None)  # it was the replaced result's
+        if digest:
+            ext[codec.RESULT_DIGEST_EXT] = digest
+        out["result"] = None
+    error = out.get("error")
+    if isinstance(error, dict) and "message" in error:
+        out["error"] = {**error, "message": _error_message(str(error["message"]))}
+    elif error is not None and not isinstance(error, dict):
+        out["error"] = _error_message(str(error))
+    out["extensions"] = ext
+    return out
+
+
 def write_intervention_capsule(
     result_dir: Path,
     replay_id: str,
@@ -387,6 +427,9 @@ def write_intervention_capsule(
     tool_calls: list[dict[str, Any]],
     check_outcomes: list[CheckOutcome],
     finish: Callable[[str | None], None],
+    *,
+    source_tool_calls: list[dict[str, Any]],
+    keep_content: bool,
 ) -> None:
     """Write the output as a minimal, diffable Run Capsule.
 
@@ -398,12 +441,18 @@ def write_intervention_capsule(
     redaction, digests, opt-in seal); the workload was already given the value as
     written. A capsule that could not be scanned is removed.
 
+    The capsule keeps no more of a substitution than capture would: inline media
+    becomes references (ADR-0125), and unless *keep_content*, a tool record that
+    capture stored as digests only (see *source_tool_calls*) stays that way.
+    Checks were already decided on the values as written.
+
     *finish* writes ``replay_result.yaml``, the capsule's last file. It is called
     once, before the seal, with ``None``, or with why the capsule was removed.
     What it raises is raised here.
     """
     from novafabric.capture.capsule import CapsuleWriter
     from novafabric.capture.finalize import finalize_in_process_capsule
+    from novafabric.capture.media import annotate_model_call_media
 
     manifest: dict[str, Any] = {
         "run_id": replay_id,
@@ -419,6 +468,13 @@ def write_intervention_capsule(
     }
     writer = CapsuleWriter(run_id=result_dir.name, base_dir=result_dir.parent)
     writer.open()
+    for record in model_calls:
+        annotate_model_call_media(record, result_dir, writer.run_settings.media)
+    if not keep_content:  # the two lists are index-aligned (apply_intervention)
+        tool_calls = [
+            _digests_only(recorded, record) if _stored_without_payloads(recorded) else record
+            for recorded, record in zip(source_tool_calls, tool_calls, strict=True)
+        ]
     for name, events in (("model-calls.jsonl", model_calls), ("tool-calls.jsonl", tool_calls)):
         writer.write_text(name, "".join(json.dumps(e) + "\n" for e in events))
     finished: list[bool] = []
