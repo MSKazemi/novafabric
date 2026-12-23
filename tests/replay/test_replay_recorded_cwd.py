@@ -30,7 +30,7 @@ class _Unsandboxed:
     def label(self) -> str:
         return "test backend"
 
-    def wrap(self, command, *, writable, cwd):  # type: ignore[no-untyped-def]
+    def wrap(self, command, *, writable, cwd, sources=None):  # type: ignore[no-untyped-def]
         return list(command)
 
     def environment(self, env, tmp_dir):  # type: ignore[no-untyped-def]
