@@ -7,4 +7,4 @@ section: Fixed
   databases so the deleted text does not stay on free pages. `VACUUM` takes time and free
   disk in proportion to the database size (4.9 s measured for a 183 MB search index); a
   database that cannot be scrubbed is named on stderr. Not covered: a PostgreSQL metadata
-  store, non-SQLite lineage backends, and the server delete routes.
+  store, non-SQLite lineage backends. The server delete routes remove the same rows but do not run `VACUUM`.
