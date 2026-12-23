@@ -178,7 +178,7 @@ stream it names, within 30 seconds, on the server process that issued it (ticket
 memory, and `nova serve` runs one process); a used, expired or unknown ticket is **401** (WebSocket close
 `4401`). Ask for a new one before every reconnect. `runs` and `metrics` need a `read` token.
 `topology` and `tv5` take the server token or an issued token that holds `read` or more (*experimental*,
-planned for the release after v0.120.0; before it they took the server token only and an issued token got
+since v0.121.0; before it they took the server token only and an issued token got
 **403**). A script that can set headers can still open the two event streams with `Authorization: Bearer`.
 
 The server re-checks the issued token behind an open event stream or WebSocket every 15 seconds and
@@ -1110,7 +1110,7 @@ Mounted only when `nova serve` is started with `--topology`.
 | Method | Path | Summary |
 |---|---|---|
 | `POST` | `/api/topology/seed` | Seed the live topology store from capsules already on disk. |
-| `POST` | `/api/topology/credential` | *Experimental, planned for the release after v0.120.0; needs `--topology`.* Mint a read-only token for a topology viewer on another origin. `admin` scope or the server token only: a token it minted cannot mint another. Returns `token` (once), `scope` (`read`), `expires_at` and `expires_in` (900 s); `Cache-Control: no-store`. |
+| `POST` | `/api/topology/credential` | *Experimental, since v0.121.0; needs `--topology`.* Mint a read-only token for a topology viewer on another origin. `admin` scope or the server token only: a token it minted cannot mint another. Returns `token` (once), `scope` (`read`), `expires_at` and `expires_in` (900 s); `Cache-Control: no-store`. |
 | `GET` | `/api/topology/snapshot` | Return current topology counts for the SPA status bar. |
 | `GET` | `/topology/cluster-edges` | Return inter-cluster edge aggregates for drawing edges between super-nodes. |
 | `GET` | `/topology/cluster-list` | Return clusters as plain JSON rows (largest first) for the Table/Treemap views. |

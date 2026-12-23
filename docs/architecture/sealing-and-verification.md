@@ -256,7 +256,7 @@ hardening flags are experimental:
   `--ca-bundle`, a TSA anchor (or no token), the sealer's log, and every file
   covered.
 
-<a id="a-removed-seal"></a>**A removed seal (experimental, planned for the release after v0.120.0).** A capsule
+<a id="a-removed-seal"></a>**A removed seal (experimental, since v0.121.0).** A capsule
 with no `.seal/` and no record explaining the removal is reported as `TAMPERED`, exit `1`,
 when the configured NovaSeal log holds a seal for its `run_id`. `--json` gives
 `"valid": false, "sealed": false, "tampered": true`, and `POST /api/runs/{run_id}/verify`

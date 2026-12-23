@@ -1144,7 +1144,7 @@ cross-origin dashboard from), or its own. Another page that opens `/topology/` c
 give it a token. A page you serve on one of those two ports is trusted as a dashboard.
 What the dashboard answers with is not its own token: it asks the server for a
 read-only credential that ends after 15 minutes (`POST /api/topology/credential`, *experimental*,
-planned for the release after v0.120.0) and passes that on, so a viewer on another origin can
+since v0.121.0) and passes that on, so a viewer on another origin can
 read the topology but change nothing, and what it holds stops working by itself. A server without
 that route gives the dashboard nothing to pass on, and the viewer says its token is missing; update
 the server. The credential received this way is held in memory only, never in browser storage, so a
@@ -1460,8 +1460,8 @@ The supported deployment is the bundled one: the dashboard and the server come f
 | Server without `GET /api/version` (404) | Unreported: an upgrade hint, every view behaves as before and calls its own route | "a server without /api/version is unreported, and noticed" |
 | `/api/version` unreadable, denied, failed or malformed | Says nothing, retries a bounded number of times, a 404 is final | "a failed read or a malformed body says nothing", "a failed read is retried with a bounded backoff" |
 | A flag-dependent capability left off (`topology` without `--topology`) | Configuration, not a version difference: names the flag | "a flag left off is configuration, not a version difference" |
-| Topology viewer | Ships in the same wheel and is served by the same server; it makes no version comparison of its own. A viewer opened on another origin receives a read-only credential from the server (`POST /api/topology/credential`, planned for the release after v0.120.0); a server without that route gives it nothing and the viewer says its token is missing | `test_topology_viewer_credential.py`, `topology-launcher-url.test.ts` |
-| A browser holding an old page after an upgrade | The server answers every HTML page with `Cache-Control: no-cache` (planned for the release after v0.120.0), so the browser asks again before using it; the hashed files under `/_astro/` and `/topology/assets/` are left to the browser, and a new build names them differently | `test_static_html_is_revalidated.py` |
+| Topology viewer | Ships in the same wheel and is served by the same server; it makes no version comparison of its own. A viewer opened on another origin receives a read-only credential from the server (`POST /api/topology/credential`, since v0.121.0); a server without that route gives it nothing and the viewer says its token is missing | `test_topology_viewer_credential.py`, `topology-launcher-url.test.ts` |
+| A browser holding an old page after an upgrade | The server answers every HTML page with `Cache-Control: no-cache` (since v0.121.0), so the browser asks again before using it; the hashed files under `/_astro/` and `/topology/assets/` are left to the browser, and a new build names them differently | `test_static_html_is_revalidated.py` |
 
 **Not supported and not tested:** the dashboard served from one release against a server of another
 (a standalone UI with a remote backend), and any N/N-1 promise between releases. A written policy for

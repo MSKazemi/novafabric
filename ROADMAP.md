@@ -22,12 +22,6 @@ the cause of a red `unit` job, was **accepted 2026-08-06** and implemented in
 migration `v004` / ADR-0226; issue #23 is closed and its tests pass. This row had
 been stale for a month — re-derived 2026-09-04.)*
 
-### In progress — not yet released
-
-| | Where |
-|---|---|
-| **Offline evidence from Run:ai exports** (`experimental`): `nova evidence runai import` / `verify`. Synthetic data only; no connector and no capsule binding | [RFC-0005](docs/rfcs/RFC-0005-runai-offline-evidence-cli.md) |
-
 ### Landed — v0.102.0, first batch (2026-09-24)
 
 Ten accepted-but-unbuilt ADR slices, all **experimental**, none changing `schemas/run-capsule.*`
@@ -88,6 +82,13 @@ Ten more accepted-ADR slices, all **experimental**, none changing `schemas/run-c
 | 0305 | Wire records under an SDK call are `transport` (marked, linked to the SDK record, kept as evidence); every model-call count and iteration reads logical calls only, with a reader-side fallback for capsules captured before the marker | `extensions["io.novafabric.record_role"]`, `io.novafabric.logical_call_id`, `novafabric.capture.record_roles`, `/api/runs/{id}` `transport_model_calls` | **works today** (v0.105.0). Manifests sealed before ADR-0305 keep their doubled `model_call_count`; adapter-plus-SDK duplicates (a different shape) not addressed; model-error replay builds on the marker |
 | 0306 slice 1 | Python functions declared with `record.tool` are captured as `transport: python` tool records and served by mocked replay before the body runs, one-to-one, fail-closed (`tool_result_not_servable`), `--permissive` gated by the safety ladder; per-surface tool counters; indexed tool matcher | `novafabric.capture.record.tool`, `replay_contract.tool_calls_by_surface` / `tool_calls_refused`, `docs/architecture/replay-modes.md#support-matrix` | **experimental** (v0.105.0). Payloads kept only at `forensic`/`air_gapped`; non-JSON results not servable; nested boundaries not servable in v0.105.0 (served since slice 4, v0.106.0); ~~slice 2~~ shipped (row below), slice 3 (framework seams) planned, ~~slice 4~~ landed in v0.106.0 (row below) |
 | 0306 slice 2 | `replay.yaml` `tool_overrides` enforced inside the mocked replay on MCP and `record.tool` (one decision shared with `--dry-run`, pinned dry-run == replay over every override × surface × flag); a capsule's restriction holds even under `--permissive`, its permission needs the operator's ladder flag; a strict replay refuses to start when an `allow: false` cannot be enforced (`ToolOverrideUnenforceable`, exit 3); `--permissive` runs an unmatched MCP call live only with `--allow-unknown-mutation` (behaviour change) | `nova replay` (`--permissive`, `--allow-*`, `--dry-run`), `replay_contract.tool_overrides`, divergence `override_unenforceable` | **experimental** (v0.105.0). Overrides are not enforced in `--mode intervention` (no tool dispatcher); a capsule-supplied class is never used to permit; slice 3 (framework seams) planned; ~~nested coverage, echo check, redact-then-hash for MCP~~ landed in v0.106.0 as slice 4 (row below) |
+
+### Landed — v0.121.0 (2026-12-23)
+
+A security and correctness release with behaviour changes (experimental unless marked), including offline evidence
+from Run:ai exports (`nova evidence runai import` / `verify`; synthetic data only, no connector and no capsule binding,
+[RFC-0005](docs/rfcs/RFC-0005-runai-offline-evidence-cli.md)). Full list: CHANGELOG `[0.121.0]` and
+[docs/releases/v0.121.0.md](docs/releases/v0.121.0.md).
 
 ### Landed — v0.120.0 (2026-12-22)
 
