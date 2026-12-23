@@ -176,6 +176,16 @@ def _unfit_for_a_verdict(meta: dict[str, Any]) -> str | None:
             "the re-executed process was not observed in full by the replay dispatcher, "
             "so live model calls cannot be ruled out"
         )
+    if meta.get("network_connection_observed"):
+        return (
+            "the re-execution opened a live network connection (a tool or other code, not "
+            "a served model call), so its outcome is not an effect of the substitution alone"
+        )
+    if meta.get("child_process_unobserved"):
+        return (
+            "the re-execution started a child process whose network activity was not "
+            "observed, so a live connection cannot be ruled out"
+        )
     return None
 
 
@@ -265,8 +275,9 @@ def _verify_step(
             counterfactual=counterfactual,
             intervened=intervened,
         )
-    # CONFIRMED and REFUTED both say what the workload did with replayed answers:
-    # neither holds when a model call was refused, sent live or not observed.
+    # CONFIRMED and REFUTED both say what the workload did with replayed answers: neither
+    # holds when a model call was refused or sent live, something else may have reached a
+    # live service, or the process was not observed.
     unfit = _unfit_for_a_verdict(result.intervention or {})
     if unfit is not None:
         return _inconclusive(

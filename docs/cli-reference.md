@@ -1732,8 +1732,9 @@ Besides the served model surfaces, this covers a `POST` that replay does not ser
 `httpx`/`httpx2`, `aiohttp`, or `urllib3` (which carries `requests`), when:
 
 - its path ends in `/chat/completions`, `/completions`, `/responses`, `/embeddings`, `/messages`,
-  `:generateContent` or `:streamGenerateContent`, on **any** host, loopback and through
-  `HTTP_PROXY` included; or
+  `:generateContent`, `:streamGenerateContent`, `/api/chat`, `/api/generate` or `/v2/chat`, or is
+  a Bedrock runtime `/model/<modelId>/converse` or `invoke` route (streamed ones included), on
+  **any** host, loopback and through `HTTP_PROXY` included; or
 - it goes to a `host:port` the capsule recorded a model call to, or to a host the URL registry
   classifies as a provider the capsule recorded calls for, on any path except metadata and
   control-plane requests (Ollama `/api/tags`, `/api/show`, `/api/version`, `/api/ps`; the Bedrock
@@ -1744,13 +1745,13 @@ hide it. A client's own transport is judged twice over: the request handed to it
 really sends underneath (an in-process app, a rewritten URL).
 
 The path alone decides the first rule, so a `POST` to such a path that runs no model (an
-application's own `/messages` endpoint, or a call into an `httpx.MockTransport` or a
-`TestClient`) is refused too; `--permissive` sends it.
+application's own `/messages`, `/api/chat`, `/api/generate` or `/v2/chat` endpoint, or a call
+into an `httpx.MockTransport` or a `TestClient`) is refused too; `--permissive` sends it.
 
 **What is not detected** — these still leave the process:
 
 - a `POST` to any other path on a host the capsule recorded no call to (for example Ollama
-  `/api/chat`, a Bedrock `invoke`, Cohere `/v2/chat`);
+  `/api/embed`, a Bedrock `/async-invoke`, Cohere `/v1/chat`);
 - `GET` requests and WebSockets;
 - clients other than those above: `urllib.request`, `http.client`, `urllib3`'s
   `HTTPConnection.request` without a pool, `pycurl`, `grpcio` and other native transports;
@@ -2214,7 +2215,7 @@ id exits 1. Text output prints run ids, step names and other capsule values lite
 **Hypothesis verification — `--intervene` (experimental, ADR-0101).** For the **top
 hypothesis only**, `nova diagnose` auto-synthesizes an `InterventionSpec` (ADR-0086),
 replays the capsule counterfactually under mocked semantics (recorded model responses are
-served; a call replay does not intercept still runs live), and appends a
+served; a model request with no recorded answer is refused; tools run live), and appends a
 verification block — hypothesis, intervention applied, original vs counterfactual
 outcome, and an **evidence-based verdict, never guessed**:
 
@@ -2227,7 +2228,11 @@ nova diagnose run-xyz --capsule-dir ./capsules --intervene --output json
 - `REFUTED` — the re-execution still failed after the intervention.
 - `INCONCLUSIVE` — the flip is not measurable; the reason is always recorded (no
   hypothesis, the original run did not fail, the hypothesis class is not auto-mappable,
-  the capsule has no re-executable command, or the replay aborted).
+  the capsule has no re-executable command, or the replay aborted). Also when the re-run
+  cannot carry a verdict: a model call was refused or sent live, the process was not observed,
+  a live network connection was opened (loopback included), or a child process went
+  unobserved. Connections native code opens itself, Unix sockets and DNS lookups are
+  [not detected](architecture/replay-modes.md#the-mocked-replay-contract-adr-0300-adr-0304).
 
 The auto-mappable subset in this slice is **model-call hypotheses only**: the corrective
 edit clears the error signal at the implicated model call via a `mutate_payload`

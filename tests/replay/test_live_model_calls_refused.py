@@ -19,7 +19,7 @@ from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import pytest
 import yaml
@@ -42,6 +42,14 @@ PATHS = [
     "/v1/messages",
     "/v1beta/models/m:generateContent",
     "/v1beta/models/m:streamGenerateContent?alt=sse",
+    "/api/chat",  # Ollama
+    "/api/generate",
+    "/v2/chat",  # Cohere
+    "/model/m/converse",  # AWS Bedrock runtime
+    "/model/m/converse-stream",
+    "/model/m/invoke",
+    "/model/m/invoke-with-response-stream",
+    "/model/m/invoke-with-bidirectional-stream",
 ]
 
 #: ``openai-embeddings`` is an SDK surface replay does not patch: it reaches the transport.
@@ -213,7 +221,8 @@ def work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for var in (
         "FORCE_COLOR", "COLORTERM", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
         "http_proxy", "https_proxy", "all_proxy", "NOVAFABRIC_URL_REGISTRY",
-        "NOVAFABRIC_REPLAY_LIVE_MODEL_CALLS",
+        "NOVAFABRIC_REPLAY_LIVE_MODEL_CALLS", "OLLAMA_HOST", "OLLAMA_BASE_URL",
+        "AWS_ENDPOINT_URL_BEDROCK_RUNTIME", "AWS_ENDPOINT_URL_BEDROCK",
     ):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
@@ -421,6 +430,10 @@ def test_diagnose_does_not_confirm_over_a_refused_model_call(
         ({"model_calls_live": 0, "model_calls_refused": 0, "replay_observed": False},
          "INCONCLUSIVE", "observed"),
         ({}, "INCONCLUSIVE", "observed"),
+        ({"model_calls_live": 0, "model_calls_refused": 0, "replay_observed": True,
+          "network_connection_observed": True}, "INCONCLUSIVE", "network connection"),
+        ({"model_calls_live": 0, "model_calls_refused": 0, "replay_observed": True,
+          "child_process_unobserved": True}, "INCONCLUSIVE", "child process"),
         ({"model_calls_live": 0, "model_calls_refused": 0, "replay_observed": True},
          "CONFIRMED", "flipped"),
     ],
@@ -451,6 +464,76 @@ def test_diagnose_confirms_only_an_observed_replay_with_no_live_call(
     assert word in verdict.reason
 
 
+#: A tool, not a model call: a ``GET`` is never refused, so it really connects.
+_TOOL_CONNECTS = """
+import urllib.request
+urllib.request.urlopen({url!r}, timeout=30).read()
+"""
+
+#: A tool that runs another program, whose connections replay cannot see.
+_TOOL_STARTS_A_PROGRAM = """
+import subprocess
+subprocess.run(["sh", "-c", ":"], check=True)
+"""
+
+
+@pytest.mark.parametrize(
+    ("script", "flag", "word", "gets"),
+    [
+        (_TOOL_CONNECTS, "network_connection_observed", "network connection", 1),
+        (_TOOL_STARTS_A_PROGRAM, "child_process_unobserved", "child process", 0),
+    ],
+    ids=["connection", "unobserved-child"],
+)
+def test_diagnose_does_not_confirm_when_a_tool_may_have_reached_a_live_service(
+    work: Path, unknown: Server, script: str, flag: str, word: str, gets: int
+) -> None:
+    from novafabric.diagnose import Verdict, attribute_failure, verify_hypothesis
+
+    capsule = _failed_capsule(work, script.replace("{url!r}", repr(f"{unknown.url}/state")))
+    verdict = verify_hypothesis(
+        capsule, attribute_failure(capsule), replays_base_dir=work / "replays"
+    )
+
+    assert len(unknown.gets) == gets  # the tool did run, live
+    assert verdict.counterfactual_outcome is not None
+    assert verdict.counterfactual_outcome["exit_code"] == 0, verdict.reason
+    assert verdict.verdict is Verdict.INCONCLUSIVE, verdict.reason
+    assert word in verdict.reason
+    (replay_dir,) = list((work / "replays").iterdir())
+    doc = yaml.safe_load((replay_dir / "replay_result.yaml").read_text())
+    assert doc["intervention"][flag] is True
+
+
+@pytest.mark.parametrize(
+    ("events", "connected", "unobserved", "observed"),
+    [
+        ([], False, False, True),
+        ([{"event": "network_live", "host": "192.0.2.1", "port": 443, "pid": 1}],
+         True, False, True),
+        ([{"event": "child_process", "argv0": "sh", "pid": 1}], False, True, True),
+        (None, False, False, False),  # the network observer never installed
+    ],
+    ids=["quiet", "connection", "child", "no-network-observer"],
+)
+def test_the_intervention_records_what_its_re_run_reached(
+    events: list[dict[str, Any]] | None, connected: bool, unobserved: bool, observed: bool
+) -> None:
+    from novafabric.replay._engine import _account_live_calls
+
+    started = [{"event": "observer_started", "role": "root", "pid": 1},
+               {"event": "installed", "pid": 1},
+               {"event": "process_observer_installed", "pid": 1}]
+    if events is not None:
+        started.append({"event": "network_observer_installed", "pid": 1})
+    meta: dict[str, Any] = {}
+
+    assert _account_live_calls(meta, started + (events or [])) is None
+    assert meta["network_connection_observed"] is connected
+    assert meta["child_process_unobserved"] is unobserved
+    assert meta["replay_observed"] is observed
+
+
 # ── the path rule ────────────────────────────────────────────────────────────
 
 
@@ -471,7 +554,50 @@ def test_diagnose_confirms_only_an_observed_replay_with_no_live_call(
         ("https://h/v1/files", None),
         ("https://h/redirect?to=/v1/messages", None),
         ("", None),
+        ("http://h:11434/api/chat", "/api/chat"),
+        ("http://h/ollama/API/%67enerate/", "/api/generate"),
+        ("http://h/api/x/..%2Fchat", "/api/chat"),
+        ("https://api.cohere.com/v2/chat", "/v2/chat"),
+        ("https://h/model/m/converse", "/model/{modelId}/converse"),
+        ("https://h/model/m/converse-stream", "/model/{modelId}/converse-stream"),
+        ("http://gateway/bedrock/model/m/invoke", "/model/{modelId}/invoke"),
+        (  # an ARN model id, percent-encoded as botocore sends it
+            "https://h/model/arn%3Aaws%3Abedrock%3Aus-east-1%3A1%3Ainference-profile"
+            "%2Fus.anthropic.claude-v1%3A0/invoke-with-response-stream",
+            "/model/{modelId}/invoke-with-response-stream",
+        ),
+        # an action name alone is not a model call
+        ("https://h/invoke", None),
+        ("https://h/api/v1/functions/f/invoke", None),
+        ("https://h/converse", None),
+        ("https://h/model/invoke", None),
+        ("https://h/model/a/b/invoke", None),
+        ("https://h/models/m/invoke", None),
+        ("https://h/model/m/invoke/status", None),
+        ("https://h/model/m/count-tokens", None),
+        ("https://h/api/chats", None),
+        ("https://h/api/chat.postMessage", None),
+        ("https://h/v1/chat", None),
+        ("https://h/generate", None),
     ],
 )
 def test_model_api_path(url: str, path: str | None) -> None:
     assert model_api_path(url) == path
+
+
+@pytest.mark.parametrize("model_id", [
+    "amazon.titan-text-express-v1",
+    "anthropic.claude-3-haiku-20240307-v1:0",
+    "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-v1:0",
+])
+def test_the_path_rule_knows_every_bedrock_operation_that_generates(model_id: str) -> None:
+    """The paths are read from botocore's own service model, not written from memory."""
+    session = pytest.importorskip("botocore.session")
+    service = session.get_session().get_service_model("bedrock-runtime")
+    names = [n for n in service.operation_names if n.startswith(("Converse", "InvokeModel"))]
+    assert {"Converse", "ConverseStream", "InvokeModel",
+            "InvokeModelWithResponseStream"} <= set(names)
+    for name in names:
+        uri = service.operation_model(name).http["requestUri"]
+        url = "https://h" + uri.replace("{modelId}", quote(model_id, safe=""))
+        assert model_api_path(url) == uri, name

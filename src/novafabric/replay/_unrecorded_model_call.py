@@ -12,7 +12,8 @@ The rule, at the ``httpx`` / ``httpx2`` transport seams, the ``aiohttp``
 (which is how ``requests`` sends). It applies to a ``POST`` that no seam served and
 that was not already counted above the seam (``handled_upstream``), when either
 
-* its path ends in a model-API path (:data:`MODEL_API_PATHS`), whatever the host --
+* its path ends in a model-API path (:data:`MODEL_API_PATHS`, or a Bedrock runtime
+  ``/model/<modelId>/converse`` or ``invoke`` route), whatever the host --
   so a request sent through a proxy on this machine is judged by the URL it asks for,
   not by the address it connects to; or
 * it goes to a ``host:port`` the capsule recorded a model call to (its ``endpoint``), or
@@ -32,9 +33,8 @@ query does not count, see :func:`registry_model_system`.
 Limits -- none of these is seen, so such a request is still sent:
 
 * another path on a host the capsule recorded no call to and the rule above does not
-  name (Ollama ``/api/chat`` / ``/api/generate`` / ``/api/embed``, Bedrock ``invoke`` /
-  ``converse``, Cohere ``/v2/chat``, a rerank or image endpoint), and any ``GET`` or
-  websocket;
+  name (Ollama ``/api/embed``, Bedrock ``/async-invoke``, Cohere ``/v1/chat`` and
+  ``/v2/embed``, a rerank or image endpoint), and any ``GET`` or websocket;
 * a client other than ``httpx`` / ``httpx2``, ``aiohttp``, ``requests`` and ``urllib3``
   (``urllib.request``, ``http.client``, ``urllib3``'s ``HTTPConnection.request`` without a
   pool, ``pycurl``, ``grpcio``), a program that is not Python, and a child process that
@@ -50,6 +50,7 @@ Limits -- none of these is seen, so such a request is still sent:
 from __future__ import annotations
 
 import posixpath
+import re
 from collections.abc import Iterable
 from typing import Any
 from urllib.parse import unquote, urlsplit
@@ -82,6 +83,17 @@ MODEL_API_SURFACE = "HTTP request to a model-API path"
 MODEL_API_PATHS = (
     "/chat/completions", "/completions", "/responses", "/embeddings", "/messages",
     ":generateContent", ":streamGenerateContent",
+    "/api/chat", "/api/generate",  # Ollama
+    "/v2/chat",  # Cohere
+)
+
+#: AWS Bedrock runtime ``Converse`` / ``InvokeModel``, streamed too. An action alone is
+#: far too common (``/invoke``), so it counts only after ``/model/<modelId>``. A model id
+#: is one segment, except an ARN, whose ``/`` arrives percent-encoded and is decoded here.
+_BEDROCK_PATH = re.compile(
+    r"/model/(?:[^/]+|arn:.+)/"
+    r"(converse|converse-stream|invoke|invoke-with-response-stream"
+    r"|invoke-with-bidirectional-stream)$"
 )
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
@@ -100,10 +112,10 @@ def _canonical_host(host: str) -> str:
 
 
 def model_api_path(url: Any) -> str | None:
-    """The :data:`MODEL_API_PATHS` entry the path of *url* ends in, or ``None``. Case,
-    percent-encoding, dot segments, a trailing slash and a URL ``urlsplit`` refuses do
-    not hide one.
-    Only the matched entry is returned: a path can hold a token."""
+    """The :data:`MODEL_API_PATHS` entry the path of *url* ends in, or the Bedrock runtime
+    route it ends in, or ``None``. Case, percent-encoding, dot segments, a trailing slash
+    and a URL ``urlsplit`` refuses do not hide one.
+    Only the route is returned, never the request's own text: a path can hold a token."""
     if not isinstance(url, str):
         return None
     try:
@@ -115,7 +127,8 @@ def model_api_path(url: Any) -> str | None:
     for known in MODEL_API_PATHS:
         if path.endswith(known.lower()):
             return known
-    return None
+    bedrock = _BEDROCK_PATH.search(path)
+    return f"/model/{{modelId}}/{bedrock.group(1)}" if bedrock else None
 
 
 def _host_port(url: Any) -> tuple[str, str, int | None] | None:

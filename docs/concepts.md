@@ -858,7 +858,8 @@ semantics and writes a diffable capsule hard-marked
 responses are served on the supported surfaces. A model call with no recorded answer is
 refused and the intervention fails (`--permissive` sends it); the
 [documented gaps](architecture/replay-modes.md#the-mocked-replay-contract-adr-0300-adr-0304)
-still run live, and the result records no network count.
+still run live. The result records no network count, only whether a live connection or an
+unobserved child process was seen; either makes `nova diagnose` inconclusive.
 Only a substituted
 **model** response reaches the re-executed workload: intervention installs no
 tool dispatcher, so tools run live and a substituted **tool** result changes the

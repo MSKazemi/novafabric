@@ -179,11 +179,15 @@ MAX_LISTED_MODEL_CALL_MESSAGES = 20
 def _account_live_calls(
     meta: dict[str, Any], events: list[dict[str, Any]]
 ) -> dict[str, Any] | None:
-    """Record on an intervention what its re-run did about model calls, and return the
-    error of the first thing it refused. ``replay_observed`` is true only for a complete
-    event log with the dispatcher installed and every imported library hooked:
-    otherwise a zero count says nothing. Under its ``warn`` policy only a refusal is
-    reported with policy ``fail``."""
+    """Record on an intervention what its re-run did about model calls and the network,
+    and return the error of the first thing it refused. ``replay_observed`` is true only
+    for a complete event log with the launched process's observers installed and every
+    imported library hooked: otherwise a zero count says nothing. Under its ``warn``
+    policy only a refusal is reported with policy ``fail``.
+
+    The network facts are the ones a mocked replay reports (``summarize``), as yes/no:
+    a served model call opens no connection, so one that was seen came from a tool or
+    other code."""
     refused = [
         e for e in events if e.get("event") == "divergence" and e.get("policy") == "fail"
     ]
@@ -192,8 +196,13 @@ def _account_live_calls(
     meta["model_calls_refused"] = sum(
         e.get("kind") != ReplayUnhookedLibraryError.kind for e in refused
     )
+    network = summarize([], [], events, divergence_policy="warn", substitute_tools=False)
+    meta["network_connection_observed"] = network.network_connections_live > 0
+    meta["child_process_unobserved"] = (
+        network.child_processes_unobserved > 0 or network.child_processes_capped
+    )
     meta["replay_observed"] = (
-        any(e.get("event") == "installed" for e in events)
+        network.root_reported
         and incomplete_divergence(events) is None
         and not unhooked
     )
