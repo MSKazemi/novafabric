@@ -203,9 +203,9 @@ def test_unquoted_yaml_timestamps_are_events(capsule_dir: Path, client: TestClie
     )
 
     run_ts = [e["ts"] for e in body["events"] if e["kind"] == "run"]
-    assert run_ts == ["2026-07-24T10:00:00+00:00", "2026-07-24T12:00:05+02:00"]
+    assert run_ts == ["2026-07-24T10:00:00Z", "2026-07-24 12:00:05+02:00"]
     # Ordered by instant: the +02:00 finish comes after every call.
-    assert body["events"][-1]["ts"] == "2026-07-24T12:00:05+02:00"
+    assert body["events"][-1]["ts"] == "2026-07-24 12:00:05+02:00"
     assert not any(g.startswith("run:") for g in body["gaps"])
 
 
