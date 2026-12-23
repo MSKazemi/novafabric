@@ -168,8 +168,10 @@ What is done for you:
   Web Tokens, the body of a PEM or PGP private-key block, signature and token parameters in
   a URL query (`X-Amz-Signature`, `sig`, `token`, `ticket`, …), and the password in
   `curl -u user:password`. Google API keys, GitLab tokens and Stripe live keys are replaced too
-  (ruleset `v8`, which also replaces a quoted value under a secret-like key up to its closing
-  quote, not only up to its first space).
+  (from ruleset `v8`, which also replaces a quoted value under a secret-like key up to its closing
+  quote, not only up to its first space). Ruleset `v9` (works today) adds `pwd` and `pepper`
+  keys, the value after a secret command-line flag (`--token <x>`) and the secret part of a
+  Slack or Discord webhook URL.
 - Only regular `*.log` files are read. A symbolic link in the log directory is skipped, so
   it cannot pull a file from elsewhere into the archive.
 - A recent log that could not be read, or did not fit in the 5 MiB log limit, is named in
