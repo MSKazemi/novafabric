@@ -30,6 +30,7 @@ from pydantic import BaseModel
 
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.event_recorder import get_current_recorder, get_current_writer
+from novafabric.capture.hooks._fail_open import exception_text
 from novafabric.capture.hooks._lifecycle import TOOL_CALLS, tracked
 
 if TYPE_CHECKING:
@@ -382,7 +383,7 @@ class MCPHook:
         record["status"] = "error"
         record["error"] = {
             "type": type(exc).__name__,
-            "message": str(exc) or (
+            "message": exception_text(exc) or (
                 "" if isinstance(exc, Exception)
                 else "the call was interrupted before a response arrived"
             ),

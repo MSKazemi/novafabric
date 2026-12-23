@@ -31,6 +31,7 @@ import json
 from typing import Any
 from urllib.parse import urlparse
 
+from novafabric.capture.hooks._fail_open import exception_text
 from novafabric.capture.hooks._finish_reason import attach_provider_finish_reasons
 from novafabric.capture.hooks._sdk_streams import (
     API_SURFACE_EXT,
@@ -403,5 +404,5 @@ def apply_response(
     elif error is not None:
         record["status"] = "error"
         record["error"] = {
-            "type": type(error).__name__, "message": str(error), "traceback_ref": None,
+            "type": type(error).__name__, "message": exception_text(error), "traceback_ref": None,
         }

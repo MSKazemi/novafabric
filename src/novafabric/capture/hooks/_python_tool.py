@@ -29,6 +29,7 @@ from novafabric.capture._ulid import new_ulid
 from novafabric.capture.event_recorder import get_current_writer
 from novafabric.capture.hooks._fail_open import (
     TOOL_CALLS_STREAM,
+    exception_text,
     fail_open,
     note_capture_failure,
 )
@@ -48,14 +49,6 @@ PAYLOADS_OFF_REASON = (
 
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-
-
-def _message(error: BaseException) -> str:
-    """``str(error)`` is user code: if it raises, the record is kept without it."""
-    try:
-        return str(error)
-    except Exception:  # noqa: BLE001 -- the call is recorded either way
-        return f"(unprintable {type(error).__name__})"
 
 
 class _Pending:
@@ -227,7 +220,10 @@ class PythonToolHook:
             record["status"] = "error"
             record["error"] = {
                 "type": type(error).__name__,
-                "message": _message(error) if payloads else "(not recorded at this capture level)",
+                "message": (
+                    exception_text(error) if payloads
+                    else "(not recorded at this capture level)"
+                ),
                 "traceback_ref": None,
             }
             if type(error).__module__ == "builtins":

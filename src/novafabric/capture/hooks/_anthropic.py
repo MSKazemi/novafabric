@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.event_recorder import get_current_writer
-from novafabric.capture.hooks._fail_open import MODEL_CALLS_STREAM, fail_open
+from novafabric.capture.hooks._fail_open import MODEL_CALLS_STREAM, exception_text, fail_open
 from novafabric.capture.hooks._finish_reason import (
     attach_provider_finish_reasons,
     canonical_finish_reason,
@@ -441,7 +441,7 @@ class AnthropicHook:
         )
         record.update(extract_request_attributes(kwargs, gen_ai_system="anthropic"))
         record["error"] = {
-            "type": type(exc).__name__, "message": str(exc), "traceback_ref": None,
+            "type": type(exc).__name__, "message": exception_text(exc), "traceback_ref": None,
         }
         extensions = record.setdefault("extensions", {})
         extensions[API_SURFACE_EXT] = (

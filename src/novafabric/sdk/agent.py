@@ -20,7 +20,7 @@ from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
 from novafabric._lines import split_lines
 from novafabric._paths import abbreviate_home
 from novafabric.capture.event_recorder import entered_scope
-from novafabric.capture.hooks._fail_open import note_capture_failure
+from novafabric.capture.hooks._fail_open import exception_text, note_capture_failure
 from novafabric.capture.hooks._lifecycle import finaliser_safe, guarded
 from novafabric.capture.process_invocation import attach_facet, begin_adapter_run
 from novafabric.capture.record import _error_message
@@ -290,7 +290,7 @@ def _mark_failed(span: trace.Span, exc: Exception) -> None:
     with contextlib.suppress(Exception):
         span.record_exception(exc)
     with contextlib.suppress(Exception):
-        span.set_status(trace.StatusCode.ERROR, f"{type(exc).__name__}: {_message(exc)}")
+        span.set_status(trace.StatusCode.ERROR, f"{type(exc).__name__}: {exception_text(exc)}")
 
 
 @dataclass(frozen=True)
@@ -301,14 +301,6 @@ class _Tags:
     variant: Mapping[str, Any] | None
     session_id: str | None
     session_sequence: int | None
-
-
-def _message(exc: BaseException) -> str:
-    """``str(exc)``, which is user code and may itself raise. Never raises."""
-    try:
-        return str(exc)
-    except Exception:  # noqa: BLE001 -- the workload's own error must propagate
-        return f"(unprintable {type(exc).__name__})"
 
 
 def _outcome(exc: BaseException | None) -> tuple[int, dict[str, Any] | None]:
@@ -331,7 +323,8 @@ def _outcome(exc: BaseException | None) -> tuple[int, dict[str, Any] | None]:
         exit_code = 130
     else:
         exit_code = 1
-    return exit_code, {"type": type(exc).__name__, "message": _message(exc), "traceback_ref": None}
+    message = exception_text(exc)
+    return exit_code, {"type": type(exc).__name__, "message": message, "traceback_ref": None}
 
 
 @dataclass

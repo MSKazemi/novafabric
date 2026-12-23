@@ -56,6 +56,7 @@ from novafabric.capture._ulid import new_ulid
 from novafabric.capture.event_recorder import _is_ai_api, get_current_recorder, get_current_writer
 from novafabric.capture.hooks._fail_open import (
     MODEL_CALLS_STREAM,
+    exception_text,
     fail_open,
     note_capture_failure,
 )
@@ -338,7 +339,7 @@ class HttpxHook:
                            not_recorded=why)
             record["error"] = {
                 "type": type(error).__name__ if error is not None else "HTTPStatusError",
-                "message": str(error) if error is not None else f"HTTP {status_code}",
+                "message": exception_text(error) if error is not None else f"HTTP {status_code}",
                 "traceback_ref": None,
             }
             return
