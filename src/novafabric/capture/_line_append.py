@@ -231,6 +231,25 @@ def append_line(
             _unlock(fd)
 
 
+def append_to_log(path: str | os.PathLike[str], data: bytes) -> None:
+    """Append whole lines to a log an operator named, never glued onto a torn line.
+
+    A pipe or device (``/dev/stderr``) cannot be read back and is written as is,
+    as is a file that may be written but not read.
+    """
+    if os.path.exists(path) and not os.path.isfile(path):
+        with open(path, "ab") as stream:
+            stream.write(data)
+        return
+    f: BinaryIO
+    try:
+        f = open(path, "a+b")
+    except PermissionError:
+        f = open(path, "ab")  # write-only: append_line then cannot check the tail
+    with f:
+        append_line(f, data, name=os.path.basename(path))
+
+
 def _needs_newline(
     fd: int, *, strict: bool, label: str, path: str | os.PathLike[str] | None
 ) -> bool:
