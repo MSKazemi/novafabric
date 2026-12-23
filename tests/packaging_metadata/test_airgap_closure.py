@@ -2496,3 +2496,54 @@ def test_the_guide_imports_the_image_and_the_chart_into_a_private_registry() -> 
     assert "docker push <your-registry>/novafabric:<version>" in guide
     chart = "./nova-airgap/charts/novafabric-<version>.tgz"
     assert f"helm push {chart} oci://<your-registry>/charts" in guide
+
+
+# ── --require-complete: a signed bundle that lacks a part of the install ─────
+
+_COMPLETE = (
+    "wheels/novafabric-1.0.0-py3-none-any.whl",
+    "requirements.txt",
+    "bundle-info.json",
+    "SHA256SUMS",
+    "images/novafabric-1.0.0-linux-amd64.tar",
+    "charts/novafabric-1.0.0.tgz",
+    "site/docs/index.html",
+)
+
+
+def _signed_members(tmp_path: Path, names: tuple[str, ...]) -> tuple[Path, Path]:
+    priv, pub = generate_keypair(tmp_path / "keys")
+    files: dict[str, Path] = {}
+    for i, name in enumerate(n for n in names if n != "SHA256SUMS"):
+        files[name] = tmp_path / f"m{i}"
+        files[name].write_bytes(name.encode())
+    if "SHA256SUMS" in names:
+        sums = tmp_path / "sums"
+        sums.write_text(builder.render_sha256sums(files), encoding="utf-8")
+        files["SHA256SUMS"] = sums
+    bundle = build_bundle(tmp_path / "b.tar", files, signing_key=priv, nova_version="1.0.0")
+    return bundle, pub
+
+
+def test_require_complete_accepts_a_bundle_with_every_part(tmp_path: Path) -> None:
+    bundle, pub = _signed_members(tmp_path, _COMPLETE)
+    done = _run_verifier(
+        "--bundle", str(bundle), "--public-key", str(pub), "--require-complete"
+    )
+    assert done.returncode == 0, done.stderr
+
+
+@pytest.mark.parametrize("absent", _COMPLETE)
+def test_require_complete_refuses_a_signed_bundle_lacking_a_part(
+    tmp_path: Path, absent: str
+) -> None:
+    bundle, pub = _signed_members(tmp_path, tuple(n for n in _COMPLETE if n != absent))
+    out = tmp_path / "out"
+    report = verifier.verify_bundle(
+        bundle, public_key_pem=pub.read_bytes(), extract_to=out, require_complete=True
+    )
+    assert len(report.errors) == 1, report.errors
+    assert report.errors[0].startswith("incomplete bundle: no ")
+    assert not out.exists()
+    # Without the flag the same bundle still verifies: partial bundles are legitimate.
+    assert verifier.verify_bundle(bundle, public_key_pem=pub.read_bytes()).ok

@@ -1,0 +1,14 @@
+{
+  "label": "SIMULATED",
+  "fixture_version": "1",
+  "namespaces": {
+    "demo-shop": [
+      {
+        "name": "checkout-7c9d",
+        "phase": "Pending",
+        "reason": "ImagePullBackOff: invented tag does-not-exist"
+      },
+      {"name": "catalog-5f2a", "phase": "Running", "reason": "Ready"}
+    ]
+  }
+}

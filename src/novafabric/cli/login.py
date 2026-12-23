@@ -117,19 +117,20 @@ def get_token(server_url: str) -> str | None:
         return None
 
     # Check expiry
-    if expiry_str:
-        try:
-            expiry = datetime.fromisoformat(expiry_str)
-            if expiry <= datetime.now(timezone.utc):
-                # Token expired — try refresh
-                refreshed = _try_refresh(server_url, entry)
-                if refreshed:
-                    return refreshed
-                return None
-        except ValueError:
-            pass
+    if expiry_str and _expired(expiry_str):
+        # Token expired — try refresh
+        return _try_refresh(server_url, entry) or None
 
     return access_token
+
+
+def _expired(expiry_str: str) -> bool:
+    """Whether a stored expiry is over. Unreadable or without an offset counts as over."""
+    try:
+        expiry = datetime.fromisoformat(expiry_str)
+    except ValueError:
+        return True
+    return expiry.tzinfo is None or expiry <= datetime.now(timezone.utc)
 
 
 def _try_refresh(server_url: str, entry: dict[str, object]) -> str | None:

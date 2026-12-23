@@ -225,6 +225,30 @@ def test_tampered_bundles_fail_in_both(built: dict[str, Any], edit: Edit) -> Non
     assert _same(built, bundle, built["key"])["verdict"] == "failed"
 
 
+def _list_attestation_twice(members: dict[str, bytes]) -> None:
+    manifest = json.loads(members["manifest.json"])
+    manifest["attestations"].append(manifest["attestations"][0])
+    members["manifest.json"] = json.dumps(manifest).encode()
+    _refresh_manifest(members)
+
+
+def _pad_certificate(members: dict[str, bytes]) -> None:
+    members["signatures/run.cert"] = b"x" * (64 * 1024) + members["signatures/run.cert"]
+    _refresh_manifest(members)
+
+
+@pytest.mark.parametrize(
+    ("edit", "problem"),
+    [(_list_attestation_twice, "listed more than once"), (_pad_certificate, "larger than")],
+)
+def test_both_refuse_what_would_cost_the_verifier(
+    built: dict[str, Any], edit: Edit, problem: str
+) -> None:
+    result = _same(built, _rewrite(built, edit.__name__, edit), built["key"])
+    assert result["verdict"] == "failed"
+    assert any(problem in line for line in result["problems"]), result["problems"]
+
+
 def test_another_signers_key_fails_in_both(built: dict[str, Any]) -> None:
     result = _same(built, built["corrected"], built["other_key"])
     assert (result["verdict"], result["signerTrust"]) == ("failed", "untrusted")

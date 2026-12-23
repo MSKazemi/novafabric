@@ -139,6 +139,21 @@ class ConsistencyResult:
     root_version: int = ROOT_VERSION_V1
 
 
+def _removed_leaf_errors(largest_head: int | None, leaf_count: int) -> list[str]:
+    """An error when a stored tree head covers more leaves than the log holds.
+
+    The head at the remaining size still matches after trailing leaves are deleted,
+    so this is the only sign left in the log. It does not survive the heads being
+    deleted too: that needs a root recorded outside the log (``--old-root``).
+    """
+    if largest_head is None or largest_head <= leaf_count:
+        return []
+    return [
+        f"a stored tree head covers {largest_head} leaves but the log holds "
+        f"{leaf_count}: leaves were removed"
+    ]
+
+
 def root_version_of(record: Mapping[str, Any]) -> int:
     """Return the ``root_version`` a record declares — absent (or null) means v1.
 
@@ -1274,6 +1289,9 @@ class MerkleLog:
                 f"computed={computed_root[:16]}…"
             )
 
+        top = self._conn.execute("SELECT MAX(tree_size) FROM tree_heads").fetchone()[0]
+        errors.extend(_removed_leaf_errors(top, len(rows)))
+
         mixed = self._heads_of_other_versions(version)
         if mixed > 0:
             errors.append(
@@ -1695,13 +1713,23 @@ class PostgresMerkleLog:
         errors: list[str] = []
         version = self.root_version
 
+        # The largest head is read before the leaves are counted: a head is committed
+        # with its leaf, so an append running meanwhile cannot put it above the count.
+        with self._conn.cursor() as cur:
+            cur.execute("SELECT MAX(tree_size) FROM nova_seal_tree_heads")
+            top_row = cur.fetchone()
         with self._conn.cursor() as cur:
             cur.execute("SELECT COUNT(*) FROM nova_seal_leaves")
             leaf_count: int = int(cur.fetchone()[0])
+        errors.extend(_removed_leaf_errors(top_row[0] if top_row else None, leaf_count))
 
         if leaf_count == 0:
             return ConsistencyResult(
-                leaf_count=0, root_hash=_empty_hash(), consistent=True, root_version=version
+                leaf_count=0,
+                root_hash=_empty_hash(),
+                consistent=not errors,
+                errors=errors,
+                root_version=version,
             )
 
         # ------ Sampled spot-check (fast path always runs) ------

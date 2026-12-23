@@ -22,6 +22,7 @@ from typing import Any, Final
 from novafabric._paths import dashboard_audit_path
 from novafabric._safe_path import ensure_private_file
 from novafabric.audit._log import refuse_sealed_log
+from novafabric.capture._line_append import append_line
 
 AUDIT_ENV: Final[str] = "NOVAFABRIC_DASHBOARD_AUDIT_FILE"
 
@@ -211,8 +212,10 @@ def append(
     refuse_sealed_log(p)
     with _lock:
         ensure_private_file(p)  # owner-only before the first record is appended
-        with p.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(record, separators=(",", ":")) + "\n")
+        # Never glued onto a torn last line, nor interleaved with another process.
+        with p.open("a+b") as f:
+            line = json.dumps(record, separators=(",", ":")) + "\n"
+            append_line(f, line.encode("utf-8"), name=p.name)
     return record
 
 

@@ -12,6 +12,7 @@ import { clsx } from 'clsx';
 import { api, FILTER_DIMENSIONS, type FilterRunsResult, type FilterSuggestResult } from '../../../../lib/api';
 import { FIELD_BORDER_COLOR } from '../../../../lib/fieldClass';
 import CopyButton from '../../../ui/CopyButton';
+import SegmentedControl from '../../../ui/primitives/SegmentedControl';
 import UnusableCapsulesNotice from '../../../ui/UnusableCapsulesNotice';
 import { activeTerm, completeTerm, FILTER_SCOPES, SCOPE_LABEL, type FilterScope } from './viewState';
 
@@ -29,6 +30,7 @@ export interface FilterBarProps {
 }
 
 const MAX_VISIBLE_SUGGESTIONS = 8;
+const SCOPE_SEGMENTS = FILTER_SCOPES.map(s => ({ value: s, label: s, title: SCOPE_LABEL[s] }));
 
 export default function FilterBar({
   value,
@@ -164,27 +166,15 @@ export default function FilterBar({
       </div>
 
       <div className="flex items-center gap-1.5 flex-wrap text-[10px]">
-        <span className="text-[var(--color-text-faint)]" id={`${listId}-scope`}>Scope</span>
-        <div role="radiogroup" aria-labelledby={`${listId}-scope`} className="inline-flex rounded border border-[var(--color-border)] overflow-hidden">
-          {FILTER_SCOPES.map(s => (
-            <button
-              key={s}
-              type="button"
-              role="radio"
-              aria-checked={scope === s}
-              title={SCOPE_LABEL[s]}
-              onClick={() => onScopeChange(s)}
-              className={clsx(
-                'px-2 py-0.5 font-mono transition-colors',
-                scope === s
-                  ? 'bg-[var(--color-accent)] text-[var(--color-accent-fg)]'
-                  : 'text-[var(--color-text-muted)] hover:text-[var(--color-text)]',
-              )}
-            >
-              {s}
-            </button>
-          ))}
-        </div>
+        <span className="text-[var(--color-text-faint)]" aria-hidden="true">Scope</span>
+        <SegmentedControl<FilterScope>
+          radio
+          aria-label="Scope"
+          segments={SCOPE_SEGMENTS}
+          value={scope}
+          onChange={onScopeChange}
+          className="font-mono"
+        />
         {value && (
           <button
             type="button"

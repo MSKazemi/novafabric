@@ -162,3 +162,29 @@ class TestLogVerifyHelpStatesTheGuarantee:
     def test_help_does_not_revive_the_withdrawn_target(self):
         text = self._help()
         assert "200 ms" not in text and "200ms" not in text
+
+
+class TestLogVerifyTruncated:
+    def test_leaves_removed_below_a_stored_tree_head_are_detected(self, tmp_path):
+        """A stored head for more leaves than remain means leaves were removed."""
+        import sqlite3
+
+        for keep in (3, 0):
+            path = tmp_path / f"cut-{keep}.db"
+            log = MerkleLog(path)
+            for i in range(5):
+                log.append({"index": i})
+            assert log.verify_consistency().consistent is True
+            log.close()
+
+            raw = sqlite3.connect(str(path))
+            raw.execute("DROP TRIGGER IF EXISTS reject_leaf_delete")
+            raw.execute("DELETE FROM leaves WHERE leaf_index >= ?", (keep,))
+            raw.commit()
+            raw.close()
+
+            log = MerkleLog(path)
+            result = log.verify_consistency()
+            log.close()
+            assert result.consistent is False, keep
+            assert any("5 leaves" in e for e in result.errors)

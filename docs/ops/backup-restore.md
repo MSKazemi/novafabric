@@ -379,7 +379,9 @@ published.
   leaves no truncated set and never overwrites an earlier set at that path.
 - `nova backup verify <set.tar.gz>` — offline integrity check: every member's
   SHA-256 against the manifest plus the DSSE signature when present. Exit 1 on
-  any mismatch, and on an archive that cannot be read at all (truncated,
+  any mismatch, on a set that lists no members, on an archive entry the manifest
+  does not list (an added file, or a second entry under a listed name;
+  directory entries are ignored), and on an archive that cannot be read at all (truncated,
   corrupt, or a manifest that is not UTF-8 JSON). No live deployment, network, or private keys required. Member
   paths, the set id and the profile come from the set and are printed as typed,
   never as terminal markup (this applies to `nova restore` output too). The
@@ -476,6 +478,19 @@ coverage row names the directory. `nova restore` puts those capsules back by
 the same rule on the target: into `$NOVAFABRIC_CAPSULE_DIR` when set there,
 else `<target home>/capsules`. An existing capsule file is never overwritten
 without `--force`, which moves it aside under `.pre-restore-…/external/capsule-dir/`.
+
+**Image run without Compose (experimental):** the image does not set
+`NOVAFABRIC_CAPSULE_DIR`, and `docker exec` does not inherit what the entrypoint sets.
+For a dashboard-mode container, pass both variables:
+
+```bash
+docker exec <container> env NOVAFABRIC_HOME=/data/nova NOVAFABRIC_CAPSULE_DIR=/data/capsules \
+  nova backup create -o /data/nova/
+```
+
+If `<home>/../capsules` holds capsules that a set does not carry, `nova backup create`
+now adds a `capsules-beside-home: skipped` coverage row naming that directory. It does
+not include them by itself. The default `~/.novafabric` home is not checked.
 Before this fix a Docker deployment's set recorded `capsules: absent`.
 
 **Required capsule directories (works today, new in v0.110.0):** a set holds

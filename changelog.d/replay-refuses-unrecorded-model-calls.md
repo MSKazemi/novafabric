@@ -11,11 +11,15 @@ section: Changed
   `/chat/completions`, `/completions`, `/responses`, `/embeddings`, `/messages`,
   `:generateContent`, `:streamGenerateContent`, `/api/chat`, `/api/generate`, `/v2/chat`, or a
   Bedrock runtime `/model/<modelId>/converse` or `invoke` route (streamed ones included), on any
-  host (loopback and `HTTP_PROXY` included), or to a host of a recorded model call. **To send
-  such calls as before, add `--permissive`** (now also accepted with `--mode intervention`):
-  each one is printed and counted. A `POST` to one of those paths that runs no model, including
-  into a test transport, is refused too. A hooked library that could not be imported when replay
-  started is now refused when the workload imports it (`unhooked_library`).
+  host (loopback and `HTTP_PROXY` included), or to a host of a recorded model call. A bare
+  JSON-RPC 2.0 message on `/messages`, or to such a host on a path outside this list (an MCP SSE
+  handshake), is not a model request and is left alone. **To send such calls as before, add
+  `--permissive`** (now also accepted with `--mode intervention`): each one is printed and
+  counted. With `--hermetic` on the Landlock backend nothing can be sent, so it is reported as
+  blocked and counted in the new `replay_contract.model_calls_blocked`, not as live; the
+  bubblewrap backend keeps it counted live. A `POST` to one of those paths that runs no model,
+  including into a test transport, is refused too. A hooked library that could not be imported
+  when replay started is now refused when the workload imports it (`unhooked_library`).
 
   **`nova diagnose` confirms less.** It reports an intervention as inconclusive when a model call
   was refused or sent live, or when there were more model calls than were recorded (which used to

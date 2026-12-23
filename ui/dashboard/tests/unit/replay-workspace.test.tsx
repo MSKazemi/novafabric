@@ -304,3 +304,42 @@ describe('Runs inspector hook-up', () => {
     expect(setDetailView).toHaveBeenCalledWith('replay-modes');
   });
 });
+
+describe('offline and no-secrets across a remount', () => {
+  // Built from two pieces so that no key-shaped literal is committed.
+  const canary = 'sk-' + 'unitcanary000000000000000000';
+  const unknownText = /whether any replay of this run was recorded is unknown/;
+
+  const withCanary = () => view({
+    recorded_replays: [],
+    current: { ...refusing, refusal: { type: 'ModelSurfaceNotServable', message: canary } },
+  });
+
+  it('shows a failed read as unknown, with nothing kept from before the remount', async () => {
+    const first = render(
+      <ReplayWorkspace run={run} capsulePath="/runs/R1" onAction={() => {}} load={async () => withCanary()} />,
+    );
+    expect(await screen.findByText(new RegExp(canary))).toBeInTheDocument();
+    expect(screen.getByText(/No replay of this run has been recorded/)).toBeInTheDocument();
+    first.unmount();
+
+    render(
+      <ReplayWorkspace run={run} capsulePath="/runs/R1" onAction={() => {}}
+        load={async () => { throw new TypeError('Failed to fetch'); }} />,
+    );
+    expect(await screen.findByText(unknownText)).toBeInTheDocument();
+    expect(screen.queryByText(new RegExp(canary))).toBeNull();
+    expect(screen.queryByText(/No replay of this run has been recorded/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Run in dashboard/ })).toBeNull();
+  });
+
+  it('writes nothing from the report to storage, the address or history', async () => {
+    render(<ReplayWorkspace run={run} capsulePath="/runs/R1" onAction={() => {}} load={async () => withCanary()} />);
+    expect(await screen.findByText(new RegExp(canary))).toBeInTheDocument();
+    expect(screen.queryByText(unknownText)).toBeNull();
+    const kept = JSON.stringify([
+      { ...localStorage }, { ...sessionStorage }, window.history.state, window.location.href,
+    ]);
+    expect(kept).not.toContain(canary);
+  });
+});

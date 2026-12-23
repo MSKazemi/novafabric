@@ -69,7 +69,7 @@ import threading
 import time
 import urllib.parse
 import weakref
-from typing import Any
+from typing import IO, Any
 
 #: Path of the replay's event log; set for every observed process.
 OBSERVE_ENV = "NOVAFABRIC_REPLAY_OBSERVE_EVENTS_PATH"
@@ -185,6 +185,24 @@ def _say_log_skipped() -> None:
     )
 
 
+def _append_event_line(path: str, line: str) -> None:
+    """Append *line*, on a line of its own if a killed writer left a partial one.
+
+    Stdlib only (this module is copied into the replayed process). The partial line
+    stays in the log, where the engine reports it."""
+    data = (line + "\n").encode("utf-8")
+    try:
+        fh: IO[bytes] = open(path, "a+b")
+    except PermissionError:
+        fh = open(path, "ab")  # write-only: the tail cannot be checked
+    with fh:
+        if fh.readable() and fh.seek(0, os.SEEK_END):
+            fh.seek(-1, os.SEEK_END)
+            if fh.read(1) != b"\n":
+                data = b"\n" + data
+        fh.write(data)
+
+
 class EventLog:
     """Append one JSON line per event to the replay's event log; never raises.
 
@@ -220,8 +238,7 @@ class EventLog:
             default=str,
         )
         try:
-            with open(self._path, "a", encoding="utf-8") as fh:
-                fh.write(line + "\n")
+            _append_event_line(self._path, line)
         except OSError:
             pass
         self._account(pid, seq)

@@ -147,6 +147,36 @@ def test_version_mismatch_is_exposed_not_mapped(world: _World) -> None:
     assert not any(f.section == "controls" for f in diff.changes)
 
 
+@pytest.mark.parametrize(
+    ("previous", "current", "absent_from"),
+    [
+        ({"D-001": "covered", "D-002": "covered"}, {"D-001": "covered"}, "current"),
+        ({"D-001": "covered"}, {"D-001": "covered", "D-002": "covered"}, "previous"),
+        ({"D-002": "covered"}, None, "current"),
+        (None, {"D-002": "covered"}, "previous"),
+    ],
+)
+def test_a_control_on_one_side_only_is_not_comparable(
+    world: _World,
+    previous: dict[str, str] | None,
+    current: dict[str, str] | None,
+    absent_from: str,
+) -> None:
+    diff = world.diff(world.q1(controls=previous), world.q2(controls=current))
+    assert ("controls", "D-002", "not_comparable") in _kinds(diff.uncertainties)
+    assert f"controls D-002: not_comparable (absent from the {absent_from} cycle)" in (
+        diff.render_text()
+    )
+    assert not any(f.section == "controls" for f in diff.changes)
+    assert not diff.equivalent
+
+
+def test_controls_on_both_sides_are_compared(world: _World) -> None:
+    diff = world.diff(world.q1(), world.q2(controls={"D-001": "unknown"}))
+    assert ("controls", "D-001", "coverage_changed") in _kinds(diff.changes)
+    assert not any(f.kind == "not_comparable" for f in diff.uncertainties)
+
+
 def test_unknowns_and_missing_reports_are_listed(world: _World) -> None:
     diff = world.diff(
         world.q1(),

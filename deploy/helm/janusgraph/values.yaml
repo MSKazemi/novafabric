@@ -28,6 +28,10 @@ persistence:
   storageClass: ""          # "" = cluster default StorageClass
   accessMode: ReadWriteOnce
   size: 10Gi
+  # true (the default) annotates the PVC with `helm.sh/resource-policy: keep`, so
+  # `helm uninstall` leaves the graph in place; a reinstall under the same release
+  # name and namespace adopts it again. Set false only to have Helm delete it.
+  keepOnUninstall: true
 
 # JanusGraph configuration. The image reads JANUS_PROPS_TEMPLATE, the NAME of a
 # bundled template (berkeleyje-lucene, cql, cql-es, inmemory, ...), copies it

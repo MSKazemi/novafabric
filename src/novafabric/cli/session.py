@@ -88,6 +88,13 @@ def _fmt_cost(cost: dict[str, float] | None) -> str:
     return "  ".join(f"{amount:.4f} {currency}" for currency, amount in sorted(cost.items()))
 
 
+def _fmt_total(text: str, reported: int, members: int) -> str:
+    """Mark a total that only some members contributed to as a lower bound."""
+    if text == "-" or reported >= members:
+        return text
+    return f"at least {text}, from {reported} of {members} members"
+
+
 @session_app.command("new")
 def new_cmd(
     kind: Annotated[
@@ -472,12 +479,24 @@ def show_cmd(
             escape(r.member.role or "-"),
         )
     console.print(table)
+    duration = _fmt_total(
+        _fmt_duration(stats.total_duration_ms), stats.duration_reported_members, stats.turns
+    )
+    tokens = _fmt_total(
+        str(stats.total_tokens) if stats.total_tokens is not None else "-",
+        stats.tokens_reported_members,
+        stats.turns,
+    )
+    cost = _fmt_total(
+        _fmt_cost(stats.cost_by_currency), stats.cost_reported_members, stats.turns
+    )
+    if stats.cost_by_currency and stats.cost_unpriced_calls:
+        cost += f" (partial: {stats.cost_unpriced_calls} model call(s) with no recorded cost)"
     console.print(
         f"turns={stats.turns}  resolved={stats.resolved}  "
         f"missing={stats.missing}  tampered={stats.tampered}  "
-        f"duration={_fmt_duration(stats.total_duration_ms)}  "
-        f"tokens={stats.total_tokens if stats.total_tokens is not None else '-'}  "
-        f"cost={_fmt_cost(stats.cost_by_currency)}"
+        f"duration={duration}  tokens={tokens}  cost={cost}",
+        soft_wrap=True,
     )
 
 

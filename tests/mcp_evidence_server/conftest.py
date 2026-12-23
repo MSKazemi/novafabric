@@ -16,8 +16,12 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
+from typer.testing import CliRunner
 
 from novafabric.capture.finalize import evidence_digests
+from novafabric.cli.main import app as cli_app
+from novafabric.evidence.bundle import REQUIRED_CAPSULE_FILES
+from novafabric.evidence.signing import generate_keypair
 from novafabric.trust.novaseal import KeyConfig, NovaSeal
 
 #: A string the default ADR-0009 rule pack masks (``openai-api-key``).
@@ -93,6 +97,39 @@ def seal(capsule: Path, work: Path) -> None:
     (seal_dir / "manifest.dsse").write_bytes(bundle.dsse_envelope)
     (seal_dir / "manifest.dsse.tsr").write_bytes(bundle.tsr)
     (seal_dir / "log-entry.json").write_text(json.dumps(bundle.log_entry))
+
+
+def write_bundle(scope: Path, work: Path, name: str = "run.zip") -> Path:
+    """An Evidence Bundle ``scope/name`` of a sealed capsule, made by ``nova export-evidence``.
+
+    Its signer's public key is left at ``work/keys/ed25519.pub.pem``.
+    """
+    capsule = write_capsule(work / "bundle-source", "r-bundle")
+    (capsule / "inputs").mkdir()
+    (capsule / "outputs").mkdir()
+    (capsule / "redaction-proof.json").write_text(
+        json.dumps(
+            {
+                "proof_id": "mcp-bundle",
+                "chain_hash": "sha256:" + hashlib.sha256(b"mcp-bundle").hexdigest(),
+                "findings_count": {"total": 0},
+                "scanner": {"name": "test"},
+                "unsafe_skips": [],
+            }
+        )
+    )
+    for required in REQUIRED_CAPSULE_FILES:
+        if not (capsule / required).exists() and required != "capsule.yaml":
+            (capsule / required).write_text("")
+    seal(capsule, work / "seal-work")
+    private_key, _public = generate_keypair(work / "keys")
+    out = scope / name
+    result = CliRunner().invoke(
+        cli_app,
+        ["export-evidence", str(capsule), "--key", str(private_key), "--output", str(out)],
+    )
+    assert result.exit_code == 0, result.output
+    return out
 
 
 @pytest.fixture

@@ -160,9 +160,9 @@ def _capsule_diff(
 ) -> None:
     from novafabric.diff._engine import CapsuleFileError, DiffEngine
     from novafabric.diff._format import (
+        _annotation_data,
         approximate_alignment_messages,
         format_github_annotations,
-        format_json,
         format_text,
         malformed_line_messages,
     )
@@ -232,6 +232,16 @@ def _capsule_diff(
     for message in (*malformed_line_messages(report), *approximate_alignment_messages(report)):
         typer.echo(f"warning: {message}", err=True)
 
+    # The comparison reads what is on disk now; say when that is not what was sealed.
+    from novafabric.trust.trust_flags import pair_trust  # noqa: PLC0415
+
+    trust = pair_trust(capsule_a, capsule_b, str(capsule_a), str(capsule_b))
+    trust_warnings = trust.get("trust_warnings", [])
+    for message in trust_warnings:
+        # An incomplete capture already has its own warning line above.
+        if ": capture_incomplete:" not in message:
+            typer.echo(f"warning: {message}", err=True)
+
     # ADR-0124 P3: opt-in agent-graph shape pre-check. Absent both flags, nothing
     # below changes — the default output stays byte-identical.
     shape = None
@@ -255,23 +265,24 @@ def _capsule_diff(
                 groups_key: groups,
                 cross_key: len(set(groups.values())) > 1,
                 "diff": report.as_dict(),
+                **trust,
             }
             if shape is not None:
                 payload["graph_shape"] = shape.to_document()
             if environment is not None:
                 payload["environment_filter"] = environment
             typer.echo(json.dumps(payload, indent=2))
-        elif shape is not None or environment is not None:
-            doc = report.as_dict()
+        else:
+            doc = {**report.as_dict(), **trust}
             if shape is not None:
                 doc["graph_shape"] = shape.to_document()
             if environment is not None:
                 doc["environment_filter"] = environment
             typer.echo(json.dumps(doc, indent=2))
-        else:
-            typer.echo(format_json(report))
     elif output_format == "github-annotation":
         typer.echo(format_github_annotations(report))
+        for message in trust_warnings:
+            typer.echo(f"::warning title=nova diff::{_annotation_data(message)}")
         if shape is not None:
             from novafabric.diff.graph_shape import format_graph_shape_annotations
 
@@ -666,12 +677,14 @@ def _asset_diff_document(
     the property ``--assert-no-regressions`` reads (ADR-0303). A key present on
     one side only is added or removed even when its value is ``null``.
     """
+    from novafabric.diff._engine import values_differ  # noqa: PLC0415
+
     added = {k: spec_b[k] for k in sorted(spec_b.keys() - spec_a.keys())}
     removed = {k: spec_a[k] for k in sorted(spec_a.keys() - spec_b.keys())}
     changed = {
         k: {"from": spec_a[k], "to": spec_b[k]}
         for k in sorted(spec_a.keys() & spec_b.keys())
-        if spec_a[k] != spec_b[k]
+        if values_differ(spec_a[k], spec_b[k])
     }
     has_changes = bool(added or removed or changed)
     return {
@@ -704,6 +717,13 @@ def _why_incomplete(report: DiffReport) -> str:
         return (
             "the alignment is approximate and listed no difference, which does not "
             "establish that the runs agree (exit 2)."
+        )
+    if report.incomplete_captures:
+        sides = " and ".join(side.upper() for side in report.incomplete_captures)
+        return (
+            f"the capture of run {sides} did not finish, so records may be missing and "
+            "no difference found does not establish that the runs agree (exit 2). "
+            "Re-capture the run."
         )
     return (
         f"the content of {report.content_not_comparable_count} call(s) is held as keyed "

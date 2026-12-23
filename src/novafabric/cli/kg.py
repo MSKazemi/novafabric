@@ -84,6 +84,24 @@ queue_app = typer.Typer(
 kg_app.add_typer(queue_app, name="entity-queue")
 
 
+def _store_is_built(ctx: typer.Context, path: str) -> bool:
+    """False when the default graph is not there yet; exit 1 when a named one is not.
+
+    Opening a store creates an absent one, so a read of a mistyped path looked empty.
+    """
+    if Path(path).exists():
+        return True
+    source = ctx.get_parameter_source("path")
+    if source is not None and source.name == "DEFAULT":
+        return False
+    console.print(
+        f"[red]Error:[/red] KG store error: no knowledge graph at {escape(path)}",
+        highlight=False,
+        soft_wrap=True,
+    )
+    raise typer.Exit(1)
+
+
 # ---------------------------------------------------------------------------
 # nova kg init
 # ---------------------------------------------------------------------------
@@ -111,8 +129,12 @@ def kg_init_cmd(
         console.print(f"[red]Error:[/red] {exc}", highlight=False)
         raise typer.Exit(1)
 
-    store = KGStore(path)
-    store.init_schema()
+    try:
+        store = KGStore(path)
+        store.init_schema()
+    except RuntimeError as exc:  # not a KuzuDB database, or locked
+        console.print(f"[red]Error:[/red] {escape(str(exc))}", highlight=False, soft_wrap=True)
+        raise typer.Exit(1)
     console.print(f"[green]KG schema initialised at[/green] {path}")
 
 
@@ -123,6 +145,7 @@ def kg_init_cmd(
 
 @kg_app.command("status")
 def kg_status_cmd(
+    ctx: typer.Context,
     path: _KgPathArg = _DEFAULT_KG_PATH,
 ) -> None:
     """Show KG store health and node/edge statistics.
@@ -140,6 +163,7 @@ def kg_status_cmd(
         console.print(f"[red]Error:[/red] {exc}", highlight=False)
         raise typer.Exit(1)
 
+    _store_is_built(ctx, path)
     try:
         store = KGStore(path, read_only=True)
         status = store.get_status()
@@ -339,6 +363,9 @@ def kg_ingest_cmd(
         )
         return
 
+    if source not in ("local-dir", "nats"):
+        raise typer.BadParameter("--source must be 'local-dir' or 'nats'")
+
     # Validate early: for local-dir mode, CAPSULE_DIR must be provided.
     if source == "local-dir" and capsule_dir is None:
         console.print(
@@ -466,6 +493,7 @@ def kg_ingest_cmd(
 
 @kg_app.command("query")
 def kg_query_cmd(
+    ctx: typer.Context,
     agent_id: Annotated[
         str,
         typer.Argument(help="Agent ID to query."),
@@ -491,6 +519,7 @@ def kg_query_cmd(
         console.print(f"[red]Error:[/red] {exc}", highlight=False)
         raise typer.Exit(1)
 
+    _store_is_built(ctx, path)
     try:
         store = KGStore(path, read_only=True)
         models = store.query_agent_models(agent_id)
@@ -539,6 +568,7 @@ def kg_query_cmd(
 
 @kg_app.command("audit")
 def kg_audit_cmd(
+    ctx: typer.Context,
     path: _KgPathArg = _DEFAULT_KG_PATH,
     output: Annotated[
         str,
@@ -562,6 +592,15 @@ def kg_audit_cmd(
     except ImportError as exc:
         console.print(f"[red]Error:[/red] {exc}", highlight=False)
         raise typer.Exit(1)
+
+    if not _store_is_built(ctx, path):
+        if output == "json":
+            typer.echo(json.dumps({"store_health": "absent", "db_path": path, "issues": []}))
+        else:
+            console.print(
+                f"No graph to audit: none has been built at {escape(path)}.", soft_wrap=True
+            )
+        return
 
     try:
         store = KGStore(path, read_only=True)
@@ -989,7 +1028,11 @@ _DEFAULT_SPKG_PATH = ".nova/kg/spkg.kuzu"
 def kg_build_cmd(
     capsule_dir: Annotated[
         Path,
-        typer.Argument(help="Path to a capsule directory (reads its lineage.jsonl)."),
+        typer.Argument(
+            exists=True,
+            file_okay=False,
+            help="Path to a capsule directory (reads its lineage.jsonl).",
+        ),
     ],
     path: Annotated[
         str,

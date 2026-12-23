@@ -79,7 +79,7 @@ export function RunFailureBanner({
 }
 
 /** Statuses the strip asks the server for (the list's own status chips). */
-export const FAILED_STRIP_STATUSES = ['failure', 'error'] as const;
+export const FAILED_STRIP_STATUSES = ['failure', 'error', 'aborted'] as const;
 export const FAILED_STRIP_LIMIT = 5;
 
 interface StripState {
@@ -153,8 +153,11 @@ export function FailedRunsStrip({
           <span className="normal-case tracking-normal font-mono" data-testid="failed-strip-totals"
             title={state.partial
               ? 'Only some capsules were read (no runs index), so these are lower bounds'
-              : "The server's approximate totals for status failure and status error, in this search and date window"}>
-            {FAILED_STRIP_STATUSES.map(s => `${state.partial ? 'at least' : 'about'} ${state.totals[s] ?? 0} ${s}`).join(' · ')}
+              : "The server's approximate totals for status failure, error and aborted, in this search and date window"}>
+            {FAILED_STRIP_STATUSES
+              // Aborted (killed by a signal) is named only when there is one.
+              .filter(s => s !== 'aborted' || (state.totals[s] ?? 0) > 0)
+              .map(s => `${state.partial ? 'at least' : 'about'} ${state.totals[s] ?? 0} ${s}`).join(' · ')}
           </span>
         )}
       </h3>
@@ -163,7 +166,7 @@ export function FailedRunsStrip({
         <p role="alert" className="text-[10px] text-[var(--color-status-failure)]">Could not load failed runs: {state.error}</p>
       )}
       {!state.loading && !state.error && total === 0 && state.items.length === 0 && (
-        <p className="text-[10px] text-[var(--color-text-muted)]">No run with status failure or error in this search and date window{state.partial ? ' among the capsules read' : ''}.</p>
+        <p className="text-[10px] text-[var(--color-text-muted)]">No run with status failure, error or aborted in this search and date window{state.partial ? ' among the capsules read' : ''}.</p>
       )}
       {state.items.length > 0 && (
         <ul className="space-y-0.5">

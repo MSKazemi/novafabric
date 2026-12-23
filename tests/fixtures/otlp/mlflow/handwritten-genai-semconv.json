@@ -1,0 +1,190 @@
+{
+  "resourceSpans": [
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "synthetic-app"
+            }
+          }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": {
+            "name": "mlflow"
+          },
+          "spans": [
+            {
+              "traceId": "4d4c666c6f7700000000000000000001",
+              "spanId": "0000000000000001",
+              "name": "CHAIN",
+              "kind": 1,
+              "startTimeUnixNano": "1783420800001000000",
+              "endTimeUnixNano": "1783420800001500000",
+              "attributes": [
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "CHAIN"
+                  }
+                }
+              ],
+              "status": {
+                "code": 1
+              }
+            },
+            {
+              "traceId": "4d4c666c6f7700000000000000000001",
+              "spanId": "0000000000000002",
+              "name": "RETRIEVER",
+              "kind": 1,
+              "startTimeUnixNano": "1783420800002000000",
+              "endTimeUnixNano": "1783420800002500000",
+              "attributes": [
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "RETRIEVER"
+                  }
+                }
+              ],
+              "status": {
+                "code": 1
+              },
+              "parentSpanId": "0000000000000001"
+            },
+            {
+              "traceId": "4d4c666c6f7700000000000000000001",
+              "spanId": "0000000000000003",
+              "name": "chat synthetic-model",
+              "kind": 3,
+              "startTimeUnixNano": "1783420800003000000",
+              "endTimeUnixNano": "1783420800003500000",
+              "attributes": [
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "chat"
+                  }
+                },
+                {
+                  "key": "gen_ai.request.model",
+                  "value": {
+                    "stringValue": "synthetic-model"
+                  }
+                },
+                {
+                  "key": "gen_ai.provider.name",
+                  "value": {
+                    "stringValue": "synthetic-provider"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.input_tokens",
+                  "value": {
+                    "intValue": "12"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.output_tokens",
+                  "value": {
+                    "intValue": "7"
+                  }
+                },
+                {
+                  "key": "gen_ai.input.messages",
+                  "value": {
+                    "stringValue": "[{\"role\": \"user\", \"parts\": [{\"type\": \"text\", \"content\": \"CANARY-PROMPT\"}]}]"
+                  }
+                },
+                {
+                  "key": "gen_ai.output.messages",
+                  "value": {
+                    "stringValue": "[{\"role\": \"assistant\", \"parts\": [{\"type\": \"text\", \"content\": \"CANARY-RESPONSE\"}], \"finish_reason\": \"stop\"}]"
+                  }
+                },
+                {
+                  "key": "gen_ai.response.finish_reasons",
+                  "value": {
+                    "arrayValue": {
+                      "values": [
+                        {
+                          "stringValue": "stop"
+                        }
+                      ]
+                    }
+                  }
+                }
+              ],
+              "status": {
+                "code": 1
+              },
+              "parentSpanId": "0000000000000001"
+            },
+            {
+              "traceId": "4d4c666c6f7700000000000000000001",
+              "spanId": "0000000000000004",
+              "name": "execute_tool synthetic_tool",
+              "kind": 1,
+              "startTimeUnixNano": "1783420800004000000",
+              "endTimeUnixNano": "1783420800004500000",
+              "attributes": [
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "execute_tool"
+                  }
+                },
+                {
+                  "key": "gen_ai.tool.name",
+                  "value": {
+                    "stringValue": "synthetic_tool"
+                  }
+                },
+                {
+                  "key": "gen_ai.tool.call.arguments",
+                  "value": {
+                    "stringValue": "{\"key\": \"CANARY-ARGUMENT\"}"
+                  }
+                },
+                {
+                  "key": "gen_ai.tool.call.result",
+                  "value": {
+                    "stringValue": "\"CANARY-RESULT\""
+                  }
+                }
+              ],
+              "status": {
+                "code": 1
+              },
+              "parentSpanId": "0000000000000001"
+            },
+            {
+              "traceId": "4d4c666c6f7700000000000000000001",
+              "spanId": "0000000000000005",
+              "name": "UNKNOWN",
+              "kind": 1,
+              "startTimeUnixNano": "1783420800005000000",
+              "endTimeUnixNano": "1783420800005500000",
+              "attributes": [
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "UNKNOWN"
+                  }
+                }
+              ],
+              "status": {
+                "code": 1
+              },
+              "parentSpanId": "0000000000000001"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

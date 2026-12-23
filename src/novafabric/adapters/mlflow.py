@@ -1,13 +1,144 @@
+"""MLflow run lookup (experimental): a run exists only if a server said so.
+
+``mlflow`` is optional and imported only when :func:`lookup_run` is given a
+``tracking_uri``. ``MLFLOW_TRACKING_URI`` is not read and nothing here runs
+during capture or import, so there is no implicit network access.
+"""
+
 from __future__ import annotations
+
+import importlib
+import logging
+import re
+from dataclasses import dataclass
+from typing import Any, Literal, Protocol
+
+_log = logging.getLogger(__name__)
+
+_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
+# MLflow drops the status of a non-JSON error response; it survives only here.
+_HTTP_STATUS_RE = re.compile(r"failed with error code (\d{3}) != ")
+_TIMEOUT_ERRORS = frozenset(
+    {"Timeout", "ConnectTimeout", "ReadTimeout", "ConnectTimeoutError",
+     "ReadTimeoutError", "TimeoutError"}
+)
+_NETWORK_ERRORS = frozenset(
+    {"ConnectionError", "NewConnectionError", "NameResolutionError", "gaierror",
+     "ConnectionRefusedError", "ConnectionResetError"}
+)
+
+RunLookupStatus = Literal[
+    "not_checked",
+    "found",
+    "not_found",
+    "invalid_run_id",
+    "client_missing",
+    "unauthorized",
+    "forbidden",
+    "timeout",
+    "unreachable",
+    "unavailable",
+    "identity_mismatch",
+]
+
+
+class RunClient(Protocol):
+    """The one ``mlflow.tracking.MlflowClient`` method used here."""
+
+    def get_run(self, run_id: str) -> Any: ...
+
+
+@dataclass(frozen=True)
+class RunLookup:
+    """The outcome of one lookup. It holds no URI, credential or error text."""
+
+    status: RunLookupStatus
+
+    @property
+    def exists(self) -> bool | None:
+        """``True``/``False`` only on a server's answer, otherwise ``None``."""
+        if self.status == "found":
+            return True
+        return False if self.status == "not_found" else None
 
 
 def validate_run_id(run_id: str) -> bool | None:
     """Whether *run_id* names an MLflow run: always ``None`` (not checked).
 
-    No MLflow lookup is implemented, so the answer is unknown. It used to be
+    It names no tracking server, so it cannot look anything up. It used to be
     ``True`` whenever ``MLFLOW_TRACKING_URI`` was set, a claim nothing had
-    checked (a verifier never answers ``True`` for what it did not check). The
-    ``bool | None`` signature is kept so a real lookup can return ``True`` /
-    ``False`` later. The environment is not read.
+    checked. Use :func:`lookup_run` with an explicit destination instead.
     """
     return None
+
+
+def lookup_run(
+    run_id: str,
+    *,
+    tracking_uri: str | None = None,
+    client: RunClient | None = None,
+) -> RunLookup:
+    """Ask the tracking server named by *client* or *tracking_uri* for *run_id*.
+
+    With neither, the answer is ``not_checked``. A failure is reported in
+    ``status``, never raised. Timeouts and retries are MLflow's own settings
+    (``MLFLOW_HTTP_REQUEST_TIMEOUT``, ``MLFLOW_HTTP_REQUEST_MAX_RETRIES``).
+    """
+    if client is None and tracking_uri is None:
+        return RunLookup("not_checked")
+    if not _ID_RE.fullmatch(run_id):
+        return RunLookup("invalid_run_id")
+    try:
+        if client is None:
+            try:
+                tracking = importlib.import_module("mlflow.tracking")
+            except ImportError:
+                return RunLookup("client_missing")
+            client = tracking.MlflowClient(tracking_uri=tracking_uri)
+        returned = client.get_run(run_id).info.run_id
+    except Exception as exc:  # noqa: BLE001 — third-party client; classified, not raised
+        status = _classify(exc)
+        # The exception text can hold the tracking URI with its credentials.
+        _log.warning(
+            "mlflow_run_lookup_failed",
+            extra={"status": status, "error_type": type(exc).__name__},
+        )
+        return RunLookup(status)
+    return RunLookup("found" if returned == run_id else "identity_mismatch")
+
+
+def _classify(exc: BaseException) -> RunLookupStatus:
+    code = getattr(exc, "error_code", None)
+    if code == "RESOURCE_DOES_NOT_EXIST":
+        return "not_found"
+    match = _HTTP_STATUS_RE.search(str(exc))
+    http_status = match.group(1) if match else None
+    if code == "UNAUTHENTICATED" or http_status == "401":
+        return "unauthorized"
+    if code == "PERMISSION_DENIED" or http_status == "403":
+        return "forbidden"
+    names = _error_names(exc)
+    if names & _TIMEOUT_ERRORS:
+        return "timeout"
+    if names & _NETWORK_ERRORS:
+        return "unreachable"
+    return "unavailable"
+
+
+def _error_names(exc: BaseException) -> set[str]:
+    """Class names of *exc* and the errors it wraps (requests nests urllib3's).
+
+    Own names only: urllib3's ``NewConnectionError`` subclasses its connect
+    timeout, so matching base classes would call a refused connection a timeout.
+    """
+    names: set[str] = set()
+    seen: set[int] = set()
+    pending: list[object] = [exc]
+    while pending and len(seen) < 32:
+        item = pending.pop()
+        if not isinstance(item, BaseException) or id(item) in seen:
+            continue
+        seen.add(id(item))
+        names.add(type(item).__name__)
+        pending += [item.__cause__, item.__context__, getattr(item, "reason", None), *item.args]
+    return names

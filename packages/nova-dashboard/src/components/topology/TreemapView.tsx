@@ -8,6 +8,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { computeTreemap, type ClusterRow } from "../../views/treemap.js";
+import { MAX_DRAWN_CLUSTERS, sortClusters } from "../../views/clusterTable.js";
 import { authFetch } from "../../auth/serveToken.js";
 import { clusterListUrl } from "../../api/endpoints.js";
 
@@ -25,7 +26,8 @@ function cellColor(agentCount: number): string {
 
 export function TreemapView({ token, onSelectCluster }: Props): React.ReactElement {
   const ref = useRef<HTMLDivElement>(null);
-  const [rows, setRows] = useState<ClusterRow[]>([]);
+  // null until the list has been read: an unread list is not an empty one.
+  const [rows, setRows] = useState<ClusterRow[] | null>(null);
   const [size, setSize] = useState({ w: 800, h: 600 });
   const [error, setError] = useState<string | null>(null);
 
@@ -35,7 +37,10 @@ export function TreemapView({ token, onSelectCluster }: Props): React.ReactEleme
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         return r.json();
       })
-      .then((data) => setRows(data as ClusterRow[]))
+      .then((data: unknown) => {
+        if (!Array.isArray(data)) throw new Error("cluster list is not a list");
+        setRows(data as ClusterRow[]);
+      })
       .catch((e: unknown) => setError(String(e)));
   }, [token]);
 
@@ -50,16 +55,35 @@ export function TreemapView({ token, onSelectCluster }: Props): React.ReactEleme
   }, []);
 
   const cells = useMemo(
-    () => computeTreemap(rows, size.w, size.h),
+    () =>
+      computeTreemap(
+        sortClusters(rows ?? [], "agent_count", "desc").slice(0, MAX_DRAWN_CLUSTERS),
+        size.w,
+        size.h,
+      ),
     [rows, size.w, size.h],
   );
+  const notDrawn = Math.max(0, (rows?.length ?? 0) - MAX_DRAWN_CLUSTERS);
 
   return (
     <div ref={ref} style={{ width: "100%", height: "100%", position: "relative", background: "#f8fafc" }}>
       {error && (
         <div style={{ padding: 16, color: "#e55", fontFamily: "monospace" }}>{error}</div>
       )}
-      {!error && rows.length === 0 && (
+      {!error && rows === null && (
+        <div style={{ padding: 16, color: "#6b7280", fontFamily: "monospace" }}>
+          Loading clusters…
+        </div>
+      )}
+      {notDrawn > 0 && (
+        <div
+          role="status"
+          style={{ position: "absolute", left: 8, bottom: 8, padding: "2px 8px", background: "#fffbeb", color: "#374151", fontFamily: "monospace", fontSize: 12 }}
+        >
+          Showing the {MAX_DRAWN_CLUSTERS} largest clusters; {notDrawn} more are in the Table view.
+        </div>
+      )}
+      {!error && rows?.length === 0 && (
         <div style={{ padding: 16, color: "#6b7280", fontFamily: "monospace" }}>
           No clusters yet.
         </div>

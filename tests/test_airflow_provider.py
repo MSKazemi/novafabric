@@ -107,6 +107,29 @@ def test_failed_command_raises_after_pushing_the_reference(
     assert store[operators.XCOM_KEY]["capsule_dir"] == "/c"
 
 
+@pytest.mark.parametrize("store_exists", [True, False])
+def test_receipt_is_written_and_its_failure_does_not_fail_the_task(
+    operators: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    store_exists: bool,
+) -> None:
+    capsule = tmp_path / "capsules" / "01MAHV03GR9WB4G9YZR1YXFRFF"
+    capsule.mkdir(parents=True)
+    (capsule / "capsule.yaml").write_text("run_id: x\n", encoding="utf-8")
+    store = tmp_path / "receipts"
+    if store_exists:
+        store.mkdir()
+    monkeypatch.setattr(
+        evidence, "capture",
+        lambda *a, **k: evidence.Outcome(0, evidence.CAPTURED, str(capsule), ""),
+    )
+    op = operators.NovaCaptureOperator(
+        task_id="run", command=["x"], capsule_root=str(capsule.parent),
+        receipt_root=str(store),
+    )
+    assert op.execute({"ti": _TaskInstance("run", {})})["exit_code"] == 0
+    assert len(list(store.rglob("*.json"))) == int(store_exists)
+
+
 def test_capture_then_verify(operators: ModuleType, tmp_path: Path) -> None:
     nova = _nova()
     store: dict[str, Any] = {}

@@ -32,6 +32,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
+from novafabric.cli._markup import safe
 from novafabric.eval.experiment import TargetKind
 
 if TYPE_CHECKING:
@@ -58,6 +59,8 @@ def _fail(message: str, *, code: int = 2) -> NoReturn:
 
 
 def _print_summary(experiment: Experiment) -> None:
+    from novafabric.eval.experiment import count_items
+
     ok = sum(1 for r in experiment.runs if r.status.value == "ok")
     console.print(
         f"[green]✓[/green] Experiment [bold]{experiment.experiment_id}[/bold] finalized"
@@ -78,6 +81,11 @@ def _print_summary(experiment: Experiment) -> None:
         console.print(
             f"  {agg.metric}: {agg.reducer}={agg.value:.3f}  n={agg.n}{band}"
         )
+    counts = count_items(experiment.runs)  # from the runs, so older records show them too
+    console.print(
+        f"  attempted: {safe(counts.attempted)}  errored: {safe(counts.errored)}  "
+        f"not evaluated: {safe(counts.not_evaluated)}  scored: {safe(counts.scored)}"
+    )
 
 
 def _print_comparison(comparison: ExperimentComparison, as_json: bool) -> None:

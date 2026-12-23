@@ -325,7 +325,9 @@ def lineage_cmd(
     run_id: Annotated[str, typer.Argument(help="Run ID to query lineage for")],
     spool_dir: Annotated[
         Path,
-        typer.Option("--spool-dir", help="Capsule spool directory"),
+        typer.Option(
+            "--spool-dir", exists=True, file_okay=False, help="Capsule spool directory"
+        ),
     ] = Path("."),
     edge_types: Annotated[
         Optional[str],

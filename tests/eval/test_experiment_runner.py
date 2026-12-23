@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from novafabric.eval.dataset_provenance import read_facets
-from novafabric.eval.experiment import ExperimentError, ExperimentTarget, TargetKind
+from novafabric.eval.experiment import Experiment, ExperimentError, ExperimentTarget, TargetKind
 from novafabric.eval.experiment_dataset import DatasetItem, load_dataset
 from novafabric.eval.experiment_runner import (
     compute_aggregates,
@@ -121,6 +121,13 @@ def test_errored_item_recorded_but_excluded_from_aggregate(tmp_path: Path) -> No
     assert by_id["boom"].status.value == "error"
     assert by_id["boom"].score_ids == []
     assert experiment.aggregate[0].n == 1  # errored item contributes nothing
+    assert experiment.item_counts is not None
+    assert experiment.item_counts.model_dump() == {
+        "attempted": 2,
+        "errored": 1,
+        "not_evaluated": 0,
+        "scored": 1,
+    }
     assert experiment.status == "finalized"  # partial results still finalize
 
 
@@ -148,6 +155,25 @@ def test_item_without_expected_gets_no_score(tmp_path: Path) -> None:
     assert experiment.runs[0].status.value == "ok"
     assert experiment.runs[0].score_ids == []
     assert experiment.aggregate == []
+    # no aggregate at all, and the record still says one item was never evaluated
+    assert experiment.item_counts is not None
+    assert experiment.item_counts.not_evaluated == 1
+    assert experiment.item_counts.scored == 0
+
+
+def test_item_counts_must_match_the_runs_and_stay_optional(tmp_path: Path) -> None:
+    ds = load_dataset(_dataset(tmp_path, [{"item_id": "a", "input": "hi"}]))
+    experiment = run_experiment(ds, _ECHO, target=_TARGET, runs_dir=tmp_path / "runs")
+    body = experiment.model_dump(mode="json", exclude_none=True)
+    body.update(status="running")
+    del body["content_hash"], body["finalized_at"]
+
+    claimed = {"attempted": 1, "errored": 0, "not_evaluated": 0, "scored": 1}
+    with pytest.raises(ValueError, match="item_counts"):
+        Experiment.model_validate({**body, "item_counts": claimed})
+
+    del body["item_counts"]  # a record written before the field existed
+    assert Experiment.model_validate(body).item_counts is None
 
 
 # ── the recorded stdout the exact-match scorer reads ──────────────────────────

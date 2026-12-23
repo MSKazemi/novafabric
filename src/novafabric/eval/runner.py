@@ -99,6 +99,9 @@ def run_evals(
         if dataset_version is not None:
             s["dataset_version"] = dataset_version
 
+    from novafabric.capture.teardown import novafabric_version  # noqa: PLC0415
+
+    recorded_by = novafabric_version()
     conn = get_connection(db_path)
     init_schema(conn)
     try:
@@ -122,6 +125,8 @@ def run_evals(
                             "score": s.get("score"),
                             "asset_version": pinned_asset_version,
                             "dataset_version": dataset_version,
+                            # What the release comparison report selects on.
+                            "novafabric_version": recorded_by,
                         }
                     ),
                     _now(),

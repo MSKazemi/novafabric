@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+
+log = logging.getLogger(__name__)
 
 # Canonical schema for the lineage edge Parquet table.
 _EDGE_SCHEMA = pa.schema(
@@ -32,20 +35,36 @@ def _extract_run_id(node: dict[str, Any]) -> str:
     return str(node.get("ref", str(node)))
 
 
-def edges_from_jsonl(path: Path) -> pa.Table:
-    """Read LineageEdge records from a .jsonl file, return as PyArrow table."""
+def edges_from_jsonl(path: Path, *, bad_lines: list[int] | None = None) -> pa.Table:
+    """Read LineageEdge records from a .jsonl file, return as PyArrow table.
+
+    A line that holds no edge record (a torn write, disk damage, a hand edit) is
+    left out and logged, never raised. Its line number is added to *bad_lines*; a
+    caller that treats the table as the complete lineage must pass it and say so.
+    """
     rows: dict[str, list[Any]] = {field.name: [] for field in _EDGE_SCHEMA}
 
-    with path.open("r", encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
+    with path.open("rb") as fh:
+        for lineno, raw in enumerate(fh, start=1):
+            line = raw.strip()
             if not line:
                 continue
-            obj: dict[str, Any] = json.loads(line)
+            try:
+                obj = json.loads(line.decode("utf-8"))
+                if not isinstance(obj, dict):
+                    raise ValueError("not an object")
+                source, target = obj.get("source", {}), obj.get("target", {})
+                if not isinstance(source, dict) or not isinstance(target, dict):
+                    raise ValueError("source or target is not an object")
+            except (ValueError, RecursionError):
+                log.warning("lineage JSONL: line %d is not an edge record; left out", lineno)
+                if bad_lines is not None:
+                    bad_lines.append(lineno)
+                continue
             rows["edge_id"].append(str(obj.get("edge_id", "")))
             rows["edge_type"].append(str(obj.get("edge_type", "")))
-            rows["source_run_id"].append(_extract_run_id(obj.get("source", {})))
-            rows["target_run_id"].append(_extract_run_id(obj.get("target", {})))
+            rows["source_run_id"].append(_extract_run_id(source))
+            rows["target_run_id"].append(_extract_run_id(target))
             rows["confidence"].append(str(obj.get("confidence", "")))
             rows["capsule_run_id"].append(str(obj.get("capsule_run_id", "")))
             rows["schema_version"].append(str(obj.get("schema_version", "0.1.0")))
@@ -61,7 +80,9 @@ def edges_to_parquet(table: pa.Table, output_path: Path) -> Path:
     return output_path
 
 
-def jsonl_to_parquet(jsonl_path: Path, output_path: Path) -> Path:
+def jsonl_to_parquet(
+    jsonl_path: Path, output_path: Path, *, bad_lines: list[int] | None = None
+) -> Path:
     """Convert a lineage JSONL file to Parquet. Returns output_path."""
-    table = edges_from_jsonl(jsonl_path)
+    table = edges_from_jsonl(jsonl_path, bad_lines=bad_lines)
     return edges_to_parquet(table, output_path)

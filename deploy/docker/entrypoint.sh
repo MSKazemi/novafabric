@@ -71,6 +71,11 @@ fi
 echo "[nova] running schema migrations (nova db upgrade --backend postgres --revision ${NOVA_DB_REVISION})..."
 nova db upgrade --backend postgres --revision "$NOVA_DB_REVISION"
 
+# Commands the dashboard starts inherit this; the flag below reaches only `nova serve`
+# itself. Not set in server mode, whose store is under NOVAFABRIC_HOME. `docker exec`
+# does not see an export: pass the variable there.
+export NOVAFABRIC_CAPSULE_DIR="${NOVAFABRIC_CAPSULE_DIR:-/data/capsules}"
+
 echo "[nova] starting dashboard on 0.0.0.0:${NOVA_PORT:-4321} ..."
 exec nova serve --experimental \
     --host 0.0.0.0 \

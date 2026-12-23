@@ -10,6 +10,8 @@ call time if the package is missing.
 """
 from __future__ import annotations
 
+import asyncio
+import sys
 import time
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timezone
@@ -20,12 +22,14 @@ import yaml
 
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
 from novafabric._paths import current_dir, recorded_working_directory
+from novafabric.adapters._streaming import CANCELLED
 from novafabric.capture.env import capture_environment, host_info
 from novafabric.capture.finalize import finalize_in_process_capsule
 from novafabric.capture.hooks._lifecycle import finaliser_safe
 from novafabric.capture.process_invocation import attach_facet, begin_adapter_run
 from novafabric.capture.record import _error_message
 from novafabric.capture.record_roles import count_logical_model_calls_in_file
+from novafabric.capture.secrets import cut_after_redaction
 from novafabric.capture.teardown import TeardownSteps, novafabric_version, open_capsule_writer
 
 try:
@@ -65,6 +69,8 @@ class NovaCapsuleTracingProcessor(_TracingProcessor):
         self._invocations: dict[str, dict[str, Any] | None] = {}
         # run_id -> working directory at trace start; the run may remove it
         self._cwds: dict[str, Path | None] = {}
+        # run_id -> exception the caller was already handling when the trace began
+        self._outer_errors: dict[str, BaseException | None] = {}
 
     def on_trace_start(self, trace: Any) -> None:
         from novafabric.capture._ulid import new_span_id, new_ulid
@@ -82,6 +88,7 @@ class NovaCapsuleTracingProcessor(_TracingProcessor):
             return
         self._invocations[run_id] = adapter_run.facet
         self._cwds[run_id] = current_dir()
+        self._outer_errors[run_id] = sys.exception()
         created_at = _now()
         t0 = time.monotonic()
         hook_token = install_all_or_discard(writer=writer, parent_span_id=span_id)
@@ -101,9 +108,17 @@ class NovaCapsuleTracingProcessor(_TracingProcessor):
             return
         writer, run_id, span_id, created_at, t0, hook_token = entry
         failed = run_error is not None
+        # A cancelled run puts no error on any span: the SDK ends the trace while
+        # the CancelledError is still unwinding, which is the only sign of it.
+        unwinding = sys.exception()
+        cancelled = (
+            isinstance(unwinding, asyncio.CancelledError)
+            and unwinding is not self._outer_errors.pop(run_id, None)
+        ) and not failed
         # eval-adapters-query-04: teardown never replaces the call's outcome.
         steps = TeardownSteps("adapter-openai_agents")
         cwd = self._cwds.pop(run_id, None)
+        self._outer_errors.pop(run_id, None)
         _wire_state = steps.run(
             "wire-state", lambda: wire_capture_state(hook_token, final=True), "unknown"
         )
@@ -151,7 +166,7 @@ class NovaCapsuleTracingProcessor(_TracingProcessor):
             "created_at": created_at,
             "finished_at": finished_at,
             "duration_ms": duration_ms,
-            "status": "failure" if failed else "success",
+            "status": "failure" if failed else "partial" if cancelled else "success",
             "command": [f"@openai-agents:{workflow_name}"],
             "capture_mode": "sdk-decorator",
             "novafabric_version": novafabric_version(),
@@ -173,6 +188,8 @@ class NovaCapsuleTracingProcessor(_TracingProcessor):
             "exit_code": 1 if failed else 0,
             "metadata": {"framework": "openai-agents", "wire_capture": _wire_state},
         }
+        if cancelled:
+            manifest["metadata"]["partial_reason"] = CANCELLED
         if span_errors:
             manifest["metadata"]["span_errors"] = span_errors
         if run_error is not None:
@@ -234,7 +251,7 @@ class NovaCapsuleTracingProcessor(_TracingProcessor):
             if span_type == _RUN_ENDING_SPAN_TYPE and trace_id not in self._run_error:
                 message = error.get("message") if isinstance(error, Mapping) else None
                 text = message if isinstance(message, str) and message else "agent run error"
-                self._run_error[trace_id] = text[:_ERROR_MESSAGE_MAX]
+                self._run_error[trace_id] = cut_after_redaction(text, _ERROR_MESSAGE_MAX)
         except Exception:
             pass  # fail-open (ADR-0021: never block the workload)
 

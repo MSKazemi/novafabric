@@ -34,6 +34,7 @@ from rich.console import Console
 
 from novafabric.proxy._url import redacted_url, upstream_url_error
 from novafabric.proxy.api_proxy import ApiProxy
+from novafabric.serve.allowed_hosts import AllowedHostError, resolve_allowed_hosts
 
 _console = Console()
 
@@ -107,6 +108,16 @@ def api_proxy_cmd(
             ),
         ),
     ] = 60.0,
+    allowed_host: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--allowed-host",
+            help=(
+                "Also answer requests addressed to this host name (no port). "
+                "Loopback names and the --listen host are always answered. Repeatable."
+            ),
+        ),
+    ] = None,
 ) -> None:
     """Transparent LLM API proxy for non-Python clients.
 
@@ -144,6 +155,11 @@ def api_proxy_cmd(
     cap_dir, auto_allocated = resolve_proxy_capsule(capsule_dir)
 
     host, port = _parse_listen(listen)
+    try:
+        # Not resolve_allowed_hosts(None): that reads nova serve's environment.
+        allowed = resolve_allowed_hosts(allowed_host) if allowed_host else frozenset()
+    except AllowedHostError as exc:
+        raise typer.BadParameter(str(exc), param_hint="'--allowed-host'") from exc
     resolved_span = span_id or os.environ.get("NOVAFABRIC_SPAN_ID") or ("0" * 16)
 
     # CapsuleWriter.open() handles mkdir + touch idempotently.
@@ -167,5 +183,6 @@ def api_proxy_cmd(
         writer=writer,
         parent_span_id=resolved_span,
         upstream_timeout_s=upstream_timeout,
+        allowed_hosts=allowed,
     )
     raise typer.Exit(code=proxy.run())

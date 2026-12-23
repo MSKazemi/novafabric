@@ -48,7 +48,7 @@ describe('RunsTab URL state', () => {
     // The list is virtualized (no layout in jsdom), so assert on the header
     // count and the summary rather than on rendered rows.
     expect(await screen.findByTestId('filter-summary')).toHaveTextContent('1 of 1 whole trees');
-    expect(filterRuns).toHaveBeenCalledWith(expect.objectContaining({ f: 'status:error', scope: 'tree' }));
+    expect(filterRuns).toHaveBeenCalledWith(expect.objectContaining({ f: 'status:error', scope: 'tree' }), expect.any(AbortSignal));
     expect(screen.getByText('Runs').parentElement).toHaveTextContent('(1)');
     expect(screen.getByRole('combobox', { name: 'Filter runs' })).toHaveValue('status:error');
   });

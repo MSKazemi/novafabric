@@ -10,10 +10,12 @@ export {
 } from "./client.js";
 export type {
   NovaFabricClientOptions,
+  RequestOptions,
   TokenProvider,
   ResponseMeta,
   ApiResult,
   OtlpEndpoint,
+  OtlpServeTarget,
   ScoreSubmission,
   ScoreSubmissionResponse,
   ListCapsulesParams,
@@ -28,6 +30,7 @@ export type {
   AssetListResponse,
   CapsuleSummary,
   CapsuleDetail,
+  CapsuleFinding,
   CapsuleListResponse,
   EvidenceExportRequest,
   BundleSummary,

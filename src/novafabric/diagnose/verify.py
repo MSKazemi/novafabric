@@ -62,7 +62,7 @@ from novafabric.diagnose.attribution import (
 )
 from novafabric.diagnose.causal_graph import causal_root_candidates
 
-_FAILURE_STATUSES = {"failure", "failed", "error"}
+_FAILURE_STATUSES = {"failure", "failed", "error", "aborted"}
 
 _FIDELITY_NOTE = (
     "Counterfactual replay answers model calls on the supported SDK surfaces "

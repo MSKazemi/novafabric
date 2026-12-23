@@ -177,6 +177,7 @@ from novafabric.replay._policy import (
     INSTALL_REQUIRED_ENV,
     LIVE_MODEL_CALLS_ENV,
     LIVE_MODEL_CALLS_REFUSE,
+    SENDS_BLOCKED_ENV,
     TOOL_POLICY_ENV,
     decide_intercepted,
     gating_mutation_class,
@@ -204,6 +205,7 @@ from novafabric.replay._tool_call_outcomes import AFTER_DIVERGENCE
 from novafabric.replay._unrecorded_model_call import (
     MODEL_API_SURFACE,
     UNRECORDED_MODEL_SURFACE,
+    json_rpc_exempts,
     model_api_path,
     model_host,
     recorded_model_hosts,
@@ -1363,6 +1365,8 @@ class MockModelDispatcher:
             os.environ.get(LIVE_MODEL_CALLS_ENV) == LIVE_MODEL_CALLS_REFUSE
         )
         self._live_policy = "fail" if self._refuses_live else "warn"
+        #: The sandbox lets no send out, so a call let through is blocked, not live.
+        self._sends_blocked = os.environ.get(SENDS_BLOCKED_ENV) == "1"
 
     # Kept for introspection by existing callers/tests.
     @property
@@ -1415,7 +1419,9 @@ class MockModelDispatcher:
         _report_divergence(self._events, self._live_policy, ReplayUnhookedLibraryError(
             f"{name} was not importable when replay started, so its calls are not "
             "intercepted; the workload imported it later: "
-            + ("the import was refused; --permissive allows it" if self._refuses_live
+            + ("the import was refused; pass --permissive to allow it" if self._refuses_live
+               else "its calls are not intercepted or counted (--permissive), and "
+               "--hermetic blocks them" if self._sends_blocked
                else "its calls run live and are not counted (--permissive)"),
             library=name,
         ))
@@ -1504,8 +1510,11 @@ class MockModelDispatcher:
             str(getattr(request, "method", "") or ""), url
         ):
             return HUB_SIDE_REQUEST_TARGET
-        if self._count_unserved_live(url) or self._count_unrecorded_live(
-            str(getattr(request, "method", "") or ""), url
+        def sent() -> Any:  # raises for a streaming body, which is then judged
+            return request.content
+
+        if self._count_unserved_live(url, sent) or self._count_unrecorded_live(
+            str(getattr(request, "method", "") or ""), url, sent
         ):
             return COUNTED_LIVE
         return None
@@ -1536,7 +1545,8 @@ class MockModelDispatcher:
         _report_divergence(self._events, self._policy, ReplayHubLookupUnservedError(
             f"the lookup of a model on the Hugging Face Hub ({urlsplit(url).path}) has no "
             "recorded answer: capture records model calls, not Hub lookups; "
-            + ("running it live" if self._policy == "warn" else "refusing to send it"),
+            + (self._let_through("running it live") if self._policy == "warn"
+               else "refusing to send it"),
             provider="huggingface",
             host=HUB_HOST,
             path=urlsplit(url).path,
@@ -1656,8 +1666,12 @@ class MockModelDispatcher:
             return None
         url = full_url(session, str_or_url, kwargs.get("params"))
         if is_websocket(kwargs) or not self._wire_claims(url):
-            if not self._count_unserved_live(url):
-                self._count_unrecorded_live(method, url)
+            def sent() -> Any:
+                readable, body = request_body(session, kwargs)
+                return body if readable else None
+
+            if not self._count_unserved_live(url, sent):
+                self._count_unrecorded_live(method, url, sent)
             return None
         readable, body = request_body(session, kwargs)
         # A body that cannot be read matches no recorded request.
@@ -1701,8 +1715,12 @@ class MockModelDispatcher:
                         sent_to = _urllib3_url(pool, str(url))
                     except Exception:  # noqa: BLE001 -- the path is still judged
                         sent_to = str(url)
-                    if not dispatcher._count_unserved_live(sent_to):
-                        dispatcher._count_unrecorded_live(str(method or ""), sent_to)
+                    def sent() -> Any:
+                        named = _urlopen_arguments(original, pool, method, url, args, kwargs)
+                        return named.get("body")
+
+                    if not dispatcher._count_unserved_live(sent_to, sent):
+                        dispatcher._count_unrecorded_live(str(method or ""), sent_to, sent)
                 return original(pool, method, url, *args, **kwargs)
             queue, full_url = target
             named = _urlopen_arguments(original, pool, method, url, args, kwargs)
@@ -1755,7 +1773,9 @@ class MockModelDispatcher:
         except Exception:  # noqa: BLE001 -- an unclassifiable request is not claimed
             return False
 
-    def _count_unserved_live(self, url: str) -> bool:
+    def _count_unserved_live(
+        self, url: str, sent: Callable[[], Any] = lambda: None
+    ) -> bool:
         """Count a request no seam serves as a live model call when it goes to a
         ``gen_ai.system`` whose recorded calls replay cannot serve (ADR-0319): a
         generic-wire record captured without its response, an Ollama ``/api/embed``.
@@ -1776,6 +1796,8 @@ class MockModelDispatcher:
                 return False
         except Exception:  # noqa: BLE001 -- the path is judged next
             return False
+        if json_rpc_exempts(model_api_path(url), sent):
+            return False
         self._send_unanswered(GENERIC_WIRE_QUEUE, system=system)
         return True
 
@@ -1785,21 +1807,35 @@ class MockModelDispatcher:
         if self._refuses_live:
             _report_divergence(self._events, "fail", ReplayUnrecordedModelCallError(
                 f"a call to {MODEL_SURFACES[queue]} has no recorded answer in the "
-                "capsule and was refused and not sent; --permissive sends it",
+                "capsule and was refused and not sent; "
+                + ("--permissive lets the workload go on, but --hermetic still blocks the call"
+                   if self._sends_blocked else "pass --permissive to send it"),
                 provider=QUEUE_PROVIDER[queue],
                 surface=MODEL_SURFACES[queue],
             ))
-        self._events.emit(
-            "model_live", provider=QUEUE_PROVIDER[queue], surface=MODEL_SURFACES[queue],
-            **details,
+        self._emit_let_through(
+            provider=QUEUE_PROVIDER[queue], surface=MODEL_SURFACES[queue], **details
         )
 
-    def _count_unrecorded_live(self, method: str, url: str) -> bool:
+    def _let_through(self, live: str) -> str:
+        """What a message says of a call that was not refused."""
+        return "let through, but blocked by --hermetic" if self._sends_blocked else live
+
+    def _emit_let_through(self, **fields: Any) -> None:
+        """Record one such call: ``model_live``, marked when nothing could be sent."""
+        if self._sends_blocked:
+            fields["blocked"] = True
+        self._events.emit("model_live", **fields)
+
+    def _count_unrecorded_live(
+        self, method: str, url: str, sent: Callable[[], Any] = lambda: None
+    ) -> bool:
         """The rule for a POST no seam served (``_unrecorded_model_call``): one to a
         model-API path, or to a host the capsule or the URL registry ties to a
         recorded provider, is the divergence ``unrecorded_model_call``. It is refused
         (raises, nothing is sent) unless ``--permissive``, which prints it, counts it
-        live and lets it run. Whether it was counted."""
+        live and lets it run. Whether it was counted. *sent* reads the request body,
+        only when the rule would otherwise apply (:func:`json_rpc_exempts`)."""
         if is_handled_upstream() or method.upper() != "POST":
             return False
         path = model_api_path(url)
@@ -1817,17 +1853,16 @@ class MockModelDispatcher:
                 return False
         except Exception:  # noqa: BLE001 -- the path alone still decides
             system = None
-        if system is None and path is None:
+        if (system is None and path is None) or json_rpc_exempts(path, sent):
             return False
         divergence = unrecorded_model_call_divergence(
             divergence_policy=self._live_policy, host=host or "an unreadable host",
-            method=method, path=path,
+            method=method, path=path, blocked=self._sends_blocked,
         )
         _report_divergence(self._events, self._live_policy, ReplayUnrecordedModelCallError(
             divergence["message"], host=divergence["host"],
         ))
-        self._events.emit(
-            "model_live",
+        self._emit_let_through(
             provider=system or QUEUE_PROVIDER[GENERIC_WIRE_QUEUE],
             surface=UNRECORDED_MODEL_SURFACE if system else MODEL_API_SURFACE,
             system=system, host=host, unrecorded=True,
@@ -1878,7 +1913,7 @@ class MockModelDispatcher:
                     f"({', '.join(differs['differs'])} differ"
                     f"{'s' if len(differs['differs']) == 1 else ''}); "
                     + ("refusing to serve it" if self._refuses_live
-                       else "running the call live"),
+                       else self._let_through("running the call live")),
                     provider=provider,
                     call_index=idx,
                     model_call_id=record.get("model_call_id"),
@@ -1886,9 +1921,7 @@ class MockModelDispatcher:
                 ))
                 self._index[queue] += 1
                 self._global_index += 1
-                self._events.emit(
-                    "model_live", provider=provider, surface=surface, system=system
-                )
+                self._emit_let_through(provider=provider, surface=surface, system=system)
                 return None
         record, error = self._take(
             queue, stream=stream, asynchronous=asynchronous,
@@ -1998,11 +2031,11 @@ class MockModelDispatcher:
         """Refuse, or (``--permissive``) let through live and count it."""
         _report_divergence(self._events, self._live_policy, ReplayUnsupportedSurfaceError(
             f"{surface} is not served by mocked replay; "
-            + ("refused" if self._refuses_live else "running it live"),
+            + ("refused" if self._refuses_live else self._let_through("running it live")),
             provider=provider,
             surface=surface,
         ))
-        self._events.emit("model_live", provider=provider, surface=surface)
+        self._emit_let_through(provider=provider, surface=surface)
 
     def _refusal(
         self, queue: str, kwargs: dict[str, Any], *, asynchronous: bool
@@ -2319,7 +2352,8 @@ class MockModelDispatcher:
         if reason is not None:
             _report_divergence(self._events, self._policy, ReplayRecordMalformedError(
                 f"recorded {surface} response #{idx + 1} cannot be served: {reason}; "
-                + ("refusing to serve it" if self._refuses_live else "running the call live"),
+                + ("refusing to serve it" if self._refuses_live
+                   else self._let_through("running the call live")),
                 provider=provider,
                 call_index=idx,
                 model_call_id=record.get("model_call_id"),

@@ -408,6 +408,19 @@ def test_a_failed_second_write_keeps_the_others_and_answers_200(
     assert "SYNTHETIC-DETAIL" not in json.dumps(body)
 
 
+def test_spans_of_an_unwritten_capsule_are_reported_rejected(
+    client: TestClient, split: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stock exporter reads ``partialSuccess``, not ``capsules[].write_error``."""
+    payload = _export(*[_span(_trace(n), n, f"m{n}") for n in (1, 2, 3)])
+    assert "partialSuccess" not in _post(client, payload)
+    _fail_writes(monkeypatch, failing={2})
+    assert _post(client, payload)["partialSuccess"] == {
+        "rejectedSpans": 1,
+        "errorMessage": "1 of 3 capsules could not be written",
+    }
+
+
 def test_a_failed_first_write_is_never_named(
     client: TestClient,
     capsule_base: Path,

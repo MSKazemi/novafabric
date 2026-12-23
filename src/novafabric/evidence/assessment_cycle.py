@@ -328,6 +328,20 @@ def _agents(report: _Report, old: CycleManifest, new: CycleManifest) -> None:
         )
 
 
+def _controls(report: _Report, old: CycleManifest, new: CycleManifest) -> None:
+    before, after = old.controls, new.controls
+    if before is None or after is None:
+        report.unknown("controls", "*", "not_inventoried")
+    a, b = before or {}, after or {}
+    # A control ID in one cycle only may simply not have been assessed, so it is
+    # reported as unknown, never as an addition or a removal.
+    for item in sorted(a.keys() ^ b.keys()):
+        side = "current" if item in a else "previous"
+        report.unknown("controls", item, "not_comparable", f"absent from the {side} cycle")
+    for item in sorted(a.keys() & b.keys()):
+        report.value("controls", item, "coverage", a[item], b[item])
+
+
 def _evaluations(report: _Report, old: CycleManifest, new: CycleManifest) -> None:
     before_all, after_all = old.evaluations, new.evaluations
     both = report.keys("evaluations", before_all, after_all)
@@ -398,10 +412,7 @@ def _compare(old: _Verified, new: _Verified) -> CycleDiff:
         # Never map one version's IDs onto another's.
         report.unknown("controls", "*", "standard_or_control_map_version_mismatch")
     else:
-        for item in report.keys("controls", a.controls, b.controls):
-            report.value(
-                "controls", item, "coverage", (a.controls or {})[item], (b.controls or {})[item]
-            )
+        _controls(report, a, b)
     for item, state in sorted((b.controls or {}).items()):
         if state != "covered":
             report.gap("controls", item, f"coverage_{state}")

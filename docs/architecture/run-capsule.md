@@ -415,7 +415,7 @@ call and event streams (`capture/secrets.py:SCAN_TARGETS`), `env.lock`,
 that carries a key-shaped match is dropped. A final residual pass rescans every
 file in the finished capsule before `evidence_digests` is computed, and the final
 manifest is checked again before it is sealed. The rule pack is `gitleaks-core-v0`
-0.9.0, which matches known key formats only. Its proof file records:
+0.9.1, which matches known key formats only. Its proof file records:
 
 - the SHA-256 of each scanned file before redaction and as finally written;
 - for each finding: the rule ID, byte offset, length, redaction strategy, and the
@@ -443,7 +443,7 @@ a capsule contains no secret: detection is by pattern, so a secret in a format o
 rule knows passes through unchanged and the proof shows zero findings for it. The known
 limits are listed below.
 
-**Detected** by `gitleaks-core-v0` 0.9.0 (27 rules, `capture/secrets.py:_RULES`):
+**Detected** by `gitleaks-core-v0` 0.9.1 (27 rules, `capture/secrets.py:_RULES`):
 API keys with a known prefix for OpenAI, Anthropic, Hugging Face, Replicate,
 LangFuse, LangSmith, Weaviate, Qdrant and Pinecone (`pckey_`/`pcsk_`); Cohere,
 Together and Mistral keys by shape alone (a bare 40-character alphanumeric, 64-hex
@@ -465,12 +465,14 @@ prefixes), Stripe live keys (`sk_live_`, `rk_live_`) and the value of an
 cursor and title sequences next to or inside a token are read through, except in the forms
 listed under "Not detected".
 
-**Not detected** by the default pack (checked against pack 0.9.0):
+**Not detected** by the default pack (checked against pack 0.9.1):
 
 - a bare 40-character AWS secret access key with no key name next to it (one
   made only of letters and digits may still be caught, by accident, by the
   Cohere shape rule; one containing `/` or `+` is not);
 - a legacy Pinecone key that is a bare UUID (indistinguishable from a run ID);
+- a 32-character Mistral-shaped token that reads as an exception class name: letters
+  only, in CamelCase words, ending in `Error`, `Exception` or `Warning`;
 - a `Bearer` token without a digit, or shorter than 16 characters, with no
   `Authorization` name before it;
 - a PEM private key inside a file that is scanned as binary (binaries are read one
@@ -502,6 +504,13 @@ listed under "Not detected".
 - personal data such as email addresses, names or phone numbers. The opt-in
   `novafabric-email` masker (ADR-0135, experimental) masks email addresses when
   you configure it; nothing masks other personal data by default.
+
+**Text that is cut short** (works today on `main`; v0.122.0 and earlier cut first). A capsule
+keeps only the start of a retrieved document (4096 characters, `record.wrap_retriever`) and of
+a Google ADK or OpenAI Agents run error (500 characters). A text that has to be cut is redacted
+before the cut, so that a secret at the boundary is not left in a shape no rule matches; the
+redaction proof has no finding for that text. The same applies to a name in an imported OTLP
+trace that is longer than 256 characters (experimental).
 
 Treat a capsule as **secret-scanned**, not as secret-free. If your workload can
 print credentials in a format above, add a masker for it or keep it out of the

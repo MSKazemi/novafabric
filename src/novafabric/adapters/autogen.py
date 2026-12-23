@@ -11,16 +11,22 @@ if the framework is missing.
 """
 from __future__ import annotations
 
+import contextlib
 import contextvars
+import functools
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from novafabric.adapters._entry_points import wrap_entry_points
+from novafabric.adapters._entry_points import set_method, wrap_entry_points
 
 #: Set while a captured call runs, so a call it makes records into its capsule.
 _in_flight: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "novafabric_autogen_in_flight", default=False
 )
+
+#: Marks an executor agent this adapter has already wrapped.
+_WRAPPED = "_novafabric_autogen_wrapped"
 
 
 def wrap_agent(
@@ -35,6 +41,9 @@ def wrap_agent(
     that each conversation creates a nova run capsule. The original agent object
     is returned (same identity) so existing references continue to work, and the
     wrappers forward every positional and keyword argument.
+
+    ``run`` / ``run_iter`` (and their async twins) without a recipient start the
+    chat from a temporary executor agent; that executor is wrapped as well.
 
     Args:
         agent: An ``autogen.ConversableAgent`` (or any subclass).
@@ -60,12 +69,41 @@ def wrap_agent(
             "Install it with: pip install pyautogen"
         )
 
+    name = run_name or getattr(agent, "name", None) or "autogen-run"
+    _patch_chat(agent, name, data_dir)
+    _patch_executor_factory(agent, name, data_dir)
+    return agent
+
+
+def _patch_chat(agent: Any, run_name: str, data_dir: Path | None) -> None:
     wrap_entry_points(
         agent,
         ("initiate_chat", "a_initiate_chat"),
         framework="autogen",
-        run_name=run_name or getattr(agent, "name", None) or "autogen-run",
+        run_name=run_name,
         data_dir=data_dir,
         in_flight=_in_flight,
     )
-    return agent
+
+
+def _patch_executor_factory(agent: Any, run_name: str, data_dir: Path | None) -> None:
+    """Wrap the executor agent that a recipient-less ``run`` chats *from*.
+
+    It calls ``executor.initiate_chat(agent, ...)``, so the wrapped agent's own
+    methods are never reached. ``_create_or_get_executor`` is private AG2 API:
+    where it is absent there is nothing to patch.
+    """
+    original = getattr(agent, "_create_or_get_executor", None)
+    if not callable(original):
+        return
+
+    @contextlib.contextmanager
+    def factory(*args: Any, **kwargs: Any) -> Iterator[Any]:
+        with original(*args, **kwargs) as executor:
+            # The executor is cached on the agent: wrap it once, not per run.
+            if not getattr(executor, "__dict__", {}).get(_WRAPPED):
+                _patch_chat(executor, run_name, data_dir)
+                object.__setattr__(executor, _WRAPPED, True)
+            yield executor
+
+    set_method(agent, "_create_or_get_executor", functools.wraps(original)(factory))

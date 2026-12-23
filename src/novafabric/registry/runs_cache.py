@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from novafabric._time_bounds import lower_bound, upper_bound
+
 logger = logging.getLogger(__name__)
 
 _DDL = """
@@ -45,7 +47,11 @@ CREATE INDEX IF NOT EXISTS idx_runs_cache_created_day
 
 # Success semantics used by the report builders since v0.30: a run counts as a
 # success when the process exited 0 or the capsule recorded status "ok".
-_SUCCESS_SQL = "(exit_code = 0 OR status = 'ok')"
+# An adapter run can exit 0 and still not have finished ('partial').
+_SUCCESS_SQL = (
+    "((exit_code = 0 OR status = 'ok') AND "
+    "COALESCE(status, '') NOT IN ('failure', 'partial', 'aborted'))"
+)
 
 
 def ensure_runs_cache(conn: sqlite3.Connection) -> None:
@@ -81,6 +87,27 @@ def upsert_run(conn: sqlite3.Connection, summary: dict[str, Any]) -> None:
             summary.get("capsule_path"),
         ),
     )
+
+
+class RunIdConflictError(ValueError):
+    """Another capsule still on disk holds the index row of this run_id."""
+
+
+def rival_holder(conn: sqlite3.Connection, run_id: str, capsule_dir: Path) -> Path | None:
+    """The other capsule whose row *capsule_dir* may not take for *run_id*, else ``None``.
+
+    The rule of :func:`index_runs`, for callers that index one capsule: without it
+    any capsule claiming a run_id replaced that run's row.
+    """
+    row = conn.execute(
+        "SELECT capsule_path FROM runs_cache WHERE run_id = ?", (run_id,)
+    ).fetchone()
+    holder = _row_owner(row[0]) if row else None
+    if holder is None or holder == capsule_dir.resolve():
+        return None
+    if capsule_dir.name == run_id and holder.name != run_id:
+        return None  # the run's own capsule takes the row back
+    return holder
 
 
 @dataclass(frozen=True)
@@ -349,10 +376,10 @@ def query_runs(
             params.extend([after[0], after[1]])
     if since:
         where_parts.append("created_at >= ?")
-        params.append(since)
+        params.append(lower_bound(since))
     if until:
         where_parts.append("created_at <= ?")
-        params.append(until)
+        params.append(upper_bound(until))
     if status and status != "all":
         where_parts.append("status = ?")
         params.append(status)
@@ -391,17 +418,22 @@ def _window_where(
 ) -> tuple[str, list[Any]]:
     """Build the shared created_at window predicate.
 
-    ``until`` compares on the date prefix so a bare date covers its whole day
-    (same convention as the analytics summary endpoint).
+    A bare ``until`` date covers its whole day; a time, with or without an
+    offset, is an inclusive UTC instant. The date prefix is compared first so the
+    day index still serves the query.
     """
     where = ["created_at IS NOT NULL"]
     params: list[Any] = []
     if since:
         where.append("created_at >= ?")
-        params.append(since)
+        params.append(lower_bound(since))
     if until:
+        last = upper_bound(until)
         where.append("substr(created_at, 1, 10) <= ?")
-        params.append(until[:10])
+        params.append(last[:10])
+        if "T" in last:
+            where.append("created_at <= ?")
+            params.append(last)
     return " AND ".join(where), params
 
 

@@ -118,4 +118,11 @@ class RiskScanner:
                 manifest = json.loads(text)
         except (json.JSONDecodeError, yaml.YAMLError) as exc:
             raise ManifestError(f"{path.name} is not valid JSON/YAML: {exc}") from None
-        return self.scan(manifest)
+        except RecursionError:
+            raise ManifestError(f"{path.name} is nested too deeply: nothing was scanned") from None
+        except ValueError as exc:  # an integer longer than Python converts
+            raise ManifestError(f"{path.name} cannot be parsed: {exc}") from None
+        try:
+            return self.scan(manifest)
+        except RecursionError:  # parsed, but too deep for a rule to turn into text
+            raise ManifestError(f"{path.name} is nested too deeply: nothing was scanned") from None

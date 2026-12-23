@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { api, ServeApiError } from '../../../../lib/api';
 import { usePolling } from '../../../../lib/usePolling';
 import { collectorFreshnessText } from '../../../../lib/collectorFreshness';
+import { COLLECTOR_LIMIT } from '../../../../lib/metricLimits';
 import { BADGE_COLOR, StatRow } from './badges';
 
 type CollectorData = Awaited<ReturnType<typeof api.collectorStatus>>;
@@ -159,6 +160,7 @@ export default function CollectorCard() {
             <StatRow label="Signing p99" value={data.signing_p99_ms != null ? `${data.signing_p99_ms.toFixed(1)} ms` : 'N/A'} />
             <StatRow label="Events/sec" value={data.events_per_sec != null ? data.events_per_sec.toLocaleString() : 'N/A'} />
             <StatRow label="Heartbeat" value={data.last_heartbeat ?? 'N/A'} />
+            <p className="col-span-2 text-[11px] text-[var(--color-text-faint)]">{COLLECTOR_LIMIT}</p>
             {data.source && (
               <div className="col-span-2">
                 <StatRow label="Source" value={<code className="font-mono text-[10px]">{data.source}</code>} />

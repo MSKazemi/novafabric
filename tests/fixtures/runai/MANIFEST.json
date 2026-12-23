@@ -1,0 +1,126 @@
+{
+  "origin": "Hand-written synthetic records. Not captured from a Run:ai installation and not copied from upstream.",
+  "fixture_licence": "Apache-2.0 (this repository)",
+  "source_version": "3.0",
+  "upstream_schema": {
+    "repository": "https://github.com/dsx-ai-factory/run-ai",
+    "tag": "3.0.33",
+    "commit": "df67c970c3cad86f3025284a55af266e3bf96531",
+    "licence": "Apache-2.0",
+    "licence_file": {
+      "path": "LICENSE",
+      "git_blob": "c421bb7ae50d6f7de49e645c6fcd36cbf2b7fca2"
+    },
+    "docs_site_licence": "unknown",
+    "accessed": "2026-12-23",
+    "files": {
+      "workloads": {
+        "path": "control-plane/workloads/swagger/_build/swagger.json",
+        "git_blob": "c7bc4810f279bf7eb26fd1dc52b25f4d0efe8c27",
+        "openapi_info_version": "1.0",
+        "endpoint": "GET /api/v1/workloads",
+        "schema": "Workload",
+        "fields": [
+          "id",
+          "name",
+          "type",
+          "tenantId",
+          "clusterId",
+          "projectId",
+          "namespace",
+          "phase",
+          "k8sPhase",
+          "createdAt",
+          "updatedAt",
+          "phaseUpdatedAt",
+          "completedAt",
+          "deletedAt",
+          "command",
+          "environmentVariables",
+          "images"
+        ]
+      },
+      "audit_logs": {
+        "path": "control-plane/audit-service/swagger/_build/swagger.json",
+        "git_blob": "92af72b23bec500acaf19ffe393b334d031d4251",
+        "openapi_info_version": "1.0",
+        "endpoint": "GET /api/v1/audit/log",
+        "schema": "AuditLog",
+        "fields": [
+          "id",
+          "tenant_id",
+          "cluster_id",
+          "timestamp",
+          "subject",
+          "subject_type",
+          "action",
+          "result",
+          "entity_type",
+          "entity_id",
+          "entity_name",
+          "http_status_code",
+          "request_id",
+          "source_ip",
+          "url",
+          "metadata"
+        ]
+      }
+    },
+    "field_lists": "The properties of the named schema that the fixtures or the importer use, not the whole schema. Fixture records omit some fields upstream marks required."
+  },
+  "sha256": {
+    "audit-conflicting.json": "9c033abe0e855e390857ff941ee9e3fc1b60fef55ffd4a137eb2dec138bd02f7",
+    "audit.json": "261c9b930718467ba7f25cfe3d6d020c1900d345ea54ac1f88254c243925e10c",
+    "workloads.json": "f5a7e15b69bf4b5a6ba3113970fa5bc20a31bcdd0b13dffc31d5394ac50995d1"
+  },
+  "oracle": [
+    {
+      "workloads": "workloads.json",
+      "audit": "audit.json",
+      "status": "PASS",
+      "audit_ids": [
+        "evt-1"
+      ],
+      "coverage": {
+        "workload_rows": 3,
+        "workload_invalid": 0,
+        "workload_duplicate": 0,
+        "workload_conflicting": 0,
+        "workload_other_id": 2,
+        "workload_out_of_scope": 0,
+        "audit_rows": 2,
+        "audit_linked": 1,
+        "audit_invalid": 0,
+        "audit_duplicate": 0,
+        "audit_conflicting": 0,
+        "audit_other_entity": 1,
+        "audit_scope_unresolved": 0,
+        "audit_name_only": 0,
+        "audit_partial_export": false
+      }
+    },
+    {
+      "workloads": "workloads.json",
+      "audit": "audit-conflicting.json",
+      "status": "INVALID",
+      "audit_ids": [],
+      "coverage": {
+        "workload_rows": 3,
+        "workload_invalid": 0,
+        "workload_duplicate": 0,
+        "workload_conflicting": 0,
+        "workload_other_id": 2,
+        "workload_out_of_scope": 0,
+        "audit_rows": 2,
+        "audit_linked": 0,
+        "audit_invalid": 0,
+        "audit_duplicate": 0,
+        "audit_conflicting": 2,
+        "audit_other_entity": 0,
+        "audit_scope_unresolved": 0,
+        "audit_name_only": 0,
+        "audit_partial_export": false
+      }
+    }
+  ]
+}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -181,3 +182,64 @@ def test_roundtrip_against_a_real_local_mlflow(capsule: Path, tmp_path: Path) ->
     tags = client.get_run(run_id).data.tags
     assert tags[TAG_CAPSULE_DIGEST] == receipt.capsule_digest
     assert tags[TAG_CAPSULE_RUN_ID] == CAPSULE_RUN_ID
+
+
+class RacingClient(FakeClient):
+    """Runs a second link after the first has read the tags and before it writes one."""
+
+    def __init__(self, rival: Path) -> None:
+        super().__init__()
+        self.rival = rival
+        self.rival_status: str | None = None
+        self.raced = False
+
+    def set_tag(self, run_id: str, key: str, value: Any) -> None:
+        if not self.raced:
+            self.raced = True
+            other = threading.Thread(target=self._link_rival, args=(run_id,))
+            other.start()
+            other.join(timeout=30)
+        super().set_tag(run_id, key, value)
+
+    def _link_rival(self, run_id: str) -> None:
+        self.rival_status = link_run(self.rival, run_id, client=self, dry_run=False).status
+
+
+@pytest.mark.parametrize("same_capsule", [False, True])
+def test_concurrent_link_does_not_overwrite(
+    capsule: Path, tmp_path: Path, same_capsule: bool
+) -> None:
+    rival = capsule
+    if not same_capsule:
+        rival = tmp_path / "rival"
+        rival.mkdir()
+        (rival / "capsule.yaml").write_text(
+            yaml.safe_dump({"run_id": "01HZY0000000000000000000BB", "status": "success"}),
+            encoding="utf-8",
+        )
+    client = RacingClient(rival)
+
+    first = link_run(capsule, RUN, client=client, dry_run=False)
+
+    assert (first.status, client.rival_status) == ("published", "link_in_progress")
+    assert tuple(key for key, _ in client.writes) == TAG_ALLOWLIST
+    assert check_link(first, capsule, client=client).tag_state == "matches"
+    after = link_run(rival, RUN, client=client, dry_run=False)
+    assert after.status == ("already_linked" if same_capsule else "conflict")
+
+
+def test_without_a_lock_no_tag_is_written(capsule: Path) -> None:
+    (capsule.parent / f".{RUN}.mlflow-link.lock").mkdir()
+    client = FakeClient()
+    assert link_run(capsule, RUN, client=client, dry_run=False).status == "lock_unavailable"
+    assert client.writes == []
+    assert link_run(capsule, RUN, client=client).status == "dry_run"
+
+
+def test_a_platform_without_fcntl_writes_unlocked(
+    capsule: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("novafabric.interop.mlflow_link.fcntl", None)
+    client = FakeClient()
+    assert link_run(capsule, RUN, client=client, dry_run=False).status == "published"
+    assert not (capsule.parent / f".{RUN}.mlflow-link.lock").exists()

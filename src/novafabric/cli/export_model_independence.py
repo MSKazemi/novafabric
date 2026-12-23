@@ -111,6 +111,10 @@ def export_model_independence_cmd(
             err_console.print(f"[red]Error:[/red] {escape(str(exc))} (--policy-db)")
             raise typer.Exit(2) from exc
 
+    # Read only for --capsule-id, where a mistyped directory looks like "no approval".
+    if capsule_ids and data_dir is not None and not data_dir.is_dir():
+        raise typer.BadParameter(f"--data-dir is not a directory: {data_dir}")
+
     seal_dir = data_dir or seal_data_dir()
     # A named --data-dir is read on its own.
     older_dirs = seal_fallback_data_dirs(seal_dir) if data_dir is None else ()

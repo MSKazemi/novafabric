@@ -56,6 +56,7 @@ from typing import Any
 
 from novafabric import _paths as _nf_paths
 from novafabric._safe_path import write_private_file
+from novafabric.capture._line_append import append_line
 
 #: Mode for any file holding (or having held) a bearer secret.
 _SECRET_MODE = stat.S_IRUSR | stat.S_IWUSR  # 0600
@@ -286,10 +287,10 @@ def issue(
             return record
         # O_APPEND with an explicit mode: a write-then-chmod leaves a window where
         # the file is readable at the umask default (auth.py makes the same point).
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, _SECRET_MODE)
-        with os.fdopen(fd, "a") as fh:
-            fh.write(json.dumps(record) + "\n")
-            fh.flush()
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, _SECRET_MODE)
+        # append_line: glued onto a torn last line, the new token would never work.
+        with os.fdopen(fd, "a+b") as fh:
+            append_line(fh, (json.dumps(record) + "\n").encode("utf-8"), name=path.name)
             os.fsync(fh.fileno())  # an issued token must survive a crash
         harden(path)
     return record

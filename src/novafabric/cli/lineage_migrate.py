@@ -155,6 +155,9 @@ def migrate_cmd(
     except MigrationDivergenceError as exc:
         console.print(f"[red]x[/red] Divergence detected: {safe(exc)}")
         raise typer.Exit(code=2) from exc
+    except (OSError, ValueError) as exc:  # pyarrow's errors are subclasses of these
+        console.print(f"[red]x[/red] Cannot read {safe(parquet)}: {safe(exc)}", soft_wrap=True)
+        raise typer.Exit(code=1) from exc
 
     committed = result["committed"]
     console.print(

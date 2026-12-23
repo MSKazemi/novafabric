@@ -200,6 +200,9 @@ def seal_sign_cmd(
     that sits in a capsule whose seal fails verification is refused (exit 2) before
     any signing or network step.
 
+    After signing, it says whether the capsule's own seal verifies and prints
+    capture_incomplete or capture_tampered. Those flags do not stop the signing.
+
     Scope: single capsule.
 
     \b

@@ -256,8 +256,8 @@ describe('the gate tables match what the server and the CLI really have', () => 
     expect(TAB_CAPABILITY.registry.cli).toBe('nova list');
     expect(FEATURE_CAPABILITY.knowledgeGraph.cli).toBe('nova kg status');
     // Per-action gates (#283, third slice).
-    expect(FEATURE_CAPABILITY.runEvidenceExport.cli).toBe('nova export-evidence CAPSULE_DIR --output BUNDLE_ZIP --key ~/.novafabric/keys/signing_key.pem');
-    expect(FEATURE_CAPABILITY.evidenceCartExport.cli).toBe('nova export-evidence CAPSULE_DIR --output BUNDLE_ZIP --key ~/.novafabric/keys/signing_key.pem');
+    expect(FEATURE_CAPABILITY.runEvidenceExport.cli).toBe('nova export-evidence CAPSULE_DIR --output BUNDLE_ZIP --key KEY_PEM');
+    expect(FEATURE_CAPABILITY.evidenceCartExport.cli).toBe('nova export-evidence CAPSULE_DIR --output BUNDLE_ZIP --key KEY_PEM');
     expect(FEATURE_CAPABILITY.savedViews.cli).toBe('nova view save NAME');
   });
 });

@@ -6,9 +6,9 @@ everything observable about that execution. Capsules can be validated, replayed,
 diffed, sealed, and traced through a lineage graph, **without modifying the code
 you run**.
 
-The product thesis is *replayable AI infrastructure*: tracing tells you what
-happened; NovaFabric tells you whether a past run can be safely **replayed**,
-**compared**, and **proven**. Everything runs inside your own infrastructure —
+NovaFabric is *replay and evidence infrastructure for AI agents*: tracing tells you what
+happened; NovaFabric lets you check whether a past run can be **replayed**,
+**compare** it with another, and **verify** a sealed record of it. Everything runs inside your own infrastructure —
 laptop to cluster, online or air-gapped — with no accounts and no telemetry.
 
 <p align="center">
@@ -85,6 +85,7 @@ Learning-oriented, read in any order. Full index: [tutorials/README.md](tutorial
 | [Cluster scale — 1,000,000 agents](tutorials/cluster-scale.md) | Where the shipped single-cluster design ends and the cluster-scale *design intent* begins |
 | [Architecture, as built](architecture/README.md) | Illustrated deep dives — pipeline, capsule anatomy, sealing, replay modes, lineage, deployment topologies, OTLP ingest, the `nova serve` request path, encryption at rest, the server data plane — with animated diagrams, code-path citations, and an offline [interactive explainer](architecture/explainer.html) |
 | [NovaFabric vs Langfuse](tutorials/novafabric-vs-langfuse.md) | Honest comparison: monitoring vs reproducibility, and why they are complementary |
+| [Use NovaFabric next to Langfuse](tutorials/use-novafabric-with-langfuse.md) | Capture, verify and export one run's call metadata over OTLP with no paid tokens (experimental; not tested against a Langfuse server) |
 
 ## Use (guides)
 

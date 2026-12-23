@@ -9976,7 +9976,9 @@ paths:
       description: 'Return asset registration suggestions derived from recent capsules.
 
 
-        Skips assets already present in the registry.'
+        Skips assets already present in the registry. 422 when a recent capsule
+
+        cannot be analysed (damaged or over a read limit).'
       parameters:
       - in: query
         name: capsule_limit
@@ -10217,7 +10219,12 @@ paths:
       x-nova-contract: pending
   /api/runs/{run_id}/energy:
     get:
-      description: Energy-Anchored Action Receipts + conservation for a run (ADR-0093).
+      description: 'Energy-Anchored Action Receipts + conservation for a run (ADR-0093).
+
+
+        422 when a line of the receipts file is not a receipt: skipping it
+
+        would report fewer receipts, or none, as the whole record.'
       parameters:
       - in: path
         name: run_id

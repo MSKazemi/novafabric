@@ -170,8 +170,8 @@ def _set_level(monkeypatch: pytest.MonkeyPatch, level: str | None) -> None:
 def test_without_the_opt_in_no_body_is_stored(
     tmp_path: Path, provider: Any, monkeypatch: pytest.MonkeyPatch, level: str | None
 ) -> None:
-    """The record is the one written before responses could be recorded: at the
-    headers, without the response, a match key or the ``params``."""
+    """The record holds no response, match key or ``params``. It is written when the
+    read of the body ends, not at the headers, so a body that breaks is not a success."""
     _set_level(monkeypatch, level)
     calls = tmp_path / AiohttpHook.__name__ / "model-calls.jsonl"
     written_at_headers: list[bool] = []
@@ -187,7 +187,8 @@ def test_without_the_opt_in_no_body_is_stored(
 
     (record,) = _capture(tmp_path, workload)
 
-    assert written_at_headers == [True]
+    assert written_at_headers in ([], [False])  # no record, or no file, before the read
+    assert record["status"] == "success"
     ext = record["extensions"]
     assert ext[NOT_RECORDED] == "aiohttp responses are not recorded"
     assert not {RESPONSE, REQUEST, "io.novafabric.api_surface"} & set(ext)

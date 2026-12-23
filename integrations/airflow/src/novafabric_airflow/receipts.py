@@ -1,0 +1,288 @@
+"""Detached correlation receipts: which capsule belongs to which task attempt.
+
+No Airflow import and no NovaFabric import.
+
+A receipt is a small JSON file outside the capsule; the capsule is only read.
+The store is append-only, one directory per attempt, and a file name is derived
+from the attempt and the capsule digest. So a repeated delivery changes nothing,
+and receipts that arrive out of order cannot overwrite each other.
+
+Source trust: a stored receipt is unsigned and everything in it is
+``self-reported``, both the scheduler's identity fields and the digest.
+:func:`check_receipt` answers ``verified`` when the capsule on disk has that
+digest. It says nothing about who ran the task or who wrote the receipt.
+
+Writing is fail-open: :func:`record` never raises.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import re
+import stat
+import uuid
+from collections import Counter
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+from novafabric_airflow.evidence import Attempt
+
+log = logging.getLogger(__name__)
+
+SCHEMA_VERSION = "0.1.0"
+SELF_REPORTED = "self-reported"
+VERIFIED = "verified"
+MISMATCH = "mismatch"
+UNAVAILABLE = "unavailable"
+
+_MAX_ID_CHARS = 250  # the width of Airflow's identifier columns
+_MAX_RECEIPT_BYTES = 64 * 1024
+_CHUNK = 1 << 20
+#: Appended to a capsule after sealing; they must not change its digest.
+_ANNOTATION_FILES = frozenset({"scores.jsonl", "comments.jsonl"})
+_RUN_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
+_DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
+
+
+@dataclass(frozen=True)
+class Receipt:
+    """One claim that a task attempt produced the capsule with this digest."""
+
+    schema_version: str
+    receipt_id: str
+    dag_id: str
+    dag_run_id: str
+    task_id: str
+    map_index: int
+    try_number: int
+    capsule_run_id: str
+    capsule_path: str
+    """Relative to the capsule root."""
+    capsule_digest: str
+    identity_trust: str
+    digest_trust: str
+    recorded_at: str
+
+    @property
+    def attempt(self) -> Attempt:
+        return Attempt(
+            self.dag_id, self.dag_run_id, self.task_id, self.map_index, self.try_number
+        )
+
+
+@dataclass(frozen=True)
+class Loaded:
+    """What the store holds for one task instance."""
+
+    receipts: tuple[Receipt, ...]
+    """Ordered by try number, not by arrival."""
+    rejected: int
+    """Files that are not a well-formed receipt of the attempt they are filed under."""
+    conflicting_tries: tuple[int, ...]
+    """Tries with more than one capsule. None of them is preferred."""
+
+
+def capsule_digest(capsule_dir: str | Path) -> str:
+    """The digest NovaFabric itself gives the capsule (RFC 6962 shape, v2 leaves).
+
+    Repeated here because NovaFabric may live in another environment; a test
+    holds the two equal. A symbolic link is refused, never followed, and special
+    files are left out unopened.
+    """
+    root = Path(capsule_dir)
+    files: list[tuple[list[str], Path]] = []
+
+    def fail(error: OSError) -> None:
+        raise error
+
+    for parent, dirs, names in os.walk(root, onerror=fail):
+        for name in [*dirs, *names]:
+            path = Path(parent) / name
+            mode = path.lstat().st_mode
+            if stat.S_ISLNK(mode):
+                raise ValueError("the capsule holds a symbolic link")
+            if stat.S_ISREG(mode) and name not in _ANNOTATION_FILES:
+                files.append((list(path.relative_to(root).parts), path))
+    leaves = [_leaf("/".join(parts), path) for parts, path in sorted(files)]
+    return "sha256:" + _tree(leaves).hex()
+
+
+def _leaf(relative: str, path: Path) -> bytes:
+    content = hashlib.sha256()
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, "rb") as handle:
+        for chunk in iter(lambda: handle.read(_CHUNK), b""):
+            content.update(chunk)
+    name = relative.encode("utf-8")
+    return hashlib.sha256(
+        b"\x02" + len(name).to_bytes(4, "big") + name + content.digest()
+    ).digest()
+
+
+def _tree(leaves: list[bytes]) -> bytes:
+    if len(leaves) < 2:
+        return leaves[0] if leaves else hashlib.sha256(b"").digest()
+    middle = 1
+    while middle * 2 < len(leaves):
+        middle *= 2
+    return hashlib.sha256(
+        b"\x01" + _tree(leaves[:middle]) + _tree(leaves[middle:])
+    ).digest()
+
+
+def _receipt_id(attempt: Attempt, run_id: str, digest: str) -> str:
+    encoded = json.dumps([asdict(attempt), run_id, digest], sort_keys=True)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _valid_attempt(attempt: Attempt) -> bool:
+    ids = (attempt.dag_id, attempt.dag_run_id, attempt.task_id)
+    return (
+        all(isinstance(v, str) and 0 < len(v) <= _MAX_ID_CHARS for v in ids)
+        and type(attempt.map_index) is int
+        and attempt.map_index >= -1
+        and type(attempt.try_number) is int
+        and attempt.try_number >= 0
+    )
+
+
+def record(
+    attempt: Attempt, capsule_dir: str, capsule_root: str, receipt_root: str
+) -> Receipt | None:
+    """Persist the receipt for *capsule_dir*; return it, or None with a warning.
+
+    A repeated call returns the receipt already stored. *receipt_root* must
+    already exist and must not be inside the capsule. Never raises.
+    """
+    try:
+        return _record(attempt, capsule_dir, capsule_root, receipt_root)
+    except Exception as exc:  # noqa: BLE001 — evidence must not fail the task
+        # The type only: the message can hold paths or scheduler strings.
+        log.warning("correlation receipt not written: %s", type(exc).__name__)
+        return None
+
+
+def _record(
+    attempt: Attempt, capsule_dir: str, capsule_root: str, receipt_root: str
+) -> Receipt:
+    if not _valid_attempt(attempt):
+        raise ValueError("task identity is empty, too long or of the wrong type")
+    capsule = Path(capsule_dir).resolve(strict=True)
+    relative = capsule.relative_to(Path(capsule_root).resolve(strict=True))
+    if not receipt_root or not Path(receipt_root).is_dir():
+        raise NotADirectoryError("the receipt root is not a directory")
+    store = Path(receipt_root).resolve()
+    if store.is_relative_to(capsule):
+        raise ValueError("the receipt root is inside the capsule")
+    if not _RUN_ID_RE.fullmatch(capsule.name):
+        raise ValueError("the capsule directory name is not a run id")
+
+    digest = capsule_digest(capsule)
+    receipt = Receipt(
+        schema_version=SCHEMA_VERSION,
+        receipt_id=_receipt_id(attempt, capsule.name, digest),
+        **asdict(attempt),
+        capsule_run_id=capsule.name,
+        capsule_path=relative.as_posix(),
+        capsule_digest=digest,
+        identity_trust=SELF_REPORTED,
+        digest_trust=SELF_REPORTED,
+        recorded_at=datetime.now(timezone.utc).isoformat(),
+    )
+    directory = store / attempt.directory_name()
+    directory.mkdir(exist_ok=True)
+    final = directory / f"{receipt.receipt_id}.json"
+    partial = directory / f".{uuid.uuid4().hex}.tmp"
+    try:
+        partial.write_text(json.dumps(asdict(receipt), sort_keys=True), encoding="utf-8")
+        try:
+            # Appears complete or not at all, and never replaces an earlier one.
+            os.link(partial, final)
+        except FileExistsError:
+            stored = _read(final)
+            if stored is None:
+                raise ValueError("an unreadable receipt is in the way") from None
+            return stored
+    finally:
+        partial.unlink(missing_ok=True)
+    return receipt
+
+
+def _read(path: Path) -> Receipt | None:
+    """The receipt at *path*, or None unless it is exactly what :func:`record` writes."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as handle:
+            raw = handle.read(_MAX_RECEIPT_BYTES + 1)
+        if len(raw) > _MAX_RECEIPT_BYTES:
+            return None
+        receipt = Receipt(**json.loads(raw))
+        well_formed = (
+            all(
+                isinstance(value, int if key in ("map_index", "try_number") else str)
+                for key, value in asdict(receipt).items()
+            )
+            and receipt.schema_version == SCHEMA_VERSION
+            and receipt.identity_trust == receipt.digest_trust == SELF_REPORTED
+            and _valid_attempt(receipt.attempt)
+            and _RUN_ID_RE.fullmatch(receipt.capsule_run_id)
+            and _DIGEST_RE.fullmatch(receipt.capsule_digest)
+            and receipt.receipt_id == _receipt_id(
+                receipt.attempt, receipt.capsule_run_id, receipt.capsule_digest
+            )
+            and path.name == f"{receipt.receipt_id}.json"
+            and path.parent.name == receipt.attempt.directory_name()
+        )
+    except (OSError, ValueError, TypeError, RecursionError):
+        return None
+    return receipt if well_formed else None
+
+
+def load(
+    receipt_root: str, *, dag_id: str, dag_run_id: str, task_id: str, map_index: int
+) -> Loaded:
+    """Every receipt of one task instance, over all its tries.
+
+    The caller supplies the identity it expects, so a receipt of another run,
+    task or map index is never returned.
+
+    Raises:
+        OSError: *receipt_root* cannot be listed, which is not "no receipts".
+    """
+    wanted = (dag_id, dag_run_id, task_id, map_index)
+    found: list[Receipt] = []
+    rejected = 0
+    for directory in Path(receipt_root).iterdir():
+        for path in directory.glob("*.json"):
+            receipt = _read(path)
+            if receipt is None:
+                rejected += 1
+            elif (
+                receipt.dag_id, receipt.dag_run_id, receipt.task_id, receipt.map_index
+            ) == wanted:
+                found.append(receipt)
+    found.sort(key=lambda r: (r.try_number, r.receipt_id))
+    per_try = Counter(r.try_number for r in found)
+    return Loaded(
+        tuple(found), rejected, tuple(sorted(t for t, n in per_try.items() if n > 1))
+    )
+
+
+def check_receipt(receipt: Receipt, capsule_root: str) -> str:
+    """``verified``, ``mismatch`` or ``unavailable``: the digest against the disk.
+
+    Not a signature or seal check; see ``nova verify`` for that.
+    """
+    try:
+        root = Path(capsule_root).resolve(strict=True)
+        capsule = (root / receipt.capsule_path).resolve(strict=True)
+        if not capsule.is_relative_to(root) or capsule.name != receipt.capsule_run_id:
+            return UNAVAILABLE
+        actual = capsule_digest(capsule)
+    except (OSError, ValueError):
+        return UNAVAILABLE
+    return VERIFIED if actual == receipt.capsule_digest else MISMATCH

@@ -23,7 +23,7 @@ import pytest
 import yaml
 
 from novafabric.otel.content_bridge import bridge_messages, redact_text
-from novafabric.otel.genai_emitter import MAPPING_VERSION, emit_spans
+from novafabric.otel.genai_emitter import MAPPING_VERSION, _unix_nano, emit_spans
 from novafabric.otel.genai_ingest import ingest_otlp_json
 
 
@@ -291,3 +291,10 @@ def test_a_denied_tool_survives_the_round_trip_as_an_error(tmp_path: Path) -> No
     ]  # fmt: skip
     result = ingest_otlp_json({"resourceSpans": [{"scopeSpans": [{"spans": wire}]}]})
     assert [t["status"] for t in result.tool_calls] == ["error"]
+
+
+def test_span_times_keep_their_microsecond() -> None:
+    """A float multiply moved about half of all times, and re-import lost 1 us."""
+    stamp = "2026-09-25T10:51:34.390864Z"
+    assert _unix_nano(stamp) == 1790333494390864000
+    assert _unix_nano("not a time") == 0

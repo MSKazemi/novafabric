@@ -1028,6 +1028,16 @@ Env overrides: `NOVAFABRIC_SERVER_CAPSULE_STORE_BACKEND`, `_BUCKET`, `_PREFIX`,
 files or instance role, never from the config file. The server needs to list,
 read and write objects under the prefix.
 
+**Rotating credentials.** The server leaves renewal to the AWS SDK. Credentials
+that carry an expiry (an instance or workload role, `credential_process` with
+`Expiration`) are renewed by the SDK without a restart. Treat static keys, from
+environment variables or a credentials file, as read once: restart the server
+after you rotate them. While the store refuses the credentials, requests that
+need it answer `503 capsule_store_unavailable`, a server does not start, and
+nothing is served from the local capsule directory. NovaFabric tests this
+against an in-process stand-in, not against a real S3 service or the SDK's own
+renewal.
+
 What changes with `backend: s3`:
 
 - **Only sealed capsules** are accepted. An upload without a seal that verifies

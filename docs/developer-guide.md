@@ -1191,8 +1191,8 @@ panel renders its form, so steps 4–6 below are not needed. 13 kinds are regist
 > in-tree signing subsystem tracked by ADR-0041. It is *not* part of the shipped
 > local-first product surface as a supported feature; interfaces here may change. The
 > shipped trust primitive is the ed25519-signed **Evidence Bundle** built by
-> `nova export-evidence`, verifiable offline with only `sha256sum` plus an ed25519
-> verifier.
+> `nova export-evidence`. `sha256sum` plus an ed25519 verifier check its file digests
+> and signatures offline; `nova verify` runs the full check.
 
 The NovaSeal signing code lives entirely in `src/novafabric/trust/novaseal/`.
 Its tests are in `tests/seal/`. All tests in that directory run fast (no network

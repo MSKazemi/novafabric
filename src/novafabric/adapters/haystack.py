@@ -7,7 +7,9 @@ Haystack is an **optional** dependency — this module must stay importable
 without it; :func:`wrap_pipeline` raises :class:`ImportError` at call time.
 
 Haystack 2.x's ``AsyncPipeline.run`` is a blocking convenience that drives
-``run_async`` through ``asyncio.run``. Both are patched, so — exactly as with
+``run_async`` through ``asyncio.run``. Both are patched (as is
+``run_async_generator``, which ``run_async`` iterates and callers may iterate
+themselves), so — exactly as with
 Pydantic AI's ``run_sync`` — one call would open **two** capsules and the inner
 one would take the wire hooks away from the outer. A context-variable guard
 makes the nested call record into the capsule that is already open.
@@ -15,11 +17,17 @@ makes the nested call record into the capsule that is already open.
 from __future__ import annotations
 
 import contextvars
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 from novafabric.adapters._capsule import begin_capture, leave, require
-from novafabric.adapters._streaming import record_outcome
+from novafabric.adapters._streaming import (
+    Closer,
+    close_when_collected,
+    guard_async_iterator,
+    record_outcome,
+)
 from novafabric.capture.hooks._lifecycle import guarded
 
 #: Set while a capture is in flight on this task; a nested call records into it.
@@ -36,7 +44,8 @@ def wrap_pipeline(
 ) -> Any:
     """Wrap a Haystack ``Pipeline`` for NovaFabric capture.
 
-    Patches ``run`` in place and returns the same object.
+    Patches ``run``, ``run_async`` and ``run_async_generator`` (whichever the
+    object has) in place and returns the same object.
 
     Both ``Pipeline.run`` and ``AsyncPipeline.run_async`` are patched when
     present, because Haystack exposes the async variant as a separate method
@@ -104,5 +113,25 @@ def wrap_pipeline(
                 cap.finish()
 
         pipeline.run_async = wrapped_run_async
+
+    if hasattr(pipeline, "run_async_generator"):
+        original_generator = pipeline.run_async_generator
+
+        def wrapped_generator(*args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+            if _in_flight.get():
+                return original_generator(*args, **kwargs)  # type: ignore[no-any-return]
+            cap = _capture()
+            cap.tags["entry_point"] = "run_async_generator"
+            closer = Closer(cap)
+            try:
+                inner = original_generator(*args, **kwargs)
+            except BaseException as exc:
+                closer.close(error=exc)
+                raise
+            guarded_inner = guard_async_iterator(inner, closer, _in_flight)
+            close_when_collected(guarded_inner, closer)
+            return guarded_inner
+
+        pipeline.run_async_generator = wrapped_generator
 
     return pipeline

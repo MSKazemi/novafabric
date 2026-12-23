@@ -75,15 +75,22 @@ from novafabric.capture.hooks._otel_genai import (
     extract_request_attributes,
     safe_response_size,
 )
-from novafabric.capture.hooks._sdk_streams import CaptureBinding, _StreamState
+from novafabric.capture.hooks._sdk_streams import (
+    CaptureBinding,
+    ResponseNotRead,
+    _StreamState,
+)
 from novafabric.capture.hooks._url_registry import (
     UrlRegistry,
     load_url_registry,
 )
 from novafabric.capture.hooks._wire_body import (
+    BODY_NOT_READ,
     WireBodySink,
     content_encoding,
     mark_generic,
+    mark_read_error,
+    read_failure_reason,
     recording_off_reason,
     records_body,
 )
@@ -294,10 +301,15 @@ class HttpxHook:
                 request_body(body, surface), url=url, gen_ai_system="ollama",
                 operation_name=operation_name(surface),
             ))
+            unread = isinstance(stream_error, ResponseNotRead)
             self._apply_ollama(
-                record, surface, body, status_code, response, error,
-                streamed_result, stream_error, not_recorded,
+                record, surface, body, status_code, response, error, streamed_result,
+                None if unread else stream_error, BODY_NOT_READ if unread else not_recorded,
             )
+        # ``_apply_ollama`` says nothing of a failure when it could not parse the
+        # body, which a stream cut inside a line cannot be.
+        if stream_error is not None and record["status"] != "error":
+            mark_read_error(record, stream_error)
         get_current_writer(self._writer).append_model_call(stamp_wire_record(record))
 
     @staticmethod
@@ -394,7 +406,7 @@ class HttpxHook:
                     not_recorded=sink_box[0].not_recorded, body=body,
                 )
 
-        state = _StreamState(acc, done, CaptureBinding.capture(self.is_live))
+        state = _StreamState(acc, done, CaptureBinding.capture(self.is_live), owed=True)
         sink = _OllamaSink(state, acc, encoding)
         sink_box.append(sink)
         response.stream = tee_cls(inner, sink)
@@ -414,7 +426,7 @@ class HttpxHook:
         self, request: Any, url: str, status_code: int, started: str, duration_ms: int,
         *, response: Any = None, error: BaseException | None = None,
         sink: WireBodySink | None = None, streamed: bool = False, complete: bool = True,
-        not_recorded: str | None = None,
+        not_recorded: str | None = None, stream_error: BaseException | None = None,
     ) -> None:
         record = build_record_envelope(
             model_call_id=new_ulid(),
@@ -446,18 +458,21 @@ class HttpxHook:
             headers=getattr(response, "headers", None), sink=sink, streamed=streamed,
             complete=complete, not_recorded=not_recorded,
         )
+        if stream_error is not None:
+            mark_read_error(record, stream_error)
         get_current_writer(self._writer).append_model_call(stamp_wire_record(record))
 
     def _defer_wire_record(
         self, request: Any, response: Any, url: str, status_code: int,
         started: str, t0: float | None,
     ) -> bool:
-        """Copy an unread generic-wire body as the workload reads it; record at the end.
+        """Watch an unread generic-wire body as the workload reads it; record at the end.
 
         True when the record is now deferred; False to record now (no response, a body
-        already read, recording off, a content encoding capture does not decode, or no
-        wrappable stream)."""
-        if response is None or status_code == 0 or recording_off_reason() is not None:
+        already read, or no wrappable stream). A body that is not kept (recording off,
+        a content encoding capture does not decode) is watched all the same: the read
+        can still fail."""
+        if response is None or status_code == 0:
             return False
         if _buffered_content(response) is not None:
             return False
@@ -476,9 +491,8 @@ class HttpxHook:
             return False
         encoding = content_encoding(getattr(response, "headers", None))
         body = WireBodySink(
-            encoding=encoding, decompressor=self._library_decompressor(encoding))
-        if body.not_recorded is not None:
-            return False
+            encoding=encoding, decompressor=self._library_decompressor(encoding),
+            not_recorded=recording_off_reason())
         start_t = t0 if t0 is not None else time.monotonic()
 
         def done(
@@ -490,13 +504,11 @@ class HttpxHook:
                     request, url, status_code, started,
                     int((time.monotonic() - start_t) * 1000), response=response,
                     sink=sink, streamed=True, complete=complete,
-                    not_recorded=(
-                        f"the response stream failed part-way ({type(error).__name__})"
-                        if error is not None else None
-                    ),
+                    not_recorded=read_failure_reason(error),
+                    stream_error=error,
                 )
 
-        state = _StreamState(body, done, CaptureBinding.capture(self.is_live))
+        state = _StreamState(body, done, CaptureBinding.capture(self.is_live), owed=True)
         response.stream = tee_cls(inner, _WireTeeSink(state))
         return True
 
@@ -707,8 +719,8 @@ def _make_stream_wrappers(module: Any) -> tuple[type, type] | None:
                 self._nf_inner.close()
 
         def __del__(self) -> None:
-            try:
-                self._nf_sink.finish()
+            try:  # collected, neither read to its end nor closed
+                self._nf_sink.finish(error=ResponseNotRead())
             except Exception:  # noqa: BLE001
                 pass
 
@@ -734,8 +746,8 @@ def _make_stream_wrappers(module: Any) -> tuple[type, type] | None:
                 await self._nf_inner.aclose()
 
         def __del__(self) -> None:
-            try:
-                self._nf_sink.finish()
+            try:  # collected, neither read to its end nor closed
+                self._nf_sink.finish(error=ResponseNotRead())
             except Exception:  # noqa: BLE001
                 pass
 

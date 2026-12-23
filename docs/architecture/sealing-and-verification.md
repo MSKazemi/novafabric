@@ -99,7 +99,13 @@ re-sealing. The one exception is `attestations.jsonl`: each line carries its own
 (the signer's `keyid` and `sig`) over the DSSE pre-authentication encoding of the line
 with payload type `application/vnd.novafabric.attestation-line+json`, and `nova ledger
 anchor` accepts only lines the anchoring key signed, or, with `--root-pubkey`, lines
-signed by that operator root or by a key it rotated to. A line written before lines were signed
+signed by the key in force at that point: the operator root, then each key a
+[rotation line](../cli-reference.md#ledger-key-rotation) handed over to. A rotation line also
+hashes every byte before it, so the incoming key cannot change the earlier lines, and on a
+sealed capsule it is signed for that seal. A rotation is not a revocation: the old key can remove
+it and all that followed, or a copy from before it can be put back, which `nova ledger verify`
+sees only when given the newer public key as `--pubkey`, not from the root alone. The keys are
+static PEM files, so there is no forward security. A line written before lines were signed
 cannot be re-anchored.
 
 ## RFC 3161 timestamp
@@ -434,11 +440,15 @@ against the ZIP.
 
 `--dsse` writes `<bundle>.dsse.json` **next to** the ZIP, not inside it.
 
-The recipe needs only a SHA-256 tool and an Ed25519 verifier:
+The recipe uses a SHA-256 tool and an Ed25519 verifier, plus some code of your own for the
+manifest hash, the member list and the capsule root (`nova verify` runs all of it):
 
-1. Recompute the manifest hash.
+1. Recompute the manifest hash. The canonical JSON is ASCII: non-ASCII text and DEL are
+   written as `\uXXXX` escapes (`jq -a` does this).
 2. Recompute each artifact's SHA-256.
-3. Verify each DSSE envelope over its pre-authentication encoding.
+3. Verify each DSSE envelope over its pre-authentication encoding. To check who signed,
+   compare **every** envelope's certificate with a key obtained outside the bundle: one
+   matching certificate says nothing about the others. `nova verify --public-key` does this.
 4. Check each statement's subject against what its predicate type covers: the run
    statement's subject is `subject.capsule_hash`, recomputed as the root of the files
    under `run-capsule/`; the lineage statement's is the SHA-256 of
@@ -485,6 +495,9 @@ A run statement also records what the capsule's seal did not cover, and verifier
 without failing the bundle: `redaction_check` (LLM02 `skipped (unsafe)`: the operator waived a
 redaction proof the seal does not cover, and the bundle then has no redaction statement for that
 run) and `seal_coverage` (the seal predates per-file digests; files not individually covered).
+It can also carry `energy_receipts_unreadable_lines`: how many lines of `energy-receipts.jsonl` are
+not a readable receipt (carried as they are, not counted). The field is optional; verifiers from
+before it ignore it, as they read only the fields they know.
 
 Optional additions: `--timestamp` (an RFC 3161 token for the bundle), Rekor
 publication of the run envelope with `--sigstore` when `NOVA_REKOR_URL` is also set

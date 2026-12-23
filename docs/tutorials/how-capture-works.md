@@ -417,5 +417,5 @@ subprocess; under the hood it calls `install_all(writer, parent_span_id)`
 - **Compare runs:** use `nova diff` (with `--assert-no-regressions` as a CI gate) to
   see exactly what changed between two capsules.
 - **Prove it:** export a signed Evidence Bundle with `nova export-evidence` — an
-  ed25519-signed ZIP verifiable offline with only `sha256sum` plus an ed25519
-  verifier, no NovaFabric runtime required.
+  ed25519-signed ZIP. `sha256sum` plus an ed25519 verifier check its digests and
+  signatures offline; `nova verify` runs the full check.

@@ -96,10 +96,26 @@ class RotatingFileSink:
             ) from exc
         try:
             self._size = os.fstat(self._fh.fileno()).st_size
+            self._end_torn_line()
         except OSError as exc:
             self._fh.close()
             raise SinkError(f"cannot stat {self._path}: {exc.strerror or exc}") from exc
         self.rotations = 0
+
+    def _end_torn_line(self) -> None:
+        """End a last line a killed tailer left partial, so no record is glued to it."""
+        if not self._size or not self._path.is_file():
+            return
+        try:
+            with self._path.open("rb") as reader:
+                reader.seek(-1, os.SEEK_END)
+                torn = reader.read(1) != b"\n"
+        except PermissionError:
+            return  # write-only file: the tail cannot be checked
+        if torn:
+            self._fh.write("\n")
+            self._fh.flush()
+            self._size += 1
 
     def _rotate(self) -> None:
         self._fh.close()

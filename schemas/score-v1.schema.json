@@ -18,6 +18,7 @@
     "eval_card_digest",
     "created_at"
   ],
+  "dependentRequired": {"withdrawn": ["supersedes"]},
   "properties": {
     "score_id": {
       "type": "string",
@@ -87,6 +88,21 @@
       "type": ["string", "null"],
       "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
       "description": "ADR-0119 (additive, optional): score_id of a prior record this score corrects. The prior record stays in the log unchanged; a correction is a new appended record."
+    },
+    "reviewer_role": {
+      "type": ["string", "null"],
+      "minLength": 1,
+      "description": "Additive, optional: the reviewer's role as the producer stated it; a keyed digest unless content is kept."
+    },
+    "external_ref": {
+      "type": ["string", "null"],
+      "minLength": 1,
+      "description": "Additive, optional: where the record came from, e.g. mlflow:<trace id>/<assessment id>."
+    },
+    "withdrawn": {
+      "type": ["boolean", "null"],
+      "enum": [true, null],
+      "description": "Additive, optional: this record withdraws the one named by supersedes. Neither counts; the value is a copy of the withdrawn one."
     }
   }
 }

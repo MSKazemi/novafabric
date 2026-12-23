@@ -13,22 +13,22 @@ reasonable to need both.
 
 ## At a glance
 
-| | **NovaFabric** | Self-hosted observability (Langfuse, Arize Phoenix) | Hosted SaaS (LangSmith, W&B Weave, Helicone) | Experiment tracking (MLflow, DVC) |
+| | **NovaFabric** | Self-hosted observability (Langfuse, Arize Phoenix) | Hosted SaaS (LangSmith, W&B Weave, Helicone) | Experiment tracking and AI platforms (MLflow, DVC) |
 |---|---|---|---|---|
-| Deployment | Self-hosted CLI, server optional, **no account** | Self-hosted server; self-hosted Langfuse v3 needs Postgres, ClickHouse, Redis/Valkey and S3-compatible storage [1]. Langfuse also runs a managed cloud [1]; Phoenix runs locally with `phoenix serve` [2] | Managed cloud by default. LangSmith self-hosting is an Enterprise-plan add-on [3]; Helicone can be self-hosted [4]; W&B lists a Dedicated Cloud option [5] | not verified |
-| Primary artifact | Portable evidence **capsule** — a folder | not verified | not verified | not verified |
-| Where your data lives | **Your machine** | Your server (or Langfuse Cloud) [1] | Vendor cloud unless self-hosted [3][4] | not verified |
+| Deployment | Self-hosted CLI, server optional, **no account** | Self-hosted server; self-hosted Langfuse v3 needs Postgres, ClickHouse, Redis/Valkey and S3-compatible storage [1]. Langfuse also runs a managed cloud [1]; Phoenix runs locally with `phoenix serve` [2] | Managed cloud by default. LangSmith self-hosting is an Enterprise-plan add-on [3]; Helicone can be self-hosted [4]; W&B lists a Dedicated Cloud option [5] | MLflow: self-hosted on your own infrastructure [9]; DVC: not verified |
+| Primary artifact | Portable evidence **capsule** — a folder | not verified | not verified | MLflow: runs and traces on a tracking server [9]; DVC: not verified |
+| Where your data lives | **Your machine** | Your server (or Langfuse Cloud) [1] | Vendor cloud unless self-hosted [3][4] | MLflow: your infrastructure when self-hosted [9]; DVC: not verified |
 | Replay a past run | **✓** recorded model replies on supported surfaces, recorded results for some tool seams (other tools run live) + 3 inspection modes | not verified | LangSmith opens a traced LLM run in its Playground [6]; replay against recorded replies not verified | not verified |
 | Run-to-run structural diff | **✓** | not verified | not verified | not verified |
 | Cryptographic signing / provenance | **✓** opt-in: DSSE seal, Sigstore, optional RFC 3161 | not verified | not verified | not verified |
-| Capture with no code changes | **✓** hooks, wire-level, proxy | not verified | not verified | not verified |
+| Capture with no code changes | **✓** hooks, wire-level, proxy | not verified | not verified | MLflow: one-line automatic tracing per supported library, added to your code [9]; DVC: not verified |
 | NovaFabric itself works offline / air-gapped | **✓** | Self-hosted deployments run on your infrastructure [1][2]; fully air-gapped operation not verified | not verified | not verified |
 | Real-time dashboards & alerting | ✗ **weak** (an experimental local dashboard; opt-in lifecycle webhooks and drift alerts, experimental; no live metric monitoring) | Langfuse documents metric alerts to Slack, PagerDuty and webhooks [7] | not verified | not verified |
 | Hosted multi-user convenience | ✗ **none** | Langfuse Cloud [1] | ✓ managed by default [3] | not verified |
-| Prompt playground / A-B testing | ✗ no playground; local, record-only A/B attribution (`nova experiment`, `--variant`; experimental) | Langfuse has a prompt playground and prompt management [8] | LangSmith has a Playground [6] | not verified |
+| Prompt playground / A-B testing | ✗ no playground; local, record-only A/B attribution (`nova experiment`, `--variant`; experimental) | Langfuse has a prompt playground and prompt management [8] | LangSmith has a Playground [6] | MLflow has a prompt registry, an LLM playground and prompt A/B testing [10]; DVC: not verified |
 | Maturity | **beta, pre-1.0, small** | not verified | not verified | not verified |
 
-Competitor cells cite the vendor's own documentation, read on 2026-11-27; a cell marked
+Competitor cells cite the vendor's own documentation, read on 2026-11-27 (MLflow: 2026-12-23); a cell marked
 *not verified* is one we have not checked against it, so check it yourself. Products change
 faster than this page:
 [1] [Langfuse self-hosting](https://langfuse.com/self-hosting) ·
@@ -38,7 +38,9 @@ faster than this page:
 [5] [W&B deployment options](https://wandb.ai/site/for-enterprise/deployment-options) ·
 [6] [LangSmith: log LLM traces](https://docs.langchain.com/langsmith/log-llm-trace) ·
 [7] [Langfuse alerts](https://langfuse.com/docs/metrics/features/alerts) ·
-[8] [Langfuse playground](https://langfuse.com/docs/prompt-management/features/playground).
+[8] [Langfuse playground](https://langfuse.com/docs/prompt-management/features/playground) ·
+[9] [MLflow Tracing](https://mlflow.org/docs/latest/genai/tracing/) ·
+[10] [MLflow Prompt Registry](https://mlflow.org/docs/latest/genai/prompt-registry/).
 
 ---
 
@@ -129,14 +131,16 @@ air-gapped cluster — that constraint alone decides it.
 
 ### NovaFabric vs MLflow / Weights & Biases
 
-Different eras of the same instinct. MLflow and W&B track *experiments*: parameters,
-metrics, artifacts, model versions.
+MLflow is no longer only an experiment tracker. Besides parameters, metrics and model versions it
+documents LLM and agent tracing with OpenTelemetry support, human feedback on traces [9], prompt
+management [10] and [evaluation](https://mlflow.org/docs/latest/genai/eval-monitor/), all of it
+open source and self-hostable. If that is what you need, MLflow is the broader platform.
+(The Weights & Biases products are not re-checked here.)
 
-NovaFabric captures *executions*: the full call graph of an agent or job, the
-environment lock, the secret-scan proof, and, when you seal the capsule, a signature
-over all of it. If you want to compare learning curves, use MLflow. If you want to keep
-a recorded run you can replay (tools outside the served seams still run live) and later
-verify has not been altered since it was sealed, use NovaFabric. Many teams will reasonably run both.
+NovaFabric is narrower: it keeps one execution as a portable folder with its environment lock and
+secret-scan proof, which you can replay against recorded model replies (tools outside the served
+seams still run live) and, when you seal it, later verify without any server. Many teams will
+reasonably run both; [what connects them](integrations/mlflow.md) is experimental.
 
 ### NovaFabric vs OpenTelemetry alone
 

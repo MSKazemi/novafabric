@@ -92,6 +92,9 @@ export default function OpsTab() {
         <h3 className="text-xs font-semibold text-[var(--color-text-muted)] uppercase tracking-wider">
           Diagnostics {!doctorLoading && !doctorError && <span className="font-mono text-[var(--color-text-faint)]">{okCount}/{checks.length} ok</span>}
         </h3>
+        <p className="text-[11px] text-[var(--color-text-faint)]">
+          No drill-down: each row is all the server returns for a check. Daemon status is read now, with no history.
+        </p>
         {doctorOk === false && (
           <p role="alert" className="text-xs text-[var(--color-status-failure)]">
             The overall diagnostic check reported a failure

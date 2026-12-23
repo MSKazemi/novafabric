@@ -57,7 +57,7 @@ from novafabric.mcp.evidence_server import (
 from novafabric.mcp.evidence_tools import EvidenceScope
 from novafabric.mcp.servercard import build_server_card
 
-from .conftest import PROMPT, SECRET, seal, write_capsule
+from .conftest import PROMPT, SECRET, seal, write_bundle, write_capsule
 
 #: A tool argument recorded in the capsule; it must never come back.
 TOOL_ARGUMENT = "TOOL-ARGUMENT-NEVER-RETURNED"
@@ -72,6 +72,8 @@ _TOOL_NAMES = {
     "diff_capsules",
     "get_capsule_lineage",
     "verify_capsule",
+    "verify_bundle",
+    "replay_support",
 }
 
 
@@ -422,6 +424,7 @@ def test_an_unadvertised_capability_is_method_not_found(runs: Path, method: str)
 
 def test_the_server_advertises_exactly_what_it_implements(runs: Path) -> None:
     write_capsule(runs, "c1")
+    write_bundle(runs, runs.parent / "bundle-work")
     out = io.BytesIO()
     data = json.dumps(_initialize()).encode() + b"\n"
     serve(EvidenceScope.from_paths([runs]), io.BytesIO(data), out)
@@ -449,6 +452,7 @@ def test_the_server_advertises_exactly_what_it_implements(runs: Path) -> None:
         "capsule_b": "c1",
         "root_a": 0,
         "root_b": 0,
+        "bundle": "run.zip",
     }
     messages: list[object] = []
     # Each paged tool has its own cursor form.

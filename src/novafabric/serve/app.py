@@ -63,6 +63,7 @@ from novafabric._capsule_fs import (
 )
 from novafabric._safe_path import is_safe_path_segment
 from novafabric._sqlite_util import read_database
+from novafabric._time_bounds import lower_bound, upper_bound
 from novafabric.capsule._manifest_write import (
     SEALED_DIRECTORY_REFUSAL,
     SealedCapsuleError,
@@ -1478,6 +1479,23 @@ def create_app(
     async def bundle_not_readable(request: Request, exc: _BundleNotReadable) -> JSONResponse:
         return JSONResponse(status_code=422, content={"detail": str(exc), "valid": False})
 
+    # A database file that is damaged, or is not SQLite at all: 503 naming the
+    # cause, never a bare 500. Other database errors (locked, a bad query) are
+    # not that, and stay as they were.
+    @app.exception_handler(sqlite3.DatabaseError)
+    async def database_damaged(request: Request, exc: sqlite3.DatabaseError) -> JSONResponse:
+        name = getattr(exc, "sqlite_errorname", "")
+        if not name.startswith(("SQLITE_NOTADB", "SQLITE_CORRUPT")):
+            raise exc
+        logger.error("damaged database while serving %s: %s", request.url.path, exc)
+        return JSONResponse(
+            status_code=503,
+            content={
+                "detail": "a NovaFabric database file is damaged or is not a SQLite "
+                "database, so this cannot be answered",
+            },
+        )
+
     # ---------- middleware ----------
 
     @app.middleware("http")
@@ -2247,7 +2265,8 @@ def create_app(
     ) -> dict[str, Any]:
         """Return asset registration suggestions derived from recent capsules.
 
-        Skips assets already present in the registry.
+        Skips assets already present in the registry. 422 when a recent capsule
+        cannot be analysed (damaged or over a read limit).
         """
         try:
             from novafabric.registry.suggestion_engine import SuggestionEngine
@@ -2263,8 +2282,14 @@ def create_app(
                 limit=capsule_limit,
             )
             analyzed = min(capsule_limit, len(iter_capsule_dirs(capsule_dir)))
-        except Exception:  # noqa: BLE001 — never 500 on a hints endpoint
-            suggestions, analyzed = [], 0
+        except Exception as exc:  # noqa: BLE001 — never 500 on a hints endpoint
+            # An empty list would read as "nothing left to register".
+            detail = client_error_text(
+                exc,
+                where="suggest-register",
+                message="no suggestions: a recent capsule is damaged or too large to analyse",
+            )
+            raise HTTPException(status_code=422, detail=detail) from exc
         return {
             "total_capsules_analyzed": analyzed,
             "suggestions": [
@@ -2656,9 +2681,11 @@ def create_app(
         def _disk_scan() -> dict[str, Any]:
             summaries, cut = list_run_summaries_bounded(capsule_dir)
             if since:
-                summaries = [s for s in summaries if (s.get("created_at") or "") >= since]
+                since_text = lower_bound(since)
+                summaries = [s for s in summaries if (s.get("created_at") or "") >= since_text]
             if until:
-                summaries = [s for s in summaries if (s.get("created_at") or "") <= until]
+                until_text = upper_bound(until)
+                summaries = [s for s in summaries if (s.get("created_at") or "") <= until_text]
             if status and status != "all":
                 summaries = [s for s in summaries if s.get("status") == status]
             if q:
@@ -2927,14 +2954,26 @@ def create_app(
 
     @app.get("/api/runs/{run_id}/energy", dependencies=[Depends(verify_token)])
     async def get_run_energy(run_id: str) -> dict[str, Any]:
-        """Energy-Anchored Action Receipts + conservation for a run (ADR-0093)."""
+        """Energy-Anchored Action Receipts + conservation for a run (ADR-0093).
+
+        422 when a line of the receipts file is not a receipt: skipping it
+        would report fewer receipts, or none, as the whole record.
+        """
         from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
-        from novafabric.energy._attribution import load_receipts
+        from novafabric.energy._attribution import load_receipts_strict
         from novafabric.energy._conservation import compute_conservation
 
         cdir = _resolve_capsule(run_id, capsule_dir)
         seal = await asyncio.to_thread(broken_seal, cdir)
-        receipts = load_receipts(cdir)
+        try:
+            receipts = load_receipts_strict(cdir)
+        except ValueError as exc:
+            detail = client_error_text(
+                exc,
+                where="energy receipts",
+                message="the energy receipts file is damaged: a line is not a receipt",
+            )
+            raise HTTPException(status_code=422, detail=detail) from exc
         if not receipts:
             return {"receipts": [], "conservation": None, **seal.fields()}
         conservation = compute_conservation(receipts, run_id=receipts[0].run_id)
@@ -3558,6 +3597,11 @@ def create_app(
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="the token that minted this download ticket has been revoked",
+            )
+        if redeemed.session is not None and not sessions.is_live(redeemed.session):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="the browser session that minted this download ticket has ended",
             )
         return redeemed.subject
 
@@ -4190,8 +4234,12 @@ def create_app(
         # A read answer that sends nothing, so it says so beside the events.
         seal = await asyncio.to_thread(broken_seal, cdir)
         try:
-            from novafabric.lineage._openlineage import build_events_from_capsule  # noqa: PLC0415
+            from novafabric.lineage._openlineage import (  # noqa: PLC0415
+                build_events_from_capsule,
+                unexportable_reason,
+            )
             events = build_events_from_capsule(cdir)
+            reason = None if events else unexportable_reason(cdir)
         except Exception as exc:  # noqa: BLE001
             return {
                 "ok": False,
@@ -4199,6 +4247,15 @@ def create_app(
                 "event_count": 0,
                 "events": [],
                 "error": client_error_text(exc, where="building OpenLineage events"),
+                **seal.fields(),
+            }
+        if reason is not None:
+            return {
+                "ok": False,
+                "run_id": run_id,
+                "event_count": 0,
+                "events": [],
+                "error": reason,
                 **seal.fields(),
             }
         return {
@@ -4239,7 +4296,8 @@ def create_app(
         request: ``capsule_id`` is the first written capsule's, ``sealed`` is true
         only if every capsule is sealed. A capsule that could not be written is an
         entry with a null ``capsule_id`` and ``write_error``: a response never names
-        a capsule that was not written. The request is a 500 if none was written.
+        a capsule that was not written. Its spans are counted in
+        ``partialSuccess.rejectedSpans``. The request is a 500 if none was written.
 
         By default, OTLP ingest keeps span structure and keyed digests and
         withholds message content (``content: "digest"``; the withheld fields are
@@ -4260,11 +4318,11 @@ def create_app(
             ingest_otlp_protobuf_by_trace,
             split_traces_enabled,
         )
-        from novafabric.serve.body_limits import read_body_capped  # noqa: PLC0415
+        from novafabric.serve.body_limits import read_otlp_body  # noqa: PLC0415
         from novafabric.serve.otlp_content_audit import record_content_stored  # noqa: PLC0415
 
         # Same 16 MiB bound as /api/otlp/v1/logs; read bounded, 413 past it.
-        body = await read_body_capped(request, genai_ingest.MAX_OTLP_TRACES_BYTES)
+        body = await read_otlp_body(request, genai_ingest.MAX_OTLP_TRACES_BYTES)
         content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
         split = split_traces_enabled()
         try:
@@ -4376,6 +4434,17 @@ def create_app(
         }
         if finalization_errors:
             response["finalization_error"] = finalization_errors[0]
+        if len(written) < len(writable):
+            # The OTLP field a standard exporter reads: without it a 200 says every
+            # span was accepted. Still a 200, so the written traces are not resent.
+            response["partialSuccess"] = {
+                "rejectedSpans": sum(r.genai_spans for r in writable)
+                - response["spans_ingested"],
+                "errorMessage": (
+                    f"{len(writable) - len(written)} of {len(writable)} "
+                    "capsules could not be written"
+                ),
+            }
         return response
 
     # POST /api/otlp/v1/logs — span-less log records go to the sidecar store,
@@ -4438,6 +4507,10 @@ def create_app(
             response["summary"] = canonical["summary"]
             response["sections"] = canonical["sections"]
             response["has_changes"] = report.has_changes
+            # A side that fails its seal or carries capture flags is compared, and said.
+            from novafabric.trust.trust_flags import pair_trust  # noqa: PLC0415
+
+            response.update(await asyncio.to_thread(pair_trust, cdir_a, cdir_b, run_a, run_b))
             # False when ``has_changes`` is not conclusive (see DiffReport.is_complete).
             response["complete"] = canonical["complete"]
             # Record lines the engine could not read, per side (ADR-0303 Am. 1):
@@ -4931,6 +5004,11 @@ def create_app(
         # filesystem: the key is read from a read root, the bundle is written to
         # a write root (serve.paths). Server-chosen defaults are not confined.
         key_pem_default = _nf_paths.local_key_path()
+        if body.key_path:
+            # Choosing the signing key is key handling: admin, not the route's operate.
+            from novafabric.serve.authz import Scope, require_held_scope  # noqa: PLC0415
+
+            require_held_scope(request, Scope.admin, capability="sign with a chosen key_path")
         key_path = _confine_key(body.key_path) if body.key_path else key_pem_default
         out_default = _nf_paths.nova_home() / "evidence" / f"{run_id}.zip"
         output_path = _confine_write(body.output_path) if body.output_path else out_default
@@ -10465,6 +10543,24 @@ def create_app(
             "package": "ray",
             "dists": ("ray",),
         },
+        {
+            "id": "ray_serve",
+            "module": "novafabric.adapters.ray_serve",
+            "function": "capture_request",
+            "framework": "Ray Serve",
+            "extra": None,
+            "package": "ray[serve]",
+            "dists": ("ray",),
+        },
+        {
+            "id": "ray_train",
+            "module": "novafabric.adapters.ray_train",
+            "function": "capture_train_worker",
+            "framework": "Ray Train",
+            "extra": None,
+            "package": "ray",
+            "dists": ("ray",),
+        },
     ]
 
     def _any_dist_installed(dists: tuple[str, ...]) -> bool:
@@ -11448,6 +11544,7 @@ def create_app(
     @app.post("/api/ingest-capsule", dependencies=[Depends(verify_token)])
     async def ingest_capsule_endpoint(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         """Index capsule(s) into the runs metadata store — nova ingest-capsule."""
+        from novafabric.registry.runs_cache import RunIdConflictError  # noqa: PLC0415
         from novafabric.serve.capsule_watcher import CapsuleWatcher  # noqa: PLC0415
 
         require_types(body, strings=("run_id",), booleans=("all",))
@@ -11479,7 +11576,10 @@ def create_app(
         try:
             if all_capsules:
                 return {"ok": True, "indexed": watcher.ingest_all()}
-            found, is_new = watcher.ingest_confined(target)
+            try:
+                found, is_new = watcher.ingest_confined(target)
+            except RunIdConflictError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from None
         finally:
             watcher.close()
         if not found:
@@ -12862,7 +12962,12 @@ def create_app(
             _audit(error)
             return {"ok": False, "run_id": run_id, "error": error}
         _audit()
-        return {"ok": True, "run_id": run_id, "card": card, "sealed": sealed}
+        # Without the public half the card cannot be checked elsewhere. It is derived from
+        # the key that just signed, never read back from a file in the key directory.
+        return {
+            "ok": True, "run_id": run_id, "card": card, "sealed": sealed,
+            "public_key_pem": signer.public_pem.decode(),
+        }
 
     # ---------- Rebuild metadata DB (nova rebuild-metadata-db, FR-04) ----------
 
@@ -13460,8 +13565,10 @@ def _iso_period(value: object) -> tuple[_dt.datetime, _dt.datetime]:
         return end - timedelta(days=365), end
     try:
         first, second = str(value).split("/")
-        start = datetime.fromisoformat(first).replace(tzinfo=timezone.utc)
-        end = datetime.fromisoformat(second).replace(tzinfo=timezone.utc)
+        lower, upper = _utc_bound(first), _utc_bound(second)
+        if lower is None or upper is None:
+            raise ValueError("empty bound")
+        start, end = lower, upper
     except ValueError:
         raise HTTPException(
             status_code=422, detail="period must be YYYY-MM-DD/YYYY-MM-DD"

@@ -41,6 +41,7 @@ from novafabric.capture.capsule import CapsuleWriter
 from novafabric.cli._proxy_capsule import proxy_writer, resolve_proxy_capsule
 from novafabric.proxy._url import upstream_url_error
 from novafabric.proxy.mcp_proxy import MCPHttpProxy, MCPProxy
+from novafabric.serve.allowed_hosts import AllowedHostError, resolve_allowed_hosts
 
 
 def _parse_listen(spec: str) -> tuple[str, int]:
@@ -162,6 +163,16 @@ def mcp_proxy_cmd(
             ),
         ),
     ] = None,
+    allowed_host: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--allowed-host",
+            help=(
+                "HTTP mode: also answer requests addressed to this host name (no port). "
+                "Loopback names and the --listen host are always answered. Repeatable."
+            ),
+        ),
+    ] = None,
 ) -> None:
     """Transparent MCP stdio proxy that records tool exchanges into the active capsule.
 
@@ -208,6 +219,11 @@ def mcp_proxy_cmd(
                 param_hint="'COMMAND'",
             )
         host, port = _parse_listen(listen)
+        try:
+            # Not resolve_allowed_hosts(None): that reads nova serve's environment.
+            allowed = resolve_allowed_hosts(allowed_host) if allowed_host else frozenset()
+        except AllowedHostError as exc:
+            raise typer.BadParameter(str(exc), param_hint="'--allowed-host'") from exc
         cap_dir, _ = resolve_proxy_capsule(capsule_dir)
         http_proxy = MCPHttpProxy(
             listen_host=host,
@@ -215,6 +231,7 @@ def mcp_proxy_cmd(
             upstream_url=upstream_url,
             writer=_open_writer(cap_dir),
             parent_span_id=resolved_span,
+            allowed_hosts=allowed,
         )
         try:
             code = http_proxy.run()

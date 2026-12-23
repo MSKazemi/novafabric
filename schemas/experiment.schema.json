@@ -167,6 +167,23 @@
         }
       }
     },
+    "item_counts": {
+      "description": "Optional. attempted = errored + not_evaluated + scored; aggregates cover scored items only. Absent from older records.",
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["attempted", "errored", "not_evaluated", "scored"],
+          "properties": {
+            "attempted": { "type": "integer", "minimum": 0 },
+            "errored": { "type": "integer", "minimum": 0 },
+            "not_evaluated": { "type": "integer", "minimum": 0 },
+            "scored": { "type": "integer", "minimum": 0 }
+          }
+        }
+      ]
+    },
     "status": {
       "enum": [
         "running",

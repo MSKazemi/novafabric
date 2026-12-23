@@ -150,9 +150,12 @@ def capsule_delete(
 
     Removes the capsule directory and its index rows through the same governed
     core as the server delete routes, and reports success only once the capsule
-    is gone. Deletion is refused when: any legal hold is active (holds are
-    registry-global, and --force never overrides one); a WORM lock or NovaSeal
-    seal protects the capsule; a retention policy sets deletion_mode=prohibited;
+    is gone. It also removes the run's lineage, local metadata-store and
+    query-cache rows, then VACUUMs those SQLite databases, which takes time and
+    free disk in proportion to their size. Deletion is refused when: any legal
+    hold is active (holds are registry-global, and --force never overrides one);
+    a WORM lock or NovaSeal seal protects the capsule; a retention policy sets
+    deletion_mode=prohibited;
     a configured worm.db or retention-policy.yaml cannot be read
     (worm_state_unavailable / retention_policy_unavailable: fail closed, repair
     the file); or the capsule is inside a policy's retention window (the only
@@ -176,6 +179,7 @@ def capsule_delete(
       nova capsule delete <capsule-id> --registry my-registry --force
     """
     from novafabric.registry.store import get_connection, init_schema
+    from novafabric.retention.derived import drop_derived_rows, scrub
     from novafabric.retention.holds import InvalidRegistryNameError, validate_registry_name
     from novafabric.server import capsule_delete as core
 
@@ -231,6 +235,18 @@ def capsule_delete(
         console.print(f"[red]Deletion blocked:[/red] {exc}", soft_wrap=True)
         raise typer.Exit(code=1) from None
 
+    # Before the bytes, as in the retention sweep: a failure keeps the capsule, and
+    # the command can be run again. Every refusal above has already had its say.
+    try:
+        drop_derived_rows(capsule_id, store / capsule_id)
+    except Exception as exc:  # noqa: BLE001 -- any failure must keep the capsule
+        console.print(
+            f"[red]Delete failed:[/red] could not clear index rows, nothing deleted: "
+            f"{escape(str(exc))}",
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=1) from None
+
     conn = get_connection()
     try:
         init_schema(conn)
@@ -244,6 +260,13 @@ def capsule_delete(
     if core.capsule_exists(store, capsule_id):  # defensive: never report a non-effect
         console.print(f"[red]Delete failed:[/red] {capsule_id} is still present.")
         raise typer.Exit(code=1)
+
+    for failure in scrub():
+        typer.echo(
+            f"Warning: deleted, but deleted text may remain in {failure}. "
+            "Stop what is using the database and run VACUUM on it.",
+            err=True,
+        )
 
     AuditLog(resolve_audit_log_path()).append(
         event_type=AuditEventType.CAPSULE_DELETE,
@@ -267,3 +290,43 @@ def capsule_delete(
             f"leftover bytes at {outcome.residue} are removed by a later delete.",
             soft_wrap=True,
         )
+
+
+@app.command("import-temporal")
+def capsule_import_temporal(
+    source: Path = typer.Argument(..., help="Exported Temporal event history (JSON file)"),
+    capsule_dir: Optional[Path] = typer.Option(  # noqa: UP045
+        None,
+        "--capsule-dir",
+        help="Capsule store root (default: where `nova capture` puts capsules).",
+    ),
+) -> None:
+    """Import a Temporal event history as a run capsule (experimental, offline).
+
+    Payloads and failure messages are kept as keyed digests; the values are
+    stored only at NOVA_CAPTURE_LEVEL=forensic or air_gapped. Exit code 2 means
+    the history was refused and no capsule was made.
+    """
+    from novafabric.journal_import.temporal import (
+        JournalImportError,
+        read_history,
+        write_temporal_capsule,
+    )
+
+    try:
+        history = read_history(source)
+    except JournalImportError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    path, finalized = write_temporal_capsule(
+        history, capsule_dir or _nf_paths.default_capsule_dir()
+    )
+    typer.echo(f"Capsule: {path}")
+    typer.echo(
+        f"Status: {history.status}; activities: {len(history.activities)}; "
+        f"sealed: {'yes' if finalized.sealed else 'no'}"
+    )
+    if history.status_reasons:
+        typer.echo(f"Status reasons: {', '.join(history.status_reasons)}")
+    if finalized.unsealed_reason:
+        typer.echo(f"warning: not sealed: {finalized.unsealed_reason}", err=True)

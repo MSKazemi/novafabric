@@ -40,7 +40,7 @@ import re
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Iterable, Iterator
+from typing import Iterable, Iterator, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -147,6 +147,14 @@ class Score(BaseModel):
     #: *corrects*. The prior record is never modified or removed — a correction is a
     #: new appended record that points at it. ``None`` for an original score.
     supersedes: str | None = None
+    #: Additive, optional: the role the reviewer had, as the producer stated it
+    #: (a keyed digest unless content is kept).
+    reviewer_role: str | None = Field(default=None, min_length=1)
+    #: Additive, optional: where the record came from, e.g. ``mlflow:<trace>/<assessment>``.
+    external_ref: str | None = Field(default=None, min_length=1)
+    #: Additive, optional: this record withdraws the one it ``supersedes``; neither
+    #: counts. The value is a copy of the withdrawn one, kept so the line stays a Score.
+    withdrawn: Literal[True] | None = None
 
     @model_validator(mode="after")
     def _check(self) -> Score:
@@ -166,6 +174,8 @@ class Score(BaseModel):
             raise ValueError(f"run_id is not a valid ULID: {self.run_id!r}")
         if self.supersedes is not None and not _ULID_RE.match(self.supersedes):
             raise ValueError(f"supersedes is not a valid ULID: {cut_echo(self.supersedes)!r}")
+        if self.withdrawn and self.supersedes is None:
+            raise ValueError("a withdrawn record must name the score it supersedes")
         # value/value_type agreement (requirement 1). bool is a subclass of int but
         # NOT of float, so these isinstance checks are mutually exclusive.
         if self.value_type is ScoreValueType.BOOLEAN and not isinstance(self.value, bool):
@@ -270,7 +280,7 @@ def iter_scores(path: str | Path) -> Iterator[Score]:
 
 
 def effective_scores(scores: Iterable[Score]) -> list[Score]:
-    """*scores* without every record a correction supersedes, in the given order.
+    """*scores* without superseded and withdrawal records, in the given order.
 
     A correction (ADR-0119) is a new record whose ``supersedes`` names the
     ``score_id`` it replaces; the original stays in the append-only log for
@@ -280,7 +290,7 @@ def effective_scores(scores: Iterable[Score]) -> list[Score]:
     """
     records = list(scores)
     superseded = {s.supersedes for s in records if s.supersedes is not None}
-    return [s for s in records if s.score_id not in superseded]
+    return [s for s in records if s.score_id not in superseded and not s.withdrawn]
 
 
 def boolean_metric_outcomes(scores: Iterable[Score], metric: str) -> list[int]:

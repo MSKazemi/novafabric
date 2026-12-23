@@ -58,6 +58,27 @@ def canonical_finish_reason(provider: str, raw: Any) -> str | None:
     return value
 
 
+#: Spellings with one meaning in the enum whoever the provider is: the OTel GenAI
+#: conventions write ``tool_call``, the Vercel AI SDK ``tool-calls`` and
+#: ``content-filter``, OpenAI's pre-tools API ``function_call``.
+_SYNONYMS = {
+    **_ANTHROPIC_TO_CANONICAL,
+    "tool_call": "tool_calls",
+    "tool-calls": "tool_calls",
+    "function_call": "tool_calls",
+    "content-filter": "content_filter",
+}
+
+
+def known_finish_reason(raw: str) -> str | None:
+    """The enum value *raw* means, or ``None`` when it is not a known spelling.
+
+    For a reader that cannot tell which provider spoke (OTLP ingest), so unlike
+    :func:`canonical_finish_reason` it never falls back to ``stop``.
+    """
+    return raw if raw in CANONICAL_FINISH_REASONS else _SYNONYMS.get(raw)
+
+
 def attach_provider_finish_reasons(
     record: dict[str, Any], raw: list[str], canonical: list[str]
 ) -> None:

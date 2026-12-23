@@ -27,17 +27,28 @@ def _resolve_signer(key: Path | None) -> LocalSigner:
     return LocalSigner(priv_path)
 
 
+def _show_key_id(key: Path | None) -> None:
+    """Print the id of the signing key. Creates nothing and never prints key material."""
+    path = key if key is not None else nova_home() / "keys" / "ed25519.pem"
+    try:
+        signer = LocalSigner(path)
+    except (OSError, ValueError) as exc:
+        console.print(f"[red]✗[/red] failed to load signing key: {safe(exc)}", soft_wrap=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(signer.keyid)
+
+
 def export_system_card_cmd(
     capsule_dir: Annotated[
-        Path,
+        Optional[Path],
         typer.Argument(
             exists=True,
             file_okay=False,
             dir_okay=True,
             resolve_path=True,
-            help="Path to a Run Capsule directory.",
+            help="Path to a Run Capsule directory. Not used with --show-key-id.",
         ),
-    ],
+    ] = None,
     output: Annotated[
         Optional[Path],
         typer.Option(
@@ -58,6 +69,14 @@ def export_system_card_cmd(
             "If omitted, a local key under $NOVAFABRIC_HOME/keys is created/used.",
         ),
     ] = None,
+    show_key_id: Annotated[
+        bool,
+        typer.Option(
+            "--show-key-id",
+            help="Print the id of the signing key and exit; no card is built and no key "
+            "is created.",
+        ),
+    ] = False,
 ) -> None:
     """Generate and SEAL an auto-generated system/audit card (ADR-0085).
 
@@ -72,7 +91,17 @@ def export_system_card_cmd(
     Examples:
       nova export-system-card path/to/my-capsule/
       nova export-system-card path/to/my-capsule/ -o card.intoto.json --key ed25519.pem
+      nova export-system-card --show-key-id
     """
+    if show_key_id:
+        if capsule_dir is not None or output is not None:
+            raise typer.BadParameter(
+                "takes no capsule directory and no --output", param_hint="'--show-key-id'"
+            )
+        _show_key_id(key)
+        return
+    if capsule_dir is None:
+        raise typer.BadParameter("missing argument", param_hint="'CAPSULE_DIR'")
     if not (capsule_dir / "capsule.yaml").exists():
         console.print(f"[red]✗[/red] Not a valid capsule directory: {safe(capsule_dir)}")
         raise typer.Exit(code=1)

@@ -95,8 +95,10 @@ func SpoolWrite(spoolDir *C.char, eventJSON *C.char, eventLen C.int) C.int {
 // POSIX commit primitive, not a lock, and works on NFS and Lustre.
 func writeSegment(dir string, data []byte) error {
 	// The reader skips a longer line and acknowledges past it, so refuse it here.
-	if len(data) > spool.MaxEventBytes {
-		return spool.ErrEventTooLarge
+	// It would read a newline as the end of the event, so refuse that too.
+	data, err := spool.CheckEvent(data)
+	if err != nil {
+		return err
 	}
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return fmt.Errorf("SpoolWrite: mkdir %s: %w", dir, err)

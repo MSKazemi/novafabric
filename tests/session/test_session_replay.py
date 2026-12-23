@@ -282,6 +282,40 @@ class TestRefusals:
         assert divergence is not None
         assert "command" in divergence["detail"]
 
+    def test_refusal_does_not_suggest_an_option_the_command_lacks(
+        self, tmp_path: Path
+    ) -> None:
+        sid, session_root, caps, replays = build_session(tmp_path, {RUN_1: PASS_CMD})
+        # A recorded call with no response: strict mocked replay refuses to start.
+        (caps / RUN_1 / "model-calls.jsonl").write_text(
+            json.dumps({"gen_ai.system": "mistral_ai", "gen_ai.request.model": "m"}) + "\n"
+        )
+        result = replay_session(
+            sid, root=session_root, capsule_base=caps, base_dir=replays
+        )
+        divergence = result.turns[0].divergence
+        assert result.turns[0].status == "refused"
+        assert divergence is not None
+        assert "pass --permissive" not in divergence["detail"]
+        assert f"nova replay {(caps / RUN_1).resolve()}` with --permissive" in divergence["detail"]
+
+    def test_a_refused_model_call_does_not_suggest_an_option_the_command_lacks(
+        self, tmp_path: Path
+    ) -> None:
+        # Nothing was recorded, so the call is refused mid-run and never leaves.
+        send = "import httpx; httpx.post('http://127.0.0.1:9/v1/messages', json={}, trust_env=False)"
+        sid, session_root, caps, replays = build_session(
+            tmp_path, {RUN_1: [sys.executable, "-c", send]}
+        )
+        result = replay_session(
+            sid, root=session_root, capsule_base=caps, base_dir=replays
+        )
+        divergence = result.turns[0].divergence
+        assert result.turns[0].status == "diverged"
+        assert divergence is not None
+        command = f"nova replay {(caps / RUN_1).resolve()}"
+        assert f"run `{command}` with --permissive to send it" in divergence["detail"]
+
 
 # ---------------------------------------------------------------------------
 # Divergence policy (D5): stop by default, continue on request

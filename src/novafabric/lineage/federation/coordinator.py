@@ -19,6 +19,7 @@ from novafabric.lineage.federation.summary import (
     SummaryCache,
     build_summary_router,
 )
+from novafabric.proxy._url import redacted_url
 
 log = logging.getLogger(__name__)
 
@@ -60,7 +61,8 @@ def _validated_sites(sites: Sequence[str]) -> list[str]:
     for url in sites:
         parsed = urlparse(url)
         if parsed.scheme not in ("http", "https") or not parsed.hostname:
-            raise ValueError(f"federation site must be an absolute http(s) URL, got {url!r}")
+            shown = redacted_url(url)
+            raise ValueError(f"federation site must be an absolute http(s) URL, got {shown!r}")
         normalised = _normalise_site(url)
         if normalised not in out:
             out.append(normalised)
@@ -140,19 +142,22 @@ async def _fan_out(
     async def _query_one(
         site_url: str,
     ) -> tuple[list[dict[str, Any]], bool]:
+        shown = redacted_url(site_url)  # a site URL may hold a password
         try:
             url = f"{site_url.rstrip('/')}/lineage/shard-local-query"
             async with httpx.AsyncClient(timeout=_SHARD_TIMEOUT) as client:
-                _trace_site(site_url)
+                _trace_site(shown)
                 resp = await client.post(url, json=shard_payload)
                 if not resp.is_success:
                     # A 4xx (auth, missing route, refused body) or an unfollowed
                     # redirect is a site that did not answer, not one with no rows.
-                    log.warning("Site %s returned %d", site_url, resp.status_code)
+                    log.warning("Site %s returned %d", shown, resp.status_code)
                     return [], True
-                return _shard_answer(site_url, resp.json())
+                return _shard_answer(shown, resp.json())
         except Exception as exc:  # noqa: BLE001
-            log.warning("Site %s unreachable or returned error: %s", site_url, exc)
+            log.warning(
+                "Site %s unreachable or returned error: %s", shown, type(exc).__name__
+            )
             return [], True
 
     results = await asyncio.gather(*[_query_one(s) for s in targets])

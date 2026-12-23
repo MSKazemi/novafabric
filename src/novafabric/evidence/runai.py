@@ -27,6 +27,7 @@ been checked against a live Run:ai installation.
 from __future__ import annotations
 
 import base64
+import functools
 import json
 import zipfile
 from datetime import datetime, timezone
@@ -156,6 +157,8 @@ class Coverage(_Strict):
     audit_scope_unresolved: int = 0
     audit_name_only: int = 0
     audit_partial_export: bool = False
+    #: Left out of the statement when false: an earlier verifier rejects unknown fields.
+    workload_partial_export: bool = False
 
 
 class BoundCapsule(_Strict):
@@ -357,19 +360,25 @@ def _build(
     collected_at: str | None,
     derived_at: str,
     capsule: BoundCapsule | None,
+    detect_pages: bool = True,
 ) -> Derivation:
     if scope.source_version not in SUPPORTED_SOURCE_VERSIONS:
         raise RunAISourceError(
             f"unsupported source version; supported: {', '.join(SUPPORTED_SOURCE_VERSIONS)}"
         )
-    counts = {name: 0 for name in Coverage.model_fields if name != "audit_partial_export"}
-    workload_rows, _ = _rows(workloads, "workloads")
+    counts = {name: 0 for name in Coverage.model_fields if not name.endswith("_partial_export")}
+    workload_rows, workload_document = _rows(workloads, "workloads")
     audit_rows, audit_document = _rows(audit, "audit_logs")
     workload = _select_workload(workload_rows, scope, counts)
     records = _link_audit(audit_rows, scope, workload, counts)
     total = audit_document.get("total")
     partial = type(total) is int and total > len(audit_rows)
-    coverage = Coverage(**counts, audit_partial_export=partial)
+    # The workload API sends ``next`` only when more entries may follow. The audit API
+    # sends it on every page, so there the ``total`` above is what counts.
+    more_workloads = detect_pages and workload_document.get("next") is not None
+    coverage = Coverage(
+        **counts, audit_partial_export=partial, workload_partial_export=more_workloads
+    )
 
     invalid = [
         name for name in ("workload_conflicting", "audit_conflicting") if getattr(coverage, name)
@@ -384,6 +393,7 @@ def _build(
             "audit_scope_unresolved",
             "audit_name_only",
             "audit_partial_export",
+            "workload_partial_export",
         )
         if getattr(coverage, name)
     ]
@@ -483,6 +493,8 @@ def derive_runai_evidence(
     predicate = derivation.model_dump(mode="json")
     if derivation.capsule is None:
         del predicate["capsule"]
+    if not derivation.coverage.workload_partial_export:
+        del predicate["coverage"]["workload_partial_export"]
     statement = make_intoto_statement(
         PREDICATE_TYPE, SUBJECT_NAME, derivation.workload_source.sha256, predicate
     )
@@ -625,15 +637,20 @@ def verify_runai_evidence(
         return Verification(status="UNKNOWN", reasons=["source_unreadable"])
     if (_digest(workloads), _digest(audit)) != (claimed.workload_source, claimed.audit_source):
         return Verification(status="INVALID", reasons=["source_digest_mismatch"])
+    rebuild = functools.partial(
+        _build,
+        workloads,
+        audit,
+        scope=claimed.scope,
+        collected_at=claimed.collected_at,
+        derived_at=claimed.derived_at,
+        capsule=claimed.capsule,
+    )
     try:
-        expected = _build(
-            workloads,
-            audit,
-            scope=claimed.scope,
-            collected_at=claimed.collected_at,
-            derived_at=claimed.derived_at,
-            capsule=claimed.capsule,
-        )
+        expected = rebuild()
+        # Signed before pages were detected: not tampered with, but not complete either.
+        if expected != claimed and rebuild(detect_pages=False) == claimed:
+            claimed = expected
     except RunAISourceError:
         return Verification(status="INVALID", reasons=["derivation_mismatch"])
     if expected != claimed:

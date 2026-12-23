@@ -481,6 +481,31 @@ def test_ending_all_sessions_ends_their_stream_tickets(built: Built, tmp_path: P
     assert not _redeems(built, ticket)
 
 
+def test_logout_ends_the_download_tickets_of_that_session_only(
+    built: Built, tmp_path: Path
+) -> None:
+    evidence = tmp_path / "home" / "evidence"
+    evidence.mkdir(parents=True)
+    (evidence / "run-a.zip").write_bytes(b"bundle")
+    client, page = built.signed_in()
+    other, other_page = built.signed_in()
+
+    def url(holder: TestClient, headers: dict[str, str]) -> str:
+        res = holder.post("/api/evidence/run-a/download-ticket", headers=headers)
+        assert res.status_code == 200, res.text
+        return str(res.json()["download_url"])
+
+    mine = url(client, page)
+    theirs = url(other, other_page)
+    by_bearer = url(built.client(), {"authorization": f"Bearer {TOKEN}"})
+
+    assert client.delete("/api/session", headers=page).status_code == 200
+
+    assert built.client().get(mine).status_code == 401
+    assert built.client().get(theirs).status_code == 200
+    assert built.client().get(by_bearer).status_code == 200
+
+
 def test_the_public_sign_in_body_is_bounded(built: Built) -> None:
     """``POST /api/session`` is read before anyone is signed in, so it is held small."""
     res = built.client().post(

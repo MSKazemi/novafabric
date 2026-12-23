@@ -19,11 +19,17 @@ export default function KGAliasPanel() {
   const [regResult, setRegResult] = useState<{ ok: boolean; error?: string } | null>(null);
   const [regLoading, setRegLoading] = useState(false);
 
+  const [listError, setListError] = useState<string | null>(null);
+
   const handleList = useCallback(async () => {
     setLoading(true);
+    setListError(null);
     try {
       const r = await api.kgAliasList(canonical.trim() || undefined);
       setAliases(r.aliases);
+    } catch (e) {
+      setAliases(null);
+      setListError((e as Error).message);
     } finally {
       setLoading(false);
     }
@@ -83,6 +89,11 @@ export default function KGAliasPanel() {
             {loading ? '…' : 'List'}
           </button>
         </div>
+        {listError !== null && (
+          <p role="alert" className="text-[10px] font-mono text-[var(--color-status-failure)]">
+            Could not list aliases: {listError}
+          </p>
+        )}
         {aliases !== null && (
           aliases.length > 0 ? (
             <div className="overflow-x-auto">

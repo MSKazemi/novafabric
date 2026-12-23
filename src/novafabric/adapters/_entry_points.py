@@ -31,6 +31,8 @@ from novafabric.adapters._capsule import begin_capture, leave
 from novafabric.adapters._streaming import record_outcome
 from novafabric.capture.hooks._lifecycle import guarded
 
+Bypass = Callable[[tuple[Any, ...], dict[str, Any]], bool]
+
 
 def set_method(target: Any, name: str, fn: Callable[..., Any]) -> None:
     """``target.name = fn``, also on an object that refuses non-field attributes."""
@@ -48,8 +50,13 @@ def wrap_entry_points(
     run_name: str,
     data_dir: Path | None,
     in_flight: contextvars.ContextVar[bool],
+    bypass: Bypass | None = None,
 ) -> list[str]:
-    """Wrap each method in *names* that *target* has; return the names wrapped."""
+    """Wrap each method in *names* that *target* has; return the names wrapped.
+
+    A call for which *bypass* is true runs uncaptured: it only hands back a lazy
+    stream that later runs a wrapped method, which is where the capsule belongs.
+    """
     wrapped: list[str] = []
     for name in names:
         original = getattr(target, name, None)
@@ -58,7 +65,7 @@ def wrap_entry_points(
         set_method(
             target,
             name,
-            _wrapper(original, name, framework, run_name, data_dir, in_flight),
+            _wrapper(original, name, framework, run_name, data_dir, in_flight, bypass),
         )
         wrapped.append(name)
     return wrapped
@@ -71,7 +78,11 @@ def _wrapper(
     run_name: str,
     data_dir: Path | None,
     in_flight: contextvars.ContextVar[bool],
+    bypass: Bypass | None,
 ) -> Callable[..., Any]:
+    def _passes_through(args: tuple[Any, ...], kwargs: dict[str, Any]) -> bool:
+        return in_flight.get() or (bypass is not None and bypass(args, kwargs))
+
     def _begin() -> Any:
         cap = begin_capture(framework=framework, run_name=run_name, data_dir=data_dir)
         cap.tags["entry_point"] = entry_point
@@ -81,7 +92,7 @@ def _wrapper(
 
         @functools.wraps(original)
         async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
-            if in_flight.get():
+            if _passes_through(args, kwargs):
                 return await original(*args, **kwargs)
             cap = _begin()
             token = in_flight.set(True)
@@ -98,7 +109,7 @@ def _wrapper(
 
     @functools.wraps(original)
     def sync_wrapper(*args: Any, **kwargs: Any) -> Any:
-        if in_flight.get():
+        if _passes_through(args, kwargs):
             return original(*args, **kwargs)
         cap = _begin()
         token = in_flight.set(True)

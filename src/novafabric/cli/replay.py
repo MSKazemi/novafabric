@@ -9,6 +9,7 @@ import typer
 from rich.console import Console
 from rich.markup import escape
 
+from novafabric._capsule_manifest import CapsuleManifestError
 from novafabric._paths import default_replays_dir
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
 from novafabric.replay._engine import ReplayEngine
@@ -205,7 +206,8 @@ def replay_cmd(
                 "mocked mode only, experimental, Linux (ADR-0322): run the replayed "
                 "process tree in a sandbox -- no network beyond its own "
                 "loopback (host services included), host filesystem read-only except "
-                "the working directory and a temporary directory of the replay; served "
+                "a private copy of the working directory (discarded afterwards, the "
+                "directory itself is not written) and a temporary directory of the replay; served "
                 "model/tool calls still work. Uses bubblewrap (host socket dirs "
                 "masked) or, where user namespaces are restricted (stock Ubuntu "
                 "24.04), Landlock + seccomp (no TCP at all, loopback included; no "
@@ -485,6 +487,9 @@ def replay_cmd(
     except ReplayEnvironmentMismatchError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=EXIT_ENVIRONMENT_MISMATCH) from exc
+    except CapsuleManifestError as exc:
+        typer.echo(f"cannot replay: {exc}. Repair or re-capture the capsule (exit 2).", err=True)
+        raise typer.Exit(code=2) from exc
     except InterventionError as exc:
         console.print(f"[red]✗ Intervention error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
@@ -611,7 +616,9 @@ def replay_cmd(
                 f"{echo.get('not_checked', 0)} not checked",
                 markup=False,
             )
-        _print_network(contract)
+        _print_network(
+            contract, blocked=(result.hermetic or {}).get("mechanism") == "landlock"
+        )
         if result.hermetic is not None:
             _print_hermetic(result.hermetic)
     if result.error and (
@@ -632,6 +639,7 @@ def replay_cmd(
             int(contract.get("model_calls_live") or 0), 0,
             [str(d.get("message", "")) for d in contract.get("divergences") or []
              if d.get("kind") == UNRECORDED_MODEL_CALL],
+            blocked=int(contract.get("model_calls_blocked") or 0),
         )
     if result.mode == "intervention" and result.intervention is not None:
         _print_model_calls(
@@ -734,11 +742,19 @@ def _plural(n: int, word: str, plural: str | None = None) -> str:
     return f"{n} {word if n == 1 else (plural or word + 's')}"
 
 
-def _print_model_calls(live: int, refused: int, messages: list[str]) -> None:
-    """Model calls the capsule holds no answer for: sent (``--permissive``) or refused."""
+def _print_model_calls(
+    live: int, refused: int, messages: list[str], *, blocked: int = 0
+) -> None:
+    """Model calls the capsule holds no answer for: sent (``--permissive``), let through
+    but blocked by the sandbox, or refused."""
     if live:
         console.print(
             f"  ✗ sent live (--permissive): {_plural(live, 'model call')}",
+            style="yellow", markup=False, highlight=False,
+        )
+    if blocked:
+        console.print(
+            f"  ✗ blocked by --hermetic (--permissive): {_plural(blocked, 'model call')}",
             style="yellow", markup=False, highlight=False,
         )
     if refused:
@@ -751,10 +767,11 @@ def _print_model_calls(live: int, refused: int, messages: list[str]) -> None:
         console.print(f"    {message}", markup=False, highlight=False)
 
 
-def _print_network(contract: dict[str, Any]) -> None:
+def _print_network(contract: dict[str, Any], *, blocked: bool = False) -> None:
     """The network line and, when children were started, what was observed of them.
 
-    ADR-0304: observed, never blocked. ADR-0319: the count covers the
+    ADR-0304: observed, never blocked by the observer (*blocked*: the Landlock sandbox
+    lets no connection out, and the line says so). ADR-0319: the count covers the
     processes that reported in; a child that did not is named as unobserved and the
     count is then a lower bound -- never a bare "0". Only ``socket.socket.connect`` /
     ``connect_ex`` on IPv4/IPv6 is counted, so the line says so; a contract with
@@ -779,7 +796,9 @@ def _print_network(contract: dict[str, Any]) -> None:
             + (f" and {_plural(observed, 'observed child process', 'observed child processes')}"
                if observed else "")
             + (f" ({where})" if where else "")
-            + " — observed, not blocked; counted: IPv4/IPv6 connect() on Python sockets "
+            + (" — observed, and blocked by --hermetic" if blocked
+               else " — observed, not blocked")
+            + "; counted: IPv4/IPv6 connect() on Python sockets "
             "and datagrams sent with sendto/sendmsg (also on a direct _socket), not native "
             "code (grpcio, uvloop), Unix sockets or DNS lookups"
         )

@@ -45,6 +45,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Callable, Optional
 
 from novafabric import __version__ as _nova_version
+from novafabric._capsule_dir_mismatch import first_capsule
 from novafabric._capsule_fs import CapsuleLinkError
 from novafabric._dsn import libpq_args, redact_dsn
 from novafabric._paths import capsule_dir_for_home
@@ -345,6 +346,18 @@ def create_backup(
                     detail=capsule_detail or "no capsule directories",
                 )
             )
+            omitted = _unarchived_sibling_store(home, external_capsules)
+            if omitted is not None:
+                coverage.append(
+                    CoverageEntry(
+                        component="capsules-beside-home",
+                        status="skipped",
+                        detail=(
+                            f"{omitted} holds capsules that are NOT in this set; set "
+                            f"NOVAFABRIC_CAPSULE_DIR={omitted} and create the set again"
+                        ),
+                    )
+                )
 
         # --- redacted config ---
         redacted_config: Optional[str] = None
@@ -474,6 +487,24 @@ def create_backup(
 # ---------------------------------------------------------------------------
 # Internals
 # ---------------------------------------------------------------------------
+
+def _unarchived_sibling_store(home: Path, external: Optional[Path]) -> Optional[Path]:
+    """``<home>/../capsules`` when it holds capsules that this set does not carry.
+
+    The single-host unit and the container images keep the store beside the home. A
+    shell without their ``NOVAFABRIC_CAPSULE_DIR`` resolves ``<home>/capsules``, and the
+    set would otherwise leave the evidence out without saying so. Report only: what is
+    archived never changes on a guess. The default ``~/.novafabric`` is not checked, so
+    a laptop backup never looks at ``~/capsules``.
+    """
+    if home.resolve() == (Path.home() / ".novafabric").resolve():
+        return None
+    sibling = home.parent / "capsules"
+    archived = [home / name for name in _CAPSULE_DIRS] + ([external] if external else [])
+    if sibling.resolve() in {path.resolve() for path in archived}:
+        return None
+    return sibling if first_capsule(sibling) is not None else None
+
 
 def _external_capsule_dir(home: Path, capsule_dir: Optional[Path]) -> Optional[Path]:
     """The capsule store to archive as ``capsule-dir``, or None when the home covers it.

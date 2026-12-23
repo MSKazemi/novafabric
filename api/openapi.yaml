@@ -242,6 +242,15 @@ components:
           - type: integer
           - type: 'null'
           title: Exit Code
+        findings:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/CapsuleFinding'
+            type: array
+          - type: 'null'
+          description: 'Present with seal_invalid: why the capsule''s seal does not
+            verify.'
+          title: Findings
         finished_at:
           anyOf:
           - type: string
@@ -292,6 +301,21 @@ components:
       - run_id
       - status
       title: CapsuleDetail
+      type: object
+    CapsuleFinding:
+      description: A problem the server found while reading a capsule.
+      properties:
+        code:
+          description: Machine-readable code, such as ``seal_invalid``.
+          title: Code
+          type: string
+        message:
+          title: Message
+          type: string
+      required:
+      - code
+      - message
+      title: CapsuleFinding
       type: object
     CapsuleListResponse:
       description: '``GET /v0/capsules``.'

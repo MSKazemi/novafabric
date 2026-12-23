@@ -135,6 +135,15 @@ wrote every call into `capsule_dir` itself, so a second call overwrote
   raises, or is closed (closing early is not a failure). Calls the consumer makes
   between two `yield`s are recorded too. Releases up to v0.110.0 finalised the
   capsule before the generator body ran.
+- A plain function that *returns* a coroutine (an `async def` under a decorator
+  that does not mark itself as async, or an object with an async `__call__`)
+  works today too: the capture stays open until you await the result, and
+  records how it ended. A coroutine that is never awaited leaves its capture
+  open. A returned generator is not followed this way; put `@agent` directly on
+  the generator function.
+- The OpenTelemetry span of a generator agent is current only while the
+  generator's own code runs, so your spans between two `yield`s are not
+  parented under it.
 - **Fail-open:** capture never replaces your result or exception. If the capsule
   store is unwritable, the call runs uncaptured (logged as
   `sdk_capsule_not_started`). If a teardown step fails (for example, ENOSPC
@@ -249,6 +258,7 @@ class CaptureResult:
     sealed: bool | None = None         # was the capsule sealed; None if finalization never ran
     unsealed_reason: str | None = None # why a sealable capsule was not sealed
     replayability: dict[str, Any] | None = None  # the capsule's replayability.json, if written
+    otel_genai_span_count: int | None = None  # spans in otel-genai-spans.json (emit_otel_genai=True)
 ```
 
 `exit_code` alone cannot tell *the workload ran and failed* from *the workload
@@ -330,6 +340,36 @@ record.vector_retrieval(vector_store, *, phase="completed", operation="query",
 `network_event` and `human_approval` are deliberately **not** exposed: the
 wire-level hooks and `nova seal propose` own those streams, and a second
 producer would invite double-recording.
+
+### `record.asset(ref)`
+
+Records which registry version a run resolved, at the moment it resolves it.
+`ref` is `<asset_type>:<asset_name>@<label-or-version>`. Call it where your code
+loads the asset:
+
+```python
+used = record.asset("prompt:triage@production")
+```
+
+Under `nova capture` it appends one line to `assets.jsonl` and returns the
+[`resolved-asset-ref`](../schemas/resolved-asset-ref.schema.json) record:
+version, content hash, and the label it went through. Moving the label later
+does not change the capsule, and `lineage.jsonl` gets a `consumed` edge to the
+version (`triage@1`), never to the label. Only identifiers and the hash are
+written, at every capture level; the asset's content is not.
+
+- A reference that does not resolve (no such asset or label, or no registry) is
+  recorded with `resolved_version: "unknown"`, gets no lineage edge, and the
+  call returns `None`. A string that is not a reference is not recorded.
+- Outside capture it does nothing. It never raises.
+- The registry is only read: no schema init or migration, and no file is created
+  beside it. One that cannot be read that way counts as unresolved.
+- It reads the registry the workload sees (`NOVAFABRIC_DB_PATH`, else
+  `$NOVAFABRIC_HOME/registry.db`). It does not know which text your code then
+  sent to the model: it records what the registry resolved when you called it.
+- MCP servers and skills are not registry asset types, so this does not cover
+  them. An MCP tool call records the `serverInfo` version when the server sends
+  one, and `"unknown"` otherwise.
 
 ### `record.wrap_retriever(fn, *, vector_store, collection=None, operation="query")`
 
@@ -464,6 +504,8 @@ class ReplayFlags:
     hermetic: bool = False     # mocked mode only, experimental (ADR-0322): sandbox the replayed process
     hermetic_backend: str = "auto"  # "auto" (bwrap, then Landlock + seccomp) | "bwrap" | "landlock"
 
+    refuse_undeclared: bool = False  # mocked only: refuse a recorded reply asking for a tool with no recorded result
+
     def permits(self, mutation_class: str) -> bool: ...  # does the allow_* ladder let this class run?
     def active_flag_names(self) -> list[str]: ...         # the CLI flags these settings correspond to
     @property
@@ -474,8 +516,9 @@ class ReplayFlags:
 
 `hermetic=True` (**experimental**, `nova replay --hermetic`) runs the replayed
 process tree in a sandbox with no network beyond its own loopback and a read-only
-host filesystem. When no sandbox backend is available the replay is refused before
-the command runs: `status: "aborted"` with `error["type"] == "HermeticUnavailable"`.
+host filesystem. The command works on a private copy of the working directory,
+discarded afterwards; the directory itself is not written. When no sandbox backend
+is available the replay is refused before the command runs: `status: "aborted"` with `error["type"] == "HermeticUnavailable"`.
 The result's `hermetic` field describes the isolation used.
 
 **Modes**
@@ -636,6 +679,8 @@ class ReplayResult:
     replay_capsule_ref: str | None = None  # the replay capsule beside this result (a `nova diff` input)
     # mocked --hermetic only (ADR-0322): how the replayed process tree was isolated
     hermetic: dict | None = None
+    # mocked and intervention (additive, optional): seal state before replay ({"state", "reason"?})
+    capsule_seal: dict[str, str] | None = None
 
     def as_dict(self) -> dict: ...
 ```
@@ -721,6 +766,7 @@ class DiffReport:
     output_changes: list[dict]
     skipped_malformed_lines: dict[str, dict[str, int]]  # {"a"|"b": {"model_calls", "tool_calls"}}
     first_divergence: dict | None = None  # earliest changed/added/removed model or tool call; None if the call streams agree (also a top-level key of `as_dict()`)
+    approximate_alignment: list[str]  # streams too long to align exactly; empty when exact
 
     @property
     def changed_count(self) -> int: ...
@@ -1040,7 +1086,7 @@ Raises:
   lifecycle state machine (`force` does not override this).
 - `PromotionBlockedError` — a gate refused and `force=False`: the `promote`
   policy denied the promotion (any asset type), an `agent` promoted to `staging`
-  or `production` has no passing evaluation (its most recent eval must pass; with
+  or `production` has no passing evaluation (the most recent result of every eval suite must pass; with
   `significance_gate` the whole recent sequence is judged instead), or the opt-in
   significance gate found a significant regression (agents only). With
   `force=True` these gates are overridden; a policy denial is still audited and

@@ -57,7 +57,7 @@ import zlib
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Final, Literal
+from typing import IO, Any, Final, Literal
 
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
@@ -188,6 +188,14 @@ def _as_list(value: object) -> list[Any]:
     return value if isinstance(value, list) else []
 
 
+#: The builders write up to four attestations per run and one more per bundle, so this
+#: is some 5,000 runs: more than :data:`DEFAULT_MAX_MEMBERS` lets one bundle hold.
+MAX_ATTESTATIONS: Final = 20_000
+#: A certificate (a public key in PEM) or a detached signature: about 100 and 64 bytes
+#: as the builders write them.
+MAX_KEY_MEMBER_BYTES: Final = 64 * 1024
+
+
 def verify_bundle_signatures(
     manifest: dict[str, Any],
     read: Callable[[str], bytes],
@@ -228,6 +236,11 @@ def verify_bundle_signatures(
         raw_attestations = []
     if not raw_attestations:
         report.errors.append("the bundle lists no attestations — nothing binds it to a signer")
+    if len(raw_attestations) > MAX_ATTESTATIONS:
+        report.errors.append(
+            f"the bundle lists {len(raw_attestations)} attestations (limit {MAX_ATTESTATIONS})"
+        )
+        raw_attestations = []
     by_envelope = {
         s.get("envelope_path"): s
         for s in _as_list(manifest.get("signatures"))
@@ -239,6 +252,20 @@ def verify_bundle_signatures(
     subject_run_ids = _subject_run_ids(manifest)
     covered_copies = report.capsule_copies
     signed_runs: list[_SignedRun] = []
+    listed_paths: set[str] = set()
+    hashed: dict[str, Any] = {}
+
+    def key_member(name: str) -> bytes:
+        """A certificate or detached signature, which many attestations may name."""
+
+        def capped() -> bytes:
+            data = read(name)
+            if len(data) > MAX_KEY_MEMBER_BYTES:
+                raise ValueError(f"{name} is larger than {MAX_KEY_MEMBER_BYTES} bytes")
+            return data
+
+        content: bytes = _once(hashed, f"key:{name}", capped)
+        return content
 
     for att in raw_attestations:
         if not isinstance(att, dict):
@@ -248,6 +275,11 @@ def verify_bundle_signatures(
         if not isinstance(path, str):
             report.errors.append(f"attestation path is not a string: {path!r:.60}")
             continue
+        if path in listed_paths:
+            # Refused before its subject is recomputed: that reads the whole capsule copy.
+            report.errors.append(f"attestation path is listed more than once: {path!r:.200}")
+            continue
+        listed_paths.add(path)
         sig = by_envelope.get(path)
         if sig is None:
             report.unsigned.append(path)
@@ -259,12 +291,12 @@ def verify_bundle_signatures(
             continue
         try:
             envelope = json.loads(read(path))
-            cert = read(cert_path)
+            cert = key_member(cert_path)
             statement = dsse_verify(envelope, lambda pae, s, c=cert: verify_with_pem(c, pae, s))
             if detached and (
                 not isinstance(detached, str)
                 or detached not in names
-                or read(detached) != base64.b64decode(envelope["signatures"][0]["sig"])
+                or key_member(detached) != base64.b64decode(envelope["signatures"][0]["sig"])
             ):
                 raise ValueError("detached signature differs from the envelope signature")
             fingerprint = _public_key_fingerprint(cert)
@@ -283,7 +315,7 @@ def verify_bundle_signatures(
         problem = (
             _subject_problem(statement, att, capsule_hashes)
             or _content_problem(
-                statement, names, read, chunks or (lambda n: (read(n),)), covered_copies
+                statement, names, read, chunks or (lambda n: (read(n),)), covered_copies, hashed
             )
             or _run_id_problem(statement, subject_run_ids)
             or _members_statement_problem(statement, path, sig, report)
@@ -311,7 +343,9 @@ def verify_bundle_signatures(
                     report.members_statement_promised = True
                 report.seal_notes.extend(seal_notes_of(predicate))
                 if trusted:
-                    report.carried.update(_carried_claims(predicate))
+                    claims, misplaced = _carried_claims(predicate, covered_copies[-1])
+                    report.carried.update(claims)
+                    report.bad_subjects.extend(f"{path} ({why})" for why in misplaced)
         elif predicate_type == PREDICATE_LINEAGE and trusted:
             report.signed_members.update(_lineage_candidates(statement, names))
         elif predicate_type == PREDICATE_BUNDLE_MEMBERS and trusted:
@@ -321,12 +355,18 @@ def verify_bundle_signatures(
         # one, the other statements vouch for no run, however good their signatures.
         report.errors.append("no verified run attestation — the bundle binds no run")
     report.bad_subjects.extend(_unsigned_claims(manifest, signed_runs))
+    covered = set(covered_copies)
+
+    def in_covered_copy(n: str) -> bool:
+        if not n.startswith(_CAPSULE_COPY):
+            return False
+        own = n[: n.find("/", len(_CAPSULE_COPY)) + 1]  # "" for a file of no run's folder
+        return _CAPSULE_COPY in covered or own in covered
+
     uncovered = sorted(
         n
         for n in names
-        if n.startswith(_CAPSULE_COPY)
-        and not n.endswith("/")
-        and not any(n.startswith(prefix) for prefix in covered_copies)
+        if n.startswith(_CAPSULE_COPY) and not n.endswith("/") and not in_covered_copy(n)
     )
     if uncovered:
         report.bad_subjects.append(
@@ -334,22 +374,33 @@ def verify_bundle_signatures(
             f"verified run attestation signs (first: {uncovered[0]})"
         )
     if not report.signer_not_trusted:
-        report.signed_members.update(
-            n for n in names if any(n.startswith(prefix) for prefix in covered_copies)
-        )
+        report.signed_members.update(n for n in names if in_covered_copy(n))
     return report
 
 
-def _carried_claims(predicate: dict[str, Any]) -> dict[str, str]:
-    """``bundle_path`` -> digest for each file a run statement says it carries."""
-    claims: dict[str, str] = {}
-    for item in _as_list(predicate.get("not_covered_by_seal")):
-        if isinstance(item, dict) and isinstance(item.get("bundle_path"), str):
-            claims[item["bundle_path"]] = str(item.get("sha256", ""))
-    return claims
-
-
 _DERIVED = "derived/"
+
+
+def _carried_claims(
+    predicate: dict[str, Any], copy_prefix: str
+) -> tuple[dict[str, str], list[str]]:
+    """``bundle_path`` -> digest for each file a run statement says it carries.
+
+    Also returns why any claim is refused: a run may claim only ``derived/<path>``, or
+    ``derived/<run_id>/<path>`` when its capsule copy is ``run-capsule/<run_id>/``. The
+    run is taken from *copy_prefix*, the copy the statement's subject was checked against.
+    """
+    own = _DERIVED + copy_prefix.removeprefix(_CAPSULE_COPY)
+    claims: dict[str, str] = {}
+    misplaced: list[str] = []
+    for item in _as_list(predicate.get("not_covered_by_seal")):
+        if not isinstance(item, dict) or not isinstance(item.get("bundle_path"), str):
+            continue
+        claimed = item["bundle_path"]
+        if claimed != f"{own}{item.get('path')}":
+            misplaced.append(f"carried file claim {claimed!r} is not under its own run's {own}")
+        claims[claimed] = str(item.get("sha256", ""))
+    return claims, misplaced
 
 
 def carried_claim_problems(
@@ -441,13 +492,13 @@ def _subject_label(entry: dict[str, Any]) -> str:
     return f"{label!s:.80}"
 
 
-def _subject_claim_problem(entry: object, signed_runs: list[_SignedRun]) -> str:
+def _subject_claim_problem(entry: object, signed: dict[str, _SignedRun]) -> str:
     """Why one manifest ``subject`` entry is not a run a verified statement signs."""
     if not isinstance(entry, dict) or not isinstance(entry.get("capsule_hash"), str):
         return f"manifest subject entry has no capsule_hash: {entry!r:.80}"
     label = _subject_label(entry)
     digest = _bare(entry["capsule_hash"])
-    run = next((r for r in signed_runs if digest in r.digests), None)
+    run = signed.get(digest)
     if run is None:
         return (
             f"manifest subject {label} is not covered by a verified signed run "
@@ -475,7 +526,11 @@ def _unsigned_claims(manifest: dict[str, Any], signed_runs: list[_SignedRun]) ->
     """
     raw = manifest.get("subject")
     entries = raw if isinstance(raw, list) else [raw] if raw is not None else []
-    problems = [p for p in (_subject_claim_problem(e, signed_runs) for e in entries) if p]
+    signed: dict[str, _SignedRun] = {}
+    for run in signed_runs:
+        for digest in run.digests:
+            signed.setdefault(digest, run)
+    problems = [p for p in (_subject_claim_problem(e, signed) for e in entries) if p]
     seen: set[str] = set()
     for entry in entries:
         if isinstance(entry, dict) and isinstance(entry.get("capsule_hash"), str):
@@ -519,6 +574,7 @@ def _content_problem(
     read: Callable[[str], bytes],
     chunks: Callable[[str], Iterable[bytes]],
     covered_copies: list[str],
+    hashed: dict[str, Any],
 ) -> str:
     """Why a signed subject does not match the bundle's own files; "" when it does.
 
@@ -528,6 +584,9 @@ def _content_problem(
     SHA-256 of its ``edges.jsonl``; a redaction statement's the ``chain_hash`` of the
     copy's ``redaction-proof.json``; an energy statement's the SHA-256 of its
     ``energy-receipts.jsonl``.
+
+    *hashed* keeps what was computed from the bundle's files, failures too, so the
+    same statement under many paths does not read them again.
     """
     if not isinstance(statement, dict):
         return ""
@@ -537,14 +596,24 @@ def _content_problem(
     try:
         if predicate_type == PREDICATE_RUN:
             prefix = _CAPSULE_COPY
-            if run_id and any(n.startswith(f"{_CAPSULE_COPY}{run_id}/") for n in names):
+            copies = _once(hashed, "copy-index", lambda: _copy_index(names))
+            if run_id and f"{_CAPSULE_COPY}{run_id}/" in copies:
                 prefix = f"{_CAPSULE_COPY}{run_id}/"
-            members = [n for n in names if n.startswith(prefix) and not n.endswith("/")]
+            members = copies.get(prefix, [])
             if not members:
                 return f"the bundle has no capsule copy under {prefix}"
             # One member at a time: the copy holds the run's outputs, of any size.
-            roots = roots_over_streams((n[len(prefix):], chunks(n)) for n in members)
-            if not digests & {_bare(root) for root in roots}:
+            roots = _once(
+                hashed,
+                prefix,
+                lambda: {
+                    _bare(root)
+                    for root in roots_over_streams(
+                        (n[len(prefix):], chunks(n)) for n in members
+                    )
+                },
+            )
+            if not digests & roots:
                 return f"the capsule copy under {prefix} does not hash to the signed subject"
             covered_copies.append(prefix)
         elif predicate_type == PREDICATE_LINEAGE:
@@ -553,24 +622,56 @@ def _content_problem(
             present = [c for c in candidates if c in names]
             if len(present) != 1:
                 return f"expected one lineage edges.jsonl for this run, found {len(present)}"
-            if _chunks_digest(chunks(present[0])) not in digests:
+            if _once(hashed, present[0], lambda: _chunks_digest(chunks(present[0]))) not in digests:
                 return f"{present[0]} does not hash to the signed subject"
         elif predicate_type == PREDICATE_REDACTION:
             proof = _copied_file(statement, "redaction-proof.json", names)
             if proof is None:
                 return "the capsule copy has no redaction-proof.json"
-            recorded = json.loads(read(proof))
-            if not isinstance(recorded, dict) or _bare(recorded.get("chain_hash")) not in digests:
+            chain_hash = _once(hashed, proof, lambda: _chain_hash(read(proof)))
+            if chain_hash not in digests:
                 return f"the chain_hash in {proof} is not the signed subject"
         elif predicate_type == PREDICATE_ENERGY:
             receipts = _copied_file(statement, "energy-receipts.jsonl", names)
             if receipts is None:
                 return "the capsule copy has no energy-receipts.jsonl"
-            if _chunks_digest(chunks(receipts)) not in digests:
+            if _once(hashed, receipts, lambda: _chunks_digest(chunks(receipts))) not in digests:
                 return f"{receipts} does not hash to the signed subject"
     except (KeyError, ValueError, OSError, RecursionError) as exc:
         return f"cannot read the signed content ({type(exc).__name__}: {exc})"
     return ""
+
+
+def _copy_index(names: set[str]) -> dict[str, list[str]]:
+    """The files of each capsule copy: ``run-capsule/`` and every folder under it."""
+    index: dict[str, list[str]] = {}
+    for name in names:
+        if not name.startswith(_CAPSULE_COPY):
+            continue
+        own = name[: name.find("/", len(_CAPSULE_COPY)) + 1]
+        for prefix in filter(None, (_CAPSULE_COPY, own)):
+            files = index.setdefault(prefix, [])
+            if not name.endswith("/"):
+                files.append(name)
+    return index
+
+
+def _once(hashed: dict[str, Any], key: str, compute: Callable[[], Any]) -> Any:
+    """``compute()`` for *key* the first time, the same result or error after."""
+    if key not in hashed:
+        try:
+            hashed[key] = compute()
+        except (KeyError, ValueError, OSError, RecursionError) as exc:
+            # Without the traceback, which would keep what was read alive.
+            hashed[key] = exc.with_traceback(None)
+    if isinstance(hashed[key], Exception):
+        raise hashed[key]
+    return hashed[key]
+
+
+def _chain_hash(proof: bytes) -> str | None:
+    recorded = json.loads(proof)
+    return _bare(recorded.get("chain_hash")) if isinstance(recorded, dict) else None
 
 
 def _chunks_digest(chunks: Iterable[bytes]) -> str:
@@ -868,6 +969,35 @@ ARCHIVE_OPEN_ERRORS: Final[tuple[type[BaseException], ...]] = (
 )
 
 
+#: The methods a sized read inflates in steps on every Python, and the only ones the
+#: builders write (:mod:`.zip_layout` fails a bundle that uses another).
+_STEPPED_METHODS: Final = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+
+
+def open_member(zf: zipfile.ZipFile, member: str | zipfile.ZipInfo) -> IO[bytes]:
+    """Open a stored or deflated member; read it only with a size.
+
+    Raises:
+        NotImplementedError: another compression method.
+    """
+    info = zf.getinfo(member) if isinstance(member, str) else member
+    if info.compress_type not in _STEPPED_METHODS:
+        raise NotImplementedError(f"compression method {info.compress_type} is not read")
+    return zf.open(info)
+
+
+def read_member(zf: zipfile.ZipFile, member: str | zipfile.ZipInfo) -> bytes:
+    """A whole member, inflating about no more than the size the index declares.
+
+    ``zf.read`` inflates the whole stream and only then cuts it to that size, so a
+    member that understates its size costs what it really holds. A sized read
+    inflates in steps and stops there.
+    """
+    info = zf.getinfo(member) if isinstance(member, str) else member
+    with open_member(zf, info) as handle:
+        return handle.read(info.file_size + 1)
+
+
 def _member_digest(zf: zipfile.ZipFile, name: str) -> str | None:
     """``sha256:`` of a member, or None when it cannot be read.
 
@@ -875,7 +1005,7 @@ def _member_digest(zf: zipfile.ZipFile, name: str) -> str | None:
     """
     digest = hashlib.sha256()
     try:
-        with zf.open(name) as handle:
+        with open_member(zf, name) as handle:
             for chunk in iter(lambda: handle.read(1 << 20), b""):
                 digest.update(chunk)
     except MEMBER_READ_ERRORS:
@@ -884,12 +1014,12 @@ def _member_digest(zf: zipfile.ZipFile, name: str) -> str | None:
 
 
 def _member_reader(zf: zipfile.ZipFile) -> Callable[[str], bytes]:
-    """``zf.read`` that raises ``ValueError`` for a damaged member, which every
+    """:func:`read_member` that raises ``ValueError`` for a damaged member, which every
     signature and subject check already reports as a problem."""
 
     def read(name: str) -> bytes:
         try:
-            return zf.read(name)
+            return read_member(zf, name)
         except MEMBER_READ_ERRORS as exc:
             raise ValueError(f"{name}: damaged archive member ({type(exc).__name__})") from exc
 
@@ -901,7 +1031,7 @@ def _member_chunks(zf: zipfile.ZipFile) -> Callable[[str], Iterator[bytes]]:
 
     def chunks(name: str) -> Iterator[bytes]:
         try:
-            with zf.open(name) as handle:
+            with open_member(zf, name) as handle:
                 yield from iter(lambda: handle.read(1 << 20), b"")
         except MEMBER_READ_ERRORS as exc:
             raise ValueError(f"{name}: damaged archive member ({type(exc).__name__})") from exc
@@ -922,9 +1052,17 @@ def _check_member_offsets(zf: zipfile.ZipFile) -> None:
             )
 
 
-def _check_declared_size(
+def check_declared_size(
     zf: zipfile.ZipFile, max_uncompressed_bytes: int | None, max_members: int | None
 ) -> None:
+    """Refuse on what the ZIP index declares, inflating nothing.
+
+    :func:`verify_bundle_archive` does this itself. A caller that reads any member
+    before calling it must call this first.
+
+    Raises:
+        BundleTooLargeError: too many members or declared bytes.
+    """
     infos = zf.infolist()
     if max_members is not None and len(infos) > max_members:
         raise BundleTooLargeError(f"the archive has {len(infos)} members (limit {max_members})")
@@ -985,7 +1123,7 @@ def read_bundle_manifest(zf: zipfile.ZipFile) -> dict[str, Any]:
             f"manifest.json declares {info.file_size} bytes (limit {limit})"
         )
     try:
-        with zf.open(info) as handle:
+        with open_member(zf, info) as handle:
             raw = handle.read(limit + 1)
     except MEMBER_READ_ERRORS as exc:
         raise BundleArchiveError(f"manifest.json is damaged: {type(exc).__name__}") from exc
@@ -1042,7 +1180,7 @@ def verify_bundle_archive(
             declared member sizes) or *max_members*, or ``manifest.json`` exceeds
             :data:`MAX_MANIFEST_BYTES`.
     """
-    _check_declared_size(zf, max_uncompressed_bytes, max_members)
+    check_declared_size(zf, max_uncompressed_bytes, max_members)
     manifest = read_bundle_manifest(zf)  # first: it refuses offsets nothing may seek to
     container_problems = layout_problems(zf)
     listed = zf.namelist()

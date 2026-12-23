@@ -44,7 +44,8 @@ PACK_NAME = "gitleaks-core-v0"
 # 0.8.1: no new rule; matching across terminal control sequences.
 # 0.9.0: `private-key` (PEM body), `jwt`, `bearer-token`, `slack-token`,
 #        `google-api-key`, `gitlab-token`, `stripe-live-key`, `url-access-token`.
-PACK_VERSION = "0.9.0"
+# 0.9.1: no new rule; `mistral-api-key` leaves a 32-letter exception class name.
+PACK_VERSION = "0.9.1"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
 # A rule that must not start inside a longer token is bounded on the left. In a
@@ -127,7 +128,14 @@ _GITHUB_TOKEN = r"gh[pousr]_[A-Za-z0-9]{36,}"
 _GITHUB_PAT = r"github_pat_[A-Za-z0-9_]{22,}"
 _COHERE = r"(?![0-9a-f]{40}(?![A-Za-z0-9]))[A-Za-z0-9]{40}"
 _TOGETHER = r"(?<!sha256:)(?<!outputs/)[0-9a-f]{64}"
-_MISTRAL = r"(?![0-9a-f]{32}(?![A-Za-z0-9]))[A-Za-z0-9]{32}"
+# CamelCase words ending as an exception class name does. Letters only, so that a
+# token with a digit stays a key.
+_EXCEPTION_NAME = r"(?:[A-Z]+[a-z]+)++(?:(?<=Error)|(?<=Exception)|(?<=Warning))"
+_MISTRAL = (
+    r"(?![0-9a-f]{32}(?![A-Za-z0-9]))"
+    rf"(?!{_EXCEPTION_NAME}(?![A-Za-z0-9]))"
+    r"[A-Za-z0-9]{32}"
+)
 # A PEM private-key body. The BEGIN line must be followed by a header line or 16 base64
 # characters, so prose that only names the BEGIN line is not a key. The body takes
 # base64 and line breaks, raw or written, so it cannot leave the string that holds it.
@@ -282,6 +290,8 @@ _RULES: list[dict[str, Any]] = [
     # False-positive guard (pack 0.5.0, ADR-0261): a bare 32-character token that
     # is entirely lowercase hex is an MD5 digest, not a Mistral key. Recall cost
     # is (16/62)^32 ~ 4e-19.
+    # A second guard: an exception class name of 32 letters, which a captured
+    # traceback holds. About 5e-12 of all 32-character keys read as one.
     {"id": "mistral-api-key", "severity": "high",
      "token": ("[A-Za-z0-9]", 32), "body": re.compile(_MISTRAL), "shape_only": True,
      "pattern": re.compile(_not_inside("[A-Za-z0-9]") + _MISTRAL + r"(?![A-Za-z0-9])")},
@@ -1174,6 +1184,17 @@ def redact_secrets_in_text(text: str, strategy: str = "mask") -> str:
     another is named; returns the redacted text.
     """
     return _redact(text, _RULES, lambda _id: strategy)
+
+
+def cut_after_redaction(text: str, limit: int) -> str:
+    """At most *limit* characters of *text*, for a record the scan reads later.
+
+    A cut can take the end off a secret, such as the ``@host`` of a URL password, so
+    that no rule matches what is left. A text that has to be cut is therefore redacted
+    first; the redaction proof then has no finding for it. A shorter one is returned
+    unchanged, for the finalize scan to redact and record.
+    """
+    return text if len(text) <= limit else redact_secrets_in_text(text)[:limit]
 
 
 def redact_json_strings(value: Any) -> Any:

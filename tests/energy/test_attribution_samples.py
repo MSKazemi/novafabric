@@ -309,3 +309,79 @@ def test_a_wrap_without_a_recorded_range_gives_no_node_total(tmp_path):
 def test_samples_without_a_range_still_integrate_when_nothing_wrapped(tmp_path):
     got = _node_joules(tmp_path, [_s(1, 1_000_000, with_range=False), _s(2, 3_000_000, with_range=False)])
     assert got is not None and got[0] == 2.0  # type: ignore[index]
+
+
+def _samples_4j(capsule):
+    _write_jsonl(
+        capsule / "energy-samples.jsonl",
+        [
+            {"ts": 1.0, "domains_uj": {"intel-rapl:0": 0}, "gap": False},
+            {"ts": 2.0, "domains_uj": {"intel-rapl:0": 4_000_000}, "gap": False},
+        ],
+    )
+
+
+def test_an_untimed_action_is_not_attributed_zero_joules(tmp_path):
+    (tmp_path / "capsule.yaml").write_text(f"run_id: {new_ulid()}\n")
+    a, b, c, untimed = (new_ulid() for _ in range(4))
+    _write_jsonl(
+        tmp_path / "tool-calls.jsonl",
+        [
+            {"tool_call_id": a, "duration_ms": 300},
+            {"tool_call_id": b, "duration_ms": 100},
+            {"tool_call_id": c, "duration_ms": 0},  # a recorded zero stays zero
+            {"tool_call_id": untimed, "duration_ms": float("inf")},
+        ],
+    )
+    _samples_4j(tmp_path)
+
+    by_id = {r.action_ref.id: r for r in attest_capsule_with_samples(tmp_path, node_id="n1")}
+
+    # the untimed action keeps an even 1/4; the other 3/4 is shared by time
+    assert math.isclose(by_id[untimed].measured_joules, 1.0)
+    assert "even share" in by_id[untimed].attribution_basis
+    assert by_id[untimed].wall_clock_s is None
+    assert math.isclose(by_id[a].measured_joules, 2.25)
+    assert math.isclose(by_id[b].measured_joules, 0.75)
+    assert by_id[c].measured_joules == 0.0
+
+
+def test_started_at_finished_at_fields_drive_time_share(tmp_path):
+    (tmp_path / "capsule.yaml").write_text(f"run_id: {new_ulid()}\n")
+    a, b = new_ulid(), new_ulid()
+    start = "2026-06-19T00:00:00Z"
+    _write_jsonl(
+        tmp_path / "tool-calls.jsonl",
+        [
+            {"tool_call_id": a, "started_at": start, "finished_at": "2026-06-19T00:00:03Z"},
+            {"tool_call_id": b, "started_at": start, "finished_at": "2026-06-19T00:00:01Z"},
+        ],
+    )
+    _samples_4j(tmp_path)
+
+    by_id = {r.action_ref.id: r for r in attest_capsule_with_samples(tmp_path, node_id="n1")}
+
+    assert math.isclose(by_id[a].measured_joules, 3.0)
+    assert math.isclose(by_id[b].measured_joules, 1.0)
+
+
+def test_mixed_naive_and_aware_timestamps_count_as_untimed(tmp_path):
+    (tmp_path / "capsule.yaml").write_text(f"run_id: {new_ulid()}\n")
+    a = new_ulid()
+    _write_jsonl(
+        tmp_path / "tool-calls.jsonl",
+        [
+            {
+                "tool_call_id": a,
+                "started_at": "2026-06-19T00:00:00",
+                "finished_at": "2026-06-19T00:00:01Z",
+            }
+        ],
+    )
+    _samples_4j(tmp_path)
+
+    (receipt,) = attest_capsule_with_samples(tmp_path, node_id="n1")
+
+    assert receipt.wall_clock_s is None
+    assert math.isclose(receipt.measured_joules, 4.0)
+

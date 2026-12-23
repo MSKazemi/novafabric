@@ -44,6 +44,7 @@ vi.mock("../../src/tdp/client.js", () => ({
     }
     onTopologyDelta(): void {}
     onMetricFrame(): void {}
+    onStreamStatus(): void {}
     onSubgraphExpand(): void {}
     sendExpandRequest(): void {}
   },

@@ -395,11 +395,14 @@ class AuditIndex:
         self.chain_errors = len(log.verify())
         self.parse_error: str | None = None
         self._by_resource: dict[str, list[str]] = {}
-        try:
-            for entry in log.query():
-                self._by_resource.setdefault(entry.resource_id, []).append(entry.event_type.value)
-        except ValueError as exc:  # a corrupt line: reported as partial, never hidden
-            self.parse_error = str(exc)[:200]
+        bad_lines: list[int] = []
+        for entry in log.query(bad_lines=bad_lines):
+            self._by_resource.setdefault(entry.resource_id, []).append(entry.event_type.value)
+        if bad_lines:  # reported as partial, never hidden
+            self.parse_error = (
+                f"{len(bad_lines)} line(s) are not a valid audit entry "
+                f"(first: line {bad_lines[0]})"
+            )
 
     def facts_for(self, resource_ids: Iterable[str]) -> AuditFacts:
         """Audit facts for the entries whose ``resource_id`` is in ``resource_ids``."""

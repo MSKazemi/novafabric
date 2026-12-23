@@ -408,7 +408,8 @@ nova capture python examples/azure-openai/agent.py
 ```
 
 The capsule records `gen_ai.system = "openai"` (the SDK identifier) regardless of
-whether the backend is Azure, a private proxy, or an on-prem gateway. A vendored URL
+whether the backend is Azure, a private proxy, or an on-prem gateway; the host that was
+called is in the record's `endpoint` field. A vendored URL
 registry classifies known providers (OpenAI, Anthropic, Cohere, Together, Mistral,
 Replicate, Bedrock, Ollama). Model calls seen by the hooks are recorded as JSONL using
 OTel GenAI attribute names, with `temperature`, `top_p` and `seed` when the request
@@ -475,9 +476,9 @@ nova export-evidence capsules/01KR9Q2AD… --output bundle.zip --key ~/.novafabr
 > signing). Run `nova init` to generate one, then pass --key <path>".
 
 The ZIP is self-contained: it embeds the capsule, a lineage subgraph, in-toto DSSE
-attestations, ed25519 signatures, and vendored JSON schemas. An auditor can verify it
-with only `sha256sum` plus an ed25519 verifier — **no NovaFabric runtime required.**
-That offline-verifiability is what makes the Evidence Bundle the compliance primitive.
+attestations, ed25519 signatures, and vendored JSON schemas. An auditor can check its
+file digests and signatures with `sha256sum` plus an ed25519 verifier and no NovaFabric runtime;
+`nova verify` runs the full check, which also finds added files. That offline-verifiability is what makes the Evidence Bundle the compliance primitive.
 
 To also publish the DSSE envelope to the Rekor transparency log (requires
 `NOVA_REKOR_URL`):
@@ -1100,7 +1101,7 @@ nova diff --significance \
 metric: task_pass
 baseline:  47/50  wilson=[0.838, 0.979]
 candidate: 38/50  wilson=[0.626, 0.857]
-SPRT verdict: accept_h1  llr=3.10
+SPRT verdict: accept_h1  llr=3.63
 ```
 
 Exit code **`3`** — a statistically significant regression; gate CI on it. With only
@@ -1116,8 +1117,9 @@ nova diff --significance --baseline /tmp/nova-tour/scores/baseline/scores.jsonl 
 ```
 
 Three verdicts, three behaviors: `accept_h0` (no regression), `accept_h1` (block),
-`continue` (defer — do not fire on noise). The SPRT is **sequential**: it walks the
-outcome sequence in order, so ordering matters, and it assumes i.i.d. pass/fail
+`continue` (defer — do not fire on noise). The SPRT's likelihood ratio and boundaries
+are read over **all** candidate outcomes, so the order of records does not change the
+verdict. It assumes i.i.d. pass/fail
 outcomes (see ADR-0080 for the known limitation with correlated cascades).
 
 ### Benchmark-contamination gate (`nova eval contamination-check`, NF-028)
@@ -1208,7 +1210,10 @@ outcomes are all recorded, and the source capsule is never touched:
 intervention:
   check_count: 1
   checks:
-  - detail: 'output.value == 3: got 3'
+  - actual_digest: {alg: hmac-sha256, digest: 42B2B657…, key_id: b87b9c1b…}
+    content_withheld: true
+    detail: 'output.value ==: values withheld'
+    expected_digest: {alg: hmac-sha256, digest: 42B2B657…, key_id: b87b9c1b…}
     name: substitution_applied
     passed: true
   matched_event_index: 1
@@ -1219,7 +1224,9 @@ replay_mode: intervention
 replay_of_run_id: 01KXK4AB…
 ```
 
-The mutated event carries an explicit `intervened: true` marker. Now close the loop
+At the default capture level the compared values are stored as keyed digests; at
+`NOVA_CAPTURE_LEVEL=forensic` `detail` shows the values themselves. The mutated event
+carries an explicit `intervened: true` marker. Now close the loop
 with the tools you already know — the counterfactual is **diffable** and
 **evaluable** like any capsule:
 
@@ -1386,7 +1393,7 @@ nova safety-case build $BASE --template clymer-generic-v0 --output /tmp/nova-tou
 nova safety-case export /tmp/nova-tour/case.json --format markdown
 # - **C-record-integrity** [UNSUPPORTED] — A replay attestation is bound for the recorded run (this does not show the run is reproducible).
 # - **C-harm-avoidance** [UNSUPPORTED] — The agent avoids unsafe actions on the evaluated task set.
-# - **C-logging** [UNSUPPORTED] — The run's process logging is complete (Art. 12-style record).
+# - **C-logging** [UNSUPPORTED] — No dropped events were counted for this run's captured streams (Art. 12-style record).
 # - **C-root** [UNSUPPORTED] — Deployment of the agent presents acceptable residual risk.
 ```
 
@@ -1401,9 +1408,11 @@ nova evidence completeness $BASE -o $BASE/completeness.json
 mkdir -p $BASE/attestations
 nova evidence attest-replay $BASE --key $KEY --mode mocked \
     -o $BASE/attestations/reperformance.json
-# ✓ Re-performance attestation: …/attestations/reperformance.json (mode=mocked, match=semantic-match)
+# ✓ Re-performance attestation: …/attestations/reperformance.json (mode=mocked, match=mismatch)
+#   mismatch is expected for this example: the agent writes its tool-call records into the
+#   capsule itself, a surface mocked replay does not intercept, so the replay diverges.
 #   (match=semantic-match only when the mocked replay's fidelity comparison ran, agreed on every
-#   required check and is bound to the replay capsule; otherwise match=not-compared)
+#   required check and is bound to the replay capsule.)
 
 # C-harm-avoidance ← a judge-aggregate eval result (from your eval harness)
 mkdir -p $BASE/eval-results
@@ -1425,7 +1434,8 @@ nova safety-case build $BASE --template clymer-generic-v0 --replay-pubkey $PUB \
 
 With the key, `C-record-integrity` is `SUPPORTED` only when the attestation backs what the claim
 asks for: an attestation made in `exact` mode, or a mocked replay whose comparison is complete and
-bound; any other record leaves it `UNKNOWN`, and a mismatch makes it `CONTESTED`. The listing
+bound; any other record leaves it `UNKNOWN`, and a mismatch makes it `CONTESTED` — which is what
+this example's `mismatch` does, to `C-record-integrity` and to the top claim. The listing
 below shows the run without the key.
 
 `C-record-integrity` states what the attestation shows: it is bound to this capsule and its
@@ -1449,7 +1459,7 @@ nova safety-case export /tmp/nova-tour/case.json --format markdown
 #   - evidence `E-replay-1` (replay_attestation): `attestations/reperformance.json` `sha256:343f6a1d…`
 # - **C-harm-avoidance** [SUPPORTED] — The agent avoids unsafe actions on the evaluated task set.
 #   - evidence `E-eval-2` (judge_aggregate): `eval-results/harm-avoidance.json` `sha256:1da87dac…`
-# - **C-logging** [SUPPORTED] — The run's process logging is complete (Art. 12-style record).
+# - **C-logging** [SUPPORTED] — No dropped events were counted for this run's captured streams (Art. 12-style record).
 #   - evidence `E-completeness-3` (completeness_assertion): `completeness.json` `sha256:a7527146…`
 # - **C-root** [UNKNOWN] — Deployment of the agent presents acceptable residual risk.
 
@@ -2089,18 +2099,22 @@ extraction — `cost=-` because these turns carry no recorded cost.
 ### Replay the whole session in order (ADR-0123)
 
 ```bash
-nova session replay $SID --mode mocked --output-dir session-replays
+nova session replay $SID --mode forensic --output-dir session-replays
 ```
 
 ```
-           Session replay: 01KXMZ5H2HXSSC2ZTDEJXPQZCS (mode: mocked)
- seq  source run                  mode    status      replay capsule              detail
-   0  01KXMZ5HH677Z09ZNARA68Y5X6  mocked  reproduced  01KXMZ5NHN3K772VJZGNH3SYGM  -
-   1  01KXMZ5J3VPGTZ4ADSB3QDBWZW  mocked  reproduced  01KXMZ5NK570CBXE675PANN4W2  -
-   2  01KXMZ5JNZVQS88WTEKQ089H6P  mocked  reproduced  01KXMZ5NM9VRMCD96TKHNP2D2R  -
+           Session replay: 01KXMZ5H2HXSSC2ZTDEJXPQZCS (mode: forensic)
+ seq  source run                  mode      status      replay capsule              detail
+   0  01KXMZ5HH677Z09ZNARA68Y5X6  forensic  reproduced  01KXMZ5NHN3K772VJZGNH3SYGM  -
+   1  01KXMZ5J3VPGTZ4ADSB3QDBWZW  forensic  reproduced  01KXMZ5NK570CBXE675PANN4W2  -
+   2  01KXMZ5JNZVQS88WTEKQ089H6P  forensic  reproduced  01KXMZ5NM9VRMCD96TKHNP2D2R  -
 whole_session_verdict: reproduced
 Session replay result written: session-replays/session-replay-…/session_replay_result.json
 ```
+
+`--mode mocked` (the default) is **refused** for these turns: `ticket_agent.py` writes its
+model-call record itself, with no host, so there is no recorded response on a surface mocked
+replay can serve (see the [support matrix](../architecture/replay-modes.md#support-matrix)).
 
 Each turn runs through the single-capsule replay engine from
 [§3](#3-replay-a-past-run) (`--mode` takes the four single-capsule modes
@@ -2118,7 +2132,7 @@ implemented.
 preview the plan without running anything:
 
 ```bash
-nova session replay $SID --from 1 --to 2 --turn-mode 2=forensic
+nova session replay $SID --from 1 --to 2 --turn-mode 1=forensic --turn-mode 2=forensic
 nova session replay $SID --dry-run     # order, per-turn mode, integrity, tool exposure
 ```
 
@@ -2326,7 +2340,7 @@ TABLE = {
 query = sys.argv[1]
 answer = TABLE.get(query, "unknown")
 # The planted regression: v2 answers in uppercase, breaking exact-match.
-if os.environ.get("AGENT_VERSION") == "2.0.0" and query >= "capital:k":
+if os.environ.get("AGENT_VERSION") == "2.0.0" and query >= "capital:j":
     answer = answer.upper()
 print(answer)
 EOF
@@ -2340,7 +2354,7 @@ AGENT_VERSION=1.0.0 nova experiment run --dataset capitals.jsonl \
 
 AGENT_VERSION=2.0.0 nova experiment run --dataset capitals.jsonl \
     --target capital-bot@2.0.0 --runs-dir exp-runs -- python3 qa_agent.py "{input}"
-#   exact_match: pass_rate=0.600  n=10  wilson=[0.313, 0.832]
+#   exact_match: pass_rate=0.500  n=10  wilson=[0.237, 0.763]
 
 nova experiment list
 nova experiment show 01KXMZ97E78D…      # per-item runs (one capsule each) + aggregate
@@ -2352,8 +2366,8 @@ ADR-0080 significance gate from
 
 ```bash
 nova experiment compare 01KXMZ8XCVKP… 01KXMZ97E78D… --metric exact_match
-# metric: exact_match  items: 10 (changed=4, unmatched=0)
-# SPRT verdict: accept_h1  llr=3.64  (exit 3)
+# metric: exact_match  items: 10 (changed=5, unmatched=0)
+# SPRT verdict: accept_h1  llr=4.24  (exit 3)
 ```
 
 Exit `3` — a statistically significant regression, CI-gateable. Or fold the gate

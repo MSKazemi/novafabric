@@ -51,6 +51,47 @@ describe("error envelope mapping", () => {
     expect(err.message).toContain("500");
   });
 
+  it("keeps the reason of a framework 422, without the rejected input", async () => {
+    const { fetchImpl } = recordingFetch([
+      jsonResponse(
+        {
+          detail: [
+            {
+              type: "less_than_equal",
+              loc: ["query", "limit"],
+              msg: "Input should be less than or equal to 500",
+              input: "1000",
+              ctx: { le: 500 },
+            },
+          ],
+        },
+        { status: 422, statusText: "Unprocessable Entity" },
+      ),
+    ]);
+    const client = new NovaFabricClient({
+      baseUrl: "https://nova.example.com/v0",
+      fetch: fetchImpl,
+    });
+
+    const err = (await client
+      .listCapsules({ limit: 1000 })
+      .catch((e: unknown) => e)) as NovaFabricApiError;
+
+    expect(err.code).toBe("unknown_error");
+    expect(err.message).toBe(
+      "HTTP 422 Unprocessable Entity: query.limit: Input should be less than or equal to 500",
+    );
+    expect(err.details).toEqual({
+      detail: [
+        {
+          loc: ["query", "limit"],
+          msg: "Input should be less than or equal to 500",
+          type: "less_than_equal",
+        },
+      ],
+    });
+  });
+
   it("falls back to unknown_error for a non-JSON error body", async () => {
     const { fetchImpl } = recordingFetch([
       new Response("<html>502 Bad Gateway</html>", {

@@ -201,8 +201,9 @@ NovaFabric does **not** claim exact replay of remote LLM calls. See the
 **Evidence.** Sealing is opt-in. Once you configure a signing key, each capsule is
 signed (DSSE, ECDSA P-256), entered in a tamper-evident Merkle log, and optionally
 timestamped (RFC 3161). `nova verify` checks it offline. `nova export-evidence` builds a
-signed Evidence Bundle: a ZIP that can be verified with only `sha256sum` and an Ed25519
-verifier, with **no NovaFabric runtime required**
+signed Evidence Bundle: a ZIP whose file digests and signatures you can check with `sha256sum`
+and an Ed25519 verifier, with no NovaFabric runtime. `nova verify` runs the full check, which
+also finds added files; the capsule's own seal is a separate `nova verify` on `run-capsule/`
 ([what the bundle contains](docs/architecture/sealing-and-verification.md#what-is-in-the-bundle)).
 
 **Architecture.** There are exactly two top-level formats, the Run Capsule and the

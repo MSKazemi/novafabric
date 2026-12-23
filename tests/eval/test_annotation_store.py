@@ -559,3 +559,68 @@ def test_an_unreadable_trust_list_refuses_rather_than_trusting_everyone(
     kr.ensure_keypair("reviewer:bob", create=True)
     with pytest.raises(SeparationOfDutiesError, match="trust list"):
         confirm_item(item_id, "reviewer:bob", db_path=db)
+
+
+def test_concurrent_submit_of_one_item_writes_its_scores_once(
+    db: Path, capsule: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both submits pass the first state check; only the winner may append."""
+    import threading
+
+    import novafabric.eval.annotation_store as store
+
+    _mk_queue(db, criteria=["factuality"])
+    item = _enqueue(db, capsule)
+    store.claim_item(item.item_id, "alice", db_path=db)
+    both_checked = threading.Barrier(2)
+    real_target = store.score_target
+
+    def _target(capsule_dir: Path):
+        both_checked.wait(timeout=10)
+        return real_target(capsule_dir)
+
+    monkeypatch.setattr(store, "score_target", _target)
+    outcomes: list[str] = []
+
+    def _submit() -> None:
+        try:
+            store.submit_item(item.item_id, {"factuality": True}, db_path=db)
+            outcomes.append("ok")
+        except store.ItemStateError:
+            outcomes.append("refused")
+
+    threads = [threading.Thread(target=_submit) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+
+    assert sorted(outcomes) == ["ok", "refused"]
+    assert len(read_scores(capsule / SCORES_FILENAME)) == 1
+
+
+def test_submit_repeated_after_a_kill_does_not_duplicate_the_score(
+    db: Path, capsule: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scores are appended, then the process dies before the item is updated."""
+    import novafabric.eval.annotation_store as store
+
+    _mk_queue(db, criteria=["factuality"])
+    item = _enqueue(db, capsule)
+    store.claim_item(item.item_id, "alice", db_path=db)
+
+    def _die(*args: object, **kwargs: object) -> bool:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_update_item", _die)
+        with pytest.raises(KeyboardInterrupt):
+            store.submit_item(item.item_id, {"factuality": True}, db_path=db)
+    log = capsule / SCORES_FILENAME
+    assert len(read_scores(log)) == 1
+
+    with pytest.raises(store.ItemStateError, match="already recorded"):
+        store.submit_item(item.item_id, {"factuality": False}, db_path=db)
+    updated, _ = store.submit_item(item.item_id, {"factuality": True}, db_path=db)
+
+    assert [s.score_id for s in read_scores(log)] == updated.resulting_score_ids

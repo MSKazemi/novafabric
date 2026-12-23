@@ -22,6 +22,7 @@ import hashlib
 import json
 import tarfile
 import zlib
+from collections import Counter
 from pathlib import Path
 
 from cryptography import x509
@@ -109,6 +110,7 @@ def verify_backup(path: Path, *, signer_key: str | None = None) -> VerifyResult:
                         "secrets must never appear in a backup set (invalid set)"
                     )
 
+            errors.extend(_content_errors(tar, manifest))
             signature_verified = _verify_signature(tar, manifest, errors, signers)
     except _ARCHIVE_READ_ERRORS as exc:
         raise BackupVerifyError(f"Cannot read backup archive {path}: {exc}") from exc
@@ -136,6 +138,26 @@ def verify_backup(path: Path, *, signer_key: str | None = None) -> VerifyResult:
         errors=errors,
         includes_keys=manifest.includes_keys,
     )
+
+
+def _content_errors(tar: tarfile.TarFile, manifest: BackupManifest) -> list[str]:
+    """Why the archive and the member list do not describe the same set.
+
+    Only listed members are hashed, so a set that lists none has nothing to
+    verify, and any other entry (an added file, or a second one under a listed
+    name) would pass unread. Directory entries carry no content.
+    """
+    errors: list[str] = []
+    if not manifest.members:
+        errors.append("Manifest lists no members: there is nothing to verify (invalid set)")
+    expected = Counter([MANIFEST_NAME, MANIFEST_DSSE_NAME, *(m.path for m in manifest.members)])
+    found = Counter(info.name for info in tar.getmembers() if not info.isdir())
+    for name in sorted(found - expected):
+        errors.append(
+            f"Set holds an entry the manifest does not list, {name!r}: "
+            "its bytes were never verified (invalid set)"
+        )
+    return errors
 
 
 def resolve_signer_key(value: str) -> str:

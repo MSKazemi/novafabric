@@ -22,12 +22,15 @@ Pinned here:
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
+from novafabric.lineage._store import LineageStore
+from novafabric.lineage._types import LineageEdge, node_from_edge_dict
 from novafabric.retention.holds import place_hold
 
 runner = CliRunner()
@@ -162,3 +165,87 @@ def test_force_does_not_override_deletion_prohibited(ws: WS) -> None:
     assert res.exit_code == 1, res.output
     assert "prohibited" in res.output
     assert cap.is_dir()
+
+
+def _index(ws: WS) -> None:
+    """Lineage and metadata rows for RUN and a second run sharing one asset."""
+    with LineageStore() as store:
+        for run_id, own in ((RUN, "needle-asset"), ("cap-kept", "kept-asset")):
+            edges = [
+                LineageEdge(
+                    edge_type="consumed",
+                    source={"kind": "run", "run_id": run_id},
+                    target={"kind": "asset", "registry": "local", "asset_ref": asset},
+                    confidence="observed",
+                    capsule_run_id=run_id,
+                )
+                for asset in (own, "shared-asset")
+            ]
+            nodes = [node_from_edge_dict(d) for e in edges for d in (e.source, e.target)]
+            store.replace_capsule_lineage(nodes, edges, run_id)
+    with sqlite3.connect(ws.home / "metadata.db") as meta:
+        meta.execute("CREATE TABLE runs (run_id TEXT, tenant_id TEXT)")
+        meta.executemany("INSERT INTO runs VALUES (?, 't')", [(RUN,), ("cap-kept",)])
+    meta.close()
+
+
+def _rows(ws: WS) -> tuple[set[str], set[str], set[str]]:
+    """(runs with lineage edges, lineage node refs, metadata run ids)."""
+    with sqlite3.connect(ws.home / "registry.db") as conn:
+        edges = {r[0] for r in conn.execute("SELECT capsule_run_id FROM lineage_edges")}
+        refs = {r[0] for r in conn.execute("SELECT ref FROM lineage_nodes")}
+    conn.close()
+    with sqlite3.connect(ws.home / "metadata.db") as meta:
+        runs = {r[0] for r in meta.execute("SELECT run_id FROM runs")}
+    meta.close()
+    return edges, refs, runs
+
+
+def test_delete_removes_the_runs_rows_and_keeps_shared_nodes(
+    ws: WS, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("NOVAFABRIC_DB_PATH", raising=False)
+    monkeypatch.delenv("NOVAFABRIC_METADATA_DB_PATH", raising=False)
+    d = ws.capsule()
+    _index(ws)
+
+    res = _delete()
+
+    assert res.exit_code == 0, res.output
+    assert not d.exists()
+    edges, refs, runs = _rows(ws)
+    assert edges == runs == {"cap-kept"}
+    assert refs == {"cap-kept", "local:kept-asset", "local:shared-asset"}
+    for db in ws.home.glob("*.db*"):
+        assert b"needle-asset" not in db.read_bytes(), db.name
+
+
+def test_a_held_delete_leaves_every_derived_row(
+    ws: WS, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("NOVAFABRIC_DB_PATH", raising=False)
+    monkeypatch.delenv("NOVAFABRIC_METADATA_DB_PATH", raising=False)
+    d = ws.capsule()
+    _index(ws)
+    before = _rows(ws)
+    place_hold("legal", "litigation", actor="legal")
+
+    res = _delete("--force")
+
+    assert res.exit_code == 1
+    assert d.is_dir()
+    assert _rows(ws) == before
+
+
+def test_delete_keeps_the_capsule_when_its_rows_cannot_be_cleared(
+    ws: WS, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("NOVAFABRIC_METADATA_DB_PATH", raising=False)
+    d = ws.capsule()
+    (ws.home / "metadata.db").write_text("not a database " * 100)
+
+    res = _delete()
+
+    assert res.exit_code == 1
+    assert d.is_dir()
+    assert "capsule.delete" not in ws.audit_events()

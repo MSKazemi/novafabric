@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from mcp_evidence_server.conftest import PROMPT, SECRET, seal, snapshot, write_capsule
+from mcp_evidence_server.conftest import PROMPT, SECRET, seal, snapshot, write_bundle, write_capsule
 
 from novafabric.mcp.evidence_server import TOOLS
 
@@ -116,6 +116,7 @@ def session(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Session]:
     write_capsule(scope, "plain")
     for name in ("sealed", "tampered"):
         seal(write_capsule(scope, name), root / "seal-work")
+    write_bundle(scope, root / "bundle-work")
     with (scope / "tampered" / "model-calls.jsonl").open("a") as fh:
         fh.write(json.dumps({"messages": [{"content": PROMPT}]}) + "\n")
     before = snapshot(scope)
@@ -210,6 +211,13 @@ def test_verify_capsule_reports_what_the_seal_shows(
         assert errors == ""
     else:
         assert error in errors
+    _clean(session, call)
+
+
+def test_verify_bundle_answers(session: Session) -> None:
+    call = session.tool("verify_bundle", bundle="run.zip")
+    assert call.rc == 0, call.err
+    assert call.structured()["valid"] is True
     _clean(session, call)
 
 

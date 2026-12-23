@@ -713,6 +713,8 @@ class _FakeCursor:
             self._result = [
                 (sum(1 for v in store["head_versions"].values() if (v or 1) != version),)
             ]
+        elif "SELECT MAX(tree_size) FROM nova_seal_tree_heads" in sql_norm:
+            self._result = [(max(store["heads"]) if store["heads"] else None,)]
         elif "SELECT root_hash FROM nova_seal_tree_heads ORDER BY tree_size DESC" in sql_norm:
             if store["heads"]:
                 top = max(store["heads"])
@@ -895,6 +897,17 @@ class TestPostgresMerkleLogMocked:
         result = log.verify_consistency()
         assert result.consistent is False
         assert any("no tree_head found" in e for e in result.errors)
+
+    def test_verify_consistency_removed_leaves(self, pg_log):
+        log, store = pg_log
+        for i in range(3):
+            log.append({"i": i})
+        del store["leaves"][1:]
+        assert any("3 leaves" in e for e in log.verify_consistency().errors)
+        store["leaves"].clear()
+        result = log.verify_consistency()
+        assert result.consistent is False
+        assert any("3 leaves" in e for e in result.errors)
 
     def test_verify_consistency_root_mismatch(self, pg_log):
         log, store = pg_log
