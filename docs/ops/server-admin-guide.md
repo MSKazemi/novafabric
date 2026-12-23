@@ -202,7 +202,8 @@ job's working directory, so a recorded file anywhere else is reported as not com
 needing `writer` (`dry_run` does not check for bubblewrap). In every mode the server
 reads no entry file a capsule names: an adapter capsule started as a script or module
 is refused (`entry_not_verifiable`). To replay without giving the server this power,
-run `nova replay` where the command may run.
+run `nova replay` where the command may run. A mocked replay also looks into the launched
+program only where the sandboxed command may read it.
 
 ### Long-lived streams re-check the credential
 

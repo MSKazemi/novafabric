@@ -5373,6 +5373,7 @@ def create_app(
         try:
             from novafabric.replay._engine import ReplayEngine
             from novafabric.replay._flags import ReplayFlags
+            from novafabric.replay._replayability import entry_files_unread
         except ImportError as e:
             raise HTTPException(
                 status_code=501,
@@ -5382,7 +5383,8 @@ def create_app(
         flags = ReplayFlags(mode="forensic")
         engine = ReplayEngine(capsule_dir=cdir, flags=flags, base_dir=cdir.parent)
         try:
-            result = engine.run()
+            with entry_files_unread():
+                result = engine.run()
         except Exception as e:  # noqa: BLE001
             audit.append(
                 action="forensic_replay",
@@ -5426,6 +5428,7 @@ def create_app(
         try:
             from novafabric.replay._engine import ReplayEngine
             from novafabric.replay._flags import ReplayFlags
+            from novafabric.replay._replayability import entry_files_unread
         except ImportError as e:
             raise HTTPException(
                 status_code=501,
@@ -5435,7 +5438,8 @@ def create_app(
         flags = ReplayFlags(mode="forensic", dry_run=True)
         engine = ReplayEngine(capsule_dir=cdir, flags=flags, base_dir=cdir.parent)
         try:
-            result = engine.run()
+            with entry_files_unread():
+                result = engine.run()
         except Exception as e:  # noqa: BLE001
             audit.append(
                 action="dry_run_replay",
@@ -5490,6 +5494,7 @@ def create_app(
         try:
             from novafabric.replay._engine import ReplayEngine
             from novafabric.replay._flags import ReplayFlags
+            from novafabric.replay._replayability import entry_files_unread
         except ImportError as e:
             raise HTTPException(
                 status_code=501,
@@ -5499,7 +5504,8 @@ def create_app(
         flags = ReplayFlags(mode="semantic")
         engine = ReplayEngine(capsule_dir=cdir, flags=flags, base_dir=cdir.parent)
         try:
-            result = engine.run()
+            with entry_files_unread():
+                result = engine.run()
         except Exception as e:  # noqa: BLE001
             audit.append(
                 action="semantic_replay",
@@ -5546,6 +5552,7 @@ def create_app(
         try:
             from novafabric.replay._engine import ReplayEngine
             from novafabric.replay._flags import ReplayFlags
+            from novafabric.replay._replayability import entry_files_unread
         except ImportError as e:
             raise HTTPException(
                 status_code=501,
@@ -5555,7 +5562,8 @@ def create_app(
         flags = ReplayFlags(mode="exact")
         engine = ReplayEngine(capsule_dir=cdir, flags=flags, base_dir=cdir.parent)
         try:
-            result = engine.run()
+            with entry_files_unread():
+                result = engine.run()
         except Exception as e:  # noqa: BLE001
             audit.append(
                 action="exact_replay",

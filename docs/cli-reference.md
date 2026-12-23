@@ -13563,8 +13563,9 @@ frozen app, directory changed before the run), `long_lived_host` (a notebook ker
 `pytest`, `uvicorn`, `gunicorn`, `hypercorn`, `streamlit`, `celery`, `jupyter`,
 `ipython` entry, or a harness module loaded), `argv_redacted`, `not_first_adapter_run`,
 `entry_file_missing`, `entry_changed`, `entry_not_verifiable`. `--dry-run` prints the
-command, working directory and stdin it would use. A server replay reads no entry file and
-refuses a `script` or `module` invocation as `entry_not_verifiable`.
+command, working directory and stdin it would use. A server replay, `nova serve` exact replay and the
+dashboard's Replay workspace read no entry file and report a `script` or `module`
+invocation as `entry_not_verifiable`.
 
 ```bash
 python agent.py fixtures/snippet_a.py          # LangGraph wrap() writes the capsule
