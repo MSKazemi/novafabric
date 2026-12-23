@@ -298,6 +298,20 @@ export interface LineageRecord {
   payload: string;
 }
 
+/** One row of /api/lineage/time-travel: an edge with both endpoints, not a node. */
+export interface TimeTravelEdge {
+  edge_id: string;
+  edge_type: string;
+  confidence: number;
+  created_at: string;
+  source_node_id: string;
+  source_kind: string;
+  source_ref: string;
+  target_node_id: string;
+  target_kind: string;
+  target_ref: string;
+}
+
 export interface CapsuleTreeNode {
   run_id: string;
   status: string;
@@ -2086,7 +2100,7 @@ export const api = {
 
   // ---------- time-travel lineage (DD-6) ----------
   timeTravelLineage: (ref: string, at: string, depth = 5) =>
-    request<{ ref: string; at: string; depth: number; supported: boolean; known?: boolean; ancestors: LineageRecord[] }>(
+    request<{ ref: string; at: string; depth: number; supported: boolean; known?: boolean; ancestors: TimeTravelEdge[] }>(
       `/api/lineage/time-travel/${encodeURIComponent(ref)}`,
       { at, depth },
     ),

@@ -86,8 +86,9 @@ export default function MCPScanPanel() {
             <p className="text-[10px] text-[var(--color-status-success)]">✓ No risks detected</p>
           ) : (
             <div className="space-y-1.5 max-h-52 overflow-y-auto">
-              {result.tools.filter(t => t.findings.length > 0).map(tool => (
-                <div key={tool.tool_name} className="space-y-0.5">
+              {result.tools.filter(t => t.findings.length > 0).map((tool, i) => (
+                // Names can repeat (unnamed tools are all "unknown").
+                <div key={`${i}:${tool.tool_name}`} className="space-y-0.5">
                   <p className="text-[10px] font-mono font-semibold text-[var(--color-text)]">{tool.tool_name}</p>
                   {tool.findings.map((f, i) => (
                     <div key={i} className="flex items-start gap-1.5 text-[10px] ml-2">
