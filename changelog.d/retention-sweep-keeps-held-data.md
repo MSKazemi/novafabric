@@ -1,4 +1,6 @@
-### Fixed
+---
+section: Fixed
+---
 
 - `nova retention apply` (experimental): a matching binding with `legal_hold: true` now holds
   the item even when another binding is listed first, its own window has not passed, or
