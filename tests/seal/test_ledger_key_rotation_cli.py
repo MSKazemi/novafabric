@@ -167,6 +167,22 @@ def test_a_refused_rotation_leaves_the_capsule_as_it_was(why: str, tmp_path: Pat
     assert _state(capsule) == before
 
 
+def test_a_wrong_rotate_from_key_writes_nothing_without_attestation_lines(
+    tmp_path: Path,
+) -> None:
+    # No line names the old key here, so only the operator root can tell a wrong one.
+    (real, real_pub), (wrong, _wrong_pub), (new, _new_pub) = _keys(tmp_path, "a", "b", "c")
+    capsule = _anchored(tmp_path, real)
+    assert not (capsule / STREAM).exists()
+    before = _state(capsule)
+
+    for more, said in (((), "needs --root-pubkey"), (("--root-pubkey", real_pub), "not the")):
+        code, output = _rotate(capsule, wrong, new, *more)
+        assert code == 1, output
+        assert said in output
+        assert _state(capsule) == before
+
+
 def test_a_rotation_stopped_before_its_anchor_is_completed_by_running_it_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
