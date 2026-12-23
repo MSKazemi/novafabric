@@ -183,3 +183,37 @@ class TestErrors:
     def test_path_traversal_is_400(self, client: TestClient) -> None:
         res = client.get("/api/runs/..%2F..%2Fetc/forensics-timeline", headers=AUTH_HEADERS)
         assert res.status_code in (400, 404)
+
+
+def _timeline_for(capsule_dir: Path, client: TestClient, created: str, finished: str) -> dict:
+    """Write the two lifecycle timestamps unquoted, so YAML loads them as its own types."""
+    manifest = _manifest()
+    del manifest["created_at"], manifest["finished_at"]
+    (capsule_dir / RUN_ID / "capsule.yaml").write_text(
+        yaml.safe_dump(manifest) + f"created_at: {created}\nfinished_at: {finished}\n"
+    )
+    response = client.get(f"/api/runs/{RUN_ID}/forensics-timeline", headers=AUTH_HEADERS)
+    assert response.status_code == 200
+    return response.json()
+
+
+def test_unquoted_yaml_timestamps_are_events(capsule_dir: Path, client: TestClient) -> None:
+    body = _timeline_for(
+        capsule_dir, client, "2026-07-24T10:00:00Z", "2026-07-24 12:00:05+02:00"
+    )
+
+    run_ts = [e["ts"] for e in body["events"] if e["kind"] == "run"]
+    assert run_ts == ["2026-07-24T10:00:00+00:00", "2026-07-24T12:00:05+02:00"]
+    # Ordered by instant: the +02:00 finish comes after every call.
+    assert body["events"][-1]["ts"] == "2026-07-24T12:00:05+02:00"
+    assert not any(g.startswith("run:") for g in body["gaps"])
+
+
+@pytest.mark.parametrize("value", ["2026-07-24T10:00:00", "2026-07-24"])
+def test_unquoted_yaml_timestamp_without_offset_is_a_gap(
+    capsule_dir: Path, client: TestClient, value: str
+) -> None:
+    body = _timeline_for(capsule_dir, client, value, value)
+
+    assert not any(e["kind"] == "run" for e in body["events"])
+    assert len([g for g in body["gaps"] if g.startswith("run:")]) == 2
