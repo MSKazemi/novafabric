@@ -66,6 +66,7 @@ from novafabric._sqlite_util import read_database, refuse_database_in_sealed_cap
 from novafabric.backup.coverage import (
     CAPSULE_DIR_ARC,
     CAPSULE_DIR_ORIGIN,
+    REGISTRIES_DIR,
     default_audit_log_path,
     resolve_origin_root,
     strip_external_prefix,
@@ -94,6 +95,10 @@ from novafabric.capsule._manifest_write import SealedCapsuleError, check_export_
 
 #: Where displaced pre-existing data goes under the home when ``force`` is used.
 _PRE_RESTORE_PREFIX = ".pre-restore-"
+
+#: Files SQLite and DuckDB keep beside a database that hold part of its content.
+#: They move aside with it: one left behind is replayed into the restored database.
+_DB_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal", ".wal")
 
 #: Retention decision-log event type carrying RetentionActionRecord payloads.
 _RETENTION_EVENT = "retention.action"
@@ -292,9 +297,16 @@ def restore_backup(
         (m for m in restorable if is_pg and m.path == _PG_DUMP_MEMBER), None
     )
     restorable = [m for m in restorable if m is not pg_dump_member]
+    # Holds, WORM locks and policies only get added back, never rolled back: a
+    # hold placed after the backup must survive a restore.
+    live_registry_files = {
+        m.path for m in restorable if _is_registry_member(m) and os.path.lexists(home / m.path)
+    }
 
     # --- 2. prepare the target home (and external destinations) -------------
-    home_paths = [m.path for m in restorable if m.origin == "home"]
+    home_paths = [
+        m.path for m in restorable if m.origin == "home" and not _is_registry_member(m)
+    ]
     moved_aside = _prepare_home(home, home_paths, force=force)
     moved_aside = _prepare_external(
         home, restorable, roots, force=force, pre_restore=moved_aside
@@ -321,8 +333,14 @@ def restore_backup(
             return _failed_result(verdict, home, steps, moved_aside)
 
     # --- 3. extract members (manifest-listed paths only) --------------------
+    restorable = [m for m in restorable if m.path not in live_registry_files]
     extracted = _extract_members(set_path, home, restorable, roots)
     detail = f"{extracted} member(s) extracted"
+    if live_registry_files:
+        detail += (
+            f"; {len(live_registry_files)} live {REGISTRIES_DIR}/ file(s) kept, not "
+            "overwritten (holds, WORM locks and policies are never rolled back)"
+        )
     recreated = _recreate_required_capsule_dirs(home, restorable, roots)
     if recreated:
         detail += (
@@ -555,6 +573,11 @@ def _prepare_external(
     return pre_restore
 
 
+def _is_registry_member(member: BackupMember) -> bool:
+    parts = PurePosixPath(member.path).parts
+    return member.origin == "home" and parts[:1] == (REGISTRIES_DIR,)
+
+
 def _prepare_home(home: Path, member_paths: list[str], *, force: bool) -> Optional[Path]:
     """Refuse a non-empty home unless *force*; move aside what would be written."""
     if not home.exists() or not any(home.iterdir()):
@@ -571,9 +594,15 @@ def _prepare_home(home: Path, member_paths: list[str], *, force: bool) -> Option
     pre_restore = home / f"{_PRE_RESTORE_PREFIX}{timestamp}"
     top_level = {PurePosixPath(p).parts[0] for p in member_paths}
     moved = False
-    for name in sorted(top_level):
+    sidecars = {
+        name + suffix
+        for name in top_level
+        if name.endswith((".db", ".duckdb"))
+        for suffix in _DB_SIDECAR_SUFFIXES
+    }
+    for name in sorted(top_level | sidecars):
         existing = home / name
-        if existing.exists():
+        if os.path.lexists(existing):
             pre_restore.mkdir(parents=True, exist_ok=True)
             shutil.move(str(existing), str(pre_restore / name))
             moved = True

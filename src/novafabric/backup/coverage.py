@@ -60,6 +60,10 @@ COPY_COMPONENTS: tuple[tuple[str, str, bool], ...] = (
     ("scores", "scores", True),  # scores of sealed capsules (eval.score_store)
 )
 
+#: Legal holds, WORM locks and retention policies (``_paths.legal_holds_root``).
+REGISTRIES_DIR = "registries"
+_SQLITE_SIDECARS = (".db-wal", ".db-shm", ".db-journal")
+
 RATCHET_REL = PurePosixPath("seal/ratchet")
 DASHBOARD_DUCKDB = "dashboard.duckdb"
 MERKLE_DB = "novaseal-merkle.db"
@@ -76,6 +80,7 @@ ALL_COMPONENTS: tuple[str, ...] = (
     "config",
     *(name for name, _, _ in SQLITE_STATE_DBS),
     "seal-merkle",
+    "registries",
     "ratchet",
     "dashboard",
     *(name for name, _, _ in COPY_COMPONENTS),
@@ -258,6 +263,9 @@ def collect_extended_components(
     # --- NovaSeal Merkle transparency log ------------------------------------
     out.append(_collect_merkle(home, stage, member_fn))
 
+    # --- Legal holds, WORM locks, retention policies --------------------------
+    out.append(_collect_registries(home, stage, member_fn))
+
     # --- Ratchet state (forward-secure — sensitive) ---------------------------
     out.append(_collect_ratchet(home, stage, member_fn))
 
@@ -403,6 +411,40 @@ def _collect_merkle(
     sqlite_snapshot(src, dst)
     return CollectedComponent(
         members=[member_fn(dst, MERKLE_DB, kind="state_db", role=name)],
+        coverage=CoverageEntry(component=name, status="included"),
+    )
+
+
+def _collect_registries(
+    home: Path, stage: Path, member_fn: Callable[..., BackupMember]
+) -> CollectedComponent:
+    """``<home>/registries``: ledgers copied, ``*.db`` snapshotted (WAL included)."""
+    name = REGISTRIES_DIR
+    src_dir = home / REGISTRIES_DIR
+    if not src_dir.is_dir():
+        return _absent(name)
+    dest_dir = stage / REGISTRIES_DIR
+    copied = copy_tree_files(
+        src_dir, dest_dir, skip=lambda rel: rel.endswith((".db", *_SQLITE_SIDECARS))
+    )
+    listing = _capsule_fs.list_capsule(src_dir, operation=_COPY_OPERATION, error=CapsuleLinkError)
+    databases = [rel for rel in listing.files if rel.endswith(".db")]
+    for rel in databases:
+        (dest_dir / rel).parent.mkdir(parents=True, exist_ok=True)
+        sqlite_snapshot(src_dir / rel, dest_dir / rel)
+    members = [
+        member_fn(
+            dest_dir / rel,
+            f"{REGISTRIES_DIR}/{rel}",
+            kind="state_db" if rel in databases else "log",
+            role=name,
+        )
+        for rel in sorted([*copied, *databases])
+    ]
+    if not members:
+        return _absent(name)
+    return CollectedComponent(
+        members=members,
         coverage=CoverageEntry(component=name, status="included"),
     )
 

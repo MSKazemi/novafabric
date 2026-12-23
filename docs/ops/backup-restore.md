@@ -457,7 +457,9 @@ published.
 **Coverage (ADR-0216 — works today):** the `local` profile now backs up
 **every persistent local store**: `registry.db`, `capsules/`, `runs/`,
 `incidents.db`, `metadata.db`, `dek.db` (sensitive; restored 0600),
-`tsa_nonces.db`, `novaseal-merkle.db` (when local — a Postgres-backed seal
+`tsa_nonces.db`, `registries/` (legal holds, WORM locks, retention policies;
+restore adds missing files and never overwrites a live one, even with `--force`;
+new in this release), `novaseal-merkle.db` (when local — a Postgres-backed seal
 log is skipped with a signed coverage row and covered by the server backup;
 a home `novaseal.yaml` that cannot be parsed makes the row `skipped` with
 that reason, never `absent`),
@@ -467,7 +469,11 @@ that reason, never `absent`),
 (scores of sealed capsules), the
 hash-chained audit log, and a secret-redacted config. The signed manifest
 carries a **coverage table** — absences and skips are recorded evidence,
-never silence.
+never silence. `restore --force` moves a database's `-wal`/`-shm`/`-journal`
+files aside together with it. Not in a `local` set: erasure receipts
+(`evidence/erasure/`), the erasure queue, `import-receipts/`, tokens, server and
+policy configuration, and legal holds kept in the legacy
+`./.novafabric/registries/` or `<capsule store>/../registries/` locations.
 
 **Capsule store outside the home (works today):** `nova backup create` finds
 capsules the way `nova capture` writes them — `$NOVAFABRIC_CAPSULE_DIR` when
