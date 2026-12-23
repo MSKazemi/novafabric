@@ -53,6 +53,18 @@ _FINAL_STATES = frozenset({
 _FAILED_STATES = frozenset({"TASK_STATE_FAILED", "TASK_STATE_REJECTED"})
 #: ``partial_reason`` of a call whose task ended without a final response.
 _NO_FINAL_RESPONSE = "no_final_response"
+#: ``metadata.partial_reason`` by the last state of a task that has not completed: it
+#: was canceled, it waits for the caller, or the agent had not finished when the
+#: call's response arrived. A ``send_message`` response is the call's last whatever
+#: its state, so the state, not the end of the call, says whether the run succeeded.
+_PARTIAL_REASONS = {
+    "TASK_STATE_CANCELED": "cancelled",
+    "TASK_STATE_INPUT_REQUIRED": "interrupted",
+    "TASK_STATE_AUTH_REQUIRED": "interrupted",
+    "TASK_STATE_SUBMITTED": _NO_FINAL_RESPONSE,
+    "TASK_STATE_WORKING": _NO_FINAL_RESPONSE,
+    "TASK_STATE_UNSPECIFIED": _NO_FINAL_RESPONSE,
+}
 
 #: Correlates :meth:`NovaA2AInterceptor.before` with its matching ``after``.
 #:
@@ -338,7 +350,7 @@ class NovaA2AInterceptor:
         self._close(
             key,
             failed_state=state if state in _FAILED_STATES else None,
-            partial_reason="cancelled" if state == "TASK_STATE_CANCELED" else None,
+            partial_reason=_PARTIAL_REASONS.get(state or ""),
         )
 
     def _close_unfinished(self, key: str, task: asyncio.Task[Any]) -> None:

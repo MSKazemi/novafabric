@@ -854,7 +854,9 @@ records into the outer capsule.
 An A2A call or a Google ADK invocation that ends without the framework telling the
 adapter (a transport error in A2A, an outside cancellation such as a timeout in ADK) is
 closed when the task that made it ends, as `status: partial` with
-`metadata.partial_reason` `cancelled` or `no_final_response`.
+`metadata.partial_reason` `cancelled` or `no_final_response`. An A2A call whose task
+is still running or waiting for you when the response arrives is `partial` too, not a
+success ([A2A statuses](cli-reference.md)).
 
 **Evidence and sealing (since v0.105.0).** Every adapter finalizes its
 capsule through the same path as `nova capture`: secret scan, manifest redaction,

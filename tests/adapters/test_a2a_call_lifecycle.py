@@ -159,6 +159,49 @@ def test_a_failed_task_is_a_failed_run(tmp_path: Path, streaming: bool) -> None:
     assert manifest["exit_code"] == 1
 
 
+@pytest.mark.parametrize("streaming", [True, False])
+@pytest.mark.parametrize(
+    ("state", "reason"),
+    [
+        (TaskState.TASK_STATE_SUBMITTED, "no_final_response"),
+        (TaskState.TASK_STATE_WORKING, "no_final_response"),
+        (TaskState.TASK_STATE_UNSPECIFIED, "no_final_response"),
+        (TaskState.TASK_STATE_INPUT_REQUIRED, "interrupted"),
+        (TaskState.TASK_STATE_AUTH_REQUIRED, "interrupted"),
+    ],
+)
+def test_an_unfinished_task_is_a_partial_run(
+    tmp_path: Path, released: list[str], streaming: bool, state: int, reason: str
+) -> None:
+    if streaming:
+        events: list[Any] = [_status(state)]
+    else:
+        task = Task(id="t1", status=TaskStatus(state=state))
+        events = [SendMessageResponse(task=task)]
+
+    asyncio.run(_drain(_client(tmp_path, events, streaming=streaming)))
+
+    (manifest,) = _manifests(tmp_path)
+    assert manifest["status"] == "partial"
+    assert manifest["metadata"]["partial_reason"] == reason
+    assert manifest["exit_code"] == 0
+    assert "error" not in manifest
+    assert len(released) == 1
+
+
+@pytest.mark.parametrize("streaming", [True, False])
+def test_a_direct_message_reply_is_a_success(tmp_path: Path, streaming: bool) -> None:
+    reply = Message(message_id="m2", parts=[Part(text="done")])
+    events: list[Any] = [
+        StreamResponse(message=reply) if streaming else SendMessageResponse(message=reply)
+    ]
+
+    asyncio.run(_drain(_client(tmp_path, events, streaming=streaming)))
+
+    (manifest,) = _manifests(tmp_path)
+    assert manifest["status"] == "success"
+
+
 def test_a_stream_advanced_one_task_per_event_stays_open(tmp_path: Path) -> None:
     """Keep-alive servers run each ``anext`` in its own task."""
     events = [
