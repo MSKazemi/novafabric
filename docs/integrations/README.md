@@ -10,6 +10,7 @@ integration's own source of truth and says plainly what it does **not** cover.
 | [promptfoo and garak test runs](test-run-reports.md) | **experimental** | Turn a result file those tools already wrote into a run capsule with per-case verdicts. Python API; does not run the tools. |
 | [TypeScript agents: Vercel AI SDK](typescript-ai-sdk.md) | **experimental** | Import the OpenTelemetry spans of an AI SDK 7.1.18 agent into a capsule through `nova serve`, and what that import leaves out. Not native capture, no replay. |
 | [MLflow run back-link](mlflow.md) | **experimental** | Record which local capsule belongs to an MLflow run, offline or as two opt-in tags. Python API only. |
+| [MLflow model version attestation](mlflow.md#attesting-a-registry-model-version) | **experimental** | Sign, offline-verifiably, which registry model version you pair with a capsule. Python API only. |
 | [Langfuse export (OTLP/HTTP)](langfuse.md) | **experimental** | Send one capsule's call metadata, never its content, to Langfuse or another OTLP/HTTP JSON receiver. Optional bounded queue, retry and delivery receipt. Python API only; not yet tested against a running Langfuse. |
 | [Failing runs to regression datasets](regression-datasets.md) | **experimental** | Promote a reviewed failing run into a local, versioned experiment dataset. Python API only. |
 | [Ray Core](ray-core.md) | **experimental** | Opt-in decorator that writes one capsule per observed execution of a Ray task or actor method. |

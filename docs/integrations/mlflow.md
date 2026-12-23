@@ -136,3 +136,53 @@ seal does not verify.
 - Each capsule becomes its own run, so every rank and retry that wrote a capsule appears
   separately. They are not nested under an MLflow parent run.
 - As above, MLflow tags are mutable pointers, not evidence.
+
+## Attesting a registry model version
+
+**Status: experimental.** Python API only; there is no `nova` command for it.
+
+`attest_model_version` reads one numbered version from the MLflow Model Registry and signs, with
+your ed25519 key, an in-toto statement about a finished capsule's digest. The result is a DSSE
+envelope that you keep **outside** the capsule. The capsule and the registry are not modified, and
+no weights or artifacts are downloaded.
+
+```python
+import json
+from pathlib import Path
+
+from novafabric.evidence.signing import LocalSigner
+from novafabric.interop.mlflow_registry import (
+    attest_model_version,
+    verify_model_version_attestation,
+)
+
+capsule = "path/to/capsule"
+envelope = attest_model_version(
+    capsule,
+    "<model-name>",
+    "3",  # a version number; aliases and stages are refused because they move
+    signer=LocalSigner(Path("path/to/private.pem")),
+    tracking_uri="http://127.0.0.1:5000",
+)
+Path("model-version.dsse.json").write_text(json.dumps(envelope))
+
+# Later, offline, with a public key you already trust.
+predicate = verify_model_version_attestation(
+    envelope, capsule, Path("path/to/public.pem").read_bytes()
+)
+```
+
+The statement holds the model name and version, the version's source run id and status, the
+tracking destination without credentials, the capsule run id and seal status, the time of the read,
+and the limits below. The source URI, description, tags and user ids are left out.
+
+Verification fails if the signature does not match your key or the capsule digest has changed. As
+for the back-link, `scores.jsonl` and `comments.jsonl` are not part of the digest.
+
+### What it does not prove
+
+- That the run loaded or called this model. You chose which version to pair with which capsule.
+- What the model contains. Weights are not fetched or hashed (`weightsDigestVerified` is `false`).
+- That the registry held the same record when the run happened, or holds it now.
+- That the registry, or whoever can write to it, is honest.
+- Any approval, stage or promotion.
