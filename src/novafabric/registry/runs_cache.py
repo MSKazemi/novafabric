@@ -335,6 +335,31 @@ def index_runs(
     return RunsIndexResult(inserted=inserted, conflicts=conflicts)
 
 
+def _text_matches(run_id: object, command_json: object, needle: str) -> int:
+    """Whether *needle* is in the run_id or the space-joined command, ignoring case.
+
+    Decoded here rather than matched with ``LIKE`` on the stored JSON text, which
+    escapes quotes and non-ASCII characters, separates tokens with ``", "`` (so a
+    phrase never matched) and reads ``%`` / ``_`` in the needle as wildcards. It is
+    the same rule the capsule scan applies when there is no index.
+    """
+    if isinstance(run_id, str) and needle in run_id.lower():
+        return 1
+    if not isinstance(command_json, str):
+        return 0
+    return int(needle in _command_text(command_json).lower())
+
+
+def _command_text(command_json: str) -> str:
+    try:
+        command = json.loads(command_json)
+    except (ValueError, RecursionError):
+        return command_json
+    if isinstance(command, list):
+        return " ".join(str(token) for token in command)
+    return str(command)
+
+
 def query_runs(
     conn: sqlite3.Connection,
     *,
@@ -349,6 +374,12 @@ def query_runs(
 ) -> tuple[list[dict[str, Any]], int]:
     """Return (page, total_count) from the index.
 
+    ``total_count`` counts every row the filters match, on every page: ``after``
+    and ``offset`` choose the page and never change it.
+
+    ``q`` matches the run_id or the command, ``agent`` the command only: a literal
+    substring, ignoring case.
+
     Filters are applied at the SQL layer so only matching rows are read.
     Returns empty lists when the cache is unpopulated (caller must fall back).
 
@@ -362,18 +393,6 @@ def query_runs(
     """
     where_parts = ["1=1"]
     params: list[Any] = []
-    if after is not None:
-        if after[0] is None:
-            # Cursor already in the NULL created_at tail: page by run_id.
-            where_parts.append("(created_at IS NULL AND run_id < ?)")
-            params.append(after[1])
-        else:
-            # DESC keyset: strictly older than the cursor position — plus the
-            # NULL tail, which sorts after every non-NULL created_at.
-            where_parts.append(
-                "((created_at, run_id) < (?, ?) OR created_at IS NULL)"
-            )
-            params.extend([after[0], after[1]])
     if since:
         where_parts.append("created_at >= ?")
         params.append(lower_bound(since))
@@ -383,26 +402,40 @@ def query_runs(
     if status and status != "all":
         where_parts.append("status = ?")
         params.append(status)
+    if q or agent:
+        conn.create_function("nf_text_matches", 3, _text_matches, deterministic=True)
     if q:
-        where_parts.append(
-            "(LOWER(run_id) LIKE ? OR LOWER(command_json) LIKE ?)"
-        )
-        pattern = f"%{q.lower()}%"
-        params.extend([pattern, pattern])
+        where_parts.append("nf_text_matches(run_id, command_json, ?)")
+        params.append(q.lower())
     if agent:
-        # Substring match on the stored command tokens (run-history report
-        # filter). SQL-side so keyset pages stay full-sized.
-        where_parts.append("LOWER(command_json) LIKE ?")
-        params.append(f"%{agent.lower()}%")
+        # Run-history report filter. SQL-side so keyset pages stay full-sized.
+        where_parts.append("nf_text_matches(NULL, command_json, ?)")
+        params.append(agent.lower())
 
-    where = " AND ".join(where_parts)
     total = conn.execute(
-        f"SELECT COUNT(*) FROM runs_cache WHERE {where}", params
+        f"SELECT COUNT(*) FROM runs_cache WHERE {' AND '.join(where_parts)}", params
     ).fetchone()[0]
+
+    # The cursor position is applied after the count: it selects the page only.
+    seek_parts: list[str] = []
+    seek_params: list[Any] = []
+    if after is not None:
+        if after[0] is None:
+            # Cursor already in the NULL created_at tail: page by run_id.
+            seek_parts.append("(created_at IS NULL AND run_id < ?)")
+            seek_params.append(after[1])
+        else:
+            # DESC keyset: strictly older than the cursor position — plus the
+            # NULL tail, which sorts after every non-NULL created_at.
+            seek_parts.append(
+                "((created_at, run_id) < (?, ?) OR created_at IS NULL)"
+            )
+            seek_params.extend([after[0], after[1]])
+    where = " AND ".join([*where_parts, *seek_parts])
     rows = conn.execute(
         f"SELECT * FROM runs_cache WHERE {where} ORDER BY created_at DESC, run_id DESC"
         f" LIMIT ? OFFSET ?",
-        [*params, limit, 0 if after is not None else offset],
+        [*params, *seek_params, limit, 0 if after is not None else offset],
     ).fetchall()
     out = []
     for row in rows:
