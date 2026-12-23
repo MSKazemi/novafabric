@@ -7172,6 +7172,9 @@ none recorded); `1` malformed block; `2` unknown capsule.
 Export a W3C PROV provenance graph from a capsule's `lineage.jsonl`, as PROV-JSON
 (default) or PROV-N text — both serializations of the same graph.
 
+`consumed` edges are `used` and `produced_by` edges are `wasGeneratedBy`; `replayed_from`,
+`derived_from` and `depends_on` are `wasDerivedFrom`, the source derived from the target.
+
 **works today** — PROV-JSON since v0.32.0; PROV-N added (ADR-0176).
 
 ```bash

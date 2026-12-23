@@ -118,12 +118,15 @@ def build_complete_event(
         capsule_dir / "lineage.jsonl", operation="OpenLineage export"
     )
     if capsule_text is not None:
-        for line in capsule_text.splitlines():
+        # "\n" only: str.splitlines would cut a record at a U+2028 in a string.
+        for line in capsule_text.split("\n"):
             if not line.strip():
                 continue
             try:
                 edge: dict[str, Any] = json.loads(line)
             except json.JSONDecodeError:
+                continue
+            if not isinstance(edge, dict):
                 continue
             edge_type = edge.get("edge_type", "")
             if edge_type == "replayed_from":

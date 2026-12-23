@@ -154,9 +154,11 @@ class TestExportProvJsonLibrary:
             encoding="utf-8",
         )
         doc = export_prov_json(minimal_capsule_dir)
-        assert len(doc["entity"]) >= 2          # run + asset registered as entities
-        assert len(doc["activity"]) >= 1        # capsule_run_id → activity
-        assert any(doc[k] for k in ("used", "wasGeneratedBy", "wasDerivedFrom"))
+        assert list(doc["entity"]) == ["nf:asset_local_ns_thing_v1.0.0"]
+        assert "nf:01ABCDEF" in doc["activity"]
+        assert list(doc["used"].values()) == [
+            {"prov:activity": "nf:01ABCDEF", "prov:entity": "nf:asset_local_ns_thing_v1.0.0"}
+        ]
 
     def test_missing_capsule_dir_raises(self, tmp_path: Path) -> None:
         with pytest.raises(FileNotFoundError):
@@ -168,6 +170,49 @@ class TestExportProvJsonLibrary:
         # Should not raise — malformed lines are skipped
         doc = export_prov_json(minimal_capsule_dir)
         assert isinstance(doc, dict)
+
+
+def _captured_edge(edge_type: str, source: dict, target: dict) -> str:
+    edge = {"edge_type": edge_type, "source": source, "target": target, "capsule_run_id": "R2"}
+    return json.dumps(edge, ensure_ascii=False) + "\n"
+
+
+_RUN = {"kind": "run", "run_id": "R2"}
+
+
+def _artifact(path: str) -> dict:
+    return {"kind": "artifact", "artifact_ref": {"capsule_run_id": "R2", "path": path}}
+
+
+def _asset(registry: str) -> dict:
+    return {"kind": "asset", "asset_ref": "m@v1", "registry": registry}
+
+
+class TestCapturedEdges:
+    def test_each_edge_type_keeps_its_direction_and_nodes(self, tmp_path: Path) -> None:
+        (tmp_path / "lineage.jsonl").write_text(
+            _captured_edge("consumed", _RUN, _asset("local"))
+            + _captured_edge("consumed", _RUN, _asset("prod"))
+            + _captured_edge("produced_by", _artifact("a/b"), _RUN)
+            + _captured_edge("produced_by", _artifact("a_b"), _RUN)
+            + _captured_edge("produced_by", _artifact("x\u2028y"), _RUN)
+            + _captured_edge("replayed_from", _RUN, {"kind": "run", "run_id": "R1"}),
+            encoding="utf-8",
+        )
+        doc = export_prov_json(tmp_path)
+        used = {r["prov:entity"] for r in doc["used"].values()}
+        assert used == {"nf:asset_local_m_v1", "nf:asset_prod_m_v1"}
+        generated = [r["prov:entity"] for r in doc["wasGeneratedBy"].values()]
+        assert len(set(generated)) == 3
+        assert {r["prov:activity"] for r in doc["wasGeneratedBy"].values()} == {"nf:R2"}
+        assert list(doc["wasDerivedFrom"].values()) == [
+            {"prov:generatedEntity": "nf:run_R2", "prov:usedEntity": "nf:run_R1"}
+        ]
+
+    def test_unreadable_lines_add_no_relation(self, tmp_path: Path) -> None:
+        (tmp_path / "lineage.jsonl").write_text('[1]\n{"edge_type": "consumed"\n')
+        doc = export_prov_json(tmp_path)
+        assert not (doc["used"] or doc["wasGeneratedBy"] or doc["wasDerivedFrom"])
 
 
 class TestExportProvJsonCli:

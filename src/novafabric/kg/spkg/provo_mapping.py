@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from novafabric._capsule_fs import CapsuleRequiredFileError, read_required_capsule_member
-from novafabric.lineage._types import node_id_for
+from novafabric.lineage._types import node_from_edge_dict, node_id_for
 
 from . import ontology
 
@@ -29,8 +29,12 @@ if TYPE_CHECKING:
 
 def _node_uri(NFNS: Namespace, node: dict[str, Any]) -> URIRef:
     """Stable SPKG URI for a lineage node (kind:ref -> deterministic id)."""
-    node_id = node.get("node_id") or node_id_for(
-        str(node.get("kind", "")), str(node.get("ref", ""))
+    # A captured endpoint has no "ref": its identity is its run_id, asset_ref or
+    # artifact_ref, and without them every node of one kind was the same node.
+    node_id = node.get("node_id") or (
+        node_id_for(str(node.get("kind", "")), str(node["ref"]))
+        if node.get("ref")
+        else node_from_edge_dict(node).node_id
     )
     return NFNS[f"node/{node_id}"]
 
@@ -173,7 +177,8 @@ def read_lineage_edges(capsule_dir: str | Path) -> list[dict[str, Any]]:
     )
     if lineage_text is None:
         return edges
-    for lineno, line in enumerate(lineage_text.splitlines(), start=1):
+    # "\n" only: str.splitlines would cut a record at a U+2028 in a string.
+    for lineno, line in enumerate(lineage_text.split("\n"), start=1):
         line = line.strip()
         if not line:
             continue

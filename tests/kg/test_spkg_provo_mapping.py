@@ -102,3 +102,23 @@ def _triples_with(g: object, subj: object, pred: object):  # noqa: ANN202
     """Helper: a set-like containing (subj, pred, None) if any object exists."""
     found = list(g.triples((subj, pred, None)))  # type: ignore[attr-defined]
     return {(subj, pred, None)} if found else set()
+
+
+def test_captured_endpoints_without_ref_stay_distinct_nodes() -> None:
+    """``replayed_from`` between two captured runs used to relate one node to itself."""
+    g = lineage_edge_to_provo(
+        _produces_edge(
+            edge_type="replayed_from",
+            source={"kind": "run", "run_id": "R2"},
+            target={"kind": "run", "run_id": "R1"},
+        )
+    )
+    ((source, target),) = g.subject_objects(NF.relatedTo)
+    assert source != target
+
+
+def test_endpoint_without_any_identity_still_maps() -> None:
+    g = lineage_edge_to_provo(
+        _produces_edge(source={"kind": "run"}, target={"kind": "artifact"})
+    )
+    assert len(list(g.subjects(RDF.type, PROV.Entity))) == 1
