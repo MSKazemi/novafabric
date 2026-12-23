@@ -18,8 +18,10 @@ def browser_refusal(headers: Any, listen_host: str, allowed: frozenset[str]) -> 
 
     Forwarding replaces ``Host`` and adds the upstream URL's credentials, so a page
     in the user's browser must be stopped here: by ``Host`` when it rebinds its own
-    name to the listener, and by ``Origin`` when it asks across sites. API and MCP
-    clients send no ``Origin``.
+    name to the listener, and by ``Origin`` when it asks across sites. A cross-site
+    ``GET`` (an image, a script, a navigation) carries no ``Origin``, so a
+    ``Sec-Fetch-Site`` other than ``same-origin`` or ``none`` is refused too. API and
+    MCP clients send neither header.
     """
     hosts = headers.get_all("Host", [])
     listen = listen_host.lower()
@@ -30,7 +32,10 @@ def browser_refusal(headers: Any, listen_host: str, allowed: frozenset[str]) -> 
         network_bind = not (listen == "localhost" or listen.startswith("127."))
         if not (network_bind and len(hosts) == 1 and _is_ip_host(hosts[0])):
             return "Host not allowed (see --allowed-host)"
-    if not is_own_origin(headers.get_all("Origin", []), hosts[0], allowed):
+    sites = headers.get_all("Sec-Fetch-Site", [])
+    if not is_own_origin(headers.get_all("Origin", []), hosts[0], allowed) or any(
+        site not in ("same-origin", "none") for site in sites
+    ):
         return "cross-origin request refused"
     return None
 

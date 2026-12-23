@@ -51,6 +51,8 @@ def _send(proxy: ApiProxy, method: str, headers: dict[str, str], body: bytes) ->
 
 REBINDING = {"Host": "evil.example:{port}", "Origin": "http://evil.example:{port}"}
 CROSS_SITE = {"Host": "127.0.0.1:{port}", "Origin": "https://evil.example"}
+# An <img>, <script> or navigation: a browser sends no Origin, only where it came from.
+NO_ORIGIN = {"Host": "127.0.0.1:{port}", "Sec-Fetch-Site": "cross-site"}
 
 
 @pytest.mark.parametrize(
@@ -62,8 +64,13 @@ CROSS_SITE = {"Host": "127.0.0.1:{port}", "Origin": "https://evil.example"}
         ("DELETE", REBINDING, b""),
         ("POST", CROSS_SITE, b"{}"),
         ("POST", CROSS_SITE, b'{"stream":true}'),
+        ("GET", NO_ORIGIN, b""),
+        ("GET", {**NO_ORIGIN, "Sec-Fetch-Site": "same-site"}, b""),
     ],
-    ids=["get", "post", "put", "delete", "cross-site", "cross-site-stream"],
+    ids=[
+        "get", "post", "put", "delete", "cross-site", "cross-site-stream",
+        "cross-site-no-origin", "same-site-no-origin",
+    ],  # fmt: skip
 )
 def test_a_request_a_web_page_could_send_is_not_forwarded(
     proxy: ApiProxy, method: str, headers: dict[str, str], body: bytes
@@ -83,4 +90,16 @@ def test_a_client_is_still_forwarded(proxy: ApiProxy, host: str) -> None:
         proxy, "_handle_request_ex", return_value=(200, b"{}", "application/json", [])
     ) as buffered:
         assert _send(proxy, "GET", {"Host": host}, b"") == 200
+    buffered.assert_called_once()
+
+
+@pytest.mark.parametrize("site", ["same-origin", "none"])
+def test_the_listeners_own_page_or_a_typed_address_is_forwarded(
+    proxy: ApiProxy, site: str
+) -> None:
+    with patch.object(
+        proxy, "_handle_request_ex", return_value=(200, b"{}", "application/json", [])
+    ) as buffered:
+        headers = {"Host": "127.0.0.1:{port}", "Sec-Fetch-Site": site}
+        assert _send(proxy, "GET", headers, b"") == 200
     buffered.assert_called_once()
