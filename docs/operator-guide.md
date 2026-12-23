@@ -1134,6 +1134,12 @@ Disabled by default. This is the only path that leaves the trust boundary.
 | `NOVAFABRIC_SERVER_WEBHOOKS_DELIVERY_RETENTION_DAYS` | `30` | Delivery-record age cap |
 | `NOVAFABRIC_SERVER_WEBHOOKS_DELIVERY_RETENTION_ROWS` | `10000` | Delivery-record row cap — whichever bites first |
 
+Webhooks are experimental. Disabling a webhook (`PATCH` with `"disabled": true`) also stops the
+retries of deliveries already queued for it: they end `failed` with `webhook is disabled; not sent`
+and can be redelivered after you enable it. A ping is still sent. A delivery-log database error is
+retried a few times and does not cancel a scheduled retry. If an event still cannot be queued, the
+server logs a warning and adds a `webhook.delivery` audit entry with `outcome: error`, `attempt: 0`.
+
 ### Usage metering
 
 | Variable | Default | Effect |

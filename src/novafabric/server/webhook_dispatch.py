@@ -15,6 +15,11 @@ Hard invariants, inherited from ADR-0137 D4:
   full queue the event is dropped **with** a hash-chained
   ``webhook.queue.overflow`` audit entry (at most one per bounded window) and
   a counter — never silently, never blocking.
+- A delivery-log write that fails (a locked database) is retried a few times
+  and never cancels a scheduled retry; an event that cannot be logged for one
+  webhook still goes to the others, and the loss is audited.
+- A webhook disabled after an event was queued gets no further POSTs; its open
+  rows end ``failed`` and can be redelivered once it is enabled again.
 - Scheduled retries live in dispatcher memory (P1 restart semantics): rows
   left ``pending``/``retrying`` at process exit stay visible in the delivery
   log and are manually redeliverable, but are not auto-resumed on startup.
@@ -31,12 +36,15 @@ import itertools
 import json
 import logging
 import queue
+import sqlite3
 import threading
 import time
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from novafabric.events.hygiene import sanitize_record
 from novafabric.events.model import LifecycleEvent
@@ -48,6 +56,10 @@ logger = logging.getLogger(__name__)
 
 #: Spec-normative backoff offsets from enqueue (seconds): 0s/30s/2m/10m/1h.
 DEFAULT_SCHEDULE_S: tuple[float, ...] = (0.0, 30.0, 120.0, 600.0, 3600.0)
+
+#: Tries (and the pause between them) for one delivery-log read or write.
+STORE_TRIES = 3
+STORE_RETRY_PAUSE_S = 0.1
 
 #: At most one overflow audit entry per this window (seconds).
 OVERFLOW_AUDIT_WINDOW_S = 60.0
@@ -106,6 +118,19 @@ class _Attempt:
 
 
 _STOP = object()
+
+_T = TypeVar("_T")
+
+
+def _with_retries(operation: Callable[[], _T]) -> _T:
+    """Run one delivery-log operation, retrying a database error a bounded number
+    of times. Each operation is one transaction, so a failed one wrote nothing."""
+    for _ in range(STORE_TRIES - 1):
+        try:
+            return operation()
+        except sqlite3.Error:
+            time.sleep(STORE_RETRY_PAUSE_S)
+    return operation()
 
 
 class WebhookDispatcher:
@@ -323,27 +348,60 @@ class WebhookDispatcher:
         ):
             return
         body = json.dumps(record, ensure_ascii=False).encode("utf-8")
-        for hook in store.list_webhooks(db_path=self._db_path):
+        try:
+            hooks = _with_retries(lambda: store.list_webhooks(db_path=self._db_path))
+        except Exception as exc:  # noqa: BLE001 — a lost event is recorded, not silent
+            self._record_lost_event(event_type, event_id, None, exc)
+            return
+        for hook in hooks:
             if not self._matches(hook, event_type, task.workspace):
                 continue
-            delivery_id = store.insert_delivery(
-                hook["hook_id"],
-                event_id=event_id,
-                event_type=event_type,
-                payload=body.decode("utf-8"),
-                status="pending",
-                next_attempt_at=self._iso_now(),
-                retention_days=self._config.retention_days,
-                retention_rows=self._config.retention_rows,
-                db_path=self._db_path,
-            )
+            hook_id = hook["hook_id"]
+            # Per hook: one that cannot be logged must not cost the others the event.
+            try:
+                delivery_id = _with_retries(
+                    partial(
+                        store.insert_delivery,
+                        hook_id,
+                        event_id=event_id,
+                        event_type=event_type,
+                        payload=body.decode("utf-8"),
+                        status="pending",
+                        next_attempt_at=self._iso_now(),
+                        retention_days=self._config.retention_days,
+                        retention_rows=self._config.retention_rows,
+                        db_path=self._db_path,
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001 — recorded, then the next hook
+                self._record_lost_event(event_type, event_id, hook_id, exc)
+                continue
             self._schedule_chain(
                 delivery_id=delivery_id,
-                hook_id=hook["hook_id"],
+                hook_id=hook_id,
                 event_id=event_id,
                 event_type=event_type,
                 body=body,
             )
+
+    def _record_lost_event(
+        self, event_type: str, event_id: str, hook_id: str | None, exc: Exception
+    ) -> None:
+        """An event that got no delivery row: say so in the log and the audit trail."""
+        error = f"event not queued for delivery ({type(exc).__name__})"
+        logger.warning("webhook %s: %s (event=%s)", hook_id or "*", error, event_id)
+        self._audit(
+            "webhook.delivery",
+            actor="webhook-dispatcher",
+            resource_id=event_id,
+            details={
+                "hook_id": hook_id,
+                "event_type": event_type,
+                "outcome": "error",
+                "attempt": 0,
+                "error": error,
+            },
+        )
 
     @staticmethod
     def _matches(
@@ -436,6 +494,18 @@ class WebhookDispatcher:
             )
             return None
 
+        # Checked per attempt, not only when the event was matched: retries run
+        # for up to an hour, and disabling is how an operator stops them. A ping
+        # is an explicit test of one hook and is sent either way.
+        if hook["disabled"] and attempt.event_type != "webhook.ping":
+            store.mark_delivery(
+                attempt.delivery_id,
+                status="failed",
+                error="webhook is disabled; not sent",
+                db_path=self._db_path,
+            )
+            return None
+
         # The SSRF guard ran only at registration, so a name resolving to a
         # public address then and to 169.254.169.254 or 10.x now (DNS
         # rebinding) received every signed delivery (review server-17). Resolve
@@ -492,48 +562,32 @@ class WebhookDispatcher:
         # auditing must never break dispatch), so this cannot fail the delivery path.
         self._audit_attempt(attempt, result, chain_attempt)
 
-        if result.ok:
-            store.record_attempt(
+        status, error, next_at, retry = "delivered", None, None, None
+        if not result.ok:
+            status, error = "failed", result.error
+            if chain_attempt < self._config.max_attempts:
+                due = attempt.chain_start + self._config.delay_for(chain_attempt)
+                status = "retrying"
+                next_at = self._iso_in(max(due - time.monotonic(), 0.0))
+                retry = replace(
+                    attempt, due=due, seq=next(self._seq), chain_attempt=chain_attempt
+                )
+        # Scheduled before the row is written: a write that keeps failing must
+        # not cancel the retry and leave the delivery ``pending`` for good.
+        if retry is not None:
+            with self._lock:
+                heapq.heappush(self._attempts, retry)
+        _with_retries(
+            partial(
+                store.record_attempt,
                 attempt.delivery_id,
-                status="delivered",
+                status=status,
                 status_code=result.status_code,
-                error=None,
-                next_attempt_at=None,
-                db_path=self._db_path,
-            )
-        elif chain_attempt >= self._config.max_attempts:
-            store.record_attempt(
-                attempt.delivery_id,
-                status="failed",
-                status_code=result.status_code,
-                error=result.error,
-                next_attempt_at=None,
-                db_path=self._db_path,
-            )
-        else:
-            due = attempt.chain_start + self._config.delay_for(chain_attempt)
-            next_at = self._iso_in(max(due - time.monotonic(), 0.0))
-            store.record_attempt(
-                attempt.delivery_id,
-                status="retrying",
-                status_code=result.status_code,
-                error=result.error,
+                error=error,
                 next_attempt_at=next_at,
                 db_path=self._db_path,
             )
-            retry = _Attempt(
-                due=due,
-                seq=next(self._seq),
-                delivery_id=attempt.delivery_id,
-                hook_id=attempt.hook_id,
-                event_id=attempt.event_id,
-                event_type=attempt.event_type,
-                body=attempt.body,
-                chain_attempt=chain_attempt,
-                chain_start=attempt.chain_start,
-            )
-            with self._lock:
-                heapq.heappush(self._attempts, retry)
+        )
 
     # -- overflow + audit --------------------------------------------------
 
