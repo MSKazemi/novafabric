@@ -7,7 +7,9 @@ section: Added
   rotation line signed by the old key and anchors with the new one, and
   `nova ledger verify --root-pubkey <first.pub>` follows the rotations. A rotation is not a revocation: the old key can remove it and everything after it,
   and a copy of the capsule from before it can be put back. `--root-pubkey` alone catches
-  neither; also pass the new public key as `--pubkey`. On a sealed capsule the rotation line is
-  signed for that seal; on an unsealed one it can be copied to another copy of the same run. The keys
+  neither; also pass the new public key as `--pubkey`. A rotation line can be moved to another
+  capsule checked against the same root: into any unsealed one, and past `nova ledger verify` into
+  a sealed one whose seal was swapped or remade. `--pubkey` without `--root-pubkey` does not check
+  attestation lines. The keys
   are static PEM files, so there is no forward security.
   [CLI reference](docs/cli-reference.md#ledger-key-rotation).

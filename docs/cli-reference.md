@@ -14880,17 +14880,26 @@ as before, and nothing already signed is re-signed. New capsules start with the 
   root. A copy of the capsule from before the rotation, put back as it was, passes under the root
   too, without any key. Only `--pubkey` with the new public key, which you keep outside the capsule,
   refuses either.
-- **Without a seal, a rotation line is not tied to one capsule.** It names the manifest's `run_id`, so it can
-  be copied into another copy of the same run and anchored there by a key it hands over to. On a
-  sealed capsule the line also signs the seal id (`seal_capsule_id`), and a line signed for
-  another seal is refused. Removing `.seal/` removes that check; `nova verify` then reports the
-  capsule as unsealed.
+- **A rotation line can be moved to another capsule checked against the same root.** Whoever holds
+  a key it hands over to can copy it, with the lines before it, over the other capsule's
+  `attestations.jsonl`.
+  - **Into any capsule without a seal**, `nova ledger anchor` and `nova ledger verify` then exit `0`.
+    The line names the manifest's `run_id`, and an unsealed `capsule.yaml` can be edited to match.
+    A line signed on a sealed capsule also names that seal (`seal_capsule_id`); an unsealed capsule
+    accepts it when `unseal-record.json` names a kept directory holding that seal, and whoever can
+    write the capsule directory can write both.
+  - **Into a sealed capsule**, the line is refused while the capsule keeps its own seal. But
+    `nova ledger verify` does not verify the seal: it also passes after the `.seal/` the line was
+    signed for is put in place of this one, or after `run_id` is edited and the capsule is
+    re-sealed with any key. `nova verify` rejects the swapped seal. It rejects a re-seal only when
+    a CA bundle pins the signer (`--ca-bundle`, or `ca_bundle` in `novaseal.yaml`).
 - **There is no revocation.** A stolen old key still signs capsules that nobody knows were
   rotated, and capsules that never were.
 - **A static PEM signing key gives no forward security.** `nova ledger` signs with the PEM file
   you name, not with the [ratchet](#nova-seal-ratchet-experimental-v0500-adr-0089) keys.
 - On a capsule without a seal, the current key can still rewrite the other streams and anchor
-  again. On a sealed capsule, run `nova verify` as well.
+  again. On a sealed capsule, run `nova verify --ca-bundle` as well: without a CA bundle it accepts
+  a capsule re-sealed with another key.
 
 **Refusals and failures.** A rotation is refused, with exit `1` and nothing written, when
 `--root-pubkey` is missing, when `--rotate-from` is not the current key, when `--key` was already used in the capsule, when a line
@@ -14940,6 +14949,11 @@ checkpoint must be signed by the key the [rotations](#ledger-key-rotation) lead 
 rotation that the old key removed, together with everything after it, or a copy of the capsule
 put back from before a rotation**; only the `--pubkey` pin does. There is no revocation. A root or pin that cannot be read or is not an Ed25519 public key
 exits `1`.
+
+**`--pubkey` without `--root-pubkey` does not check attestation lines.** No line's signature,
+`run_id` or rotation is looked at; only the checkpoint signature is verified with that key. Lines
+the checkpoint signs a head for are still compared with that head, and lines added to an
+`attestations.jsonl` it signs no head for pass.
 
 **Without `--pubkey` or `--root-pubkey` the signature is not checked.** The chains, epoch and anchor are checked
 against the checkpoint, but a ledger edited and then re-anchored with any key passes that, so
