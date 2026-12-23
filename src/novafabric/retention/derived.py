@@ -7,12 +7,15 @@ full-text index segments and in the write-ahead log, so a sweep that purged
 anything also scrubs those files (:func:`scrub`).
 
 Not covered: a PostgreSQL metadata store, non-SQLite lineage backends, and
-blocks the filesystem has already released.
+blocks the filesystem has already released. A configured PostgreSQL store is
+reported by :func:`not_erased`; a lineage backend is chosen in library code, so
+it cannot be detected here.
 """
 
 from __future__ import annotations
 
 import logging
+import os
 import sqlite3
 from pathlib import Path
 
@@ -25,6 +28,17 @@ from novafabric.registry.runs_cache import ensure_runs_cache
 from novafabric.server import capsule_index
 
 log = logging.getLogger(__name__)
+
+
+def not_erased() -> list[str]:
+    """Stores this environment is configured to use that a local purge leaves as they are.
+
+    No connection is made: a local purge has no tenant, and the PostgreSQL store
+    deletes only inside one.
+    """
+    if os.environ.get("NOVAFABRIC_METADATA_BACKEND", "").lower() == "postgres":
+        return ["postgresql-metadata-store"]
+    return []
 
 
 def drop_derived_rows(run_id: str, capsule_path: Path) -> None:

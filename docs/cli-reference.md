@@ -11547,9 +11547,21 @@ keeps the capsule together with its lineage, metadata-store and query-cache rows
 run the command again once the cause is fixed.
 
 The command also removes the run's lineage, local metadata-store and query-cache rows, then
-runs `VACUUM` on those SQLite databases so deleted text does not stay on free pages. A
-PostgreSQL metadata store, non-SQLite lineage backends and the server delete routes are not
-covered by this cleanup.
+runs `VACUUM` on those SQLite databases so deleted text does not stay on free pages.
+
+**What is not erased** (experimental). This command and `nova retention apply` do not clear:
+
+- **A PostgreSQL metadata store.** With `NOVAFABRIC_METADATA_BACKEND=postgres` in the
+  command's environment, the command names it, records `not_erased` in the audit log and
+  exits **4**: deleted, but the erasure is incomplete. Delete the run's rows from `runs`,
+  `capsules` and `signatures` yourself. A host without that setting cannot tell that a
+  server elsewhere indexed the run, and exits 0.
+- **Non-SQLite lineage backends** (PostgreSQL, Apache AGE, JanusGraph, KuzuDB). No `nova`
+  command writes a run to them; if your own code did, remove it there. This is not detected.
+
+The server and dashboard delete routes do not run this cleanup: they leave the run's local
+lineage and query-cache rows. The `/v0` routes delete the calling tenant's metadata-store
+rows; the dashboard route leaves metadata-store rows too.
 
 ```bash
 nova capsule delete cap-01JXXXXX --registry my-registry
@@ -11788,7 +11800,9 @@ purge removes the capsule's runs-cache, content-search, lineage, local metadata-
 query-cache rows before its files (if that fails, the capsule is kept and recorded `error`), then
 runs `VACUUM` once on those SQLite databases so deleted text does not stay on free pages (time and
 free disk grow with their size; a database that cannot be scrubbed is named on stderr; a
-PostgreSQL metadata store and non-SQLite lineage backends are not covered; `nova capsule
+PostgreSQL metadata store and non-SQLite lineage backends are not covered, see
+[what is not erased](#nova-capsule-delete-capsule-id), and with a PostgreSQL store configured
+`apply` adds `not_erased` to each purge record and exits 4; `nova capsule
 delete` does the same cleanup, the server delete routes do not); a crypto-shred inside the Art.17(3)(b) window is
 `deferred`. Every decision — including every skip — appends one hash-chained
 `retention.action` audit entry (`schemas/retention-action-record.schema.json`):
