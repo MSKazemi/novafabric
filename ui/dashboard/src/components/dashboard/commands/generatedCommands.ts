@@ -6590,6 +6590,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "toggle",
         "hint": "Also emit a standard DSSE outer envelope wrapping the bundle manifest (<bundle>.dsse.json, payloadType application/vnd.novafabric.bundle+json, NF-029/ADR-0096). Verifiable with `nova verify-envelope` or stock cosign. Opt-in: without this flag the bundle output is byte-for-byte unchanged.",
         "flag": "--dsse"
+      },
+      {
+        "key": "pq-key",
+        "label": "--pq-key",
+        "type": "text",
+        "hint": "Experimental. PEM ML-DSA-65 private key: also write <bundle>.mldsa.json, a post-quantum signature over the finished ZIP. The ed25519 signatures and the ZIP itself are unchanged. Check it with `nova verify --pq-public-key`.",
+        "flag": "--pq-key"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -16253,6 +16260,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "PEM-encoded ed25519 public key of the export signer (required when verifying an export-manifest.json; for an Evidence Bundle ZIP, the key every attestation must be signed with).",
         "flag": "--public-key"
+      },
+      {
+        "key": "pq-public-key",
+        "label": "--pq-public-key",
+        "type": "text",
+        "hint": "Experimental. PEM ML-DSA-65 public key: an Evidence Bundle ZIP must have a <bundle>.mldsa.json signed by it, or verification fails.",
+        "flag": "--pq-public-key"
       },
       {
         "key": "dest",
