@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,8 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
+from novafabric.capture import _tool_codec as codec
+from novafabric.capture.hooks._python_tool import PAYLOADS_OFF_REASON
 from novafabric.cli.main import app
 from novafabric.replay._engine import ReplayEngine
 from novafabric.replay._flags import ReplayFlags
@@ -186,3 +189,131 @@ def test_the_capsule_is_finalized_like_every_other_and_its_result_not_rewritten(
     assert written["capsule_seal"] == result.capsule_seal
     assert "replay_result.yaml" in json.dumps(manifest["evidence_digests"])
 
+
+
+# What capture keeps below `forensic`: no payload on a digest-only tool record, and no
+# inline media bytes. The intervention capsule keeps no more than that.
+
+_PRIVATE = "planted private text " + _TOKEN
+_PRIVATE_PART = "planted private text"
+
+
+def _digest_only_capsule(tmp_path: Path) -> Path:
+    capsule = _capsule(tmp_path)
+    (capsule / "tool-calls.jsonl").write_text(json.dumps({
+        "tool_call_id": "t1",
+        "tool_name": "db",
+        "transport": "python",
+        "arguments": {},
+        "result": None,
+        "status": "success",
+        "extensions": {
+            codec.TOOL_SURFACE_EXT: codec.TOOL_SURFACE_PYTHON_FUNCTION,
+            codec.RESULT_CODEC_EXT: codec.CODEC_NOT_SERVABLE,
+            codec.NOT_SERVABLE_REASON_EXT: PAYLOADS_OFF_REASON,
+            codec.ARGUMENTS_DIGEST_EXT: "recorded-arguments",
+            codec.RESULT_DIGEST_EXT: "recorded-result",
+        },
+    }) + "\n")
+    return capsule
+
+
+def _run(tmp_path: Path, capsule: Path, spec_body: dict[str, Any]) -> tuple[Any, Path]:
+    spec = tmp_path / "spec.yaml"
+    spec.write_text(yaml.dump(spec_body))
+    base = tmp_path / "replays"
+    flags = ReplayFlags(mode="intervention", intervention_file=spec)
+    result = ReplayEngine(capsule_dir=capsule, flags=flags, base_dir=base).run()
+    return result, base / result.replay_id
+
+
+def _files_text(result_dir: Path) -> str:
+    return "".join(p.read_text() for p in sorted(result_dir.rglob("*")) if p.is_file())
+
+
+@pytest.mark.parametrize(
+    "substitution",
+    [
+        {"replace_tool_result": {"note": _PRIVATE}},
+        {"mutate_payload": {"arguments": {"q": _PRIVATE}, "result": _PRIVATE}},
+        {"mutate_payload": {"status": "error", "error": {"type": "E", "message": _PRIVATE}}},
+    ],
+    ids=["result", "arguments-and-result", "error-message"],
+)
+def test_a_digest_only_tool_record_stays_digest_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, substitution: dict[str, Any]
+) -> None:
+    monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "standard")
+    check = {"name": "ran", "stream": "tool-calls", "event_index": 0,
+             "field": "intervened", "equals": True}
+
+    result, result_dir = _run(tmp_path, _digest_only_capsule(tmp_path), {
+        "target": {"stream": "tool-calls", "event_index": 0},
+        "checks": [check], **substitution,
+    })
+
+    assert result.status == "success"
+    assert result.intervention["checks"][0]["passed"] is True
+    text = _files_text(result_dir)
+    assert _PRIVATE_PART not in text and _TOKEN not in text
+    (tool,) = [json.loads(x) for x in (result_dir / "tool-calls.jsonl").read_text().splitlines()]
+    ext = tool["extensions"]
+    if "replace_tool_result" in substitution:
+        assert tool["result"] is None
+        assert ext[codec.RESULT_DIGEST_EXT].startswith("sha256:")
+    elif "arguments" in substitution["mutate_payload"]:
+        assert tool["arguments"] == {} and tool["result"] is None
+        assert ext[codec.ARGUMENTS_DIGEST_EXT] != "recorded-arguments"
+    else:
+        assert tool["error"] == {"type": "E", "message": "(not recorded at this capture level)"}
+
+
+def test_a_check_on_a_withheld_substitution_is_decided_on_the_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "standard")
+
+    result, result_dir = _run(tmp_path, _digest_only_capsule(tmp_path), {
+        "target": {"stream": "tool-calls", "event_index": 0},
+        "replace_tool_result": {"note": "planted private text"},
+        "checks": [{"name": "note", "stream": "tool-calls", "event_index": 0,
+                    "field": "result.note", "contains": "private", "fatal": True}],
+    })
+
+    assert result.status == "success"
+    assert result.intervention["checks"][0]["passed"] is True
+    assert _PRIVATE_PART not in _files_text(result_dir)
+
+
+def test_at_forensic_a_digest_only_record_keeps_the_substitution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "forensic")
+
+    _result, result_dir = _run(tmp_path, _digest_only_capsule(tmp_path), {
+        "target": {"stream": "tool-calls", "event_index": 0},
+        "replace_tool_result": {"note": "planted private text"},
+    })
+
+    (tool,) = [json.loads(x) for x in (result_dir / "tool-calls.jsonl").read_text().splitlines()]
+    assert tool["result"] == {"note": "planted private text"}
+
+
+@pytest.mark.parametrize("stored", [False, True], ids=["default", "media-opt-in"])
+def test_inline_media_in_a_substitution_is_kept_as_capture_keeps_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stored: bool
+) -> None:
+    if stored:
+        monkeypatch.setenv("NOVAFABRIC_CAPTURE_MEDIA", "1")
+    raw = b"planted-media-bytes" * 4
+    data = base64.b64encode(raw).decode()
+    part = {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{data}"}}
+
+    _result, result_dir = _run(tmp_path, _capsule(tmp_path), {
+        "target": {"stream": "model-calls", "event_index": 0},
+        "mutate_payload": {"gen_ai.request.messages": [{"role": "user", "content": [part]}]},
+    })
+
+    assert data not in (result_dir / "model-calls.jsonl").read_text()
+    media = [p.read_bytes() for p in (result_dir / "outputs").rglob("*") if p.is_file()]
+    assert media == ([raw] if stored else [])
