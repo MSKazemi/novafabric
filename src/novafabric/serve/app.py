@@ -63,6 +63,7 @@ from novafabric._capsule_fs import (
 )
 from novafabric._safe_path import is_safe_path_segment
 from novafabric._sqlite_util import read_database
+from novafabric._time_bounds import lower_bound, upper_bound
 from novafabric.capsule._manifest_write import (
     SEALED_DIRECTORY_REFUSAL,
     SealedCapsuleError,
@@ -2680,9 +2681,11 @@ def create_app(
         def _disk_scan() -> dict[str, Any]:
             summaries, cut = list_run_summaries_bounded(capsule_dir)
             if since:
-                summaries = [s for s in summaries if (s.get("created_at") or "") >= since]
+                since_text = lower_bound(since)
+                summaries = [s for s in summaries if (s.get("created_at") or "") >= since_text]
             if until:
-                summaries = [s for s in summaries if (s.get("created_at") or "") <= until]
+                until_text = upper_bound(until)
+                summaries = [s for s in summaries if (s.get("created_at") or "") <= until_text]
             if status and status != "all":
                 summaries = [s for s in summaries if s.get("status") == status]
             if q:
@@ -13533,8 +13536,10 @@ def _iso_period(value: object) -> tuple[_dt.datetime, _dt.datetime]:
         return end - timedelta(days=365), end
     try:
         first, second = str(value).split("/")
-        start = datetime.fromisoformat(first).replace(tzinfo=timezone.utc)
-        end = datetime.fromisoformat(second).replace(tzinfo=timezone.utc)
+        lower, upper = _utc_bound(first), _utc_bound(second)
+        if lower is None or upper is None:
+            raise ValueError("empty bound")
+        start, end = lower, upper
     except ValueError:
         raise HTTPException(
             status_code=422, detail="period must be YYYY-MM-DD/YYYY-MM-DD"

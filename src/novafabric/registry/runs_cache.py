@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from novafabric._time_bounds import lower_bound, upper_bound
+
 logger = logging.getLogger(__name__)
 
 _DDL = """
@@ -349,10 +351,10 @@ def query_runs(
             params.extend([after[0], after[1]])
     if since:
         where_parts.append("created_at >= ?")
-        params.append(since)
+        params.append(lower_bound(since))
     if until:
         where_parts.append("created_at <= ?")
-        params.append(until)
+        params.append(upper_bound(until))
     if status and status != "all":
         where_parts.append("status = ?")
         params.append(status)
@@ -398,7 +400,7 @@ def _window_where(
     params: list[Any] = []
     if since:
         where.append("created_at >= ?")
-        params.append(since)
+        params.append(lower_bound(since))
     if until:
         where.append("substr(created_at, 1, 10) <= ?")
         params.append(until[:10])

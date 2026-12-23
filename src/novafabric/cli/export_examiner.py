@@ -37,6 +37,14 @@ app = typer.Typer(
 )
 
 
+def _utc_instant(value: str) -> datetime:
+    """One end of ``--period`` in UTC: an offset is converted, no offset means UTC."""
+    moment = datetime.fromisoformat(value)
+    if moment.tzinfo is None:
+        return moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc)
+
+
 # ---------------------------------------------------------------------------
 # nova export-examiner bagit
 # ---------------------------------------------------------------------------
@@ -255,8 +263,7 @@ def export_iso42001(
         parts = period.split("/")
         if len(parts) != 2:  # noqa: PLR2004
             raise ValueError("period must be in YYYY-MM-DD/YYYY-MM-DD format")
-        period_start = datetime.fromisoformat(parts[0]).replace(tzinfo=timezone.utc)
-        period_end = datetime.fromisoformat(parts[1]).replace(tzinfo=timezone.utc)
+        period_start, period_end = (_utc_instant(part) for part in parts)
     except (ValueError, TypeError) as exc:
         console.print(
             f"[red]✗[/red] Invalid period format: {safe(exc)}. "
