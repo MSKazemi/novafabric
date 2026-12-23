@@ -12,6 +12,7 @@ Review findings eval-adapters-query-03/-04:
 from __future__ import annotations
 
 import asyncio
+import importlib
 import inspect
 from pathlib import Path
 from typing import Any
@@ -271,3 +272,47 @@ def test_an_already_removed_cwd_does_not_block_the_call(
 
     assert adrift() == 7
     assert _manifest(tmp_path / "caps")["working_directory"] == "unknown"
+
+
+class _Unprintable(Exception):
+    def __str__(self) -> str:
+        raise RuntimeError("str broke")
+
+
+def test_a_real_otel_span_does_not_replace_an_unprintable_exception(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sdk_trace = pytest.importorskip("opentelemetry.sdk.trace")
+    agent_module = importlib.import_module("novafabric.sdk.agent")
+
+    provider = sdk_trace.TracerProvider()
+    spans: list[Any] = []
+
+    def start(name: str, version: str) -> Any:
+        spans.append(provider.get_tracer("test").start_span(name))
+        return spans[-1]
+
+    monkeypatch.setattr(agent_module, "_start_agent_span", start)
+
+    @agent("a", "1")
+    def plain() -> None:
+        raise _Unprintable
+
+    @agent("a", "1")
+    async def coroutine() -> None:
+        raise _Unprintable
+
+    @agent("a", "1")
+    def generator() -> Any:
+        yield 1
+        raise _Unprintable
+
+    for call in (plain, lambda: asyncio.run(coroutine()), lambda: list(generator())):
+        with pytest.raises(_Unprintable):
+            call()
+
+    assert len(spans) == 3
+    for span in spans:
+        assert span.status.status_code.name == "ERROR"
+        assert span.status.description == "_Unprintable: (unprintable _Unprintable)"
+        assert span.end_time is not None

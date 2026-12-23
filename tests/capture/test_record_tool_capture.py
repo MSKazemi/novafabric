@@ -569,3 +569,20 @@ def test_canonical_call_raises_only_for_binding() -> None:
     call = codec.canonical_call(sig, frozenset(), (_HoldsALock(threading.Lock()),), {})
     assert call.arguments is None
     assert call.not_canonical and "holder" in call.not_canonical
+
+
+def test_an_exception_that_cannot_be_printed_is_still_recorded(sink: _ListWriter) -> None:
+    class Unprintable(Exception):
+        def __str__(self) -> str:
+            raise RuntimeError("str broke")
+
+    @record.tool
+    def boom() -> None:
+        raise Unprintable
+
+    with pytest.raises(Unprintable):
+        boom()
+
+    (rec,) = sink.records
+    assert rec["status"] == "error"
+    assert rec["error"]["message"] == "(unprintable Unprintable)"
