@@ -481,9 +481,9 @@ class TestRunsIndexManifestCap:
         monkeypatch.setenv(MANIFEST_KB, "1")
         _oversize_and_normal(tmp_path / "capsules")
         parsed: list[int] = []
-        real = _bounded_yaml.safe_load
+        real = _bounded_yaml.safe_load_capsule
         monkeypatch.setattr(
-            _bounded_yaml, "safe_load", lambda text: parsed.append(len(text)) or real(text)
+            _bounded_yaml, "safe_load_capsule", lambda text: parsed.append(len(text)) or real(text)
         )
 
         with caplog.at_level(logging.WARNING):

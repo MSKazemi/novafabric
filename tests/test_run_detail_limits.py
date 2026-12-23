@@ -403,9 +403,9 @@ def test_the_run_id_lookup_does_not_parse_a_manifest_over_a_limit(
 ) -> None:
     _renamed_capsule(tmp_path, "note: " + "x" * 500 + "\n")
     built: list[str] = []
-    real = _bounded_yaml.safe_load
+    real = _bounded_yaml.safe_load_capsule
     monkeypatch.setattr(
-        _bounded_yaml, "safe_load", lambda text: built.append(text) or real(text)
+        _bounded_yaml, "safe_load_capsule", lambda text: built.append(text) or real(text)
     )
     unlimited = sys.maxsize
     token = serve_app._request_bounds.set((unlimited, unlimited, unlimited, unlimited, most))

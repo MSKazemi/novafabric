@@ -137,13 +137,12 @@ def test_drain_loop_acks_the_whole_batch_around_a_non_object(
     assert consumer.dead_letter_count == 1
 
 
-@pytest.mark.asyncio
-async def test_deeply_nested_json_is_dead_lettered_alone() -> None:
+def test_deeply_nested_json_is_dead_lettered_alone() -> None:
     consumer = _consumer(MagicMock())
     good = b'{"run_id":"a","event_type":"model_call"}'
     deep = b"[" * 200_000 + b"]" * 200_000
 
-    settled = await consumer._process_raw([good, deep], redeliverable=True)
+    settled = asyncio.run(consumer._process_raw([good, deep], redeliverable=True))
 
     assert settled == [True, True]
     assert consumer.stats["processed"] == 1
