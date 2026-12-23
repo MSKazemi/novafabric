@@ -726,6 +726,12 @@ was found, and `complete` says whether that is conclusive. It is `false` exactly
 `report.approximate_alignment` is then an empty list. See
 [`nova diff`](cli-reference.md#nova-diff-capsule-a-capsule-b).
 
+**Seal and capture flags** *(works today)*. When either run's capsule fails its seal check, or
+records `capture_incomplete` or `capture_tampered`, `GET /api/diff` still answers 200 and adds
+`trust` (`a` and `b`, each with `seal_check`, `seal_reason`, `capture_incomplete` and
+`capture_tampered`) and `trust_warnings`, one line per problem naming the run. Both keys are absent
+otherwise, which does not mean a run is sealed. The dashboard does not show them yet.
+
 **Comparison limits** *(works today)*. A shared server answers `GET /api/diff` with **413** when
 the two runs exceed any of these limits:
 

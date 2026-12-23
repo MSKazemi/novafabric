@@ -4438,6 +4438,10 @@ def create_app(
             response["summary"] = canonical["summary"]
             response["sections"] = canonical["sections"]
             response["has_changes"] = report.has_changes
+            # A side that fails its seal or carries capture flags is compared, and said.
+            from novafabric.trust.trust_flags import pair_trust  # noqa: PLC0415
+
+            response.update(await asyncio.to_thread(pair_trust, cdir_a, cdir_b, run_a, run_b))
             # False when ``has_changes`` is not conclusive (see DiffReport.is_complete).
             response["complete"] = canonical["complete"]
             # Record lines the engine could not read, per side (ADR-0303 Am. 1):

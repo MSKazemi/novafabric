@@ -1869,8 +1869,18 @@ falls back to the asset registry diff (v0.1 behavior).
 Each argument is either a **run id** or a capsule directory path, resolved the same way
 as [`nova replay`](#nova-replay-capsule). An incomplete capsule (its capture stopped part
 way) is still compared, after one `warning: <capsule>: incomplete capsule: ...` line on
-stderr per such capsule; stdout (including `--output-format json`) is unchanged
-(**works today**).
+stderr per such capsule. A capture that recorded `capture_incomplete` is also reported in the
+output, as below (**works today**).
+
+**A side that cannot be taken at its word** *(works today)*. The comparison reads what is on disk
+now. When either capsule fails its seal check (changed after sealing, or its seal removed), or
+records `capture_incomplete` or `capture_tampered`, `nova diff` says so: a `warning:` line on
+stderr per problem in every format, and a `::warning` annotation in `github-annotation`. The `json`
+report then adds `trust` (`a` and `b`, each with `seal_check` (`verified`, `absent` or `invalid`),
+`seal_reason`, `capture_incomplete` and `capture_tampered`) and `trust_warnings`; with
+`--group-by` they sit beside `diff`. Both keys are absent when there is nothing to report, so
+their absence does not mean a capsule is sealed. Exit codes do not change: use
+[`nova verify`](#nova-verify-capsule) to gate on a seal.
 
 ```bash
 nova diff 01HXAY7M5JZ8R7K4P9DPBYK2WX 01HYBZ8N6KA9S8L5Q0EQCZL3XY

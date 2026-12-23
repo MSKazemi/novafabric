@@ -99,6 +99,19 @@ def capsule_trust_flags(capsule_dir: Path) -> TrustFlags:
     )
 
 
+def pair_trust(
+    dir_a: Path, dir_b: Path, label_a: str, label_b: str
+) -> dict[str, Any]:
+    """The additive fields of a comparison; empty when neither side has a problem."""
+    block: dict[str, Any] = {}
+    warnings: list[str] = []
+    for side, capsule_dir, label in (("a", dir_a, label_a), ("b", dir_b, label_b)):
+        flags = capsule_trust_flags(capsule_dir)
+        block[side] = {**flags.fields(), "seal_reason": flags.seal_reason}
+        warnings.extend(f"{visible(label)}: {problem}" for problem in flags.problems())
+    return {"trust": block, "trust_warnings": warnings} if warnings else {}
+
+
 def _tampered(capsule_dir: Path) -> str | None:
     try:
         raw = read_capsule_file(
