@@ -13868,7 +13868,8 @@ The capsule's `status` follows the SDK's own span errors. An error on an **agent
 `Max turns exceeded`, `Guardrail tripwire triggered` and an exception escaping the agent — makes it `failure` with
 `exit_code: 1` and `error: {type: AgentRunError, message}` (the SDK's span message, never its `data`). An error on any
 other span, such as a tool error fed back to the model, leaves the run `success` and is counted in
-`metadata.span_errors` by span type.
+`metadata.span_errors` by span type. A cancelled run (a timeout, `result.cancel()`) puts no error on any
+span and is recorded `partial` with `metadata.partial_reason: cancelled` (works today).
 
 Top-level alias: `from novafabric.adapters import register_openai_agents`
 
@@ -14404,7 +14405,9 @@ Patches `run` in place and returns the same object. `AsyncPipeline.run_async` is
 too when present, because Haystack exposes the async variant as a separate method rather
 than as a coroutine returned by `run`. Haystack 2.x's `AsyncPipeline.run` drives
 `run_async` internally, so the same re-entrancy guard as the Pydantic AI adapter keeps
-one call producing one capsule.
+one call producing one capsule. `AsyncPipeline.run_async_generator` is captured too (works
+today): its capsule closes when the generator ends, and a generator you stop reading early
+is recorded `partial`.
 
 Top-level alias: `from novafabric.adapters import wrap_haystack`
 

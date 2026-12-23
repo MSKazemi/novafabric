@@ -50,6 +50,7 @@ from novafabric.capture import record as _record
 from novafabric.capture._content_policy import allows_unkeyed_digests
 from novafabric.capture.env import capture_environment, host_info
 from novafabric.capture.finalize import finalize_in_process_capsule
+from novafabric.capture.hooks._fail_open import note_capture_failure
 from novafabric.capture.hooks._lifecycle import finaliser_safe, guarded
 from novafabric.capture.process_invocation import attach_facet, begin_adapter_run
 from novafabric.capture.record import _error_message, _payloads_enabled
@@ -79,6 +80,19 @@ def _state_digest(obj: Any) -> str:
     except (TypeError, ValueError):
         payload = repr(obj).encode("utf-8", errors="replace")
     return "sha256:" + hashlib.sha256(payload).hexdigest()
+
+
+def _digest_or_none(obj: Any) -> str | None:
+    """:func:`_state_digest`, or ``None`` when *obj* cannot be digested at all.
+
+    The ``repr()`` fallback runs the workload's own code (a detached ORM object
+    raises there), and capture never breaks the graph call.
+    """
+    try:
+        return _state_digest(obj)
+    except Exception as exc:  # noqa: BLE001 -- fail-open, counted
+        note_capture_failure("langgraph", "state_transitions.jsonl", exc)
+        return None
 
 
 def _state_payload(obj: Any, payloads_on: bool) -> dict[str, Any] | None:
@@ -293,14 +307,19 @@ class _Transitions:
         # under a content policy records none.
         self._on = allows_unkeyed_digests(writer)
         self._payloads_on = _payloads_enabled()
-        self._prev_digest = _state_digest(graph_input) if self._on else ""
+        digest = _digest_or_none(graph_input) if self._on else None
+        self._on = digest is not None
+        self._prev_digest = digest or ""
         self._prev_payload = _state_payload(graph_input, self._payloads_on)
         self._step = 0
 
     def record(self, chunk: Any) -> None:
         if not self._on:
             return
-        cur_digest = _state_digest(chunk)
+        cur_digest = _digest_or_none(chunk)
+        if cur_digest is None:  # the digest chain is broken from here on
+            self._on = False
+            return
         agent_id: str | None = None
         if isinstance(chunk, dict) and len(chunk) == 1:
             only_key = next(iter(chunk))
@@ -383,7 +402,9 @@ class _WrappedGraph:
         run = _GraphRun(self)
         if not allows_unkeyed_digests(run.writer):
             return run, None, None
-        input_digest = _state_digest(input)
+        input_digest = _digest_or_none(input)
+        if input_digest is None:
+            return run, None, None
         input_payload = _state_payload(input, _payloads_enabled())
         _record.state_transition(0, input_digest, input_digest, state_before=input_payload)
         return run, input_digest, input_payload
@@ -392,8 +413,11 @@ class _WrappedGraph:
     def _end_invoke(input_digest: str | None, input_payload: Any, result: Any) -> None:
         if input_digest is None:
             return
+        result_digest = _digest_or_none(result)
+        if result_digest is None:
+            return
         _record.state_transition(
-            1, input_digest, _state_digest(result),
+            1, input_digest, result_digest,
             state_before=input_payload,
             state_after=_state_payload(result, _payloads_enabled()),
         )
