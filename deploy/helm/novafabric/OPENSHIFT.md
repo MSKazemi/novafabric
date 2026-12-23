@@ -33,6 +33,7 @@ Give `values-openshift.yaml` last. Its `extraEnv` list replaces the list of earl
 | UID, GID, fsGroup | Not set; the SCC assigns them |
 | Root filesystem | Read-only, with an `emptyDir` at `/tmp` |
 | `HOME` | `/home/nova`, so a mounted `server.yaml` is found at the same path as elsewhere |
+| `LOGNAME` | `nova`, so a UID with no passwd entry still has a user name |
 | State | Audit log, keyring, saved views, capsules and registry under `/data` (PVC) |
 | RBAC | The chart creates no Role, ClusterRole, binding or SCC; no API token is mounted |
 | Route | Off unless `route.enabled=true`; edge TLS, HTTP redirected |
