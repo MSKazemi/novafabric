@@ -202,8 +202,8 @@ def _pii_pepper() -> bytes | None:
     return raw.encode("utf-8") if raw else None
 
 
-def _read_active_hold_ids(registry: str, capsule_dir: Path) -> list[str]:
-    """Active holds on *registry* from the one legal-hold store.
+def _read_active_hold_ids(registry: Optional[str], capsule_dir: Path) -> list[str]:  # noqa: UP045
+    """Active holds on *registry* (``None``: any registry) from the one legal-hold store.
 
     Same store ``nova hold`` and ``POST /api/holds`` write
     (:mod:`novafabric.retention.holds`), plus the pre-unification locations —
@@ -246,7 +246,8 @@ def _apply_time_hold_check(
     extra = (capsule_base_holds_root(capsule_dir),)
 
     def check(decision: PlannedDecision) -> Optional[str]:  # noqa: UP045
-        ids = active_hold_ids(registry, extra_roots=extra)
+        scope = None if decision.action is RetentionAction.PURGE else registry
+        ids = active_hold_ids(scope, extra_roots=extra)
         if ids:
             return f"legal_hold_active: {', '.join(ids)}"
         try:
@@ -426,9 +427,11 @@ def _build_plan(
     inventory = scan_capsules(capsule_dir)
     items = inventory.items
     hold_ids = _read_active_hold_ids(registry, capsule_dir)
+    purge_hold_ids = _read_active_hold_ids(None, capsule_dir)
     deletion_mode, retention_days = _read_deletion_rules(files.policies)
     holds = HoldContext(
         active_hold_ids=hold_ids,
+        purge_hold_ids=purge_hold_ids,
         deletion_mode=deletion_mode,  # type: ignore[arg-type]
         retention_days=retention_days,
         worm_locks=_read_worm_locks(files),
@@ -619,7 +622,8 @@ def apply_cmd(
     WORM/legal holds always win: a WORM-retained capsule is never purged or
     shredded before its retention date (recorded `skipped: worm_hold`), and a
     legal hold placed with `nova hold` or through `POST /api/holds` holds every
-    item. Idempotent and fail-safe: re-runs are no-ops; a per-item failure is
+    item. A hold on any other registry also holds every purge.
+    Idempotent and fail-safe: re-runs are no-ops; a per-item failure is
     recorded `error` and the sweep continues.
 
     A capsule whose manifest run_id is not its directory name is never acted on
@@ -847,7 +851,6 @@ def explain_cmd(
         raise typer.Exit(code=1)
     now = datetime.now(tz=timezone.utc)
     locks = _read_worm_locks(files)
-    hold_ids = _read_active_hold_ids(registry, resolved_dir)
     matched = [
         {
             "binding_id": b.id,
@@ -859,6 +862,9 @@ def explain_cmd(
         if b.enabled and matches(b, item, now)
     ]
     locked_until = locks.get(capsule_id)
+    # A hold on any registry stops a purge, so it is named when a purge binding matches.
+    purges = any(m["action"] == RetentionAction.PURGE.value for m in matched)
+    hold_ids = _read_active_hold_ids(None if purges else registry, resolved_dir)
     payload = {
         "schema_version": _SCHEMA_VERSION,
         "registry": registry,
