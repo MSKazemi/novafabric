@@ -300,7 +300,7 @@ Before the capsule is finalized, a secret scanner redacts matches in place
 (`[REDACTED:rule-id]`) and writes `redaction-proof.json`. A capsule without that
 proof is invalid to `nova validate` and cannot be exported as an Evidence Bundle —
 so secrets never leave in a shared capsule. The capsule is written on **both success
-and failure**; a failed run sets `status: failure` and records an `error` block
+and failure**; a failed run sets `status: failure` (`aborted` when a signal killed it) and records an `error` block
 rather than producing nothing.
 
 ### The workload cannot redirect its own recording

@@ -195,54 +195,54 @@ def capsule_delete(
         console.print(f"[red]Invalid capsule id: {capsule_id!r}[/red]")
         raise typer.Exit(code=1)
 
-    # A delete that was killed left the capsule aside; put it back, so that every
-    # check below applies to it and this run clears its rows.
+    # A delete that was killed left the capsule aside; it is back for the checks
+    # below, so that they apply to it, and moved aside again if one refuses.
     try:
-        core.restore_interrupted_delete(store, capsule_id)
+        with core.interrupted_delete_restored(store, capsule_id):
+            # Holds always win — every registry, --force included (ADR-0206 D2) — then WORM,
+            # deletion_mode: prohibited in ANY registry, and seals. Checked before existence
+            # so a held id is reported as held. Registry-global like the server routes: a
+            # capsule has no registry and --registry is a free string, so a per-registry
+            # check alone could be sidestepped by naming another registry. _check_retention
+            # below still applies --registry's own window.
+            try:
+                core.check_deletable(store, capsule_id)
+            except core.DeleteBlockedError as exc:
+                what = "active legal hold(s)" if exc.code == "legal_hold_active" else exc.code
+                # The worm_state_unavailable message already names the file and the reason.
+                extra = "" if exc.code == "worm_state_unavailable" else f" {exc.details}"
+                console.print(
+                    f"[red]Deletion blocked ({what}):[/red] {escape(str(exc))}{escape(extra)}",
+                    soft_wrap=True,
+                )
+                core.audit_index_event(
+                    True,
+                    _ACTOR,
+                    capsule_id,
+                    {"code": exc.code, "registry": registry, "via": "nova capsule delete"},
+                )
+                raise typer.Exit(code=1) from None
+
+            if not core.capsule_exists(store, capsule_id):
+                console.print(
+                    f"[red]Capsule not found:[/red] {capsule_id} in {store} — nothing deleted.",
+                    soft_wrap=True,
+                )
+                raise typer.Exit(code=1)
+
+            # The retention check uses the age the user typed (0 when omitted); the audit
+            # records it as asserted, beside the age the manifest's created_at measures.
+            age_source = "user" if age_days is not None else "default"
+            asserted_age = age_days if age_days is not None else 0
+            computed_age = _computed_age_days(store / capsule_id)
+            try:
+                policies = _check_retention(registry, store, age_days=asserted_age, force=force)
+            except RetentionRefusal as exc:
+                console.print(f"[red]Deletion blocked:[/red] {exc}", soft_wrap=True)
+                raise typer.Exit(code=1) from None
+
     except OSError as exc:
         console.print(f"[red]Delete failed:[/red] {escape(str(exc))}", soft_wrap=True)
-        raise typer.Exit(code=1) from None
-
-    # Holds always win — every registry, --force included (ADR-0206 D2) — then WORM,
-    # deletion_mode: prohibited in ANY registry, and seals. Checked before existence
-    # so a held id is reported as held. Registry-global like the server routes: a
-    # capsule has no registry and --registry is a free string, so a per-registry
-    # check alone could be sidestepped by naming another registry. _check_retention
-    # below still applies --registry's own window.
-    try:
-        core.check_deletable(store, capsule_id)
-    except core.DeleteBlockedError as exc:
-        what = "active legal hold(s)" if exc.code == "legal_hold_active" else exc.code
-        # The worm_state_unavailable message already names the file and the reason.
-        extra = "" if exc.code == "worm_state_unavailable" else f" {exc.details}"
-        console.print(
-            f"[red]Deletion blocked ({what}):[/red] {escape(str(exc))}{escape(extra)}",
-            soft_wrap=True,
-        )
-        core.audit_index_event(
-            True,
-            _ACTOR,
-            capsule_id,
-            {"code": exc.code, "registry": registry, "via": "nova capsule delete"},
-        )
-        raise typer.Exit(code=1) from None
-
-    if not core.capsule_exists(store, capsule_id):
-        console.print(
-            f"[red]Capsule not found:[/red] {capsule_id} in {store} — nothing deleted.",
-            soft_wrap=True,
-        )
-        raise typer.Exit(code=1)
-
-    # The retention check uses the age the user typed (0 when omitted); the audit
-    # records it as asserted, beside the age the manifest's created_at measures.
-    age_source = "user" if age_days is not None else "default"
-    asserted_age = age_days if age_days is not None else 0
-    computed_age = _computed_age_days(store / capsule_id)
-    try:
-        policies = _check_retention(registry, store, age_days=asserted_age, force=force)
-    except RetentionRefusal as exc:
-        console.print(f"[red]Deletion blocked:[/red] {exc}", soft_wrap=True)
         raise typer.Exit(code=1) from None
 
     conn = get_connection()

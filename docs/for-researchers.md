@@ -59,7 +59,8 @@ serve — tools, the clock, the filesystem — can still differ.
 ## A workflow for a paper artifact
 
 **1. Capture the runs that produce every reported number.** One capsule per experiment.
-Failed runs produce complete capsules too, with `status: failure` — keep them; the negative
+Failed runs produce complete capsules too, with `status: failure` (`aborted` when a signal killed
+the run) — keep them; the negative
 results are part of the record.
 
 **2. Register the assets you depend on** so the capsule references stable identities rather

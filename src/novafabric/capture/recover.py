@@ -16,8 +16,10 @@ What it promises, each pinned by ``tests/capture/test_unfinished_capsule_recover
   finalize, a binary file that holds a secret is dropped, not rewritten.
 * **No file is kept on the built-in rules alone where maskers apply.** Recovery runs no
   masker: where the run had maskers or ``--pii-subject`` (it left a ``.capture.masked``
-  record beside the capsule), or this project has maskers or a masking config that cannot
-  be read, every file they read is withheld instead.
+  record beside the capsule), every file they read is withheld instead. A run that
+  recorded that it had none is only redacted, wherever recovery is run from. A run that
+  recorded neither is withheld where this project has maskers or a masking config that
+  cannot be read.
 * **A raw file is replaced only by a redacted one that is already on disk.** The scanner writes
   each file through ``replace_capsule_file``: a temporary file, ``fsync``, then an atomic
   rename. A failure at any step leaves the raw file as it was, and is reported.
@@ -54,6 +56,10 @@ FAILED_REASON = "finalize failed; streams redacted when it did"
 MASKED_REASON = "killed before finalize; files withheld at recovery (maskers configured)"
 MASKED_FAILED_REASON = "finalize failed; files withheld when it did (maskers configured)"
 _WITHHELD_WHY = "capture did not finish with maskers configured"
+_RUN_HAD_MASKERS = "maskers are configured and are not run here"
+_UNKNOWN_RUN = (
+    "the run left no record of its maskers and this directory's masking config applies"
+)
 PROOF_NAME = "redaction-proof.json"
 
 #: What the command is called in messages.
@@ -161,7 +167,10 @@ def _recover_one(store: Path, run_id: str, capsule: Path, had_lock: bool) -> Out
             "could not lock it: another process holds it, or the store is not writable",
         )
     try:
-        outcome = _redact_capsule(run_id, capsule, masked=_masked(store, run_id))
+        why = _masked(store, run_id)
+        outcome = _redact_capsule(
+            run_id, capsule, masked=why is not None, masked_why=why or _RUN_HAD_MASKERS
+        )
     except BaseException:
         _let_go(store, run_id, fd, keep=had_lock)
         raise
@@ -189,18 +198,24 @@ def redact_after_failed_finalise(
     return outcome
 
 
-def _masked(store: Path, run_id: str) -> bool:
-    """Whether maskers apply to a run: it had them, or this project does.
+def _masked(store: Path, run_id: str) -> str | None:
+    """Why maskers apply to a run, or ``None``: it had them, or nobody can tell.
 
-    The second covers a run that left no record of its own.
+    This project's config speaks only for a run with no record of its own: it may be
+    another project's, and withholding cannot be undone.
     """
     from novafabric.masking._project import project_maskers_configured  # noqa: PLC0415
 
-    return _run_lock.is_masked(store, run_id) or project_maskers_configured()
+    if _run_lock.is_masked(store, run_id):
+        return _RUN_HAD_MASKERS
+    if _run_lock.had_no_maskers(store, run_id) or not project_maskers_configured():
+        return None
+    return _UNKNOWN_RUN
 
 
 def _redact_capsule(
-    run_id: str, capsule: Path, *, failed: bool = False, masked: bool = False
+    run_id: str, capsule: Path, *, failed: bool = False, masked: bool = False,
+    masked_why: str = _RUN_HAD_MASKERS,
 ) -> Outcome:
     # Asked again under the lock: another recovery, or the run itself, may have got there first.
     if (capsule / RECOVERED_NAME).exists():
@@ -244,10 +259,7 @@ def _redact_capsule(
         return Outcome(run_id, "failed", f"{type(exc).__name__}: {exc}", bool(withheld))
     detail = f"{note['findings']} finding(s) redacted"
     if masked:
-        detail = (
-            f"{len(withheld)} file(s) withheld (maskers are configured and are not "
-            f"run here); {detail}"
-        )
+        detail = f"{len(withheld)} file(s) withheld ({masked_why}); {detail}"
     return Outcome(run_id, "recovered", detail, bool(withheld))
 
 

@@ -1912,7 +1912,10 @@ also holds a replay capsule (`capsule.yaml` with `replay_mode: mocked` and
 `CapsuleSealInvalid`, `CapsuleNotReplayable`, `ModelSurfaceNotServable`, a replayed command that could not be launched —
 `error.type: ReplayLaunchError` — a fatal intervention check) or a usage
 error · `2` — `--environment` did not match the capsule's recorded environment, or
-`capsule.yaml` is not a YAML mapping (nothing runs) · `3` —
+a file the replay needs (`capsule.yaml`, `replay.yaml`, `env.lock`, a call stream) is present but
+unusable (nothing runs), or `--refuse-undeclared` refused a model reply
+(`UndeclaredToolRefused`, experimental), or the project's maskers could not be loaded or could not
+mask the replay capsule (`MaskingPipelineError`, experimental) · `3` —
 `mocked` refused to start because a `replay.yaml` `allow: false` override cannot be
 enforced (`ToolOverrideUnenforceable`, also under `--dry-run`) · `4` — `--require-faithful`
 and the fidelity verdict is not `faithful` (experimental) · `5` — `--hermetic` and the
@@ -4907,6 +4910,15 @@ bundle over 256 MiB, as NOT VERIFIED; use `nova verify` for those. `--public-key
 one or more Ed25519 `PUBLIC KEY` PEM blocks; a file that holds none, or a block that is not an Ed25519
 key, exits 1 with `cannot use --public-key`. `POST /api/evidence/{bundle_id}/verify` in `nova serve` runs
 this same verifier, with the operator's trust list in place of `--public-key`.
+
+**Parse limits (works today).** JSON is measured before it is parsed, because a small archive can
+inflate into far more memory than its size. One attestation envelope or statement, redaction proof or
+signed manifest of a capsule copy may hold 64 MiB and 2,000,000 values (a list or object counts two, a
+comma or colon one, and never less than half the brackets, commas, colons and strings); a bundle's envelopes together 256 MiB and 4,000,000; its redaction proofs and
+signed manifests together 256 MiB and 8,000,000; `manifest.json` 4,000,000.
+Over a limit the bundle fails. The largest document NovaFabric writes, the statement listing every
+member, is about 30 MB and 200,000 values for 100,000 members, and the totals leave room for some
+5,000 runs.
 
 **Every member is signed (works today; review r8).** A bundle carries a members statement,
 `attestations/bundle.intoto.json`, signed by the same key: the SHA-256 of every member except
@@ -9738,9 +9750,13 @@ nova doctor --recover --legacy
   beside its capsule until it finishes; for such a run recovery **withholds** every file the
   maskers read instead of keeping it on the built-in rules alone, and says how many. Keep
   that file with the capsule: a capsule moved to another store without it is only redacted.
-  Recovery also withholds when the directory it is run from has maskers in
-  `.novafabric/masking.yaml`, or a masking config there that cannot be read: this covers a
-  run that left no such file.
+  A run of `nova capture`, `nova experiment run` or the capture daemon
+  that had no maskers records that in its lock file, and recovery only
+  redacts it, whichever directory it is run from. A run that recorded neither (an earlier
+  build, the SDK, a replay, an ingest, no lock file) is also withheld when the directory recovery is run
+  from has maskers in `.novafabric/masking.yaml`, or a masking config there that cannot be
+  read; the message says so. Run it from a directory without one only if you know the run
+  needed no masker.
 - A run that is still alive is skipped (`running`): `nova capture` and its workload hold a
   lock beside the capsule, and recovery holds it while it works. A run is also `running`
   while any process is left in its workload's process group, such as a child that did not
@@ -10976,6 +10992,8 @@ Connection strings are treated as secrets: the DSN never appears in the set,
 the manifest, or any output. A symbolic link under `capsules/`, `runs/`, `spool/` or
 `seal/ratchet/` refuses the backup (exit 1, no set written); the copy never follows a link.
 See [Concepts](concepts.md#links-inside-a-capsule-are-never-followed-works-today).
+The set file is created with mode `0600` whatever the umask (works today), so only the user
+who ran the backup can read it.
 
 > **Custody note:** the default set includes the PII DEK store (`dek.db`) so
 > restored PII stays readable — treat backup sets as sensitive artifacts and
@@ -11654,6 +11672,10 @@ same governed core as `DELETE /v0/capsules/{run_id}` and the dashboard delete ro
 keeps the capsule together with its lineage, metadata-store and query-cache rows (works today);
 run the command again once the cause is fixed. Ctrl-C puts the capsule back the same way, and
 after a killed process the command finds the capsule where the delete left it and starts over.
+It does that only for a delete that did not finish and is no longer running: the leftover bytes
+of a finished delete are never brought back. If a hold, seal, WORM lock or retention check
+refuses the retry, the capsule is moved aside again and nothing changes. On Windows, or on a
+filesystem without `flock`, a capsule left by a killed delete is not put back automatically.
 
 The command also removes the run's lineage, local metadata-store and query-cache rows, then
 runs `VACUUM` on those SQLite databases so deleted text does not stay on free pages.

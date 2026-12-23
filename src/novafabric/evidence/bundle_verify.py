@@ -52,6 +52,7 @@ import lzma
 import os
 import re
 import stat
+import sys
 import zipfile
 import zlib
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -194,6 +195,104 @@ MAX_ATTESTATIONS: Final = 20_000
 #: A certificate (a public key in PEM) or a detached signature: about 100 and 64 bytes
 #: as the builders write them.
 MAX_KEY_MEMBER_BYTES: Final = 64 * 1024
+#: Upper bound on one JSON document that is parsed whole: an attestation envelope, a
+#: redaction proof or the capsule copy's signed manifest. The largest the builders write
+#: is the members statement, about 30 MB for :data:`DEFAULT_MAX_MEMBERS` members with
+#: 150-byte paths.
+MAX_DOCUMENT_BYTES: Final = 64 * 1024 * 1024
+#: What one parsed document may hold, counted before parsing (a list or object two, a
+#: comma or colon one; :func:`novafabric.diff._shape.scan_json_line`), since a parsed
+#: value costs far more than its two or three bytes. A members statement for
+#: :data:`DEFAULT_MAX_MEMBERS` members is some 200,000.
+MAX_DOCUMENT_VALUES: Final = 2_000_000
+#: The same over every attestation envelope and statement of one bundle, part of which
+#: the report keeps: room for some 5,000 runs and a full members statement.
+MAX_TOTAL_ENVELOPE_BYTES: Final = 256 * 1024 * 1024
+MAX_TOTAL_ENVELOPE_VALUES: Final = 4_000_000
+#: And over every redaction proof and signed manifest of its capsule copies.
+MAX_TOTAL_RECORD_BYTES: Final = 256 * 1024 * 1024
+MAX_TOTAL_RECORD_VALUES: Final = 8_000_000
+#: Certificates and detached signatures kept for reuse; past this they are read again.
+MAX_KEPT_KEY_BYTES: Final = 4 * 1024 * 1024
+
+
+def check_json_size(
+    data: bytes, max_values: int | None = None, max_depth: int | None = None
+) -> int:
+    """The values *data* would parse into; refuses it before anything is built.
+
+    Raises:
+        ValueError: more than *max_values* (default :data:`MAX_DOCUMENT_VALUES`), nested
+            deeper than *max_depth* (default :data:`MAX_MANIFEST_DEPTH`), or not UTF-8.
+    """
+    from novafabric.diff._shape import (  # noqa: PLC0415
+        TooDeepError,
+        TooManyValuesError,
+        UnbalancedError,
+        scan_json_line,
+    )
+
+    most = MAX_DOCUMENT_VALUES if max_values is None else max_values
+    # ``json.loads`` also reads UTF-16 and UTF-32, which the count would misread.
+    if b"\0" in data:
+        raise ValueError("the JSON is not UTF-8")
+    try:
+        return scan_json_line(
+            data,
+            most,
+            MAX_MANIFEST_DEPTH if max_depth is None else max_depth,
+            refuse_unbalanced=True,
+        )
+    except TooManyValuesError:
+        raise ValueError(f"holds more than {most} JSON values and separators") from None
+    except TooDeepError:
+        raise ValueError("the JSON is nested too deeply") from None
+    except UnbalancedError:
+        raise ValueError("the JSON has unbalanced brackets") from None
+
+
+class _ParseBudget:
+    """What one bundle's documents of one kind may hold together."""
+
+    def __init__(self, what: str, max_bytes: int, max_values: int) -> None:
+        self._what, self._max_bytes, self._max_values = what, max_bytes, max_values
+        self._bytes = self._values = 0
+
+    def over(self) -> str:
+        """Why nothing more is parsed; "" while there is room."""
+        if self._bytes > self._max_bytes:
+            return f"the {self._what} hold more than {self._max_bytes} bytes"
+        if self._values > self._max_values:
+            return f"the {self._what} hold more than {self._max_values} JSON values"
+        return ""
+
+    def take(self, data: bytes) -> None:
+        """Count *data*'s bytes; raise ``ValueError`` when over."""
+        self._bytes += len(data)
+        if why := self.over():
+            raise ValueError(why)
+
+    def scan(self, data: bytes) -> None:
+        """Count *data*'s values; a refused document costs a whole one."""
+        if why := self.over():
+            raise ValueError(why)
+        try:
+            self._values += check_json_size(data)
+        except ValueError:
+            self._values += MAX_DOCUMENT_VALUES
+            raise
+        if why := self.over():
+            raise ValueError(why)
+
+
+def _envelope_budget() -> _ParseBudget:
+    return _ParseBudget("envelopes", MAX_TOTAL_ENVELOPE_BYTES, MAX_TOTAL_ENVELOPE_VALUES)
+
+
+def _record_budget() -> _ParseBudget:
+    return _ParseBudget("capsule records", MAX_TOTAL_RECORD_BYTES, MAX_TOTAL_RECORD_VALUES)
+
+
 #: The one certificate form, which the builders write: a single PEM block and nothing
 #: else (the final newline may be missing). The loader also takes text around the block
 #: and a second block; the browser verifier could not agree on that.
@@ -211,6 +310,8 @@ def verify_bundle_signatures(
     *,
     trusted_public_pems: Sequence[bytes] = (),
     chunks: Callable[[str], Iterable[bytes]] | None = None,
+    size: Callable[[str], int] | None = None,
+    records: _ParseBudget | None = None,
 ) -> BundleSignatureReport:
     """Run recipe steps 1, 3 and 4 over a bundle's manifest and members.
 
@@ -224,6 +325,7 @@ def verify_bundle_signatures(
         read: returns the bytes of a bundle member by its path.
         chunks: returns a member in pieces, for the contents that are only hashed;
             unset, they are read with *read*, one member at a time.
+        size: a member's declared size, to refuse one over its limit unread.
         names: every member path present in the bundle.
         trusted_public_pem: optional PEM public key the signer must match.
         trusted_public_pems: further PEM public keys (an operator trust list); with
@@ -262,19 +364,43 @@ def verify_bundle_signatures(
     listed_paths: set[str] = set()
     hashed: dict[str, Any] = {}
 
+    def bounded(name: str, limit: int | None = None) -> bytes:
+        """A member that is held whole, so within *limit* bytes."""
+        most = MAX_DOCUMENT_BYTES if limit is None else limit
+        if size is None or size(name) <= most:
+            data = read(name)
+            if len(data) <= most:
+                return data
+        raise ValueError(f"{name} is larger than {most} bytes")
+
+    envelopes = _envelope_budget()
+    records = records or _record_budget()
+    kept_key_bytes = 0
+
+    def proof(name: str) -> bytes:
+        """A redaction proof, counted with the other capsule records."""
+        if why := records.over():
+            raise ValueError(why)
+        data = bounded(name)
+        records.take(data)
+        records.scan(data)
+        return data
+
     def key_member(name: str) -> bytes:
         """A certificate or detached signature, which many attestations may name."""
-
-        def capped() -> bytes:
-            data = read(name)
-            if len(data) > MAX_KEY_MEMBER_BYTES:
-                raise ValueError(f"{name} is larger than {MAX_KEY_MEMBER_BYTES} bytes")
-            return data
-
-        content: bytes = _once(hashed, f"key:{name}", capped)
+        nonlocal kept_key_bytes
+        key = f"key:{name}"
+        if key not in hashed and kept_key_bytes > MAX_KEPT_KEY_BYTES:
+            return bounded(name, MAX_KEY_MEMBER_BYTES)
+        new = key not in hashed
+        content: bytes = _once(hashed, key, lambda: bounded(name, MAX_KEY_MEMBER_BYTES))
+        if new:
+            kept_key_bytes += len(content)
         return content
 
     for att in raw_attestations:
+        if envelopes.over():
+            break
         if not isinstance(att, dict):
             report.errors.append(f"attestation entry is not an object: {att!r:.60}")
             continue
@@ -297,11 +423,19 @@ def verify_bundle_signatures(
             report.bad_signatures.append(f"{path} (envelope or certificate missing)")
             continue
         try:
-            envelope = json.loads(read(path))
+            raw_envelope = bounded(path)
+            envelopes.take(raw_envelope)
+            envelopes.scan(raw_envelope)
+            envelope = json.loads(raw_envelope)
+            del raw_envelope
             cert = key_member(cert_path)
             if not _CERTIFICATE_PEM.fullmatch(cert):
                 raise ValueError("not one PEM public key")
-            statement =dsse_verify(envelope, lambda pae, s, c=cert: verify_with_pem(c, pae, s))
+            statement = dsse_verify(
+                envelope,
+                lambda pae, s, c=cert: verify_with_pem(c, pae, s),
+                check_payload=envelopes.scan,
+            )
             if detached and (
                 not isinstance(detached, str)
                 or detached not in names
@@ -324,7 +458,7 @@ def verify_bundle_signatures(
         problem = (
             _subject_problem(statement, att, capsule_hashes)
             or _content_problem(
-                statement, names, read, chunks or (lambda n: (read(n),)), covered_copies, hashed
+                statement, names, proof, chunks or (lambda n: (read(n),)), covered_copies, hashed
             )
             or _run_id_problem(statement, subject_run_ids)
             or _members_statement_problem(statement, path, sig, report)
@@ -363,6 +497,8 @@ def verify_bundle_signatures(
         # Every bundle the builders write signs one run statement per capsule. Without
         # one, the other statements vouch for no run, however good their signatures.
         report.errors.append("no verified run attestation — the bundle binds no run")
+    if why := envelopes.over():
+        report.errors.append(why)
     report.bad_subjects.extend(_unsigned_claims(manifest, signed_runs))
     covered = set(covered_copies)
 
@@ -680,7 +816,10 @@ def _once(hashed: dict[str, Any], key: str, compute: Callable[[], Any]) -> Any:
 
 def _chain_hash(proof: bytes) -> str | None:
     recorded = json.loads(proof)
-    return _bare(recorded.get("chain_hash")) if isinstance(recorded, dict) else None
+    if not isinstance(recorded, dict):
+        return None
+    value = _bare(recorded.get("chain_hash"))
+    return value if len(value) <= 128 else None
 
 
 def _chunks_digest(chunks: Iterable[bytes]) -> str:
@@ -920,12 +1059,39 @@ def _members_check(
 
 
 def _incomplete_captures(
-    copies: list[str], read: Callable[[str], bytes], names: set[str]
+    copies: list[str],
+    read: Callable[[str], bytes],
+    names: set[str],
+    size: Callable[[str], int],
+    errors: list[str],
+    records: _ParseBudget,
 ) -> list[str]:
-    """The *copies* whose ``capsule.yaml`` or signed manifest is marked incomplete."""
+    """The *copies* whose ``capsule.yaml`` or signed manifest is marked incomplete.
+
+    A signed manifest over the parse limits is not parsed and is added to *errors*.
+    """
     from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
         signed_capture_incomplete,
     )
+    from novafabric.trust.novaseal.envelope import extract_payload  # noqa: PLC0415
+
+    def too_large(member: str) -> str:
+        if size(member) > MAX_DOCUMENT_BYTES:
+            return f"is larger than {MAX_DOCUMENT_BYTES} bytes"
+        if why := records.over():
+            return why
+        data = read(member)
+        try:
+            records.take(data)
+            records.scan(data)
+            try:
+                payload = extract_payload(data)
+            except Exception:  # noqa: BLE001 -- an unreadable envelope is not marked
+                return ""
+            records.scan(payload)
+        except ValueError as exc:
+            return str(exc)
+        return ""
 
     marks = (
         ("capsule.yaml", manifest_bytes_mark_incomplete),
@@ -936,7 +1102,12 @@ def _incomplete_captures(
         for name, marked in marks:
             member = copy + name
             # A member that cannot be read has already failed the content check.
-            if member in names and marked(read(member)):
+            if member not in names:
+                continue
+            why = too_large(member) if name == ".seal/manifest.dsse" else ""
+            if why:
+                errors.append(f"{member} {why}; not checked")
+            elif marked(read(member)):
                 found.append(copy)
                 break
     return found
@@ -1093,6 +1264,10 @@ MAX_MANIFEST_BYTES = 64 * 1024 * 1024
 #: accepts can still be too deep for ``json.dumps`` and ``repr`` later in the recipe.
 MAX_MANIFEST_DEPTH = 200
 
+#: :data:`MAX_DOCUMENT_VALUES` for ``manifest.json``, which lists every member: a full
+#: one is some 1,500,000.
+MAX_MANIFEST_VALUES: Final = 4_000_000
+
 
 def _nested_deeper_than(value: object, limit: int) -> bool:
     """Whether *value* holds anything more than *limit* containers down, without recursing."""
@@ -1139,6 +1314,11 @@ def read_bundle_manifest(zf: zipfile.ZipFile) -> dict[str, Any]:
     if len(raw) > limit:
         raise BundleTooLargeError(f"manifest.json is larger than {limit} bytes")
     too_deep = "manifest.json is nested too deeply"
+    try:
+        # The depth is judged on the parsed value below.
+        check_json_size(raw, MAX_MANIFEST_VALUES, sys.maxsize)
+    except ValueError as exc:
+        raise BundleArchiveError(f"manifest.json {exc}") from exc
     try:
         manifest = json.loads(raw)
     except ValueError as exc:
@@ -1221,9 +1401,20 @@ def verify_bundle_archive(
     # An addition is a modification too: a file the manifest never accounted for fails.
     unlisted = sorted(names - {str(a.get("path", "")) for a in artifacts} - {"manifest.json"})
     read = _member_reader(zf)
+    records = _record_budget()
     signatures = verify_bundle_signatures(
         manifest, read, names, trusted_public_pems=trusted_public_pems,
         chunks=_member_chunks(zf),
+        size=lambda name: zf.getinfo(name).file_size,
+        records=records,
+    )
+    incomplete = _incomplete_captures(
+        signatures.capsule_copies,
+        read,
+        names,
+        lambda name: zf.getinfo(name).file_size,
+        signatures.errors,
+        records,
     )
     has_token = "manifest.dsse.tsr" in names and zf.getinfo("manifest.dsse.tsr").file_size > 0
     member_problems, members_signed, unsigned_members = _members_check(
@@ -1247,7 +1438,7 @@ def verify_bundle_archive(
         members_signed=members_signed,
         unsigned_members=unsigned_members,
         container_problems=container_problems,
-        incomplete_captures=_incomplete_captures(signatures.capsule_copies, read, names),
+        incomplete_captures=incomplete,
     )
 
 

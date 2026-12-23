@@ -92,7 +92,7 @@ No code changes are required. `nova capture` injects a `sitecustomize.py` over
 name, temperature, `top_p`, `seed`, every prompt sent, every response received, every
 tool call and its result, wall-clock timing, and exit code. Model calls are written in
 OpenTelemetry GenAI semantic-convention form (`gen_ai.*`). A capsule is written even on
-failure (with `status: failure` and an `error` block), and even if no AI SDK is
+failure (with `status: failure`, or `aborted` when a signal killed it, and an `error` block), and even if no AI SDK is
 present.
 
 A capsule is a directory identified by a ULID (a time-sortable ID). Inside it you'll

@@ -23,6 +23,9 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import subprocess
+import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -33,6 +36,7 @@ from novafabric.cli.main import app
 from novafabric.lineage._store import LineageStore
 from novafabric.lineage._types import LineageEdge, node_from_edge_dict
 from novafabric.retention.holds import place_hold
+from novafabric.server import capsule_delete as core
 
 runner = CliRunner()
 RUN = "01M5JDD2Y0VKD0XK5YZ4CZNND8"
@@ -318,32 +322,107 @@ def test_an_interrupted_delete_keeps_the_capsule_and_its_rows(
     assert not list((ws.home / ".deleting").iterdir())
 
 
+def _killed_delete(ws: WS, run_id: str = RUN) -> None:
+    """Kill a real delete in its index step: no rollback and no cleanup runs."""
+    code = (
+        "import os, sys; from pathlib import Path; "
+        "from novafabric.server import capsule_delete as core; "
+        "core.execute_delete(Path(sys.argv[1]), sys.argv[2], None, "
+        "drop_rows=lambda: os._exit(9))"
+    )
+    done = subprocess.run(  # noqa: S603 - our own interpreter and code
+        [sys.executable, "-c", code, str(ws.capsules), run_id], check=False
+    )
+    assert done.returncode == 9
+    assert not (ws.capsules / run_id).exists()
+
+
+def _tombstones(ws: WS) -> list[Path]:
+    return [p for p in (ws.home / ".deleting").iterdir() if p.is_dir()]
+
+
 @pytest.mark.parametrize("suffix", ["", ".inconsistent"])
 def test_a_retry_finishes_a_killed_delete(
     ws: WS, monkeypatch: pytest.MonkeyPatch, suffix: str
 ) -> None:
     d = _isolated_index(ws, monkeypatch)
-    (ws.home / ".deleting").mkdir()
-    d.rename(ws.home / ".deleting" / f"{RUN}.1.abcd{suffix}")
+    _killed_delete(ws)
+    (tomb,) = _tombstones(ws)
+    tomb.rename(tomb.with_name(tomb.name + suffix))
 
     res = _delete()
 
     assert res.exit_code == 0, res.output
     assert not d.exists()
     assert _rows(ws)[0] == _rows(ws)[2] == {"cap-kept"}
+    assert not list((ws.home / ".deleting").iterdir())
 
 
-def test_a_retry_of_a_killed_delete_still_obeys_a_hold(
+@pytest.mark.parametrize("refusal", ["hold", "seal", "retention"])
+def test_a_refused_retry_of_a_killed_delete_puts_the_capsule_aside_again(
+    ws: WS, monkeypatch: pytest.MonkeyPatch, refusal: str
+) -> None:
+    d = _isolated_index(ws, monkeypatch)
+    monkeypatch.delenv("NOVAFABRIC_ALLOW_SEALED_DELETE", raising=False)
+    if refusal == "seal":
+        (d / ".seal").mkdir()
+    before = _rows(ws)
+    _killed_delete(ws)
+    (tomb,) = _tombstones(ws)
+    if refusal == "hold":
+        place_hold("legal", "litigation", actor="legal")
+    elif refusal == "retention":
+        ws.policy(ws.home, "default", _WINDOW)
+
+    res = _delete()
+
+    assert res.exit_code == 1, res.output
+    assert not d.exists()
+    assert _tombstones(ws) == [tomb]
+    assert _rows(ws) == before
+    # Still marked unfinished, so no later delete reaps the only copy.
+    far = time.time() + core.TOMBSTONE_REAP_AFTER_S + 10
+    assert core.reap_tombstones(ws.capsules, now=far) == 0
+    assert tomb.is_dir()
+
+
+@pytest.mark.parametrize("sealed", [True, False])
+def test_the_residue_of_a_finished_delete_is_never_restored(
+    ws: WS, monkeypatch: pytest.MonkeyPatch, sealed: bool
+) -> None:
+    d = _isolated_index(ws, monkeypatch)
+    if sealed:
+        (d / ".seal").mkdir()
+        monkeypatch.setenv("NOVAFABRIC_ALLOW_SEALED_DELETE", "1")
+
+    def cannot_purge(*_: object, **__: object) -> None:
+        raise OSError("unremovable subfolder")
+
+    with monkeypatch.context() as patched:
+        patched.setattr("novafabric.server.capsule_delete.shutil.rmtree", cannot_purge)
+        assert _delete().exit_code == 0
+    monkeypatch.delenv("NOVAFABRIC_ALLOW_SEALED_DELETE", raising=False)
+    (residue,) = _tombstones(ws)
+
+    res = _delete()
+
+    assert res.exit_code == 1, res.output
+    assert "not found" in res.output
+    assert not d.exists()
+    assert residue.is_dir()
+
+
+def test_a_running_delete_is_never_restored(
     ws: WS, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     d = _isolated_index(ws, monkeypatch)
-    before = _rows(ws)
-    (ws.home / ".deleting").mkdir()
-    d.rename(ws.home / ".deleting" / f"{RUN}.1.abcd")
-    place_hold("legal", "litigation", actor="legal")
+    seen: list[bool] = []
 
-    res = _delete("--force")
+    def retry_meanwhile() -> None:
+        with core.interrupted_delete_restored(ws.capsules, RUN) as restored:
+            seen.extend([restored, d.exists()])
 
-    assert res.exit_code == 1, res.output
-    assert d.is_dir()
-    assert _rows(ws) == before
+    core.execute_delete(ws.capsules, RUN, None, drop_rows=retry_meanwhile)
+
+    assert seen == [False, False]
+    assert not d.exists()

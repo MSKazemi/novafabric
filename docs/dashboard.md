@@ -530,7 +530,8 @@ URL (`view=replay-modes`), so a link opens on the same report.
   never "failed". A semantic result with no score shows *No score* and the server's reason,
   never 0% or a consistency verdict.
 - **Mocked — permissive** follows `nova replay --help`: a model call with no recorded
-  response gets an empty reply, unsupported model surfaces run live. The report's
+  response gets an empty reply, unsupported model surfaces and model requests with no recorded
+  answer run live. The report's
   *not servable* count covers both cases and does not split them, so the card names both.
 - **Reload and Back** — a replay result shown after a run action is held by the open page
   only: a reload, or leaving the page and coming back, does not restore it or start the

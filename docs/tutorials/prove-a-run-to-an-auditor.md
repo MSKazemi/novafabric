@@ -107,7 +107,7 @@ That directory is the whole artifact:
 **Two properties matter for what comes next.** It is a plain folder, so you can
 `tar` it and put it in the same archive as everything else you retain. And it is
 complete on failure too — a crashed run produces a capsule with
-`status: failure` and an `error` block, which is usually the run someone asks
+`status: failure` (`aborted` if a signal killed it) and an `error` block, which is usually the run someone asks
 about.
 
 > **Prompts and responses are in the capsule.** For a Python workload, each captured
