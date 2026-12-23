@@ -203,6 +203,11 @@ def test_time_ordered_stops_at_the_first_boundary() -> None:
     assert not significance_diff([1], newest_bad).is_regression()
 
 
-def test_unordered_still_rejects_a_non_binary_outcome() -> None:
+@pytest.mark.parametrize(
+    ("baseline", "candidate"), [([1], [1, 2]), ([1], [2, 0, 0]), ([2, 0, 0], [1])]
+)
+def test_unordered_still_rejects_a_non_binary_outcome(
+    baseline: list[int], candidate: list[int]
+) -> None:
     with pytest.raises(ValueError, match="0 or 1"):
-        significance_diff([1], [1, 2])
+        significance_diff(baseline, candidate)

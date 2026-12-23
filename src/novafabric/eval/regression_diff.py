@@ -192,6 +192,9 @@ def significance_diff(
     thing a gate should block on (``ACCEPT_H1``). Optional numeric sequences add a drift signal
     reported separately. ``fingerprint`` is an optional NF-008 extension point.
     """
+    # Before any sum: Wilson checks only the total, so [2, 0, 0] would pass as 2 of 3.
+    if any(x not in (0, 1) for x in (*baseline_outcomes, *candidate_outcomes)):
+        raise ValueError("observations must be 0 or 1")
     base = ProportionSide(
         successes=sum(baseline_outcomes),
         n=len(baseline_outcomes),
