@@ -1254,7 +1254,9 @@ Honest notes on the current implementation:
   the output capsule and the checks, not what the workload saw. The result records
   `intervention.substitution_delivered_to_workload: false` with a
   `substitution_note`, and the CLI prints a warning. Delivering tool substitutions to the
-  workload is **future design** (ADR-0306).
+  workload is **future design** (ADR-0306). The same is recorded for a model call that replay
+  still answers as recorded (a generic-wire call's recorded response bytes, a failed call's
+  recorded error), since nothing you substituted was served.
 - Check-functions are named per-step assertions; failures are reported, never
   swallowed, and a check with `fatal: true` **aborts** the replay (status `aborted`).
 - The output capsule is deliberately *minimal* (manifest + mutated event streams), so
