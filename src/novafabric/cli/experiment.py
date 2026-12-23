@@ -17,7 +17,7 @@
 Run a target command across every item of a pinned JSONL dataset (one Run
 Capsule per item), record an immutable content-addressed ``Experiment``, and
 compare two experiments through the existing ADR-0080 significance gate
-(exit 3 on a statistically significant regression). Fully local, offline,
+(exit 3 on a regression). Fully local, offline,
 zero-token.
 """
 
@@ -106,6 +106,12 @@ def _print_comparison(comparison: ExperimentComparison, as_json: bool) -> None:
         f"SPRT verdict: [{color}]{sprt.get('verdict')}[/{color}]  "
         f"llr={sprt.get('llr', 0.0):.2f}  (exit {comparison.exit_code})"
     )
+    lost = comparison.lost_item_ids()
+    if lost:
+        console.print(
+            f"[red]regression:[/red] {len(lost)} item(s) scored in the baseline have no score "
+            f"in the candidate (first: {escape(lost[0])})"
+        )
     pin = comparison.score_config
     if pin is not None:
         style = {True: "green", False: "red", None: "yellow"}[pin.comparable]
@@ -113,24 +119,6 @@ def _print_comparison(comparison: ExperimentComparison, as_json: bool) -> None:
             pin.comparable
         ]
         console.print(f"score config: [{style}]{label}[/{style}] — {pin.message}")
-
-
-def _enforce_scored(comparison: ExperimentComparison) -> None:
-    """A "no regression" that skips items the candidate lost exits 2 instead.
-
-    The SPRT sees paired items only, so a candidate that crashed on most items
-    and passed the rest would otherwise clear the gate.
-    """
-    lost = [
-        item.item_id
-        for item in comparison.per_item
-        if item.baseline is not None and item.candidate is None
-    ]
-    if comparison.exit_code == 0 and lost:
-        _fail(
-            f"{len(lost)} item(s) scored in the baseline have no score in the candidate "
-            f"(first: {escape(lost[0])}), so this is not a pass"
-        )
 
 
 def _enforce_comparable(comparison: ExperimentComparison, require: bool) -> None:
@@ -216,10 +204,13 @@ def experiment_run_cmd(
 ) -> None:
     """Run a command across every dataset item; record an immutable Experiment.
 
+    Exits 2 when no item was scored, and without ``--baseline`` also when any
+    item errored; the record is stored either way.
+
     One Run Capsule per item (existing capture path); items with an ``expected``
     value get a zero-token boolean exact-match score. With ``--baseline`` the
     run is also compared against a stored experiment and the process exits with
-    the ADR-0080 gate code (3 = significant regression).
+    the gate code (3 = significant regression, or lost baseline-scored items).
 
     Scope: one dataset x one target; fully local and offline.
 
@@ -228,7 +219,7 @@ def experiment_run_cmd(
       nova experiment run --dataset items.jsonl --target my-agent@1.2.0 -- \\
           python agent.py --question "{input}"
 
-      # CI gate against a stored baseline (exit 3 on significant regression)
+      # CI gate against a stored baseline (exit 3 on a regression)
       nova experiment run --dataset items.jsonl --target my-agent@1.3.0 \\
           --baseline 01JZ… -- python agent.py "{input}"
 
@@ -308,8 +299,16 @@ def experiment_run_cmd(
             typer.echo(f"Experiment error: item {item_id}: score not stored: {why}", err=True)
         raise typer.Exit(code=2)
 
-    if experiment.runs and all(r.status.value == "error" for r in experiment.runs):
-        _fail(f"all {len(experiment.runs)} item(s) errored, so nothing was evaluated")
+    counts = experiment.item_counts
+    assert counts is not None  # run_experiment always records them
+    if counts.scored == 0:
+        _fail(
+            f"no item was scored ({counts.errored} errored, {counts.not_evaluated} not "
+            "evaluated, for example without an expected value), so nothing was evaluated"
+        )
+    # With a baseline, the comparison judges which lost items matter.
+    if baseline_exp is None and counts.errored:
+        _fail(f"{counts.errored} of {counts.attempted} item(s) errored, so this is not a pass")
 
     if baseline_exp is not None:
         try:
@@ -318,7 +317,6 @@ def experiment_run_cmd(
             _fail(str(exc))
         _print_comparison(comparison, as_json=False)
         _enforce_comparable(comparison, require_comparable)
-        _enforce_scored(comparison)
         if comparison.exit_code != 0:
             raise typer.Exit(code=comparison.exit_code)
 
@@ -405,16 +403,16 @@ def experiment_compare_cmd(
         ),
     ] = False,
 ) -> None:
-    """Compare two experiments; exit 3 on a statistically significant regression.
+    """Compare two experiments; exit 3 on a regression.
 
     Per-item alignment by ``item_id``; the verdict is produced verbatim by the
     existing ADR-0080 significance gate. Comparing experiments over different
     pinned datasets is a hard error, and so is a metric no item carries on both
-    sides (exit 2 — no evidence is not "no regression"), an item scored in the
-    baseline but not in the candidate when no regression was found (exit 2), or
-    an item recorded as
-    scored whose score is no longer in its capsule (exit 2). Only a boolean
-    metric can exit 3; a numeric one reports mean and drift.
+    sides (exit 2 — no evidence is not "no regression"), or an item recorded as
+    scored whose score is no longer in its capsule (exit 2). An item scored in
+    the baseline but not in the candidate is a regression (exit 3). Otherwise
+    only a boolean metric can exit 3, on a statistically significant SPRT
+    verdict; a numeric one reports mean and drift.
 
     The result's ``score_config`` block reports whether both aggregates were
     computed under the same pinned score-config digest (true), different
@@ -444,6 +442,5 @@ def experiment_compare_cmd(
         out.write_text(comparison.model_dump_json(indent=2) + "\n", encoding="utf-8")
     _print_comparison(comparison, as_json)
     _enforce_comparable(comparison, require_comparable)
-    _enforce_scored(comparison)
     if comparison.exit_code != 0:
         raise typer.Exit(code=comparison.exit_code)

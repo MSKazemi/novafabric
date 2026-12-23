@@ -9,8 +9,12 @@ from pathlib import Path
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
+from novafabric.eval.experiment import load_experiment
+from novafabric.eval.experiment_compare import compare_experiments
 from novafabric.evals._metric_checks import metric_problem
 from novafabric.evals.result import EvalResult, Metric
+from novafabric.judge.framework import aggregate_judgments
+from novafabric.judge.models import JudgeResult
 
 runner = CliRunner()
 
@@ -58,7 +62,47 @@ def test_candidate_that_crashes_on_a_baseline_item_does_not_clear_the_gate(
     assert _experiment(tmp_path, _PASS, "--out", str(out)) == 0
     assert _experiment(tmp_path, _PASS, "--baseline", str(out)) == 0
     crash_one = "import sys; v = sys.argv[1]; print(v) if v == '0' else sys.exit(1)"
-    assert _experiment(tmp_path, crash_one, "--baseline", str(out)) == 2
+    assert _experiment(tmp_path, crash_one, "--baseline", str(out)) == 3
+
+
+def test_experiment_record_and_policy_input_agree_with_the_exit_code(tmp_path: Path) -> None:
+    out, cand = tmp_path / "base.json", tmp_path / "cand.json"
+    assert _experiment(tmp_path, _PASS, "--out", str(out)) == 0
+    crash_one = "import sys; v = sys.argv[1]; print(v) if v == '0' else sys.exit(1)"
+    assert _experiment(tmp_path, crash_one, "--out", str(cand)) == 2  # no --baseline
+
+    base, lost = load_experiment(str(out)), load_experiment(str(cand))
+    good = compare_experiments(base, base, metric="exact_match")
+    assert (good.exit_code, good.lost_item_ids()) == (0, [])
+    bad = compare_experiments(base, lost, metric="exact_match")
+    assert (bad.exit_code, bad.lost_item_ids()) == (3, ["i1"])
+    assert set(bad.model_dump(mode="json")) == set(good.model_dump(mode="json"))
+    assert bad.to_policy_regression_report()["regression_detected"] is True
+
+
+def test_experiment_without_expected_values_exits_2(tmp_path: Path) -> None:
+    dataset = tmp_path / "items.jsonl"
+    dataset.write_text('{"item_id":"i0","input":"0"}\n')
+    done = runner.invoke(
+        app,
+        ["experiment", "run", "--dataset", str(dataset), "--target", "a@1",
+         "--runs-dir", str(tmp_path / "runs"), "--experiments-dir", str(tmp_path / "exp"),
+         "--", sys.executable, "-c", "pass"],
+    )
+    assert done.exit_code == 2, done.output
+
+
+def test_one_judge_cannot_pass_for_judges_that_raised() -> None:
+    def judged(verdict: str, score: float | None) -> JudgeResult:
+        return JudgeResult(
+            judge_id="j", judge_type="rule", verdict=verdict, score=score,  # type: ignore[arg-type]
+            rationale="r", criteria="c", actual_output="a",
+        )
+
+    passed, raised = judged("pass", 1.0), judged("uncertain", None)
+    assert aggregate_judgments([passed, raised]).consensus_verdict == "uncertain"
+    assert aggregate_judgments([passed, raised, raised]).consensus_verdict == "uncertain"
+    assert aggregate_judgments([passed, passed, raised]).consensus_verdict == "pass"
 
 
 def test_server_and_cli_share_the_metric_check() -> None:

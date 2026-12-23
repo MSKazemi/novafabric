@@ -108,7 +108,7 @@ def test_report_matches_the_hand_written_expectation(tmp_path: Path, name: str) 
     assert report["regression_detected"] is expected["regression_detected"]
 
 
-@pytest.mark.parametrize("name", ["one_observation_failing", "missing_evidence"])
+@pytest.mark.parametrize("name", ["one_observation_failing"])
 def test_limit_insufficient_evidence_reaches_the_gate_as_no_regression(
     tmp_path: Path, name: str
 ) -> None:
