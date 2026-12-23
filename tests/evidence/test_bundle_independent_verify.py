@@ -64,7 +64,7 @@ def _sha256(data: bytes) -> str:
 
 
 def _jq(program: str, data: bytes) -> bytes:
-    # -a escapes non-ASCII as \uXXXX, which the producer does and the recipe does not say.
+    # -a escapes non-ASCII as \uXXXX, as the recipe's step 1 says.
     return _run("jq", "-acSj", program, stdin=data)
 
 
@@ -408,25 +408,77 @@ def test_stock_checks_alone_do_not_detect(
     assert result.failed and not result.failed & STOCK
 
 
+def _re_sign(files: Files, name: str, public: bytes, work: Path) -> None:
+    """Re-sign statement *name* with ``other.key``, keeping the manifest consistent."""
+    path = f"attestations/{name}.intoto.json"
+    envelope = json.loads(files[path])
+    (work / "pae").write_bytes(
+        _pae(envelope["payloadType"], base64.b64decode(envelope["payload"])))
+    _run("openssl", "pkeyutl", "-sign", "-inkey", "other.key", "-rawin", "-in", "pae",
+         "-out", "new.sig", cwd=work)
+    sig = (work / "new.sig").read_bytes()
+    envelope["signatures"][0]["sig"] = base64.b64encode(sig).decode()
+    files[path] = json.dumps(envelope).encode()
+    files[f"signatures/{name}.sig"] = sig
+    files[f"signatures/{name}.cert"] = public
+
+    manifest = json.loads(files["manifest.json"])
+    for artifact in manifest["artifacts"]:
+        data = files[artifact["path"]]
+        artifact["sha256"] = "sha256:" + hashlib.sha256(data).hexdigest()
+        artifact["size_bytes"] = len(data)
+    files["manifest.json"] = json.dumps(manifest).encode()
+    _edit_manifest(files, rehash=True)
+
+
+@pytest.mark.parametrize("name", ["run", "redaction", "lineage", "bundle"])
 def test_a_statement_re_signed_with_another_key_is_untrusted(
-    produced: tuple[Path, str], tmp_path: Path
+    name: str, produced: tuple[Path, str], tmp_path: Path
 ) -> None:
     """Every signature verifies; only comparing every certificate to the pin fails."""
     bundle, pin = produced
     files = _read(bundle)
-    public = _other_public_key(tmp_path)
-    envelope = json.loads(files["attestations/lineage.intoto.json"])
-    (tmp_path / "pae").write_bytes(
-        _pae(envelope["payloadType"], base64.b64decode(envelope["payload"])))
-    _run("openssl", "pkeyutl", "-sign", "-inkey", "other.key", "-rawin", "-in", "pae",
-         "-out", "new.sig", cwd=tmp_path)
-    sig = (tmp_path / "new.sig").read_bytes()
-    envelope["signatures"][0]["sig"] = base64.b64encode(sig).decode()
-    files["attestations/lineage.intoto.json"] = json.dumps(envelope).encode()
-    files["signatures/lineage.sig"] = sig
-    files["signatures/lineage.cert"] = public
+    _re_sign(files, name, _other_public_key(tmp_path), tmp_path)
 
     result = verify(_write(tmp_path / "bad.zip", files), tmp_path, pin)
     assert result.trust == "UNTRUSTED"
     assert not result.failed & {"signatures", "dsse-library"}
     assert "one-signer" in result.failed
+
+
+def test_a_consistent_forgery_that_keeps_the_run_signature_is_not_pinned(
+    produced: tuple[Path, str], tmp_path: Path
+) -> None:
+    """Pinning only ``run.cert`` accepts this: the run statement is untouched, and the
+    attacker's members statement vouches for the altered lineage re-signature."""
+    from novafabric.evidence.bundle import (
+        MEMBERS_STATEMENT_FILES,
+        sign_members_statement,
+    )
+    from novafabric.evidence.signing import LocalSigner
+
+    bundle, pin = produced
+    files = _read(bundle)
+    _re_sign(files, "lineage", _other_public_key(tmp_path), tmp_path)
+    manifest = json.loads(files.pop("manifest.json"))
+    for member in MEMBERS_STATEMENT_FILES:
+        del files[member]
+    files.update(sign_members_statement(
+        manifest,
+        {n: "sha256:" + hashlib.sha256(b).hexdigest() for n, b in files.items()},
+        LocalSigner(tmp_path / "other.key"),
+    ))
+    files["manifest.json"] = json.dumps(manifest).encode()
+
+    result = verify(_write(tmp_path / "bad.zip", files), tmp_path, pin)
+    assert result == Result({"one-signer"}, "INVALID", "UNTRUSTED")
+
+
+def test_the_recipe_canonical_json_escapes_non_ascii() -> None:
+    from novafabric.evidence.bundle import _canonical_manifest_hash
+
+    value = {"note": "caf\u00e9 \U0001f600 \x7f"}
+    escaped = _jq(".", json.dumps(value, ensure_ascii=False).encode())
+    assert _canonical_manifest_hash(value) == "sha256:" + _sha256(escaped)
+    raw = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    assert _canonical_manifest_hash(value) != "sha256:" + _sha256(raw.encode())

@@ -69,11 +69,17 @@ VERIFIER_INSTRUCTIONS = (
     "Verification recipe (no NovaFabric required):\n"
     "  1. Recompute manifest_hash: drop the field, canonicalize the rest as\n"
     "     sorted-key JSON with no whitespace, sha256 it, prefix with 'sha256:'.\n"
+    "     Canonical JSON here and in step 6 is ASCII: a character outside ASCII,\n"
+    "     and DEL, is written as \\uXXXX with lower-case hex (a surrogate pair above\n"
+    "     U+FFFF), as Python's json.dumps does by default and `jq -a` does.\n"
     "  2. For each artifact in `artifacts[]`, recompute sha256 of the file at\n"
     "     `path` inside the bundle and compare to `sha256`.\n"
     "  3. For each DSSE envelope in `attestations[]`, decode its payload, build\n"
     "     PAE = 'DSSEv1 LEN(type) SP type SP LEN(payload) SP payload', verify\n"
     "     using the public key in the matching `signatures[*].certificate_path`.\n"
+    "     Those keys come from the bundle. To check who signed, compare EVERY one\n"
+    "     with a key you obtained outside the bundle: one matching certificate says\n"
+    "     nothing about the other envelopes, which can be re-signed with any key.\n"
     "  4. Check each statement's subject digest. It must equal its attestation's\n"
     "     `subject_hashes`, and the digest of what its predicateType covers:\n"
     "     - runcapsule/v0: `subject.capsule_hash`, which step 5 recomputes;\n"
@@ -104,7 +110,7 @@ VERIFIER_INSTRUCTIONS = (
     "     signatures[]. If the run statement's predicate names this statement in\n"
     "     `members_statement`, it must be present. Bundles exported before this\n"
     "     statement existed carry neither: only steps 3-5 cover their files.\n"
-    "A successful check shows the files match what that key signed, not who holds it.\n"
+    "A successful check shows the files match what those keys signed, not who holds them.\n"
 )
 
 

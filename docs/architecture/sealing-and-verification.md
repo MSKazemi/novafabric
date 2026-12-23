@@ -442,9 +442,12 @@ against the ZIP.
 
 The recipe needs only a SHA-256 tool and an Ed25519 verifier:
 
-1. Recompute the manifest hash.
+1. Recompute the manifest hash. The canonical JSON is ASCII: non-ASCII text and DEL are
+   written as `\uXXXX` escapes (`jq -a` does this).
 2. Recompute each artifact's SHA-256.
-3. Verify each DSSE envelope over its pre-authentication encoding.
+3. Verify each DSSE envelope over its pre-authentication encoding. To check who signed,
+   compare **every** envelope's certificate with a key obtained outside the bundle: one
+   matching certificate says nothing about the others. `nova verify --public-key` does this.
 4. Check each statement's subject against what its predicate type covers: the run
    statement's subject is `subject.capsule_hash`, recomputed as the root of the files
    under `run-capsule/`; the lineage statement's is the SHA-256 of

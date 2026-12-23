@@ -80,9 +80,10 @@ What the result does and does not show:
   recipe checks reject them.
 - **Check every certificate against your pin, not one.** An envelope re-signed with another key
   verifies against the certificate beside it.
-- **The recipe in the bundle's README does not say how to escape non-ASCII text.** The producer
-  writes `\uXXXX`, so use `jq -a`; a canonicalizer that emits raw UTF-8 computes a different
-  `manifest_hash`.
+- **Releases up to v0.121.0 leave two rules out of the bundle's README recipe:** the producer
+  writes non-ASCII text as `\uXXXX` (use `jq -a`; raw UTF-8 gives a different
+  `manifest_hash`), and every certificate, not one, must match your pin. The recipe now says both;
+  a bundle already exported keeps its old text.
 - **Not checked:** capsule `.seal/` signatures and transparency-log proofs, RFC 3161
   timestamps, capsule-set bundles, energy receipts, bundles from earlier releases, unknown
   schema versions, archive-layout tricks that `nova verify` refuses (only duplicate names and
