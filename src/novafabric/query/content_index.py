@@ -622,13 +622,16 @@ def _delete_run_rows(conn: sqlite3.Connection, run_id: str) -> None:
 
 
 def index_docs(conn: sqlite3.Connection, run_id: str, docs: list[Doc], *,
-               skipped: int = 0) -> IndexResult:
+               skipped: int = 0, capsule_dir: Path | None = None) -> IndexResult:
     """Replace ``run_id``'s rows with ``docs`` in one transaction.
 
     Enforces the corpus-subset invariant: any doc whose ``stream`` is not a
     secret-scanner ``target_kind`` raises :class:`StreamNotAllowedError`
     before any write happens. The ``capsule_index_state`` row is written
     last, so an interrupted index leaves an absent state row ⇒ "reindex me".
+
+    With *capsule_dir*, nothing is written if that directory has gone by the
+    time the write lock is held: its rows are only removed.
     """
     for doc in docs:
         if doc.stream not in _ALLOWED_STREAMS:
@@ -640,6 +643,10 @@ def index_docs(conn: sqlite3.Connection, run_id: str, docs: list[Doc], *,
     ensure_content_index(conn)
     with conn:
         _delete_run_rows(conn, run_id)
+        # A delete moves the capsule away before it removes the rows, so docs
+        # extracted before it must not be written back. Checked under the write lock.
+        if capsule_dir is not None and not capsule_dir.is_dir():
+            return IndexResult(run_id=run_id, doc_count=0, skipped=0)
         for doc in docs:
             cur = conn.execute(
                 "INSERT INTO capsule_docs(run_id, stream, ref, line_no, text)"
@@ -670,7 +677,7 @@ def index_capsule(
 ) -> IndexResult:
     """Extract + (re)index one capsule. Idempotent delete-then-insert."""
     docs, skipped = extract_docs(capsule_dir, run_id)
-    return index_docs(conn, run_id, docs, skipped=skipped)
+    return index_docs(conn, run_id, docs, skipped=skipped, capsule_dir=capsule_dir)
 
 
 def delete_run(conn: sqlite3.Connection, run_id: str) -> None:

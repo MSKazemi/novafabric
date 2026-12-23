@@ -12,11 +12,14 @@ run was reviewed gets a stable answer, not "chance").
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
 
+from novafabric.eval import annotation_store
 from novafabric.eval.annotation_queue import AnnotationError, SubjectSelector
 from novafabric.eval.annotation_store import (
     create_queue,
@@ -173,3 +176,32 @@ def test_missing_capsule_root_is_not_an_error(db: Path, tmp_path: Path) -> None:
     _queue(db)
     summary = populate_queue("q1", tmp_path / "nope", db_path=db)
     assert summary["scanned"] == 0 and summary["added"] == 0
+
+
+def test_concurrent_populates_enqueue_each_subject_once(
+    db: Path, store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _queue(db)
+    barrier = threading.Barrier(2)
+    read = annotation_store.list_items
+
+    def read_together(*args: Any, **kwargs: Any) -> Any:
+        items = read(*args, **kwargs)
+        barrier.wait(timeout=30)  # both see the queue as it was before either wrote
+        return items
+
+    monkeypatch.setattr(annotation_store, "list_items", read_together)
+    added: list[int] = []
+    workers = [
+        threading.Thread(
+            target=lambda: added.append(populate_queue("q1", store, db_path=db)["added"])
+        )
+        for _ in range(2)
+    ]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(timeout=60)
+
+    assert sum(added) == 3
+    assert len(read("q1", db_path=db)) == 3

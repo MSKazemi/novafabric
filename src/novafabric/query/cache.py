@@ -435,6 +435,11 @@ def _write_back(
         return
     try:
         try:
+            # A purge moves the capsule away before it forgets the row, so a
+            # scan that began earlier must not write it back. Under the write lock.
+            gone = [key for key in refreshed if not Path(key).is_dir()]
+            refreshed = {key: v for key, v in refreshed.items() if key not in gone}
+            stale.update(gone)
             if rebuild:
                 keep = set(live_keys)
                 stored = [
