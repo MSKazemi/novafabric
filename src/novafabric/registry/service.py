@@ -788,17 +788,25 @@ def promote_asset(
 
         forced = int(force and row["asset_type"] == AssetType.agent.value)
         promoted_at = _now()
-        conn.execute(
+        # The gates judged the row read above; write only if it is still that row
+        # in that status, or a concurrent change would be silently overwritten.
+        cur = conn.execute(
             """
             UPDATE assets
             SET status = ?,
                 promoted_at = ?,
                 promoted_by = ?,
                 forced_promotion = ?
-            WHERE name = ? AND version = ?
+            WHERE id = ? AND status = ?
             """,
-            (to_status.value, promoted_at, actor, forced, name, version),
+            (to_status.value, promoted_at, actor, forced, row["id"], row["status"]),
         )
+        if cur.rowcount != 1:
+            conn.rollback()
+            raise InvalidLifecycleTransitionError(
+                f"'{name}@{version}' changed while it was being promoted to "
+                f"{to_status.value}; nothing was written. Check its status and retry."
+            )
         record_status_change(
             conn,
             asset_name=name,
@@ -1419,39 +1427,47 @@ def rollback_asset(
 
         conn.execute("BEGIN EXCLUSIVE")
         try:
-            conn.execute(
+            # Both rows were read before the transaction. If either has changed,
+            # archiving one without restoring the other would leave no production
+            # version, so both writes must land or neither.
+            archived = conn.execute(
                 """
                 UPDATE assets
                 SET status = ?,
                     promoted_at = ?,
                     promoted_by = ?
-                WHERE name = ? AND version = ?
+                WHERE id = ? AND status = ?
                 """,
                 (
                     AssetStatus.archived.value,
                     rolled_back_at,
                     actor,
-                    name,
-                    current_version,
+                    prod_row["id"],
+                    prod_row["status"],
                 ),
             )
-            conn.execute(
+            restored = conn.execute(
                 """
                 UPDATE assets
                 SET status = ?,
                     promoted_at = ?,
                     promoted_by = ?,
                     forced_promotion = 0
-                WHERE name = ? AND version = ?
+                WHERE id = ? AND status = ?
                 """,
                 (
                     AssetStatus.production.value,
                     rolled_back_at,
                     actor,
-                    name,
-                    target_version,
+                    target_row["id"],
+                    target_row["status"],
                 ),
             )
+            if archived.rowcount != 1 or restored.rowcount != 1:
+                raise RollbackError(
+                    f"'{name}@{current_version}' or '{name}@{target_version}' changed "
+                    "during the rollback; nothing was written. Check their status and retry."
+                )
             record_status_change(
                 conn,
                 asset_name=name,
