@@ -28,7 +28,15 @@ def create_app(
     This keeps `nova --help` working even when the [serve] extra is not
     installed. The actual implementation lives in `app.py`.
     """
-    from novafabric.serve.app import create_app as _create_app
+    try:
+        from novafabric.serve.app import create_app as _create_app
+    except ModuleNotFoundError as exc:
+        if (exc.name or "").split(".")[0] not in {"fastapi", "starlette", "duckdb", "pyarrow"}:
+            raise
+        raise ImportError(
+            f"create_app needs the serve extra ({exc.name!r} is not installed): "
+            "pip install 'novafabric[serve]'"
+        ) from exc
 
     return _create_app(
         token=token,

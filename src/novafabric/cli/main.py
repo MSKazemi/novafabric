@@ -14,6 +14,7 @@ from novafabric.buildinfo import detect_build
 from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.capsule.cli import capsule_phase3_app
 from novafabric.cli._community import VERSION_INVITE, hint_enabled
+from novafabric.cli._missing_extra import missing_extra_message
 from novafabric.cli._sealed_output import guard_output_options
 from novafabric.cli.a2a_card import app as a2a_card_app
 from novafabric.cli.a2a_objects import app as a2a_objects_app
@@ -233,6 +234,8 @@ class _NovaGroup(TyperGroup):
             collect_export_notes,
         )
 
+        # Read now: dispatch clears these before the sub-command runs.
+        command = next(iter([*ctx._protected_args, *ctx.args]), None)
         with collect_export_notes() as notes:
             try:
                 return super().invoke(ctx)
@@ -247,6 +250,13 @@ class _NovaGroup(TyperGroup):
                 # An export that carries files or signs refuses a broken seal.
                 typer.echo(f"error: {exc}", err=True)
                 raise typer.Exit(code=2) from exc
+            except ImportError as exc:
+                # A command that needs an extra this install does not have.
+                message = missing_extra_message(exc, command)
+                if message is None:
+                    raise
+                typer.echo(message, err=True)
+                raise typer.Exit(code=1) from exc
             finally:
                 # stderr: stdout may carry the exported document.
                 for note in notes:
