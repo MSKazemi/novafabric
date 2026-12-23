@@ -160,10 +160,11 @@ def test_export_keeps_the_parent_links_that_name_a_recorded_span(tmp_path: Path)
     assert [s["parentSpanId"] for s in structure].count(root["spanId"]) == 2  # 2 and 3
     by_id = {s["spanId"]: s for s in [root, *children]}
     assert {s["parentSpanId"] for s in children} <= set(by_id)
-    # Calls 4, 7 and 9 sit under their agent span; 5 and 6 name a model call and
-    # 10 a span that was never recorded, so those hang under the root.
+    # Model calls are emitted first (4, 7, 9, 10), then tool calls (5, 6). 4, 7 and 9
+    # sit under their agent span; 10 names a span that was never recorded and 5 and 6
+    # a model call, so those hang under the root.
     under_root = [c["parentSpanId"] == root["spanId"] for c in calls]
-    assert under_root == [False, False, True, False, True, True]
+    assert under_root == [False, False, False, True, True, True]
     assert calls[0]["parentSpanId"] != calls[1]["parentSpanId"]  # the two parallel workers
     nested = by_id[calls[2]["parentSpanId"]]
     assert by_id[nested["parentSpanId"]]["name"] == "worker"

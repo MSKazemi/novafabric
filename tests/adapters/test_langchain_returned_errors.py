@@ -7,7 +7,7 @@ import pytest
 
 from novafabric.adapters._langchain_tool_message import reports_error
 from novafabric.capture import _tool_codec as codec
-from novafabric.replay._contract import TOOL_SURFACE_LANGCHAIN, is_unserved_failure
+from novafabric.replay._contract import is_unserved_failure
 
 pytest.importorskip("langchain_core")
 
@@ -29,15 +29,16 @@ def test_reports_error_reads_messages_and_commands(status: str, expected: bool) 
     assert reports_error({"status": "error"}) is False
 
 
-def _record(surface: str, returned: bool) -> dict[str, Any]:
-    ext: dict[str, Any] = {codec.TOOL_SURFACE_EXT: surface}
+def _record(marker: str, returned: bool) -> dict[str, Any]:
+    ext: dict[str, Any] = {codec.TOOL_SURFACE_EXT: marker}
     if returned:
         ext[codec.RETURNED_ERROR_EXT] = True
-    return {"status": "error", "extensions": ext}
+    return {"tool_name": "t", "transport": "python", "status": "error", "extensions": ext}
 
 
 def test_only_a_returned_langchain_error_is_servable() -> None:
-    assert is_unserved_failure(_record(TOOL_SURFACE_LANGCHAIN, True)) is False
-    assert is_unserved_failure(_record(TOOL_SURFACE_LANGCHAIN, False)) is True
-    assert is_unserved_failure(_record("smolagents.tool", True)) is True
+    langchain = codec.TOOL_SURFACE_LANGCHAIN_TOOL
+    assert is_unserved_failure(_record(langchain, True)) is False
+    assert is_unserved_failure(_record(langchain, False)) is True
+    assert is_unserved_failure(_record(codec.TOOL_SURFACE_PYTHON_FUNCTION, True)) is True
     assert is_unserved_failure({"status": "success"}) is False
