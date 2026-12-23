@@ -48,7 +48,7 @@ log = logging.getLogger(__name__)
 
 # Each evidence type maps to a callable that takes the capsule dir and returns
 # True if evidence of that type is present.
-_EvidenceChecker = Callable[[Path, "int | None"], bool]
+_EvidenceChecker = Callable[..., bool]
 
 
 class AuditRecordTooLargeError(Exception):
@@ -87,15 +87,15 @@ def _records(
                 yield record
 
 
-def _has_record(capsule_dir: Path, name: str, max_record_bytes: int | None) -> bool:
+def _has_record(capsule_dir: Path, name: str, max_record_bytes: int | None = None) -> bool:
     return next(_records(capsule_dir, name, max_record_bytes), None) is not None
 
 
-def _check_model_calls(capsule_dir: Path, max_record_bytes: int | None) -> bool:
+def _check_model_calls(capsule_dir: Path, max_record_bytes: int | None = None) -> bool:
     return _has_record(capsule_dir, "model-calls.jsonl", max_record_bytes)
 
 
-def _check_tool_permissions(capsule_dir: Path, max_record_bytes: int | None) -> bool:
+def _check_tool_permissions(capsule_dir: Path, max_record_bytes: int | None = None) -> bool:
     return _has_record(capsule_dir, "tool-permission-events.jsonl", max_record_bytes)
 
 
@@ -123,7 +123,7 @@ def _check_pii_scan(capsule_dir: Path, max_record_bytes: int | None = None) -> b
     return True
 
 
-def _check_policy_events(capsule_dir: Path, max_record_bytes: int | None) -> bool:
+def _check_policy_events(capsule_dir: Path, max_record_bytes: int | None = None) -> bool:
     """Policy events: a deny decision or a policy record in tool-permission-events.jsonl."""
     return any(
         record.get("decision") in ("deny", "denied", "block", "blocked")
@@ -132,7 +132,7 @@ def _check_policy_events(capsule_dir: Path, max_record_bytes: int | None) -> boo
     )
 
 
-def _check_seal_signature(capsule_dir: Path, max_record_bytes: int | None) -> bool:
+def _check_seal_signature(capsule_dir: Path, max_record_bytes: int | None = None) -> bool:
     """A NovaSeal seal that verifies — never the existence of a file (review cli-a-03)."""
     from novafabric.trust.novaseal.capsule_verify import capsule_seal_verifies  # noqa: PLC0415
 
@@ -252,12 +252,12 @@ def sealing_configured() -> bool:
         return True
 
 
-def _check_tool_calls(capsule_dir: Path, max_record_bytes: int | None) -> bool:
+def _check_tool_calls(capsule_dir: Path, max_record_bytes: int | None = None) -> bool:
     """At least one recorded tool call (capture creates the file empty for every run)."""
     return _has_record(capsule_dir, "tool-calls.jsonl", max_record_bytes)
 
 
-def _check_lineage(capsule_dir: Path, max_record_bytes: int | None) -> bool:
+def _check_lineage(capsule_dir: Path, max_record_bytes: int | None = None) -> bool:
     return _has_record(capsule_dir, "lineage.jsonl", max_record_bytes)
 
 

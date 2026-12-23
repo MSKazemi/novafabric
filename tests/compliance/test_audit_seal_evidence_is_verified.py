@@ -154,7 +154,7 @@ def test_audit_map_exits_1_when_a_required_control_has_no_evidence(
     data = tmp_path / "data"
     (data / "capsules").mkdir(parents=True)
     if not missing:
-        monkeypatch.setattr(engine_mod, "_has_evidence", lambda _cd, _t: True)
+        monkeypatch.setattr(engine_mod, "_has_evidence", lambda *_: True)
         _capsule(data / "capsules", "c1")
     res = runner.invoke(audit_app, ["map", "--data-dir", str(data), "--profile", "iso42001"])
     assert res.exit_code == (1 if missing else 0), res.output

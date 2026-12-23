@@ -210,7 +210,7 @@ def test_the_finding_is_serialised_additively(tmp_path: Path) -> None:
 
 def _all_controls_covered(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every control satisfied, so the only thing left to fail an audit is the seal."""
-    monkeypatch.setattr(engine_mod, "_has_evidence", lambda _cd, _t: True)
+    monkeypatch.setattr(engine_mod, "_has_evidence", lambda *_: True)
 
 
 @pytest.mark.parametrize("kind", INVALID_KINDS)
