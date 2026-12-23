@@ -216,7 +216,7 @@ SEAL_CHECKS: Final[dict[str, str]] = {
     "missing": "the seal records the file, and it is gone or unusable",
     "not_covered": "the file was added after sealing",
     "seal_invalid": "there is a .seal without a signed manifest",
-    "seal_removed": "the seal was removed and no record explains it (tampering)",
+    "seal_removed": "no seal, and no record explains its absence (tampering or damage)",
 }
 SHOWN_SEAL_CHECKS: Final[frozenset[str]] = frozenset({"unsealed", "match", "no_digests"})
 #: Manifest fields that link this run to others, returned by ``get_capsule_lineage``.

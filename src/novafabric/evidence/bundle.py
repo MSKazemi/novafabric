@@ -918,7 +918,9 @@ class EvidenceBundleBuilder:
             raise CapsuleSealRequiredError(capsule_dir or self._capsule_dir) from exc
         except CapsuleSealInvalidError as exc:
             # Name the capsule the caller asked for, not the staging directory.
-            raise CapsuleSealInvalidError(capsule_dir or self._capsule_dir, exc.reason) from exc
+            raise CapsuleSealInvalidError(
+                capsule_dir or self._capsule_dir, exc.reason, exc.detail
+            ) from exc
         if source in self._sealed and not sealed:
             # The seal was removed after validation: not the same as never sealed.
             raise CapsuleSealInvalidError(capsule_dir or self._capsule_dir)

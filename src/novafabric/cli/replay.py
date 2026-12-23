@@ -9,6 +9,7 @@ import typer
 from rich.console import Console
 from rich.markup import escape
 
+from novafabric._capsule_manifest import CapsuleManifestError
 from novafabric._paths import default_replays_dir
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
 from novafabric.replay._engine import ReplayEngine
@@ -479,6 +480,9 @@ def replay_cmd(
     except ReplayEnvironmentMismatchError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=EXIT_ENVIRONMENT_MISMATCH) from exc
+    except CapsuleManifestError as exc:
+        typer.echo(f"cannot replay: {exc}. Repair or re-capture the capsule (exit 2).", err=True)
+        raise typer.Exit(code=2) from exc
     except InterventionError as exc:
         console.print(f"[red]✗ Intervention error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc

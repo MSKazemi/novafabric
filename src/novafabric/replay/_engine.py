@@ -18,6 +18,7 @@ import yaml
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_required_capsule_member
+from novafabric._capsule_manifest import CapsuleManifestError
 from novafabric._paths import default_replays_dir
 from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
 from novafabric.capsule._manifest_write import sealed_capsule_containing
@@ -287,7 +288,21 @@ def _load_capsule(capsule_dir: Path) -> dict[str, Any]:
     text = read_required_capsule_member(capsule_dir / "capsule.yaml", operation="nova replay")
     if text is None:
         raise ValueError(f"capsule.yaml not found in {capsule_dir}")
-    return _bounded_yaml.safe_load(text) or {}
+    try:
+        manifest = _bounded_yaml.safe_load(text)
+    except _bounded_yaml.YamlLimitError:
+        raise
+    except (yaml.YAMLError, ValueError, RecursionError) as exc:
+        mark = getattr(exc, "problem_mark", None)
+        where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
+        raise CapsuleManifestError(
+            f"{capsule_dir / 'capsule.yaml'}: not valid YAML{where}", rel="capsule.yaml"
+        ) from exc
+    if not isinstance(manifest, dict):
+        raise CapsuleManifestError(
+            f"{capsule_dir / 'capsule.yaml'}: not a mapping", rel="capsule.yaml"
+        )
+    return manifest
 
 
 def _load_replay_policy(capsule_dir: Path) -> dict[str, Any]:
@@ -368,6 +383,7 @@ class ReplayEngine:
         Raises:
             UnknownReplayModeError: ``flags.mode`` is not a replay mode.
             ValueError: the capsule has no ``capsule.yaml``.
+            CapsuleManifestError: ``capsule.yaml`` is not a YAML mapping.
             ReplayEnvironmentMismatchError: ``flags.required_environment`` is set
                 and the capsule recorded another deployment environment, or none.
             PolicyDeniedError: a write-permitting flag is set and the

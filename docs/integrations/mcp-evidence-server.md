@@ -123,7 +123,7 @@ No tool presents evidence as better than it is:
   | `missing` | the seal records the file, and it is gone or unusable | none |
   | `not_covered` | the file was added after sealing | none |
   | `seal_invalid` | there is a `.seal` without a signed manifest (run links are withheld too) | none |
-  | `seal_removed` | the seal was removed and no record explains it (run links are withheld too) | none |
+  | `seal_removed` | no seal, and no record explains its absence: tampering or damage (run links are withheld too) | none |
 
   `match` covers this one file and a self-asserted signer. The rest of the capsule is checked
   by `verify_capsule` only.
