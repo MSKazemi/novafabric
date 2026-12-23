@@ -11995,6 +11995,21 @@ purged, and its audit record keeps `seal_root_digest`: the `sha256:` digest of t
 payload of `.seal/manifest.dsse`. A sealed capsule whose envelope cannot be read is
 `skipped` (`seal_root_digest_unavailable`), never deleted without that digest.
 
+**A `purge` is refused like the other delete paths** (experimental). Bindings come from
+`--registry`, but a capsule belongs to no registry, so a purge is also skipped for **any**
+registry's WORM lock (`worm_hold`), `deletion_mode: prohibited` (`deletion_prohibited`),
+unexpired `retention_days` (`retention_window`) or unreadable policy or `worm.db`
+(`retention_policy_unavailable: …`, `worm_state_unavailable: …`). `plan`, `--dry-run` and
+`status` show the same refusals, and they do not use up `--limit`.
+
+It then deletes as they do: the capsule is moved to `<capsule-dir>/../.deleting/`, its index
+rows are dropped, then its bytes. A failure to drop the rows puts the capsule back. If the
+bytes cannot be removed, the record is `error` and names where they are. A purge killed
+midway leaves the capsule in `.deleting/`, where the sweep no longer lists it: `apply` warns
+with the path, and `nova capsule delete <id> --registry <name>` finishes it (capsules with a
+`capsule.yaml`). Because of the move, `.deleting/` must be on the same filesystem as the
+capsule directory.
+
 ```bash
 nova retention apply --registry my-registry --dry-run          # preview
 nova retention apply --registry my-registry --yes              # cron/CI

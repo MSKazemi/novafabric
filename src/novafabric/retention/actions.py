@@ -20,23 +20,22 @@ destroys data without leaving a record that it did so and why.
 
 The executor owns **no** deletion mechanism: ``crypto-shred`` dispatches to
 the existing ADR-0069 :class:`~novafabric.pii.dek.DEKStore` (never
-reimplemented), ``purge`` removes the local capsule directory subject to the
-ADR-0031 gates enforced by the planner, and ``expire-metadata`` writes a
-marker file, leaving the capsule object untouched.
+reimplemented), ``purge`` goes through the governed delete core
+(:mod:`novafabric.server.capsule_delete`): the planner's gates, then the
+every-registry checks of the other delete paths, then the tombstoned delete. And
+``expire-metadata`` writes a marker file, leaving the capsule object untouched.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-import shutil
 from collections.abc import Callable, Iterable
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from novafabric._safe_path import safe_child
 from novafabric.audit import AuditEventType, AuditLog
-from novafabric.eval.score_store import keys_removed_with, remove_stored_scores
 from novafabric.pii.dek import (
     DEKStore,
     ErasureDeferredReceipt,
@@ -57,7 +56,9 @@ from novafabric.retention.sweep import (
     SEALED_SKIPPED,
     is_sealed,
     read_seal_root_digest,
+    within_retention,
 )
+from novafabric.server import capsule_delete
 
 log = logging.getLogger(__name__)
 
@@ -136,6 +137,7 @@ class SweepExecutor:
         self._shred_due: set[str] = set()
         self._shredded_this_pass: dict[str, str] = {}
         self._purged = False
+        self._refused = 0
         #: Databases the last pass could not scrub after a purge (see ``derived.scrub``).
         self.scrub_failures: list[str] = []
 
@@ -192,6 +194,7 @@ class SweepExecutor:
         }
         records: list[RetentionActionRecord] = []
         applied_count = 0
+        self._refused = 0
         self._purged = False
         self.scrub_failures = []
         for decision in plan:
@@ -199,7 +202,10 @@ class SweepExecutor:
                 if limit is not None and applied_count >= limit:
                     continue  # carried to the next pass (D2)
                 applied_count += 1
+            refused_before = self._refused
             record = self._dispatch(decision, dry_run=dry_run)
+            # A standing refusal must not use up --limit on every pass.
+            applied_count -= self._refused - refused_before
             records.append(record)
             if not dry_run and self._audit_log is not None:
                 self._audit_log.append(
@@ -274,6 +280,9 @@ class SweepExecutor:
                 decision, SweepOutcome.SKIPPED, reason=decision.item.identity_error
             )
         if dry_run:
+            refused = self._delete_refusal(decision)
+            if refused is not None:
+                return self._record(decision, SweepOutcome.SKIPPED, reason=refused)
             # Preview the inventory refusals apply would make (same check, same reason).
             refusal = (
                 self._shred_refusal(decision.item)
@@ -298,6 +307,9 @@ class SweepExecutor:
             )
         if held:
             return self._record(decision, SweepOutcome.SKIPPED, reason=held)
+        refused = self._delete_refusal(decision)
+        if refused is not None:
+            return self._record(decision, SweepOutcome.SKIPPED, reason=refused)
 
         try:
             if decision.action is RetentionAction.EXPIRE_METADATA:
@@ -315,6 +327,43 @@ class SweepExecutor:
             return self._record(
                 decision, SweepOutcome.ERROR, reason=f"backend_error: {exc}"
             )
+
+    def _delete_refusal(self, decision: PlannedDecision) -> str | None:
+        """Why the other delete paths would refuse this purge, or ``None``.
+
+        The planner reads only its own registry's policies and WORM databases, but a
+        capsule belongs to no registry. This adds the checks of
+        ``DELETE /v0/capsules``: WORM locks, ``deletion_mode`` and
+        ``retention_days`` of every registry. It only ever refuses more.
+        """
+        path = decision.item.path
+        if decision.action is not RetentionAction.PURGE or path is None or not path.is_dir():
+            return None
+        try:
+            # Seals are left to the planner and _apply_purge, which make the same check
+            # and keep the digest; here only this run's --include-sealed opts in.
+            capsule_delete.check_deletable(
+                path.parent, path.name, allow_sealed=True, retention_window=False
+            )
+            policies = capsule_delete.registry_policies(path.parent)
+            # The window runs from the younger of the two ages: the on-disk manifest
+            # the sweep read and the one the seal binds.
+            created = decision.item.created_at
+            age = capsule_delete.computed_age_days(path) if policies else None
+            now = datetime.now(tz=timezone.utc)
+            if age is not None:
+                created = max(created, now - timedelta(days=age))
+            if any(within_retention(created, p.retention_days, now) for _, p in policies):
+                reason = "retention_window"
+            else:
+                return None
+        except capsule_delete.DeleteBlockedError as exc:
+            plain = exc.code in ("worm_hold", "deletion_prohibited")
+            reason = exc.code if plain else f"{exc.code}: {exc}"
+        except Exception as exc:  # noqa: BLE001 — fail closed, never destroy on doubt
+            reason = f"delete_check_failed: {exc}"
+        self._refused += 1
+        return reason
 
     # ------------------------------------------------------------------
     # Actions (each dispatches to an existing mechanism)
@@ -361,13 +410,26 @@ class SweepExecutor:
                 return self._record(
                     decision, SweepOutcome.SKIPPED, reason="seal_root_digest_unavailable"
                 )
-        score_keys = keys_removed_with(path)
-        # Before the bytes: a failure here keeps the capsule for the next sweep
-        # instead of leaving its text in the search index.
-        drop_derived_rows(decision.item.item_id, path)
         self._purged = True
-        shutil.rmtree(path)
-        remove_stored_scores(score_keys)
+        # The other delete paths' core: moved aside first, and a failure to drop the
+        # rows puts the capsule back for the next sweep.
+        outcome = capsule_delete.execute_delete(
+            path.parent,
+            path.name,
+            None,
+            actor=self._principal,
+            drop_rows=lambda: drop_derived_rows(decision.item.item_id, path),
+        )
+        if outcome.residue is not None:
+            # Never "applied" while the bytes are still on disk.
+            return self._record(
+                decision,
+                SweepOutcome.ERROR,
+                reason=f"backend_error: capsule removed from the store but bytes remain "
+                f"at {outcome.residue}",
+                seal_root_digest=seal_digest,
+                not_erased=not_erased(),
+            )
         return self._record(
             decision,
             SweepOutcome.APPLIED,
