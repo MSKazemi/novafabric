@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from abc import ABC, abstractmethod
 from collections import deque
 from typing import Any
@@ -98,6 +99,21 @@ def _description(tool: dict[str, Any]) -> str:
     return str(tool.get("description") or "")
 
 
+def _readings(text: str) -> list[str]:
+    """*text* as the rules match it, with look-alike formatting folded away.
+
+    Fullwidth and other compatibility characters become their plain form (NFKC).
+    Invisible format characters (zero-width space, soft hyphen) are read both
+    as nothing and as a space, because either can stand inside a phrase.
+    """
+    folded = unicodedata.normalize("NFKC", text)
+    dropped = "".join(c for c in folded if unicodedata.category(c) != "Cf")
+    if dropped == folded:
+        return [folded]
+    spaced = "".join(" " if unicodedata.category(c) == "Cf" else c for c in folded)
+    return [dropped, spaced]
+
+
 class BaseRiskRule(ABC):
     @abstractmethod
     def check(self, tool: dict[str, Any]) -> list[RiskFinding]:
@@ -109,6 +125,7 @@ class LLM01PromptInjectionRule(BaseRiskRule):
         findings: list[RiskFinding] = []
         texts = [f"{tool.get('name') or ''} {_description(tool)}"]
         texts.extend(schema_texts(tool.get("inputSchema"))[0])
+        texts = [reading for text in texts for reading in _readings(text)]
         for pattern in _PROMPT_INJECTION_PATTERNS:
             matches = (re.search(pattern, t.lower(), re.IGNORECASE) for t in texts)
             m = next((found for found in matches if found), None)
@@ -166,7 +183,7 @@ class LLM05OutputHandlingRule(BaseRiskRule):
                     tool_name=tool_name(tool),
                 )
             )
-        desc = _description(tool).lower()
+        desc = " | ".join(_readings(_description(tool))).lower()
         # Spelled-out endings of "execute", so that "executive" does not match.
         exec_pattern = (
             r"\b(execut(?:e[ds]?|ing|ions?|able)|run\s+command|shell|subprocess|eval)\b"
@@ -189,7 +206,7 @@ class LLM05OutputHandlingRule(BaseRiskRule):
 class LLM06ExcessiveAgencyRule(BaseRiskRule):
     def check(self, tool: dict[str, Any]) -> list[RiskFinding]:
         findings: list[RiskFinding] = []
-        text = _description(tool).lower()
+        text = " | ".join(_readings(_description(tool))).lower()
         matches: list[str] = []
         for kw in _EXCESSIVE_AGENCY_KEYWORDS:
             if re.search(kw, text, re.IGNORECASE):

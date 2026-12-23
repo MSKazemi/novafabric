@@ -143,12 +143,20 @@ def canonical_card_bytes(card: DatasetProvenanceCard) -> bytes:
 
 
 @sealed_export()
-def transforms_from_capsule(capsule_dir: str | Path) -> list[Transform]:
+def transforms_from_capsule(
+    capsule_dir: str | Path, *, require_every_line: bool = False
+) -> list[Transform]:
     """Derive a transform history from a capsule's ``lineage.jsonl`` derivation edges.
 
     Each derivation edge becomes a :class:`Transform` whose ``signedOpDigest`` is the
     content hash of the (canonicalized) edge record — a content-addressed reference to
     the recorded operation. Only metadata (op type, edge id) is copied; never values.
+
+    A line that is not a JSON object is skipped, unless *require_every_line* is set.
+
+    Raises:
+        DatasetCardError: *require_every_line* is set and a line could not be read, so
+            the history would be shorter than what the capsule recorded.
     """
     capsule_dir = Path(capsule_dir)
     transforms: list[Transform] = []
@@ -158,18 +166,21 @@ def transforms_from_capsule(capsule_dir: str | Path) -> list[Transform]:
     )
     if lineage_text is None:
         return transforms
-    for line in lineage_text.splitlines():
+    unreadable: list[int] = []
+    for number, line in enumerate(lineage_text.splitlines(), start=1):
         line = line.strip()
         if not line:
             continue
         try:
             edge: Any = json.loads(line)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
+            unreadable.append(number)
             continue
         # A line that is valid JSON but not an object (an array, a string) is as
         # malformed as one that is not JSON: skip it. It used to raise
         # AttributeError on ``edge.get`` and end the command in a traceback.
         if not isinstance(edge, dict):
+            unreadable.append(number)
             continue
         edge_type = str(edge.get("edge_type", ""))
         if edge_type not in _DERIVATION_EDGE_TYPES:
@@ -184,6 +195,12 @@ def transforms_from_capsule(capsule_dir: str | Path) -> list[Transform]:
                 opType=str(edge.get("op_type")) if edge.get("op_type") else None,
                 producedEdge=str(edge.get("edge_id")) if edge.get("edge_id") else None,
             )
+        )
+    if require_every_line and unreadable:
+        raise DatasetCardError(
+            f"lineage.jsonl has {len(unreadable)} line(s) that are not a JSON object "
+            f"(first: line {unreadable[0]}), so the transform history would be incomplete "
+            "— nothing is built or signed."
         )
     return transforms
 

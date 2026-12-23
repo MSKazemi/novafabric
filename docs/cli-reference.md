@@ -1154,6 +1154,12 @@ file) or when an `inputSchema` nests more than 32 levels deep. The reasons are p
 The prompt-injection rule reads the tool name, its description, and every `description`
 and `title` inside `inputSchema`. The other rules do not read parameter descriptions.
 
+The text rules read fullwidth and other compatibility characters as their plain form, and
+see through invisible format characters such as a zero-width space or a soft hyphen. They
+do not catch look-alike letters from other alphabets (a Cyrillic `о` for a Latin `o`).
+A manifest file that repeats a key in one object is not scanned (exit 2), because what it
+declares depends on which value a parser keeps.
+
 ```
 nova mcp scan MANIFEST [--threshold {HIGH,MEDIUM,LOW}]
 ```
@@ -7259,7 +7265,7 @@ nova dataset provenance-card dataset:x@1 --source oci://x --version 1 --hash <sh
   `sha256:` (case-insensitive; stored lowercase). Anything else — a truncated `b17a`, another algorithm —
   exits 2 and nothing is built or signed. (Before the L32 fix, 2026-10-23, a truncated hash was signed
   into the card.)
-- `--from-capsule <dir>` — derive `transformHistory[]` from the capsule's `lineage.jsonl` derivation edges (each `signedOpDigest` is the content hash of the recorded edge). A path that is not a directory exits 2 and nothing is built or signed; before this fix a mistyped path produced (and with `--sign`, signed) a card with an empty `transformHistory`. A capsule directory without `lineage.jsonl` still yields an empty history.
+- `--from-capsule <dir>` — derive `transformHistory[]` from the capsule's `lineage.jsonl` derivation edges (each `signedOpDigest` is the content hash of the recorded edge). A path that is not a directory exits 2 and nothing is built or signed; before this fix a mistyped path produced (and with `--sign`, signed) a card with an empty `transformHistory`. A capsule directory without `lineage.jsonl` still yields an empty history. A `lineage.jsonl` with a non-blank line that is not a JSON object (for example a truncated last line) exits 2 and nothing is built or signed.
 - `--license`, `--tlp`, `--registry-digest`, `--retrieved-at` — optional card fields.
 - `--sign [--identity <id>]` — Ed25519-sign the card with the keyring key (reuses the NovaSeal/Evidence-Bundle path). The signature is taken over the canonical-JSON body excluding the signature block. **An unsigned card is schema-invalid** — a signed card is evidence.
 - `--out, -o <path>` — write the card JSON (default: stdout).

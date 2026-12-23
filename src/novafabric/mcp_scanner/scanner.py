@@ -49,6 +49,44 @@ def extract_tools(manifest: Any) -> tuple[str, str, list[dict[str, Any]]]:
     return str(manifest.get("name", "unknown")), str(manifest.get("version", "unknown")), tools
 
 
+def _repeated_key(key: object) -> ManifestError:
+    return ManifestError(
+        f"the key {str(key)[:80]!r} appears twice in one object, so what the manifest "
+        "declares depends on the parser: nothing was scanned"
+    )
+
+
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise _repeated_key(key)
+        out[key] = value
+    return out
+
+
+class _UniqueKeyLoader(_bounded_yaml.BoundedSafeLoader):
+    # Checked on the composed node, before merge keys (which may repeat) are applied.
+    def compose_mapping_node(self, anchor: Any) -> yaml.MappingNode:
+        node = super().compose_mapping_node(anchor)
+        seen: set[tuple[str, str]] = set()
+        for key, _ in node.value:
+            if not isinstance(key, yaml.ScalarNode) or key.tag == "tag:yaml.org,2002:merge":
+                continue
+            if (key.tag, key.value) in seen:
+                raise _repeated_key(key.value)
+            seen.add((key.tag, key.value))
+        return node
+
+
+def _load_yaml(text: str) -> Any:
+    loader = _UniqueKeyLoader(text)
+    try:
+        return loader.get_single_data()
+    finally:
+        loader.dispose()
+
+
 def _has_more_pages(manifest: dict[str, Any]) -> bool:
     """True for a ``tools/list`` page that is not the last one.
 
@@ -113,13 +151,15 @@ class RiskScanner:
             raise ManifestError(f"{path.name} cannot be read: {exc.strerror}") from None
         try:
             if path.suffix in {".yaml", ".yml"}:
-                manifest = _bounded_yaml.safe_load(text)
+                manifest = _load_yaml(text)
             else:
-                manifest = json.loads(text)
+                manifest = json.loads(text, object_pairs_hook=_unique_keys)
         except (json.JSONDecodeError, yaml.YAMLError) as exc:
             raise ManifestError(f"{path.name} is not valid JSON/YAML: {exc}") from None
         except RecursionError:
             raise ManifestError(f"{path.name} is nested too deeply: nothing was scanned") from None
+        except ManifestError:  # a repeated key, already worded
+            raise
         except ValueError as exc:  # an integer longer than Python converts
             raise ManifestError(f"{path.name} cannot be parsed: {exc}") from None
         try:
