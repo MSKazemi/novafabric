@@ -118,8 +118,12 @@ def provenance_card_cmd(
             highlight=False,
         )
         raise typer.Exit(code=2)
-    transforms = transforms_from_capsule(from_capsule) if from_capsule else None
     try:
+        transforms = (
+            transforms_from_capsule(from_capsule, require_every_line=True)
+            if from_capsule
+            else None
+        )
         card = build_card(
             asset=asset,
             source_uri=source,
