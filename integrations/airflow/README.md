@@ -133,7 +133,7 @@ for row in result.rows:
 | `state` | Meaning |
 |---|---|
 | `MATCHED` | One capsule, with the receipt's digest, exported |
-| `AMBIGUOUS` | Several capsules for one try, or one capsule claimed by several tries |
+| `AMBIGUOUS` | Several capsules for one try, or one capsule claimed by several tries or tasks |
 | `UNKNOWN` | No receipt, capsule unreadable or changed, or not exported |
 
 - Only a `MATCHED` row has events. They are the exporter's, with the same run id
@@ -141,10 +141,14 @@ for row in result.rows:
   try, capsule digest and `identityTrust: self-reported`.
 - **No double counting:** the events describe the capsule's run, not the Airflow
   task. Task events remain the Airflow OpenLineage provider's.
+- A capsule that receipts give to two task instances (another task, map index,
+  DAG run or DAG) is `AMBIGUOUS` for both. Only receipts in the same
+  `receipt_root` are compared, and since they are unsigned, anyone who can write
+  there can turn a match into `AMBIGUOUS`.
 - Nothing is sent. No OpenLineage backend is needed to correlate.
 - **Not covered:** no `ParentRunFacet` links the capsule run to the Airflow run,
-  claims of one capsule by two different tasks are not detected, and this has not
-  been run with the Airflow OpenLineage provider or an OpenLineage backend.
+  and this has not been run with the Airflow OpenLineage provider or an
+  OpenLineage backend.
 
 ## Limits
 

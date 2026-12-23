@@ -69,7 +69,7 @@ def correlate(
     """One row for every try with a receipt, and for every one of *expected_tries*.
 
     ``AMBIGUOUS``: one try has several capsules, or one capsule is claimed by
-    several tries of this task instance. ``UNKNOWN``: no receipt, the capsule
+    several tries, of this task instance or of another one. ``UNKNOWN``: no receipt, the capsule
     cannot be read or no longer has the receipt's digest, or it was not
     exported. A receipt that never arrived is only visible in *expected_tries*.
 
@@ -87,7 +87,11 @@ def correlate(
         receipt = by_try.get(number)
         if receipt is None:
             rows.append(Row(number, UNKNOWN, None, None, ()))
-        elif number in loaded.conflicting_tries or claims[receipt.capsule_run_id] > 1:
+        elif (
+            number in loaded.conflicting_tries
+            or claims[receipt.capsule_run_id] > 1
+            or receipt.capsule_run_id in loaded.shared_capsules
+        ):
             rows.append(Row(number, AMBIGUOUS, None, None, ()))
         else:
             rows.append(_join(receipt, capsule_root, nova))
