@@ -48,6 +48,12 @@ from novafabric.runners._types import (
 )
 
 _DEFAULT_IN_POD_CAPSULE = "/novafabric/capsule"
+#: Why this runner has no wire capture; goes into the capsule (ADR-0272).
+_WIRE_CAPTURE_GAP = (
+    "the Kubernetes runner does not inject the capture hooks into the pod "
+    "(ADR-0272); model_call_count and tool_call_count of 0 do not mean that "
+    "no call was made"
+)
 
 _log = logging.getLogger(__name__)
 
@@ -189,6 +195,8 @@ class KubernetesRunner:
     """
 
     name: str = "kubernetes"
+    #: Read by the orchestrator, so that every outcome of a run records it.
+    wire_capture_gap: str = _WIRE_CAPTURE_GAP
     description: str = (
         "Run the captured workload as a Kubernetes Job. "
         "Requires runner_options['image'] and ['namespace']."
@@ -533,6 +541,7 @@ class KubernetesRunner:
             if deleted["cancelled"]:
                 attach_interrupted_result(exc, interrupted_job_result(exc, runner_metadata={
                     "image": image, "namespace": namespace, "job_name": job_name, **deleted,
+                    "capsule_sync": "failed",  # nothing was copied back
                 }))
             raise
 
@@ -625,10 +634,7 @@ class KubernetesRunner:
         # not capture -- and the operator can currently only find out by counting
         # lines in a file that looks complete.
         runner_metadata["wire_capture"] = "unavailable"
-        runner_metadata["wire_capture_reason"] = (
-            "the Kubernetes runner does not yet inject the capture hook loader "
-            "into the pod (ADR-0272); model/tool calls are NOT recorded"
-        )
+        runner_metadata["wire_capture_reason"] = _WIRE_CAPTURE_GAP
         stderr_bytes += (
             b"[novafabric] WARNING: wire-level capture did not run. The "
             b"Kubernetes runner does not inject the hook loader into the pod, so "
