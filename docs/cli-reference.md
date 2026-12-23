@@ -5681,7 +5681,9 @@ malformed entry, unreadable capsule; `2` nothing to check. The table output prin
 `shown_before_decision=` and `decider_is_turn_author=` on each receipt line
 (`unchecked` where the JSON has `null`). `context show` /
 `rationale show` exit `1` when the turn does not resolve, nothing is recorded for it, or
-a stored record is defective. `override list` exits `1` on a dangling `turn_ref` or a
+a stored record is defective. `override list` exits `1` on a dangling `turn_ref`, an
+`overrider` that did not author the human turn at `turn_ref` (JSON:
+`overrider_is_turn_author: false`; `null` for an agent/system turn) or a
 malformed entry, `0` for an empty list. `thread show` exits `1` on a broken
 `parent_turn_id` or a repeated turn id, and `0` (saying so) when there is no conversation
 facet. In every view (P3 `handoff list`, `acted-as` and `nova consent verify` included) a
@@ -5730,7 +5732,7 @@ document, not re-verified" (`reverified: false` in `--json`). The binding's `pri
 must match the hop's `granter` or the chain root's `granter` (NFKC + case-fold; `user:` in
 the document equals `human:`), else the state is `principal_mismatch`. The hop is joined to
 the bound turn: a `grantee` other than the turn's author is `grantee_mismatch`, and a turn
-`at` later than the hop's `not_after` is `expired_at_turn` (`--json`:
+`at` later than the `not_after` of the hop or of any hop above it is `expired_at_turn` (`--json`:
 `grantee_is_turn_author`, `expired_at_turn`, `null` when not checked; an unparsable
 `not_after` is `malformed`). It never re-verifies the chain. `--delegation` is capped at
 4 MiB. Exits `0` only when the turn resolves, has a binding, and every bound hop is

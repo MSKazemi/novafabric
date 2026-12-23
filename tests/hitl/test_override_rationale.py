@@ -16,12 +16,16 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
+from typer.testing import CliRunner
 
+from novafabric.cli.main import app
 from novafabric.hitl import (
     IdentityRefError,
     NoOpOverrideError,
@@ -181,3 +185,29 @@ def test_rationale_record_and_fail_open() -> None:
 def test_no_records_means_nothing_loaded() -> None:
     assert load_rationales(_load(THREADED)).records == []
     assert load_overrides({"facets": "x"}).records == []
+
+
+def test_override_by_someone_else_on_a_human_turn_is_refused(tmp_path: Path) -> None:
+    """t2 was spoken by one human; another cannot be recorded as correcting there."""
+    other = "human:did:example:mallory"
+    cap = _load(THREADED)
+    outcome = record_override(cap, _override(overrider=other))
+    assert not outcome.recorded and outcome.capsule is cap
+    assert outcome.reason == "overrider is not the author of the human turn at turn_ref"
+
+    stored = record_override(cap, _override()).capsule
+    for name, overrider, code in (("own", _override()["overrider"], 0), ("other", other, 1)):
+        data = copy.deepcopy(stored)
+        data["facets"]["conversation"]["override"][0]["overrider"] = overrider
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "capsule.yaml").write_text(yaml.safe_dump(data, sort_keys=False))
+        result = CliRunner().invoke(
+            app, ["hitl", "override", "list", "--capsule", str(tmp_path / name), "--json"]
+        )
+        assert result.exit_code == code, result.output
+        row = json.loads(result.output)["overrides"][0]
+        assert row["overrider_is_turn_author"] is (code == 0)
+
+
+def test_override_on_an_agent_turn_is_not_checked_against_an_author() -> None:
+    assert record_override(_load(THREADED), _override(turn_ref="t1")).recorded

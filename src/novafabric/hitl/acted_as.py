@@ -43,8 +43,8 @@ NF-084 did not establish:
   reason, with the NF-084 walk state still surfaced;
 - ``grantee_mismatch`` — the hop's ``grantee`` is not the author of the turn
   the binding anchors to (checked when the turn is known);
-- ``expired_at_turn`` — the turn's ``at`` is later than the hop's
-  ``not_after`` (checked when the turn is known);
+- ``expired_at_turn`` — the turn's ``at`` is later than the ``not_after`` of
+  the hop or of a hop above it (checked when the turn is known);
 - ``established`` — NF-084 recorded ``walk_ok: true`` and ``broken_hop: null``,
   the principal matches, and no turn check failed.
 
@@ -196,8 +196,9 @@ class HopResolution:
     #: The hop's ``grantee`` vs the author of the turn the binding anchors to;
     #: ``None`` when no turn was given or the hop names no grantee (not checked).
     grantee_is_turn_author: bool | None = None
-    #: The turn's ``at`` is later than the hop's ``not_after``; ``None`` when no
-    #: turn was given or the hop carries no ``not_after`` (not checked).
+    #: The turn's ``at`` is later than a ``not_after`` on the hop or above it;
+    #: ``None`` when no turn was given, or the hop carries none and none above
+    #: it has expired (not checked).
     expired_at_turn: bool | None = None
 
     @property
@@ -302,29 +303,40 @@ def _match_principal(
 
 
 def _check_turn(
-    hop: Mapping[str, Any], turn: Turn | None
+    lineage: list[Any], turn: Turn | None
 ) -> tuple[bool | None, bool | None, str | None]:
-    """Return (grantee_is_turn_author, expired_at_turn, error) for ``hop`` at ``turn``.
+    """Return (grantee_is_turn_author, expired_at_turn, error) for a hop at ``turn``.
 
-    Joins, never re-derives: the hop's own ``grantee`` and ``not_after`` are
-    compared with the turn the binding names. A value the hop does not carry
-    is ``None`` (not checked); an unparsable ``not_after`` is an error.
+    *lineage* is the chain from its root down to the bound hop (last). Joins,
+    never re-derives: the bound hop's ``grantee``, and the ``not_after`` of it and
+    of every hop above it, are compared with the turn the binding names -- a grant
+    carries no authority its parent no longer holds. A value the bound hop does not
+    carry is ``None`` (not checked) unless a hop above it had already expired; an
+    unparsable ``not_after`` is an error.
     """
     if turn is None:
         return None, None, None
+    hop = lineage[-1]
     grantee = _bounded_str(hop.get("grantee"))
     grantee_ok = None if grantee is None else principal_matches(turn.author, grantee)
-    raw = hop.get("not_after")
-    if raw is None:
-        return grantee_ok, None, None
-    not_after = _bounded_str(raw)
-    try:
-        if not_after is None:
-            raise ConversationError("not_after is not a bounded string")
-        expires = _parse_at(not_after, field="not_after")
-    except ConversationError:
-        return grantee_ok, None, "hop not_after is not an ISO-8601 timestamp"
-    return grantee_ok, turn.at_time > expires, None
+    expired: bool | None = None
+    for link in lineage:
+        if not isinstance(link, Mapping):
+            return grantee_ok, None, "a hop above the bound one is not an object"
+        raw = link.get("not_after")
+        if raw is None:
+            continue
+        not_after = _bounded_str(raw)
+        try:
+            if not_after is None:
+                raise ConversationError("not_after is not a bounded string")
+            expires = _parse_at(not_after, field="not_after")
+        except ConversationError:
+            return grantee_ok, None, "hop not_after is not an ISO-8601 timestamp"
+        expired = bool(expired) or turn.at_time > expires
+    if expired is False and hop.get("not_after") is None:
+        expired = None  # the bound hop's own expiry was not checked: not a pass
+    return grantee_ok, expired, None
 
 
 def resolve_hop(
@@ -349,8 +361,8 @@ def resolve_hop(
     When ``turn`` (the turn the binding anchors to) is given, the join is
     checked against it too: a hop whose ``grantee`` is not the turn's author
     is ``grantee_mismatch`` (the agent that spoke is not the one the grant
-    went to), and a turn later than the hop's ``not_after`` is
-    ``expired_at_turn`` (the grant had lapsed when it was exercised) — even
+    went to), and a turn later than the ``not_after`` of the hop, or of
+    any hop above it, is ``expired_at_turn`` (the grant had lapsed when it was exercised) — even
     when NF-084 recorded a clean walk, which says nothing about the turn's
     time or speaker. Both are reported in named fields
     (``grantee_is_turn_author``, ``expired_at_turn``); ``None`` means not
@@ -391,7 +403,7 @@ def resolve_hop(
     present, walk_ok, broken, error = _read_verified(delegation)
     if error is not None:
         return HopResolution("malformed", detail=error, **base)
-    grantee_ok, expired, turn_error = _check_turn(hop, turn)
+    grantee_ok, expired, turn_error = _check_turn([*chain[:pos], hop], turn)
     if turn_error is not None:
         return HopResolution("malformed", detail=turn_error, **base)
     base["grantee_is_turn_author"] = grantee_ok
@@ -419,7 +431,7 @@ def resolve_hop(
         detail = f"{note}; NF-084 walk: {walk_state}"
         state = "grantee_mismatch"
     elif expired is True:
-        note = "the turn is later than the hop's not_after; the grant had expired"
+        note = "the turn is later than a not_after on this hop or above it; the grant had expired"
         detail = f"{note}; NF-084 walk: {walk_state}"
         state = "expired_at_turn"
     return HopResolution(state, broken_hop=broken, walk_ok=walk_ok, detail=detail or None, **base)
