@@ -744,6 +744,9 @@ spans in the request and `errorMessage` says that none was imported. The server 
 with the counts, without span names. A collector that also sends ordinary spans to this endpoint
 will therefore report them as rejected. An export with no span at all has no `partialSuccess`.
 
+A [Langfuse import](integrations/langfuse-import.md) (experimental) can add `langfuse_*` codes
+for a read that was not complete.
+
 **One capsule per trace (experimental).** An OTLP request is a transport batch, not a run: a
 collector may put unrelated traces into one. Start the server with
 `NOVA_OTLP_SPLIT_TRACES=1` to give each trace its own capsule. It is off by default, the value
