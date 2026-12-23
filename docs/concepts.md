@@ -574,6 +574,11 @@ took. The field reference is the packaged JSON Schema,
 `src/novafabric/schemas/model-call.schema.json`; record roles and how the records
 are counted are in [Run Capsule anatomy](architecture/run-capsule.md#model-call-record-roles).
 
+For a call made through an SDK, `gen_ai.system` names the client family, not the
+vendor behind it: the `openai` SDK pointed at a third-party or self-hosted
+OpenAI-compatible server records `openai`. The server that was actually called is in
+`endpoint`.
+
 This format is stable across providers and is the basis for two things:
 
 - **`nova diff` call alignment** — aligned model calls are compared field by

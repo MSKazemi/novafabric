@@ -1513,8 +1513,9 @@ These limits are stated so you can rely on the parts that do work:
   only when captured with `NOVA_CAPTURE_LEVEL=forensic`; at any other level the call is
   recorded request-only and refused. Registry model calls made over `urllib3` directly
   (botocore `InvokeModel`) are recorded request-only and refused; gRPC clients are not
-  recorded at all. Token counts and the finish reason are read from Anthropic Messages
-  and OpenAI Chat Completions shaped responses; the reported model is not parsed.
+  recorded at all. The reported model and token counts are read from Anthropic Messages,
+  OpenAI Chat Completions and Gemini `generateContent` shaped responses, the finish reason
+  from the first two.
   Binary bodies (e.g. the AWS event stream) and `br`/`zstd` streams read over `httpx`
   are not recorded. A capsule recorded before ADR-0324 holds no
   response for these calls: re-capture to replay them. LiteLLM is not tested (not

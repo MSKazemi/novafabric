@@ -71,6 +71,7 @@ from novafabric.capture.hooks._tool_call_refs import (
     parse_tool_arguments,
 )
 from novafabric.capture.hooks._url_registry import load_url_registry
+from novafabric.capture.hooks._wire_usage import apply_usage
 from novafabric.cost.usage_types import usage_from_anthropic, usage_from_openai
 from novafabric.proxy._relay import HandlerSink as _HandlerSink
 from novafabric.proxy._relay import ResponseSink as _ResponseSink
@@ -952,6 +953,10 @@ class ApiProxy:
                     usage_block = usage_from_anthropic(usage)
                 if usage_block is not None:
                     record["nova.usage"] = usage_block
+        # Gemini replies name neither ``model`` nor ``usage``; read them as the wire
+        # hooks do.
+        if gen_ai_system in ("gcp.gemini", "gcp.vertex_ai") and response_status < 400:
+            apply_usage(record, [response_body.decode("utf-8", errors="replace")])
         if upstream_error:
             record["error"] = {
                 "type": "UpstreamError",

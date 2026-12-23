@@ -408,7 +408,8 @@ nova capture python examples/azure-openai/agent.py
 ```
 
 The capsule records `gen_ai.system = "openai"` (the SDK identifier) regardless of
-whether the backend is Azure, a private proxy, or an on-prem gateway. A vendored URL
+whether the backend is Azure, a private proxy, or an on-prem gateway; the host that was
+called is in the record's `endpoint` field. A vendored URL
 registry classifies known providers (OpenAI, Anthropic, Cohere, Together, Mistral,
 Replicate, Bedrock, Ollama). Model calls seen by the hooks are recorded as JSONL using
 OTel GenAI attribute names, with `temperature`, `top_p` and `seed` when the request

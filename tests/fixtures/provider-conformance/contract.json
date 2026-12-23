@@ -135,9 +135,9 @@
     {
       "surface": "google-genai SDK, Gemini REST",
       "case": "model and token usage in gen_ai.* fields",
-      "result": "known-gap",
+      "result": "served",
       "test": "tests/replay/test_provider_conformance.py::test_gemini_records_name_the_model_and_usage",
-      "note": "request and response models read unknown and input tokens 0; the recorded path and body hold them"
+      "note": "from the request path and the reply's modelVersion and usageMetadata; where none was reported, nova.usage is absent and gen_ai.usage.* stay 0"
     },
     {
       "surface": "google-genai SDK, Gemini REST",

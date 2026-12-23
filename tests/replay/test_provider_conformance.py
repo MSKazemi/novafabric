@@ -8,8 +8,8 @@ The provider runs in this process (:mod:`_loopback_provider`), so "nothing went 
 what the server saw, not what the replay report says. Every payload is synthetic: passing
 here says nothing about a vendor's production API.
 
-The two strict ``xfail`` tests are known gaps, kept as failing cases: each starts to fail
-the run as soon as the product is fixed.
+A strict ``xfail`` test is a known gap, kept as a failing case: it starts to fail the run
+as soon as the product is fixed.
 """
 
 from __future__ import annotations
@@ -403,18 +403,17 @@ def test_gemini_a_cut_stream_is_recorded_as_an_error(cut_run: Run) -> None:
     assert record["status"] == "error"
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError,
-    reason="the generic wire record does not read Gemini's shape: model names are "
-    "'unknown' and token counts 0",
-)
-def test_gemini_records_name_the_model_and_usage(one_call_run: Run) -> None:
-    (record,) = one_call_run.records
-    assert (
-        record["gen_ai.request.model"],
-        record["gen_ai.response.model"],
-        record["gen_ai.usage.input_tokens"],
-    ) == ("gemini-fx", "gemini-fx-001", 7)
+def test_gemini_records_name_the_model_and_usage(gemini_run: Run) -> None:
+    records = gemini_run.records
+    assert [r["gen_ai.request.model"] for r in records] == ["gemini-fx"] * 6
+    for record in (records[0], records[1]):  # generate_content and its streamed form
+        assert record["gen_ai.response.model"] == "gemini-fx-001"
+        assert record["gen_ai.usage.input_tokens"] == 7
+        assert record["gen_ai.usage.output_tokens"] == 3
+        assert record["nova.usage"] == {
+            "input_tokens": 7, "output_tokens": 3, "total_tokens": 10}
+    # The 429 and the 500 reported no usage.
+    assert "nova.usage" not in records[3] and "nova.usage" not in records[5]
 
 
 def test_gemini_on_an_unregistered_base_url_is_never_reported_faithful(
