@@ -531,7 +531,7 @@ def exact_findings(
     if drift_unchecked:
         findings.append((
             "schema_drift_not_checked",
-            "tool schema drift was not checked here — run `nova replay --mode exact`",
+            "tool schema drift was not checked: a declared schema was not evaluated",
         ))
     return findings
 
@@ -556,6 +556,8 @@ class ReplayEngine:
             schemas with a regex keyword. A server passes ``False``: the capsule
             supplies the expression, and matching it in the server process has no
             time limit. The result then says ``schema_drift_check: not_checked``.
+            Every other capsule schema is evaluated in a time-bounded child
+            process, and a check that does not finish says the same.
     """
 
     #: Set by ``work_dir``; a class default for callers that bypass ``__init__``.
@@ -695,11 +697,14 @@ class ReplayEngine:
         # The result states the values it compared only where the capture level
         # stores payloads; fixed once, before anything runs.
         self._content = resolve_result_content()
-        skipped: list[str] | None = None if self._evaluate_regex_schemas else []
+        unchecked: list[str] = []
         schema_drift = self._content.schema_drift(
-            revalidate_tool_calls(tool_calls, self._capsule_dir, skipped_regex=skipped)
+            revalidate_tool_calls(
+                tool_calls, self._capsule_dir,
+                skip_regex=not self._evaluate_regex_schemas, not_checked=unchecked,
+            )
         )
-        self._schema_drift_check = "not_checked" if skipped else None
+        self._schema_drift_check = "not_checked" if unchecked else None
 
         # Policy gate — for every replay a write-permitting ladder flag is set on
         # (--allow-mutating, --allow-external-side-effects, --allow-unknown-mutation;

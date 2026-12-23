@@ -450,6 +450,11 @@ def _validate_tool_schemas(
             f"  [yellow]![/yellow] {report.unresolved} record(s) had an "
             "unresolvable schema_ref (verdict null)"
         )
+    if report.not_checked:
+        console.print(
+            f"  [yellow]![/yellow] {safe(report.not_checked)} record(s) not checked: "
+            "schema validation did not finish"
+        )
     for violation in report.violations:
         console.print(
             f"  [red]✗[/red] {safe(violation['tool_name'])} "
@@ -460,7 +465,7 @@ def _validate_tool_schemas(
                 f"      {safe(err['target'])} {safe(err['path'])}: {safe(err['message'])}"
             )
     gate = (
-        "exit 1 on violation or unparseable line" if fail_on_violation
+        "exit 1 on violation, unfinished check or unparseable line" if fail_on_violation
         else "report-only; exit 0"
     )
     console.print(
@@ -469,7 +474,9 @@ def _validate_tool_schemas(
     )
     # A74: under the gate an unparseable line is a violation. A record the
     # gate could not read must not pass it (A23: never True for the unchecked).
-    if fail_on_violation and (report.violations or report.unparseable):
+    if fail_on_violation and (
+        report.violations or report.not_checked or report.unparseable
+    ):
         raise typer.Exit(code=1)
 
 

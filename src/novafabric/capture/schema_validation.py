@@ -23,6 +23,11 @@ present schema_ref into a recorded ``schema_validation`` verdict block
   ``http(s)://``, ``file://``, or relative to a remote ``$id`` — is never
   retrieved, and the target's verdict is ``null`` with one
   ``schema-unresolved`` error (no partial violations are kept).
+- **Time-bounded re-validation.** A schema read from a stored capsule is
+  evaluated in a child process that is killed at a deadline
+  (:mod:`novafabric.capture._schema_worker`). A check that does not finish is
+  ``null`` with one ``schema-unresolved`` error and is reported as not checked.
+  At capture the application's own schema is evaluated in process.
 - **Bounded.** ``errors[]`` is capped (default 50) with a synthetic
   ``truncated`` entry; schema files are size-capped; messages are
   secret-sanitized before entering the capsule.
@@ -45,6 +50,7 @@ from novafabric._capsule_fs import (
     read_capsule_file,
     read_capsule_text_or_none,
 )
+from novafabric.capture._schema_worker import SchemaCheckNotRun, SchemaSandbox
 from novafabric.capture._tool_codec import is_withheld_tool_record
 
 VALIDATOR_ID = "jsonschema/2020-12"
@@ -173,6 +179,53 @@ def _has_regex_keyword(schema: Any) -> bool:
     return False
 
 
+def _unresolved(target: str, message: str) -> dict[str, Any]:
+    return {
+        "target": target,
+        "path": "$",
+        "message": _sanitize(message),
+        "keyword": _UNRESOLVED_KEYWORD,
+    }
+
+
+def _evaluate(
+    schema: Any, payload: Any, target: str, redact_instance: bool, limit: int
+) -> dict[str, Any]:
+    """Validate *payload* against *schema*: at most *limit* violations, as plain data.
+
+    Returns ``{"found": [...], "truncated": bool}``, ``{"unresolved_ref": str}``
+    or ``{"aborted": str}``. Never raises.
+    """
+    found: list[dict[str, Any]] = []
+    truncated = False
+    try:
+        import jsonschema  # type: ignore[import-untyped]
+
+        from novafabric._jsonschema_offline import SchemaRefUnresolved, offline_validator
+
+        try:
+            # Never retrieves a $ref: only refs inside the schema document and the
+            # bundled meta-schemas resolve (offline rule — no http(s)://, no file://).
+            validator = offline_validator(schema, format_checker=jsonschema.FormatChecker())
+            for err in validator.iter_errors(payload):
+                if len(found) >= limit:
+                    truncated = True
+                    break
+                found.append({
+                    "target": target,
+                    "path": str(err.json_path),
+                    "message": _sanitize(
+                        _mask_instance(err) if redact_instance else err.message
+                    ),
+                    "keyword": str(err.validator) if err.validator else "unknown",
+                })
+        except SchemaRefUnresolved as exc:
+            return {"unresolved_ref": _sanitize(str(exc))}
+    except Exception as exc:  # noqa: BLE001 — record-only; never raise
+        return {"aborted": _sanitize(f"({type(exc).__name__}): {exc}")}
+    return {"found": found, "truncated": truncated}
+
+
 def _check_target(
     payload: Any,
     ref: str,
@@ -182,72 +235,53 @@ def _check_target(
     *,
     trusted: bool = True,
     redact_instance: bool = False,
-    skipped_regex: list[str] | None = None,
+    skip_regex: bool = False,
+    sandbox: SchemaSandbox | None = None,
+    not_checked: list[str] | None = None,
 ) -> bool | None:
     """Validate *payload* against the schema at *ref*, appending SchemaErrors.
 
     Returns True (conforms), False (violations recorded), or None
     (schema unresolved — recorded with keyword ``schema-unresolved``).
-    Given a *skipped_regex* list, a schema with a regex keyword is not
-    evaluated: its ref is added to the list and the result is None.
+    With a *sandbox* the schema is evaluated in its child process. With
+    *skip_regex* a schema with a regex keyword is not evaluated at all. A check
+    that was skipped or did not finish adds *ref* to *not_checked*.
     Never raises.
     """
     schema, problem = _load_schema(ref, base_dir, trusted=trusted)
     if schema is None:
-        errors.append({
-            "target": target,
-            "path": "$",
-            "message": _sanitize(problem or "schema unresolved"),
-            "keyword": _UNRESOLVED_KEYWORD,
-        })
+        errors.append(_unresolved(target, problem or "schema unresolved"))
         return None
-    if skipped_regex is not None and _has_regex_keyword(schema):
-        skipped_regex.append(ref)
+    if skip_regex and _has_regex_keyword(schema):
+        if not_checked is not None:
+            not_checked.append(ref)
         return None
-    # Collected locally and merged only on a completed pass: a pass aborted by
-    # an unresolved $ref is a ``null`` verdict and must not carry the half-set
-    # of violations found before the ref was reached.
-    found: list[dict[str, Any]] = []
+    request = {
+        "schema": schema,
+        "payload": payload,
+        "target": target,
+        "redact_instance": redact_instance,
+        "limit": max(MAX_ERRORS - len(errors), 0),
+    }
     try:
-        import jsonschema  # type: ignore[import-untyped]
-
-        from novafabric._jsonschema_offline import SchemaRefUnresolved, offline_validator
-
-        # Never retrieves a $ref: only refs inside the schema document and the
-        # bundled meta-schemas resolve (offline rule — no http(s)://, no file://).
-        validator = offline_validator(schema, format_checker=jsonschema.FormatChecker())
-        truncated = False
-        for err in validator.iter_errors(payload):
-            if len(errors) + len(found) >= MAX_ERRORS:
-                truncated = True
-                break
-            found.append({
-                "target": target,
-                "path": str(err.json_path),
-                "message": _sanitize(
-                    _mask_instance(err) if redact_instance else err.message
-                ),
-                "keyword": str(err.validator) if err.validator else "unknown",
-            })
-    except SchemaRefUnresolved as exc:
-        errors.append({
-            "target": target,
-            "path": "$",
-            "message": _sanitize(
-                f"$ref not retrieved (offline-only; refs outside the schema "
-                f"document are never fetched): {exc}"
-            ),
-            "keyword": _UNRESOLVED_KEYWORD,
-        })
+        reply = _evaluate(**request) if sandbox is None else sandbox.evaluate(request)
+    except SchemaCheckNotRun as exc:
+        reply = {"aborted": f": {exc}"}
+    if "aborted" in reply:
+        errors.append(_unresolved(target, f"validation aborted {reply['aborted']}"))
+        if not_checked is not None:
+            not_checked.append(ref)
         return None
-    except Exception as exc:  # noqa: BLE001 — record-only; never raise
-        errors.append({
-            "target": target,
-            "path": "$",
-            "message": _sanitize(f"validation aborted ({type(exc).__name__}): {exc}"),
-            "keyword": _UNRESOLVED_KEYWORD,
-        })
+    # A pass cut short by an unresolved $ref is a ``null`` verdict and carries
+    # none of the violations found before the ref was reached.
+    if "unresolved_ref" in reply:
+        errors.append(_unresolved(
+            target,
+            "$ref not retrieved (offline-only; refs outside the schema "
+            f"document are never fetched): {reply['unresolved_ref']}",
+        ))
         return None
+    found, truncated = reply["found"], reply["truncated"]
     errors.extend(found)
     if truncated:
         errors.append({
@@ -261,7 +295,8 @@ def _check_target(
 
 def compute_verdict(
     record: dict[str, Any], schema_base_dir: Path, *, trusted: bool = True,
-    redact_instance: bool = False, skipped_regex: list[str] | None = None,
+    redact_instance: bool = False, skip_regex: bool = False,
+    sandbox: SchemaSandbox | None = None, not_checked: list[str] | None = None,
 ) -> dict[str, Any] | None:
     """Compute the ``schema_validation`` verdict block for a tool-call record.
 
@@ -270,6 +305,10 @@ def compute_verdict(
     errored (``status != success``), validation of ``result`` is skipped and
     ``result_valid`` is ``None`` per the spec. A record whose content a content
     policy withheld has nothing to check, so it gets no verdict. Never raises.
+
+    When not *trusted*, schemas are evaluated in a child process: pass one
+    *sandbox* for a whole pass, or one is made for this record. *skip_regex*
+    and *not_checked* are as in :func:`_check_target`.
     """
     if is_withheld_tool_record(record):
         return None
@@ -283,6 +322,12 @@ def compute_verdict(
     )
     if args_ref is None and result_ref is None:
         return None
+    if sandbox is None and not trusted:
+        with SchemaSandbox() as own:
+            return compute_verdict(
+                record, schema_base_dir, trusted=False, redact_instance=redact_instance,
+                skip_regex=skip_regex, sandbox=own, not_checked=not_checked,
+            )
 
     errors: list[dict[str, Any]] = []
     arguments_valid: bool | None = None
@@ -290,14 +335,14 @@ def compute_verdict(
     if args_ref is not None:
         arguments_valid = _check_target(
             record.get("arguments"), args_ref, "arguments", schema_base_dir, errors,
-            trusted=trusted, redact_instance=redact_instance,
-            skipped_regex=skipped_regex,
+            trusted=trusted, redact_instance=redact_instance, skip_regex=skip_regex,
+            sandbox=sandbox, not_checked=not_checked,
         )
     if result_ref is not None and record.get("status", "success") == "success":
         result_valid = _check_target(
             record.get("result"), result_ref, "result", schema_base_dir, errors,
-            trusted=trusted, redact_instance=redact_instance,
-            skipped_regex=skipped_regex,
+            trusted=trusted, redact_instance=redact_instance, skip_regex=skip_regex,
+            sandbox=sandbox, not_checked=not_checked,
         )
     return {
         "arguments_valid": arguments_valid,
@@ -347,6 +392,8 @@ class CapsuleToolSchemaReport:
     result_checked: int = 0
     result_valid: int = 0
     unresolved: int = 0
+    #: Records with a check that did not finish (also counted in ``unresolved``).
+    not_checked: int = 0
     violations: list[dict[str, Any]] = field(default_factory=list)
     verdicts: list[dict[str, Any] | None] = field(default_factory=list)
 
@@ -400,9 +447,14 @@ def validate_capsule_tool_calls(capsule_dir: Path) -> CapsuleToolSchemaReport:
     """
     report = CapsuleToolSchemaReport()
     records, report.unparseable = _read_tool_calls_counted(capsule_dir)
+    sandbox = SchemaSandbox()
     for record in records:
         report.total += 1
-        verdict = compute_verdict(record, capsule_dir, trusted=False)
+        unfinished: list[str] = []
+        verdict = compute_verdict(
+            record, capsule_dir, trusted=False, sandbox=sandbox, not_checked=unfinished
+        )
+        report.not_checked += bool(unfinished)
         report.verdicts.append(verdict)
         if verdict is None:
             report.no_schema += 1
@@ -426,6 +478,7 @@ def validate_capsule_tool_calls(capsule_dir: Path) -> CapsuleToolSchemaReport:
                 "result_valid": verdict["result_valid"],
                 "errors": verdict["errors"],
             })
+    sandbox.close()
     return report
 
 
@@ -461,13 +514,14 @@ def write_back_verdicts(capsule_dir: Path) -> int:
         return 0
     annotated = 0
     lines: list[str] = []
+    sandbox = SchemaSandbox()
     for line in text.splitlines():
         try:
             record = json.loads(line) if line.strip() else None
         except (json.JSONDecodeError, RecursionError):
             record = None  # kept byte-for-byte below
         verdict = (
-            compute_verdict(record, capsule_dir, trusted=False)
+            compute_verdict(record, capsule_dir, trusted=False, sandbox=sandbox)
             if isinstance(record, dict) else None
         )
         if verdict is None:
@@ -477,6 +531,7 @@ def write_back_verdicts(capsule_dir: Path) -> int:
         record["schema_validation"] = verdict
         annotated += 1
         lines.append(json.dumps(record, separators=(",", ":")))
+    sandbox.close()
     if annotated:
         # Never through a link, even one planted after the read above.
         with open_capsule_file_for_write(
@@ -488,21 +543,24 @@ def write_back_verdicts(capsule_dir: Path) -> int:
 
 def revalidate_tool_calls(
     tool_calls: list[dict[str, Any]], capsule_dir: Path,
-    *, skipped_regex: list[str] | None = None,
+    *, skip_regex: bool = False, not_checked: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Replay-time re-validation: return drift findings (ADR-0128 D2/P4).
 
     A drift finding is a stored tool call whose ``arguments``/``result`` no
     longer conform to its *current* referenced schema. Unresolved schemas are
-    ``null`` verdicts, not drift. *skipped_regex* is as in :func:`_check_target`.
+    ``null`` verdicts, not drift. *skip_regex* and *not_checked* are as in
+    :func:`_check_target`; a caller must not report a non-empty *not_checked* as
+    no drift.
     Never raises.
     """
     drift: list[dict[str, Any]] = []
+    sandbox = SchemaSandbox()
     for record in tool_calls:
         try:
             verdict = compute_verdict(
                 record, capsule_dir, trusted=False, redact_instance=True,
-                skipped_regex=skipped_regex,
+                skip_regex=skip_regex, sandbox=sandbox, not_checked=not_checked,
             )
         except Exception:  # noqa: BLE001 — replay surfacing must not crash replay
             continue
@@ -515,4 +573,5 @@ def revalidate_tool_calls(
                 "result_valid": verdict["result_valid"],
                 "errors": verdict["errors"],
             })
+    sandbox.close()
     return drift
