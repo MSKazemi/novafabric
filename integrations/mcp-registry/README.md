@@ -21,5 +21,5 @@ keeps it in step with the code:
 
 **A version can be listed only if its PyPI description carries that marker.** `0.110.0`
 does not, so the first version that can be listed is `0.111.0`, on PyPI since 2026-12-11. The
-draft describes `0.122.0`: it lists `--call-timeout`, which `0.110.0` refuses, so it is not valid
+draft describes `0.123.0`: it lists `--call-timeout`, which `0.110.0` refuses, so it is not valid
 for `0.110.0` as written. The release that bumps the version updates it (release process, step 6).

@@ -4822,10 +4822,10 @@ that still carries `metadata.capture_incomplete`. `nova verify` then prints
 `✗ incomplete capsule: ...` (not the "sealing is opt-in" hint) and exits 1.
 `nova capture` seals only a final manifest, but a capsule sealed some other way can carry the
 marker: `nova verify` then prints the seal checks, `Capture finished: FAIL` and
-`✗ incomplete capsule: ...`, and exits 1 however sound the seal is (**on `main`**; v0.122.0 and
+`✗ incomplete capsule: ...`, and exits 1 however sound the seal is (**since v0.123.0**; v0.122.0 and
 earlier releases pass such a capsule). The exports judge the seal alone and still accept it;
 `nova assure` reports it as incomplete. `nova verify bundle.zip` fails an Evidence Bundle that
-holds such a capsule the same way, sealed or not (**on `main`**; v0.122.0 and earlier releases
+holds such a capsule the same way, sealed or not (**since v0.123.0**; v0.122.0 and earlier releases
 pass it): it reads each capsule copy's `capsule.yaml` and signed manifest, prints
 `Capture finished: FAIL` with one `✗ run-capsule/...: incomplete capsule: ...` line per copy,
 and exits 1. A capture killed
