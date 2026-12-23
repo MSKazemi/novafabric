@@ -734,8 +734,10 @@ Subcommands:
   auto-assigns `sequence`, records the content-addressed `capsule_ref`, copies
   `started_at`. `--role TEXT` labels the member (e.g. `user-turn`). A finalized
   session refuses adds unless `--reopen` is passed. Adding the same run twice
-  is rejected. Every command that takes a `<session_id>` (`add`, `show`,
-  `export`, `replay`) exits 1 when the id is not a ULID, or when that
+  is rejected. Adds to one session run one at a time (a lock on
+  `.session.lock` beside the manifest; not on Windows, or on a filesystem
+  without `flock`), so parallel jobs do not lose members. Every command that
+  takes a `<session_id>` (`add`, `show`, `export`, `replay`) exits 1 when the id is not a ULID, or when that
   directory's `session.json` declares a different `session_id` (for example a
   copied session directory).
 - `nova session list [--json] [--rebuild-index]` — enumerate sessions, newest
@@ -2397,7 +2399,8 @@ Options:
   Optional `AS alias`.
 - `--where 'FIELD OP VALUE [AND …]'` — filters over the allow-listed dimensions
   `asset`, `deployment_environment`, `variant`, `log_level`, `model`, `model_id`,
-  `status`, `tag` with operators `=`, `!=`, `<`, `<=`, `>`, `>=`, `IN (...)`.
+  `status`, `tag` with operators `=`, `!=`, `<`, `<=`, `>`, `>=`, `IN (...)` (quote a list item that holds
+  a comma).
   `AND` only (no `OR`/nesting in v0): a second predicate joined by `and`, `or`, `&&` or `||` is a
   parse error, so quote a value that really contains those words and an operator. `log_level`
   comparisons use severity order

@@ -139,7 +139,12 @@ class Predicate:
     def normalized(self) -> str:
         """Spec-normalized predicate text, e.g. ``asset = summarizer``."""
         if self.op == "IN":
-            return f"{self.dimension} IN ({', '.join(self.values)})"
+            # Quoted when it holds a comma, or it would parse back as two values.
+            items = (
+                v if "," not in v else f'"{v}"' if "'" in v else f"'{v}'"
+                for v in self.values
+            )
+            return f"{self.dimension} IN ({', '.join(items)})"
         return f"{self.dimension} {self.op} {self.value}"
 
 

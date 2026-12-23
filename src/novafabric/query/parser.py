@@ -77,6 +77,9 @@ _DERIVED_RE = re.compile(
     r"\s*(?:AS\s+(?P<alias>[A-Za-z_][A-Za-z0-9_]*)\s*)?$"
 )
 _IN_PRED_RE = re.compile(r"^\s*(?P<field>[A-Za-z_][A-Za-z0-9_]*)\s+IN\s*\((?P<vals>.*)\)\s*$")
+#: One ``IN`` list item: quoted (it may then hold commas) or comma-free. A quote
+#: counts only where an item starts, so ``O'Brien`` is an ordinary value.
+_IN_ITEM_RE = re.compile(r"""(?:^|,)(\s*(?:'[^']*'|"[^"]*")\s*(?=,|\Z)|[^,]*)""")
 #: ``FIELD OP`` and everything after it; :func:`parse_predicate` strips the value
 #: and refuses one that spans lines. (A lazy ``(.+?)\s*$`` value took quadratic
 #: time to reject a long run of whitespace followed by a second line.)
@@ -274,7 +277,7 @@ def parse_predicate(text: str) -> Predicate:
             raise QueryParseError(
                 f"unknown filter field {dimension!r}; allowed: {', '.join(DIMENSIONS)}"
             )
-        items = [v for v in in_match.group("vals").split(",") if v.strip()]
+        items = [v for v in _IN_ITEM_RE.findall(in_match.group("vals")) if v.strip()]
         for item in items:
             _reject_joined_predicate(item, text)
         values = tuple(_unquote(v) for v in items)
