@@ -16,6 +16,7 @@ from novafabric.lineage._types import (
     node_from_edge_dict,
     node_id_for,
     node_ref_for_run,
+    unique_consumed,
 )
 
 _SCHEMA_PATH = Path(__file__).parent.parent / "schemas" / "lineage-edge.schema.json"
@@ -205,6 +206,7 @@ def index_capsule_lineage(
             skipped=False,
         )
 
+    edges = unique_consumed(edges)
     nodes = list(nodes_by_id.values())
     store = LineageStore(db_path=db_path)
     try:

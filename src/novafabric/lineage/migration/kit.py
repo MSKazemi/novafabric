@@ -33,7 +33,7 @@ from novafabric.diff._shape import (
     scan_json_line,
 )
 from novafabric.evidence.bundle_verify import open_member
-from novafabric.lineage._types import LineageEdge
+from novafabric.lineage._types import LineageEdge, unique_consumed
 from novafabric.lineage.migration.validate import validate_stores
 from novafabric.lineage.store import AbstractLineageStore
 
@@ -171,7 +171,7 @@ def _parse_lineage_jsonl(
         raise ValueError(f"lineage.jsonl holds more than {MAX_LINEAGE_VALUES} JSON values")
     if usage is not None:
         usage.update(values=values, bytes=len(data))
-    return edges, skipped
+    return unique_consumed(edges), skipped
 
 
 def _edges_from_capsule_bytes(capsule_bytes: bytes, capsule_run_id: str) -> list[LineageEdge]:
