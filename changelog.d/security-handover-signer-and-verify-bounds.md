@@ -7,7 +7,11 @@ section: Security
   the signed handover marks each bundle and run `unanchored` and the command warns. Each bundle
   entry also carries the signer fingerprints and seal notes.
 - **Bundle verification in `nova serve` and the MCP `verify_bundle` tool checks the declared
-  size limits before it inflates anything.**
+  size limits before it inflates anything**, and every verifier stops inflating a member at
+  its declared size. A member compressed with anything but deflate is no longer read; no
+  builder writes one, and such a bundle already failed.
+- **A bundle that lists more than 20,000 attestations, or names a certificate or signature file
+  over 64 KiB, no longer verifies.** The offline browser verifier applies the same rules.
 - **A bundle that lists an attestation path twice no longer verifies**, and the verifier reads
   the capsule copy once however many attestations sign it.
 - **An imported NeMo Relay target name is redacted before its length is judged** (experimental).

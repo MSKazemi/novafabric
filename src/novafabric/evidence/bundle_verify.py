@@ -57,7 +57,7 @@ import zlib
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Final, Literal
+from typing import IO, Any, Final, Literal
 
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
@@ -188,6 +188,14 @@ def _as_list(value: object) -> list[Any]:
     return value if isinstance(value, list) else []
 
 
+#: The builders write up to four attestations per run and one more per bundle, so this
+#: is some 5,000 runs: more than :data:`DEFAULT_MAX_MEMBERS` lets one bundle hold.
+MAX_ATTESTATIONS: Final = 20_000
+#: A certificate (a public key in PEM) or a detached signature: about 100 and 64 bytes
+#: as the builders write them.
+MAX_KEY_MEMBER_BYTES: Final = 64 * 1024
+
+
 def verify_bundle_signatures(
     manifest: dict[str, Any],
     read: Callable[[str], bytes],
@@ -228,6 +236,11 @@ def verify_bundle_signatures(
         raw_attestations = []
     if not raw_attestations:
         report.errors.append("the bundle lists no attestations — nothing binds it to a signer")
+    if len(raw_attestations) > MAX_ATTESTATIONS:
+        report.errors.append(
+            f"the bundle lists {len(raw_attestations)} attestations (limit {MAX_ATTESTATIONS})"
+        )
+        raw_attestations = []
     by_envelope = {
         s.get("envelope_path"): s
         for s in _as_list(manifest.get("signatures"))
@@ -241,6 +254,18 @@ def verify_bundle_signatures(
     signed_runs: list[_SignedRun] = []
     listed_paths: set[str] = set()
     hashed: dict[str, Any] = {}
+
+    def key_member(name: str) -> bytes:
+        """A certificate or detached signature, which many attestations may name."""
+
+        def capped() -> bytes:
+            data = read(name)
+            if len(data) > MAX_KEY_MEMBER_BYTES:
+                raise ValueError(f"{name} is larger than {MAX_KEY_MEMBER_BYTES} bytes")
+            return data
+
+        content: bytes = _once(hashed, f"key:{name}", capped)
+        return content
 
     for att in raw_attestations:
         if not isinstance(att, dict):
@@ -266,12 +291,12 @@ def verify_bundle_signatures(
             continue
         try:
             envelope = json.loads(read(path))
-            cert = read(cert_path)
+            cert = key_member(cert_path)
             statement = dsse_verify(envelope, lambda pae, s, c=cert: verify_with_pem(c, pae, s))
             if detached and (
                 not isinstance(detached, str)
                 or detached not in names
-                or read(detached) != base64.b64decode(envelope["signatures"][0]["sig"])
+                or key_member(detached) != base64.b64decode(envelope["signatures"][0]["sig"])
             ):
                 raise ValueError("detached signature differs from the envelope signature")
             fingerprint = _public_key_fingerprint(cert)
@@ -330,12 +355,18 @@ def verify_bundle_signatures(
         # one, the other statements vouch for no run, however good their signatures.
         report.errors.append("no verified run attestation — the bundle binds no run")
     report.bad_subjects.extend(_unsigned_claims(manifest, signed_runs))
+    covered = set(covered_copies)
+
+    def in_covered_copy(n: str) -> bool:
+        if not n.startswith(_CAPSULE_COPY):
+            return False
+        own = n[: n.find("/", len(_CAPSULE_COPY)) + 1]  # "" for a file of no run's folder
+        return _CAPSULE_COPY in covered or own in covered
+
     uncovered = sorted(
         n
         for n in names
-        if n.startswith(_CAPSULE_COPY)
-        and not n.endswith("/")
-        and not any(n.startswith(prefix) for prefix in covered_copies)
+        if n.startswith(_CAPSULE_COPY) and not n.endswith("/") and not in_covered_copy(n)
     )
     if uncovered:
         report.bad_subjects.append(
@@ -343,9 +374,7 @@ def verify_bundle_signatures(
             f"verified run attestation signs (first: {uncovered[0]})"
         )
     if not report.signer_not_trusted:
-        report.signed_members.update(
-            n for n in names if any(n.startswith(prefix) for prefix in covered_copies)
-        )
+        report.signed_members.update(n for n in names if in_covered_copy(n))
     return report
 
 
@@ -463,13 +492,13 @@ def _subject_label(entry: dict[str, Any]) -> str:
     return f"{label!s:.80}"
 
 
-def _subject_claim_problem(entry: object, signed_runs: list[_SignedRun]) -> str:
+def _subject_claim_problem(entry: object, signed: dict[str, _SignedRun]) -> str:
     """Why one manifest ``subject`` entry is not a run a verified statement signs."""
     if not isinstance(entry, dict) or not isinstance(entry.get("capsule_hash"), str):
         return f"manifest subject entry has no capsule_hash: {entry!r:.80}"
     label = _subject_label(entry)
     digest = _bare(entry["capsule_hash"])
-    run = next((r for r in signed_runs if digest in r.digests), None)
+    run = signed.get(digest)
     if run is None:
         return (
             f"manifest subject {label} is not covered by a verified signed run "
@@ -497,7 +526,11 @@ def _unsigned_claims(manifest: dict[str, Any], signed_runs: list[_SignedRun]) ->
     """
     raw = manifest.get("subject")
     entries = raw if isinstance(raw, list) else [raw] if raw is not None else []
-    problems = [p for p in (_subject_claim_problem(e, signed_runs) for e in entries) if p]
+    signed: dict[str, _SignedRun] = {}
+    for run in signed_runs:
+        for digest in run.digests:
+            signed.setdefault(digest, run)
+    problems = [p for p in (_subject_claim_problem(e, signed) for e in entries) if p]
     seen: set[str] = set()
     for entry in entries:
         if isinstance(entry, dict) and isinstance(entry.get("capsule_hash"), str):
@@ -563,9 +596,10 @@ def _content_problem(
     try:
         if predicate_type == PREDICATE_RUN:
             prefix = _CAPSULE_COPY
-            if run_id and any(n.startswith(f"{_CAPSULE_COPY}{run_id}/") for n in names):
+            copies = _once(hashed, "copy-index", lambda: _copy_index(names))
+            if run_id and f"{_CAPSULE_COPY}{run_id}/" in copies:
                 prefix = f"{_CAPSULE_COPY}{run_id}/"
-            members = [n for n in names if n.startswith(prefix) and not n.endswith("/")]
+            members = copies.get(prefix, [])
             if not members:
                 return f"the bundle has no capsule copy under {prefix}"
             # One member at a time: the copy holds the run's outputs, of any size.
@@ -608,13 +642,28 @@ def _content_problem(
     return ""
 
 
+def _copy_index(names: set[str]) -> dict[str, list[str]]:
+    """The files of each capsule copy: ``run-capsule/`` and every folder under it."""
+    index: dict[str, list[str]] = {}
+    for name in names:
+        if not name.startswith(_CAPSULE_COPY):
+            continue
+        own = name[: name.find("/", len(_CAPSULE_COPY)) + 1]
+        for prefix in filter(None, (_CAPSULE_COPY, own)):
+            files = index.setdefault(prefix, [])
+            if not name.endswith("/"):
+                files.append(name)
+    return index
+
+
 def _once(hashed: dict[str, Any], key: str, compute: Callable[[], Any]) -> Any:
     """``compute()`` for *key* the first time, the same result or error after."""
     if key not in hashed:
         try:
             hashed[key] = compute()
         except (KeyError, ValueError, OSError, RecursionError) as exc:
-            hashed[key] = exc
+            # Without the traceback, which would keep what was read alive.
+            hashed[key] = exc.with_traceback(None)
     if isinstance(hashed[key], Exception):
         raise hashed[key]
     return hashed[key]
@@ -920,6 +969,35 @@ ARCHIVE_OPEN_ERRORS: Final[tuple[type[BaseException], ...]] = (
 )
 
 
+#: The methods a sized read inflates in steps on every Python, and the only ones the
+#: builders write (:mod:`.zip_layout` fails a bundle that uses another).
+_STEPPED_METHODS: Final = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+
+
+def open_member(zf: zipfile.ZipFile, member: str | zipfile.ZipInfo) -> IO[bytes]:
+    """Open a stored or deflated member; read it only with a size.
+
+    Raises:
+        NotImplementedError: another compression method.
+    """
+    info = zf.getinfo(member) if isinstance(member, str) else member
+    if info.compress_type not in _STEPPED_METHODS:
+        raise NotImplementedError(f"compression method {info.compress_type} is not read")
+    return zf.open(info)
+
+
+def read_member(zf: zipfile.ZipFile, member: str | zipfile.ZipInfo) -> bytes:
+    """A whole member, inflating about no more than the size the index declares.
+
+    ``zf.read`` inflates the whole stream and only then cuts it to that size, so a
+    member that understates its size costs what it really holds. A sized read
+    inflates in steps and stops there.
+    """
+    info = zf.getinfo(member) if isinstance(member, str) else member
+    with open_member(zf, info) as handle:
+        return handle.read(info.file_size + 1)
+
+
 def _member_digest(zf: zipfile.ZipFile, name: str) -> str | None:
     """``sha256:`` of a member, or None when it cannot be read.
 
@@ -927,7 +1005,7 @@ def _member_digest(zf: zipfile.ZipFile, name: str) -> str | None:
     """
     digest = hashlib.sha256()
     try:
-        with zf.open(name) as handle:
+        with open_member(zf, name) as handle:
             for chunk in iter(lambda: handle.read(1 << 20), b""):
                 digest.update(chunk)
     except MEMBER_READ_ERRORS:
@@ -936,12 +1014,12 @@ def _member_digest(zf: zipfile.ZipFile, name: str) -> str | None:
 
 
 def _member_reader(zf: zipfile.ZipFile) -> Callable[[str], bytes]:
-    """``zf.read`` that raises ``ValueError`` for a damaged member, which every
+    """:func:`read_member` that raises ``ValueError`` for a damaged member, which every
     signature and subject check already reports as a problem."""
 
     def read(name: str) -> bytes:
         try:
-            return zf.read(name)
+            return read_member(zf, name)
         except MEMBER_READ_ERRORS as exc:
             raise ValueError(f"{name}: damaged archive member ({type(exc).__name__})") from exc
 
@@ -953,7 +1031,7 @@ def _member_chunks(zf: zipfile.ZipFile) -> Callable[[str], Iterator[bytes]]:
 
     def chunks(name: str) -> Iterator[bytes]:
         try:
-            with zf.open(name) as handle:
+            with open_member(zf, name) as handle:
                 yield from iter(lambda: handle.read(1 << 20), b"")
         except MEMBER_READ_ERRORS as exc:
             raise ValueError(f"{name}: damaged archive member ({type(exc).__name__})") from exc
@@ -1045,7 +1123,7 @@ def read_bundle_manifest(zf: zipfile.ZipFile) -> dict[str, Any]:
             f"manifest.json declares {info.file_size} bytes (limit {limit})"
         )
     try:
-        with zf.open(info) as handle:
+        with open_member(zf, info) as handle:
             raw = handle.read(limit + 1)
     except MEMBER_READ_ERRORS as exc:
         raise BundleArchiveError(f"manifest.json is damaged: {type(exc).__name__}") from exc

@@ -40,6 +40,8 @@ from novafabric.evidence.bundle_verify import (
     BundleVerification,
     check_declared_size,
     load_trusted_public_keys,
+    open_member,
+    read_member,
     verify_bundle_archive,
 )
 
@@ -175,7 +177,7 @@ def iter_file_chunks(
 
 
 def _read_bounded(zf: zipfile.ZipFile, name: str, limit: int) -> bytes:
-    with zf.open(name) as handle:
+    with open_member(zf, name) as handle:
         return handle.read(limit + 1)
 
 
@@ -211,7 +213,7 @@ def _check_timestamp(
     if _RUN_ENVELOPE not in names:
         return False, None, ["Cannot verify TSR: DSSE envelope missing"]
     try:
-        envelope = zf.read(_RUN_ENVELOPE)
+        envelope = read_member(zf, _RUN_ENVELOPE)
     except MEMBER_READ_ERRORS as exc:
         reason = f"Cannot verify TSR: DSSE envelope is unreadable: {type(exc).__name__}"
         return False, None, [reason]
@@ -319,10 +321,10 @@ def _check_proof_members(zf: zipfile.ZipFile, limits: ReadLimits) -> None:
         parts = info.filename.split("/")
         if parts[0] != "run-capsule" or parts[-1] != "redaction-proof.json" or len(parts) > 3:
             continue
-        if info.file_size > limits.max_bytes:  # zipfile never inflates past this
+        if info.file_size > limits.max_bytes:  # declared; read_member holds the stream to it
             raise BundleProofTooLargeError("bytes", limits.max_bytes)
         try:
-            _ReadBudget(limits).check_line(zf.read(info))
+            _ReadBudget(limits).check_line(read_member(zf, info))
         except ComparisonTooLargeError as exc:
             raise BundleProofTooLargeError(exc.measure, exc.limit) from exc
         except MEMBER_READ_ERRORS:
