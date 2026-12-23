@@ -150,10 +150,14 @@ def _load_manifest(capsule: str, json_out: bool = False) -> dict[str, Any]:
     return manifest
 
 
-def _embodied_of(manifest: dict[str, Any]) -> dict[str, Any] | None:
+def _embodied_of(manifest: dict[str, Any], json_out: bool = False) -> dict[str, Any] | None:
+    """Return ``facets.embodied``, ``None`` when absent; exit ``1`` when damaged."""
     facets = manifest.get("facets")
     embodied = facets.get("embodied") if isinstance(facets, dict) else None
-    return embodied if isinstance(embodied, dict) else None
+    if embodied is not None and not isinstance(embodied, dict):
+        # A damaged block must not read as "nothing was recorded".
+        _defect(json_out, "embodied", TypeError("facets.embodied is not a mapping"))
+    return embodied
 
 
 def _load_embodied(capsule: str, json_out: bool = False) -> dict[str, Any] | None:
@@ -163,7 +167,7 @@ def _load_embodied(capsule: str, json_out: bool = False) -> dict[str, Any] | Non
     validated so each subcommand validates only the object it reports on: a
     defect in one embodied object must not hide the evidence in another.
     """
-    return _embodied_of(_load_manifest(capsule, json_out))
+    return _embodied_of(_load_manifest(capsule, json_out), json_out)
 
 
 def _boundary() -> str:
@@ -559,7 +563,7 @@ def sim2real_verify_cmd(
     from novafabric.embodied import ArtifactReadError, digest_artifact_file, verify_sim2real
 
     manifest = _load_manifest(capsule, json_out)
-    embodied = _embodied_of(manifest)
+    embodied = _embodied_of(manifest, json_out)
     raw = None if embodied is None else embodied.get("sim2real")
     if raw is None:
         _not_recorded(

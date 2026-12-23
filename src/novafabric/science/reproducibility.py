@@ -71,6 +71,7 @@ __all__ = [
     "build_receipt",
     "compute_bound_root",
     "missing_components",
+    "check_receipt_block",
     "receipt_from_capsule",
     "science_root_from_capsule",
     "verify_receipt",
@@ -478,6 +479,25 @@ def science_root_from_capsule(capsule: dict[str, Any]) -> object:
     facets = capsule.get("facets")
     science = facets.get(FACET_NAME) if isinstance(facets, dict) else None
     return science.get("bound_root") if isinstance(science, dict) else None
+
+
+def check_receipt_block(capsule: dict[str, Any]) -> None:
+    """Refuse a present but non-mapping science facet or receipt block.
+
+    :func:`receipt_from_capsule` reads either as absent; a verifier or exporter
+    must not, or a damaged receipt is reported (or dropped) as never recorded.
+
+    Raises:
+        ReproducibilityReceiptError: a block is present and not a mapping.
+    """
+    facets = capsule.get("facets")
+    science = facets.get(FACET_NAME) if isinstance(facets, dict) else None
+    if science is None:
+        return
+    if not isinstance(science, dict):
+        raise ReproducibilityReceiptError(f"facets.{FACET_NAME} is not a mapping")
+    if not isinstance(science.get(RECEIPT_KEY, {}), dict | None):
+        raise ReproducibilityReceiptError(f"{RECEIPT_KEY} is not a mapping")
 
 
 def receipt_from_capsule(capsule: dict[str, Any]) -> ReproducibilityReceipt | None:

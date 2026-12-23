@@ -270,6 +270,7 @@ def receipt_verify(
 
     from novafabric.science.provenance import ScienceProvenanceError
     from novafabric.science.reproducibility import (
+        check_receipt_block,
         receipt_from_capsule,
         science_root_from_capsule,
         verify_receipt,
@@ -278,6 +279,7 @@ def receipt_verify(
     capsule_dir = _capsule_dir(capsule)
     manifest = _read_manifest(capsule_dir)
     try:
+        check_receipt_block(manifest)
         receipt = receipt_from_capsule(manifest)
     except (ValidationError, ScienceProvenanceError) as exc:
         err_console.print(f"[red]Malformed reproducibility_receipt:[/red] {exc}")
