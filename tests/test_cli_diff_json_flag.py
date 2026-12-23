@@ -111,7 +111,7 @@ def test_json_flag_keeps_the_gate(tmp_path: Path) -> None:
 def test_json_flag_emits_the_asset_diff_document(monkeypatch: pytest.MonkeyPatch) -> None:
     specs = {"1": {"temperature": 0.1}, "2": {"temperature": 0.9}}
     monkeypatch.setattr(
-        diff_cli, "get_asset", lambda name, version: {"spec_json": json.dumps(specs[version])}
+        diff_cli, "get_asset", lambda name, version: {"version": version, "spec_json": json.dumps(specs[version])}
     )
     flag = _invoke("agent@1", "agent@2", "--json")
     long = _invoke("agent@1", "agent@2", "--output-format", "json")
