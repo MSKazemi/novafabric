@@ -1422,7 +1422,9 @@ Python↔Go interop holds over the same topic):
 | `payload` | `data` |
 
 Both readers (Python `from_cloudevents()` and Go `FromCloudEvent`) refuse a `specversion`
-other than `1.0` (Python still reads an event that has none). They also refuse an event missing
+other than `1.0`, and Python also one that is absent. Python reads the payload from `data` or
+from `data_base64` (what the Go writer produces; at most 4 MiB of base64 holding a JSON object)
+and refuses an event with both. Both readers refuse an event missing
 `id`, `source`, `type`, `time`, `novarunglobal` or `novarun`, and read `traceparent` only
 when it is a valid W3C version-00 value (lowercase hex ids); a malformed one is ignored. The
 Go writer emits `traceparent` only for well-formed ids.
