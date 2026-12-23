@@ -37,7 +37,7 @@ from novafabric._capsule_fs import (
     CapsuleRequiredFileError,
     read_required_capsule_member,
 )
-from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError
+from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError, is_reserved_store_name
 
 # Imported eagerly, unlike the rest of this module's novafabric.eval imports:
 # the route decorator needs the model at import time to describe the request
@@ -487,7 +487,7 @@ def _unpack_and_publish(
             run_id = str(run_id)
             # A store that is also a working directory would hand a capsule stored
             # as `.novafabric` to `nova` as that project's configuration.
-            if run_id.casefold() == ".novafabric":
+            if is_reserved_store_name(run_id):
                 raise BadRequestError("capsule.yaml has an invalid run_id: the name is reserved")
             # The run_id becomes a path component of the capsule store —
             # never let it traverse (the same rule as the read routes).
@@ -720,7 +720,7 @@ async def delete_capsule(
             logger.error("capsule %r: the only copy is stranded at %s", run_id, stranded[0])
             raise ConflictError(
                 f"Capsule '{run_id}' is absent from the store but a failed delete left "
-                f"its only copy as {stranded[0].name} in the store's .deleting directory; "
+                f"its only copy as {stranded[0].name} in the store's tombstone directory; "
                 "restore it by hand.",
                 code="delete_inconsistent_pending",
                 details={"tombstone": stranded[0].name},

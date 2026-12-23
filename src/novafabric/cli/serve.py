@@ -394,7 +394,8 @@ def serve_cmd(
         raise typer.Exit(code=1)
 
     # Resolve directories
-    resolved_capsule_dir = (capsule_dir or default_capsule_dir()).resolve()
+    requested = (capsule_dir or default_capsule_dir()).absolute()
+    resolved_capsule_dir = requested.resolve()
     if not resolved_capsule_dir.exists():
         # Not fatal — user might want to browse the registry alone.
         console.print(
@@ -473,6 +474,7 @@ def serve_cmd(
         app = create_app(
             token=token,
             capsule_dir=resolved_capsule_dir,
+            hold_store=requested,
             # Resolve here so every router sees the file the panel prints; a bare None
             # makes the runs-index routes report "index does not exist yet" forever.
             db_path=db_path or _registry_db_path(),

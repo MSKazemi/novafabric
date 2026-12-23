@@ -47,3 +47,35 @@ def test_an_image_without_a_home_is_reported() -> None:
         'VOLUME ["/data/nova"]\n'
     )
     assert len(_problems(homeless)) == 3
+
+
+def _arbitrary_uid_problems(text: str) -> list[str]:
+    """What would stop an assigned UID (group 0, as on OpenShift) from reaching the home.
+
+    ``useradd`` makes the home 0700, and then even ``stat`` of the default ``server.yaml``
+    raises ``PermissionError``, so the server does not start, mounted file or not.
+    """
+    code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    code = code.replace("\\\n", " ")
+    runtime = code[code.rindex("\nFROM ") :]
+    owned = re.search(r"chown -R nova:nova [^&\n]*/home/nova(?![/\w])", runtime)
+    after = runtime[owned.end() :] if owned else ""
+    problems = []
+    if not re.search(r"chgrp 0 /home/nova(?![/\w])", after):
+        problems.append("/home/nova is not given to group 0")
+    if not re.search(r"chmod 0750 /home/nova(?![/\w])", after):
+        problems.append("group 0 cannot traverse /home/nova")
+    return problems
+
+
+def test_an_assigned_uid_can_reach_the_home() -> None:
+    assert _arbitrary_uid_problems(DOCKERFILE.read_text(encoding="utf-8")) == []
+
+
+def test_a_private_home_is_reported() -> None:
+    private = (
+        "\nFROM python AS runtime\n"
+        "RUN chgrp 0 /home/nova && chmod 0750 /home/nova \\\n"
+        "    && chown -R nova:nova /data /home/nova\n"
+    )
+    assert len(_arbitrary_uid_problems(private)) == 2

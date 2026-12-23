@@ -415,8 +415,13 @@ registry schema change with no ROADMAP target).
   residue that is reaped after an hour. Also served by `nova serve`'s
   `DELETE /api/runs/{id}`.
   When the capsule directory is its own mount, or its parent cannot be written,
-  the tombstone is `<capsule-dir>/.deleting/` instead (works today; removed once
-  empty), and the `<data>/.deleting/` paths below are under it.
+  the tombstone is `<capsule-dir>/.novafabric/deleting/` instead (works today;
+  removed once empty), and the `<data>/.deleting/` paths below mean that
+  directory. Backups and scans skip it (`nova backup create` names a
+  `*.inconsistent` entry left there in a `capsules-failed-delete: skipped`
+  coverage row), a symbolic link in its place is never
+  followed, and no capsule may be uploaded or imported as `.novafabric` or
+  `.deleting`.
   **If the rollback also fails** the response is 500 `delete_inconsistent`: the
   tombstone then holds the capsule's *only* copy. It is renamed to
   `<data>/.deleting/<run_id>.<epoch>.<hex>.inconsistent` (the exact path is in

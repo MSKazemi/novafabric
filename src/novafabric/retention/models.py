@@ -164,6 +164,9 @@ class SweepItem(BaseModel):
     item_id: str
     item_kind: ItemKind = ItemKind.CAPSULE
     created_at: datetime
+    #: A sealed capsule's ``created_at`` as signed; the time of the scan when the
+    #: signed manifest cannot be read (age 0). ``None`` without a signed manifest.
+    signed_created_at: datetime | None = None
     path: Path | None = None
     manifest: ManifestName = "capsule.json"
     deployment_environment: str | None = None

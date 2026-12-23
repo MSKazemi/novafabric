@@ -23,6 +23,7 @@ from novafabric._capsule_fs import (
     read_capsule_text_or_none,
 )
 from novafabric._lines import split_lines
+from novafabric._safe_path import in_store_tombstones
 from novafabric.capture.record_roles import (
     as_counted,
     classify_model_calls,
@@ -61,6 +62,7 @@ def _walk_no_follow(base: Path) -> list[Path]:
     out: list[Path] = []
     for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
         here = Path(dirpath)
+        dirnames[:] = [d for d in dirnames if not in_store_tombstones((here / d).relative_to(base))]
         for name in dirnames:
             if not (here / name).is_symlink():
                 out.append(here / name)

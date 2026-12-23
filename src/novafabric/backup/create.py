@@ -72,6 +72,7 @@ from novafabric.capsule._manifest_write import SealedCapsuleError
 
 if TYPE_CHECKING:  # pragma: no cover
     from novafabric.object_capsule_store.worm.base import WormAdapter
+from novafabric._safe_path import in_store_tombstones
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.secrets import redact_secrets_in_text
 from novafabric.trust.novaseal.config import SealConfigError, load_signing_profile
@@ -119,6 +120,9 @@ class BackupLinkError(BackupCreateError, CapsuleLinkError):
 def _skip_denied(dirname: str, omitted: list[str]) -> Callable[[str], bool]:
     def skip(rel: str) -> bool:
         path = PurePosixPath(dirname) / rel
+        # A capsule being erased must not come back from a backup.
+        if in_store_tombstones(rel):
+            return True
         if not is_denied(path):
             return False
         omitted.append(str(path))
@@ -380,6 +384,12 @@ def create_backup(
             )
             if omitted_files:
                 coverage.append(_omitted_row(omitted_files))
+            stores = [home / name for name in _CAPSULE_DIRS]
+            if external_capsules is not None:
+                stores.append(external_capsules)
+            stranded = _only_copies_left_out(stores)
+            if stranded is not None:
+                coverage.append(stranded)
             omitted = _unarchived_sibling_store(home, external_capsules)
             if omitted is not None:
                 coverage.append(
@@ -530,6 +540,29 @@ def create_backup(
 # ---------------------------------------------------------------------------
 # Internals
 # ---------------------------------------------------------------------------
+
+def _only_copies_left_out(stores: list[Path]) -> Optional[CoverageEntry]:
+    """A coverage row naming the failed deletes whose capsule this set does not carry.
+
+    A delete whose rollback also failed leaves ``*.inconsistent`` in the store's
+    tombstone area, which is never archived: an erasure must not come back from a
+    backup. It may be the only copy, so the set says that it is missing.
+    """
+    from novafabric.server.capsule_delete import inconsistent_store_tombstones
+
+    found = [str(path) for store in stores for path in inconsistent_store_tombstones(store)]
+    if not found:
+        return None
+    return CoverageEntry(
+        component="capsules-failed-delete",
+        status="skipped",
+        detail=(
+            f"NOT in this set: {len(found)} capsule(s) left by a failed delete, each "
+            f"possibly the only copy: {', '.join(found[:5])}. Restore or remove them, "
+            "then create the set again"
+        ),
+    )
+
 
 def _unarchived_sibling_store(home: Path, external: Optional[Path]) -> Optional[Path]:
     """``<home>/../capsules`` when it holds capsules that this set does not carry.
