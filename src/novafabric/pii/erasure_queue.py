@@ -49,6 +49,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from novafabric import _paths as _nf_paths
+from novafabric._safe_path import atomic_write_bytes
 from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 from novafabric.audit import resolve_audit_log_path
 from novafabric.capture._ulid import new_ulid
@@ -567,10 +568,8 @@ def _write_receipt_file(
     path = receipt_dir / f"{record.request_id}.{suffix}"
     try:
         receipt_dir.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps(record.receipt, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
+        text = json.dumps(record.receipt, indent=2, sort_keys=True) + "\n"
+        atomic_write_bytes(path, text.encode("utf-8"), mode=None)
     except OSError as exc:
         logger.warning(
             "erasure_receipt_file_write_failed",

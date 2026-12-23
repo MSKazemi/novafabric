@@ -597,3 +597,30 @@ def test_concurrent_submit_of_one_item_writes_its_scores_once(
 
     assert sorted(outcomes) == ["ok", "refused"]
     assert len(read_scores(capsule / SCORES_FILENAME)) == 1
+
+
+def test_submit_repeated_after_a_kill_does_not_duplicate_the_score(
+    db: Path, capsule: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scores are appended, then the process dies before the item is updated."""
+    import novafabric.eval.annotation_store as store
+
+    _mk_queue(db, criteria=["factuality"])
+    item = _enqueue(db, capsule)
+    store.claim_item(item.item_id, "alice", db_path=db)
+
+    def _die(*args: object, **kwargs: object) -> bool:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_update_item", _die)
+        with pytest.raises(KeyboardInterrupt):
+            store.submit_item(item.item_id, {"factuality": True}, db_path=db)
+    log = capsule / SCORES_FILENAME
+    assert len(read_scores(log)) == 1
+
+    with pytest.raises(store.ItemStateError, match="already recorded"):
+        store.submit_item(item.item_id, {"factuality": False}, db_path=db)
+    updated, _ = store.submit_item(item.item_id, {"factuality": True}, db_path=db)
+
+    assert [s.score_id for s in read_scores(log)] == updated.resulting_score_ids
