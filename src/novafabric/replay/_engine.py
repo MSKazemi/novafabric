@@ -387,9 +387,10 @@ def _load_capsule(capsule_dir: Path) -> dict[str, Any]:
         raise CapsuleManifestError(
             f"{capsule_dir / 'capsule.yaml'}: not valid YAML{where}", rel="capsule.yaml"
         ) from exc
-    if not isinstance(manifest, dict):
+    # An empty mapping names no run: replaying it would report success over nothing.
+    if not isinstance(manifest, dict) or not manifest:
         raise CapsuleManifestError(
-            f"{capsule_dir / 'capsule.yaml'}: not a mapping", rel="capsule.yaml"
+            f"{capsule_dir / 'capsule.yaml'}: not a non-empty mapping", rel="capsule.yaml"
         )
     return manifest
 
@@ -520,7 +521,7 @@ class ReplayEngine:
         Raises:
             UnknownReplayModeError: ``flags.mode`` is not a replay mode.
             ValueError: the capsule has no ``capsule.yaml``.
-            CapsuleManifestError: ``capsule.yaml`` is not a YAML mapping.
+            CapsuleManifestError: ``capsule.yaml`` is not a non-empty YAML mapping.
             ReplayEnvironmentMismatchError: ``flags.required_environment`` is set
                 and the capsule recorded another deployment environment, or none.
             PolicyDeniedError: a write-permitting flag is set and the
