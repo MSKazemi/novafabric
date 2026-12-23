@@ -495,6 +495,9 @@ A run statement also records what the capsule's seal did not cover, and verifier
 without failing the bundle: `redaction_check` (LLM02 `skipped (unsafe)`: the operator waived a
 redaction proof the seal does not cover, and the bundle then has no redaction statement for that
 run) and `seal_coverage` (the seal predates per-file digests; files not individually covered).
+It can also carry `energy_receipts_unreadable_lines`: how many lines of `energy-receipts.jsonl` are
+not a readable receipt (carried as they are, not counted). The field is optional; verifiers from
+before it ignore it, as they read only the fields they know.
 
 Optional additions: `--timestamp` (an RFC 3161 token for the bundle), Rekor
 publication of the run envelope with `--sigstore` when `NOVA_REKOR_URL` is also set
