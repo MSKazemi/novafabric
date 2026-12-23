@@ -44,7 +44,7 @@ from novafabric.evidence.bundle import (
     _canonical_manifest_hash,
 )
 from novafabric.evidence.bundle_verify import verify_bundle_archive
-from novafabric.evidence.intoto import dsse_sign
+from novafabric.evidence.intoto import dsse_sign, dsse_sign_payload
 from novafabric.evidence.signing import LocalSigner, generate_keypair
 
 PAGE = Path(__file__).resolve().parents[2] / "docs" / "browser-verifier" / "bundle-verifier.html"
@@ -1020,3 +1020,77 @@ def test_a_released_version_s_bundles_still_verify(
         result = _same({"root": tmp_path}, bundle, public)
         assert result["verdict"].startswith("passed"), (release, name, result["problems"])
 
+
+
+def _never_passes_in_either(built: dict[str, Any], bundle: Path) -> dict[str, Any]:
+    result = _browser(built, bundle, built["key"])
+    assert result["verdict"] == "failed", result
+    try:
+        assert _python(bundle, built["key"])[0] == "failed"
+    except (NotImplementedError, zipfile.BadZipFile, ValueError):
+        pass  # nova verify refuses the archive outright
+    return result
+
+
+@pytest.mark.parametrize(
+    ("case", "offset", "value"), [("version", 6, 64), ("patched-data", 8, 0x20)]
+)
+def test_a_zip_feature_python_refuses_the_page_refuses(
+    built: dict[str, Any], case: str, offset: int, value: int
+) -> None:
+    blob = bytearray(_pack(_members_of(built["corrected"])))
+    at = _directory_entry(blob, "README.md")
+    header = struct.unpack_from("<I", blob, at + 42)[0]
+    for where in (at + offset, header + offset - 2):
+        struct.pack_into("<H", blob, where, struct.unpack_from("<H", blob, where)[0] | value)
+    bundle = built["root"] / f"zip-{case}.zip"
+    bundle.write_bytes(bytes(blob))
+    _never_passes_in_either(built, bundle)
+
+
+@pytest.mark.parametrize("where", ["statement", "envelope"])
+def test_an_integer_python_will_not_parse_fails_in_both(
+    built: dict[str, Any], where: str
+) -> None:
+    def edit(members: dict[str, bytes]) -> None:
+        path = "attestations/run.intoto.json"
+        envelope = json.loads(members[path])
+        huge = b'{"huge": ' + b"9" * 4301 + b", "
+        if where == "statement":
+            signer = LocalSigner(built["private"])
+            payload = huge + base64.b64decode(envelope["payload"])[1:]
+            envelope = dsse_sign_payload(payload, envelope["payloadType"], signer)
+            members["signatures/run.sig"] = base64.b64decode(envelope["signatures"][0]["sig"])
+        members[path] = json.dumps(envelope).encode()
+        if where == "envelope":
+            members[path] = huge + members[path][1:]
+        _relist(members, _unpack(members))
+
+    bundle = _rewrite(built, f"huge-int-{where}", edit, source="legacy")
+    result = _never_passes_in_either(built, bundle)
+    assert any("4300 digits" in p for p in result["problems"]), result["problems"]
+
+
+def test_a_certificate_with_stray_base64_bits_fails_in_both(built: dict[str, Any]) -> None:
+    def edit(members: dict[str, bytes]) -> None:
+        cert = bytearray(members["signatures/run.cert"])
+        at = cert.index(b"=") - 1
+        alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        cert[at] = alphabet[alphabet.index(cert[at]) | 1]
+        members["signatures/run.cert"] = bytes(cert)
+        _relist(members, _unpack(members))
+
+    _never_passes_in_either(built, _rewrite(built, "stray-bits", edit, source="legacy"))
+
+
+def test_an_envelope_with_too_many_values_fails_in_both(built: dict[str, Any]) -> None:
+    def edit(members: dict[str, bytes]) -> None:
+        path = "attestations/run.intoto.json"
+        padding = b'{"x": [' + b"0," * 2_000_000 + b"0], "
+        members[path] = padding + members[path][1:]
+        _relist(members, _unpack(members))
+
+    result = _never_passes_in_either(
+        built, _rewrite(built, "many-values", edit, source="legacy")
+    )
+    assert any("JSON values" in p for p in result["problems"]), result["problems"]
