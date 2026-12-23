@@ -509,7 +509,8 @@ listed under "Not detected".
 keeps only the start of a retrieved document (4096 characters, `record.wrap_retriever`) and of
 a Google ADK or OpenAI Agents run error (500 characters). A text that has to be cut is redacted
 before the cut, so that a secret at the boundary is not left in a shape no rule matches; the
-redaction proof has no finding for that text.
+redaction proof has no finding for that text. The same applies to a name in an imported OTLP
+trace that is longer than 256 characters (experimental).
 
 Treat a capsule as **secret-scanned**, not as secret-free. If your workload can
 print credentials in a format above, add a masker for it or keep it out of the
