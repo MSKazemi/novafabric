@@ -14125,7 +14125,8 @@ for chunk in graph.stream({"messages": ["hi"]}):   # stream_mode="updates" by de
 
 Unlike the adapters below, `wrap` returns a thin **wrapper** around the compiled graph
 rather than patching it in place — keep using the returned object. `invoke`, `ainvoke`,
-`stream` and `astream` each write one capsule; every keyword (`stream_mode`, `subgraphs`,
+`stream`, `astream`, `batch`, `abatch`, `batch_as_completed`, `abatch_as_completed` and
+`astream_events` (`version="v1"` / `"v2"`) each write one capsule per call; every keyword (`stream_mode`, `subgraphs`,
 `version`, `config`, …) passes through to LangGraph unchanged, and so does every chunk.
 
 What each capsule holds: the wire-level model and tool calls made while the graph ran, and
@@ -14135,6 +14136,14 @@ digest-chained from the input. Digests always; raw state only at the `forensic` 
 `air_gapped` capture level. A chunk is digested exactly as `stream_mode` shaped it; its
 `agent_id` names the node only for a single-key dict chunk, i.e. under the default
 `"updates"` mode.
+
+A batch is **one** capsule for the whole call, not one per input. `batch` / `abatch` record
+the same start marker and whole-call transition as `invoke`, over the input and result
+lists; `batch_as_completed` / `abatch_as_completed` record one transition per `(index,
+output)` item and follow the streaming table below. With `return_exceptions=True`, a
+returned exception makes the capsule's `status` `failure` (the first one is in `error`);
+your results are unchanged. `astream_events` follows the streaming table and records no
+state transitions.
 
 **Streaming (experimental).** LangGraph's `stream` / `astream` are generator functions:
 nothing runs until you iterate, and every node runs while you do. The capsule opens when
@@ -14153,8 +14162,9 @@ opening a second one (LangGraph runs nodes in a context copied from the caller's
 is how the nested call sees it). Its own state transitions are not recorded, so the outer
 digest chain stays intact.
 
-Not captured: `batch` / `abatch`, `stream_events` / `astream_events`, and every other
-graph method pass straight through with no capsule. Because the capsule opens on the
+Not captured: `stream_events`, `astream_events(version="v3")`, `astream_log`, graphs
+derived with `with_config` / `bind`, and every other graph method pass straight through
+with no capsule. Because the capsule opens on the
 `stream()` call, consume one stream before creating the next: overlapping captures share
 the process's wire hooks. Each capsule's `metadata.wire_capture` (ADR-0224) records whether
 it overlapped another, and `capture-health.json` counts the calls that could not be given to

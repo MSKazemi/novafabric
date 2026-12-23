@@ -1,8 +1,10 @@
 """NovaFabric adapter for LangGraph.
 
 Wraps a LangGraph ``StateGraph`` or compiled graph so that each
-``invoke()`` / ``ainvoke()`` / ``stream()`` / ``astream()`` call creates a nova
-run capsule. Wire-level hooks (requests, httpx, openai, anthropic …) capture
+``invoke()`` / ``ainvoke()`` / ``stream()`` / ``astream()`` / ``batch()`` /
+``abatch()`` / ``batch_as_completed()`` / ``abatch_as_completed()`` /
+``astream_events()`` call creates a nova run capsule (one per call: a batch is one
+capsule, not one per input). Wire-level hooks (requests, httpx, openai, anthropic …) capture
 every model call automatically; no modification of graph internals is needed.
 
 ``stream`` and ``astream`` return before the graph runs: LangGraph's own
@@ -26,7 +28,7 @@ import contextvars
 import hashlib
 import json
 import time
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -337,11 +339,40 @@ class _Transitions:
         self._step += 1
 
 
-def _recorded(inner: Iterator[Any], transitions: _Transitions) -> Iterator[Any]:
-    """Yield *inner*'s chunks, recording each; close *inner* however this ends."""
+def _ignore(chunk: Any) -> None:
+    """Observer for a stream whose chunks record nothing."""
+
+
+def _note_returned_error(run: _GraphRun, results: Any) -> None:
+    """Fail the run when a batch handed an input's exception back as its result
+    (``return_exceptions=True``). Never raises: the caller still gets *results*."""
+    try:
+        for item in results:
+            if isinstance(item, Exception):
+                run.fail(item)
+                return
+    except Exception as exc:  # noqa: BLE001 -- fail-open, counted
+        note_capture_failure("langgraph", "capsule.yaml", exc)
+
+
+def _batch_item_observer(inputs: Any, run: _GraphRun) -> Callable[[Any], None]:
+    """Observe ``(index, output)`` items: a state transition each, in completion
+    order, and a failed run when an output is a returned exception."""
+    transitions = _Transitions(inputs, run.writer)
+
+    def observe(item: Any) -> None:
+        if isinstance(item, tuple):
+            _note_returned_error(run, item)
+        transitions.record(item)
+
+    return observe
+
+
+def _recorded(inner: Iterator[Any], observe: Callable[[Any], None]) -> Iterator[Any]:
+    """Yield *inner*'s chunks, observing each; close *inner* however this ends."""
     try:
         for chunk in inner:
-            transitions.record(chunk)
+            observe(chunk)
             yield chunk
     finally:
         close = getattr(inner, "close", None)
@@ -350,12 +381,12 @@ def _recorded(inner: Iterator[Any], transitions: _Transitions) -> Iterator[Any]:
 
 
 async def _arecorded(
-    inner: AsyncIterator[Any], transitions: _Transitions
+    inner: AsyncIterator[Any], observe: Callable[[Any], None]
 ) -> AsyncIterator[Any]:
     """Async twin of :func:`_recorded`."""
     try:
         async for chunk in inner:
-            transitions.record(chunk)
+            observe(chunk)
             yield chunk
     finally:
         aclose = getattr(inner, "aclose", None)
@@ -422,13 +453,16 @@ class _WrappedGraph:
             state_after=_state_payload(result, _payloads_enabled()),
         )
 
-    def invoke(self, input: Any, config: Any = None, **kwargs: Any) -> Any:
+    def _call(self, call: Callable[[], Any], input: Any, *, batched: bool = False) -> Any:
+        """Capture one blocking entry point: *call* runs the graph to the end."""
         if _in_flight.get():
-            return self._inner.invoke(input, config, **kwargs)
+            return call()
         run, input_digest, input_payload = self._start_invoke(input)
         token = _in_flight.set(True)
         try:
-            result = self._inner.invoke(input, config, **kwargs)
+            result = call()
+            if batched:
+                _note_returned_error(run, result)
             self._end_invoke(input_digest, input_payload, result)
             return result
         except BaseException as exc:
@@ -438,13 +472,18 @@ class _WrappedGraph:
             leave(_in_flight, token)
             run.finish()
 
-    async def ainvoke(self, input: Any, config: Any = None, **kwargs: Any) -> Any:
+    async def _acall(
+        self, call: Callable[[], Awaitable[Any]], input: Any, *, batched: bool = False
+    ) -> Any:
+        """Async twin of :meth:`_call`."""
         if _in_flight.get():
-            return await self._inner.ainvoke(input, config, **kwargs)
+            return await call()
         run, input_digest, input_payload = self._start_invoke(input)
         token = _in_flight.set(True)
         try:
-            result = await guarded(self._inner.ainvoke(input, config, **kwargs))
+            result = await guarded(call())
+            if batched:
+                _note_returned_error(run, result)
             self._end_invoke(input_digest, input_payload, result)
             return result
         except BaseException as exc:
@@ -454,45 +493,113 @@ class _WrappedGraph:
             leave(_in_flight, token)
             run.finish()
 
-    def stream(self, input: Any, config: Any = None, **kwargs: Any) -> Iterator[Any]:
-        """Wrap ``stream``; every ``stream_mode`` / ``subgraphs`` / ``version``
-        keyword passes through untouched.
+    def _iterate(
+        self,
+        call: Callable[[], Iterator[Any]],
+        observe: Callable[[_GraphRun], Callable[[Any], None]],
+    ) -> Iterator[Any]:
+        """Capture one generator entry point.
 
         The capsule opens here and closes when the returned iterator ends:
         read to the end, raised, closed early, or garbage-collected unread.
         """
         if _in_flight.get():
-            return self._inner.stream(input, config, **kwargs)  # type: ignore[no-any-return]
+            return call()
         run = _GraphRun(self)
         closer = Closer(run)
         try:
-            inner = self._inner.stream(input, config, **kwargs)
+            inner = call()
         except Exception as exc:
             closer.close(error=exc)
             raise
-        guarded = guard_iterator(
-            _recorded(inner, _Transitions(input, run.writer)), closer, _in_flight
-        )
-        close_when_collected(guarded, closer)
-        return guarded
+        stream = guard_iterator(_recorded(inner, observe(run)), closer, _in_flight)
+        close_when_collected(stream, closer)
+        return stream
 
-    def astream(self, input: Any, config: Any = None, **kwargs: Any) -> AsyncIterator[Any]:
-        """Async twin of :meth:`stream`; a run cancelled mid-stream is
+    def _aiterate(
+        self,
+        call: Callable[[], AsyncIterator[Any]],
+        observe: Callable[[_GraphRun], Callable[[Any], None]],
+    ) -> AsyncIterator[Any]:
+        """Async twin of :meth:`_iterate`; a run cancelled mid-stream is
         ``partial`` / ``cancelled``."""
         if _in_flight.get():
-            return self._inner.astream(input, config, **kwargs)  # type: ignore[no-any-return]
+            return call()
         run = _GraphRun(self)
         closer = Closer(run)
         try:
-            inner = self._inner.astream(input, config, **kwargs)
+            inner = call()
         except Exception as exc:
             closer.close(error=exc)
             raise
-        guarded = guard_async_iterator(
-            _arecorded(inner, _Transitions(input, run.writer)), closer, _in_flight
+        stream = guard_async_iterator(_arecorded(inner, observe(run)), closer, _in_flight)
+        close_when_collected(stream, closer)
+        return stream
+
+    def invoke(self, input: Any, config: Any = None, **kwargs: Any) -> Any:
+        return self._call(lambda: self._inner.invoke(input, config, **kwargs), input)
+
+    async def ainvoke(self, input: Any, config: Any = None, **kwargs: Any) -> Any:
+        return await self._acall(
+            lambda: self._inner.ainvoke(input, config, **kwargs), input
         )
-        close_when_collected(guarded, closer)
-        return guarded
+
+    def stream(self, input: Any, config: Any = None, **kwargs: Any) -> Iterator[Any]:
+        """Wrap ``stream``; every ``stream_mode`` / ``subgraphs`` / ``version``
+        keyword passes through untouched."""
+        return self._iterate(
+            lambda: self._inner.stream(input, config, **kwargs),
+            lambda run: _Transitions(input, run.writer).record,
+        )
+
+    def astream(self, input: Any, config: Any = None, **kwargs: Any) -> AsyncIterator[Any]:
+        """Async twin of :meth:`stream`."""
+        return self._aiterate(
+            lambda: self._inner.astream(input, config, **kwargs),
+            lambda run: _Transitions(input, run.writer).record,
+        )
+
+    # The batch methods and ``astream_events`` come from LangChain's ``Runnable``
+    # and call the *inner* graph's invoke / ainvoke / astream, never this
+    # wrapper's, so each call opens exactly one capsule. LangChain copies the
+    # context into its batch threads and tasks, so the wire hooks follow.
+
+    def batch(self, inputs: Any, config: Any = None, **kwargs: Any) -> Any:
+        return self._call(
+            lambda: self._inner.batch(inputs, config, **kwargs), inputs, batched=True
+        )
+
+    async def abatch(self, inputs: Any, config: Any = None, **kwargs: Any) -> Any:
+        return await self._acall(
+            lambda: self._inner.abatch(inputs, config, **kwargs), inputs, batched=True
+        )
+
+    def batch_as_completed(
+        self, inputs: Any, config: Any = None, **kwargs: Any
+    ) -> Iterator[Any]:
+        return self._iterate(
+            lambda: self._inner.batch_as_completed(inputs, config, **kwargs),
+            lambda run: _batch_item_observer(inputs, run),
+        )
+
+    def abatch_as_completed(
+        self, inputs: Any, config: Any = None, **kwargs: Any
+    ) -> AsyncIterator[Any]:
+        return self._aiterate(
+            lambda: self._inner.abatch_as_completed(inputs, config, **kwargs),
+            lambda run: _batch_item_observer(inputs, run),
+        )
+
+    def astream_events(self, input: Any, config: Any = None, **kwargs: Any) -> Any:
+        """Wrap ``astream_events`` ``v1`` / ``v2``. Events are not graph state, so
+        no state transitions are recorded. ``version="v3"`` returns a run object
+        the caller drives, not a stream of events; it passes through uncaptured."""
+        if kwargs.get("version") == "v3":
+            return self._inner.astream_events(input, config, **kwargs)
+        return self._aiterate(
+            lambda: self._inner.astream_events(input, config, **kwargs),
+            lambda run: _ignore,
+        )
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
@@ -507,11 +614,12 @@ def wrap(
 ) -> _WrappedGraph:
     """Wrap a LangGraph graph for NovaFabric capture.
 
-    Returns a wrapper with the same ``invoke()`` / ``ainvoke()`` /
-    ``stream()`` / ``astream()`` interface.  Each call creates a nova run
-    capsule (a nested call inside a wrapped run reuses the open one);
-    wire-level hooks record every model and tool call automatically. A stream
-    closed early or dropped unread is recorded as ``status: partial``.
+    Returns a wrapper with the same ``invoke()`` / ``stream()`` / ``batch()`` /
+    ``batch_as_completed()`` interface, their async twins and
+    ``astream_events()``.  Each call creates a nova run capsule (a nested call
+    inside a wrapped run reuses the open one); wire-level hooks record every
+    model and tool call automatically. A stream closed early or dropped unread
+    is recorded as ``status: partial``.
 
     Args:
         graph: A ``langgraph.graph.StateGraph`` or compiled graph object.
