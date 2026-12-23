@@ -380,6 +380,19 @@ def create_backup(
             )
             if omitted_files:
                 coverage.append(_omitted_row(omitted_files))
+            missing = _missing_capsule_store(home, capsule_dir)
+            if missing is not None:
+                coverage.append(
+                    CoverageEntry(
+                        component="capsule-store-missing",
+                        status="skipped",
+                        detail=(
+                            f"the configured capsule store {missing} is not a directory "
+                            "here, so nothing from it is in this set; check that it is "
+                            "mounted and create the set again"
+                        ),
+                    )
+                )
             omitted = _unarchived_sibling_store(home, external_capsules)
             if omitted is not None:
                 coverage.append(
@@ -477,6 +490,17 @@ def create_backup(
             )
             members.append(listing_member)
             coverage.append(listing_coverage)
+            if include_keys:
+                coverage.append(
+                    CoverageEntry(
+                        component="keys",
+                        status="excluded",
+                        detail=(
+                            "--include-keys has no effect with the manifest profile: no "
+                            "key material is in this set; take a local set for keys"
+                        ),
+                    )
+                )
             object_store_manifest_ref, object_store_backend, object_store_fingerprint = (
                 listing_meta
             )
@@ -561,6 +585,20 @@ def _external_capsule_dir(home: Path, capsule_dir: Optional[Path]) -> Optional[P
         return None
     target = resolved.resolve()
     if any(target == (home / name).resolve() for name in _CAPSULE_DIRS):
+        return None
+    return resolved
+
+
+def _missing_capsule_store(home: Path, capsule_dir: Optional[Path]) -> Optional[Path]:
+    """A capsule store somebody configured that is not there (an unmounted volume).
+
+    The home's own ``capsules/`` or ``runs/`` not existing yet is an empty
+    deployment, not a missing store.
+    """
+    resolved = (capsule_dir or capsule_dir_for_home(home)).expanduser()
+    if resolved.is_dir():
+        return None
+    if resolved.resolve() in {(home / name).resolve() for name in _CAPSULE_DIRS}:
         return None
     return resolved
 
@@ -761,6 +799,11 @@ def _collect_object_store(
         f"{listing.totals['tenants']} tenant(s) pinned "
         f"({listing.totals['commits']} commit(s))"
     )
+    if tenants:
+        listed = {entry.tenant for entry in listing.tenants if entry.runs}
+        unmatched = sorted(set(tenants) - listed)
+        if unmatched:
+            detail += f"; WARNING: no run chain found for tenant(s) {', '.join(unmatched)}"
     if wal_state.pending:
         detail += f"; WARNING: {wal_state.pending} WAL upload(s) not yet chained"
     if wal_state.poisoned:

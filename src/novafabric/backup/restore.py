@@ -64,6 +64,7 @@ from novafabric._dsn import libpq_args
 from novafabric._safe_path import fsync_dir
 from novafabric._sqlite_util import read_database, refuse_database_in_sealed_capsule
 from novafabric.backup.coverage import (
+    AUDIT_ARC,
     CAPSULE_DIR_ARC,
     CAPSULE_DIR_ORIGIN,
     ERASURE_QUEUE_DB,
@@ -350,6 +351,14 @@ def restore_backup(
     ]
     extracted = _extract_members(set_path, home, restorable, roots)
     detail = f"{extracted} member(s) extracted"
+    replaced_in_set = _conflicting_copies(home, restorable, roots)
+    if replaced_in_set:
+        detail += (
+            f"; {len(replaced_in_set)} file(s) are in the set twice with different content "
+            "(capsules/ and the external capsule store): the later copy was written, the "
+            "other stays only in the set "
+            f"({', '.join(replaced_in_set[:5])})"
+        )
     if live_registry_files:
         detail += (
             f"; {len(live_registry_files)} live {REGISTRIES_DIR}/ file(s) kept, not "
@@ -542,6 +551,10 @@ def _dest_for(
     member: BackupMember, home: Path, roots: dict[str, Optional[Path]]
 ) -> Path:
     """Destination path for a member, honoring its origin (ADR-0216 D1)."""
+    if member.origin == "audit" and member.path == AUDIT_ARC:
+        # The configured log file itself, not the archive's name in its directory:
+        # NOVAFABRIC_AUDIT_LOG_PATH may name any file, and the shred replay reads it.
+        return roots.get("audit_log_path") or default_audit_log_path()
     root = resolve_origin_root(
         member.origin,
         home,
@@ -691,6 +704,24 @@ def _extract_members(
     if ratchet_dir.is_dir():
         os.chmod(ratchet_dir, 0o700)
     return count
+
+
+def _conflicting_copies(
+    home: Path, members: list[BackupMember], roots: dict[str, Optional[Path]]
+) -> list[str]:
+    """Destinations that two members with different content were both written to.
+
+    A set holds ``<home>/capsules`` and an external capsule store side by side; a
+    target that keeps its store in ``<home>/capsules`` writes both there.
+    """
+    written: dict[Path, str] = {}
+    conflicts: list[str] = []
+    for member in members:
+        dst = _dest_for(member, home, roots).resolve()
+        if written.setdefault(dst, member.sha256) != member.sha256:
+            conflicts.append(str(dst))
+            written[dst] = member.sha256
+    return conflicts
 
 
 def _capsule_tree_root(member: BackupMember) -> Optional[PurePosixPath]:
@@ -1913,6 +1944,10 @@ def _verify_state_dbs(home: Path, members: list[BackupMember]) -> RestoreStepRes
     failures: list[str] = []
     checked = 0
     for member in members:
+        # Only NovaFabric's own stores: a capsule may hold any file, whatever its
+        # name, and opening one as a database could also write beside it.
+        if member.kind not in ("registry", "state_db"):
+            continue
         if member.origin != "home" or not member.path.endswith((".db", ".duckdb")):
             continue
         db_path = home / member.path

@@ -491,6 +491,15 @@ own copy); signing keys unless `--include-keys`; and legal holds kept in the leg
 `$NOVAFABRIC_HOME/registries/`). `config.yaml` travels only as the secret-redacted
 `config.redacted.yaml`, which restore does not rename back.
 
+**Also not in a set, and named only when present (works today):** `sessions/`,
+`evidence/` (other than the erasure receipts), `replays/`, `dashboards/`,
+`exports/`, `policy/`, `legal_hold/`, `compliance/`, `object_store/`, `otlp-logs/`
+and `jobs.db`. The `home-stores-not-backed-up` coverage row lists the ones that
+hold files; back them up yourself. A configured capsule store that is not there
+(an unmounted volume) is named by a `capsule-store-missing` row, and a `--tenant`
+with no run chain is named in the `object-store` row. The command still exits 0,
+so read the coverage table.
+
 **Capsule store outside the home (works today):** `nova backup create` finds
 capsules the way `nova capture` writes them — `$NOVAFABRIC_CAPSULE_DIR` when
 set, else `<home>/capsules`. A store outside the home (the Docker layout keeps
@@ -544,6 +553,14 @@ validates too.
 PEMs) stay excluded by default. A full-DR set needs the **dual opt-in**:
 `nova backup create --include-keys` AND `nova restore --restore-keys`. Both
 commands print custody warnings; see `docs/novaseal-key-management.md`.
+
+What `--include-keys` takes (works today): the keyring, `novaseal.yaml`
+(`NOVAFABRIC_SEAL_CONFIG` when set, else the home's), and the `key_path` and
+`cert_path` files it names. When the two share a file name, the certificate is
+stored and restored with a `cert_path-` prefix. It does **not** take other files
+under `<home>/keys`, such as the evidence-signing key; the `keys` coverage row
+names them, and is `skipped` when a configured key or certificate file is not
+there. A manifest-only set holds no keys. Read the row before you rely on a set.
 
 **Automated pg restore (ADR-0217 — works today):** `nova restore` now
 restores `pg-dump` sets: a non-empty target DB is refused without `--force`
