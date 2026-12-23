@@ -254,6 +254,21 @@ def test_show_prints_a_persisted_facet(bound_capsule: Path) -> None:
     assert "CN=Camera Co" not in result.output, "this manifest is unsigned"
 
 
+@pytest.mark.parametrize("cmd", ["show", "output"])
+def test_stored_verdicts_are_labelled_as_not_rechecked(
+    bound_capsule: Path, cmd: str
+) -> None:
+    bound = run(
+        "bind", "--capsule", str(bound_capsule), "--output-hash", IMAGE_HASH, "--write"
+    )
+    assert bound.exit_code == 0, bound.output
+
+    text = run(cmd, "--capsule", str(bound_capsule))
+    assert "not rechecked" in text.output.replace("\n", " "), text.output
+    body = json.loads(run(cmd, "--capsule", str(bound_capsule), "--json").output)
+    assert body["verdicts_rechecked"] is False
+
+
 def test_show_on_a_capsule_without_the_facet_exits_zero(bound_capsule: Path) -> None:
     result = run("show", "--capsule", str(bound_capsule))
     assert result.exit_code == 0

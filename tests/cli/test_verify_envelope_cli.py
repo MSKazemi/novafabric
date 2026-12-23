@@ -28,6 +28,7 @@ from typer.testing import CliRunner
 
 from novafabric.cli.main import app
 from novafabric.envelopes.dsse import wrap_bundle
+from novafabric.evidence.signing import signing_key_id
 
 runner = CliRunner()
 
@@ -67,6 +68,22 @@ def _write_env(tmp_path: Path, key: Ed25519PrivateKey) -> Path:
     path = tmp_path / "bundle.dsse.json"
     path.write_text(json.dumps(env))
     return path
+
+
+def test_the_unsigned_envelope_keyid_is_labelled_unverified(tmp_path: Path) -> None:
+    key = Ed25519PrivateKey.generate()
+    env = _write_env(tmp_path, key)
+    pub = _public_pem(key, tmp_path / "pub.pem")
+    data = json.loads(env.read_text())
+    data["signatures"][0]["keyid"] = "somebody-else"
+    env.write_text(json.dumps(data))
+
+    result = runner.invoke(app, ["verify-envelope", str(env), "--key", str(pub)])
+
+    assert result.exit_code == 0, result.output
+    assert "envelope keyid (unverified, not signed): somebody-else" in result.output
+    assert "keyid=somebody-else" not in result.output
+    assert f"signer key id={signing_key_id(key.public_key())}" in result.output
 
 
 def test_verify_ok(tmp_path: Path) -> None:

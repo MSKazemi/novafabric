@@ -271,6 +271,12 @@ def bind(
     console.print(f"[dim]{safe(HONESTY_LINE)}[/dim]")
 
 
+_STORED_NOTE = (
+    "Stored in capsule.yaml and not rechecked; "
+    "run nova provenance verify to compare again."
+)
+
+
 @app.command("show")
 def show(
     capsule: Annotated[Path, typer.Option("--capsule", help="Capsule directory.")],
@@ -299,7 +305,8 @@ def show(
         raise typer.Exit(0)
 
     if json_out:
-        print(json.dumps(facet.model_dump(mode="json", exclude_none=True), indent=2))
+        body = facet.model_dump(mode="json", exclude_none=True)
+        print(json.dumps({**body, "verdicts_rechecked": False}, indent=2))
         raise typer.Exit(0)
 
     console.print(
@@ -313,6 +320,7 @@ def show(
             f"kind={safe(entry.manifest_kind)} signer={safe(signer)} "
             f"manifest={safe(entry.manifest_digest[:19])}…"
         )
+    console.print(_STORED_NOTE, soft_wrap=True)
     console.print(f"[dim]{safe(HONESTY_LINE)}[/dim]")
 
 
@@ -532,6 +540,7 @@ def output(
                     "output_media_provenance": [
                         e.model_dump(mode="json", exclude_none=True) for e in entries
                     ],
+                    "verdicts_rechecked": False,
                     "honesty": HONESTY_LINE,
                 },
                 indent=2,
@@ -557,4 +566,5 @@ def output(
             f"art50_marking_claimed={safe(claimed)} "
             f"nf094_receipt={safe((entry.nf094_receipt_digest or '—')[:19])}…"
         )
+    console.print(_STORED_NOTE, soft_wrap=True)
     console.print(f"[dim]{safe(HONESTY_LINE)}[/dim]")
