@@ -712,6 +712,60 @@ class KGStore:
             )
 
     # ------------------------------------------------------------------
+    # Erasure
+    # ------------------------------------------------------------------
+
+    def forget_run(self, keys: list[str]) -> None:
+        """Remove what the purged capsule identities *keys* left on the edges.
+
+        Each key's recorded contribution is subtracted from its edge and the
+        key leaves the edge's representative ids. Edges and nodes stay, also an
+        edge left with no calls: other capsules may use the same nodes.
+        """
+        with self._write_lock:
+            mine: dict[str, tuple[int, int]] = {}
+            for key in keys:
+                for row in self._rows(
+                    "MATCH (c:EdgeContribution) WHERE ends_with(c.id, $suffix) "
+                    "RETURN c.id, c.call_count, c.verified_count",
+                    {"suffix": f"|{key}"},
+                ):
+                    mine[str(row[0])] = (int(row[1] or 0), int(row[2] or 0))
+            tables = self._rows("CALL show_tables() WHERE type = 'REL' RETURN name")
+            for rel in [str(row[0]) for row in tables]:
+                for src, dst, cc, vc, raw in self._rows(
+                    f"MATCH (s)-[e:{rel}]->(d) RETURN s.id, d.id, e.call_count, "
+                    "e.verified_count, e.representative_capsule_ids"
+                ):
+                    ids = [x for x in str(raw or "").split(",") if x]
+                    used = [k for k in keys if f"{rel}|{src}|{dst}|{k}" in mine]
+                    kept = [x for x in ids if x not in keys]
+                    if not used and kept == ids:
+                        continue
+                    gone = [mine[f"{rel}|{src}|{dst}|{k}"] for k in used]
+                    new_cc = max(int(cc) - sum(g[0] for g in gone), 0)
+                    new_vc = min(max(int(vc) - sum(g[1] for g in gone), 0), new_cc)
+                    self._conn.execute(
+                        f"MATCH (s {{id: $src}})-[e:{rel}]->(d {{id: $dst}}) "
+                        "SET e.call_count = $cc, e.verified_count = $vc, "
+                        "e.confidence = $conf, e.representative_capsule_ids = $cids",
+                        {
+                            "src": src,
+                            "dst": dst,
+                            "cc": new_cc,
+                            "vc": new_vc,
+                            "conf": self._compute_confidence(new_vc, new_cc),
+                            "cids": ",".join(kept),
+                        },
+                    )
+                    # Only after its edge is rewritten, so a retry subtracts once.
+                    for k in used:
+                        self._conn.execute(
+                            "MATCH (c:EdgeContribution {id: $id}) DELETE c",
+                            {"id": f"{rel}|{src}|{dst}|{k}"},
+                        )
+
+    # ------------------------------------------------------------------
     # Query helpers (no lock required for reads)
     # ------------------------------------------------------------------
 

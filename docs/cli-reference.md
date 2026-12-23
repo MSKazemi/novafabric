@@ -12117,7 +12117,10 @@ free disk grow with their size; a database that cannot be scrubbed is named on s
 PostgreSQL metadata store and non-SQLite lineage backends are not covered, see
 [what is not erased](#nova-capsule-delete-capsule-id), and with a PostgreSQL store configured
 `apply` adds `not_erased` to each purge record and exits 4; `nova capsule
-delete` and the server delete routes remove the same rows); a crypto-shred inside the Art.17(3)(b) window is
+delete` and the server delete routes remove the same rows); they also remove the run from the
+local knowledge graph and its ingest tracker (experimental: at `NOVA_KG_PATH`, else
+`<capsule-dir>/.nova/kg/` and `./.nova/kg/`; a graph that is locked or cannot be opened keeps the
+capsule; the graph file's free pages are not scrubbed); a crypto-shred inside the Art.17(3)(b) window is
 `deferred`. Every decision — including every skip — appends one hash-chained
 `retention.action` audit entry (`schemas/retention-action-record.schema.json`):
 deletion is itself evidence.

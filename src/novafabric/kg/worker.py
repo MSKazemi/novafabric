@@ -71,6 +71,10 @@ def run_op(
     if op == "init":
         store.init_schema()
         return None
+    if op == "forget_run":
+        store.init_schema()
+        store.forget_run(args["keys"])
+        return None
     if op == "status":
         return store.get_status()
     if op == "audit":

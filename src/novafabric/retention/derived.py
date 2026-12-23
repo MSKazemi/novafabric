@@ -2,11 +2,14 @@
 
 A capsule's run is indexed in three local SQLite files: the registry database
 (runs cache, content search, lineage graph), the metadata store and the query
-row cache. A ``DELETE`` alone leaves the deleted bytes on free pages, in old
+row cache; also in the local knowledge graph and its ingest tracker, if present.
+A ``DELETE`` alone leaves the deleted bytes on free pages, in old
 full-text index segments and in the write-ahead log, so a sweep that purged
 anything also scrubs those files (:func:`scrub`).
 
-Not covered: a PostgreSQL metadata store, non-SQLite lineage backends, and
+Not covered: a PostgreSQL metadata store, non-SQLite lineage backends, free
+pages and the write-ahead log of the knowledge graph (KuzuDB), a knowledge graph
+kept at a path this process is not configured with, and
 blocks the filesystem has already released. A configured PostgreSQL store is
 reported by :func:`not_erased`; a lineage backend is chosen in library code, so
 it cannot be detected here.
@@ -21,6 +24,7 @@ from pathlib import Path
 
 from novafabric._paths import metadata_db_path, registry_db_path
 from novafabric._sqlite_util import connect_sqlite
+from novafabric.kg.isolated import IsolatedKG
 from novafabric.lineage._store import remove_run_lineage
 from novafabric.metadata_store.sqlite import remove_run_rows
 from novafabric.query.cache import cache_db_path, forget_capsule
@@ -39,6 +43,36 @@ def not_erased() -> list[str]:
     if os.environ.get("NOVAFABRIC_METADATA_BACKEND", "").lower() == "postgres":
         return ["postgresql-metadata-store"]
     return []
+
+
+def _forget_in_knowledge_graph(run_id: str, capsule_path: Path) -> None:
+    """Remove the run from the knowledge graph and the graph's ingest tracker.
+
+    Looks where ``nova kg`` and ``nova serve`` put the graph by default, or only
+    at ``NOVA_KG_PATH`` when set. Raises when an existing graph cannot be written.
+    """
+    env = os.environ.get("NOVA_KG_PATH")
+    candidates = [Path(env)] if env else [
+        capsule_path.parent / ".nova" / "kg" / "nova_kg.kuzu",
+        Path(".nova/kg/nova_kg.kuzu"),
+    ]
+    resolved = str(capsule_path.resolve())
+    for kg_path in {p.resolve() for p in candidates}:
+        if kg_path.exists():
+            # In a worker process: a damaged native store must not end this one.
+            # An event-only capsule is identified by its path.
+            IsolatedKG().call(kg_path, "forget_run", {"keys": [run_id, resolved]})
+        tracker = kg_path.parent / "ingest_tracker.db"
+        if tracker.exists():
+            conn = connect_sqlite(tracker)
+            try:
+                conn.execute("PRAGMA secure_delete=ON")
+                with conn:
+                    conn.execute(
+                        "DELETE FROM ingest_state WHERE capsule_path = ?", (resolved,)
+                    )
+            finally:
+                conn.close()
 
 
 def drop_derived_rows(
@@ -75,6 +109,7 @@ def drop_derived_rows(
             remove_run_rows(metadata, run_id)
         if cache is not None:
             forget_capsule(cache, capsule_path)
+        _forget_in_knowledge_graph(run_id, capsule_path)
         for conn in opened.values():
             conn.commit()
     finally:
