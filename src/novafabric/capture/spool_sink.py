@@ -368,7 +368,9 @@ def emit_call_events_from_capsule(
                 continue
             try:
                 record = json.loads(line)
-            except json.JSONDecodeError:
+            # Not only JSONDecodeError: deep nesting raises RecursionError and an
+            # over-long integer a plain ValueError, which failed the whole capture.
+            except (ValueError, RecursionError):
                 continue
             if not isinstance(record, dict):  # valid JSON, but not a record
                 continue
