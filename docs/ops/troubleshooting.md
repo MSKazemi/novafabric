@@ -17,7 +17,12 @@ nova doctor --check-extras --check-storage   # extras installed? storage backend
 curl -s http://127.0.0.1:4321/api/health     # only if `nova serve` should be running
 ```
 
-`nova doctor` with no flag prints only a hint. Pass at least one `--check-*` flag.
+Not sure which section applies? `nova doctor --troubleshoot` (experimental) checks the storage
+backend, the `serve` extra, a `nova serve` on `127.0.0.1:4321` and the seal config. Each line
+is `OK`, `FAILED`, `ABSENT` (not set up or not running) or `UNKNOWN`, with the next step. It
+prints no path, value or error text, never reads the token, and exits `1` on `FAILED`.
+
+`nova doctor` with no flag prints only a hint. Pass `--troubleshoot` or a `--check-*` flag.
 `--check-extras` never changes the exit code. `--check-storage` exits `1` when the
 backend cannot be opened, and prints the error. Every check is read-only, so it is safe to
 run against a live deployment: `--check-storage` creates no directory, database file or
@@ -148,6 +153,8 @@ from someone else:
 ```bash
 nova support-bundle                              # ./nova-support-bundle-<timestamp>.tar.gz
 nova support-bundle -o diag.tar.gz --log-window-hours 6
+nova support-bundle --dry-run                    # the file list only, nothing written
+nova support-bundle --confirm                    # the file list, then a yes/no question
 ```
 
 The archive is written to the current directory, or to `-o`, and goes nowhere else.

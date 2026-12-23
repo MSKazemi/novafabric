@@ -9926,7 +9926,16 @@ nova doctor --check-tokens
 nova doctor --check-server
 nova doctor --check-server --server-config /etc/novafabric/server.yaml
 nova doctor --check-cves --advisory-snapshot osv-snapshot.json
+nova doctor --troubleshoot
 ```
+
+With `--troubleshoot` (**experimental**): one line each for the storage backend, the `serve`
+extra, a `nova serve` on `127.0.0.1:4321`, the seal config and the dashboard token, marked
+`OK`, `FAILED`, `ABSENT` (not set up or not running) or `UNKNOWN`, with the next step. It is
+read-only and offline: the only connections are that loopback request and whatever the
+configured storage backend needs. The report prints no path, value or driver error text, and
+the token is never read. It exits 1 on any `FAILED`. Other notes that `nova doctor` prints on
+every run can still appear after or before the report, and can name paths.
 
 With `--check-tokens`: reports how many serve-token records still store the secret itself
 rather than only a fingerprint. ADR-0252 stopped writing the secret, but could not rewrite
@@ -10003,6 +10012,7 @@ never set `NOVAFABRIC_GLOBAL_RUN_ID`). Exits 0 if no scheduler is detected or th
 vars are present; exits 1 with a diagnosis + remediation hint otherwise.
 
 Options:
+- `--troubleshoot` — guided offline check with next steps (experimental)
 - `--check-storage` — enable storage health report (ADR-0016)
 - `--check-scheduler` — enable the scheduler/env-var contract check (OQ-06)
 - `--backend TEXT` — `sqlite` (default) or `postgres`
@@ -11310,16 +11320,25 @@ The key-name rule takes time linear in the line length, so a very long log line
 and any `logs/` files). Scope: global (snapshots the whole installation).
 See the [troubleshooting guide](ops/troubleshooting.md#support-bundles-what-is-collected-and-what-to-review).
 
+The command prints the files it is about to pack, with sizes and placeholder counts, before
+it writes the archive (works today). `--dry-run` stops there. `--confirm` asks first; no
+answer, or no terminal, means no. A later run collects again, so use `--confirm`, not a dry
+run followed by a second command, when the list you approve must be the list you get.
+
 ```bash
 nova support-bundle                     # default name in the current directory
 nova support-bundle -o /tmp/diag.tar.gz
+nova support-bundle --dry-run           # list only, writes nothing
+nova support-bundle --confirm           # list, then ask
 ```
 
 Options:
 - `--output, -o PATH` — output tarball path (default: `./nova-support-bundle-<timestamp>.tar.gz`)
 - `--log-window-hours INT` — collect only `*.log` files modified within this many hours; also recorded in the manifest (default: `24`)
+- `--dry-run` — list the files a bundle would hold, then stop; writes no archive
+- `--confirm` — list the files, then ask before writing (default answer: no)
 
-Exit codes: `0` (bundle written), `1` (bundle error).
+Exit codes: `0` (bundle written, or `--dry-run`), `1` (bundle error, or not confirmed).
 
 ---
 

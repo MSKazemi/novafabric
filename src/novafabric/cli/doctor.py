@@ -166,6 +166,18 @@ def doctor_cmd(
             show_default=False,
         ),
     ] = None,
+    troubleshoot: Annotated[
+        bool,
+        typer.Option(
+            "--troubleshoot",
+            help=(
+                "Guided offline check (experimental): storage, the serve extra, a local "
+                "`nova serve` on its default port and the seal config, each with what is "
+                "known and the next step. Prints no paths, values or error text. "
+                "Exits 1 on any FAILED."
+            ),
+        ),
+    ] = False,
     server_config: Annotated[
         Optional[Path],
         typer.Option(
@@ -217,6 +229,9 @@ def doctor_cmd(
       # Basic health check
       nova doctor
 
+      # Something is wrong and you do not know where to look
+      nova doctor --troubleshoot
+
       # Which optional extras are installed, and how to install the rest
       nova doctor --check-extras
 
@@ -262,7 +277,7 @@ def doctor_cmd(
     if not any(
         (
             check_storage, check_scheduler, check_extras, check_tokens, check_server,
-            check_cves, recover,
+            check_cves, recover, troubleshoot,
         )
     ):
         console.print(
@@ -273,11 +288,15 @@ def doctor_cmd(
             "to audit serve tokens still stored in cleartext, "
             "[bold]--check-cves[/bold] to check installed packages against an offline "
             "advisory snapshot, or "
-            "[bold]--check-server[/bold] for a read-only server deployment preflight."
+            "[bold]--check-server[/bold] for a read-only server deployment preflight. "
+            "Not sure where to start: [bold]--troubleshoot[/bold]."
         )
         return
 
     failed = False
+    if troubleshoot and not _print_troubleshooting():
+        failed = True
+
     if recover and not _print_recovery(capsules, legacy=legacy):
         failed = True
     if check_server and not _print_server_preflight(server_config):
@@ -323,6 +342,30 @@ def doctor_cmd(
     if failed:
         _print_troubleshooting_pointer()
         raise typer.Exit(1)
+
+
+def _print_troubleshooting() -> bool:
+    """Print the --troubleshoot report; True when no check FAILED."""
+    from novafabric.cli._troubleshoot import State, run_checks
+
+    findings = run_checks()
+    console.print()
+    console.print("[bold]Troubleshooting[/bold] [dim](offline, read-only)[/dim]")
+    for finding in findings:
+        console.print(
+            f"{finding.state.value:<8} {finding.topic}: {finding.known}",
+            markup=False, highlight=False, soft_wrap=True,
+        )
+        if finding.next_step:
+            console.print(
+                f"         next: {finding.next_step}",
+                markup=False, highlight=False, soft_wrap=True,
+            )
+    console.print(
+        "Still stuck? nova support-bundle --dry-run lists what a support bundle would hold.",
+        markup=False, highlight=False, soft_wrap=True,
+    )
+    return all(finding.state is not State.FAILED for finding in findings)
 
 
 def _print_recovery(capsules: Optional[Path], *, legacy: bool) -> bool:

@@ -10,7 +10,7 @@ import typer
 from rich.console import Console
 
 from novafabric.cli._markup import safe
-from novafabric.support_bundle import build_support_bundle
+from novafabric.support_bundle import BundleNotWritten, PlannedMember, build_support_bundle
 
 console = Console()
 
@@ -36,6 +36,20 @@ def support_bundle_cmd(
             ),
         ),
     ] = 24,
+    dry_run: Annotated[
+        bool,
+        typer.Option(
+            "--dry-run",
+            help="List the files a bundle would hold, then stop. Writes no archive.",
+        ),
+    ] = False,
+    confirm: Annotated[
+        bool,
+        typer.Option(
+            "--confirm",
+            help="List the files, then ask before writing the archive (default answer: no).",
+        ),
+    ] = False,
 ) -> None:
     """Write a redacted diagnostics tarball for support (experimental, ADR-0187).
 
@@ -67,24 +81,51 @@ def support_bundle_cmd(
 
       # Explicit output path
       nova support-bundle -o /tmp/diag.tar.gz
+
+      # See the file list first, without writing anything
+      nova support-bundle --dry-run
+
+      # See the file list and decide
+      nova support-bundle --confirm
     """
     if output is None:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         output = Path(f"nova-support-bundle-{stamp}.tar.gz")
 
+    def review(planned: list[PlannedMember]) -> bool:
+        _print_planned(planned)
+        if dry_run:
+            return False
+        if not confirm:
+            return True
+        try:
+            return typer.confirm(f"Write these files to {output}?", default=False)
+        except typer.Abort:  # closed or non-interactive input is a "no"
+            return False
+
     try:
-        result = build_support_bundle(output, log_window_hours=log_window_hours)
+        result = build_support_bundle(output, log_window_hours=log_window_hours, review=review)
+    except BundleNotWritten as exc:
+        console.print("Nothing was written.")
+        raise typer.Exit(0 if dry_run else 1) from exc
     except Exception as exc:  # noqa: BLE001
         console.print(f"[red]Error:[/red] {safe(exc)}")
         raise typer.Exit(1) from exc
 
     console.print(f"[green]Support bundle written:[/green] {safe(result.path)}")
-    console.print("[bold]Members[/bold]")
-    for name in result.members:
-        console.print(f"  - {safe(name)}")
     console.print(f"[bold]Manifest SHA-256:[/bold] {safe(result.manifest_sha256)}")
     console.print(
         "[yellow]Review before sharing:[/yellow] MANIFEST.txt inside the archive says "
         "what each file is. Redaction is pattern-based; read any logs/ files yourself. "
         "Nothing was uploaded."
     )
+
+
+def _print_planned(planned: list[PlannedMember]) -> None:
+    console.print("[bold]Files in the bundle[/bold]")
+    for member in planned:
+        replaced = "".join(f", {n} x {p}" for p, n in member.placeholders.items())
+        console.print(
+            f"  - {member.name} ({member.size_bytes} bytes{replaced})",
+            markup=False, highlight=False, soft_wrap=True,
+        )
