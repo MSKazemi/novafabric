@@ -87,9 +87,11 @@ Before it branches, `ReplayEngine.run`:
   any drift on the result in `forensic`, `semantic`, `exact` and `mocked` (the
   `intervention` path and `--dry-run` compute it but do not report it). Only
   `exact` mode refuses on drift.
-  Replays run inside `nova serve` or `nova server` do not evaluate declared
-  schemas: the result says `schema_drift_check: not_checked`, and `exact` there
-  is not eligible. `nova replay` checks them. (works today)
+  Replays run inside `nova serve` or `nova server` do not evaluate a schema that
+  contains `pattern` or `patternProperties` anywhere: the result then says
+  `schema_drift_check: not_checked`, and `exact` there is not eligible. Other
+  schemas are checked as usual, and `nova replay` checks all of them.
+  (works today)
 - if any write-permitting ladder flag is passed (`--allow-mutating`,
   `--allow-external-side-effects`, `--allow-unknown-mutation`;
   `replay/_flags.py:ReplayFlags.permits_writes`), evaluates the

@@ -57,8 +57,8 @@ class ReplayResult:
     exact_reasons: list[str] | None = None
     # tool-call schema drift findings (ADR-0128; additive, optional)
     schema_drift: list[dict[str, Any]] | None = None
-    # "not_checked": declared tool schemas were not evaluated (server replays),
-    # so an absent `schema_drift` says nothing. Additive, optional.
+    # "not_checked": some tool schema was not evaluated (server replays, regex
+    # keywords), so an absent `schema_drift` does not cover it. Additive, optional.
     schema_drift_check: str | None = None
     # ADR-0321, additive and optional, `mocked` mode: outcome equivalence with
     # the recorded run (`verdict` + `checks`). `status` keeps its meaning (how

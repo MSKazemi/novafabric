@@ -476,13 +476,6 @@ def exact_findings(
     return findings
 
 
-def _declares_schema(tool_calls: list[dict[str, Any]]) -> bool:
-    return any(
-        record.get("arguments_schema_ref") or record.get("result_schema_ref")
-        for record in tool_calls
-    )
-
-
 class ReplayEngine:
     """Replay or inspect one capsule: the engine behind ``nova replay``.
 
@@ -499,16 +492,16 @@ class ReplayEngine:
             replay, so that nothing else it holds is writable; the command then gets
             that directory as ``HOME`` and a fixed list of this process's variables,
             not its whole environment.
-        check_tool_schemas: Re-validate tool calls against their declared schemas
-            (ADR-0128). A server passes ``False``: the capsule supplies the schema,
-            and evaluating it in the server process has no time limit. The result
-            then says ``schema_drift_check: not_checked``.
+        evaluate_regex_schemas: Whether drift re-validation (ADR-0128) evaluates
+            schemas with a regex keyword. A server passes ``False``: the capsule
+            supplies the expression, and matching it in the server process has no
+            time limit. The result then says ``schema_drift_check: not_checked``.
     """
 
     #: Set by ``work_dir``; a class default for callers that bypass ``__init__``.
     _work_dir: Path | None = None
-    _check_tool_schemas: bool = True
-    #: ``"not_checked"`` when a declared tool schema was left unevaluated.
+    _evaluate_regex_schemas: bool = True
+    #: ``"not_checked"`` when a tool schema was left unevaluated.
     _schema_drift_check: str | None = None
 
     def __init__(
@@ -519,9 +512,9 @@ class ReplayEngine:
         actor: str = "cli",
         work_dir: Path | None = None,
         protected_paths: Sequence[Path] = (),
-        check_tool_schemas: bool = True,
+        evaluate_regex_schemas: bool = True,
     ) -> None:
-        self._check_tool_schemas = check_tool_schemas
+        self._evaluate_regex_schemas = evaluate_regex_schemas
         self._work_dir = work_dir
         #: Files of the caller's own that a confined replay must not be able to read.
         self._protected_paths = tuple(protected_paths)
@@ -638,15 +631,11 @@ class ReplayEngine:
         # The result states the values it compared only where the capture level
         # stores payloads; fixed once, before anything runs.
         self._content = resolve_result_content()
-        self._schema_drift_check = (
-            "not_checked"
-            if not self._check_tool_schemas and _declares_schema(tool_calls)
-            else None
-        )
+        skipped: list[str] | None = None if self._evaluate_regex_schemas else []
         schema_drift = self._content.schema_drift(
-            revalidate_tool_calls(tool_calls, self._capsule_dir)
-            if self._check_tool_schemas else []
+            revalidate_tool_calls(tool_calls, self._capsule_dir, skipped_regex=skipped)
         )
+        self._schema_drift_check = "not_checked" if skipped else None
 
         # Policy gate — for every replay a write-permitting ladder flag is set on
         # (--allow-mutating, --allow-external-side-effects, --allow-unknown-mutation;
