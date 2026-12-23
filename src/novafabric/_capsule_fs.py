@@ -1132,6 +1132,35 @@ def iter_capsule_dirs(
     return out
 
 
+def capsule_dirs_with_entry(base: Path, name: str) -> list[Path]:
+    """The directories directly under *base* that hold *name*, or may hold it, sorted.
+
+    For a total over capsules, which must not leave a run out unnoticed. Unlike
+    :func:`iter_capsule_dirs`, an entry *name* of any kind (a link, a FIFO) and a
+    directory that cannot be looked into are listed, so the caller's read refuses
+    them; only a proven absence is left out. A linked capsule directory is still
+    not listed.
+
+    Raises:
+        OSError: *base* cannot be listed.
+    """
+    out: list[Path] = []
+    for entry in sorted(base.iterdir()):
+        try:
+            if not stat.S_ISDIR(entry.lstat().st_mode):
+                continue
+        except FileNotFoundError:
+            continue
+        try:
+            (entry / name).lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            pass  # cannot tell: list it, so the read reports it
+        out.append(entry)
+    return out
+
+
 @contextmanager
 def _exclusive_writer(path: Path, mode: int) -> Iterator[BinaryIO]:
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW | _CLOEXEC

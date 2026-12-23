@@ -699,6 +699,14 @@ One request reads at most 2,000 of them.
 | `/api/cost/report` | only capsules whose `model-calls.jsonl` was written inside the `days` window are read. If those are still over the limit, `totals` is `null`, `by_model` is empty and `aggregate.condition` is `truncated_source`. A `run_id` query reads that run only |
 
 Rebuild the index (`POST /api/admin/reindex-runs`) to list and count every run.
+
+*(Works today.)* A run whose `model-calls.jsonl` is present but is a link, is not a regular
+file or cannot be read is left out of `/api/cost/report`'s capsule total. `totals` and
+`aggregate.notes` then carry `unreadable_runs` (the number of runs left out),
+`notes.cost_is_lower_bound` and `totals.tokens_are_lower_bound` are `true`, and the server log
+names the runs. When no other call in the window has a cost, `cost_usd` is `null` and
+`aggregate.condition` is `absent_contributor`. The ClickHouse branch does not report this:
+such a run is never ingested.
 `/api/cost/report` does not use the runs index: choose a shorter window or one run, or use the
 ClickHouse store.
 
