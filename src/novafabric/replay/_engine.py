@@ -1091,9 +1091,13 @@ class ReplayEngine:
             message
             for _code, message in exact_findings(env_lock, model_calls, schema_drift, manifest)
         ]
-        hash_count = sum(
-            1 for mc in model_calls if any(k.startswith("gen_ai.request.") for k in mc)
-        )
+        # Requests that carry inputs to hash, counted up to the first call with no seed.
+        hash_count = 0
+        for mc in model_calls:
+            if any(k.startswith("gen_ai.request.") for k in mc):
+                hash_count += 1
+            if mc.get("gen_ai.request.seed") in (None, ""):
+                break
 
         eligible = len(reasons) == 0
 
