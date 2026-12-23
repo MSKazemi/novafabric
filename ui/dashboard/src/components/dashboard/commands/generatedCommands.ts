@@ -7820,6 +7820,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "required": true
       },
       {
+        "key": "link",
+        "label": "--link",
+        "type": "text",
+        "hint": "KIND=REF, signed as your claim and not checked (repeatable). KIND: decision, approval, investigation, pull_request or retest (repeatable — add more in your terminal)",
+        "flag": "--link"
+      },
+      {
         "key": "key",
         "label": "--key",
         "type": "text",
