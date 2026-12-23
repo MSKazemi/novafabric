@@ -11,7 +11,11 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Test 9: Overwrite in-place is rejected for COMPLIANCE-locked objects."""
+"""Test 9: Overwrite cannot replace a COMPLIANCE-locked object version.
+
+Versioned backends accept a PUT to the same key as a new version, so success of
+the PUT alone says nothing: the locked version must still hold its bytes.
+"""
 
 from __future__ import annotations
 
@@ -22,7 +26,7 @@ from nova_worm_conformance.report import TestRecord
 
 
 def run(client: Any, bucket: str, framework: str, backend: str, backend_version: str) -> TestRecord:
-    """Attempt to overwrite a COMPLIANCE-locked object → expect error."""
+    """Overwrite a locked object → rejected, or the locked version is unchanged."""
     import uuid
     key = f"worm-test/{uuid.uuid4()}/overwrite.bin"
     original = b"original locked content"
@@ -50,8 +54,6 @@ def run(client: Any, bucket: str, framework: str, backend: str, backend_version:
         # Attempt overwrite
         try:
             client.put_object(Bucket=bucket, Key=key, Body=overwrite)
-            error = "Overwrite succeeded on COMPLIANCE-locked object (expected blocked)"
-            passed = False
         except Exception as overwrite_exc:
             exc_str = str(overwrite_exc)
             blocked_codes = ["AccessDenied", "403", "ObjectLocked", "InvalidObjectState"]
@@ -60,6 +62,15 @@ def run(client: Any, bucket: str, framework: str, backend: str, backend_version:
                 response_sample = {"overwrite_error": exc_str[:200], "original_etag": original_etag}
             else:
                 error = f"Unexpected overwrite error: {exc_str[:200]}"
+        else:
+            version = put_resp.get("VersionId")
+            target = {"VersionId": version} if version else {}
+            kept = client.get_object(Bucket=bucket, Key=key, **target)["Body"].read()
+            if version and kept == original:
+                passed = True
+                response_sample = {"locked_version_unchanged": version}
+            else:
+                error = "Overwrite replaced the COMPLIANCE-locked object"
     except Exception as exc:
         error = f"Setup failed: {exc}"
 

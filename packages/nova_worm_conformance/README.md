@@ -49,6 +49,19 @@ All 10 test cases are always executed:
 9. `test_overwrite_in_place_rejected_for_locked_object`
 10. `test_conditional_put_returns_412_on_existing_key`
 
+## What the checks do to the bucket
+
+Run them against a dedicated test bucket. Locked test objects stay until their
+retention ends (up to a year).
+
+- Delete and legal-hold checks act on the object **version** they wrote. A delete
+  without a version ID only adds a delete marker, which Object Lock allows.
+- The legal-hold checks (4, 5) use objects with no retention. On a bucket with a
+  default retention rule they fail, because the hold cannot be told apart from
+  the retention.
+- The lifecycle check (6) adds a rule, then restores the bucket's own rules. It
+  cannot observe an expiry: backends apply lifecycle rules asynchronously.
+
 ## Signing Reports (FR-13)
 
 Use `--sign` with a NovaSeal signing key + certificate to attach a **real**
