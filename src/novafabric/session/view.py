@@ -64,6 +64,10 @@ class SessionStats(BaseModel):
     last_finished_at: str | None = None
     total_tokens: int | None = None
     cost_by_currency: dict[str, float] | None = None
+    #: How many members recorded each total; fewer than ``turns`` makes it a lower bound.
+    duration_reported_members: int = 0
+    tokens_reported_members: int = 0
+    cost_reported_members: int = 0
 
 
 def _candidate_dirs(
@@ -207,4 +211,7 @@ def session_stats(resolved: list[ResolvedMember]) -> SessionStats:
         last_finished_at=max(finishes) if finishes else None,
         total_tokens=sum(tokens) if tokens else None,
         cost_by_currency=cost or None,
+        duration_reported_members=len(durations),
+        tokens_reported_members=len(tokens),
+        cost_reported_members=sum(1 for r in ok if r.cost_by_currency),
     )

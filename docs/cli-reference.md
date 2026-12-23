@@ -765,6 +765,11 @@ Subcommands:
   summed `usage_totals` tokens, and summed **recorded** `nova.cost` amounts by
   currency (written at capture, never recomputed). `--capsule-dir` is an extra
   base searched as `<dir>/<run_id>` for members whose recorded path moved.
+  A total that only some members recorded is printed as
+  `at least N, from X of Y members` (works today); `--json` `stats` carries
+  `duration_reported_members`, `tokens_reported_members` and
+  `cost_reported_members`. A member counts for cost when any of its model calls
+  has a recorded cost, so unpriced calls inside a member are not marked.
 - `nova session replay <session_id> [--mode forensic|mocked|semantic|exact]
   [--on-divergence stop|continue] [--continue-past-refusal] [--json]
   [--output-dir PATH] [--capsule-dir PATH] [--from SEQ] [--to SEQ]
