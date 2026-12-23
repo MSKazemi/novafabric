@@ -36,7 +36,7 @@ function SystemCardEffects({ runId }: { runId: string }) {
         <li>It signs with <code className="font-mono">$NOVAFABRIC_HOME/keys/ed25519.pem</code>, not the Evidence Bundle signing key.</li>
         <li>If that key does not exist, one is created now and kept, also when the card then cannot be built.</li>
         <li>The server writes no card file, and this page does not keep the card.</li>
-        <li>No entry is added to the dashboard audit log.</li>
+        <li>The attempt is recorded in the dashboard audit log, also when it is refused or fails.</li>
       </ul>
       <p>To get the signed card as a file: <code className="font-mono break-all">nova export-system-card CAPSULE_DIR --output system-card.intoto.json</code></p>
     </>
