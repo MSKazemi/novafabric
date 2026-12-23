@@ -76,7 +76,7 @@ variable "name" {
 }
 
 variable "novafabric_version" {
-  description = "Exact NovaFabric release, e.g. \"0.121.0\"."
+  description = "Exact NovaFabric release, e.g. \"0.122.0\"."
   type        = string
 }
 

@@ -123,7 +123,7 @@ are no distinct per-cause exit codes; read the itemized ✓/✗ output).
 
 | Output | Diagnosis | Action |
 |---|---|---|
-| `No .seal/ directory found` (exit 1) | Capsule was never sealed — NovaSeal is opt-in | Not tampering. Configure `~/.novafabric/novaseal.yaml` (or `NOVAFABRIC_SEAL_CONFIG`) so future captures are sealed ([NovaSeal configuration](../novaseal-configuration.md)) |
+| `No .seal/ directory found` (exit 1) | No seal and no log record of one: NovaSeal is opt-in. A seal removed from a run that the configured log does not record looks the same | Not a tamper finding; a run you expected to be sealed still needs a look ([removed seal](../architecture/sealing-and-verification.md#a-removed-seal)). Configure `~/.novafabric/novaseal.yaml` (or `NOVAFABRIC_SEAL_CONFIG`) so future captures are sealed ([NovaSeal configuration](../novaseal-configuration.md)) |
 | `⊘ Merkle log inclusion: NOT CHECKED — log not available` (exit 0) | The capsule carries no inclusion proof (sealed by ≤ v0.102.x) and this host has no Merkle log holding its entry — e.g. an auditor's machine | Expected on an independent host. To also check inclusion, verify with `--seal-config` pointing at the profile (`merkle_db:`) used at signing time. Since v0.103 there is no `NovaSeal is not configured` failure: verification needs only the capsule |
 | `Signature … FAIL` | Capsule content changed since signing, or wrong key/cert profile | Treat as a potential integrity incident: preserve the capsule, compare against backups, check which profile signed it |
 | `Timestamp … FAIL` | A timestamp token is present but does not verify (damaged, or does not cover the signature) | Treat as a potential integrity incident |

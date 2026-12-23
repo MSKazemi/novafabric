@@ -498,6 +498,18 @@ set.
 server request limits and OTLP content capture also changed; see the release
 note.
 
+### v0.122.0 — broader redaction and stricter evidence checks
+
+Read the [release note](../releases/v0.122.0.md#behaviour-changes-and-upgrade-notes)
+before upgrading.
+
+- **CI scripts:** drop `--ca-bundle`, `--seal-config` and the other capsule-only flags from `nova verify <bundle.zip>` (now exit 2).
+- **Exports and `nova assure`** refuse a capsule whose seal was removed while the seal log records its run.
+- **Budget and audit gates:** partial or unreadable evidence no longer counts, so a run can be denied or a score drop.
+- **Replay:** commands with a masked argument are refused; newly counted UDP traffic can make a strict replay diverge.
+- **Seal bundles** left in an older state location count again with `NOVAFABRIC_HOME` unset;
+  run `nova seal migrate-bundles` to see them.
+
 ### v0.121.0 — stricter server authorization
 
 Read the [release note](../releases/v0.121.0.md#behaviour-changes-and-upgrade-notes)

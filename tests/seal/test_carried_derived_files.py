@@ -1,4 +1,4 @@
-"""Post-seal derived files can be carried in an Evidence Bundle, opt-in (#677).
+"""Post-seal derived files can be carried in an Evidence Bundle, opt-in.
 
 ``nova export-evidence --include-derived`` carries three allowlisted files added after
 sealing, under ``derived/``. They stay listed as not covered by the seal, are named by

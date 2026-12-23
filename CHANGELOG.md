@@ -11,6 +11,191 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+## [0.122.0] - 2026-12-24
+
+A security and correctness minor release with behaviour changes; **read the upgrade notes.** The secret
+scanner masks more of what a capsule records, `nova assure` and the exports treat a removed seal as broken,
+the budget gate and `nova audit` stop counting partial or unreadable evidence as measured or covered, and there
+are new opt-in pieces: derived files in Evidence Bundles, JSON output for bundle verification and
+`nova seal migrate-bundles`. Locked dependencies and container base images are updated.
+
+### Added
+
+- **The [assurance challenge kit](tests/assurance_challenge/README.md) has six more negative cases:** reordered
+  records, a corrupt and a foreign timestamp token, a log entry for another payload, another run's capsule and
+  replaced lineage. Its independent verifier had accepted four of them and now rejects all six. This changes the
+  kit, not `nova verify` or `nova assure`.
+
+- **`nova export-evidence --include-derived` carries three post-seal files in the bundle
+  (opt-in).** `c2pa-manifest.json`, `aibom.json` and `system-card.intoto.json`, when added after
+  sealing, are placed under `derived/`. With the flag, each of the three that ships must be UTF-8
+  JSON and pass a secret scan of its text, its decoded strings, the payload of a signed (DSSE)
+  envelope and JSON held in a string. A file that cannot be opened that way refuses the export,
+  as does a finding, or a string that names `payloadType` or holds `\u` escapes and is not JSON
+  from end to end.
+  Carried files are listed as not covered by the seal and named with their digests in the signed
+  run statement; `nova verify` checks each one against that statement. The default export is
+  unchanged.
+
+- **`nova verify --json bundle.zip` reports an Evidence Bundle as JSON, and an archive from a newer ZIP version names
+  the entry it refused.** `--json` on a `.zip` used to be a usage error (exit 2). It now prints one object
+  (`kind: "evidence_bundle"`, `valid`, the modified, missing and unlisted members, the signature and timestamp
+  results, and `seal_notes` for what a capsule's seal does not cover; a bundle that cannot be read at all gives `valid: false`, `error` and `member`). Exit codes are the same as
+  without `--json` (0 verified, 1 refused); `--json` with `--ca-bundle` or `--seal-config` on a bundle is still exit 2.
+  The text report now also names the entry of a newer-version archive.
+
+### Changed
+
+- **`nova doctor` now names seal bundles, not only proposals, kept in an older state location.** With
+  `NOVAFABRIC_HOME` unset, it lists by id the capsules with a proposal, approval or bypass that is under
+  an older directory and not under the one `nova seal` writes, and names `nova seal migrate-bundles`,
+  which copies them (0.121.0 listed proposals only and gave a `mv` command). It still only lists them: it
+  reads no bundle, moves no file and creates no directory.
+
+- **A failed knowledge-graph worker pauses the graph and tries again.** A worker that crashes, stops
+  responding, cannot start or cannot open the store pauses the knowledge graph for 60 seconds, then
+  doubles the pause up to an hour, without restarting the server. After five failures in a row the
+  graph stays off until the server restarts, with the recovery steps in the log. A successful
+  operation resets the count.
+
+- **A passed release gate now expires.** Each publishing job refuses to publish once the gate's
+  evidence is stale (24 hours after its oldest check, and never less than 3 hours after the gate
+  decided), so re-running a failed job days later publishes nothing. The gate also fails when a
+  second job of the same name hides a failed one, or a job reports success without having
+  completed. Maintainers: recover a partial release before the deadline, or cut a new patch
+  version ([release process](docs/release-process.md)).
+
+- **`nova replay` now counts a UDP datagram and a direct `_socket` connect, and names a Unix-socket connection as a coverage gap (experimental).** The network observer used to see only `socket.socket.connect` / `connect_ex`. An IPv4/IPv6 datagram sent with `sendto` / `sendmsg` (once per socket and destination) and a connect on a `_socket.socket` used directly now count in `network_connections_live`, so a model request sent that way no longer reads as zero live calls; past loopback it is an `unserved_network` divergence in a strict replay. An AF_UNIX connection is not an IP destination: it is named `unix_socket` in `replay_contract.network_observation_gaps`, the coverage reads `partial`, and `--require-faithful` exits 4. DNS lookups and native-code transports other than the named ones are still not seen. [Replay modes](docs/architecture/replay-modes.md).
+
+### Fixed
+
+- **A garbage or torn evidence file no longer scores an audit control as covered.** `nova audit`
+  requires at least one JSON object record in the model-call, tool-permission, tool-call or lineage
+  file; file size alone counted before, so a score can drop.
+
+- **Dashboard:** the Runs list offers "Load more" when a filtered list that was empty fills with more
+  new runs than one page holds. A command-palette asset or incident entry now selects the chosen one.
+  On the Operations tab a late answer no longer overwrites a newer Refresh, the failure note fits the
+  checks listed, and the daemon status request has a deadline. The Runs search is applied after you
+  pause typing.
+
+- **Documentation no longer calls a Run Capsule a complete record.** The guides now say a capsule
+  holds what NovaFabric recorded, and that a model or tool call no hook sees is not recorded. The
+  provider walkthrough no longer says every provider is captured identically, or that recorded
+  settings make an exact replay deterministic: `exact` checks eligibility and does not re-execute.
+  The roadmap now lists the local event command sink as released in v0.111.0.
+
+- **Issuing a token now removes the issued tokens whose lifetime has ended.** The short-lived token a topology viewer on another origin receives (`POST /api/topology/credential`, experimental) stopped working after 15 minutes, but its record stayed in `tokens.jsonl` for ever: the file grew by one record per mint, and every authenticated request read all of it. Records without an end, revoked tokens still running and unreadable records are left alone. Issuing, revoking and removing now share one lock, so a token issued while another process revokes is not lost. [API reference](docs/api-reference.md).
+
+- **`nova experiment run` refuses an experiments directory inside a sealed capsule before it runs anything.** With
+  `NOVAFABRIC_EXPERIMENTS_DIR` (or the default `./.novafabric/experiments` under a sealed capsule as the working
+  directory) pointing into a sealed capsule, the command ran the target once per dataset item and only then refused
+  to store the result. It now refuses first, exit 2, with the target never started. `--experiments-dir` was already
+  refused up front by the output-option guard.
+
+- **`nova export-blob` reports an S3 rejection as a resumable failure instead of a traceback.** When the store refused a
+  request (a denied or throttled upload of a new blob, with or without `--worm`, or a refused existence check), the
+  `ClientError` escaped the command as a Python traceback. It now prints `Export failed (resumable — re-run to
+  finish)` with the store's error code and message, exits 1 and writes no manifest, like every other transport
+  failure.
+
+- **`nova export-blob` reports an unreachable or malformed S3 endpoint, or missing credentials,
+  without a traceback.** It prints the error and exits 1, like a rejection by the store; an
+  endpoint URL without a scheme is included, and text from the error is no longer read as
+  terminal markup.
+
+- **A lineage import of invalid input no longer reports success.** `nova lineage import` exits 1
+  and `POST /api/lineage/import` answers `"ok": false` with `invalid_runs` when a capsule's
+  `lineage.jsonl` cannot be imported. A capsule with no `lineage.jsonl` is not a failure. Capture
+  now logs how many torn source lines it left out of a capsule's lineage.
+
+- **`nova lineage consume` acknowledges a message only after its edges are written (experimental).**
+  A failed flush or a stopped consumer now leaves the messages for redelivery instead of losing the
+  edges. Delivery is at-least-once, so a crash at the wrong moment can write an edge twice.
+
+- **One lineage event the store cannot write no longer holds every other message in its batch.** A `run_id`,
+  `artifact_id` or `event_id` holding a lone surrogate (`"\ud800"`) passes JSON parsing but cannot be encoded as
+  UTF-8, so the whole flush failed, nothing was acknowledged, and the batch was redelivered for ever. Such an event is
+  now refused as malformed. When a flush fails, each message is written alone, and the ones that write are
+  acknowledged. A message whose rows cannot be built from its event is acknowledged without its edges and counted
+  (`poison_messages`, logged as an error). After any other failure the message stays unacknowledged and is
+  redelivered.
+  A message nested too deeply to parse is acknowledged and skipped as malformed; it used to stop the consumer.
+
+- **A recorded command with a masked argument is no longer re-run.** `nova replay` reported such a
+  capsule as re-executable and ran it with the redaction marker as the value, which showed up as
+  `diverged` without the cause. It is now refused before anything is spawned
+  (`error.guard: argv_redacted`). A flag that starts `--show-`, `--print-`, `--ask-` or `--prompt-`
+  is taken as a switch, so the argument after it is no longer masked.
+
+- **The budget gate no longer certifies a partly priced run.** When any logical model call records
+  no cost amount or currency, `budget_block_from_capsule` reports cost as unmeasured instead of the
+  sum of the priced calls. With `missing_evidence: require_measured` such a run is now denied.
+
+- **The budget gate no longer certifies partly recorded tokens or energy.** Tokens are unmeasured
+  unless every logical model call records both an input and an output count, and energy unless every
+  receipt carries a figure; before, the rest was summed and reported as measured. With
+  `missing_evidence: require_measured` such a run is now denied.
+
+- **`nova assure` and the exports no longer read a removed seal as "never sealed" (experimental).**
+  Where the NovaSeal log records the run and nothing explains the missing `.seal/`, assure fails
+  with integrity `seal_invalid`, an export refuses with reason `seal_removed`, and a regulatory
+  report says `seal_status: invalid`, as `nova verify` reports TAMPERED. An export of such a
+  capsule worked before without `--require-seal`; there is no flag to restore that. A seal renamed
+  away that no unseal record names is treated the same way, with or without a log, as is such a
+  capsule given to `nova export-compliance iso42001 --capsule`.
+- **The OTLP export, the MLflow link, regression-case promotion, `nova serve` knowledge-graph ingest
+  and replay treat a removed seal the same way (experimental).** The export and the link refuse the
+  capsule, promotion excludes it as `seal_invalid`, ingest marks it tampered and unverified, and a
+  replay that serves recorded responses is refused with reason `seal_removed`. These now check a
+  seal against the configured NovaSeal profile, as `nova verify` does.
+
+- **Seal proposals, approvals and bypasses kept where earlier releases put them are visible again.**
+  With `NOVAFABRIC_HOME` unset, `nova seal`, the server, the dashboard and
+  `nova export-model-independence` now also read, and never write, `~/.novafabric` (the server and
+  the dashboard) and `~/.local/share/novafabric` (the command line, when `XDG_DATA_HOME` points
+  elsewhere). New bundles go to one directory, as before. Upgrading: a bypass or approval kept there
+  counts again, after the same signature, policy, expiry and audit checks as any other.
+  The new `nova seal migrate-bundles` lists what is only in an older location and, with `--apply`,
+  copies it; nothing is moved, deleted or overwritten. A named `--data-dir` is read on its own, and
+  nothing changes with `NOVAFABRIC_HOME` set.
+
+- **Revoking a token no longer removes lines of the token store it cannot read.** Only the revoked
+  records are rewritten; every other line stays as it was.
+
+- **`nova verify <bundle.zip>` no longer drops a flag and prints PASSED.** `--ca-bundle`,
+  `--seal-config`, a `--backend` other than `local`, and `--crl-dir` or `--crl-strict` without
+  `--tsa-ca-bundle`, do not apply to an Evidence Bundle and now exit 2. Remove them from scripts
+  that verify bundles; pin the signer with `--public-key`. `NOVAFABRIC_SEAL_CONFIG` in the
+  environment is not refused.
+
+### Security
+
+- **`nova api-proxy` and `nova mcp-proxy` no longer echo an upstream URL that does not parse.** A URL
+  without a scheme, or with a password that is not percent-encoded, could be printed or recorded with
+  part of the password. It is now refused without being shown.
+
+- **Redaction covers more of what a capsule records.** The secret scanner (rule pack
+  0.9.0, 27 rules) now also masks PEM private-key bodies, JWTs, bearer tokens, Slack,
+  Google API, GitLab and Stripe live keys and `access_token` URL values. A recorded
+  command has the value after `--password`, `--token` or `--api-key` style flags
+  masked. `nova api-proxy` and `nova mcp-proxy` used outside `nova capture` now redact
+  each record before writing it, and `nova api-proxy` no longer prints or records
+  credentials given in `--upstream-url`. `env.lock` records the allowed environment
+  variables by exact name (the `LC_*` family aside) and drops secret-looking names.
+  The support-bundle redaction ruleset is now `v7`.
+
+- **A private key printed with a prefix on every line is redacted.** A PEM private-key body is
+  now also found when each line carries a line number, a file name (`grep -H`), a diff `-` or
+  `+`, `>` quoting, a `#`, `//`, `*`, `;` or `|` mark, or a numeric timestamp. This is best
+  effort: other line prefixes, such as a log level, are still not detected.
+
+- **A flag value inside an `sh -c` string is masked as a whole shell word.** A quoted flag or
+  `flag=value` string is now recognised, and values with `${VAR:-default}`, command
+  substitutions or quoted and escaped parts are masked whole. Only a value made of plain `$VAR`
+  or `${VAR}` references is kept, so a recorded `$(cat file)` is now masked too. This is best
+  effort and not a shell parser.
+
 ## [0.121.0] - 2026-12-23
 
 A security and correctness minor release with behaviour changes; **read the upgrade notes.**
