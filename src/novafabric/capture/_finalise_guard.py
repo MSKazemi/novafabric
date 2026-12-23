@@ -30,6 +30,10 @@ EXIT_STATUS_ATTR = "novafabric_workload_exit_status"
 
 _F = TypeVar("_F", bound=Callable[..., Any])
 
+#: Set once the workload is over and never cleared. The daemon's cancel watcher reads
+#: it in its worker, which is a new process for every run.
+finalisation_started = threading.Event()
+
 
 @dataclass
 class _State:
@@ -44,6 +48,7 @@ _CURRENT: ContextVar[_State | None] = ContextVar("nova_finalise_guard", default=
 
 def defer_signals() -> None:
     """The workload has ended: from here a first termination signal waits."""
+    finalisation_started.set()
     state = _CURRENT.get()
     if state is None or threading.current_thread() is not threading.main_thread():
         return
