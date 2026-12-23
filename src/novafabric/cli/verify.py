@@ -1279,7 +1279,7 @@ def _print_capsule_binding(binding: Any) -> bool:
             + (" …" if len(binding.unlisted) > 5 else "")
         )
     for err in binding.errors:
-        console.print(f"  [red]✗[/red] {err}")
+        console.print(f"  [red]✗[/red] {escape(err)}")
     return bool(binding.ok)
 
 

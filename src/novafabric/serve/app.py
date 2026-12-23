@@ -3079,7 +3079,12 @@ def create_app(
     async def get_run_ledger(request: Request, run_id: str) -> dict[str, Any]:
         """Adversary-anchored ledger verification status (ADR-0094)."""
         from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
-        from novafabric.trust.ledger._verify import LedgerExit, exit_code_for, verify_ledger
+        from novafabric.trust.ledger._verify import (  # noqa: PLC0415
+            LedgerExit,
+            exit_code_for,
+            unanchored_note,
+            verify_ledger,
+        )
 
         cdir = _resolve_capsule(run_id, capsule_dir)
         verdict = verify_ledger(cdir)
@@ -3089,6 +3094,16 @@ def create_app(
             # A ledger that fails on its own keeps its own status and code.
             if verdict.ok:
                 verdict.ok, verdict.exit = False, LedgerExit.TAMPER
+        if verdict.ok:
+            # This route holds no signer key. As `nova ledger verify` without
+            # --pubkey, an OK here must say that nothing authenticated it.
+            verdict.reasons.append(
+                "structure only, signature NOT VERIFIED: a ledger re-anchored with any "
+                "key also reads OK; verify with `nova ledger verify --pubkey <signer key>`"
+            )
+            note = unanchored_note(verdict)
+            if note is not None:
+                verdict.reasons.append(note)
         return {
             **seal.fields(),
             "ok": verdict.ok,

@@ -568,6 +568,40 @@ def unsealed_substitutes(capsule_dir: Path, dsse_bytes: bytes) -> tuple[str, ...
     return manifests + refs
 
 
+def _regular_files(capsule_dir: Path) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """``(files, errors)``: every regular file under *capsule_dir*, links excluded.
+
+    A directory that cannot be listed (or whose entries cannot be read) hides added
+    files and planted links, so each is an error: ``Path.rglob`` skips it silently,
+    which read as "every file is covered by the seal".
+    """
+    files: list[str] = []
+    unread: set[Path] = set()
+
+    def _unlisted(exc: OSError) -> None:
+        if not isinstance(exc, FileNotFoundError):
+            unread.add(Path(exc.filename or capsule_dir))
+
+    for dirpath, dirnames, filenames in os.walk(capsule_dir, onerror=_unlisted):
+        here = Path(dirpath)
+        for name in dirnames + filenames:
+            try:
+                mode = (here / name).lstat().st_mode
+            except FileNotFoundError:
+                continue
+            except OSError:
+                unread.add(here)
+                continue
+            if stat.S_ISREG(mode):
+                files.append((here / name).relative_to(capsule_dir).as_posix())
+    errors = tuple(
+        f"cannot list the directory {visible(path.relative_to(capsule_dir).as_posix())!r}: "
+        "files added to it were not checked against the seal"
+        for path in sorted(unread)[:_MAX_SPECIAL_REPORTED]
+    )
+    return tuple(files), errors
+
+
 def capsule_binding(capsule_dir: Path, dsse_bytes: bytes) -> CapsuleBinding:
     """Check that *capsule_dir* is the directory the seal was made over (ADR-0251).
 
@@ -584,12 +618,13 @@ def capsule_binding(capsule_dir: Path, dsse_bytes: bytes) -> CapsuleBinding:
     manifest = _manifest_binding(
         capsule_dir, signed, digests if isinstance(digests, dict) else None
     )
+    files, walk_errors = _regular_files(capsule_dir)
     if not isinstance(digests, dict):  # sealed before ADR-0251 — NOT PRESENT
         return CapsuleBinding(
             manifest_present=manifest.present,
             manifest_ok=manifest.ok,
             differing_keys=manifest.differing,
-            errors=manifest.errors,
+            errors=manifest.errors + walk_errors,
             manifest_name=manifest.name,
             unsealed_manifests=manifest.unsealed,
             reasons=manifest.reasons,
@@ -597,15 +632,7 @@ def capsule_binding(capsule_dir: Path, dsse_bytes: bytes) -> CapsuleBinding:
 
     unsealed_refs, ref_reasons = _unsealed_refs(capsule_dir, signed, digests)
     not_unlisted = {".seal", *SEAL_MEMBERS, *manifest.handled, *unsealed_refs}
-    on_disk_files = {
-        rel
-        for rel in (
-            path.relative_to(capsule_dir).as_posix()
-            for path in capsule_dir.rglob("*")
-            if path.is_file() and not path.is_symlink()
-        )
-        if rel not in not_unlisted
-    }
+    on_disk_files = {rel for rel in files if rel not in not_unlisted}
     mismatched: list[str] = []
     missing: list[str] = []
     for rel, expected in sorted(digests.items()):
@@ -639,7 +666,7 @@ def capsule_binding(capsule_dir: Path, dsse_bytes: bytes) -> CapsuleBinding:
         # writes one): reported, never fatal (ADR-0251 §5). A manifest-named file
         # or a signed ref's target is never one of them — those fail above.
         unlisted=tuple(sorted(on_disk_files - set(digests))),
-        errors=manifest.errors,
+        errors=manifest.errors + walk_errors,
         manifest_name=manifest.name,
         unsealed_manifests=manifest.unsealed,
         unsealed_refs=unsealed_refs,

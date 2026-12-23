@@ -50,6 +50,7 @@ from novafabric.trust.ledger._verify import (
     MERKLE_INCLUSION_NONE,
     MERKLE_INCLUSION_SELF_CONSISTENT,
     exit_code_for,
+    unanchored_note,
     verify_ledger,
 )
 
@@ -423,6 +424,9 @@ def ledger_verify_cmd(
         console.print(f"[red]✗ {verdict.exit.name}[/red] (exit {code})")
         for reason in verdict.reasons:
             console.print(f"  - {safe(reason)}")
+    note = unanchored_note(verdict)
+    if note is not None:
+        console.print(f"  [yellow]![/yellow] {safe(note)}", soft_wrap=True)
     raise typer.Exit(code=code)
 
 
