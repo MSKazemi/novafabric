@@ -29,6 +29,7 @@ from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 from novafabric.audit import resolve_audit_log_path
 from novafabric.backup.models import BackupMember, CoverageEntry, MemberOrigin
 from novafabric.capsule._manifest_write import SealedCapsuleError
+from novafabric.retention.holds import capsule_base_holds_root, legacy_cli_holds_root
 
 
 def default_audit_log_path() -> Path:
@@ -51,6 +52,7 @@ SQLITE_STATE_DBS: tuple[tuple[str, str, bool], ...] = (
     ("metadata", "metadata.db", False),
     ("dek", "dek.db", True),
     ("tsa-nonces", "tsa_nonces.db", False),
+    ("erasure-queue", "erasure.db", True),  # rows name data subjects
 )
 
 #: Plain-copy components under the home. name -> (relative path, is_dir)
@@ -58,11 +60,36 @@ COPY_COMPONENTS: tuple[tuple[str, str, bool], ...] = (
     ("dashboard-audit", "dashboard-audit.jsonl", False),
     ("spool", "spool", True),
     ("scores", "scores", True),  # scores of sealed capsules (eval.score_store)
+    ("erasure-receipts", "evidence/erasure", True),  # shred replay reads these
+    ("import-receipts", "import-receipts", True),
 )
 
 #: Legal holds, WORM locks and retention policies (``_paths.legal_holds_root``).
 REGISTRIES_DIR = "registries"
 _SQLITE_SIDECARS = (".db-wal", ".db-shm", ".db-journal")
+
+#: Components whose plain-copy members name data subjects (restored 0600).
+_SENSITIVE_COPIES = frozenset({"erasure-receipts"})
+
+ERASURE_QUEUE_DB = "erasure.db"
+
+#: Records of erasures and imports: a restore adds the missing ones and never
+#: overwrites a live one, so it cannot roll one back.
+RECORD_PATHS: tuple[str, ...] = ("evidence/erasure", "import-receipts", ERASURE_QUEUE_DB)
+
+#: Never in a set, and every set says so. name -> what the operator does instead
+NOT_INCLUDED: tuple[tuple[str, str], ...] = (
+    (
+        "tokens",
+        "tokens.jsonl, .serve-token and .server-token are credentials and are not "
+        "in the set; issue new ones after a restore",
+    ),
+    (
+        "other-config",
+        "url_registry.yaml, promote-signers.yaml and evidence-trusted-keys.pem are "
+        "not in the set; keep your own copy",
+    ),
+)
 
 RATCHET_REL = PurePosixPath("seal/ratchet")
 DASHBOARD_DUCKDB = "dashboard.duckdb"
@@ -86,6 +113,8 @@ ALL_COMPONENTS: tuple[str, ...] = (
     *(name for name, _, _ in COPY_COMPONENTS),
     "audit-log",
     "keys",
+    *(name for name, _ in NOT_INCLUDED),
+    "legacy-holds",
 )
 
 
@@ -282,7 +311,12 @@ def collect_extended_components(
             members = []
             for copied in copy_tree_files(src, stage / rel):
                 arc = PurePosixPath(rel) / copied
-                members.append(member_fn(stage / arc, str(arc), kind="log", role=name))
+                members.append(
+                    member_fn(
+                        stage / arc, str(arc), kind="log", role=name,
+                        sensitive=name in _SENSITIVE_COPIES,
+                    )
+                )
             if not members:
                 out.append(_absent(name))
                 continue
@@ -341,6 +375,15 @@ def collect_extended_components(
             seal_config_path=seal_config_path,
         )
     )
+
+    out.extend(
+        CollectedComponent(
+            members=[],
+            coverage=CoverageEntry(component=name, status="excluded", detail=detail),
+        )
+        for name, detail in NOT_INCLUDED
+    )
+    out.append(_report_legacy_holds(home))
 
     return out
 
@@ -446,6 +489,36 @@ def _collect_registries(
     return CollectedComponent(
         members=members,
         coverage=CoverageEntry(component=name, status="included"),
+    )
+
+
+def _report_legacy_holds(home: Path) -> CollectedComponent:
+    """Name hold ledgers in pre-unification places: read as holds, never archived.
+
+    One is relative to the working directory, so a restore has nowhere to put it.
+    """
+    name = "legacy-holds"
+    canonical = (home / REGISTRIES_DIR).resolve()
+    found = [
+        str(root)
+        for root in (
+            legacy_cli_holds_root(),
+            capsule_base_holds_root(capsule_dir_for_home(home)),
+        )
+        if root.is_dir() and root.resolve() != canonical
+    ]
+    if not found:
+        return _absent(name)
+    return CollectedComponent(
+        members=[],
+        coverage=CoverageEntry(
+            component=name,
+            status="skipped",
+            detail=(
+                f"legacy hold ledgers under {', '.join(dict.fromkeys(found))} are NOT "
+                f"in this set; move them to {home / REGISTRIES_DIR} and create the set again"
+            ),
+        ),
     )
 
 

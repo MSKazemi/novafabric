@@ -470,10 +470,21 @@ that reason, never `absent`),
 hash-chained audit log, and a secret-redacted config. The signed manifest
 carries a **coverage table** — absences and skips are recorded evidence,
 never silence. `restore --force` moves a database's `-wal`/`-shm`/`-journal`
-files aside together with it. Not in a `local` set: erasure receipts
-(`evidence/erasure/`), the erasure queue, `import-receipts/`, tokens, server and
-policy configuration, and legal holds kept in the legacy
-`./.novafabric/registries/` or `<capsule store>/../registries/` locations.
+files aside together with it.
+
+**Erasure and import records (experimental, new in this release):** `evidence/erasure/`
+receipts (restored 0600), the erasure queue `erasure.db` (restored 0600) and
+`import-receipts/`. Restore adds the missing ones and never overwrites a live one,
+even with `--force`. Crypto-shred replay reads a receipt from the restored home when
+the absolute path in the audit log no longer exists.
+
+**Not in a `local` set**, and named in its coverage table: `tokens.jsonl`,
+`.serve-token` and `.server-token` (issue new ones after a restore);
+`url_registry.yaml`, `promote-signers.yaml` and `evidence-trusted-keys.pem` (keep your
+own copy); signing keys unless `--include-keys`; and legal holds kept in the legacy
+`./.novafabric/registries/` or `<capsule store>/../registries/` locations (move them to
+`$NOVAFABRIC_HOME/registries/`). `config.yaml` travels only as the secret-redacted
+`config.redacted.yaml`, which restore does not rename back.
 
 **Capsule store outside the home (works today):** `nova backup create` finds
 capsules the way `nova capture` writes them — `$NOVAFABRIC_CAPSULE_DIR` when

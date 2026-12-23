@@ -66,6 +66,8 @@ from novafabric._sqlite_util import read_database, refuse_database_in_sealed_cap
 from novafabric.backup.coverage import (
     CAPSULE_DIR_ARC,
     CAPSULE_DIR_ORIGIN,
+    ERASURE_QUEUE_DB,
+    RECORD_PATHS,
     REGISTRIES_DIR,
     default_audit_log_path,
     resolve_origin_root,
@@ -302,10 +304,21 @@ def restore_backup(
     live_registry_files = {
         m.path for m in restorable if _is_registry_member(m) and os.path.lexists(home / m.path)
     }
+    # Erasure and import records follow the same rule.
+    live_records = {
+        m.path for m in restorable if _is_record_member(m) and os.path.lexists(home / m.path)
+    }
 
     # --- 2. prepare the target home (and external destinations) -------------
+    # A record is never moved aside (its top-level directory holds other things).
+    # An absent queue database is listed so that stale sidecars of it are.
     home_paths = [
-        m.path for m in restorable if m.origin == "home" and not _is_registry_member(m)
+        m.path
+        for m in restorable
+        if m.origin == "home"
+        and not _is_registry_member(m)
+        and (not _is_record_member(m) or m.path == ERASURE_QUEUE_DB)
+        and m.path not in live_records
     ]
     moved_aside = _prepare_home(home, home_paths, force=force)
     moved_aside = _prepare_external(
@@ -333,13 +346,20 @@ def restore_backup(
             return _failed_result(verdict, home, steps, moved_aside)
 
     # --- 3. extract members (manifest-listed paths only) --------------------
-    restorable = [m for m in restorable if m.path not in live_registry_files]
+    restorable = [
+        m for m in restorable if m.path not in live_registry_files | live_records
+    ]
     extracted = _extract_members(set_path, home, restorable, roots)
     detail = f"{extracted} member(s) extracted"
     if live_registry_files:
         detail += (
             f"; {len(live_registry_files)} live {REGISTRIES_DIR}/ file(s) kept, not "
             "overwritten (holds, WORM locks and policies are never rolled back)"
+        )
+    if live_records:
+        detail += (
+            f"; {len(live_records)} live erasure and import record file(s) kept, not "
+            "overwritten"
         )
     recreated = _recreate_required_capsule_dirs(home, restorable, roots)
     if recreated:
@@ -576,6 +596,11 @@ def _prepare_external(
 def _is_registry_member(member: BackupMember) -> bool:
     parts = PurePosixPath(member.path).parts
     return member.origin == "home" and parts[:1] == (REGISTRIES_DIR,)
+
+
+def _is_record_member(member: BackupMember) -> bool:
+    path = PurePosixPath(member.path)
+    return member.origin == "home" and any(path.is_relative_to(p) for p in RECORD_PATHS)
 
 
 def _prepare_home(home: Path, member_paths: list[str], *, force: bool) -> Optional[Path]:
@@ -894,7 +919,7 @@ def _replay_crypto_shreds(
         if record.get("reason") == "no_dek":
             noop += 1  # nothing was ever shredded for this record
             continue
-        subject_id = _resolve_subject(record)
+        subject_id = _resolve_subject(record, home)
         if subject_id is None:
             unresolved.append(str(record.get("record_id") or record.get("item_id")))
             continue
@@ -2153,13 +2178,15 @@ def _active_hold_ids(home: Path) -> list[str]:
         return [f"__unreadable__:{exc.__class__.__name__}"]
 
 
-def _resolve_subject(record: dict[str, object]) -> Optional[str]:
+def _resolve_subject(record: dict[str, object], home: Path) -> Optional[str]:
     """Data-subject id for a shred record, via its erasure receipt.
 
     The receipt path comes from the log, so the receipt must belong to the record:
     a regular file (a symbolic link is refused) named ``<item_id>.receipt.json``,
     the name both receipt writers give it (``retention.actions`` and
-    ``pii.erasure_queue``).
+    ``pii.erasure_queue``). The log records an absolute path; when nothing is
+    there (another machine, another home) the same name is read from the restored
+    home's ``evidence/erasure/``.
     """
     receipt_ref = record.get("erasure_receipt_ref")
     item_id = record.get("item_id")
@@ -2170,6 +2197,8 @@ def _resolve_subject(record: dict[str, object]) -> Optional[str]:
     receipt_path = Path(receipt_ref)
     if receipt_path.name != f"{item_id}.receipt.json":
         return None
+    if not os.path.lexists(receipt_path):
+        receipt_path = home / "evidence" / "erasure" / receipt_path.name
     if receipt_path.is_symlink() or not receipt_path.is_file():
         return None
     try:
