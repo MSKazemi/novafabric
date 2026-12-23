@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import date
 from pathlib import Path
 
 import pytest
 
-from novafabric._bounded_yaml import safe_load
+from novafabric._bounded_yaml import safe_load, safe_load_capsule
 from novafabric.registry.runs_cache import ensure_runs_cache, index_runs, query_runs
 from novafabric.serve.capsule_loader import list_run_summaries
 from novafabric.serve.reports import _filter_by_date
@@ -25,13 +26,17 @@ def _capsule(base: Path, run_id: str, created: str) -> None:
     "text", ["2026-07-24", "2026-07-24T10:00:00Z", "2026-07-24 12:00:05+02:00"]
 )
 def test_unquoted_loads_as_the_quoted_text(text: str) -> None:
-    assert safe_load(f"created_at: {text}") == safe_load(f"created_at: '{text}'")
+    assert safe_load_capsule(f"created_at: {text}") == {"created_at": text}
+
+
+def test_other_yaml_keeps_native_dates() -> None:
+    assert safe_load("effective_from: 2026-07-01") == {"effective_from": date(2026, 7, 1)}
 
 
 @pytest.mark.parametrize("text", ["2026-02-30", "!!timestamp '2026-13-01'"])
 def test_impossible_date_is_still_an_error(text: str) -> None:
     with pytest.raises(ValueError):
-        safe_load(f"created_at: {text}")
+        safe_load_capsule(f"created_at: {text}")
 
 
 def test_mixed_quoting_lists_and_filters_alike_with_and_without_the_index(

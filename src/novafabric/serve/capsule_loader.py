@@ -140,7 +140,7 @@ def load_capsule_manifest(
     except UnicodeDecodeError:
         raise ManifestFormatError(f"capsule.yaml in {capsule_dir} is not UTF-8") from None
     try:
-        manifest = _bounded_yaml.safe_load(text)
+        manifest = _bounded_yaml.safe_load_capsule(text)
     except RecursionError:
         raise ManifestFormatError(
             f"capsule.yaml in {capsule_dir} nests too deeply to parse"
