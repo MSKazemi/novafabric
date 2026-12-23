@@ -1,0 +1,35 @@
+{
+  "schema_version": "0.1.0",
+  "configured": {
+    "route": "chat-default",
+    "gateway": "mlflow",
+    "provider": "openai",
+    "model": "gpt-4o-mini"
+  },
+  "observations": [
+    {
+      "source": "gateway_response",
+      "provider": "openai",
+      "model": "gpt-4o-mini"
+    },
+    {
+      "source": "gateway_log",
+      "provider": "anthropic",
+      "model": "claude-3-5-sonnet@20240620"
+    }
+  ],
+  "cost": [
+    {
+      "source": "gateway_reported",
+      "amount": "0.01",
+      "currency": "USD",
+      "scope": "call"
+    },
+    {
+      "source": "external_bill",
+      "amount": "412.50",
+      "currency": "EUR",
+      "scope": "aggregate"
+    }
+  ]
+}

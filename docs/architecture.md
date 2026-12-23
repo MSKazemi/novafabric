@@ -85,7 +85,7 @@ weight is, not a quality signal.
 |---|---|
 | `trust/` | NovaSeal — signing, Merkle trees, timestamping, transparency witnesses. |
 | `evidence/`, `evidence_fabric/` | Evidence Bundle construction and export. |
-| `provenance/`, `supplychain/`, `envelopes/` | Attestations and AI-BOM; `envelopes/` holds the DSSE, in-toto and SLSA attestation envelopes (not to be confused with `envelope/`, below). |
+| `provenance/`, `supplychain/`, `envelopes/` | Attestations and AI-BOM; `envelopes/` holds the DSSE, in-toto and SLSA attestation envelopes (not to be confused with `envelope/`, below). `provenance/gateway_receipt.py` holds [AI gateway receipt](gateway-receipts.md) types (experimental, library only). |
 | `audit/`, `governance/`, `policies/`, `policy/` | Policy gates and the audit trail. |
 
 ### Reasoning over runs
