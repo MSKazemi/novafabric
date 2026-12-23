@@ -21,6 +21,7 @@ in CI.
 """
 from __future__ import annotations
 
+import functools
 import logging
 import math
 import os
@@ -32,7 +33,12 @@ import time
 from pathlib import Path
 from typing import Any
 
-from novafabric.runners._env import forwardable_env, scheduler_submit_env, shell_safe_env
+from novafabric.runners._env import (
+    forwardable_env,
+    scheduler_submit_env,
+    scrub_client_output,
+    shell_safe_env,
+)
 from novafabric.runners._options import coerce_str_dict
 from novafabric.runners._poll import (
     cancel_after_deadline,
@@ -464,6 +470,7 @@ class SlurmRunner:
                 exit_code=127, runner_status="failed_setup", runner_error=str(exc)
             )
         script = _build_batch_script(spec.command, spec.env, spec.capsule_dir, extra_env)
+        scrub = functools.partial(scrub_client_output, command=spec.command, extra_env=extra_env)
 
         # 1. Submit. The script goes on stdin: sbatch reads it from there when no
         # script file is named, and argv (``ps``, /proc/<pid>/cmdline) is readable
@@ -483,7 +490,7 @@ class SlurmRunner:
         except subprocess.TimeoutExpired as exc:
             return RunnerJobResult(
                 exit_code=127, runner_status="failed_setup",
-                stderr=(exc.stderr or b""),
+                stderr=scrub(exc.stderr or b""),
                 runner_error=f"`sbatch` timed out: {exc}",
             )
         except OSError as exc:
@@ -494,7 +501,7 @@ class SlurmRunner:
         if sub.returncode != 0:
             return RunnerJobResult(
                 exit_code=125, runner_status="failed_setup",
-                stdout=sub.stdout, stderr=sub.stderr,
+                stdout=scrub(sub.stdout), stderr=scrub(sub.stderr),
                 runner_error="sbatch submission failed; see stderr",
             )
 
@@ -509,7 +516,7 @@ class SlurmRunner:
         if not jobid:
             return RunnerJobResult(
                 exit_code=125, runner_status="failed_setup",
-                stdout=sub.stdout, stderr=sub.stderr,
+                stdout=scrub(sub.stdout), stderr=scrub(sub.stderr),
                 runner_error="could not parse job id from sbatch output",
             )
 

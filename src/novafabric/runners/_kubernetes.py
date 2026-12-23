@@ -23,6 +23,7 @@ Anti-patterns explicitly forbidden by this runner (per ADR-0025
 """
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import shutil
@@ -30,7 +31,7 @@ import subprocess
 import time
 from typing import Any
 
-from novafabric.runners._env import forwardable_env
+from novafabric.runners._env import forwardable_env, scrub_client_output
 from novafabric.runners._image import (
     IMAGE_PROVENANCE_KEY,
     image_block,
@@ -424,6 +425,8 @@ class KubernetesRunner:
         if not isinstance(poll_interval, (int, float)) or poll_interval <= 0:
             poll_interval = 2.0
 
+        scrub = functools.partial(scrub_client_output, command=spec.command, extra_env=extra_env)
+
         # 1. Apply the Job manifest via stdin (no temp file, no race).
         try:
             apply = subprocess.run(
@@ -434,7 +437,7 @@ class KubernetesRunner:
         except subprocess.TimeoutExpired as exc:
             return RunnerJobResult(
                 exit_code=127, runner_status="failed_setup",
-                stderr=(exc.stderr or b""),
+                stderr=scrub(exc.stderr or b""),
                 runner_error=f"`kubectl apply` timed out: {exc}",
                 runner_metadata={"image": image, "namespace": namespace, "job_name": job_name},
             )
@@ -448,7 +451,7 @@ class KubernetesRunner:
         if apply.returncode != 0:
             return RunnerJobResult(
                 exit_code=125, runner_status="failed_setup",
-                stdout=apply.stdout, stderr=apply.stderr,
+                stdout=scrub(apply.stdout), stderr=scrub(apply.stderr),
                 runner_error="kubectl apply failed; see stderr",
                 runner_metadata={"image": image, "namespace": namespace, "job_name": job_name},
             )

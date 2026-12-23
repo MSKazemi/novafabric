@@ -422,7 +422,7 @@ Options:
 - `--runner {local,docker,kubernetes,slurm,lsf,pbs}` — execution backend (default: `local`). Tab-completion available via `nova --install-completion`.
   - Every runner except `local` forwards **only** `NOVAFABRIC_*` environment
     variables into the workload, plus `PATH` for `slurm` and whatever you name in
-    `extra_env` for `docker`/`kubernetes`/`slurm`/`lsf` (ADR-0270, ADR-0311), e.g.
+    `extra_env` for `docker`/`kubernetes`/`slurm`/`lsf`/`pbs` (ADR-0270, ADR-0311), e.g.
     `--runner-option extra_env=LOG_LEVEL=debug`. `local` runs as you, on your
     machine, and keeps your full environment.
   - `extra_env` (and `kubernetes`'s `node_selector`) takes either

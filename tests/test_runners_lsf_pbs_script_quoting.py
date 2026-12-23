@@ -47,7 +47,7 @@ def _pbs_script(spec: RunnerJobSpec) -> tuple[str, Any]:
 
     def fake(argv: list[str], *_a: Any, **_k: Any) -> subprocess.CompletedProcess[bytes]:
         if Path(str(argv[0])).name == "qsub":
-            seen["script"] = Path(str(argv[-1])).read_text()
+            seen["script"] = _k["input"].decode()
             return subprocess.CompletedProcess(argv, 0, b"8.server\n", b"")
         return subprocess.CompletedProcess(argv, 0, b"job_state = F\nExit_status = 0\n", b"")
 

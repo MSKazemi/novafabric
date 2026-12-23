@@ -489,7 +489,7 @@ Choose one with `nova capture --runner <name>`:
 | **`kubernetes`** | v0.6.1 | Runs the workload as a Kubernetes `Job` via `kubectl` shell-out. A `kubectl cp` copy-back is attempted; it fails once the pod has completed. | `image`, `namespace` |
 | **`slurm`** | v0.6.1 | Runs the workload as a SLURM batch job: the generated script goes to `sbatch` on stdin (never `--wrap`), polled with `sacct`. Trusts a shared filesystem for artifacts (no rsync). | `partition` |
 | **`lsf`** | — | Runs the workload as an IBM LSF batch job: the script goes to `bsub` on stdin, polled with `bjobs`. Shared filesystem, no rsync. | — (`queue` defaults to `normal`) |
-| **`pbs`** | — | Runs the workload as a PBS batch job: `qsub <capsule>/nova-<run>.pbs`, polled with `qstat`. Shared filesystem, no rsync. | — (`queue` defaults to `default`) |
+| **`pbs`** | — | Runs the workload as a PBS batch job: the script piped to `qsub`, a masked copy kept as `nova-<run>.pbs`, polled with `qstat`. Shared filesystem, no rsync. | — (`queue` defaults to `default`) |
 
 Runner details:
 

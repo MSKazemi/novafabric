@@ -752,7 +752,7 @@ nova capture --runner slurm \
 > runs as you, on your machine, and keeps your full environment. Every other
 > runner sends the workload somewhere else, so it receives **only** `NOVAFABRIC_*`
 > variables — plus `PATH` for `slurm`, and anything you name explicitly in
-> `extra_env` for `docker`, `kubernetes`, `slurm` and `lsf`:
+> `extra_env` for `docker`, `kubernetes`, `slurm`, `lsf` and `pbs`:
 >
 > ```bash
 > nova capture --runner kubernetes \
