@@ -122,6 +122,17 @@ def _replaced(value: Any, path: tuple[Any, ...], new: float) -> Any:
     return copy
 
 
+def _all_replaced(value: Any, new: float) -> Any:
+    """*value* with every ``null`` replaced, in one pass (one copy per container)."""
+    if value is None:
+        return new
+    if isinstance(value, dict):
+        return {key: _all_replaced(item, new) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_all_replaced(item, new) for item in value]
+    return value
+
+
 def _configs_as_hashed(config: Any) -> Iterator[Any]:
     """The configs that could have been hashed and then stored as *config*.
 
@@ -144,10 +155,8 @@ def _configs_as_hashed(config: Any) -> Iterator[Any]:
     yield from variants
     for number in _NON_FINITE:
         for variant, paths in zip(variants, nulls):
-            for path in paths:
-                variant = _replaced(variant, path, number)
             if paths:
-                yield variant
+                yield _all_replaced(variant, number)
     for count in range(1, len(nulls[0]) + 1):
         for variant, paths in zip(variants, nulls):
             for chosen in itertools.combinations(paths, count):
