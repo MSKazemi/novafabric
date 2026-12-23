@@ -24,7 +24,11 @@ from novafabric.eval.scores import (
     ScoreValueType,
     effective_scores,
 )
-from novafabric.registry.service import AssetNotFoundError, get_asset
+from novafabric.registry.service import (
+    AssetNotFoundError,
+    get_asset,
+    latest_selector_note,
+)
 
 if TYPE_CHECKING:
     from novafabric.diff._report import DiffReport
@@ -47,17 +51,6 @@ def _plain(text: str) -> None:
     the terminal received.
     """
     console.print(printable(text), markup=False, highlight=False)
-
-
-def _flatten(d: dict[str, Any], prefix: str = "") -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for k, v in d.items():
-        key = f"{prefix}.{k}" if prefix else k
-        if isinstance(v, dict):
-            result.update(_flatten(v, key))
-        else:
-            result[key] = v
-    return result
 
 
 #: Group label for a capsule that recorded no ADR-0116 variant block.
@@ -670,7 +663,7 @@ def diff_cmd(
 def _asset_diff_document(
     ref_a: str, ref_b: str, spec_a: dict[str, Any], spec_b: dict[str, Any]
 ) -> dict[str, Any]:
-    """Field-level diff of two flattened asset specs, as one JSON document.
+    """Field-level diff of two asset specs, as one JSON document.
 
     The keys are those of ``nova asset diff --output-format json`` (``ref_a``,
     ``ref_b``, ``identical``, ``added``, ``removed``, ``changed``), so the same
@@ -678,15 +671,9 @@ def _asset_diff_document(
     the property ``--assert-no-regressions`` reads (ADR-0303). A key present on
     one side only is added or removed even when its value is ``null``.
     """
-    from novafabric.diff._engine import values_differ  # noqa: PLC0415
+    from novafabric.registry.spec_diff import spec_field_diff  # noqa: PLC0415
 
-    added = {k: spec_b[k] for k in sorted(spec_b.keys() - spec_a.keys())}
-    removed = {k: spec_a[k] for k in sorted(spec_a.keys() - spec_b.keys())}
-    changed = {
-        k: {"from": spec_a[k], "to": spec_b[k]}
-        for k in sorted(spec_a.keys() & spec_b.keys())
-        if values_differ(spec_a[k], spec_b[k])
-    }
+    added, removed, changed = spec_field_diff(spec_a, spec_b)
     has_changes = bool(added or removed or changed)
     return {
         "ref_a": ref_a,
@@ -759,11 +746,16 @@ def _asset_diff(
         console.print(str(exc), style="red", markup=False)
         raise typer.Exit(code=EXIT_CANNOT_COMPARE) from exc
 
+    for name, version, asset in ((name_a, version_a, asset_a), (name_b, version_b, asset_b)):
+        note = latest_selector_note(name, version, asset["version"])
+        if note:
+            typer.echo(note, err=True)
+
     doc = _asset_diff_document(
         ref_a,
         ref_b,
-        _flatten(json.loads(asset_a.get("spec_json") or "{}")),
-        _flatten(json.loads(asset_b.get("spec_json") or "{}")),
+        json.loads(asset_a.get("spec_json") or "{}"),
+        json.loads(asset_b.get("spec_json") or "{}"),
     )
     messages = _asset_diff_messages(doc)
 

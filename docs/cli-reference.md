@@ -9212,6 +9212,16 @@ Options:
 Both arguments must use the `name@version` format.  If either version is not found,
 the command exits `1` with a clear error message.
 
+That `1` is the same status as "the specs differ", so stderr also says `Nothing was compared`
+(works today). A gate that must tell the two apart can use `nova diff`, which exits `2` there.
+
+**What the field diff reports (works today).** `true` → `1` and `false` → `0` are changes;
+`1` → `1.0` is not. Adding or removing an empty object is reported under its own path.
+
+**`latest` (works today).** `name@latest` here, and in `nova diff` and `nova inspect`, is the
+newest registration. The deployment label `latest` is the highest version. When the two differ
+(a hotfix of an older line was registered last), stderr names both.
+
 **Declared asset dependencies (C-1.3).** An asset spec may declare its
 dependencies in the `dependencies:` field:
 
@@ -9447,7 +9457,8 @@ not resolve until the label is moved (works today). `list` and `history` still s
 ### nova label list \<asset\> [--json]
 
 All labels on an asset and their current targets — the auto-maintained `latest` first, then
-explicit labels alphabetically.
+explicit labels alphabetically. A label whose version has been unregistered is shown as
+`(unregistered)`; in `--json` every record has a boolean `registered` (works today).
 
 ```bash
 nova label list prompt:triage
