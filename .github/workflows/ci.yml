@@ -549,6 +549,16 @@ jobs:
             exit 1
           fi
 
+      - name: Dashboard from the wheel (every page file served, captured run listed)
+        # The browser jobs run on the source tree and cannot see a file the wheel lacks.
+        # A venv of its own: the serve extra must not change what the oracles above ran with.
+        run: |
+          S="$RUNNER_TEMP/serve-venv"
+          wheel=("$RUNNER_TEMP"/dist/novafabric-*.whl)
+          uv venv --python 3.12 "$S"
+          uv pip install --python "$S/bin/python" -c "$RUNNER_TEMP/constraints.txt" "${wheel[0]}[serve]"
+          ./scripts/loopback_only.sh "$S/bin/python" -I scripts/smoke_wheel_dashboard.py
+
       - name: Upload the golden-capsule reports (synthetic only)
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -141,6 +141,11 @@ this holds (`scripts/smoke_built_wheel.py`):
 - every `force-include` target in `pyproject.toml` is in the installed package;
 - `nova capture` of a trivial command writes one capsule, and `nova validate` accepts it.
 
+The dashboard of an installed wheel is checked earlier, in CI's `golden-capsule` job
+(`scripts/smoke_wheel_dashboard.py`): with the `serve` extra and no network, `nova serve` must serve
+the dashboard and topology pages and every file they load, and list a run captured before. That is a
+wheel CI builds from the same commit, not the uploaded file, and no browser runs the pages there.
+
 The sdist is not installed on its own: `uv build` builds the wheel from it. A user's install
 resolves dependencies afresh, which this job does not; `verify-release.yml` does, after
 publication.
