@@ -32,6 +32,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
+from novafabric._lines import split_lines
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
 from novafabric.spec.models import AssetStatus
@@ -516,12 +517,12 @@ def prompt_diff_cmd(
             raise typer.Exit(code=1)
         return
 
-    lines_a = json.dumps(
-        body_a, indent=2, sort_keys=True, ensure_ascii=False
-    ).splitlines(keepends=True)
-    lines_b = json.dumps(
-        body_b, indent=2, sort_keys=True, ensure_ascii=False
-    ).splitlines(keepends=True)
+    lines_a, lines_b = (
+        split_lines(
+            json.dumps(body, indent=2, sort_keys=True, ensure_ascii=False), keepends=True
+        )
+        for body in (body_a, body_b)
+    )
     diff_lines = list(
         difflib.unified_diff(lines_a, lines_b, fromfile=ref_a, tofile=ref_b, n=unified)
     )
@@ -529,17 +530,19 @@ def prompt_diff_cmd(
         console.print("[green]No differences found.[/green]")
         return
     for line in diff_lines:
-        stripped = line.rstrip("\n")  # prompt text, never markup: escaped at print
+        # Prompt text, never markup: escaped at print. Not wrapped: the rest of a
+        # wrapped line has no +/- prefix.
+        stripped = line.rstrip("\n")
         if stripped.startswith(("+++", "---")):
-            console.print(f"[bold]{safe(stripped)}[/bold]")
+            console.print(f"[bold]{safe(stripped)}[/bold]", soft_wrap=True)
         elif stripped.startswith("+"):
-            console.print(f"[green]{safe(stripped)}[/green]")
+            console.print(f"[green]{safe(stripped)}[/green]", soft_wrap=True)
         elif stripped.startswith("-"):
-            console.print(f"[red]{safe(stripped)}[/red]")
+            console.print(f"[red]{safe(stripped)}[/red]", soft_wrap=True)
         elif stripped.startswith("@@"):
-            console.print(f"[cyan]{safe(stripped)}[/cyan]")
+            console.print(f"[cyan]{safe(stripped)}[/cyan]", soft_wrap=True)
         else:
-            console.print(safe(stripped))
+            console.print(safe(stripped), soft_wrap=True)
     raise typer.Exit(code=1)
 
 
