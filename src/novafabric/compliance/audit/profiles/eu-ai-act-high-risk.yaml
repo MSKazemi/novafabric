@@ -8,14 +8,14 @@ controls:
     description: >
       Providers of high-risk AI systems must draw up technical documentation
       before the system is placed on the market or put into service, covering
-      all mandatory elements per Annex IV.
+      what Annex IV asks for.
     evidence_requirements:
       - evidence_type: model_calls
         required: true
         description: Model call records providing AI system usage documentation
       - evidence_type: lineage
         required: false
-        description: Lineage records showing model and data provenance (Annex IV elements 3-5)
+        description: Lineage records showing model and data provenance (Annex IV(2)(a) and (2)(d))
 
   - id: AIA-ART12-RECORD-KEEPING
     title: Record-keeping (Art. 12)

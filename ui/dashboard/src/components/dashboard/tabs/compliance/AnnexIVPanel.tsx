@@ -56,7 +56,7 @@ export default function AnnexIVPanel({ runIds }: { runIds: string[] }) {
         <div>
           <h3 className="text-xs font-semibold text-[var(--color-text)]">EU AI Act Annex IV</h3>
           <p className="text-[10px] text-[var(--color-text-faint)] mt-0.5">
-            cap-002 · Regulation (EU) 2024/1689 · 15 mandatory technical documentation elements
+            cap-002 · Regulation (EU) 2024/1689 · NovaFabric's own checklist of 15 elements for the 9 points of Annex IV
           </p>
         </div>
         <span className="text-[9px] font-mono text-[var(--color-text-faint)] uppercase tracking-wider px-1.5 py-0.5 rounded border border-[var(--color-border)]">cap-002</span>
@@ -111,7 +111,7 @@ export default function AnnexIVPanel({ runIds }: { runIds: string[] }) {
           <div className="flex items-center justify-between">
             <span className="text-[10px] text-[var(--color-text-faint)]">
               {complete !== null && total !== null
-                ? `${complete}/${total} elements complete`
+                ? `${complete}/${total} checklist elements complete (not a measure of compliance)`
                 : 'Export ready'}
             </span>
             <button

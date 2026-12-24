@@ -86,7 +86,39 @@ To keep tenants apart:
 - Set `expected_user`. If one service account serves several tenants, the API user does not tell
   them apart.
 
-Not covered: a client that forges its trace context inside its own tenant, an ingester whose key
-is misused, lines removed before the log was exported, approval receipts (they are not read), and
-whether the namespaces are isolated in the cluster. The report shows neither where the data was
-kept nor that a deployment is sovereign.
+## Threats
+
+| Threat | Result | Checked by a test |
+|---|---|---|
+| A tenant's agent names another namespace, and RBAC refuses it | `denied`, or `unknown` in a statement without that namespace | yes |
+| RBAC lets an identity of another tenant in | `allowed`, unless `expected_user` is set | yes |
+| Two OIDC issuers have a user with the same name | Told apart only by the prefix the API server adds (`--oidc-username-prefix`); without one they are one user | with a prefix |
+| One service account serves several tenants (a delegated or "confused" MCP server) | Not told apart: the audit log holds no delegation | no |
+| A tenant sends another tenant's audit ID | The statement over that log is `INVALID`, so nothing is `allowed`. A tenant that learns an audit ID can spoil the other's evidence this way, not forge it | yes |
+| A tool result or an approval receipt claims an approval | Ignored: receipts are not read | yes |
+| A token, request body or address in the sources | Not copied to the report or the statement. The capsule keeps the tool call's own arguments and results | yes |
+| A client forges its trace context inside its own tenant | Not detected | no |
+| The ingester's signing key is misused, or one key signs for both tenants | Not detected: use one key per tenant | no |
+| Audit lines removed before the export | Not detected | no |
+| A gateway between client and server changes the request | Not detected: only the request the proxy saw is recorded | no |
+
+Outside this check: whether the namespaces, their network and their egress are isolated in the cluster,
+OpenShift's Security Context Constraints and user-defined networks, and how long each tenant's
+evidence is kept or when it is destroyed. The report shows neither where data was kept nor that a
+deployment is sovereign.
+
+Deriving, binding and verifying read local files and open no network connection (tested). The
+statement is a DSSE envelope with an in-toto payload and an Ed25519 signature, so another program can
+check it: [`check_statement.py`](../../examples/k8s-two-tenant-binding/check_statement.py) does, without NovaFabric.
+
+## Try it on a real cluster
+
+[`examples/k8s-two-tenant-binding/`](../../examples/k8s-two-tenant-binding/README.md) (experimental)
+starts a throwaway kind cluster, makes real calls with two tenants' service accounts and runs these
+swaps on the real audit log:
+
+```bash
+scripts/k8s_binding_kind_smoke.sh
+```
+
+It passed on 2026-12-24 on one kind cluster with Kubernetes 1.37.0. No other cluster was tried.

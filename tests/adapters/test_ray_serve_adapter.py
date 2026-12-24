@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import gc
+import inspect
 import json
 import sys
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -115,12 +118,234 @@ def test_a_capture_failure_never_fails_the_request(
     assert _manifests(tmp_path) == []
 
 
-def test_generator_handlers_are_refused() -> None:
-    def stream() -> Any:
-        yield 1
+def _facet(manifest: dict[str, Any]) -> dict[str, str]:
+    facet: dict[str, str] = manifest["extensions"][EXTENSION_KEY]
+    return facet
 
-    with pytest.raises(TypeError):
-        capture_request()(stream)
+
+def _outcome(manifest: dict[str, Any]) -> tuple[Any, ...]:
+    return (
+        manifest["status"],
+        (manifest.get("error") or {}).get("type"),
+        manifest["metadata"].get("partial_reason"),
+    )
+
+
+async def _chunks(end: str) -> AsyncIterator[bytes]:
+    yield b"payload-1"
+    yield b"payload-2"
+    if end == "error":
+        raise ValueError("payload-3")
+    if end == "hang":
+        await asyncio.Event().wait()
+
+
+async def _read(stream: AsyncIterator[bytes], end: str) -> list[bytes]:
+    """Read *stream* the way Ray Serve does, up to the *end* that is wanted."""
+    got: list[bytes] = []
+
+    async def pull() -> None:
+        async for chunk in stream:
+            got.append(chunk)
+            if end == "left" and len(got) == 1:
+                return
+
+    task = asyncio.create_task(pull())
+    if end == "hang":
+        while len(got) < 2:
+            await asyncio.sleep(0)
+        task.cancel()
+    await asyncio.wait({task})
+    if not task.cancelled():
+        task.exception()
+    return got
+
+
+_ENDS = [
+    ("done", 2, ("success", None, None)),
+    ("error", 2, ("failure", "ValueError", None)),
+    ("hang", 2, ("partial", None, "cancelled")),
+    ("left", 1, ("partial", None, "abandoned")),
+]
+
+
+@pytest.mark.parametrize("kind", ["response", "sync-response", "generator"])
+@pytest.mark.parametrize(("end", "count", "outcome"), _ENDS)
+def test_a_streamed_request_has_the_outcome_of_its_stream(
+    tmp_path: Path, kind: str, end: str, count: int, outcome: tuple[Any, ...]
+) -> None:
+    capture = capture_request("chat", data_dir=tmp_path)
+
+    async def answer(_prompt: str) -> Any:
+        return SimpleNamespace(body_iterator=_chunks(end))
+
+    def sync_answer(_prompt: str) -> Any:
+        return SimpleNamespace(body_iterator=_chunks(end))
+
+    async def generate(_prompt: str) -> AsyncIterator[bytes]:
+        async for chunk in _chunks(end):
+            yield chunk
+
+    async def serve_one() -> list[bytes]:
+        if kind == "generator":
+            got = await _read(capture(generate)("payload-0"), end)
+            gc.collect()
+            await asyncio.sleep(0.05)  # the loop closes a dropped generator
+            return got
+        if kind == "response":
+            response = await capture(answer)("payload-0")
+        else:
+            response = capture(sync_answer)("payload-0")
+        assert not ray_serve._PENDING.unfinished_tasks  # no receipt before the stream ends
+        return await _read(response.body_iterator, end)
+
+    assert asyncio.run(serve_one()) == [b"payload-1", b"payload-2"][:count]
+    gc.collect()
+    (manifest,) = _manifests(tmp_path)
+    assert _outcome(manifest) == outcome
+    assert _facet(manifest)["outcome_scope"] == "stream_end"
+    stored = b"".join(p.read_bytes() for p in tmp_path.rglob("*") if p.is_file())
+    assert b"payload-" not in stored
+
+
+def test_a_response_nobody_reads_is_abandoned(tmp_path: Path) -> None:
+    @capture_request("chat", data_dir=tmp_path)
+    def handle() -> Any:
+        return SimpleNamespace(body_iterator=_chunks("done"))
+
+    handle()
+    gc.collect()
+    (manifest,) = _manifests(tmp_path)
+    assert _outcome(manifest) == ("partial", None, "abandoned")
+
+
+def test_a_real_streaming_response_is_sent_unchanged(tmp_path: Path) -> None:
+    responses = pytest.importorskip("starlette.responses")
+
+    @capture_request("chat", data_dir=tmp_path)
+    async def handle() -> Any:
+        return responses.StreamingResponse(iter(["a", "b"]), media_type="text/event-stream")
+
+    async def send_it() -> list[Any]:
+        sent: list[Any] = []
+
+        async def send(message: Any) -> None:
+            sent.append(message)
+
+        async def receive() -> Any:
+            await asyncio.Event().wait()
+
+        await (await handle())({"type": "http"}, receive, send)
+        return sent
+
+    sent = asyncio.run(send_it())
+    assert b"".join(m.get("body", b"") for m in sent) == b"ab"
+    (manifest,) = _manifests(tmp_path)
+    assert _outcome(manifest) == ("success", None, None)
+
+
+def test_a_cancellation_reaches_a_generator_handler(tmp_path: Path) -> None:
+    """Ray Serve 2.61.0 throws ``CancelledError`` in at the yield when the client leaves."""
+    seen: list[str] = []
+
+    @capture_request("chat", data_dir=tmp_path)
+    async def handle() -> AsyncIterator[int]:
+        try:
+            yield 1
+        except asyncio.CancelledError:
+            seen.append("cancelled")
+            raise
+
+    async def serve_one() -> None:
+        stream = handle()
+        assert await stream.__anext__() == 1
+        with pytest.raises(asyncio.CancelledError):
+            await stream.athrow(asyncio.CancelledError())  # type: ignore[attr-defined]
+
+    asyncio.run(serve_one())
+    assert seen == ["cancelled"]
+    (manifest,) = _manifests(tmp_path)
+    assert _outcome(manifest) == ("partial", None, "cancelled")
+
+
+def test_a_sync_generator_handler(tmp_path: Path) -> None:
+    @capture_request("chat", data_dir=tmp_path)
+    def handle(count: int) -> Iterator[int]:
+        yield from range(count)
+
+    assert inspect.isgeneratorfunction(handle)
+    assert list(handle(3)) == [0, 1, 2]
+    left = handle(3)
+    next(left)
+    left.close()
+    assert sorted(_outcome(m)[0] for m in _manifests(tmp_path)) == ["partial", "success"]
+
+
+def test_overlapping_streams_keep_their_own_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    count = 100
+
+    @capture_request("chat", data_dir=tmp_path, request_id=lambda n: f"req-{n}")
+    async def handle(number: int) -> AsyncIterator[int]:
+        for _ in range(3):
+            await asyncio.sleep(0)
+            yield number
+        if number % 2:
+            raise ValueError
+
+    receipts: list[Any] = []
+    monkeypatch.setattr(ray_serve, "_enqueue", receipts.append)
+
+    async def read(number: int) -> list[int]:
+        got = []
+        try:
+            async for item in handle(number):
+                got.append(item)
+        except ValueError:
+            pass
+        return got
+
+    async def read_all() -> list[list[int]]:
+        return await asyncio.gather(*(read(n) for n in range(count)))
+
+    assert asyncio.run(read_all()) == [[n] * 3 for n in range(count)]
+    assert sorted((r.facet["request_id"], r.error_type or "") for r in receipts) == sorted(
+        (f"req-{n}", "ValueError" if n % 2 else "") for n in range(count)
+    )
+
+
+def test_each_handled_attempt_is_a_receipt_of_the_replica_that_ran_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A client retries with the same id; the second attempt runs on a new replica of a new
+    deployment version. Two callers may also send one id: receipts are never merged by it."""
+    _fake_serve(monkeypatch)
+    context = sys.modules["ray.serve"].get_replica_context()
+
+    @capture_request("chat", data_dir=tmp_path, request_id=lambda request: request["id"])
+    async def handle(request: dict[str, str]) -> str:
+        if context.replica_tag == "r1":
+            raise ConnectionError
+        return request["tenant"]
+
+    with pytest.raises(ConnectionError):
+        asyncio.run(handle({"id": "same", "tenant": "tenant-a"}))
+    context.replica_tag = "r2"
+    for tenant in ("tenant-a", "tenant-b"):
+        assert asyncio.run(handle({"id": "same", "tenant": tenant})) == tenant
+
+    manifests = _manifests(tmp_path)
+    assert len({m["run_id"] for m in manifests}) == 3
+    assert {_facet(m)["request_id"] for m in manifests} == {"same"}
+    assert sorted((_facet(m)["replica_id"], m["status"]) for m in manifests) == [
+        ("r1", "failure"), ("r2", "success"), ("r2", "success"),
+    ]
+    assert all(m.get("model_call_count", 0) == 0 for m in manifests)
+    # Nothing here says that the three belong together or to whom.
+    assert all("parent_run_id" not in m for m in manifests)
+    stored = b"".join(p.read_bytes() for p in tmp_path.rglob("*") if p.is_file())
+    assert b"tenant-" not in stored
 
 
 def test_interleaved_requests_in_one_replica_keep_their_own_identity(

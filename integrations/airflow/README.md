@@ -5,6 +5,22 @@ Not published to PyPI. Its tests run against a stand-in for the Task SDK; `live/
 passed on Airflow 3.4.1, on one machine with `airflow standalone`. No other version,
 executor or multi-machine set-up has been tried.
 
+## Supported versions
+
+| Airflow | Status | When the operators load |
+|---|---|---|
+| 3.4.x (Task SDK 1.4.x) | supported; only 3.4.1 has been run | nothing |
+| newer | not tested | a warning in the log, and the operators are used anyway |
+| 3.0 to 3.3 | not supported | refused: `pip` does not resolve it, and the import error names the version found |
+| 2.x | not supported | refused: there is no Task SDK |
+
+- A refusal is an import error of the DAG, so no task of it runs. After an Airflow
+  upgrade the operators only warn, so that an untested version does not stop your work.
+- If the Task SDK's version cannot be read, the operators warn as for a newer one.
+- Python 3.12 or later, in a version that Airflow supports too.
+- Only the operators need Airflow. The receipts, the completeness gate, the
+  OpenLineage correlation and the MLflow join run without it.
+
 ## Install
 
 From a checkout of the repository, into the Airflow worker's environment:
@@ -257,7 +273,7 @@ for row in result.rows:
 
 ## Join to MLflow runs
 
-*Status: experimental. First ships in NovaFabric 0.125.0.* `mlflow_join.join`
+*Status: experimental. First ships in NovaFabric 0.124.0.* `mlflow_join.join`
 checks, for one task instance, whether each try, its capsule and an MLflow run
 refer to each other. It reads the correlation receipts, the capsules and the
 [MLflow link or publish receipts](../../docs/integrations/mlflow.md) you saved.
@@ -358,6 +374,20 @@ $W/airflow-venv/bin/python integrations/airflow/live/overhead.py \
 
 It calls the operators directly, so Airflow's scheduling and its XCom requests are not in the
 numbers. `--work` must be a new or empty folder on a disk.
+
+## What it touches
+
+- **Airflow.** The Task SDK's `BaseOperator`, the task instance in the context, and
+  XCom. It never opens Airflow's metadata database, and makes no network request.
+- **The machine.** It starts `nova` and your command as the worker's user, with the
+  worker's environment, and without a shell. It is not a sandbox.
+- **Dependencies.** One: `apache-airflow-task-sdk` (Apache-2.0), which brings Airflow
+  itself. NovaFabric does not depend on Airflow, and this package ships none of it.
+- **Licences.** PyPI's metadata for the 133 packages that the Task SDK 1.4.1 pulls in at
+  Airflow 3.4.1's constraints (Linux, Python 3.12), read on 2026-12-24: 130 are
+  permissive. `certifi` and `pathspec` are MPL-2.0. `text-unidecode` offers the Artistic
+  License or the GPL. All three come with Airflow. This is a reading of metadata, not
+  legal advice.
 
 ## Limits
 

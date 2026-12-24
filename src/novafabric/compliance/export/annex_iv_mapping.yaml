@@ -1,9 +1,13 @@
 # EU AI Act Annex IV — capsule field path mapping
-# Regulation (EU) 2024/1689, Annex IV
 #
-# Each entry maps an Annex IV element (1-15) to the capsule fields that
-# contribute to populating it.  Fields are dot-notation paths within the
-# capsule manifest YAML or associated JSONL files.
+# The 15 elements are NovaFabric's own checklist. Annex IV has nine points: elements 1
+# to 9 follow them in order. Elements 10 to 15 are not points of Annex IV. Their titles
+# say so, and name the points or articles their subject comes from. Read in Regulation
+# (EU) 2024/1689 and in its consolidated version of 27 July 2026 (with Regulation (EU)
+# 2026/1744), which have the same Annex IV.
+#
+# Each entry maps an element to the capsule fields that contribute to populating it.
+# Fields are dot-notation paths within the capsule manifest YAML or associated JSONL files.
 #
 # population_method:
 #   capsule_derived   — value is extracted from captured capsule data
@@ -120,7 +124,7 @@ elements:
       Eval results ref: {eval_results_ref}.
 
   - element_id: 10
-    element_title: "Description of the intended purpose and reasonably foreseeable misuse"
+    element_title: "Intended purpose and reasonably foreseeable misuse (NovaFabric item; Annex IV(1)(a), Art. 9(2)(b))"
     population_method: operator_declared
     required_field_paths: []
     optional_field_paths:
@@ -130,7 +134,7 @@ elements:
       Command: {command}. Operator must supply intended purpose and misuse analysis.
 
   - element_id: 11
-    element_title: "Description of the human oversight measures"
+    element_title: "Human oversight measures (NovaFabric item; Annex IV(2)(e) and (3), Art. 14)"
     population_method: capsule_derived
     required_field_paths: []
     optional_field_paths:
@@ -141,7 +145,7 @@ elements:
       Tool permission events: {tool_permission_events_ref}.
 
   - element_id: 12
-    element_title: "Technical description of the measures implemented in the design and development phase"
+    element_title: "Measures taken in the design and development phase (NovaFabric item; Annex IV(2))"
     population_method: capsule_derived
     required_field_paths:
       - "host"
@@ -153,7 +157,7 @@ elements:
       ({host.cpu_count} CPUs, {host.memory_bytes} bytes RAM).
 
   - element_id: 13
-    element_title: "A description of what the AI system has done or is required to do"
+    element_title: "What the AI system has done or is required to do (NovaFabric item; a run record is no point of Annex IV)"
     population_method: capsule_derived
     required_field_paths:
       - "status"
@@ -169,7 +173,7 @@ elements:
       Command: {command}.
 
   - element_id: 14
-    element_title: "A description of the algorithms and computing infrastructure"
+    element_title: "Algorithms and computing infrastructure (NovaFabric item; Annex IV(1)(e), (2)(b) and (2)(c))"
     population_method: capsule_derived
     required_field_paths:
       - "host"
@@ -182,7 +186,7 @@ elements:
       {host.cpu_count} CPUs. Environment lock: {environment_ref}.
 
   - element_id: 15
-    element_title: "Copies of accuracy, robustness, and cybersecurity test reports"
+    element_title: "Accuracy, robustness and cybersecurity test reports (NovaFabric item; Annex IV(2)(g) and (2)(h), Art. 15)"
     population_method: capsule_derived
     required_field_paths: []
     optional_field_paths:

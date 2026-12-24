@@ -38,8 +38,8 @@ REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "integrations" / "airflow" / "src"))
 
 from novafabric_airflow import completeness, lineage, mlflow_join, receipts  # noqa: E402
+from novafabric_airflow.versions import TESTED_AIRFLOW as AIRFLOW_VERSION  # noqa: E402
 
-AIRFLOW_VERSION = "3.4.1"
 MLFLOW_VERSION = "3.19.0"
 NOVA_SIDE = REPO / "integrations" / "mlflow" / "live" / "nova_side.py"
 CONSTRAINTS = (

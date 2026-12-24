@@ -1,0 +1,100 @@
+# Two tenants on one cluster. Namespaced rights only: no ClusterRole, no wildcard, no
+# access to Secrets, and no pod is started.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tenant-a
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tenant-b
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: reader
+  namespace: tenant-a
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: reader
+  namespace: tenant-b
+automountServiceAccountToken: false
+---
+# An identity of tenant B that tenant A let in: the API server allows it.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: visitor
+  namespace: tenant-b
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: read-configmaps
+  namespace: tenant-a
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: read-configmaps
+  namespace: tenant-b
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: read-configmaps
+  namespace: tenant-a
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: read-configmaps
+subjects:
+  - kind: ServiceAccount
+    name: reader
+    namespace: tenant-a
+  - kind: ServiceAccount
+    name: visitor
+    namespace: tenant-b
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: read-configmaps
+  namespace: tenant-b
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: read-configmaps
+subjects:
+  - kind: ServiceAccount
+    name: reader
+    namespace: tenant-b
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: marker-of-tenant-a
+  namespace: tenant-a
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: marker-of-tenant-b
+  namespace: tenant-b

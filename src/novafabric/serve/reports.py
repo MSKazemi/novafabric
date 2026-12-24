@@ -1210,7 +1210,7 @@ def report_compliance_posture(
     run_id: str,
     deployment_id: str | None = None,
 ) -> tuple[list[str], list[dict[str, Any]]]:
-    """Per-element EU AI Act Annex IV completeness for one run capsule.
+    """Which elements of NovaFabric's Annex IV checklist one run capsule fills.
 
     The Annex IV builder needs a capsule directory (``capsule.yaml``), so
     ``run_id`` is a required filter. ``deployment_id`` is a label echoed into

@@ -222,7 +222,7 @@ def _render_annex_iv(case: SafetyCase) -> str:
             lines.append(f"> Contest reason: {root_reason}")
         lines.append("")
 
-    lines.append("## Annex IV elements")
+    lines.append("## Elements (numbered by NovaFabric, not the points of Annex IV)")
     lines.append("")
     n = 0
     for claim in claims:

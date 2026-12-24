@@ -23,7 +23,7 @@ from .provenance import EvidenceSource, EvidenceSourceRef
 
 
 class CompletenessStatus(str):
-    """Status of an Annex IV element or NIS2 field population."""
+    """Status of a checklist element or NIS2 field population."""
     complete = "complete"
     partial = "partial"
     missing = "missing"
@@ -43,7 +43,7 @@ VALID_COMPLETENESS = frozenset({COMPLETENESS_COMPLETE, COMPLETENESS_PARTIAL, COM
 
 
 class PopulationMethod(str):
-    """How an Annex IV element was populated."""
+    """How a checklist element was populated."""
     capsule_derived = "capsule_derived"
     operator_declared = "operator_declared"
     not_applicable = "not_applicable"
@@ -97,13 +97,21 @@ class UnverifiedMarker(BaseModel):
         return data
 
 
-class AnnexIVElement(BaseModel):
-    """A single EU AI Act Annex IV element.
+#: Says what the 15 elements are, wherever they are counted for a reader.
+ANNEX_IV_CHECKLIST_NOTE = (
+    "The 15 elements are NovaFabric's own checklist. Annex IV of the EU AI Act has 9 points: "
+    "elements 1 to 9 follow them, 10 to 15 are NovaFabric's own. `complete` means that the "
+    "element has the content NovaFabric looks for, not that a point of Annex IV is met."
+)
 
-    Elements 1-15 per EU AI Act 2024/1689.
+
+class AnnexIVElement(BaseModel):
+    """One element of NovaFabric's checklist for EU AI Act Annex IV.
+
+    Elements 1 to 9 follow the nine points of Annex IV; 10 to 15 are NovaFabric's own.
     """
 
-    element_id: int = Field(..., ge=1, le=15, description="Annex IV element number 1-15")
+    element_id: int = Field(..., ge=1, le=15, description="Checklist element number 1-15")
     element_title: str = Field(..., description="Short title of the element")
     content: str | None = Field(
         default=None,
@@ -135,9 +143,9 @@ class AnnexIVElement(BaseModel):
 
 
 class AnnexIVDocument(SealStatusFields):
-    """A complete EU AI Act Annex IV technical documentation package.
+    """A document for EU AI Act Annex IV (technical documentation).
 
-    Covers all 15 mandatory elements per EU AI Act 2024/1689 Annex IV.
+    Holds the 15 elements of NovaFabric's own checklist, whatever their state.
     """
 
     deployment_id: str = Field(
@@ -152,7 +160,7 @@ class AnnexIVDocument(SealStatusFields):
         ...,
         min_length=15,
         max_length=15,
-        description="All 15 Annex IV elements",
+        description="All 15 checklist elements",
     )
     schema_ref: str = Field(
         default="novafabric/schemas/annex-iv-document.schema.json",

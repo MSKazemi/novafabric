@@ -174,7 +174,9 @@ evaluating the project.
    notified body, an accredited certification body, or a regulator.
 
 2. **Producing an Annex IV export is not EU AI Act compliance.** The export is a document
-   assembled from what a run actually did. Whether your system is high-risk, whether the
+   assembled from what a run actually did, on
+   [NovaFabric's own checklist of 15 elements](cli-reference.md#the-15-elements-and-the-nine-points-of-annex-iv);
+   Annex IV itself has nine points. Whether your system is high-risk, whether the
    documentation is adequate, and whether your obligations are met are determinations for
    qualified people. The same applies to every row in §3.
 
