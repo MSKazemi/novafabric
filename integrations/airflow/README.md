@@ -264,6 +264,29 @@ for row in report.rows:
 - **Not covered:** no `nova` command, no search of an MLflow server, no join
   over a whole DAG run in one call, and no run on a real Airflow or MLflow.
 
+## Check it on a real Airflow
+
+*Status: written, not yet run on a real Airflow.* `live/check.py` installs
+Airflow 3.4.1 and NovaFabric into two virtual environments, starts `airflow
+standalone`, runs synthetic DAGs (no key, no model) and prints `PASS` or `FAIL`
+per check: installation, success and failure, retries, mapped tasks, timeout and
+kill, redaction, the completeness gate and the OpenLineage join.
+
+Use a throwaway Linux machine with Python 3.12 to 3.14, `python3-venv`, 4 CPUs, 8 GB
+of memory and 5 GB of disk, from a checkout of the repository:
+
+```bash
+python3 integrations/airflow/live/check.py --work ~/nova-airflow-live
+```
+
+- It exits 0 only if every check passes. `--nova-wheel FILE` tests that wheel
+  instead of one built from the checkout; `--reuse` runs again without installing.
+- `--work` must be on a disk: on `tmpfs` or in a container, `capture-and-verify`
+  and `exit-code` fail, because the capsules cannot be called archived.
+- The network is needed for the installation only. Airflow's API listens on
+  loopback without a password.
+- On a failure, look at `standalone.log` and `airflow-home/logs` in the work folder.
+
 ## Limits
 
 - Without `require_seal`, the check is structural and does **not** detect edited

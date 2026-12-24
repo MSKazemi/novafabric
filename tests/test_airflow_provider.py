@@ -6,6 +6,7 @@ import importlib
 import os
 import shutil
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -428,3 +429,28 @@ def test_a_task_killed_before_the_command_starts_runs_nothing(tmp_path: Path) ->
     marker = tmp_path / "ran"
     status = stopper.run([sys.executable, "-c", f"open({str(marker)!r}, 'w')"])
     assert status == -signal.SIGTERM and not marker.exists()
+
+
+LIVE = SRC.parent / "live"
+
+
+def _live_check(*arguments: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(LIVE / "check.py"), *arguments],
+        capture_output=True, text=True, check=False, timeout=60,
+    )
+
+
+def test_live_check_never_clears_a_folder_it_did_not_make(tmp_path: Path) -> None:
+    kept = tmp_path / "evidence"
+    kept.mkdir()
+    for arguments in ([], ["--reuse"]):
+        assert _live_check("--work", str(tmp_path), *arguments).returncode == 2
+    assert kept.is_dir()
+
+
+def test_live_check_uses_the_airflow_version_of_the_example() -> None:
+    pin = (SRC.parents[2] / "examples" / "airflow-dag" / "requirements.txt").read_text("utf-8")
+    version = pin.split("apache-airflow==")[1].split()[0]
+    assert f'AIRFLOW_VERSION = "{version}"' in (LIVE / "check.py").read_text("utf-8")
+    compile((LIVE / "nova_live_dags.py").read_text("utf-8"), "nova_live_dags.py", "exec")
