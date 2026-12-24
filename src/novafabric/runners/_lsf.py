@@ -55,6 +55,7 @@ from novafabric.runners._options import coerce_str_dict, directive_value
 from novafabric.runners._poll import (
     INTERRUPT_SETTLE_INTERVAL_S,
     LOG_SETTLE_POLLS,
+    UNKNOWN_STATE_LIMIT_S,
     cancel_after_deadline,
     cancel_on_interrupt,
     cancel_submit_on_interrupt,
@@ -105,7 +106,7 @@ _LSF_SCRIPT_TEMPLATE = """\
 #BSUB -rn
 {resource_line}
 {extra_exports}# NovaFabric sitecustomize injection — enables wire-level capture on compute node
-export PYTHONPATH={sitecustomize_dir}:"$PYTHONPATH"
+export PYTHONPATH={sitecustomize_dir}${{PYTHONPATH:+":$PYTHONPATH"}}
 export NOVAFABRIC_CAPSULE_DIR={capsule_dir}
 export NOVAFABRIC_SPAN_ID={span_id}
 {command}
@@ -365,12 +366,23 @@ class LSFRunner:
         )
         deadline = time.monotonic() + timeout
         last_state = "PEND"
+        # As for Slurm: LSF forgets a finished job (CLEAN_PERIOD, 1 h by default),
+        # and with a long walltime the deadline is days away.
+        state_read: str | None = None
+        unreadable_since: float | None = None
+        state_lost = False
 
         try:
-            while time.monotonic() < deadline:
+            while (now := time.monotonic()) < deadline:
                 state = self._query_state(job_id)
                 if state is not None:
-                    last_state = state
+                    last_state = state_read = state
+                    unreadable_since = None
+                elif unreadable_since is None:
+                    unreadable_since = now
+                elif now - unreadable_since >= UNKNOWN_STATE_LIMIT_S:
+                    state_lost = True
+                    break
                 if last_state in _LSF_TERMINAL_STATES:
                     break
                 jittered_sleep(poll_interval)
@@ -424,14 +436,23 @@ class LSFRunner:
         }
 
         if last_state not in _LSF_TERMINAL_STATES:
+            error = f"bjobs still reports state {last_state!r} after {timeout}s"
+            if state_lost:
+                # The last state read is not what the job is doing now.
+                runner_metadata.update(final_state="UNKNOWN", last_state_read=state_read)
+                error = (
+                    f"the state of job {job_id} could not be read for "
+                    f"{UNKNOWN_STATE_LIMIT_S:.0f}s (last state read: {state_read or 'none'}); "
+                    "its outcome is unknown"
+                )
+                if not cancel_outcome.get("cancelled"):
+                    error += " and it may still be running; check `bjobs`"
             return RunnerJobResult(
                 exit_code=124,
                 runner_status="timeout",
                 stdout=stdout_bytes,
                 stderr=stderr_bytes,
-                runner_error=(
-                    f"bjobs still reports state {last_state!r} after {timeout}s"
-                ),
+                runner_error=error,
                 runner_metadata=runner_metadata,
             )
 

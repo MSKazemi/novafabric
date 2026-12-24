@@ -132,7 +132,7 @@ Flags use Go's `flag` package, so `-spool` and `--spool` are the same flag.
 | `--subject-prefix P` | `nova.evidence` | `NOVAFABRIC_SPOOL_SUBJECT` | Each event goes to `<P>.<run_id>`; an event with no parseable `run_id`, or a `run_id` that is not one NATS subject token (it contains a space, control character, `.`, `*` or `>`, or is over 256 bytes), goes to `<P>.unknown` |
 | `--interval D` | `500ms` | — | Pause between drain passes (Go duration: `500ms`, `2s`). Must be positive |
 | `--max-events N` | `1000` | — | Most events read and published in one pass. Must be positive |
-| `--drain-until-empty` | off | — | Job-end mode (experimental): run drain passes until the spool is empty, then exit `0`. It stops early at `--max-passes` or `--drain-timeout`, keeps the events it did not forward and exits `3`. It also exits `3` when the spool holds `*.unreadable` segments. It never deletes the spool, and it does not stay resident |
+| `--drain-until-empty` | off | — | Job-end mode (experimental): run drain passes until the spool is empty, then exit `0`. It stops early at `--max-passes` or `--drain-timeout`, keeps the events it did not forward and exits `3`. It also exits `3` when the spool holds `*.unreadable` segments, or a complete event its writer was killed before committing (a `*.jsonl.tmp` file; a drain started 5 minutes after it was written sends it). It never deletes the spool, and it does not stay resident |
 | `--max-passes N` | `100` | — | Job-end mode only: most drain passes. Must be positive |
 | `--drain-timeout D` | `60s` | — | Job-end mode only: wall-clock limit for the whole drain (Go duration: `45s`). Checked between passes, so a pass already running finishes first. Must be positive |
 
@@ -205,7 +205,7 @@ never calls that code, so the variable has no effect on it. The same is true of
 | `0` | Stopped cleanly on SIGINT/SIGTERM; also `-h` / `--help` |
 | `1` | The spool could not be opened, NATS was unreachable, the stream could not be created or was refused (`--create-stream`), a spool read failed, or an event was not acknowledged |
 | `2` | Usage error: no spool directory (neither `--spool` nor `NOVAFABRIC_SPOOL_DIR`), a zero or negative `--interval` or `--max-events`, a server URL that is not `tls://`, a credential in `--nats`, or an unknown flag |
-| `3` | Job-end mode only (`--drain-until-empty`): events are left unsent, because a pass or time limit stopped the drain or the spool holds `*.unreadable` segments. They stay in the spool |
+| `3` | Job-end mode only (`--drain-until-empty`): events are left unsent, because a pass or time limit stopped the drain, or the spool holds `*.unreadable` segments or a complete event its writer never committed (`*.jsonl.tmp`). They stay in the spool |
 
 **Files** (in the spool directory):
 

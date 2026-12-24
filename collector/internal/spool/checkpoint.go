@@ -219,6 +219,42 @@ func setHeaderSeq(path string, seq uint64) error {
 	return errors.Join(err, f.Close())
 }
 
+// completeTmpHeader returns the header of a .jsonl.tmp file whose writer finished writing the
+// event but may not have committed it; false for a half-written or unreadable one.
+func completeTmpHeader(path string) (segmentHeader, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return segmentHeader{}, false
+	}
+	defer f.Close()
+	var buf [headerSize]byte
+	if _, err := io.ReadFull(f, buf[:]); err != nil {
+		return segmentHeader{}, false
+	}
+	hdr, err := decodeHeader(buf)
+	return hdr, err == nil && hdr.WriteComplete == 1
+}
+
+// UncommittedEvents counts the temp files in dir that hold a complete event. Its writer is
+// about to commit it, or was killed first; recovery promotes the file once it is older than
+// tmpGrace. Until then a drain does not send it, so a spool that holds one is not drained.
+func UncommittedEvents(dir string) (int, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, fmt.Errorf("spool: list %s: %w", dir, err)
+	}
+	n := 0
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".jsonl.tmp") {
+			continue
+		}
+		if _, ok := completeTmpHeader(filepath.Join(dir, e.Name())); ok {
+			n++
+		}
+	}
+	return n, nil
+}
+
 // promoteCompleteTmp renames a completed <seq>[.pid].jsonl.tmp to <seq>.jsonl and returns the
 // new path. It reports false (leaving the file for the caller to discard) when the header is
 // unreadable, the writer had not finished, the sequence in the header disagrees with the
@@ -228,18 +264,8 @@ func setHeaderSeq(path string, seq uint64) error {
 // acknowledged, so such a segment is given a new one above the checkpoint and every committed
 // segment. If it had been forwarded after all, it is sent twice (delivery is at least once).
 func promoteCompleteTmp(dir, tmpPath string) (string, bool) {
-	f, err := os.Open(tmpPath)
-	if err != nil {
-		return "", false
-	}
-	var buf [headerSize]byte
-	_, readErr := io.ReadFull(f, buf[:])
-	_ = f.Close()
-	if readErr != nil {
-		return "", false
-	}
-	hdr, err := decodeHeader(buf)
-	if err != nil || hdr.WriteComplete != 1 {
+	hdr, ok := completeTmpHeader(tmpPath)
+	if !ok {
 		return "", false
 	}
 	base := filepath.Base(tmpPath)

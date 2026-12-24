@@ -37,7 +37,7 @@ from novafabric.runners._image import (
     image_block,
     parse_kubernetes_image_id,
 )
-from novafabric.runners._options import coerce_str_dict
+from novafabric.runners._options import coerce_json_object, coerce_str_dict
 from novafabric.runners._poll import jittered_sleep
 from novafabric.runners._secret_env import SecretKeyRef, parse_secret_env
 from novafabric.runners._types import (
@@ -68,6 +68,8 @@ _PULL_WAITING_REASONS = frozenset({"ImagePullBackOff", "ErrImagePull"})
 #: How long a stuck reason must hold, without a gap in observation, before the run
 #: fails. Measured with the wait loop's own clock (``time.monotonic``).
 _POD_SETUP_GRACE_S = 30.0
+#: Polls in a row that must say the Job does not exist before the wait ends.
+_JOB_GONE_POLLS = 2
 
 
 class _PodLookupError(Exception):
@@ -174,7 +176,7 @@ class KubernetesRunner:
     - ``service_account`` (str) — pod's serviceAccountName. Recommended
       for least-privilege (default cluster ServiceAccount otherwise).
     - ``node_selector`` (dict[str, str]) — node selector labels.
-    - ``resources`` (dict) — container resources block,
+    - ``resources`` (dict or a JSON object string) — container resources block,
       e.g. ``{"requests": {"cpu": "1", "memory": "2Gi"},
               "limits": {"cpu": "2", "memory": "4Gi"}}``.
     - ``poll_interval_s`` (float) — Job-status poll interval. Default 2.0.
@@ -385,6 +387,7 @@ class KubernetesRunner:
             secret_env = parse_secret_env(
                 opts.get("secret_env"), reserved=("NOVAFABRIC_CAPSULE_DIR",)
             )
+            resources = coerce_json_object(opts.get("resources"), name="resources")
         except ValueError as exc:
             return RunnerJobResult(
                 exit_code=127, runner_status="failed_setup", runner_error=str(exc)
@@ -413,7 +416,6 @@ class KubernetesRunner:
         service_account = opts.get("service_account")
         if not isinstance(service_account, str):
             service_account = None
-        resources = opts.get("resources") if isinstance(opts.get("resources"), dict) else None
 
         manifest = _build_job_manifest(
             job_name=job_name,
@@ -499,6 +501,8 @@ class KubernetesRunner:
         # leaving the loop deleted a running Job and reported a timeout.
         poll_errors = 0
         last_poll_error = ""
+        # "NotFound" is an answer, not a failed poll: the submitted Job was deleted.
+        gone_polls = 0
         # A37: the pod's waiting reason, so a container that can never start ends
         # the run as failed_setup instead of a timeout. `stuck_since` is when the
         # current stuck reason was first seen; any other observation, or a failed
@@ -511,8 +515,12 @@ class KubernetesRunner:
                 if isinstance(doc, str):
                     poll_errors += 1
                     last_poll_error = doc
+                    gone_polls = gone_polls + 1 if "(NotFound)" in doc else 0
+                    if gone_polls >= _JOB_GONE_POLLS:
+                        break
                     jittered_sleep(poll_interval)
                     continue
+                gone_polls = 0
                 jstatus = doc.get("status")
                 if not isinstance(jstatus, dict):
                     jstatus = {}
@@ -680,6 +688,17 @@ class KubernetesRunner:
             b"what the workload did. stdout, exit code and the environment lock "
             b"are still captured. See ADR-0272.\n"
         )
+
+        if gone_polls >= _JOB_GONE_POLLS:
+            return RunnerJobResult(
+                exit_code=1, runner_status="killed",
+                stdout=stdout_bytes, stderr=stderr_bytes,
+                runner_error=(
+                    f"job {job_name} was deleted before it was seen to finish; "
+                    "the workload's exit code is unknown"
+                ),
+                runner_metadata=runner_metadata,
+            )
 
         if not succeeded and not failed:
             # Here the delete is the cancel: a refused one leaves the Job running.

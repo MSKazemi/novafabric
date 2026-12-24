@@ -646,7 +646,7 @@ nova capture \
 | `namespace` | yes | Target namespace (must exist with RBAC) |
 | `service_account` | no | Pod `serviceAccountName` (recommended for least-privilege) |
 | `node_selector` | no | Dict of node selector labels |
-| `resources` | no | Container resources block (requests and limits) |
+| `resources` | no | Container resources block (requests and limits): a mapping in a config file, or a JSON object on the command line, `--runner-option resources='{"limits":{"memory":"4Gi"}}'`. Anything else is refused before the Job is submitted |
 | `poll_interval_s` | no | Job status poll interval in seconds. Default 2.0 |
 | `extra_env` | no | Dict of env vars to place in the pod. **The submitting shell's environment is not inherited** — see below |
 | `secret_env` | no | **Experimental.** Variables filled from a Kubernetes `Secret`: `NAME=SECRET:KEY[,NAME2=SECRET2:KEY2]`, a JSON object of strings, or a mapping in a config file. The Job carries `valueFrom.secretKeyRef`, never the value — see below |

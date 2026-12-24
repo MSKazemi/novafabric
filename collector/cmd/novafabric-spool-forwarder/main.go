@@ -96,7 +96,8 @@ Environment (a flag given on the command line wins):
 
 Exit codes:
   3  --drain-until-empty only: events are left unsent, because a pass or time limit
-     stopped the drain or the spool holds *.unreadable segments; they stay in the spool
+     stopped the drain, or the spool holds *.unreadable segments or an event whose writer
+     was killed before committing it (*.jsonl.tmp); they stay in the spool
   0  stopped cleanly on SIGINT/SIGTERM (also for -h)
   1  the spool could not be opened, NATS was unreachable, the stream could not be
      created or was refused (--create-stream), a spool read failed, or an event was not
@@ -309,7 +310,8 @@ func run(args []string, stderr io.Writer) int {
 
 // runJobEndDrain is the --drain-until-empty mode: one bounded drain, then exit.
 // The time limit is --drain-timeout counted from here, under the signal context.
-// Exit 0 means the spool was found empty and holds no set-aside segment; exit 3
+// Exit 0 means the spool was found empty and holds no set-aside segment and no
+// complete event its writer did not commit; exit 3
 // means events are left unsent, and they stay in the spool; exit 1 is a failure.
 func runJobEndDrain(ctx context.Context, opts *options, store *hpc.SpoolStore, pub forwarder.Publisher) int {
 	dctx, cancel := context.WithTimeout(ctx, opts.drainTimeout)
@@ -330,6 +332,17 @@ func runJobEndDrain(ctx context.Context, opts *options, store *hpc.SpoolStore, p
 			"forwarded", forwarded, "unreadable_segments", setAside)
 		return exitIncomplete
 	}
+	uncommitted, err := spool.UncommittedEvents(opts.spoolDir)
+	if err != nil {
+		slog.Error("job-end drain: cannot list the spool; it is kept", "error", err, "forwarded", forwarded)
+		return exitFailure
+	}
+	if drained && uncommitted > 0 {
+		slog.Warn("job-end drain left events a killed writer had not committed; the spool is kept, "+
+			"and a drain started 5 minutes after they were written sends them",
+			"forwarded", forwarded, "uncommitted_events", uncommitted)
+		return exitIncomplete
+	}
 	if !drained {
 		slog.Warn("job-end drain stopped before the spool was empty; the spool is kept",
 			"forwarded", forwarded, "max_passes", opts.maxPasses, "drain_timeout", opts.drainTimeout)
@@ -343,7 +356,7 @@ func runJobEndDrain(ctx context.Context, opts *options, store *hpc.SpoolStore, p
 const (
 	exitFailure    = 1 // drain, spool or NATS failure: a restart re-reads the batch
 	exitUsage      = 2 // usage error: a restart cannot help
-	exitIncomplete = 3 // --drain-until-empty left events unsent (a limit, or unreadable segments); the spool is kept
+	exitIncomplete = 3 // --drain-until-empty left events unsent (a limit, unreadable or uncommitted segments); the spool is kept
 )
 
 // checkOptions validates the drain options after flag parsing. On a bad value it
