@@ -166,3 +166,30 @@ def test_a_ref_with_brackets_is_printed_as_written(
 
     assert result.exception is None or isinstance(result.exception, SystemExit)
     assert "r[/x]" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["provenance", "r1"],
+        ["blast-radius", "r1"],
+        ["time-travel", "r1", "--asof", "2027-01-01"],
+        ["export-graph", "--ref", "r1"],
+    ],
+)
+def test_an_unknown_kind_is_named_not_reported_as_an_unknown_ref(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: list[str]
+) -> None:
+    """``--kind dataset`` answered "Unknown ref: r1" about a run the graph holds."""
+    from novafabric.cli.lineage import lineage_app
+
+    monkeypatch.setenv("NOVAFABRIC_DB_PATH", str(tmp_path / "db"))
+    with LineageStore(tmp_path / "db") as store:
+        store.insert_edge(LineageEdge(**_edge("r1")))  # type: ignore[arg-type]
+
+    result = CliRunner().invoke(lineage_app, [*command, "--kind", "dataset"])
+
+    assert result.exit_code == 2, result.output
+    assert "Unknown ref" not in result.output
+    assert "run, asset, artifact" in result.output
+    assert CliRunner().invoke(lineage_app, [*command, "--kind", "run"]).exit_code == 0

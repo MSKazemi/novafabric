@@ -11,6 +11,7 @@ from rich.console import Console
 
 from novafabric._paths import promote_signers_path
 from novafabric.cli._markup import safe as escape
+from novafabric.cli._path_arg import require_writable_file
 from novafabric.registry.service import (
     AssetNotFoundError,
     InvalidLifecycleTransitionError,
@@ -121,7 +122,7 @@ def _emit_slsa_provenance(
     version: str,
     identity: str,
     gated: bool,
-    out: Optional[Path],
+    out_path: Path,
     ml_profile: bool = False,
 ) -> Path:
     """Emit a DSSE-signed SLSA v1 provenance for a successful promotion (NF-031/NF-057)."""
@@ -169,13 +170,23 @@ def _emit_slsa_provenance(
         )
     private_key, key_fp = ensure_keypair(identity)
     envelope = dsse_sign(statement, _KeyringSigner(private_key, key_fp))
+    out_path.write_text(json.dumps(envelope, indent=2), encoding="utf-8")
+    return out_path
+
+
+def _checked_slsa_path(out: Optional[Path], name: str, version: str) -> Path:
+    """Where the provenance goes, refused now if it cannot be written there.
+
+    Checked before the promotion: afterwards the asset has moved, and running the
+    command again is refused, so the provenance could no longer be made.
+    """
     out_path = out or Path(f"{name}-{version}.slsa.json")
+    require_writable_file(out_path, "--slsa-out")
     if out is None:  # a named path is checked for every command
         from novafabric.cli._sealed_output import refuse_sealed_output, warn_uncovered_output  # noqa: PLC0415
 
         refuse_sealed_output(out_path, flag="--slsa-out")
         warn_uncovered_output([out_path])
-    out_path.write_text(json.dumps(envelope, indent=2), encoding="utf-8")
     return out_path
 
 
@@ -261,6 +272,7 @@ def promote_direct_cmd(
 
     if significance_gate and scores_file is not None and not force:
         _require_score_records(scores_file, metric)
+    slsa_path = _checked_slsa_path(slsa_out, name, version) if slsa_provenance else None
 
     try:
         result = promote_asset_direct(
@@ -297,14 +309,14 @@ def promote_direct_cmd(
             soft_wrap=True,
         )
 
-    if slsa_provenance:
+    if slsa_path is not None:
         prov_path = _emit_slsa_provenance(
             result=result,
             name=name,
             version=version,
             identity=identity,
             gated=gate_ran,
-            out=slsa_out,
+            out_path=slsa_path,
             ml_profile=slsa_ml_profile,
         )
         profile = "SLSA-for-ML " if slsa_ml_profile else ""

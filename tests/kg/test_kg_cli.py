@@ -340,3 +340,26 @@ def test_build_without_kuzu_names_the_extra(
     result = runner.invoke(kg_app, ["build", "cap"])
     assert result.exit_code == 1, result.output
     assert "novafabric[spkg]" in result.output
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["gpt4", "gpt-4o", "--type", "modle"],
+        ["gpt4", "gpt-4o", "--confidence", "7"],
+        ["gpt4", "gpt-4o", "--confidence", "-0.1"],
+        ["", "gpt-4o"],
+        ["gpt4", " "],
+    ],
+)
+def test_kg_alias_register_refuses_what_no_lookup_can_use(
+    tmp_path: Path, args: list[str]
+) -> None:
+    """A mistyped type was stored under a type nothing asks for, and reported as registered."""
+    alias_db = tmp_path / "alias.db"
+
+    result = runner.invoke(kg_app, ["alias", "register", *args, "--alias-db", str(alias_db)])
+
+    assert result.exit_code == 2, result.output
+    assert "Registered" not in result.output
+    assert not alias_db.exists()

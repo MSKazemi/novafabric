@@ -299,3 +299,16 @@ class TestRollbackCLI:
         monkeypatch.setenv("NOVAFABRIC_DB_PATH", str(db_path))
         result = runner.invoke(app, ["rollback", "ghost-asset", "--db", str(db_path)])
         assert result.exit_code == 1
+
+    def test_restoring_an_archived_version_does_not_claim_others_were_skipped(
+        self, tmp_path: Path, db_path: Path, monkeypatch: pytest.MonkeyPatch,
+        audit_log_path: Path
+    ) -> None:
+        """With two versions there is nothing in between that could be skipped."""
+        self._setup_db(tmp_path, db_path, monkeypatch)
+        args = ["rollback", "rollback-tool", "--db", str(db_path)]
+        assert runner.invoke(app, args).exit_code == 0
+        result = runner.invoke(app, [*args, "--to", "2.0.0"])
+        assert result.exit_code == 0, result.output
+        assert "skipped" not in result.output
+        assert "2.0.0 was archived before this rollback" in result.output
