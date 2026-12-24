@@ -13813,6 +13813,11 @@ sum. The same applies to `POST /api/cost/usage-breakdown`.
 of the prompt for OpenAI-style counts. For Anthropic-style counts it is not, and
 it can exceed 1.0.
 
+**No usage reported is unknown, not zero.** When the document reports no category (a manifest
+with no `usage_totals`, or one with only `total_tokens`), the text output says `unknown`. With
+`--json` and over the API, `counted_tokens`, `has_reasoning_tokens`, `is_multimodal` and
+`extra_total` are `null`.
+
 Exit codes: `0` rendered; `2` the input is missing or malformed.
 
 ### nova pricing list|show|add (experimental, ADR-0133)

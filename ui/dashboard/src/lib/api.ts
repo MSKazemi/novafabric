@@ -1807,12 +1807,13 @@ export interface FairnessReport {
   metrics: FairnessMetric[];
 }
 export interface UsageBreakdown {
-  counted_tokens: number;
+  /** null, like the flags below, when no usage category was reported: unknown, not zero. */
+  counted_tokens: number | null;
   composition: Record<string, number>;
   cached_read_ratio: number | null;
-  has_reasoning_tokens: boolean;
-  is_multimodal: boolean;
-  extra_total: number;
+  has_reasoning_tokens: boolean | null;
+  is_multimodal: boolean | null;
+  extra_total: number | null;
 }
 
 export type SafetyBackingState = 'SUPPORTED' | 'UNSUPPORTED' | 'CONTESTED' | 'UNKNOWN';

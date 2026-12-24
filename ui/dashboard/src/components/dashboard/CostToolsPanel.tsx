@@ -109,6 +109,14 @@ function ResultView({ result }: { result: Result }) {
     );
   }
   const d = result.data;
+  if (d.counted_tokens === null) {
+    return (
+      <p className="text-[11px] font-mono text-[var(--color-text-muted)]">
+        Unknown: the document reports no token usage category, which does not mean that no tokens
+        were used.
+      </p>
+    );
+  }
   return (
     <div className="space-y-1 text-[11px] font-mono text-[var(--color-text-muted)]">
       <p className="text-[var(--color-text)]">{d.counted_tokens} summed over reported categories</p>
