@@ -12431,7 +12431,9 @@ arrow, `:=` or `==` is replaced as one after `=` is (`:password => "x"`, `[passw
 one in a PHP dump (`["password"]=> string(15) "x"`) when it stands on the same line, up to its next `"`; a value
 on the line after its name, and a PHP object property (`["password":protected]=>`), stay readable. A quoted value that starts with a space
 (`password => " x"`) is replaced too, but after a name without quotes not one that starts with a comma or a semicolon, or with a
-space and then a comma, a semicolon, a closing bracket, a quote or a lone operator (`" + x"`): there the quote usually ends a string. An
+space and then a comma, a semicolon, a closing bracket, a quote or a lone operator (`" + x"`): there the quote usually ends a string.
+After a name without quotes, a value that starts with a no-break space stays readable, and so does one with a space in it
+behind a prefix (`b"my x"`), or its part after the first space in backticks or `&quot;`. An
 apostrophe inside an unquoted value does not end it. A quoted parameter after an unquoted secret is replaced too
 (`token=x&password="y"`), and so is a `code` of 16 characters or more with a digit that opens a quoted form body
 (`b'code=…'`). JSON that a log prints over several lines is read one line at a time, so a list that starts on one
