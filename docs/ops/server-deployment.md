@@ -755,7 +755,7 @@ flowchart TD
 `insecure_no_auth: true` (never in production) replaces the last step with anonymous
 admin access. Roles then come from the credential, as described below.
 
-**Response headers** *(planned for the release after v0.122.0)*. Every response carries
+**Response headers** *(experimental, v0.123.0)*. Every response carries
 `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`
 and a `Content-Security-Policy` that loads and runs nothing. An answer to a request with an
 `Authorization` header that names no cache policy of its own is sent with

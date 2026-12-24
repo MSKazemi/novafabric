@@ -92,6 +92,13 @@ Both **experimental**.
 | `nova eval evidence-gate`: report-only `PASS_CANDIDATE` / `FAIL` / `UNKNOWN` on whether an experiment comparison has the evidence to count; unsigned evidence is `UNKNOWN` by default | It blocks nothing and exits 0 for every verdict |
 | `nova capsule import-temporal`: an exported Temporal event history becomes a Run Capsule, offline | Restate and DBOS journals; imported tool-call records omit `arguments`, `result` and `mutates`, which the record schema requires |
 
+### Landed — v0.123.0 (2026-12-25)
+
+A security and correctness release with behaviour changes (experimental unless marked): sandboxed server replay,
+`nova verify` failing an unfinished capture, private and recoverable killed captures, and dashboard comparison of
+several runs. Full list: CHANGELOG `[0.123.0]` and
+[docs/releases/v0.123.0.md](docs/releases/v0.123.0.md).
+
 ### Landed — v0.122.0 (2026-12-24)
 
 A security and correctness release with behaviour changes (experimental unless marked): broader secret redaction,
