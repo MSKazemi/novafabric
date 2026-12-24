@@ -313,6 +313,10 @@ class ExportResult:
 
     entries_exported: int
     chain_errors: list[str] = field(default_factory=list)
+    #: Lines left out because they are not a JSON object in UTF-8, and the first of them.
+    #: The dashboard log has no chain, so nothing else reports such a line.
+    unreadable_count: int = 0
+    unreadable_lines: list[int] = field(default_factory=list)
 
 
 # --- canonical hashing (mirror of audit._log; keep in sync) ----------------
@@ -716,6 +720,10 @@ def render_record(record: dict[str, Any], *, source: str, fmt: str) -> str:
 MAX_RETAINED_CHAIN_ERRORS: Final[int] = 100
 
 
+#: Line numbers of unreadable lines kept for the message; the count stays exact.
+MAX_RETAINED_UNREADABLE_LINES: Final[int] = 20
+
+
 class _ChainVerifier:
     """Streaming hash-chain walk, shared by export and follow.
 
@@ -730,6 +738,16 @@ class _ChainVerifier:
         self._prev_recomputed: str | None = None
         self.errors: list[str] = []
         self.error_count = 0
+        self.unreadable_count = 0
+        self.unreadable_lines: list[int] = []
+
+    def _record_unreadable(self, lineno: int, reason: str) -> None:
+        """Count a line that holds no record; with a chain it is a chain error too."""
+        self.unreadable_count += 1
+        if len(self.unreadable_lines) < MAX_RETAINED_UNREADABLE_LINES:
+            self.unreadable_lines.append(lineno)
+        if self._enabled:
+            self._record_error(f"line {lineno}: {reason}")
 
     def _record_error(self, message: str) -> None:
         self.error_count += 1
@@ -781,8 +799,7 @@ class _ChainVerifier:
         try:
             text = raw.decode("utf-8")
         except UnicodeDecodeError as exc:
-            if self._enabled:
-                self._record_error(f"line {lineno}: not valid UTF-8 — {exc}")
+            self._record_unreadable(lineno, f"not valid UTF-8 — {exc}")
             return None
         return self.consume(text, lineno)
 
@@ -795,13 +812,11 @@ class _ChainVerifier:
         try:
             parsed: Any = json.loads(stripped)
         except (ValueError, RecursionError) as exc:
-            if self._enabled:
-                self._record_error(f"line {lineno}: invalid JSON — {exc}")
+            self._record_unreadable(lineno, f"invalid JSON — {exc}")
             return None
         if not isinstance(parsed, dict):
             # Review compliance-privacy-21: a chain error, never a traceback.
-            if self._enabled:
-                self._record_error(f"line {lineno}: not a JSON object")
+            self._record_unreadable(lineno, "not a JSON object")
             return None
         record: dict[str, Any] = parsed
 
@@ -910,7 +925,12 @@ def export_entries(
             out.write(render_record(record, source=source, fmt=fmt) + "\n")
             exported += 1
 
-    return ExportResult(entries_exported=exported, chain_errors=verifier.errors)
+    return ExportResult(
+        entries_exported=exported,
+        chain_errors=verifier.errors,
+        unreadable_count=verifier.unreadable_count,
+        unreadable_lines=verifier.unreadable_lines,
+    )
 
 
 # --- follow mode (ADR-0191 D3, stdout sink) -----------------------------------

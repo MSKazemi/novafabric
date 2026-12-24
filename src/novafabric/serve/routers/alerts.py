@@ -229,12 +229,13 @@ def emitted_rows(
     from novafabric.serve.audit import tail_lines  # noqa: PLC0415
 
     rows: list[dict[str, Any]] = []
-    for _off, raw in tail_lines(events_path, budget=budget):
+    for off, raw in tail_lines(events_path, budget=budget):
         try:
             rec = json.loads(raw.decode("utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            continue
+        except (ValueError, RecursionError):  # not UTF-8, not JSON, or past a decoder limit
+            rec = None
         if not isinstance(rec, dict):
+            logger.warning("alerts: unreadable line at byte %d of the events log", off)
             continue
         event_type = str(rec.get("type", ""))
         if not event_type.startswith("ops."):

@@ -579,17 +579,25 @@ def _bypass_audit_record(
 
     It vouches when it holds a self-consistent ``seal.bypass.create`` entry for this
     capsule, ``bypass_uuid`` and envelope SHA-256, and no ``seal.bypass.abort`` for
-    the same ``bypass_uuid``. An unreadable log vouches for nothing (fail closed).
+    the same ``bypass_uuid``. An unreadable log vouches for nothing (fail closed), and
+    neither does one that does not verify: a damaged or missing line may have been the
+    ``seal.bypass.abort`` entry. Entries cut off the end of the log leave no such trace.
     """
     from novafabric.audit import AuditLog, resolve_audit_log_path  # noqa: PLC0415
 
     digest = hashlib.sha256(envelope).hexdigest()
+    audit_log = AuditLog(resolve_audit_log_path())
     try:
-        entries = AuditLog(resolve_audit_log_path()).select(
-            ("seal.bypass.create", "seal.bypass.abort")
-        )
-    except OSError as exc:
+        entries = audit_log.select(("seal.bypass.create", "seal.bypass.abort"))
+        errors = audit_log.verify()
+    except (OSError, ValueError, RecursionError) as exc:
         return f"audit log unreadable ({type(exc).__name__})", None
+    if errors:
+        where = errors[0].partition(":")[0]  # the rest can quote the entry
+        return (
+            f"the audit log does not verify ({len(errors)} problem(s), the first on {where})",
+            None,
+        )
     created = False
     created_at: datetime | None = None
     for entry in entries:

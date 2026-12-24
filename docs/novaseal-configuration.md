@@ -636,7 +636,9 @@ This is on top of ADR-0315's checks (trusted signer, policy approver, this capsu
 unexpired). A bypass file planted in the store without `nova seal bypass` — so with
 no audit entry and no notification — does not count, and neither does one whose
 envelope was swapped after it was audited. An unreadable audit log vouches for
-nothing.
+nothing, and neither does one with an unreadable line or a broken chain: the damaged
+or missing entry may have been the `seal.bypass.abort`. `nova audit-log export` then
+exits 3 and names the lines. Entries cut off the end of the log leave no such trace.
 
 | Variable | Effect |
 |---|---|
