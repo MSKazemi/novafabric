@@ -135,7 +135,7 @@ def test_a_url_without_a_password_is_unchanged() -> None:
 
 
 def test_the_ruleset_version_says_so() -> None:
-    assert REDACTION_RULESET_VERSION == "v19"
+    assert REDACTION_RULESET_VERSION == "v20"
 
 
 @pytest.mark.parametrize(("line", "expected"), [
@@ -217,7 +217,7 @@ def test_a_parameter_a_capsule_keeps_is_kept(name: str) -> None:
 def _encoded(text: str, times: int) -> str:
     """*text* with its URL punctuation percent-encoded *times* times."""
     for _ in range(times):
-        text = "".join(f"%{ord(c):02X}" if c in "%?&;#=[]/:" else c for c in text)
+        text = "".join(f"%{ord(c):02X}" if c in "%?&;#=[]/:@{}\"\\, " else c for c in text)
     return text
 
 
@@ -291,6 +291,108 @@ def test_an_encoded_url_without_a_secret_parameter_is_kept(line: str) -> None:
 def test_a_long_run_of_encoded_parameters_is_read_in_linear_time(run: str) -> None:
     started = time.perf_counter()
     assert redact_line(run) == run
+    assert time.perf_counter() - started < 5.0
+
+
+@pytest.mark.parametrize("times", [1, 2, 3, 6])
+@pytest.mark.parametrize("name", ["password", "api_key", "Authorization", "client_secret", "DB_PWD"])
+@pytest.mark.parametrize(("before", "value", "after"), [
+    ('{"a":1,"', '"{s}"', ',"b":2}'),
+    ('{"', '"{s}"', "}"),
+    ('{"', '"{s} and, {{more}}: {s}"', ',"b":"c"}'),
+    ('{"', r'"a\"{s}\\"', ',"b":"c"}'),  # an escaped quote does not end it
+    ('{"', "17{s}", ',"b":2}'),
+    ('{"', "17{s}", "}"),
+])
+def test_a_secret_in_encoded_json_is_redacted(
+    before: str, value: str, after: str, name: str, times: int
+) -> None:
+    for colon in ('":', '": ', '" : '):
+        head = f"GET /x?f={_encoded(before + name + colon, times)}"
+        tail = f"{_encoded(after, times)}&page=2 200"
+        line = head + _encoded(value.format(s=_PW * 2), times) + tail
+        assert redact_line(line) == head + REDACTED + tail
+        assert redact_value({"u": line}) == {"u": head + REDACTED + tail}
+        assert redact_line(head + REDACTED + tail) == head + REDACTED + tail
+
+
+@pytest.mark.parametrize(("line", "expected"), [
+    # a browser leaves ":" and "," as they are, a form writes a space as "+"
+    ("/x?f={{%22password%22:%22{s}%22,%22a%22:1}}", "/x?f={{%22password%22:{r},%22a%22:1}}"),
+    ("/x?f={{%22pin_token%22:17{s},%22a%22:1}}", "/x?f={{%22pin_token%22:{r},%22a%22:1}}"),
+    ("/x?f=%7B%22password%22%3A+%22{s}%22%7D", "/x?f=%7B%22password%22%3A+{r}%7D"),
+    ("/x?f=%2522password%2522%253A%2B%2522{s}%2522%257D", "/x?f=%2522password%2522%253A%2B{r}%257D"),
+    # encodeURIComponent leaves an apostrophe as it is
+    ("/x?f=%22password%22%3A%22it's{s}%22%7D&b=2", "/x?f=%22password%22%3A{r}%7D&b=2"),
+    # the text of a Python dict, and JSON inside a JSON string
+    ("/x?f=%7B%27password%27%3A%20%27{s}%27%7D", "/x?f=%7B%27password%27%3A%20{r}%7D"),
+    ("/x?f=%22%7B%5C%22password%5C%22%3A%5C%22{s}%5C%22%7D%22&b=2",
+     "/x?f=%22%7B%5C%22password%5C%22%3A{r}&b=2"),
+    # a list or an object, and a string that was cut off, go to the end of the parameter
+    ("/x?f=%7B%22tokens%22%3A%5B%22a%22%2C%22{s}%22%5D%7D&b=2", "/x?f=%7B%22tokens%22%3A{r}&b=2"),
+    ("/x?f=%7B%22secret%22%3A%7B%22a%22%3A%22{s}%22%7D%7D&b=2", "/x?f=%7B%22secret%22%3A{r}&b=2"),
+    ("/x?f=%7B%22password%22%3A%22{s} 200", "/x?f=%7B%22password%22%3A{r} 200"),
+])
+def test_a_secret_in_partly_encoded_json_is_redacted(line: str, expected: str) -> None:
+    shown = expected.format(r=REDACTED)
+    assert redact_line(line.format(s=_PW * 2)) == shown
+    assert redact_line(shown) == shown
+
+
+@pytest.mark.parametrize("times", [1, 2, 3, 6])
+@pytest.mark.parametrize("url", [
+    "postgresql://nova:{s}@db:5432/nova", "redis://:{s}@h", "mysql+pymysql://u:{s}@h/x",
+    "https://nova:{s}@git.example.org/r.git", "amqps://u:{s}@h/%2F",
+])
+def test_the_password_of_an_encoded_url_is_redacted(url: str, times: int) -> None:
+    dest = _encoded(url.format(s="SLOT"), times).replace("SLOT", "{s}")
+    line = f"GET /x?dest={dest}&page=2 200"
+    expected = line.format(s=REDACTED)
+    assert redact_line(line.format(s=_PW)) == expected
+    assert redact_line(line.format(s=_encoded("p@s/s:" + _PW, 1).replace("%", "%25"))) == expected
+    assert redact_line(expected) == expected
+    assert redact_value({"u": line.format(s=_PW)}) == {"u": expected}
+
+
+@pytest.mark.parametrize(("line", "expected"), [
+    # Python's quote() leaves "/" as it is, other encoders leave ":" or "@"
+    ("/x?u=postgresql%3A//u%3A{s}%40h/x", "/x?u=postgresql%3A//u%3A{r}%40h/x"),
+    ("/x?u=postgresql:%2F%2Fu:{s}@h%2Fx", "/x?u=postgresql:%2F%2Fu:{r}@h%2Fx"),
+    ("/x?u=postgresql://u%3a{s}%40h/x", "/x?u=postgresql://u%3a{r}%40h/x"),
+    # as in a plain URL, the last "@" ends the password, which may hold anything
+    ("/x?u=redis%3A%2F%2Fu%3Aa%40{s}%2Fb%40h", "/x?u=redis%3A%2F%2Fu%3A{r}%40h"),
+    ("/x?u=redis%3A%2F%2Fu%3Ait's{s}%40h&b=2", "/x?u=redis%3A%2F%2Fu%3A{r}%40h&b=2"),
+    ("/x?a=redis%3A%2F%2Fu%3A{s}%40h&b=redis%3A%2F%2Fv%3A{s}%40i",
+     "/x?a=redis%3A%2F%2Fu%3A{r}%40h&b=redis%3A%2F%2Fv%3A{r}%40i"),
+])
+def test_the_password_of_a_partly_encoded_url_is_redacted(line: str, expected: str) -> None:
+    shown = expected.format(r=REDACTED)
+    assert redact_line(line.format(s=_PW)) == shown
+    assert redact_line(shown) == shown
+
+
+@pytest.mark.parametrize("line", [
+    "/x?f=%7B%22author%22%3A%22nova%22%2C%22n%22%3A%5B1%2C2%5D%7D",
+    "/x?f=%7B%22note%22%3A%22password%22%2C%22b%22%3A1%7D",
+    "/x?f=%7B%22password%22%3A",
+    "/x?f=%22token%22%20and%20more&b=%22password%22",
+    "/x?next=https%3A%2F%2Fh%3A8080%2Fcb&mail=a%40b.example",
+    "/x?next=https%3A%2F%2Fnova%40h%2Fcb",
+    "/x?next=https%3A%2F%2Fh%2Fcb and u%3Ax%40h",
+])
+def test_encoded_json_and_urls_without_a_secret_are_kept(line: str) -> None:
+    assert redact_line(line) == line
+
+
+@pytest.mark.parametrize("run", [
+    "%22" * 60_000, "%22a%22%3A" * 20_000, "%22a%22" + "+" * 200_000, "%22+++" * 40_000,
+    "%22a%5C" * 30_000, "%5C" * 60_000, "%22%3A" * 30_000, "%3A%2F%2F" * 20_000,
+    "%3A%2F%2Fu%3Ax" * 15_000, "%3A//" * 40_000, "%40" * 60_000, "%3A%2F%2Fu%3A%40" * 12_000,
+    "%22password%22%3A" * 12_000, "%22password%22%3A%22%22" * 9_000,
+])
+def test_a_long_run_of_encoded_json_or_urls_is_read_in_linear_time(run: str) -> None:
+    started = time.perf_counter()
+    redact_line(run)
     assert time.perf_counter() - started < 5.0
 
 

@@ -12,6 +12,7 @@ redaction rules were in force when the bundle was cut (ADR-0187 D4).
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import unquote
@@ -71,7 +72,10 @@ from novafabric.capture.secrets import _NAMED_SECRET
 #: ``code[0]=``) as the plain name, as the capsule scanner does.
 #: v19 reads a secret parameter whose ``=``, or the separator before it, is percent-encoded
 #: once or more: a URL in the parameter of another (``?next=%2Fcb%26token%3Dx``).
-REDACTION_RULESET_VERSION = "v19"
+#: v20 reads percent-encoded JSON (``%22password%22%3A%22x%22``) by its keys, and masks
+#: the password of a URL whose own punctuation is percent-encoded
+#: (``postgresql%3A%2F%2Fu%3Ax%40h``).
+REDACTION_RULESET_VERSION = "v20"
 
 #: Placeholder written in place of any redacted value.
 REDACTED = "[REDACTED]"
@@ -200,19 +204,37 @@ _NESTED_VALUE_RE = re.compile(r"""(?:[^&#\s"'\\]|\\(?!u0026))++""")
 #: Ruleset v19 — the parts of percent-encoded text, each escape encoded any number of times
 #: (``%26``, ``%2526``): a parameter separator, or a run of name characters and the ``=``
 #: after it, or any other escape. Every alternative takes all it can and none is read
-#: twice, so the scan is linear.
+#: twice, so the scan is linear. Since v20 the name may also be a JSON key: a quote, then
+#: ``:``. A browser leaves that ``:`` as it is, and a form writes a space as ``+``.
 _ESC = "%(?:25)*+"
+_ENCODED_SPACE = rf"(?:\+|{_ESC}(?:2[0Bb]|0[9AaDd]))*+"
 _ENCODED_SEPARATOR = rf"{_ESC}(?:3[Ff]|26|3[Bb]|23)"
 _ENCODED_PART_RE = re.compile(
     rf"(?P<separator>\\u0026|{_ENCODED_SEPARATOR})"
     r"|(?P<name>(?:[A-Za-z0-9_.\-\[\]]"
     rf"|{_ESC}(?:[46][1-9A-Fa-f]|[57][0-9Aa]|5[BbDdFf]|3[0-9]|2[DdEe]))++)"
-    rf"(?P<equals>=|{_ESC}3[Dd])?"
+    rf"(?:(?P<equals>=|{_ESC}3[Dd])"
+    rf"|(?P<colon>(?:{_ESC}5[Cc])*+{_ESC}2[27]{_ENCODED_SPACE}(?::|{_ESC}3[Aa]){_ENCODED_SPACE}))?"
     rf"|{_ESC}[0-9A-Fa-f]{{2}}"
 )
 #: One parameter value in such text, up to the next separator, plain or encoded.
 _ENCODED_VALUE_RE = re.compile(
     rf"""(?:[^?&;#\s"'\\%]|\\(?!u0026)|(?!{_ENCODED_SEPARATOR})%)*+"""
+)
+#: Ruleset v20 — a value in percent-encoded JSON: a string up to its closing quote, which is
+#: encoded as often as the opening one and has no backslash before it, or a number or a word
+#: up to the next ``,``, ``}`` or ``]``. Anything else (a list, an object, JSON inside a
+#: JSON string) runs to the end of the plain parameter, as does a string that was cut off.
+#: ``'`` ends none of them: ``encodeURIComponent`` leaves it as it is.
+_ENCODED_JSON_VALUE_RE = re.compile(
+    rf"""\[REDACTED\](?={_ESC}(?:2[Cc]|7[Dd]|5[Dd])|[&#\s"',\]}}]|\Z)  # masked before
+       | (?P<quote>{_ESC}2[27])
+         (?:{_ESC}5[Cc](?:{_ESC}[0-9A-Fa-f]{{2}}|[^%&#\s"])|(?!(?P=quote))[^&#\s"])*+
+         (?:(?P=quote))?
+       | (?![%\[{{])
+         (?:(?!{_ESC}(?:2[Cc]|7[Dd]|5[Dd]))[^&#\s"',\]}}])++
+       | [^&#\s"]++""",
+    re.VERBOSE,
 )
 _REPEATED_ESCAPE_RE = re.compile(r"%(?:25)++(?=[0-9A-Fa-f]{2})")
 
@@ -364,6 +386,13 @@ _URL_USER_RE = re.compile(r"""://[^\s:"']*+:""")
 _WEB_SCHEMES = ("http", "https", "ws", "wss")
 #: How far a web URL runs: to a space, or to a quote that looks like a closing one.
 _WEB_URL_RE = re.compile(r"""(?:[^\s"']|["'](?![\s,:;}\])>]|\Z))*+""")
+#: Ruleset v20 — the same start of a URL with any of its punctuation percent-encoded, how far
+#: such a URL runs, and the end of its password.
+_ENCODED_URL_USER_RE = re.compile(
+    rf"""(?::|{_ESC}3[Aa])(?:/|{_ESC}2[Ff]){{2}}(?:[^\s:"'&#%]|(?!{_ESC}3[Aa])%)*+(?::|{_ESC}3[Aa])"""
+)
+_ENCODED_URL_RE = re.compile(r"""(?:[^\s"'&#]|'(?![\s,:;}\])>]|\Z))*+""")
+_ENCODED_AT_RE = re.compile(rf"@|{_ESC}40")
 _END_OF_LINE_RE = re.compile(r"[\r\n]|\Z")
 #: Ruleset v10 — a token alone as http(s) userinfo: 20+ characters mixing letters
 #: and digits, so a plain user name (``git@``, ``alice@``) stays.
@@ -512,6 +541,31 @@ def _url_password_spans(text: str) -> list[tuple[int, int]]:
     return spans
 
 
+def _encoded_url_password_spans(text: str) -> list[tuple[int, int]]:
+    """:func:`_url_password_spans` for a URL whose own punctuation is percent-encoded.
+
+    Such a URL is the value of a parameter, so its password is taken to run to the last
+    ``@`` before the next plain ``&``, ``#``, space or closing quote.
+    """
+    spans: list[tuple[int, int]] = []
+    if "%" not in text:
+        return spans
+    ends = [found.start() for found in _ENCODED_AT_RE.finditer(text)]
+    run_end = masked = -1
+    for found in _ENCODED_URL_USER_RE.finditer(text):
+        start = found.end()
+        if start <= masked:
+            continue
+        if start > run_end:
+            run = _ENCODED_URL_RE.match(text, start)
+            run_end = run.end() if run else start
+        last = bisect_left(ends, run_end) - 1
+        if last >= 0 and ends[last] > start:
+            masked = ends[last]
+            spans.append((start, masked))
+    return spans
+
+
 def _decode_fully(text: str) -> str:
     """*text* percent-decoded, however many times each of its escapes was encoded."""
     return unquote(_REPEATED_ESCAPE_RE.sub("%", text))
@@ -525,6 +579,9 @@ def _encoded_parameter_spans(text: str) -> list[tuple[int, int]]:
 
     A value is taken to run to the next plain ``&``, ``#``, space or quote. An encoded
     ``&`` in it may be part of the secret, so the encoded parameters after it go too.
+
+    A key of percent-encoded JSON counts by the names a mapping key goes by, and its value
+    ends where the JSON value does.
     """
     spans: list[tuple[int, int]] = []
     if "%" not in text:
@@ -536,6 +593,12 @@ def _encoded_parameter_spans(text: str) -> list[tuple[int, int]]:
             continue
         if part["separator"]:
             separator_end = part.end() if part[0][0] == "%" else -1
+            continue
+        if part["colon"]:
+            value = _ENCODED_JSON_VALUE_RE.match(text, part.end())
+            if value is not None and DENY_KEY_PATTERN.search(_decode_fully(part["name"])):
+                masked = value.end()
+                spans.append(value.span())
             continue
         if not part["equals"] or (part["equals"] == "=" and start != separator_end):
             continue
@@ -604,6 +667,7 @@ def redact_line(line: str) -> str:
     ``postgresql://h:5432/x?pwd=a@b``) and would leave the rest of it in clear. Ruleset
     v17: a nested parameter that opens a form body. Ruleset v19: a secret parameter in a
     percent-encoded URL, found and masked together with those of v16 for the same reason.
+    Ruleset v20: the same for percent-encoded JSON and for the password of such a URL.
     """
     line = redact_private_key_blocks(line)
     line = decode_parameter_names(line, _names_a_secret)
@@ -617,7 +681,8 @@ def redact_line(line: str) -> str:
     line = _CLI_USER_PASSWORD_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
     line = _FLAG_VALUE_RE.sub(lambda m: f"{m.group(1)}{m.group(2) or ''}{REDACTED}", line)
     named = [(m.end(2), m.end()) for m in _LINE_SECRET_RE.finditer(line)]
-    line = _mask_spans(line, named + _encoded_parameter_spans(line) + _url_password_spans(line))
+    named += _encoded_parameter_spans(line) + _encoded_url_password_spans(line)
+    line = _mask_spans(line, named + _url_password_spans(line))
     line = _WEBHOOK_URL_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
     line = _URL_USERINFO_RE.sub(lambda m: f"{m.group(1)}{REDACTED}@", line)
     line = _URL_TOKEN_RE.sub(lambda m: f"{m.group(1)}{REDACTED}@", line)
