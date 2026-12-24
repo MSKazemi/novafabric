@@ -3670,6 +3670,9 @@ Key options:
 - `--capture-manifests` — record that manifest bytes were retained (ADR-0125 opt-in)
 - `--write` — persist the facet into `capsule.yaml`, atomically. A symlinked `capsule.yaml` is refused (exit 1), and so is a sealed capsule unless `--force-unseal` is also given (the seal then no longer matches, and a warning says so). `nova provenance watermark show --bind --write` behaves the same. Releases up to v0.107.0 wrote through a link and broke a seal silently.
 - `--force-unseal` — with `--write`, write into a sealed capsule anyway
+- `--write` changes nothing while a legal hold or WORM lock covers the capsule (exit `1`,
+  experimental), and leaves one audit entry; see
+  [Commands that rewrite `capsule.yaml`](#commands-that-rewrite-capsuleyaml)
 - `--strict` (`verify` only) — exit `1` when any binding is not established
 - `--json` — emit as JSON, including on the empty path
 
@@ -6335,7 +6338,9 @@ that does not resolve, a duplicate `consent_id`). `--dry-run` prints without wri
 A NovaSeal-sealed capsule (`.seal/` present) is **refused** (exit `1`, `capsule.yaml`
 untouched, `nova verify` still passes) unless `--force-unseal` is passed; the write then
 proceeds with a loud warning that the existing seal no longer verifies and must be
-re-issued. A symlinked `capsule.yaml` or capsule directory is always refused.
+re-issued. A symlinked `capsule.yaml` or capsule directory is always refused, and so is a capsule
+under a legal hold or WORM lock; each write leaves one audit entry (see
+[Commands that rewrite `capsule.yaml`](#commands-that-rewrite-capsuleyaml)).
 
 `withdraw` (**experimental**) records that a stored consent was withdrawn: it sets
 `withdrawn_at` (default: now, UTC) on the one receipt with `--consent-id` and atomically
@@ -6407,6 +6412,22 @@ $ nova consent verify-attestation --capsule $RID --attestation att.json --public
   STALE capsule Merkle root changed since attestation
 Status: stale                                                                    # exit 3
 ```
+
+#### Commands that rewrite `capsule.yaml`
+
+**Experimental.** `nova consent record` and `withdraw`, and the `--write` of `nova insurance`,
+`nova provenance` and `nova science`, change a stored capsule in place. They follow the limits of
+`nova redact`: while a legal hold is active in any registry, a WORM lock is on the run, or one of
+the two cannot be read, the command changes nothing and exits with its refusal code (`1` for
+`consent` and `provenance`, `2` for `insurance` and `science`). No flag overrides this,
+`--force-unseal` included. `--dry-run`, and a run without `--write`, still work. A consent
+withdrawal that arrives during a hold cannot be stored in the capsule: keep your own record of it and
+run `withdraw` with `--withdrawn-at` once the hold is released.
+
+Each write appends one `capsule.rewrite` entry to the hash-chained audit log: the capsule, the
+command, the SHA-256 of the `capsule.yaml` it replaced and whether a seal was overridden. When the
+log cannot take the entry, nothing is changed (the refusal code). When the log fails after the
+change, the record is printed and the exit code is `1` for all of them: keep it.
 
 ---
 
@@ -7235,7 +7256,9 @@ determines, an insurance or legal outcome*. Read-only unless `--write` is passed
 recorded object into `capsule.yaml` after validating the whole facet (atomic replace; a
 symlinked `capsule.yaml` or capsule directory is refused). A NovaSeal-sealed capsule (`.seal/`
 present) is refused with exit `2` unless `--force-unseal` is also passed, which writes anyway
-and warns that the existing seal no longer verifies and must be re-issued. `insurability` (NF-390,
+and warns that the existing seal no longer verifies and must be re-issued. A capsule under a legal
+hold or WORM lock is always refused (exit `2`), and each write leaves one audit entry: see
+[Commands that rewrite `capsule.yaml`](#commands-that-rewrite-capsuleyaml). `insurability` (NF-390,
 ADR-0170 P4) is **experimental** and read-only — it has no `--write`. The other sub-commands
 ADR-0170 names (`features`, `loss bind`, `subrogation`) are **planned** — not yet implemented.
 The `--json` of each sub-command names the capsule that was read, as `capsule_path`.
@@ -7704,7 +7727,9 @@ nova science receipt verify --capsule 01HX... [--strict] [--json]
 `--write` (persist into `capsule.yaml` under `facets.science_provenance.reproducibility_receipt`;
 atomic replace, symlinked `capsule.yaml` refused), `--force-unseal` (with `--write`: rewrite a
 NovaSeal-sealed capsule — refused with exit `2` otherwise — and warn that its seal no longer
-verifies and must be re-issued), `--json`.
+verifies and must be re-issued), `--json`. A capsule under a legal hold or WORM lock is always refused
+(exit `2`), and each write leaves one audit entry: see
+[Commands that rewrite `capsule.yaml`](#commands-that-rewrite-capsuleyaml).
 
 With `--write` but no digest, no seed and no declared `--determinism` class there is nothing to
 record: `capsule.yaml` is not rewritten, a receipt already in it stays as it was, and the command
