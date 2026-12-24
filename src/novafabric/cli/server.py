@@ -1459,6 +1459,7 @@ def api_key_rotate_cmd(
     require_local_path(db_path, "--db-path")
     from novafabric.server.api_keys import (
         RevokedKeyError,
+        RotateOverlapError,
         UnknownKeyError,
         rotate_key,
     )
@@ -1473,6 +1474,9 @@ def api_key_rotate_cmd(
     except UnknownKeyError as exc:
         typer.echo(str(exc.args[0]) if exc.args else str(exc), err=True)
         raise typer.Exit(code=1)
+    except RotateOverlapError as exc:
+        typer.echo(f"Error: {exc}. No key was rotated.", err=True)
+        raise typer.Exit(code=2) from None
     except RevokedKeyError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1)
