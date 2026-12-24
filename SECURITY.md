@@ -91,7 +91,9 @@ and the channel/LTS structure that takes effect at the v1.0 freeze — lives in
 
 ## Security fixes by release
 
-### 0.123.0
+### 0.124.0 (not yet released)
+
+Prepared as 0.123.0, which was never tagged or published.
 
 - **Server replay** of a mocked run is sandboxed with bubblewrap, gets no server environment, reads only what its
   program needs and no longer reads an adapter entry file.
