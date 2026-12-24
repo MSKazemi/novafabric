@@ -567,6 +567,14 @@ that would re-run a recorded command holding the marker is refused
 (`error.guard: argv_redacted`). Short flags such as `-p`, and a secret passed as a bare
 positional argument, are not recognised.
 
+*Experimental.* An argument that is itself a JSON object or list
+(`agent '{"password": "x"}'`) has the value of every key of such a name masked the same way, at any
+depth: `{"password": "[REDACTED:secret-flag-value]"}`. A list or object under such a key is masked as
+one value; `true`, `false`, `null` and empty values stay. The rest of the argument stays as typed. An
+argument over 1,048,576 characters, nested more than 512 levels deep or with a number too long to read
+is masked whole. **Not read as JSON:** `--config={...}`, an argument that starts with a space or a line
+break, JSON inside a JSON string or inside an `sh -c` string, and the command's output.
+
 Inside an `sh -c` string the value is the whole shell word, quoted, escaped and substituted
 parts included (`--password=abc'def'`, `` --password `cmd` ``), and the flag is read without
 its quoting (`"--password" X`, `"--password=a b"`). A value made only of plain `$VAR` or
