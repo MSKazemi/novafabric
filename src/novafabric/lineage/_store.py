@@ -340,19 +340,22 @@ class LineageStore:
 
     def blast_radius(
         self, ref: str, kind: str | None = None, depth: int = 5,
-        edge_type: EdgeTypeFilter = None,
+        edge_type: EdgeTypeFilter = None, *, limit: int | None = None,
     ) -> list[dict[str, Any]]:
         """Descendants of *ref* up to *depth* hops: what depends on it (impact).
 
         *kind* disambiguates a ref shared by nodes of different kinds;
         *edge_type* (one type or a collection) restricts the whole traversal.
+        At most *limit* nodes are returned, in no set order.
         """
         start = self._node_id_for_ref(ref, kind)
         if start is None:
             return []
         root_filter, et_param = _edge_type_clause(edge_type, "edge_type")
         edge_filter, _ = _edge_type_clause(edge_type, "e.edge_type")
-        params: tuple[Any, ...] = (start, *et_param, depth, *et_param)
+        params: tuple[Any, ...] = (
+            start, *et_param, depth, *et_param, -1 if limit is None else limit
+        )
         rows = self._conn.execute(
             f"""
             WITH RECURSIVE blast(source_id, depth) AS (
@@ -365,6 +368,7 @@ class LineageStore:
             )
             SELECT DISTINCT n.node_id, n.kind, n.ref, n.payload
             FROM blast JOIN lineage_nodes n ON n.node_id = blast.source_id
+            LIMIT ?
             """,
             params,
         ).fetchall()
@@ -372,19 +376,22 @@ class LineageStore:
 
     def provenance(
         self, ref: str, kind: str | None = None, depth: int = 5,
-        edge_type: EdgeTypeFilter = None,
+        edge_type: EdgeTypeFilter = None, *, limit: int | None = None,
     ) -> list[dict[str, Any]]:
         """Ancestors of *ref* up to *depth* hops: what it was derived from.
 
         *kind* disambiguates a ref shared by nodes of different kinds;
         *edge_type* (one type or a collection) restricts the whole traversal.
+        At most *limit* nodes are returned, in no set order.
         """
         start = self._node_id_for_ref(ref, kind)
         if start is None:
             return []
         root_filter, et_param = _edge_type_clause(edge_type, "edge_type")
         edge_filter, _ = _edge_type_clause(edge_type, "e.edge_type")
-        params: tuple[Any, ...] = (start, *et_param, depth, *et_param)
+        params: tuple[Any, ...] = (
+            start, *et_param, depth, *et_param, -1 if limit is None else limit
+        )
         rows = self._conn.execute(
             f"""
             WITH RECURSIVE prov(target_id, depth) AS (
@@ -397,6 +404,7 @@ class LineageStore:
             )
             SELECT DISTINCT n.node_id, n.kind, n.ref, n.payload
             FROM prov JOIN lineage_nodes n ON n.node_id = prov.target_id
+            LIMIT ?
             """,
             params,
         ).fetchall()
@@ -405,14 +413,16 @@ class LineageStore:
     def cut_by_depth(
         self, ref: str, kind: str | None = None, depth: int = 5,
         edge_type: EdgeTypeFilter = None, *, downstream: bool = False,
+        limit: int | None = None,
     ) -> bool:
         """Does the depth limit leave nodes out of :meth:`provenance`?
 
         With *downstream*, the same question about :meth:`blast_radius`.
+        *limit* bounds both walks; the answer holds when the walk itself is under it.
         """
         walk = self.blast_radius if downstream else self.provenance
-        return len(walk(ref, kind, depth + 1, edge_type)) > len(
-            walk(ref, kind, depth, edge_type)
+        return len(walk(ref, kind, depth + 1, edge_type, limit=limit)) > len(
+            walk(ref, kind, depth, edge_type, limit=limit)
         )
 
     def replay_chain(self, run_id: str, max_steps: int = 100) -> list[dict[str, Any]]:

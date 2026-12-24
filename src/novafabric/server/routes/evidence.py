@@ -49,6 +49,7 @@ from novafabric.server.errors import (
     NotFoundError,
 )
 from novafabric.server.rbac import Role, require_role
+from novafabric.server.read_limits import hold_run
 from novafabric.server.schemas import (
     BundleSummary,
     EvidenceExportRequest,
@@ -133,7 +134,7 @@ def _discard_bundle(bundle_id: str) -> None:
             "model": BundleSummary,
             "description": "Bundle accepted; metadata for polling and download.",
         },
-        **error_responses(400, 401, 403, 404, 409),
+        **error_responses(400, 401, 403, 404, 409, 413),
     },
 )
 async def export_evidence(
@@ -169,6 +170,10 @@ def _export_bundle(
     from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
 
     check_export_directory(out_path.parent)
+    hold_run(
+        capsule_path,
+        ["redaction-proof.json", "energy-receipts.jsonl", ".seal/manifest.dsse"],
+    )
     allow_unsafe_skips = _bool_flag(body, "allow_unsafe_skips")
     require_seal = _bool_flag(body, "require_seal")
     bundle_id = str(uuid.uuid4())

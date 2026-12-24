@@ -28,6 +28,7 @@ from novafabric.server.deps import DbPath
 from novafabric.server.errors import BadRequestError, ConflictError, NotFoundError
 from novafabric.server.key_binding import enforce_bound_credential
 from novafabric.server.rbac import Role, require_role
+from novafabric.server.read_limits import MAX_LIST_ROWS
 from novafabric.server.step_up import require_step_up
 
 logger = logging.getLogger(__name__)
@@ -135,7 +136,8 @@ async def list_service_accounts(
     db_path: DbPath,
 ) -> dict[str, Any]:
     """List service accounts (admin only). Tokens are never included."""
-    return {"service_accounts": workspace_store.list_service_accounts(db_path=db_path)}
+    rows = workspace_store.list_service_accounts(db_path=db_path, limit=MAX_LIST_ROWS + 1)
+    return {"service_accounts": rows[:MAX_LIST_ROWS], "truncated": len(rows) > MAX_LIST_ROWS}
 
 
 @router.post("/{account_id}/disable")

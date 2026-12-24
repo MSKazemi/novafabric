@@ -748,12 +748,19 @@ def create_webhook(
     return f"{SECRET_PREFIX}{hook_id}_{secret_part}", _row_to_record(row)
 
 
-def list_webhooks(*, db_path: Path | None = None) -> list[dict[str, Any]]:
-    """Return subscription metadata rows — never secrets or ciphertexts."""
+def list_webhooks(
+    *, db_path: Path | None = None, limit: int | None = None, workspace: str | None = None
+) -> list[dict[str, Any]]:
+    """Return subscription metadata rows — never secrets or ciphertexts.
+
+    At most *limit*, of *workspace* only when it is given.
+    """
     conn = _get_conn(db_path)
     try:
         rows = conn.execute(
-            f"SELECT {_HOOK_COLUMNS} FROM webhooks ORDER BY created_at"
+            f"SELECT {_HOOK_COLUMNS} FROM webhooks WHERE ? IS NULL OR workspace = ?"
+            " ORDER BY created_at LIMIT ?",
+            (workspace, workspace, -1 if limit is None else limit),
         ).fetchall()
     finally:
         conn.close()

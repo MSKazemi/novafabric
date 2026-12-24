@@ -609,6 +609,19 @@ is over 16 MiB (works today). `GET /v0/capsules` lists a run whose `capsule.yaml
 limit (`NOVA_INDEX_MAX_MANIFEST_KB`, default 4 MiB) with the status `unreadable`, also when it is
 paged with an old offset cursor.
 
+**Large runs on `nova server`** *(works today)*. `POST /v0/evidence`, `POST /v0/replays`,
+`POST /v0/capsules/{run_id}/scores` and `GET /v0/runs/suggest-register` load capsule files whole, so
+they answer **413** `capsule_file_too_large` for a run over the
+[limits of a shared `nova serve`](#long-runs-paging-and-the-comparison-limits), and nothing is written.
+The message names the environment variable to raise (`NOVA_SERVE_MAX_DIFF_BYTES`, for example);
+`nova server` has no option for them. The `nova` command line has no such limit.
+
+**Rows left out** *(works today)*. `GET /v0/lineage/blast-radius` and `/provenance` return at most
+10,000 nodes: over that `nodes_truncated` and `truncated` are true (`truncated` alone means the depth
+limit). The lists of organizations, workspaces, service accounts, roles, API keys and webhooks return
+at most 10,000 rows and say so in `truncated`; `total`, where present, counts the rows returned.
+`GET /scim/v2/Groups` is not bounded.
+
 ## Writes into a sealed capsule (works today)
 
 When a directory the server writes to (for example the evidence directory or

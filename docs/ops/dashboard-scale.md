@@ -196,7 +196,9 @@ and not the size of `outputs/` or `inputs/`. The energy, ledger, safety-case, An
 NIST AI RMF, governance-classify, HIPAA-proof, examiner, suggest-register, evidence-bind and
 topology-seed routes are among them (works today): each file they load whole is held to the limits on
 its own. Their memory has not been measured. The limits are per file, so an ISO 42001 examiner export,
-which keeps the manifest of every run in its period, still grows with the number of runs.
+which keeps the manifest of every run in its period, still grows with the number of runs. `nova server`
+holds evidence export, replay, score submission and suggest-register to the same limits (works today;
+memory not measured).
 
 **One large file, by route** *(measured 2026-12-22; the limits work today)*. Added peak resident
 memory of one request on a shared server with default limits, one run whose named file is 200 MB (AWS

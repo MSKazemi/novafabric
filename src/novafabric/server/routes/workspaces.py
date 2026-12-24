@@ -19,6 +19,7 @@ from novafabric.server.auth import AuthContext
 from novafabric.server.deps import DbPath
 from novafabric.server.errors import ConflictError, NotFoundError
 from novafabric.server.rbac import Role, require_role
+from novafabric.server.read_limits import MAX_LIST_ROWS
 from novafabric.server.step_up import require_step_up
 
 router = APIRouter(prefix="/workspaces", tags=["workspaces"])
@@ -83,7 +84,8 @@ async def list_workspaces(
     org_id: str | None = None,
 ) -> dict[str, Any]:
     """List workspaces, optionally filtered by org (admin only)."""
-    return {"workspaces": workspace_store.list_workspaces(org_id=org_id, db_path=db_path)}
+    rows = workspace_store.list_workspaces(org_id=org_id, db_path=db_path, limit=MAX_LIST_ROWS + 1)
+    return {"workspaces": rows[:MAX_LIST_ROWS], "truncated": len(rows) > MAX_LIST_ROWS}
 
 
 @router.get("/{ws_id}")

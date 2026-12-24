@@ -193,10 +193,19 @@ def create_org(
         conn.close()
 
 
-def list_orgs(*, db_path: Path | None = None) -> list[dict[str, Any]]:
+def _rows(limit: int | None) -> int:
+    """*limit* as SQLite takes it: -1 is no limit."""
+    return -1 if limit is None else limit
+
+
+def list_orgs(
+    *, db_path: Path | None = None, limit: int | None = None
+) -> list[dict[str, Any]]:
     conn = _get_conn(db_path)
     try:
-        rows = conn.execute("SELECT * FROM organizations ORDER BY slug").fetchall()
+        rows = conn.execute(
+            "SELECT * FROM organizations ORDER BY slug LIMIT ?", (_rows(limit),)
+        ).fetchall()
         return [dict(row) for row in rows]
     finally:
         conn.close()
@@ -275,15 +284,18 @@ def create_workspace(
 
 
 def list_workspaces(
-    *, org_id: str | None = None, db_path: Path | None = None
+    *, org_id: str | None = None, db_path: Path | None = None, limit: int | None = None
 ) -> list[dict[str, Any]]:
     conn = _get_conn(db_path)
     try:
         if org_id is None:
-            rows = conn.execute("SELECT * FROM workspaces ORDER BY org_id, slug").fetchall()
+            rows = conn.execute(
+                "SELECT * FROM workspaces ORDER BY org_id, slug LIMIT ?", (_rows(limit),)
+            ).fetchall()
         else:
             rows = conn.execute(
-                "SELECT * FROM workspaces WHERE org_id = ? ORDER BY slug", (org_id,)
+                "SELECT * FROM workspaces WHERE org_id = ? ORDER BY slug LIMIT ?",
+                (org_id, _rows(limit)),
             ).fetchall()
         return [dict(row) for row in rows]
     finally:
@@ -465,10 +477,14 @@ def create_service_account(
         conn.close()
 
 
-def list_service_accounts(*, db_path: Path | None = None) -> list[dict[str, Any]]:
+def list_service_accounts(
+    *, db_path: Path | None = None, limit: int | None = None
+) -> list[dict[str, Any]]:
     conn = _get_conn(db_path)
     try:
-        rows = conn.execute("SELECT * FROM service_accounts ORDER BY name").fetchall()
+        rows = conn.execute(
+            "SELECT * FROM service_accounts ORDER BY name LIMIT ?", (_rows(limit),)
+        ).fetchall()
         return [dict(row) for row in rows]
     finally:
         conn.close()

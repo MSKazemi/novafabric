@@ -92,12 +92,13 @@ from novafabric.server.errors import (
 from novafabric.server.pagination import (
     InvalidCursorError,
     clamp_limit,
+    encode_cursor,
     encode_keyset_cursor,
-    paginate,
     parse_cursor,
 )
 from novafabric.server.quotas import enforce_storage_quota
 from novafabric.server.rbac import Role, require_role
+from novafabric.server.read_limits import hold_files
 from novafabric.server.schemas import (
     CapsuleDetail,
     CapsuleListResponse,
@@ -331,16 +332,25 @@ async def list_capsules(
                 code="invalid_cursor",
             )
         # Legacy path, unchanged behavior + deprecation signal (ADR-0188).
-        summaries = await run_in_threadpool(
-            lambda: [
-                _capsule_summary(m) | {"capsule_path": str(getattr(m, "capsule_dir", ""))}
-                for m in store.scan_manifests()
-            ]
-        )
-        page, next_cursor = paginate(summaries, limit, parsed.offset)
+        def _offset_page() -> tuple[list[dict[str, Any]], int]:
+            # Every manifest is read for the total; only the page is kept.
+            kept: list[dict[str, Any]] = []
+            seen = 0
+            for m in store.scan_manifests():
+                if parsed.offset <= seen < parsed.offset + limit:
+                    kept.append(
+                        _capsule_summary(m)
+                        | {"capsule_path": str(getattr(m, "capsule_dir", ""))}
+                    )
+                seen += 1
+            return kept, seen
+
+        page, seen = await run_in_threadpool(_offset_page)
+        after = parsed.offset + limit
+        next_cursor = encode_cursor(after) if after < seen else None
         await _flag_broken_seals(request, page)
         response.headers["Deprecation"] = "true"
-        return {"items": page, "next_cursor": next_cursor, "total": len(summaries)}
+        return {"items": page, "next_cursor": next_cursor, "total": seen}
 
     from novafabric.registry.runs_cache import query_runs
 
@@ -1206,7 +1216,7 @@ def _bulk_delete(
             "model": ScoreSubmissionResult,
             "description": "Score appended.",
         },
-        **error_responses(400, 401, 403, 404, 409),
+        **error_responses(400, 401, 403, 404, 409, 413),
     },
 )
 async def submit_score(
@@ -1235,6 +1245,7 @@ async def submit_score(
 
     from novafabric.eval.score_config import ScoreConfigViolation
     from novafabric.eval.score_submission import (
+        EVIDENCE_GLOBS,
         RETRY_AFTER_S,
         CapsuleNotFoundError,
         CapsuleSealBrokenError,
@@ -1270,6 +1281,16 @@ async def submit_score(
         _audit("error", f"malformed: {exc}")
         raise BadRequestError(f"malformed score submission: {exc}")
 
+    try:
+        # Each top-level evidence file is read whole for the digests it records.
+        await run_in_threadpool(
+            lambda: hold_files(
+                cdir, sorted({p.name for g in EVIDENCE_GLOBS for p in cdir.glob(g)})
+            )
+        )
+    except PayloadTooLargeError as exc:
+        _audit("error", str(exc))
+        raise
     try:
         # Off the event loop: the append may wait (bounded) for the stream lock.
         result = await asyncio.to_thread(submit_request, cdir, request, db_path=db_path)

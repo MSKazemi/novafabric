@@ -24,6 +24,7 @@ from novafabric.server.errors import (
     UnsupportedWithObjectStoreError,
 )
 from novafabric.server.rbac import Role, require_role
+from novafabric.server.read_limits import MAX_LIST_ROWS
 
 router = APIRouter(prefix="/orgs", tags=["orgs"])
 
@@ -92,7 +93,8 @@ async def list_orgs(
     db_path: DbPath,
 ) -> dict[str, Any]:
     """List all organizations (admin only)."""
-    return {"orgs": workspace_store.list_orgs(db_path=db_path)}
+    rows = workspace_store.list_orgs(db_path=db_path, limit=MAX_LIST_ROWS + 1)
+    return {"orgs": rows[:MAX_LIST_ROWS], "truncated": len(rows) > MAX_LIST_ROWS}
 
 
 @router.get("/{org_id}")
