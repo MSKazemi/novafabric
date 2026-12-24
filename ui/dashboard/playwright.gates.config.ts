@@ -24,6 +24,9 @@ export default defineConfig({
     'browser-budget.spec.ts',
     'proof-status.spec.ts',
     'keyboard-journeys.spec.ts',
+    // The connect screen's failures, a failing doctor report and a server that stops answering:
+    // keyboard, announcements and axe at 390, 768 and 1440 px in both themes.
+    'connection-journeys.spec.ts',
     // #400, first batch: accessibility (axe), Runs list, shell.
     'a11y.spec.ts',
     'dashboard-a11y.spec.ts',

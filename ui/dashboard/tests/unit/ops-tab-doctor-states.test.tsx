@@ -71,6 +71,16 @@ describe('when the report says it failed', () => {
     await screen.findByText('capsule_dir');
     expect(text()).toContain('1/1 ok');
     expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('Diagnostics finished: 1 of 1 checks ok.').getAttribute('aria-live')).toBe('polite');
+  });
+
+  it('names the failed check in words, not only by its mark', async () => {
+    const checks = [...REPORT.checks, { name: 'opa_binary', ok: false, detail: 'not found' }];
+    serve({ '/api/doctor': json({ ok: false, checks }), '/api/ops/daemon-status': DAEMON_UP });
+    render(<OpsTab />);
+    await screen.findByText('Diagnostics finished: 1 of 2 checks ok. Failed: opa_binary.');
+    expect(screen.getByText('✗').getAttribute('aria-hidden')).toBe('true');
+    expect(screen.getByText('failed')).toBeTruthy();
   });
 });
 

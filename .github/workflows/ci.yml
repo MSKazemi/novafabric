@@ -760,6 +760,9 @@ jobs:
   #   keyboard-journeys.spec.ts  connect, run, Events, Integrity and Diff with the
   #                              keyboard only: visible focus, focus return,
   #                              dialog trap
+  #   connection-journeys.spec.ts  no server, no answer, refused token, failing
+  #                              doctor report, outage: keyboard, announcements
+  #                              and axe at three widths in both themes
   #   a11y, dashboard-a11y, dashboard-runs, dashboard-shell (.spec.ts)
   #                              axe (serious/critical) on the site and the
   #                              dashboard views (dashboard-reflow.spec.ts: the

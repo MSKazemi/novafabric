@@ -540,9 +540,9 @@ function DashboardInner() {
       />
 
       <main id="main-content" tabIndex={-1} className="flex-1 overflow-y-auto flex flex-col focus:outline-none">
-        {/* Breadcrumb top bar */}
-        <div className="flex items-center justify-between px-4 py-1.5 border-b border-[var(--color-border)] bg-[var(--color-bg)] shrink-0 gap-4">
-          <div className="flex items-center gap-1.5 min-w-0">
+        {/* Breadcrumb top bar. It wraps: on a phone "server unreachable" left no room for the view's name. */}
+        <div className="flex flex-wrap items-center justify-between px-4 py-1.5 border-b border-[var(--color-border)] bg-[var(--color-bg)] shrink-0 gap-x-4 gap-y-1">
+          <div className="flex items-center gap-1.5 min-w-0 max-w-full">
             <span className="text-2xs font-mono text-[var(--color-text-faint)] shrink-0 select-none">NovaFabric</span>
             <span className="text-[var(--color-border-strong)] shrink-0" aria-hidden="true">/</span>
             {/* The page's one h1: the current view. Tabs title their panels with h2. */}

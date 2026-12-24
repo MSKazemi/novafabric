@@ -23,6 +23,8 @@ The panel's first paragraph depends on what the request returned:
 
 The limit is 30 seconds for the health check the Admin tab's `nova doctor` button and the Ops tab's diagnostics, and 5 minutes for the token check, which reads the run list and can be slow on a large store. A failed check or request always takes precedence over a missing optional extra, and a server that does not report extras is treated as unknown, never as missing. On the Admin tab the panel takes keyboard focus when it appears, and **Escape** returns focus to the `nova doctor` button.
 
+**With the keyboard and a screen reader** *(works today)*: a failed connection is announced and is also the description of the **Session token** field; **Connect** keeps the focus while it waits and after a failure, so Enter tries again. The result of `nova doctor` is announced in one sentence (`Diagnostics finished: 8 of 9 checks ok. Failed: opa_binary.`); when nothing failed, the focus stays on the button. Each **Copy** is announced, also when the same command is copied twice. This is checked through the roles and live regions the browser exposes, not with a screen reader.
+
 The panel offers two **copy-only** commands: `nova doctor` (run without a flag it runs no check and only prints a hint naming the `--check-*` flags, so add one, for example `nova doctor --check-extras`) and `nova support-bundle` to write an experimental diagnostics archive to the **local filesystem**. Clicking **Copy** does not run either command, read diagnostic files or upload anything. The second command remains **CLI-only**, not a dashboard action. You must paste and execute it in a terminal yourself. The CLI chooses an output filename in your current directory unless you supply `--output`.
 
 The support bundle uses an allowlisted, redacted file set, but **inspect its contents (including optional logs) before choosing to share it**. The dashboard never shares it automatically. A support bundle is troubleshooting material, not a Run Capsule, Evidence Bundle, verification result, or guarantee that every possible secret has been removed.
@@ -1202,8 +1204,9 @@ Notable flags:
 | `--tls-cert` / `--tls-key` | off (or `NOVA_TLS_CERT_PATH` / `NOVA_TLS_KEY_PATH`) | Serve HTTPS directly (ADR-0241, first-party TLS). Both are required together; the key file must be mode 600. |
 
 Stop with `Ctrl+C`. The session token is **not** rotated per start: it persists in
-`$NOVAFABRIC_HOME/.serve-token` (or is pinned with `NOVAFABRIC_SERVE_TOKEN`) so a token
-pasted into the connect form survives a restart (a cookie session from a link does not). Delete the file to rotate it (`serve/auth.py`).
+`$NOVAFABRIC_HOME/.serve-token` (or is pinned with `NOVAFABRIC_SERVE_TOKEN`) so the same
+token is accepted after a restart. Browser sessions are not kept, from a link or from a pasted token: paste the token
+again, or open a new link (`nova serve --new-link`). Delete the file to rotate it (`serve/auth.py`).
 
 ### Topology view modes
 
@@ -2293,6 +2296,13 @@ and the screenshot matrix of the issue are **planned**.
   screen or has no focus indicator (an outline, a ring or an accent border), when focus does not move
   into an opened view or come back when it closes, when a dialog lets Tab out, or when a screen lacks
   one `h1` and a `main` landmark. It does not run axe and does not cover the other views.
+- **Connection failures in a real browser** *(experimental, runs in CI)*:
+  `tests/e2e/connection-journeys.spec.ts` (same job, mocked server) goes through a server that is not there, one
+  that never answers, a refused token, a refused request, a failing `nova doctor` report and a server
+  that stops and comes back, at 390, 768 and 1440 px in the light and dark themes: keyboard only, with
+  focus, announcements, sideways overflow and axe (serious/critical) checked in each. One more test
+  checks reduced motion. `tests/live/connection-outage.spec.ts` stops and restarts a real `nova serve`
+  under an open page.
 - **Manual screen-reader walkthrough (NVDA / VoiceOver): not done yet.**
 
 ### Known gaps
@@ -2456,7 +2466,9 @@ is shown.
 still answers: the dashboard asks `/api/health` every 10 s while the browser tab
 is visible and shows `server unreachable` with a red dot when that fails, less
 often while it keeps failing, and `connected` again when it answers. *(In the
-bundled `nova serve` dashboard since v0.111.0.)*
+bundled `nova serve` dashboard since v0.111.0.)* It says that the server answers, not that you are
+still signed in: a restart of `nova serve` ends its browser sessions, so the next read brings the
+connect form back. The token in `$NOVAFABRIC_HOME/.serve-token` is still the same one.
 
 **Reconnect.** The stream has no event IDs and no replay, so runs created while
 it was down are never delivered. After any reconnect the list therefore reloads

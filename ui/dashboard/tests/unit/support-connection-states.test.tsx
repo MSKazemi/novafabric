@@ -99,6 +99,11 @@ describe('a token the server no longer accepts', () => {
     render(<DashboardApp />);
     submitToken();
     expect(await findHelp()).toHaveTextContent(DENIED);
+    // Announced, and read again with the field it is about.
+    expect(screen.getByRole('alert')).toHaveTextContent('token rejected');
+    const token = screen.getByLabelText('Session token');
+    expect(token).toHaveAccessibleName('Session token');
+    expect(token).toHaveAccessibleDescription(/\.serve-token.*token rejected/);
   });
 });
 
@@ -149,6 +154,31 @@ describe('a server that does not answer', () => {
     await advance(30_000);
     expect(help()).toHaveTextContent(TIMEOUT);
     expect(screen.getByRole('button', { name: 'Connect →' })).toBeEnabled();
+  });
+
+  it('says it is connecting, keeps the button focusable, and sends one attempt', async () => {
+    vi.useFakeTimers();
+    serve({});
+    render(<DashboardApp />);
+    const button = screen.getByRole('button', { name: 'Connect →' });
+    fireEvent.change(screen.getByPlaceholderText('paste token from terminal'), { target: { value: 'tok-SECRET-123' } });
+    button.focus();
+    fireEvent.click(button);
+    await advance(0);
+    expect(button).toHaveTextContent('Connecting…');
+    expect(button).toBeEnabled();
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByText('Connecting to the server.')).toHaveAttribute('aria-live', 'polite');
+
+    const sent = vi.mocked(fetch).mock.calls.length;
+    fireEvent.submit(button.closest('form')!);
+    await advance(0);
+    expect(vi.mocked(fetch).mock.calls.length).toBe(sent);
+
+    await advance(30_000);
+    expect(button).toHaveFocus();
+    expect(button).not.toHaveAttribute('aria-disabled');
+    expect(screen.queryByText('Connecting to the server.')).toBeNull();
   });
 
   it('shows no stale startup timeout after a connect from the form succeeded', async () => {
