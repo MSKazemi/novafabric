@@ -2,8 +2,9 @@
 
 An opt-in decorator that writes one Run Capsule for each request a deployment method handles,
 holding metadata only. Ray is not a NovaFabric dependency; install it yourself
-(`pip install "ray[serve]"`). It is tested with stand-ins for the Ray Serve API, **not yet against
-a running Ray Serve**.
+(`pip install "ray[serve]"`). The tests use stand-ins for the Ray Serve API; the
+[demo](https://github.com/MSKazemi/novafabric/tree/main/examples/ray-serve-capture) was also run
+against a real Ray Serve 2.61.0, two replicas on one Linux machine. No multi-node cluster was tried.
 
 ```python
 from ray import serve
