@@ -70,12 +70,17 @@ carries `archive` (`ARCHIVED` or `UNKNOWN`) and `capsule_digest`, and
 fail and leave an `ARCHIVED` capsule, or succeed and leave `UNKNOWN` evidence.
 
 - **At capture**, `ARCHIVED` means every file and directory of the capsule was
-  flushed to storage without an error and then read back to the digest.
+  flushed to storage without an error and then read back to the digest, and that
+  `capsule_root` is not on `tmpfs`, `ramfs` or `overlay` (memory, or a container's
+  own writable layer).
 - **At the check**, it stays `ARCHIVED` only if the capsule the checking worker
   reads still has that digest.
 - **Everything else is `UNKNOWN`:** no reference (for example a killed worker),
   no capsule, `nova` ended by a signal, a storage error, a partial or changed
   capsule.
+- **Not detected:** other storage that goes away with the worker, such as a
+  Kubernetes `emptyDir` on disk or a cloud instance disk, and any of this on a
+  worker that is not Linux.
 
 With `require_archived=True`, `NovaVerifyOperator` also fails on `UNKNOWN`. The
 default is `False`, and then a `VALID` capsule passes whatever its archive state.
