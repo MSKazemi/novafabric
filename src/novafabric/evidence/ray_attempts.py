@@ -26,10 +26,10 @@ A parent may be a capsule of another kind, such as the driver's; it is used only
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal, Protocol, TypeVar
 
 import yaml
 from pydantic import BaseModel
@@ -55,7 +55,9 @@ _OPERATION = "Ray attempt aggregation"
 FINALIZATION_ERROR_KEY = "finalization_error"
 
 Completeness = Literal["complete", "partial", "unknown"]
-RejectionReason = Literal["incomplete_capture", "invalid_seal", "unreadable", "not_a_ray_attempt"]
+RejectionReason = Literal[
+    "incomplete_capture", "invalid_seal", "unreadable", "not_a_ray_attempt", "not_a_train_worker"
+]
 
 
 class RayAttempt(BaseModel):
@@ -127,32 +129,14 @@ def aggregate_ray_attempts(
     if expected is not None and not expected:
         raise ValueError("expected_logical_ids is empty; pass None when the set is not known")
 
-    # run_id -> digest -> what was read
-    delivered: dict[str, dict[str, _Delivery]] = {}
-    rejected: list[RayRejected] = []
-    duplicates = 0
-    for capsule_dir in map(Path, capsule_dirs):
-        read = _read_attempt(capsule_dir)
-        if isinstance(read, RayRejected):
-            rejected.append(read)
-            continue
-        by_digest = delivered.setdefault(read.run_id, {})
-        if read.digest in by_digest:
-            duplicates += 1
-        else:
-            by_digest[read.digest] = read
+    delivered, conflicts, rejected, duplicates = collect_deliveries(capsule_dirs, _read_attempt)
 
     operations: dict[str, list[RayAttempt]] = {}
-    conflicts: list[RayConflict] = []
     parents = {r.parent_run_id for r in rejected if r.parent_run_id is not None}
     others: dict[str, str] = {}  # run_id -> directory name of a capsule without a Ray facet
-    for run_id, by_digest in sorted(delivered.items()):
-        if len(by_digest) > 1:
-            conflicts.append(RayConflict(run_id=run_id, digests=sorted(by_digest)))
-            continue
-        (one,) = by_digest.values()
+    for one in delivered:
         if one.ray is None:
-            others[run_id] = one.name
+            others[one.run_id] = one.name
             continue
         logical_id, attempt = one.ray
         operations.setdefault(logical_id, []).append(attempt)
@@ -189,6 +173,48 @@ def aggregate_ray_attempts(
     )
 
 
+class _Read(Protocol):
+    @property
+    def run_id(self) -> str: ...
+    @property
+    def digest(self) -> str: ...
+
+
+_R = TypeVar("_R", bound=_Read)
+
+
+def collect_deliveries(
+    capsule_dirs: Iterable[Path], read_one: Callable[[Path], _R | RayRejected | RejectionReason]
+) -> tuple[list[_R], list[RayConflict], list[RayRejected], int]:
+    """What *read_one* read from each directory, once per ``run_id`` and in its order; the
+    conflicting and the unusable ones; and how many deliveries were repeats."""
+    # run_id -> digest -> what was read
+    delivered: dict[str, dict[str, _R]] = {}
+    rejected: list[RayRejected] = []
+    duplicates = 0
+    for capsule_dir in map(Path, capsule_dirs):
+        read = read_one(capsule_dir)
+        if isinstance(read, str):
+            rejected.append(RayRejected(name=capsule_dir.name, reason=read))
+            continue
+        if isinstance(read, RayRejected):
+            rejected.append(read)
+            continue
+        by_digest = delivered.setdefault(read.run_id, {})
+        if read.digest in by_digest:
+            duplicates += 1
+        else:
+            by_digest[read.digest] = read
+    single: list[_R] = []
+    conflicts: list[RayConflict] = []
+    for run_id, by_digest in sorted(delivered.items()):
+        if len(by_digest) > 1:
+            conflicts.append(RayConflict(run_id=run_id, digests=sorted(by_digest)))
+        else:
+            single.extend(by_digest.values())
+    return single, conflicts, rejected, duplicates
+
+
 @dataclass(frozen=True)
 class _Delivery:
     """One readable capsule; ``ray`` is ``(logical_id, attempt)``, None without a Ray facet."""
@@ -220,16 +246,25 @@ def _unfinished(name: str, call: dict[str, str] | None) -> RayRejected:
     )
 
 
-def _read_attempt(capsule_dir: Path) -> _Delivery | RayRejected:
-    """One capsule, or why it cannot be used."""
+def read_finished_capsule(
+    capsule_dir: Path,
+) -> tuple[dict[str, Any], str] | RejectionReason:
+    """The manifest and digest of one finished capsule whose seal holds, or why not."""
     if incomplete_capsule_kind(capsule_dir) is not None:
-        return _unfinished(capsule_dir.name, unfinished_call(capsule_dir))
-    read = _read_finished(capsule_dir)
-    return RayRejected(name=capsule_dir.name, reason=read) if isinstance(read, str) else read
+        return "incomplete_capture"
+    read = _read_sealed(capsule_dir)
+    if not isinstance(read, str) and _lost_something(read[0]):
+        return "incomplete_capture"
+    return read
 
 
-def _read_finished(capsule_dir: Path) -> _Delivery | RayRejected | RejectionReason:
-    """One capsule, or why it cannot be used."""
+def _lost_something(manifest: dict[str, Any]) -> bool:
+    """Capture finished but says it lost something (the capsule is left unsealed)."""
+    metadata = manifest.get("metadata")
+    return isinstance(metadata, dict) and bool(metadata.get(FINALIZATION_ERROR_KEY))
+
+
+def _read_sealed(capsule_dir: Path) -> tuple[dict[str, Any], str] | RejectionReason:
     try:
         # First: nothing below may read through a link the capsule holds.
         refuse_capsule_links(capsule_dir, operation=_OPERATION, capsule_name=capsule_dir.name)
@@ -251,11 +286,20 @@ def _read_finished(capsule_dir: Path) -> _Delivery | RayRejected | RejectionReas
         return "unreadable"
     if not isinstance(manifest, dict):
         return "unreadable"
+    return manifest, digest
+
+
+def _read_attempt(capsule_dir: Path) -> _Delivery | RayRejected | RejectionReason:
+    """One capsule, or why it cannot be used."""
+    if incomplete_capsule_kind(capsule_dir) is not None:
+        return _unfinished(capsule_dir.name, unfinished_call(capsule_dir))
+    read = _read_sealed(capsule_dir)
+    if isinstance(read, str):
+        return read
+    manifest, digest = read
     extensions = manifest.get("extensions")
     facet = extensions.get(EXTENSION_KEY) if isinstance(extensions, dict) else None
-    # Capture finished but says it lost something (the capsule is left unsealed).
-    metadata = manifest.get("metadata")
-    if isinstance(metadata, dict) and metadata.get(FINALIZATION_ERROR_KEY):
+    if _lost_something(manifest):
         return _unfinished(capsule_dir.name, _claimed_call(facet))
     run_id = manifest.get("run_id")
     if facet is None and isinstance(run_id, str):
