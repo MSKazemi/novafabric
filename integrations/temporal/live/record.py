@@ -5,7 +5,8 @@ Downloads the Temporal CLI, pinned by SHA-256, and the Python SDK into a work
 folder, starts the CLI's development server on loopback, runs ``sample.py`` and
 exports its history with ``temporal workflow show --output json``. It writes
 ``history.json``, the export byte for byte, and ``MANIFEST.json`` to
-``WORK/recorded`` and exits 0 only if the history holds what the sample does.
+``recorded`` in the work folder, which it names at the end. It exits 0 only if the
+history holds what the sample does.
 
 Run it on a throwaway Linux machine. Standard library only; nothing of it is part
 of NovaFabric's package.
@@ -22,9 +23,11 @@ import platform
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -145,20 +148,41 @@ def check(export: bytes) -> dict[str, int]:
     return counts
 
 
+def work_folder(chosen: Path | None) -> Path:
+    """A new folder of our own, or *chosen* if nobody else can write to it.
+
+    Programs are unpacked and run there, so another user must not be able to swap them.
+    """
+    if chosen is None:
+        # Not $TMPDIR, which may be in the home folder: see `check`.
+        return Path(tempfile.mkdtemp(prefix="nova-temporal-live-", dir="/tmp"))
+    chosen.mkdir(mode=0o700, parents=True, exist_ok=True)
+    found = chosen.lstat()
+    if not stat.S_ISDIR(found.st_mode):
+        raise RecordError(f"{chosen} is a link, not a folder")
+    if found.st_uid != os.geteuid() or found.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        raise RecordError(f"{chosen} belongs to, or can be written by, another user")
+    if any(chosen.iterdir()):
+        raise RecordError(f"{chosen} is not empty")
+    return chosen.resolve()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
-    parser.add_argument("--work", type=Path, default=Path("/tmp/nova-temporal-live"),
-                        help="new or empty folder for everything this writes")
+    parser.add_argument("--work", type=Path,
+                        help="new or empty folder for everything this writes, that only you "
+                             "can write to (default: a new one in /tmp)")
     args = parser.parse_args()
     if sys.version_info < (3, 12):
         parser.error("Python 3.12 or later is needed")
     arch = ARCHITECTURES.get(platform.machine())
     if sys.platform != "linux" or arch is None:
         parser.error("Linux on x86_64 or aarch64 is needed")
-    work = args.work.resolve()
-    if work.exists() and any(work.iterdir()):
-        parser.error(f"{work} is not empty; choose another --work")
-    (work / "home").mkdir(parents=True)
+    try:
+        work = work_folder(args.work)
+    except (RecordError, OSError) as exc:
+        parser.error(f"{exc}; choose another --work")
+    (work / "home").mkdir()
     (work / "recorded").mkdir()
     # So that a `kill` also stops the server.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))

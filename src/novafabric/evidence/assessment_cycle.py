@@ -477,6 +477,9 @@ def diff_cycles(
             Ed25519 public key, either side does not verify, or the cycles are of
             different systems or out of order.
     """
+    # Read once: a generator would be used up by the first check, and none is no trust list.
+    trusted_cycle_signers = tuple(trusted_cycle_signers)
+    trusted_bundle_signers = tuple(trusted_bundle_signers)
     if not trusted_cycle_signers or not trusted_bundle_signers:
         raise AssessmentCycleError("both trust lists need at least one public key")
     _check_keys(trusted_cycle_signers, "cycle")

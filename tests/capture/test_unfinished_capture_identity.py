@@ -87,6 +87,9 @@ def test_a_call_killed_right_after_start_is_named(tmp_path: Path) -> None:
     # Named, and still not an attempt that can be used.
     assert (report.operations, report.missing_logical_ids) == ([], [LOGICAL])
     assert report.missing_parent_run_ids == [PARENT]
+    assert report.unexpected_logical_ids == []
+    other = aggregate_ray_attempts([capsule], expected_logical_ids=[PARENT])
+    assert (other.missing_logical_ids, other.unexpected_logical_ids) == ([PARENT], [LOGICAL])
 
     out = _doctor(tmp_path)
     assert f"unfinished {capsule.name}" in out
