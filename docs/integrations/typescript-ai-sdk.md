@@ -19,7 +19,10 @@ key or real data):
 | `@opentelemetry/sdk-trace-node` | 2.12.0 |
 | `@novafabric/sdk` | 0.1.0, built from [`packages/nova-sdk-ts`](https://github.com/MSKazemi/novafabric/tree/main/packages/nova-sdk-ts); not on the npm registry as of 2026-12-23 |
 
-Other versions, providers and telemetry integrations are untested.
+That is the set the committed fixture was recorded with. The
+[runnable example](#run-it-yourself) pins `ai` 7.1.20, `@ai-sdk/openai-compatible` 3.0.112 and
+`@ai-sdk/otel` 1.0.211, and does not use `@novafabric/sdk`. Other versions, providers and
+telemetry integrations are untested.
 
 ## Set it up
 
@@ -84,6 +87,38 @@ times are the exporter's **claims**, imported (`capture_mode: otel-import`,
 `capture_level: ingested-otlp`). NovaFabric itself observed only the import: when it happened,
 how many spans arrived, and the digests of what they carried.
 
+## Compared with Python capture
+
+`nova capture` runs a Python agent and records from inside its process. Here NovaFabric never sees
+the agent, only the spans it chose to send:
+
+| | Python, `nova capture` | TypeScript, this path |
+|---|---|---|
+| A call the telemetry did not report | Recorded when a capture hook covers it | Missing, and nothing shows it is missing |
+| Command line, exit code, stdout and stderr | Recorded | Not captured |
+| Environment (`env.lock`) | The agent's | **The importing machine's** |
+| Files | File operations the capture recorder sees | Not captured |
+| Network connections | HTTP requests to known model hosts only | Not captured |
+| Order and time of events | Observed by NovaFabric | As the exporter states them |
+| Replay | [Several modes](../user-guide.md#nova-replay) | Not supported |
+
+`nova evidence completeness <capsule> --coverage` says the same for one capsule: `capture_mode` is
+`otel-import` and `not_captured` lists these gaps (experimental).
+
+## Run it yourself
+
+[`examples/typescript-ai-sdk/`](https://github.com/MSKazemi/novafabric/tree/main/examples/typescript-ai-sdk)
+installs a locked set of packages, runs a synthetic agent with telemetry off and on against a real
+`nova serve`, and checks the capsules and an Evidence Bundle offline. It needs Node 22.6 or later
+and exits 0 only when every step passed:
+
+```bash
+python examples/typescript-ai-sdk/run.py /tmp/typescript-ai-sdk
+```
+
+NovaFabric's own tests do not run Node: they run that script with recorded exports in place of the
+agent.
+
 ## Cost measured
 
 The same two-request tool turn took a median of 3.78 ms with telemetry off and 5.70 ms with
@@ -98,7 +133,7 @@ The exported bytes are committed in
 [`tests/fixtures/otlp/vercel-ai-sdk-7.1.18/`](https://github.com/MSKazemi/novafabric/tree/main/tests/fixtures/otlp/vercel-ai-sdk-7.1.18),
 with the generator (`generate.mjs`, how to run it is at the top), a `ledger.json` counted
 outside the telemetry, and a `MANIFEST.json` listing every npm package with its integrity hash.
-No `package-lock.json` is committed: the generator is not installed by NovaFabric or its CI.
+The generator has no `package-lock.json`; the runnable example has one.
 [`tests/otel/test_vercel_ai_sdk_interop.py`](https://github.com/MSKazemi/novafabric/blob/main/tests/otel/test_vercel_ai_sdk_interop.py)
 ingests the files, checks them against the ledger, seals them, and verifies an intact and a
 tampered Evidence Bundle without a network. It needs no Node.

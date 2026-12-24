@@ -29,6 +29,7 @@ NovaFabric?" question. Most are regression tests under
 | [`airflow-dag/`](airflow-dag/) | An **Airflow 3** DAG that captures a synthetic agent on success and failure, then gates a downstream task on `nova validate` (experimental; run on Airflow 3.4.1, one machine) | Airflow 3.4 for the DAG; none for the helper |
 | [`notebook-capture/`](notebook-capture/) | The two working ways to capture **Jupyter notebook** work — and the four things a notebook capsule does not contain (cell output among them) | `nbconvert` + `ipykernel` in the same env as NovaFabric; none for the `run_cells.py` path |
 | [`hf-static-space/`](hf-static-space/) | A static, offline, synthetic page for looking inside two recorded runs: timelines, a structural diff, a checksum lab and real `nova verify` / `nova diff` transcripts (experimental; not a signature verifier; not published anywhere) | none (stdlib; rebuilding needs `nova` installed) |
+| [`typescript-ai-sdk/`](typescript-ai-sdk/) | A **TypeScript** agent (Vercel AI SDK) whose OpenTelemetry spans become sealed capsules, checked offline with an altered copy; scripted model, no key (experimental; an import, not native capture) | Node 22.6+ and npm (skips with exit 77 if missing), `novafabric[serve]` |
 | [`plugin-hook-reference/`](plugin-hook-reference/) | The wire-level hook plugin contract — a minimal third-party capture plugin | none (pure stdlib) |
 
 Support directories (not runnable examples): `assets/` (sample asset

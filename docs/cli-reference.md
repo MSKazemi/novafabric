@@ -4949,7 +4949,11 @@ No state means "complete", and no percentage is given. `missing` is a lower
 bound. `expected` is the manifest's own count (model and tool calls) and is
 `null` otherwise: there is no denominator. For an OTLP import, `import_spans`
 gives the spans `seen`, `ingested` and `skipped` as the importer recorded them;
-spans that never reached the importer are not in `seen`. The report is not signed
+spans that never reached the importer are not in `seen`. `not_captured` lists what
+an import cannot show however many spans arrived: calls the agent did not export,
+its process, its machine and environment (`env.lock` describes the importing
+machine), files and network connections. It is empty for every other capture mode,
+which means nothing is stated, not that nothing was missed. The report is not signed
 (`--coverage` with `--key` exits 2), and it does not query MLflow or any other
 platform.
 

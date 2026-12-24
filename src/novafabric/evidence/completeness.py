@@ -139,8 +139,24 @@ class CoverageReport(BaseModel):
     capture_level: str
     capture_incomplete: str | None = None
     import_spans: ImportSpans | None = None
+    not_captured: list[str] = Field(
+        default_factory=list,
+        description=(
+            "What this capture mode cannot record, whatever the streams hold. Empty "
+            "means nothing is stated for the mode, not that nothing was missed"
+        ),
+    )
     streams: list[StreamCoverage]
 
+
+#: what an OpenTelemetry import cannot show, compared with ``nova capture``
+_NOT_CAPTURED_BY_OTEL_IMPORT = (
+    "calls and errors the agent's telemetry did not export as spans",
+    "the agent's process: command line, exit code, stdout and stderr",
+    "the agent's machine and environment: env.lock describes the importing machine",
+    "files the agent read or wrote",
+    "network connections the agent opened",
+)
 
 #: manifest fields that count the records of one stream
 _MANIFEST_COUNTS = {
@@ -362,6 +378,9 @@ def compute_coverage(capsule_dir: Path, run_id: str) -> CoverageReport:
         capture_level=assertion.capture_level,
         capture_incomplete=incomplete_capsule_kind(capsule_dir),
         import_spans=spans,
+        not_captured=(
+            list(_NOT_CAPTURED_BY_OTEL_IMPORT) if capture_mode == "otel-import" else []
+        ),
         streams=streams,
     )
 

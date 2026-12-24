@@ -28,6 +28,7 @@ on:
       - "packages/nova-dashboard/package-lock.json"
       - "packages/nova-sdk-ts/package-lock.json"
       - ".github/tools/mcp-inspector/package-lock.json"
+      - "examples/typescript-ai-sdk/package-lock.json"
       - ".npm-audit-waivers.toml"
       - "scripts/npm_audit_gate.py"
       - ".github/workflows/npm-audit.yml"
@@ -71,6 +72,7 @@ jobs:
           - packages/nova-dashboard
           - packages/nova-sdk-ts
           - .github/tools/mcp-inspector  # CI-only: the MCP Inspector smoke (#245)
+          - examples/typescript-ai-sdk
 
     steps:
       - name: Checkout
