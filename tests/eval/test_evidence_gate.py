@@ -4,17 +4,23 @@ from __future__ import annotations
 
 import datetime
 import json
+import socket
+import sqlite3
+import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric.ec import SECP256R1, generate_private_key
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.x509.oid import NameOID
 from typer.testing import CliRunner
 
 from novafabric.capture.finalize import evidence_digests
 from novafabric.cli.main import app
+from novafabric.eval.card import Calibration, EvalCard, JudgeModel, sign_card
 from novafabric.eval.evidence_gate import GateVerdict, evaluate_evidence_gate
 from novafabric.eval.experiment import (
     DatasetRef,
@@ -25,6 +31,7 @@ from novafabric.eval.experiment import (
     finalize_experiment,
     save_experiment,
 )
+from novafabric.eval.registry import register_card
 from novafabric.eval.scores import (
     SCORES_FILENAME,
     Score,
@@ -78,7 +85,15 @@ def _seal(capsule: Path, config: KeyConfig, db: Path) -> None:
     (seal_dir / "log-entry.json").write_text(json.dumps(bundle.log_entry))
 
 
-def _experiment(tmp_path: Path, tag: str, values: list[bool], *, seal: bool = True) -> Path:
+def _experiment(
+    tmp_path: Path,
+    tag: str,
+    values: list[bool],
+    *,
+    seal: bool = True,
+    source: ScoreSource = ScoreSource.CODE,
+    card: str = _DIGEST,
+) -> Path:
     config = _key(tmp_path)
     runs = []
     for index, value in enumerate(values):
@@ -90,9 +105,9 @@ def _experiment(tmp_path: Path, tag: str, values: list[bool], *, seal: bool = Tr
             name="exact_match",
             value=value,
             value_type=ScoreValueType.BOOLEAN,
-            source=ScoreSource.CODE,
+            source=source,
             evaluator_id="ev",
-            eval_card_digest=_DIGEST,
+            eval_card_digest=card,
         )
         append_score(capsule / SCORES_FILENAME, score)
         if seal:
@@ -177,6 +192,130 @@ def test_cli_says_report_only_and_exits_zero_on_fail(tmp_path: Path) -> None:
     result = CliRunner().invoke(app, [*args, "--direction", "higher-better"])
     assert result.exit_code == 0, result.output
     assert "REPORT ONLY (nothing is blocked): FAIL" in result.output
+
+
+def _register_judge_card() -> str:
+    card = EvalCard(
+        card_id="judge",
+        name="judge",
+        version="1.0.0",
+        source=ScoreSource.JUDGE,
+        judge_model=JudgeModel(name="local/judge", endpoint_ref="env:JUDGE"),
+        prompt_version="1",
+        rubric="correct or not",
+        dataset_version="1",
+        calibration=Calibration(human_agreement=0.9, n=50, metric="cohen_kappa"),
+    )
+    return register_card(sign_card(card, Ed25519PrivateKey.generate(), key_id="k"))
+
+
+def test_a_judge_without_a_known_calibration_is_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "registry.db"
+    monkeypatch.setenv("NOVAFABRIC_DB_PATH", str(db))
+    base = _experiment(tmp_path, "base", [True] * 30)
+    cand = _experiment(tmp_path, "cand", [True] * 30, source=ScoreSource.JUDGE)
+    assert _gate(base, cand) == ("UNKNOWN", {"judge_calibration_unknown"})
+    assert not db.exists()  # looking for the card creates no registry
+
+    db.write_bytes(b"not a database" * 100)
+    assert _gate(base, cand) == ("UNKNOWN", {"judge_calibration_unknown"})
+
+
+def test_a_judge_with_a_registered_card_can_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "registry.db"
+    monkeypatch.setenv("NOVAFABRIC_DB_PATH", str(db))
+    card = _register_judge_card()
+    base = _experiment(tmp_path, "base", [True] * 30, source=ScoreSource.JUDGE, card=card)
+    cand = _experiment(tmp_path, "cand", [True] * 30, source=ScoreSource.JUDGE, card=card)
+    assert _gate(base, cand) == ("PASS_CANDIDATE", set())
+
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE eval_cards SET card_json = replace(card_json, '0.9', '1.0')")
+    assert _gate(base, cand) == ("UNKNOWN", {"judge_calibration_unknown"})
+
+
+def test_no_observations_are_not_a_success(tmp_path: Path) -> None:
+    empty = _experiment(tmp_path, "empty", [])
+    none = _experiment(tmp_path, "none", [])
+    assert _gate(empty, none) == ("UNKNOWN", {"evaluation_error"})
+
+
+def test_the_report_writes_nothing_and_opens_no_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVAFABRIC_DB_PATH", str(tmp_path / "registry.db"))
+    card = _register_judge_card()
+    base = _experiment(tmp_path, "base", [True] * 30, source=ScoreSource.JUDGE, card=card)
+    cand = _experiment(tmp_path, "cand", [True] * 30, source=ScoreSource.JUDGE, card=card)
+
+    def files() -> dict[str, bytes]:
+        return {str(p): p.read_bytes() for p in sorted(tmp_path.rglob("*")) if p.is_file()}
+
+    attempts: list[str] = []
+
+    def refuse(*args: object, **_: object) -> None:
+        attempts.append(repr(args))
+        raise OSError("not allowed")
+
+    before = files()
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)
+    monkeypatch.setattr(subprocess, "Popen", refuse)
+    assert _gate(base, cand) == ("PASS_CANDIDATE", set())
+    assert attempts == []
+    assert files() == before
+
+
+def test_the_json_report_and_exit_code_for_each_verdict(tmp_path: Path) -> None:
+    """The reference report: a consumer reads these keys, and never the exit code."""
+    base = _experiment(tmp_path, "base", [True] * 30)
+    sides = {
+        "PASS_CANDIDATE": (_experiment(tmp_path, "same", [True] * 30), []),
+        "FAIL": (
+            _experiment(tmp_path, "worse", [False] * 30),
+            [
+                {
+                    "code": "regression",
+                    "detail": "significant regression (SPRT accept_h1)",
+                    "effect": "fail",
+                    "evidence_ref": None,
+                }
+            ],
+        ),
+        "UNKNOWN": (
+            base,
+            [
+                {
+                    "code": "no_baseline",
+                    "detail": "baseline and candidate are the same experiment",
+                    "effect": "unknown",
+                    "evidence_ref": None,
+                }
+            ],
+        ),
+    }
+    for verdict, (cand, findings) in sides.items():
+        args = ["eval", "evidence-gate", str(base), str(cand), "--metric", "exact_match"]
+        result = CliRunner().invoke(app, [*args, "--direction", "higher-better", "--json"])
+        assert result.exit_code == 0, result.output
+        report = json.loads(result.stdout)
+        assert set(report.pop("capsules").values()) == {"valid"}
+        assert report.pop("significance")["candidate"]["n"] == 30
+        assert report == {
+            "mode": "report-only",
+            "enforced": False,
+            "verdict": verdict,
+            "metric": "exact_match",
+            "direction": "higher-better",
+            "thresholds": {"p0": 0.9, "p1": 0.7, "alpha": 0.05, "beta": 0.05},
+            "baseline": str(base),
+            "candidate": str(cand),
+            "findings": findings,
+        }
 
 
 def test_items_scored_on_both_sides_raise_no_unpaired_finding(tmp_path: Path) -> None:

@@ -10,6 +10,7 @@ The report is advice. Nothing here writes, promotes or blocks.
 
 from __future__ import annotations
 
+import sqlite3
 from enum import Enum
 from pathlib import Path
 from typing import Any, Literal
@@ -20,8 +21,9 @@ from novafabric._capsule_incomplete import manifest_marks_incomplete
 from novafabric.compliance.export._seal_guard import seal_verdict
 from novafabric.eval.experiment import Experiment, ExperimentError, load_experiment
 from novafabric.eval.experiment_compare import _with_corrections, compare_experiments
+from novafabric.eval.registry import read_card
 from novafabric.eval.score_store import capsule_scores
-from novafabric.eval.scores import SCORES_FILENAME, effective_scores, read_scores
+from novafabric.eval.scores import SCORES_FILENAME, ScoreSource, effective_scores, read_scores
 
 #: Seal reasons that say the capsule was altered. Every other failure to verify says only
 #: that it could not be checked, which is UNKNOWN rather than FAIL.
@@ -126,16 +128,39 @@ def _check_side(
             )
         if manifest_marks_incomplete(directory):
             add("capture_incomplete", "the capture stopped before it finished", ref)
-        if accept_unsigned_scores or not run.score_ids:
+        if not run.score_ids:
             continue
-        sealed = {s.score_id for s in read_scores(directory / SCORES_FILENAME, capsule_member=True)}
         scores = capsule_scores(directory)
         wanted = _with_corrections(set(run.score_ids), scores)
-        if any(
-            s.score_id in wanted and s.name == metric and s.score_id not in sealed
-            for s in effective_scores(scores)
-        ):
-            add("score_unsigned", "the score is in the score store, which no seal covers", ref)
+        judged = [
+            s for s in effective_scores(scores) if s.score_id in wanted and s.name == metric
+        ]
+        if not accept_unsigned_scores:
+            log = read_scores(directory / SCORES_FILENAME, capsule_member=True)
+            sealed = {s.score_id for s in log}
+            if any(s.score_id not in sealed for s in judged):
+                add("score_unsigned", "the score is in the score store, which no seal covers", ref)
+        for digest in sorted({s.eval_card_digest for s in judged if s.source is ScoreSource.JUDGE}):
+            problem = _judge_card_problem(digest)
+            if problem is not None:
+                add("judge_calibration_unknown", problem, ref)
+
+
+def _judge_card_problem(digest: str) -> str | None:
+    """Why the judge behind a score has no known calibration, or None when it has one.
+
+    A judge card cannot be made without a calibration, so finding the card is enough. How
+    good the calibration is, and who signed the card, is for the reader to decide.
+    """
+    try:
+        card = read_card(digest)
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        return f"the registry entry of judge card {digest} cannot be used ({type(exc).__name__})"
+    if card is None:
+        return f"judge card {digest} is not in the registry, so its calibration is not known"
+    if card.source is not ScoreSource.JUDGE:
+        return f"card {digest} is not a judge card, so it holds no calibration"
+    return None
 
 
 def evaluate_evidence_gate(

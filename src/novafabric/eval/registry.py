@@ -39,8 +39,9 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
+from novafabric._sqlite_snapshot import read_without_writing
 from novafabric.eval.card import EVAL_CARD_ASSET_TYPE, EvalCard, card_digest
-from novafabric.registry.store import get_connection, get_read_connection
+from novafabric.registry.store import get_connection, get_db_path, get_read_connection
 
 
 class EvalCardError(Exception):
@@ -168,6 +169,40 @@ def get_card_by_digest(digest: str, db_path: Path | None = None) -> EvalCard:
         return EvalCard.model_validate_json(row["card_json"])
     finally:
         conn.close()
+
+
+def read_card(digest: str, db_path: Path | None = None) -> EvalCard | None:
+    """The card with *digest*, or None; opens the registry without writing any file.
+
+    For report-only callers: the other readers create a missing schema. No registry file
+    and no card table both mean that no card is registered.
+
+    Raises:
+        ValueError: the stored card is malformed or no longer has *digest*.
+        OSError, sqlite3.Error: the registry cannot be read.
+    """
+    path = db_path or get_db_path()
+    if not path.exists():
+        return None
+
+    def query(conn: sqlite3.Connection) -> str | None:
+        table = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'eval_cards'"
+        ).fetchone()
+        if table is None:
+            return None
+        row = conn.execute(
+            "SELECT card_json FROM eval_cards WHERE digest = ?", (digest,)
+        ).fetchone()
+        return None if row is None else str(row[0])
+
+    stored = read_without_writing(path, query)
+    if stored is None:
+        return None
+    card = EvalCard.model_validate_json(stored)
+    if card_digest(card) != digest:
+        raise ValueError(f"the stored eval card no longer has the digest {digest}")
+    return card
 
 
 def get_card(card_id: str, version: str, db_path: Path | None = None) -> EvalCard:
