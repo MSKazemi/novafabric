@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import shlex
+import stat
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -34,6 +35,7 @@ __all__ = [
     "capsule_problem",
     "echo_skipped_lines",
     "require_readable_capsule",
+    "unusable_seal_problem",
     "warn_skipped_lines",
 ]
 
@@ -68,6 +70,23 @@ def require_readable_capsule(
     raise typer.Exit(code=code)
 
 
+def unusable_seal_problem(capsule_dir: Path) -> str | None:
+    """Why a command that does not verify the seal refuses *capsule_dir*'s ``.seal``, or None.
+
+    A file or a link there, or a directory that may not be looked into, is not "not sealed".
+    """
+    try:
+        if stat.S_ISDIR(os.lstat(capsule_dir / ".seal").st_mode):
+            os.lstat(capsule_dir / SEALED_ENVELOPE)
+            return None
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError:
+        pass
+    shown = shlex.quote(str(capsule_dir))
+    return f"the capsule's seal cannot be read; run `nova verify {shown}` for the reasons"
+
+
 def capsule_problem(
     capsule_dir: Path,
     command: str,
@@ -77,7 +96,11 @@ def capsule_problem(
     seal_checked: bool = False,
 ) -> str | None:
     """Why :func:`require_readable_capsule` would refuse *capsule_dir*, or None."""
-    if not capsule_dir.is_dir() or os.path.lexists(capsule_dir / SEALED_ENVELOPE):
+    if not capsule_dir.is_dir():
+        return None
+    if not seal_checked and (problem := unusable_seal_problem(capsule_dir)) is not None:
+        return problem
+    if os.path.lexists(capsule_dir / SEALED_ENVELOPE):
         return None
     present = [n for n in MANIFEST_NAMES if os.path.lexists(capsule_dir / n)]
     if not present:
@@ -93,10 +116,7 @@ def capsule_problem(
         read_capsule_manifest(capsule_dir, operation=command)
     except CapsuleManifestError as exc:
         if exc.rel == SEALED_ENVELOPE:
-            if seal_checked:
-                return None
-            shown = shlex.quote(str(capsule_dir))
-            return f"the capsule's seal cannot be read; run `nova verify {shown}` for the reasons"
+            return None  # *seal_checked*, or refused above
         return f"damaged capsule: {exc.rel} is not a readable manifest: {capsule_dir}"
     return None
 

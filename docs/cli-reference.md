@@ -15059,7 +15059,9 @@ digests, leaves the seal itself verifying, so such a capsule appears only in
 `tampered_capsules`, on the call that ingests it.
 `POST /api/kg/ingest` already refuses (HTTP error) a capsule holding a top-level symlink,
 a linked `.seal` included. `nova kg ingest` itself takes its verified flag from the
-command line and does not read the seal.
+command line and does not verify the seal. It refuses a capsule whose `.seal` is a file, a link or
+cannot be read (exit `2`, nothing written); `--all` names such a capsule on stderr, counts it as
+failed and ingests the others (exit `0`).
 
 ```bash
 # Single capsule
