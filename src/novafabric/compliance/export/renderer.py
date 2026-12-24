@@ -24,7 +24,7 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .models import AnnexIVDocument, AnnexIVElement
+from .models import ANNEX_IV_CHECKLIST_NOTE, AnnexIVDocument, AnnexIVElement
 
 if TYPE_CHECKING:
     pass
@@ -68,6 +68,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 </div>
 
 {seal_banner}
+<p>{checklist_note}</p>
 <h2>Summary</h2>
 <table style="border-collapse:collapse; width:100%; font-size:10pt;">
 <tr style="background:#f0f4ff;">
@@ -98,7 +99,7 @@ _SUMMARY_ROW_TEMPLATE = """<tr>
 
 _ELEMENT_BLOCK_TEMPLATE = """<div class="element">
   <div class="element-header">
-    <span class="element-id">§{id} {title}</span>
+    <span class="element-id">{id}. {title}</span>
     <span class="badge badge-{status}">{status}</span>
   </div>
   <div class="method">Population method: {method}</div>
@@ -174,6 +175,7 @@ def _render_html(document: AnnexIVDocument) -> str:
             else ""
         ),
         schema_ref=_e(document.schema_ref),
+        checklist_note=_e(ANNEX_IV_CHECKLIST_NOTE),
         summary_rows=summary_rows,
         element_blocks=element_blocks,
     )

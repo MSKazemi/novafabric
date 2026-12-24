@@ -13,7 +13,8 @@
 # limitations under the License.
 """EU AI Act Annex IV technical documentation exporter (cap-002).
 
-Regulation (EU) 2024/1689, Annex IV — 15 mandatory elements.
+The document has 15 elements. They are NovaFabric's own checklist, not a list in
+Regulation (EU) 2024/1689: see ``annex_iv_mapping.yaml``.
 """
 
 from __future__ import annotations
@@ -70,7 +71,7 @@ def _mark_element(
     operator_overridden: bool,
     capsule_ref: EvidenceSourceRef | None,
 ) -> tuple[EvidenceSource, EvidenceSourceRef | None]:
-    """Map an Annex IV element's origin to an ADR-0197 provenance marker.
+    """Map a checklist element's origin to an ADR-0197 provenance marker.
 
     * operator override or ``operator_declared`` → ``operator_asserted`` — the
       operator supplied the text; NovaFabric did not derive it;
@@ -186,7 +187,7 @@ class AnnexIVExporter:
     """Builds an :class:`AnnexIVDocument` from a capsule store.
 
     Reads the capsule manifest and associated JSONL files to populate
-    the 15 mandatory EU AI Act Annex IV elements.
+    the 15 elements of NovaFabric's checklist for EU AI Act Annex IV.
 
     Elements marked ``operator_declared`` are populated with a template
     instructing the operator to fill in the missing information.

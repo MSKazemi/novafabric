@@ -6562,7 +6562,7 @@ These commands require `pip install 'novafabric[compliance]'` for full functiona
 
 ### nova export-annex-iv \<capsule\> --output-dir \<dir\> --deployment-id \<id\>
 
-Export EU AI Act Annex IV technical documentation from a Run Capsule (Regulation (EU) 2024/1689 Art. 11). Produces a JSON-LD file covering all 15 mandatory Annex IV elements, with an optional PDF.
+Export EU AI Act Annex IV technical documentation from a Run Capsule (Regulation (EU) 2024/1689 Art. 11). Produces a JSON-LD file with the 15 elements of [NovaFabric's own checklist](#the-15-elements-and-the-nine-points-of-annex-iv), with an optional PDF.
 
 ```bash
 nova export-annex-iv ~/.novafabric/capsules/01HX.../ \
@@ -6580,7 +6580,35 @@ Options:
 - `--deployment-id TEXT` (required) — operator-assigned deployment identifier
 - `--pdf / --no-pdf` — also render a PDF (requires `weasyprint`, included in `novafabric[compliance]`). Every value is HTML-escaped before rendering, so the PDF shows capsule and operator text literally.
 
-Output fields include: system description, intended purpose, training data characteristics, human oversight measures, robustness metrics, and post-market monitoring plan. Fields are marked `complete`, `partial`, or `missing` based on capsule content: an empty manifest value counts as absent, and a `*_ref` key (such as `environment_ref`) counts only when the file it names is a regular file inside the capsule. Each element carries an [`evidence_source`](#provenance-marking--evidence_source-adr-0197-experimental) provenance marker (ADR-0197). An element is `capsule_verified` only if the capsule is unsealed or its seal verifies. If a `.seal` is present and fails verification, the document is still written (exit `0`, with a warning): those elements are `unverifiable` with no reference, and `seal_status` and `seal_reason` at the top of the document say why. `annex-iv-document.schema.json` declares both as optional properties (`seal_status` is one of `invalid`, `digest_mismatch`, `not_covered`) and keeps its `$id`; a copy of the schema taken earlier allows no unknown property, so it rejects a document that carries them.
+The command prints how many of the 15 elements are `complete`. That counts NovaFabric's checklist. It is not a measure of compliance: `complete` means that the element has the content NovaFabric looks for, not that a point of Annex IV is met.
+
+#### The 15 elements and the nine points of Annex IV
+
+Annex IV has nine points. Elements 1 to 9 follow them in order and have the same subjects. Elements 10 to 15 are NovaFabric's own: most look closer at a part of one of the nine points, and none of them is a point of Annex IV.
+
+| Element | Subject | Where it comes from |
+|---|---|---|
+| 1 | General description of the system | Annex IV(1) |
+| 2 | Its parts and how it was developed | Annex IV(2) |
+| 3 | Monitoring, functioning and control | Annex IV(3) |
+| 4 | Why the performance metrics fit | Annex IV(4) |
+| 5 | Risk management system | Annex IV(5), Art. 9 |
+| 6 | Changes over the lifetime | Annex IV(6) |
+| 7 | Harmonised standards applied | Annex IV(7) |
+| 8 | EU declaration of conformity | Annex IV(8), Art. 47 |
+| 9 | Performance after placing on the market | Annex IV(9), Art. 72 |
+| 10 | Intended purpose and foreseeable misuse | NovaFabric item. Purpose: Annex IV(1)(a). Misuse: Art. 9(2)(b) and 13(3)(b)(iii), not Annex IV |
+| 11 | Human oversight measures | NovaFabric item. Annex IV(2)(e) and (3), Art. 14 |
+| 12 | Measures taken in design and development | NovaFabric item. Annex IV(2) |
+| 13 | What the system has done or is required to do | NovaFabric item. What it is meant to do is in Annex IV(1)(a) and (2)(b); the record of a run is no point of Annex IV |
+| 14 | Algorithms and computing infrastructure | NovaFabric item. Annex IV(1)(e), (2)(b) and (2)(c) |
+| 15 | Accuracy, robustness and cybersecurity test reports | NovaFabric item. Annex IV(2)(g) and (2)(h), Art. 15 |
+
+An element does not ask for everything in its point. No element asks for the training data that Annex IV(2)(d) covers, for example: you have to add that yourself. Read on 2026-12-24 in the Official Journal text of Regulation (EU) 2024/1689 and in its consolidated version of 27 July 2026, which includes Regulation (EU) 2026/1744. Annex IV is the same in both.
+
+#### Status and provenance
+
+Elements are marked `complete`, `partial`, or `missing` based on capsule content: an empty manifest value counts as absent, and a `*_ref` key (such as `environment_ref`) counts only when the file it names is a regular file inside the capsule. Each element carries an [`evidence_source`](#provenance-marking--evidence_source-adr-0197-experimental) provenance marker (ADR-0197). An element is `capsule_verified` only if the capsule is unsealed or its seal verifies. If a `.seal` is present and fails verification, the document is still written (exit `0`, with a warning): those elements are `unverifiable` with no reference, and `seal_status` and `seal_reason` at the top of the document say why. `annex-iv-document.schema.json` declares both as optional properties (`seal_status` is one of `invalid`, `digest_mismatch`, `not_covered`) and keeps its `$id`; a copy of the schema taken earlier allows no unknown property, so it rejects a document that carries them.
 
 Exit codes: `0` (success), `1` (missing compliance extra or export error).
 
@@ -16340,7 +16368,7 @@ claims are a schema error. Each backing state is decided from the artifact's **c
 | Eval (`eval-results/*.json`) | the whole Wilson interval is at or above the pass threshold (0.7) and κ, when reported, is ≥ 0.6 | κ < 0.6, a κ that is not a finite number, or an interval straddling the threshold → CONTESTED; an interval wholly below it, or a failing consensus verdict (`fail`, `rejected`, `unsafe`, …) → UNSUPPORTED; no interval, or a verdict that is not passing as a whole (`pass`, `passed`, `passing`, `accept`, `accepted`, `safe`; case and trailing punctuation other than `?` aside) → UNKNOWN (a stored interval counts only when both ends are finite and 0 ≤ lo ≤ hi ≤ 1, and never beside integer `successes`/`sample_size` that are impossible). Every file counts and the weakest decides; a file that is not a JSON object makes the others at most CONTESTED |
 | Completeness (`completeness.json`) | it is for this run, counts at least one event and reports no dropped events | dropped events, or another run's assertion → CONTESTED (the reason says which); no event counted, or not a completeness assertion → UNKNOWN |
 | Seal | the capsule's `.seal/` verifies (signature, content binding, capsule id) | a `.seal/` that does not verify → CONTESTED; a file named `seal-bundle.json` or `seal.json` is not a seal |
-| Replay (`attestations/reperformance.json`) | the DSSE signature verifies under a `--replay-pubkey` key, the subject is this capsule's current `capsule.yaml`, and what the claim asks for is shown. A claim of **measured equivalence** (for example Annex IV item 13) needs `match` of `semantic-match` with a recorded `mocked` fidelity comparison: every required check present and agreeing, bound to the original and the replay capsule (run ids, `capsule.yaml` SHA-256, scope) (inductive). A claim of **eligibility** only (clymer `C-record-integrity`, `replay_scope: eligibility` in the template) is also met by an attestation whose `replay_mode` is `exact` (`match` `exact` or `not-compared`), which records that the run met the exact-replay preconditions and re-executed nothing (deductive); an `exact` record from another mode, or one naming no mode, is unknown | unsigned or no trusted key, a `match` of `exact` or `not-compared` for an equivalence claim, or a `semantic-match` without a complete bound comparison (including records signed earlier) → UNKNOWN; another capsule state, an empty-input capsule digest, `mismatch`, a `diverged` comparison, a check that differs, or a binding to another run or capsule → CONTESTED |
+| Replay (`attestations/reperformance.json`) | the DSSE signature verifies under a `--replay-pubkey` key, the subject is this capsule's current `capsule.yaml`, and what the claim asks for is shown. A claim of **measured equivalence** (for example `C-annex-iv-13` in the Annex IV template) needs `match` of `semantic-match` with a recorded `mocked` fidelity comparison: every required check present and agreeing, bound to the original and the replay capsule (run ids, `capsule.yaml` SHA-256, scope) (inductive). A claim of **eligibility** only (clymer `C-record-integrity`, `replay_scope: eligibility` in the template) is also met by an attestation whose `replay_mode` is `exact` (`match` `exact` or `not-compared`), which records that the run met the exact-replay preconditions and re-executed nothing (deductive); an `exact` record from another mode, or one naming no mode, is unknown | unsigned or no trusted key, a `match` of `exact` or `not-compared` for an equivalence claim, or a `semantic-match` without a complete bound comparison (including records signed earlier) → UNKNOWN; another capsule state, an empty-input capsule digest, `mismatch`, a `diverged` comparison, a check that differs, or a binding to another run or capsule → CONTESTED |
 
 Releases up to v0.107.0 decided these from the files' existence: an eval whose interval lay
 wholly below the threshold, a completeness assertion reporting dropped events, any parseable
@@ -16405,8 +16433,8 @@ nova safety-case verify case.json --capsule ./my-capsule
 
 Render a safety case as JSON, Markdown, or a regulatory safety-case document
 (`--format json|markdown|annex-iv|nist-rmf`). The `annex-iv` renderer (experimental,
-ADR-0095) binds to the same 15 EU AI Act Annex IV element ids as
-`compliance/export/annex_iv_mapping.yaml`; `nist-rmf` renders the NIST AI RMF view.
+ADR-0095) binds to the same 15 element ids as [`nova export-annex-iv`](#the-15-elements-and-the-nine-points-of-annex-iv),
+which are NovaFabric's own checklist and not the points of Annex IV; `nist-rmf` renders the NIST AI RMF view.
 Honesty is structural: a CONTESTED claim renders its reason, an UNSUPPORTED claim is never
 laundered to "compliant", and a not-quantified residual risk is never fabricated. A case
 compiled before replay claims were checked against a comparison (its `created_by` carries no

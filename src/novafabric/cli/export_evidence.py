@@ -678,7 +678,8 @@ def export_annex_iv_cmd(
 
     Annex IV requires providers of high-risk AI systems to maintain
     technical documentation demonstrating compliance with Regulation
-    EU 2024/1689.
+    EU 2024/1689. The export fills NovaFabric's own checklist of 15 elements
+    for the 9 points of Annex IV; it does not show that they are met.
 
     Scope: single capsule.
 
@@ -689,6 +690,7 @@ def export_annex_iv_cmd(
     """
     try:
         from novafabric.compliance.export.annex_iv import AnnexIVExporter
+        from novafabric.compliance.export.models import ANNEX_IV_CHECKLIST_NOTE
         from novafabric.compliance.export.renderer import DocumentRenderer
     except ImportError as exc:
         console.print(
@@ -722,8 +724,9 @@ def export_annex_iv_cmd(
     )
     console.print(
         f"[green]✓[/green] Annex IV document written: {escape(json_ld_path)} "
-        f"({escape(complete)}/15 elements complete)"
+        f"({escape(complete)} of {len(document.elements)} checklist elements complete)"
     )
+    console.print(ANNEX_IV_CHECKLIST_NOTE, soft_wrap=True, markup=False)
     if pdf_path:
         console.print(f"[green]✓[/green] PDF written: {escape(pdf_path)}")
 
