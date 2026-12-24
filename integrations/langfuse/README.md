@@ -1,8 +1,8 @@
 # Check the trace export on a real Langfuse
 
-**Status: experimental.** Tested on 2026-12-24: 17 checks passed
-against a self-hosted Langfuse 4.104.0 on one Linux machine. The 18th check, `two-projects`, and the
-measurement below were added later and have not run against a real Langfuse yet.
+**Status: experimental.** Tested on 2026-12-24: all 18 checks passed
+against a self-hosted Langfuse 4.104.0 on one Linux machine. The measurement below ran there once
+too; its figures are not published.
 
 This folder holds a test, not an integration: installing NovaFabric does not install any of it.
 To send your own runs, read the [Langfuse export guide](../../docs/integrations/langfuse.md).
@@ -98,8 +98,8 @@ The network is needed for the Python packages only. The first run of the demo ha
 network namespace with only the loopback interface. On a machine that does not allow that, the script
 prints `NOT CHECKED`, or fails with `--require-isolation`.
 
-The demo's receiver is a stand-in, so this does not replace the live check above. It has not been run
-from a wheel yet.
+The demo's receiver is a stand-in, so this does not replace the live check above. On 2026-12-24 it
+passed from a built wheel on one Linux machine, with the first run cut off from the network.
 
 ## Licences of what it downloads
 
