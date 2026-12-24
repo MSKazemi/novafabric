@@ -955,15 +955,25 @@ async def patch_group(
         verb = str(op.get("op", "")).lower()
         path = op.get("path")
         if verb == "add" and path == "members":
-            value = op.get("value")
-            added = [] if value is None else _member_ids(value)
+            added = _member_ids(op.get("value"))  # RFC 7644 §3.5.2.1 requires one
             changes.extend(("add", uid) for uid in added)
             final.update(added)
         elif verb == "remove" and path == "members":
             # Entra ID names the members in ``value``; without one, RFC 7644 §3.5.2.2
             # removes them all, those added earlier in this request included. A null
             # ``value`` is refused: it can be a client's bug, and would revoke every role.
-            removed = _member_ids(op["value"]) if "value" in op else sorted(final)
+            # So is another key in its place, such as ``Value``.
+            unknown = sorted(op.keys() - {"op", "path", "value"})
+            if "value" in op:
+                removed = _member_ids(op["value"])
+            elif unknown:
+                raise _ScimError(
+                    400,
+                    f"remove of members without a 'value' has the unknown key {unknown[0][:64]!r}",
+                    "invalidSyntax",
+                )
+            else:
+                removed = sorted(final)
             changes.extend(("remove", uid) for uid in removed)
             final.difference_update(removed)
         elif verb == "remove" and isinstance(path, str):

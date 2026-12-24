@@ -508,6 +508,7 @@ published.
   runs the spec's normative order — verify the set (no flag to skip it) →
   prepare the home (a non-empty home is refused without `--force`; with it,
   existing data is moved aside into a timestamped `.pre-restore-…/` directory,
+  where `registry.db` is closed to other users (a link keeps its target as it is),
   one per restore (works today: a second restore in the same second adds `-02`),
   never deleted) → path-traversal-safe extraction (a set that lists one path as
   both a file and the parent of another member, such as `registries` and

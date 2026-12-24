@@ -59,6 +59,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -130,6 +131,8 @@ from novafabric.retention.holds import (
 )
 from novafabric.retention.models import PURGE_RESIDUE_REASON
 from novafabric.retention.worm_state import WormStateUnavailableError, read_worm_locks
+
+logger = logging.getLogger(__name__)
 
 #: Where displaced pre-existing data goes under the home when ``force`` is used.
 _PRE_RESTORE_PREFIX = ".pre-restore-"
@@ -784,10 +787,26 @@ def _prepare_home(home: Path, member_paths: list[str], *, force: bool) -> Option
         if pre_restore is None:
             pre_restore = _new_aside_dir(home)
         shutil.move(str(home / name), str(pre_restore / name))
+        if name in ("registry.db", *(f"registry.db{end}" for end in _DB_SIDECAR_SUFFIXES)):
+            _close_to_others(pre_restore / name)
     if pre_restore is not None:
         fsync_dir(home)
         fsync_dir(pre_restore)
     return pre_restore
+
+
+def _close_to_others(moved: Path) -> None:
+    """Take group and other permissions from a registry file that was moved aside.
+
+    It can hold webhook signing secrets, and the server's own check looks only at the live
+    file. For a link nothing is done: its target was not moved, and others may use it.
+    """
+    if moved.is_symlink():
+        return
+    try:
+        moved.chmod(moved.stat().st_mode & 0o700)
+    except OSError as exc:  # the data is moved already; the restore must go on
+        logger.warning("%s can hold webhook secrets and keeps its mode: %s", moved, exc)
 
 
 def _entries_to_move(home: Path, member_paths: list[str]) -> list[str]:

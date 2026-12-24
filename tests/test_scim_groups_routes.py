@@ -504,3 +504,32 @@ def test_a_null_value_does_not_empty_the_group(client: TestClient) -> None:
     stored = client.get(f"/scim/v2/Groups/{group['id']}", headers=_hdrs()).json()
     assert [m["value"] for m in stored["members"]] == [user["id"]]
     assert "writer" in rbac_store.get_roles("alice@example.com")
+
+
+@pytest.mark.parametrize("key", ["Value", "VALUE", "values", "members"])
+def test_a_remove_with_an_unknown_key_does_not_empty_the_group(client: TestClient, key: str) -> None:
+    """It can be a misspelt ``value``: the client may have meant one member, not all."""
+    alice = _create_user(client, "alice@example.com")
+    bob = _create_user(client, "bob@example.com")
+    group = _create_group(client, "Engineering", [alice["id"], bob["id"]])
+
+    resp = _patch(
+        client, group["id"], {"op": "remove", "path": "members", key: [{"value": alice["id"]}]}
+    )
+
+    assert (resp.status_code, resp.json()["scimType"]) == (400, "invalidSyntax"), resp.text
+    assert repr(key) in resp.json()["detail"]
+    stored = client.get(f"/scim/v2/Groups/{group['id']}", headers=_hdrs()).json()
+    assert len(stored["members"]) == 2
+    assert "writer" in rbac_store.get_roles("alice@example.com")
+    assert "writer" in rbac_store.get_roles("bob@example.com")
+
+
+@pytest.mark.parametrize("value", [{}, {"value": None}], ids=["absent", "null"])
+def test_an_add_that_names_nobody_is_refused(client: TestClient, value: dict[str, Any]) -> None:
+    """RFC 7644 §3.5.2.1 requires a ``value``; a 200 would say that somebody was added."""
+    group = _create_group(client, "Engineering", [])
+
+    resp = _patch(client, group["id"], {"op": "add", "path": "members", **value})
+
+    assert (resp.status_code, resp.json()["scimType"]) == (400, "invalidValue"), resp.text
