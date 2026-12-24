@@ -110,3 +110,21 @@ def test_force_restore_keeps_newer_live_holds(home: Path, tmp_path: Path) -> Non
     assert (gone / "holds.jsonl").read_text() == '{"hold_id": "h0"}\n'
     extract = next(s for s in result.steps if s.name == "extract")
     assert "1 live registries/ file(s) kept" in extract.detail
+
+
+@pytest.mark.parametrize("live_home", [True, False], ids=["force", "new-home"])
+def test_restore_keeps_the_registry_database_closed_to_other_users(
+    home: Path, tmp_path: Path, live_home: bool
+) -> None:
+    """It can hold webhook signing secrets; the set does not mark it as sensitive."""
+    (home / "registry.db").chmod(0o600)
+    archive = create_backup(tmp_path / "set.tar.gz", home=home).archive_path
+    target = home if live_home else tmp_path / "target"
+
+    result = restore_backup(archive, home=target, force=live_home)
+
+    assert result.ok is True, [s for s in result.steps if not s.ok]
+    for name in ("registry.db", "registry.db-wal", "registry.db-shm"):
+        if (target / name).exists():
+            assert (target / name).stat().st_mode & 0o077 == 0, name
+    assert (target / "registry.db").stat().st_mode & 0o777 == 0o600

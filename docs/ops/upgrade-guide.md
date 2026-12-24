@@ -42,6 +42,7 @@ Install this release in a second virtualenv (here `new/`), so that you can run i
 | Check that the hash-chained audit log verifies. With one unreadable line or a broken chain, **no seal bypass counts any more**, also one that is in force now, and `nova seal bypass` stores nothing (exit 1; the route answers 503). `nova seal verify` then runs the normal checks. If the log is damaged, [keep it, start a new one and create the bypass again](../novaseal-configuration.md#recover-from-a-damaged-audit-log). | `nova audit-log export --source audit > /dev/null` exits 0; exit 3 names the lines |
 | Your own Python programs that call `DEKStore.erase_subject` or start a retention sweep without `retention_months` (experimental): they now follow `NOVA_AI_ACT_RETENTION_MONTHS`, else 6 months. With `0` the key is destroyed at once, which **cannot be undone**. A value that is not a whole number from 0 to 1200 raises `ValueError`. | `env \| grep RETENTION_MONTHS` |
 | `nova serve` with the knowledge graph on Linux: a graph worker that uses more than 4096 MiB is now stopped. For another limit set `NOVAFABRIC_KG_WORKER_MAX_MB` to a whole number of at least 512. With any other value `nova serve` does not start (exit 2). | `env \| grep KG_WORKER_MAX_MB` |
+| `nova server` with webhooks (experimental) and a SQLite registry: close the registry database to other users, `chmod 600` on `registry.db` and, where they exist, `registry.db-wal` and `registry.db-shm`. It holds webhook URLs and can hold their signing secrets. Until then the server warns at each start, and `nova doctor --check-server` prints `FAIL secret-files` and exits 1. Creating a webhook or changing its URL now also closes the file, so a group that reads it loses access. | `nova doctor --check-server` with the new release and the server's own settings shows no `FAIL secret-files` |
 
 ### During
 
@@ -129,6 +130,9 @@ Follow [During (from v0.122.0)](#during-from-v01220). It has **one database migr
 | Reports and lineage exports say how many unreadable lines they left out: a warning on stderr, and `skipped_lines` in the API answers. The exit code is the same. The OpenLineage export adds the `version` facet to a dataset recorded as `name@version`. | jobs that treat any text on stderr as a failure |
 | The logs of `nova serve` and `nova server` mask the URL parameters `auth`, `key` (from 8 characters) and `code` (from 16), also in a percent-encoded URL. Logs written before are not changed. | look at old logs before you share them |
 | The first start of `nova serve` reads every capsule manifest once more; later starts read only new and changed ones. | the first start can take longer on a large store |
+| **A SCIM group `PATCH` now removes a member in the form Entra ID sends** (experimental): `remove` with path `members` and the members in `value`. v0.122.0 answered 400, so a person removed from a group in the identity provider kept the group's role. Without a `value` it empties the group. A `value` of `null`, or a member entry without a `value`, is a 400. | compare the members of each group in `GET /scim/v2/Groups` with your identity provider, and remove who should not be there |
+| The air-gap bundle verifier (experimental) refuses a key file that holds anything but one ed25519 public key, such as a comment or a second key, and prints `public key SHA-256`. Take the new `verify_airgap_bundle.py` to your isolated hosts; it verifies older bundles too. | the printed value is the one from the build machine: see [Verify and install](air-gapped-install.md#82-verify-and-install-isolated-host) |
+| `nova restore` writes `registry.db` with mode 0600, also from an older backup set. It was 0644. If another user or a group reads the file, give access again after a restore. | `stat -c %a "$NOVAFABRIC_HOME/registry.db"` prints `600` after a restore |
 
 Then run the general checks in [§8](#8-post-upgrade-verification).
 
@@ -146,6 +150,8 @@ that v0.122.0 does not read. These differences remain as well:
 | It honours a seal bypass again while the audit log is damaged, also one that was withdrawn if the damaged line is its `seal.bypass.abort`. It puts out OpenLineage events and energy receipts of a capsule whose seal does not verify, and stores short values from OTLP tool arguments and results. | `nova audit-log export --source audit > /dev/null` exits 0; `nova verify <capsule>` before you send |
 | Its `nova seal verify` can pass on an approved proposal when another one has no readable `timestamp`, or has the same signed time. | verify such a capsule with this release |
 | It looks up a capsule in a renamed folder by the folder name again in `nova lineage import`. | import such capsules with this release |
+| Its `nova restore` writes `registry.db` with mode 0644 again. | run `chmod 600` on the file after a restore |
+| It refuses a SCIM group `remove` with path `members` again (400), so a person removed in the identity provider keeps the role. | remove the person with `PUT /scim/v2/Groups/{id}` |
 | It ignores the approvals that `nova seal approve` kept as replaced, the list of capsules left out of the graph, and the `manifest_stamp` column, which it lists as one more field of a run in `GET /api/runs`. None of them does harm. | nothing to do |
 
 ---
