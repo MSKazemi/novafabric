@@ -5244,6 +5244,11 @@ package, or a capsule whose seal does not verify. Limits:
 - Traces of the run are searched in every experiment you may see. One in an experiment that is hidden
   from you is not counted, and nothing says so.
 - A redirect is not followed, and a SQLite file that does not exist is refused.
+- An HTTP server gets 10 seconds for each address to accept a first connection
+  (`MLFLOW_HTTP_REQUEST_TIMEOUT` if you set it). If it does not, `mlflow_run` is `unreachable` or
+  `timeout`, and MLflow's own retries, which can take 20 minutes, are not started. A server behind a
+  proxy, a TLS certificate that does not verify, and a server that accepts and then does not answer
+  are left to MLflow's settings.
 - It only reads. To count spans, MLflow sends them, with any prompts in them, to this process; only
   counts are kept. The limit is 1000 traces.
 - `MLFLOW_TRACKING_URI` is not read. The address is reported without its credentials, but a password

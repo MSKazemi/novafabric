@@ -37,11 +37,15 @@ searched.
 from __future__ import annotations
 
 import json
+import os
 import re
+import socket
 from collections.abc import Callable, Mapping
 from functools import partial
 from pathlib import Path
 from typing import Any, Literal, Protocol
+from urllib.parse import urlsplit
+from urllib.request import getproxies, proxy_bypass
 
 from pydantic import BaseModel, ConfigDict
 
@@ -68,6 +72,8 @@ _PAGE = 100
 _MAX_TRACES = 1000
 _MAX_EXPERIMENTS = 10_000
 _MAX_CHARS = 128
+#: Seconds to accept the first connection, unless MLflow's own timeout is set.
+_CONNECT_TIMEOUT_S = 10.0
 _SHA_RE = re.compile(r"[0-9a-f]{7,64}")
 
 _MODEL_SPANS = frozenset({"LLM", "CHAT_MODEL", "EMBEDDING"})
@@ -272,6 +278,40 @@ def _mlflow_calls(
     return models, tools, len(listed), untyped
 
 
+def _require_reachable(tracking_uri: str) -> None:
+    """Raise ``_Unreadable`` when the server of *tracking_uri* accepts no connection.
+
+    MLflow tries a connection that cannot be made 8 times, for up to 120 seconds each,
+    with about 4 minutes of waits between them. Its settings are left alone, because it
+    retries the errors of a working server with the same ones. A server behind a proxy,
+    or an address that is not HTTP, is left to MLflow.
+    """
+    try:
+        parts = urlsplit(tracking_uri)
+        if parts.scheme not in ("http", "https"):
+            return
+        host = parts.hostname
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+        if not host:
+            raise _Unreadable("unavailable")
+        proxies = getproxies()
+        if (parts.scheme in proxies or "all" in proxies) and not proxy_bypass(host):
+            return
+        try:
+            timeout = float(int(os.environ["MLFLOW_HTTP_REQUEST_TIMEOUT"]))
+        except (KeyError, ValueError):
+            timeout = 0.0
+        chosen = timeout if timeout > 0 else _CONNECT_TIMEOUT_S
+        with socket.create_connection((host, port), timeout=chosen):
+            pass
+    except TimeoutError:
+        raise _Unreadable("timeout") from None
+    except OSError:
+        raise _Unreadable("unreachable") from None
+    except ValueError:  # a malformed URL, or a host name that cannot be encoded
+        raise _Unreadable("unavailable") from None
+
+
 def compare_run(
     capsule_dir: str | Path,
     mlflow_run_id: str,
@@ -292,6 +332,7 @@ def compare_run(
         raise MlflowLinkError(f"not an MLflow run id: {mlflow_run_id[:64]!r}")
     directory = Path(capsule_dir)
     capsule_run_id, digest, _, manifest = _capsule_identity(directory)
+    dial = tracking_uri if client is None else None
     if client is None:
         if tracking_uri is None:
             raise MlflowLinkError("a client or a tracking_uri is needed")
@@ -309,6 +350,8 @@ def compare_run(
     models: object
     tools: object
     try:
+        if dial is not None:
+            _require_reachable(dial)
         with _quiet_mlflow(redirects=False):
             run = client.get_run(mlflow_run_id)
         if str(run.info.run_id) != mlflow_run_id:
