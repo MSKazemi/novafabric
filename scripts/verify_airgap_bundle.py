@@ -12,7 +12,9 @@ What it checks (ADR-0249; the format is ``novafabric.export_blob.airgap``):
 1. the DSSE signature over ``airgap-manifest.json`` with the ed25519 public
    key you trust (distributed to you out of band, never taken from the
    bundle), using the ``cryptography`` package if it happens to be importable,
-   else the ``openssl`` command line (OpenSSL 3.0 or later);
+   else the ``openssl`` command line (OpenSSL 3.0 or later). The key file must
+   hold that one key and nothing else, and the key's SHA-256 is printed: compare
+   it with the fingerprint you got from whoever built the bundle;
 2. that the signed payload is byte-identical to the manifest in the tar;
 3. every member's SHA-256 and size; a member listed but absent, a member
    present but not listed (an unsigned stowaway), a duplicated name, a
@@ -88,6 +90,10 @@ EXIT_USAGE = 2
 
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _CHUNK = 1 << 20
+_ONE_PUBLIC_KEY = re.compile(
+    rb"\s*-----BEGIN PUBLIC KEY-----\r?\n([A-Za-z0-9+/=\s]+)-----END PUBLIC KEY-----\s*"
+)
+_ED25519_DER_PREFIX = bytes.fromhex("302a300506032b6570032100")  # 32 key bytes follow
 
 
 class SignatureUnavailable(Exception):
@@ -100,6 +106,8 @@ class Report:
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     signature_checked: bool = False
+    #: The fingerprint of the given key; None without one, or when it was refused.
+    public_key_sha256: str | None = None
     extracted_to: Path | None = None
 
     @property
@@ -114,6 +122,28 @@ def dsse_pae(payload_type: str, payload: bytes) -> bytes:
 
 
 # ── signature backends ───────────────────────────────────────────────────────
+
+
+def read_public_key(pem: bytes) -> tuple[bytes, str]:
+    """The one ed25519 key in *pem*, written out anew, and the SHA-256 of its DER form.
+
+    The digest is the fingerprint the air-gap guide has people compare, so the file may
+    hold nothing but that key: what was compared is then what the signature is checked
+    with, whichever program reads it. Raises ``ValueError`` for anything else.
+    Kept identical to ``novafabric.export_blob.airgap``.
+    """
+    found = _ONE_PUBLIC_KEY.fullmatch(pem)
+    if found is None:
+        raise ValueError("the file must hold one PUBLIC KEY block in PEM form and nothing else")
+    try:
+        der = base64.b64decode(b"".join(found[1].split()), validate=True)
+    except ValueError:
+        raise ValueError("the PUBLIC KEY block is not valid base64") from None
+    if len(der) != len(_ED25519_DER_PREFIX) + 32 or not der.startswith(_ED25519_DER_PREFIX):
+        raise ValueError("public key is not ed25519")
+    body = base64.b64encode(der)
+    clean = b"-----BEGIN PUBLIC KEY-----\n" + body + b"\n-----END PUBLIC KEY-----\n"
+    return clean, hashlib.sha256(der).hexdigest()
 
 
 def _verify_with_cryptography(public_pem: bytes, message: bytes, signature: bytes) -> bool:
@@ -302,6 +332,12 @@ def verify_bundle(
     staging: Path | None = None
     claim: tuple[int, int] | None = None
     completed = False
+    if public_key_pem is not None:
+        try:
+            public_key_pem, report.public_key_sha256 = read_public_key(public_key_pem)
+        except ValueError as exc:
+            report.errors.append(f"public key refused: {exc}")
+            return report
     try:
         if extract_to is not None:
             # Claim the target name exclusively up front: mkdir fails if anything
@@ -563,6 +599,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"FAILED — {len(report.errors)} problem(s):", file=sys.stderr)
         for err in report.errors:
             print(f"  - {err}", file=sys.stderr)
+        if report.public_key_sha256 is not None:
+            print(f"public key SHA-256: {report.public_key_sha256}", file=sys.stderr)
         if args.extract_to is not None:
             print(f"nothing was written to {args.extract_to}", file=sys.stderr)
         return EXIT_FAILED
@@ -570,6 +608,8 @@ def main(argv: list[str] | None = None) -> int:
         "signature valid" if report.signature_checked else "integrity only, signature NOT checked"
     )
     print(f"OK — {what}, {report.members_verified} members verified")
+    if report.public_key_sha256 is not None:
+        print(f"public key SHA-256: {report.public_key_sha256}")
     if report.extracted_to is not None:
         print(f"extracted the verified members to {report.extracted_to}")
         if (report.extracted_to / "requirements.txt").is_file():
