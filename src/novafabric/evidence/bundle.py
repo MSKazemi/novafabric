@@ -709,8 +709,12 @@ class EvidenceBundleBuilder:
         audit_log_path: Path | None = None,
         require_seal: bool = False,
         include_derived: bool = False,
+        workspace: Path | None = None,
     ) -> None:
         self._capsule_dir = capsule_dir
+        #: Where the capsule copy is staged (:func:`~novafabric.evidence.workspace.
+        #: export_workspace`); the system's temporary folder when ``None``.
+        self._workspace = workspace
         #: Resolved capsule directory -> the Merkle root its copy must have.
         self._expected_roots: Mapping[Path, str] = {}
         #: Carry the allowlisted post-seal files under ``derived/``. Off by default.
@@ -798,7 +802,7 @@ class EvidenceBundleBuilder:
         self._validate_capsule()
         self._run_policy_gate()
 
-        with tempfile.TemporaryDirectory() as raw_tmp:
+        with tempfile.TemporaryDirectory(dir=self._workspace) as raw_tmp:
             staging = Path(raw_tmp) / "bundle"
             staging.mkdir()
             copy = self._stage_capsule_copy(staging)
@@ -1308,12 +1312,15 @@ class EvidenceBundleBuilder:
 
         The archive is written to a new ``O_EXCL | O_NOFOLLOW`` temporary file
         beside the output and renamed over it, so a link or hard link already at
-        the output name is replaced, never written through.
+        the output name is replaced, never written through. When the output's folder
+        holds the workspace, the temporary file goes there, where a killed export's is swept.
         """
         out = self._output_path
         out.parent.mkdir(parents=True, exist_ok=True)
+        work = self._workspace
+        beside = work if work is not None and out.parent in work.parents else out.parent
         with tempfile.NamedTemporaryFile(
-            dir=out.parent, prefix=f".{out.name}.", suffix=".tmp", delete=False
+            dir=beside, prefix=f".{out.name}.", suffix=".tmp", delete=False
         ) as handle:
             tmp = Path(handle.name)
             try:
@@ -1484,6 +1491,7 @@ class CapsuleSetBundleBuilder(EvidenceBundleBuilder):
         curation: dict[str, Any] | None = None,
         require_seal: bool = False,
         expected_roots: Mapping[Path, str] | None = None,
+        workspace: Path | None = None,
     ) -> None:
         """*expected_roots*: the Merkle root each capsule had when the caller resolved it.
 
@@ -1498,6 +1506,7 @@ class CapsuleSetBundleBuilder(EvidenceBundleBuilder):
             allow_unsafe_skips=allow_unsafe_skips,
             actor=actor,
             require_seal=require_seal,
+            workspace=workspace,
         )
         self._capsule_dirs = ordered
         self._curation = curation
@@ -1551,7 +1560,7 @@ class CapsuleSetBundleBuilder(EvidenceBundleBuilder):
 
         self._run_policy_gate(self._capsule_dirs)
 
-        with tempfile.TemporaryDirectory() as raw_tmp:
+        with tempfile.TemporaryDirectory(dir=self._workspace) as raw_tmp:
             staging = Path(raw_tmp) / "bundle"
             staging.mkdir()
 

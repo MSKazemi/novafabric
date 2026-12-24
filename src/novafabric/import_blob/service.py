@@ -40,7 +40,7 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Literal
 
-from novafabric import _bounded_yaml
+from novafabric import _bounded_yaml, _staging
 from novafabric._paths import default_capsule_dir, nova_home
 from novafabric._safe_path import (
     PathEscapeError,
@@ -63,7 +63,6 @@ from novafabric.export_blob.digest import compute_batch_digest
 from novafabric.export_blob.models import MANIFEST_FILENAME, ExportManifest
 from novafabric.export_blob.packing import CapsulePackError, member_statement, pack_capsule
 from novafabric.export_blob.service import VerifyStatus, verify_export_manifest
-from novafabric.import_blob import staging
 from novafabric.import_blob.models import (
     CollisionDetail,
     ImportCounts,
@@ -514,7 +513,7 @@ def import_batch(
             return _refuse("INVALID", [layout_problem or "unreadable source"], EXIT_INVALID)
         _guard_source_not_in_store(src_dir, resolved_root)
         if not dry_run:
-            staging.sweep(resolved_root)
+            _staging.sweep(resolved_root)
 
         # Step 1 — source layout: manifest present and parses.
         manifest_path = src_dir / MANIFEST_FILENAME
@@ -636,7 +635,7 @@ def import_batch(
             scratch = tempfile.TemporaryDirectory(prefix="nova-import-dry-") if dry_run else None
             lock: int | None = None
             if scratch is None:
-                staging_root, lock = staging.claim(resolved_root, import_id)
+                staging_root, lock = _staging.claim(resolved_root, import_id)
             else:
                 staging_root = Path(scratch.name)
             try:
@@ -720,7 +719,7 @@ def import_batch(
                         )
             finally:
                 if scratch is None:
-                    staging.discard(resolved_root, import_id, lock)
+                    _staging.discard(resolved_root, import_id, lock)
                 else:
                     scratch.cleanup()
 

@@ -34,13 +34,13 @@ capsule or the signing key is no longer the one the preview showed.
 * **``admin`` scope (D6).** Classified in ``serve.authz.ROUTE_SCOPES``; export
   takes evidence out of the system, the highest-consequence non-destructive
   action the dashboard offers.
-* **No unaudited export.** The bundle is built under a ``.partial`` name, the
-  hash-chained ``evidence.export`` entry (``audit.AuditLog``) is appended, and
-  only then is the file moved into place. If the chained entry cannot be
-  written the partial bundle is deleted and the export answers 503: an
-  evidence export the audit trail cannot account for is exactly what D6 exists
-  to prevent. The Layer-B dashboard audit (``serve.audit``) records it as well,
-  so it shows in the Audit tab.
+* **No unaudited export.** The bundle is built in a private folder inside the
+  evidence folder (``evidence.workspace``), the hash-chained ``evidence.export``
+  entry (``audit.AuditLog``) is appended, and only then is the file moved into
+  place. If the chained entry cannot be written the partial bundle is deleted and
+  the export answers 503: an evidence export the audit trail cannot account for is
+  exactly what D6 exists to prevent. The Layer-B dashboard audit (``serve.audit``)
+  records it as well, so it shows in the Audit tab.
 * **Unresolved is never silent (spec §2.1).** If any reference does not resolve
   the export stops with 409 and the per-item reasons, unless the caller sets
   ``accept_unresolved`` — in which case the omissions are recorded in
@@ -664,6 +664,7 @@ def build_evidence_cart_router(
             UnsafeSkipsError,
         )
         from novafabric.evidence.cart import CURATION_DISCLOSURE
+        from novafabric.evidence.workspace import export_workspace
         from novafabric.policy import PolicyDeniedError
         from novafabric.policy._denial import public_denial
 
@@ -742,104 +743,107 @@ def build_evidence_cart_router(
             return _preview_outdated(["the signing key: it is not the one the preview named"])
 
         out_dir = _nf_paths.evidence_dir()
-        out_dir.mkdir(parents=True, exist_ok=True)
-        final_path = _free_bundle_path(
-            out_dir, f"cart-{cart_id}-{read_point[:19].replace(':', '')}"
-        )
-        partial = final_path.with_suffix(".zip.partial")
-        cli_verify = f"nova verify {final_path}"
-        refs = [{"kind": i.kind, "ref": i.ref} for i in resolved.items]
+        with export_workspace(out_dir) as work:
+            final_path = _free_bundle_path(
+                out_dir, f"cart-{cart_id}-{read_point[:19].replace(':', '')}"
+            )
+            partial = work / final_path.name
+            cli_verify = f"nova verify {final_path}"
+            refs = [{"kind": i.kind, "ref": i.ref} for i in resolved.items]
 
-        def _record_failure(error: str) -> None:
-            audit_append(
-                action="evidence_cart_export",
-                args={"cart_id": cart_id, "items": refs},
-                cli_equivalent=cli_verify,
-                actor_token_fp=actor_fp,
-                result="error",
-                error=error,
-                identity_source=identity_source,
-                actor_id=actor_label,
-                required_scope="admin",
-            )
+            def _record_failure(error: str) -> None:
+                audit_append(
+                    action="evidence_cart_export",
+                    args={"cart_id": cart_id, "items": refs},
+                    cli_equivalent=cli_verify,
+                    actor_token_fp=actor_fp,
+                    result="error",
+                    error=error,
+                    identity_source=identity_source,
+                    actor_id=actor_label,
+                    required_scope="admin",
+                )
 
-        try:
-            CapsuleSetBundleBuilder(
-                sel.dirs,
-                signer,
-                partial,
-                actor=actor_label,
-                curation=curation,
-                require_seal=body.require_seal,
-                expected_roots=sel.roots,
-            ).build()
-        except PolicyDeniedError as exc:
-            partial.unlink(missing_ok=True)
-            _record_failure(f"policy denied: {exc}")
-            detail = client_error_text(
-                exc,
-                where="evidence cart export",
-                message=f"policy denied export {public_denial(exc.reason)}; nothing was exported",
-            )
-            raise HTTPException(status_code=403, detail=detail) from exc
-        except (CapsuleSealInvalidError, UnsafeSkipsError, CapsuleValidationError) as exc:
-            partial.unlink(missing_ok=True)
-            status, reason, name = _capsule_refusal(exc)
-            detail = client_error_text(
-                exc,
-                where="evidence cart export",
-                run_id=name,
-                message=f"{reason}; nothing was exported",
-            )
-            _record_failure(detail if isinstance(exc, CapsuleSealInvalidError) else str(exc))
-            raise HTTPException(status_code=status, detail=detail) from exc
-        except PolicyAuditUnavailableError as exc:
-            # The builder's policy decision rides the same chained audit log; if
-            # it cannot be recorded, nothing was built and nothing is exported.
-            partial.unlink(missing_ok=True)
-            logger.error("evidence cart export refused: %s", exc)
-            _record_failure("audit append failed: policy decision")
-            return _audit_unavailable()
-        except Exception as exc:
-            # A full disk, a file that went unreadable: the attempt is still on record.
-            partial.unlink(missing_ok=True)
             try:
-                _record_failure(type(exc).__name__)
-            except Exception:  # noqa: BLE001 — the first failure is the one to report
-                logger.exception("the failed evidence cart export could not be recorded")
-            raise
+                CapsuleSetBundleBuilder(
+                    sel.dirs,
+                    signer,
+                    partial,
+                    actor=actor_label,
+                    curation=curation,
+                    require_seal=body.require_seal,
+                    expected_roots=sel.roots,
+                    workspace=work,
+                ).build()
+            except PolicyDeniedError as exc:
+                partial.unlink(missing_ok=True)
+                _record_failure(f"policy denied: {exc}")
+                detail = client_error_text(
+                    exc,
+                    where="evidence cart export",
+                    message=(
+                        f"policy denied export {public_denial(exc.reason)}; nothing was exported"
+                    ),
+                )
+                raise HTTPException(status_code=403, detail=detail) from exc
+            except (CapsuleSealInvalidError, UnsafeSkipsError, CapsuleValidationError) as exc:
+                partial.unlink(missing_ok=True)
+                status, reason, name = _capsule_refusal(exc)
+                detail = client_error_text(
+                    exc,
+                    where="evidence cart export",
+                    run_id=name,
+                    message=f"{reason}; nothing was exported",
+                )
+                _record_failure(detail if isinstance(exc, CapsuleSealInvalidError) else str(exc))
+                raise HTTPException(status_code=status, detail=detail) from exc
+            except PolicyAuditUnavailableError as exc:
+                # The builder's policy decision rides the same chained audit log; if
+                # it cannot be recorded, nothing was built and nothing is exported.
+                partial.unlink(missing_ok=True)
+                logger.error("evidence cart export refused: %s", exc)
+                _record_failure("audit append failed: policy decision")
+                return _audit_unavailable()
+            except Exception as exc:
+                # A full disk, a file that went unreadable: the attempt is still on record.
+                partial.unlink(missing_ok=True)
+                try:
+                    _record_failure(type(exc).__name__)
+                except Exception:  # noqa: BLE001 — the first failure is the one to report
+                    logger.exception("the failed evidence cart export could not be recorded")
+                raise
 
-        bundle_sha = _sha256_file(partial)
-        size = partial.stat().st_size
-        details = {
-            "cart_id": cart_id,
-            "bundle_sha256": bundle_sha,
-            "bundle_path": str(final_path),
-            "size_bytes": size,
-            "items": refs,
-            "unresolved_count": len(unresolved),
-            "contains_held_evidence": contains_held,
-            "legal_holds": curation["legal_holds_present"],
-            "legal_hold_status_unknown_count": len(resolved.hold_status_unknown),
-            "identity_source": identity_source,
-            "read_point": read_point,
-            "adr": "ADR-0239",
-        }
-        try:
-            entry = AuditLog(_audit_log_path()).append(
-                event_type=AuditEventType.EVIDENCE_EXPORT,
-                actor=actor_label,
-                resource_id=f"sha256:{bundle_sha}",
-                details=details,
-            )
-        except Exception as exc:  # noqa: BLE001 — no audit, no export
-            partial.unlink(missing_ok=True)
-            logger.error("evidence cart export refused: chained audit append failed: %s", exc)
-            _record_failure(f"audit append failed: {type(exc).__name__}")
-            return _audit_unavailable()
-        fsync_file(partial)
-        os.replace(partial, final_path)
-        fsync_dir(final_path.parent)
+            bundle_sha = _sha256_file(partial)
+            size = partial.stat().st_size
+            details = {
+                "cart_id": cart_id,
+                "bundle_sha256": bundle_sha,
+                "bundle_path": str(final_path),
+                "size_bytes": size,
+                "items": refs,
+                "unresolved_count": len(unresolved),
+                "contains_held_evidence": contains_held,
+                "legal_holds": curation["legal_holds_present"],
+                "legal_hold_status_unknown_count": len(resolved.hold_status_unknown),
+                "identity_source": identity_source,
+                "read_point": read_point,
+                "adr": "ADR-0239",
+            }
+            try:
+                entry = AuditLog(_audit_log_path()).append(
+                    event_type=AuditEventType.EVIDENCE_EXPORT,
+                    actor=actor_label,
+                    resource_id=f"sha256:{bundle_sha}",
+                    details=details,
+                )
+            except Exception as exc:  # noqa: BLE001 — no audit, no export
+                partial.unlink(missing_ok=True)
+                logger.error("evidence cart export refused: chained audit append failed: %s", exc)
+                _record_failure(f"audit append failed: {type(exc).__name__}")
+                return _audit_unavailable()
+            fsync_file(partial)
+            os.replace(partial, final_path)
+            fsync_dir(final_path.parent)
 
         extra: dict[str, Any] = {
             "bundle_sha256": bundle_sha,

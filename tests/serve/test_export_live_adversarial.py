@@ -67,9 +67,17 @@ def tree(root: Path) -> dict[str, bytes]:
 
 
 def written(live: LiveServe) -> set[str]:
-    """Every file in the evidence directory, a half-written one included."""
+    """Everything in the evidence directory but the folder a running export works in."""
     folder = live.nova_home / "evidence"
-    return {p.name for p in folder.iterdir()} if folder.is_dir() else set()
+    names = {p.name for p in folder.iterdir()} if folder.is_dir() else set()
+    return names - {".export-staging"}
+
+
+def staged(live: LiveServe) -> list[Path]:
+    """What a running or a killed export has in its working folder."""
+    top = live.nova_home / "evidence" / ".export-staging"
+    # os.walk passes over what vanishes under it.
+    return [Path(d) / n for d, dirs, files in os.walk(top) for n in (*dirs, *files)]
 
 
 def verify(live: LiveServe, bundle: Path, *args: str) -> tuple[int, dict[str, Any]]:
@@ -356,13 +364,19 @@ def test_a_server_killed_half_way_leaves_no_bundle_and_exports_again(tmp_path: P
         _large(live.runs / ref)
         capsules = tree(live.runs)
         conn = _start_export(live, ref)
-        _wait_for(lambda: bool(written(live)))  # the archive is being written
-        live.stop(signal.SIGKILL)
+        _wait_for(lambda: any(p.name.endswith(".tmp") for p in staged(live)))
+        live.stop(signal.SIGKILL)  # while the archive is being written
         conn.close()
+        # The copy of the capsule that is left is private and nowhere else.
+        assert any(p.name == "large.bin" for p in staged(live))
+        area = live.nova_home / "evidence" / ".export-staging"
+        assert area.stat().st_mode & 0o777 == 0o700
+        assert not list((live.home / "tmp").rglob("large.bin"))
         assert not [n for n in written(live) if n.endswith(".zip")], written(live)
         assert tree(live.runs) == capsules
 
         live.start()
+        assert not area.exists(), "the copy outlived the next start"
         assert live.request("GET", "/api/evidence")[1]["total"] == 0
         status, done = export(live, ref)
         assert status == 200, done
@@ -382,7 +396,7 @@ def test_a_client_that_goes_away_leaves_a_whole_audited_bundle(live: LiveServe, 
     _large(live.runs / run, 16)
     before = written(live)
     conn = _start_export(live, run)
-    _wait_for(lambda: written(live) != before)
+    _wait_for(lambda: bool(staged(live)))
     assert conn.sock is not None
     conn.sock.shutdown(socket.SHUT_RDWR)
     conn.close()

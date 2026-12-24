@@ -5338,6 +5338,7 @@ def create_app(
                 UnsafeSkipsError,
             )
             from novafabric.evidence.signing import LocalSigner
+            from novafabric.evidence.workspace import export_workspace
             from novafabric.policy import PolicyDeniedError
             from novafabric.policy._denial import public_denial
         except ImportError as e:
@@ -5389,14 +5390,16 @@ def create_app(
 
         try:
             signer = LocalSigner(key_path)
-            builder = EvidenceBundleBuilder(
-                capsule_dir=cdir,
-                signer=signer,
-                output_path=output_path,
-                allow_unsafe_skips=body.allow_unsafe_skips,
-                require_seal=body.require_seal,
-            )
-            out = builder.build()
+            with export_workspace(_nf_paths.evidence_dir()) as work:
+                builder = EvidenceBundleBuilder(
+                    capsule_dir=cdir,
+                    signer=signer,
+                    output_path=output_path,
+                    allow_unsafe_skips=body.allow_unsafe_skips,
+                    require_seal=body.require_seal,
+                    workspace=work,
+                )
+                out = builder.build()
         except PolicyDeniedError as e:
             # The reason is free text (paths, `opa` output): logged, never returned.
             detail = client_error_text(

@@ -756,6 +756,14 @@ Collect runs while you investigate, then export them as **one** signed Evidence 
   else `~/.local/share/novafabric/audit.jsonl`) naming the actor, the items and the bundle digest, plus a
   dashboard audit record. If the chained entry cannot be written, the bundle is deleted and
   the export answers **503**.
+- **An export that is killed leaves no bundle** *(works today)*. While it runs, the server keeps the
+  copy it works on in `.export-staging/` inside the evidence folder, readable only by its own user
+  (`0700`), not in the system's temporary folder. The next server export, or the next start of
+  `nova serve`, removes what a killed one left; a running export holds a lock and is not touched. A
+  copy with no lock is removed once it is a day old, and one made on another host is kept: remove
+  it by hand when that host is gone. A finished cart bundle that the audit log already names is
+  moved into place instead of removed. Leftovers of earlier releases (`cart-*.zip.partial`,
+  `.cart-*.tmp`) are not removed. The single-run export works the same way.
 - **Bounds**: at most **50 items** and **256 MiB** of capsule content per export, one export
   or preview at a time per server (**429** otherwise). A cart that resolves to a single run is
   exported like any other; one that resolves to no run is refused.
