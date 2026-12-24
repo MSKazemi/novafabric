@@ -381,7 +381,7 @@ python3 integrations/airflow/live/check.py --work ~/nova-airflow-live
 - If Airflow does not start, it stops at once and prints the end of the log.
 - On a failure, look at `standalone.log` and `airflow-home/logs` in the work folder.
 
-**Overhead.** *Experimental; no result is published yet.* `live/overhead.py` times a command that
+**Overhead.** *Experimental.* `live/overhead.py` times a command that
 does nothing: started directly, under `nova capture`, in `NovaCaptureOperator`, and the two forms of
 `NovaVerifyOperator`. It uses the environments that `check.py` left:
 
@@ -394,6 +394,21 @@ $W/airflow-venv/bin/python integrations/airflow/live/overhead.py \
 It calls the operators directly, so Airflow's scheduling and its XCom requests are not in the
 numbers. `--work` must be a new or empty folder on a disk. The file from `--out` holds every sample,
 the versions and the machine. Measure on a machine that does nothing else.
+
+One run on 2026-12-24, 50 rounds, with an unreleased build of NovaFabric that calls itself 0.123.0,
+Airflow 3.4.1 and Python 3.12.3 on an AWS `c7i.8xlarge` (32 virtual CPUs, Xeon Platinum 8488C). The
+machine had finished another check just before, so its load was still falling when the run began:
+
+| Form | Median | 95th percentile |
+|---|---|---|
+| the command alone | 9.3 ms | 9.8 ms |
+| `nova capture` around it | 685 ms | 699 ms |
+| `NovaCaptureOperator` | 710 ms | 711 ms |
+| `NovaVerifyOperator` | 524 ms | 532 ms |
+| `NovaVerifyOperator` with `require_seal` and a CA bundle | 872 ms | 877 ms |
+
+So a captured task costs about 0.7 s more, and a verify task takes 0.5 to 0.9 s, for a command with
+almost no output. Larger outputs were not measured.
 
 A [comparison with Airflow alone and with OpenLineage](compare/README.md) was run once.
 OpenLineage with a few lines of code answered as many cases as NovaFabric beside Airflow, for
