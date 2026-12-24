@@ -69,10 +69,14 @@ def wait_for(what: Callable[[], Any], seconds: float) -> Any:
     return found
 
 
-def read_receipts(store: Path) -> list[Receipt]:
-    """The finished receipts of *store*: their Ray Serve facts and how the request ended."""
-    found = []
+def read_receipts(store: Path, seen: dict[Path, Receipt]) -> list[Receipt]:
+    """The finished receipts of *store*: their Ray Serve facts and how the request ended.
+
+    *seen* keeps those already read: the demo polls, and shares the CPU with the server.
+    """
     for path in sorted(store.glob("*/capsule.yaml")):
+        if path in seen:
+            continue
         try:
             manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
         except (OSError, yaml.YAMLError):
@@ -80,11 +84,9 @@ def read_receipts(store: Path) -> list[Receipt]:
         if not isinstance(manifest, dict) or FACET not in manifest.get("extensions", {}):
             continue
         facts = manifest["extensions"][FACET]
-        if facts["request_id"] == START_ID:
-            continue
         reason = (manifest.get("metadata") or {}).get("partial_reason")
-        found.append({"status": manifest["status"], "reason": reason, **facts})
-    return found
+        seen[path] = {"status": manifest["status"], "reason": reason, **facts}
+    return [r for r in seen.values() if r["request_id"] != START_ID]
 
 
 def response_ids(capsule: Path) -> list[str]:
@@ -121,6 +123,7 @@ class Demo:
         self.out, self.port = out, port
         self.root = f"http://127.0.0.1:{port}"
         self.receipts = out / "receipts"
+        self.seen: dict[Path, Receipt] = {}
         home = out / "home"
         for folder in (self.receipts, home):
             folder.mkdir(parents=True)
@@ -151,8 +154,11 @@ class Demo:
         except httpx.HTTPError:
             return 0
 
+    def read(self) -> list[Receipt]:
+        return read_receipts(self.receipts, self.seen)
+
     def with_id(self, prefix: str) -> list[Receipt]:
-        return [r for r in read_receipts(self.receipts) if r["request_id"].startswith(prefix)]
+        return [r for r in self.read() if r["request_id"].startswith(prefix)]
 
     # ---- the steps --------------------------------------------------------------------
 
@@ -182,8 +188,8 @@ class Demo:
             if done.returncode:
                 print(done.stdout[-1500:], done.stderr[-1500:])
 
-        wait_for(lambda: len(read_receipts(self.receipts)) >= 5, 60)
-        found = read_receipts(self.receipts)
+        wait_for(lambda: len(self.read()) >= 5, 60)
+        found = self.read()
         for r in found:
             print(f"     receipt: {r['status']} {r['reason'] or ''} ({r['outcome_scope']})")
         ended = Counter((r["status"], r["outcome_scope"]) for r in found)
@@ -212,7 +218,7 @@ class Demo:
                    len(replicas) == 2 and "unknown" not in replicas, dict(replicas))
 
     def crash_and_retry(self) -> None:
-        before = {r["replica_id"] for r in read_receipts(self.receipts)}
+        before = {r["replica_id"] for r in self.read()}
         first = self.ask("/receipts/v1", "synthetic-crash", "retry-1")
         self.check("a replica that dies gives an error", first != 200, first)
         second = wait_for(

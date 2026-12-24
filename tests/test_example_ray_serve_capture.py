@@ -178,9 +178,11 @@ def test_the_demo_reads_only_finished_receipts(tmp_path: Path) -> None:
     manifest("c", '{"status": "succ')
     manifest("d", json.dumps({"status": "success", "extensions": {}}))
     (tmp_path / "e").mkdir()
-    assert demo.read_receipts(tmp_path) == [
-        {"status": "partial", "reason": "cancelled", "request_id": "one", "replica_id": "r1"}
-    ]
+    one = {"status": "partial", "reason": "cancelled", "request_id": "one", "replica_id": "r1"}
+    seen: dict[Path, Any] = {}
+    assert demo.read_receipts(tmp_path, seen) == [one]
+    (tmp_path / "c" / "capsule.yaml").write_text(receipt("two"), encoding="utf-8")
+    assert demo.read_receipts(tmp_path, seen) == [one, one | {"request_id": "two"}]
 
 
 def test_the_latency_table_compares_medians_of_the_repeats() -> None:
