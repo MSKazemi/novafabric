@@ -303,9 +303,11 @@ flags masked.
 The value of a credential query parameter is masked by the parameter's name, whatever its
 shape (works today). The names, in any letter case, are `key`, `api_key`, `apikey`,
 `api-key`, `x-api-key`, `x-goog-api-key`, `subscription-key`, `access_key`, `token`,
-`auth_token`, `access_token`, `client_secret`, `password`, `sig`, `signature`,
-`x-amz-credential`, `x-amz-security-token`, `x-amz-signature`, and `code` when its value is
-16 characters or more (a shorter `code` is usually a status or country code, and is kept).
+`auth_token`, `access_token`, `client_secret`, `password`, `refresh_token`, `id_token`,
+`secret`, `sig`, `signature`, `x-amz-credential`, `x-amz-security-token`, `x-amz-signature`,
+`x-goog-signature`, and `code` when its value is 16 characters or more (a shorter `code` is
+usually a status or country code, and is kept). A name is also read after an HTML or XML
+`&amp;` separator.
 
 - In a recorded request URL (`endpoint`, the network event `url`) any non-empty query value
   under these names is recorded as `[REDACTED:url-credential]`. A value a scanner rule

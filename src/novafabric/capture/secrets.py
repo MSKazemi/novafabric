@@ -202,15 +202,17 @@ _BEARER = (
     r"(?=" + _TOKEN68 + r"{16})(?=[A-Za-z._~+/\-]{0,256}+[0-9]))"
     r"(" + _TOKEN68 + r"{8,}+={0,2})"
 )
+#: What precedes a query or fragment parameter name; ``&amp;`` in HTML and XML.
+_URL_PARAM_START = r"(?:[?&#]|\\u0026)(?:amp;)?"
 _URL_ACCESS_TOKEN = (
-    r"(?:[?&#]|\\u0026)(?i:access_token)="
+    _URL_PARAM_START + r"(?i:access_token)="
     r"([^&#\s\"'\\<>\[\]{}$*][^&#\s\"'\\<>]{7,})"
 )
 # The other credential parameters, named in :mod:`_url_params`. An exception message
 # quotes a request path alone (``url: /v1?api-key=…``), so no scheme is required.
 # ``access_token`` keeps the rule above.
 _URL_CREDENTIAL = (
-    r"(?:[?&#]|\\u0026)(?i:(?:"
+    _URL_PARAM_START + r"(?i:(?:"
     + "|".join(re.escape(n) for n in CREDENTIAL_PARAMS if n not in ("access_token", "code"))
     + rf")=|code=(?=[^&#\s\"'\\<>]{{{CODE_MIN_CHARS}}}))"
     r"([^&#\s\"'\\<>\[\]{}$*][^&#\s\"'\\<>]{7,})"

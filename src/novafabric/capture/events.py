@@ -40,7 +40,8 @@ _URL_CREDENTIAL_MARKER = "[REDACTED:url-credential]"
 
 def _masked_parameter(parameter: str) -> str:
     name, separator, value = parameter.partition("=")
-    lowered = unquote_plus(name).lower()
+    # A URL copied out of HTML or XML separates with ``&amp;``.
+    lowered = unquote_plus(name).lower().removeprefix("amp;")
     if not value or lowered not in CREDENTIAL_PARAMS:
         return parameter
     if lowered == "code" and len(value) < CODE_MIN_CHARS:
