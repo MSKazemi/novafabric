@@ -38,7 +38,9 @@ AGENT = '''
 import asyncio, json, os
 
 from pydantic import BaseModel
-from pydantic_ai import Agent, DeferredToolRequests, ModelRetry
+from pydantic_ai import (
+    Agent, DeferredToolRequests, DeferredToolResults, ModelRetry, ToolDenied,
+)
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
@@ -160,6 +162,12 @@ def retry() -> str:
     raise ModelRetry("again")
 
 
+@agent.tool_plain(requires_approval=True)
+def wipe(path: str) -> str:
+    side(f"wipe {path}")
+    return "wiped-" + TAG
+
+
 @record.tool(mutation_class="none")
 def helper(x: str) -> str:
     side(f"helper {x}")
@@ -185,7 +193,16 @@ async def main():
         async with agent.run_stream("go") as result:
             await result.get_output()
         return result
-    return await agent.run("go")
+    result = await agent.run("go")
+    if MODE in ("approve", "deny"):  # what a human answered to the approval request
+        answer = True if MODE == "approve" else ToolDenied("not allowed")
+        result = await agent.run(
+            message_history=result.all_messages(),
+            deferred_tool_results=DeferredToolResults(
+                approvals={c.tool_call_id: answer for c in result.output.approvals}
+            ),
+        )
+    return result
 
 
 out = []
@@ -411,6 +428,80 @@ def test_an_approval_check_inside_a_toolset_built_during_the_run_is_never_skippe
     assert replayed == [{"error": "ReplayToolRecordNotServableError"}]
 
 
+def test_an_approved_call_is_served_and_a_denied_one_gets_no_answer(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The recorded result of an approved call never stands in for a denial."""
+    monkeypatch.setenv("AGENT_MODE", "approve")
+    capsule, captured = env.capture(_call("wipe", path="p"))
+    assert _by_id(captured) == {"c1": "wiped-captured"}
+    result, replayed = env.replay(capsule)
+    assert env.side_effects == []
+    assert result["status"] == "success", result
+    assert _by_id(replayed) == _by_id(captured)
+
+    monkeypatch.setenv("AGENT_MODE", "deny")
+    result, replayed = env.replay(capsule)
+    assert env.side_effects == []
+    assert _by_id(replayed) == {"c1": "not allowed"}
+    assert result["tool_calls_mocked"] == 0
+    assert result["queues_fully_consumed"] is False
+    assert result["status"] == "failure"
+
+
+def test_a_call_denied_at_capture_leaves_no_record_to_serve(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENT_MODE", "deny")
+    capsule, captured = env.capture(_call("wipe", path="p"))
+    assert _by_id(captured) == {"c1": "not allowed"}
+    assert env.records(capsule) == []
+    monkeypatch.setenv("AGENT_MODE", "approve")
+    result, _ = env.replay(capsule)
+    assert env.side_effects == []
+    assert result["status"] == "failure"
+    assert "tool_call_unmatched" in _kinds(result)
+
+
+@pytest.mark.parametrize(
+    ("damage", "kind"),
+    [
+        ({"result": {}}, "tool_result_not_servable"),
+        ({"result": {"values": 1}}, "tool_result_not_servable"),
+        ({"result": None}, "tool_result_not_servable"),
+        ({"result": ["x"]}, "tool_result_not_servable"),
+        ({"arguments": ["k"]}, "tool_call_unmatched"),
+        ({"arguments": None}, "tool_call_unmatched"),
+        ({"extensions": None}, "tool_call_unmatched"),
+        ({"tool_name": None}, "tool_call_unmatched"),
+    ],
+    ids=lambda value: json.dumps(value) if isinstance(value, dict) else "",
+)
+def test_a_malformed_record_is_refused_before_the_body_runs(
+    env: Env, damage: dict[str, Any], kind: str
+) -> None:
+    capsule, _ = env.capture(_call("fetch", key="k"))
+    (record,) = env.records(capsule)
+    (capsule / "tool-calls.jsonl").write_text(json.dumps({**record, **damage}) + "\n")
+    result, replayed = env.replay(capsule)
+    assert env.side_effects == []
+    assert result["status"] == "failure", (result, replayed)
+    assert kind in _kinds(result)
+
+
+def test_a_torn_record_line_is_never_served(env: Env) -> None:
+    capsule, _ = env.capture(_call("fetch", key="k"))
+    path = capsule / "tool-calls.jsonl"
+    path.write_text(path.read_text()[:-20])
+    before = set(env.replays.iterdir()) if env.replays.exists() else set()
+    done = runner.invoke(app, ["replay", str(capsule), "-o", str(env.replays)])
+    assert done.exit_code != 0, done.output
+    assert env.side_effects == []
+    for replay_dir in (set(env.replays.iterdir()) if env.replays.exists() else set()) - before:
+        result = yaml.safe_load((replay_dir / "replay_result.yaml").read_text())
+        assert result["status"] == "failure"
+
+
 def test_a_low_capture_level_keeps_digests_only_and_replay_refuses(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -492,3 +583,120 @@ def test_a_wrong_mutation_class_is_refused_when_the_capability_is_made() -> None
 
     with pytest.raises(ValueError, match="mutation class"):
         make_tool_capability({"lookup": "harmless"})
+
+
+class _Broken(Exception):
+    pass
+
+
+def _boom(*args: Any, **kwargs: Any) -> Any:
+    raise _Broken("capture broke")
+
+
+@pytest.mark.parametrize("fails", ["start", "record", "record and fallback", "write"])
+def test_a_failing_capture_never_changes_the_tool_call(
+    monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    from novafabric.adapters import _adk_tool_seam as base
+    from novafabric.adapters import _pydantic_ai_tool_seam as seam
+    from novafabric.adapters.pydantic_ai import make_tool_capability
+
+    class Writer:
+        written: list[Any] = []
+
+        def append_tool_call(self, record: dict[str, Any]) -> None:
+            if fails == "write":
+                raise OSError(28, "No space left on device")
+            self.written.append(record)
+
+    if fails == "start":
+        monkeypatch.setattr(base, "_Pending", _boom)
+    if fails.startswith("record"):
+        monkeypatch.setattr(seam.PydanticAiToolHook, "build_record", _boom)
+    if fails.endswith("fallback"):
+        monkeypatch.setattr(seam.PydanticAiToolHook, "fallback_record", _boom)
+    writer = Writer()
+    writer.written = []
+    monkeypatch.setattr(seam, "_handler", seam.PydanticAiToolHook(writer, "0" * 16))
+    assert _run_two_tools([make_tool_capability()]) == _run_two_tools([])
+    # What could still be written says that a call was lost, twice: one worked, one raised.
+    assert [r["tool_name"] for r in writer.written] == (
+        ["works", "raises"] if fails == "record" else []
+    )
+
+
+def _run_two_tools(capabilities: list[Any]) -> tuple[list[str], list[Any], str]:
+    """The bodies that ran, what the model got, and the error that left the run."""
+    from pydantic_ai import Agent
+    from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
+    from pydantic_ai.models.function import FunctionModel
+
+    ran: list[str] = []
+    got: list[Any] = []
+
+    def respond(messages: Any, info: Any) -> Any:
+        returns = [
+            p.content for m in messages for p in m.parts if isinstance(p, ToolReturnPart)
+        ]
+        got[:] = returns
+        if len(returns) == 2:
+            return ModelResponse(parts=[TextPart("done")])
+        name = ("works", "raises")[len(returns)]
+        return ModelResponse(parts=[ToolCallPart(name, {}, tool_call_id=name)])
+
+    agent: Any = Agent(FunctionModel(respond), capabilities=capabilities)
+
+    @agent.tool_plain
+    async def works() -> dict[str, int]:
+        ran.append("works")
+        return {"n": 1}
+
+    @agent.tool_plain
+    def raises() -> str:
+        ran.append("raises")
+        raise LookupError("the tool's own error")
+
+    with pytest.raises(LookupError) as caught:
+        agent.run_sync("go")
+    return ran, list(got), str(caught.value)
+
+
+def test_a_toolset_that_cannot_be_described_still_runs_under_capture(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A toolset of the workload may have a ``tools`` of its own that raises."""
+    from pydantic_ai import Agent
+    from pydantic_ai.models.test import TestModel
+    from pydantic_ai.toolsets import FunctionToolset, WrapperToolset
+
+    from novafabric.adapters import _pydantic_ai_tool_seam as seam
+    from novafabric.adapters.pydantic_ai import make_tool_capability
+
+    inner: Any = FunctionToolset()
+
+    @inner.tool_plain
+    def ping() -> str:
+        return "pong"
+
+    class Remote(WrapperToolset):  # type: ignore[misc,unused-ignore]
+        def visit_and_replace(self, visitor: Any) -> Any:
+            return visitor(self)
+
+        @property
+        def tools(self) -> Any:
+            raise RuntimeError("not connected")
+
+    written: list[dict[str, Any]] = []
+
+    class Writer:
+        def append_tool_call(self, record: dict[str, Any]) -> None:
+            written.append(record)
+
+    monkeypatch.setattr(seam, "_handler", seam.PydanticAiToolHook(Writer(), "0" * 16))
+    agent: Any = Agent(
+        TestModel(), toolsets=[Remote(inner)], capabilities=[make_tool_capability()]
+    )
+    assert "pong" in agent.run_sync("go").output
+    (record,) = written
+    assert record["tool_name"] == "ping"
+    assert "Remote" in record["extensions"]["io.novafabric.not_servable_reason"]

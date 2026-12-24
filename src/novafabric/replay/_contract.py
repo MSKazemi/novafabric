@@ -455,11 +455,10 @@ def not_servable_reason(record: dict[str, Any]) -> str | None:
     ext = record.get("extensions")
     ext = ext if isinstance(ext, dict) else {}
     if ext.get(_tool_codec.RESULT_CODEC_EXT) == _tool_codec.CODEC_JSON:
-        if not is_unserved_failure(record) and not isinstance(
-            record.get("result"), dict
-        ):
-            return "the record holds no result value"
-        return None
+        if is_unserved_failure(record) or _tool_codec.decode_result(record)[0]:
+            return None
+        # Serving it would hand the workload a ``None`` nobody recorded.
+        return "the record holds no result value"
     reason = ext.get(_tool_codec.NOT_SERVABLE_REASON_EXT)
     stripped = False
     if is_observed_tool_record(record):

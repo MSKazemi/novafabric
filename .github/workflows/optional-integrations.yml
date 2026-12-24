@@ -77,7 +77,9 @@ jobs:
             path: tests/eval/test_inspect_real_reader.py
             select: real_inspect
           # `also`: the MCP cases build a server, which needs all of fastmcp (Apache-2.0),
-          # not only the client that the [mcp] extra brings.
+          # not only the client that the [mcp] extra brings. scripts/license_gate.py passed
+          # on both and all they pull in (65 packages, 2026-12-24): Tier A, and certifi,
+          # which .license-policy.toml declares.
           - suite: pydantic-ai
             package: pydantic-ai-slim[mcp]
             also: fastmcp
