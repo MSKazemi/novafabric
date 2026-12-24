@@ -29,6 +29,7 @@ from novafabric.compliance.export._seal_guard import (
 )
 from novafabric.trust.novaseal.config import (
     SealConfigError,
+    SealConfigUnusableError,
     load_signing_profile,
     read_seal_config,
     resolve_merkle_db_uri,
@@ -98,6 +99,19 @@ def bad_host(host: Host, request: pytest.FixtureRequest) -> Host:
     return host
 
 
+@pytest.fixture(params=[*KINDS, "named-missing"])
+def unusable_host(
+    host: Host, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Host:
+    """As ``bad_host``, or the variable names a file that is not there."""
+    if request.param == "named-missing":
+        host.config = host.home / "nowhere.yaml"
+        monkeypatch.setenv("NOVAFABRIC_SEAL_CONFIG", str(host.config))
+    else:
+        _spoil(host.config, request.param)
+    return host
+
+
 def _nova(*args: str) -> Result:
     done = CliRunner().invoke(app, list(args))
     assert MARK not in done.output
@@ -133,6 +147,23 @@ def test_a_named_config_is_held_to_the_same_rule(
         resolve_merkle_db_uri()
 
 
+def test_a_named_file_that_is_missing_is_not_no_config(
+    host: Host, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("NOVAFABRIC_SEAL_CONFIG", str(tmp_path / "nowhere.yaml"))
+    for read in (load_signing_profile, resolve_merkle_db_uri):
+        with pytest.raises(SealConfigUnusableError, match="missing file: .*nowhere.yaml"):
+            read()
+    found = check_integrity(host.stripped)
+    assert (found.state, found.reasons) == ("unsealed", [CONFIG_NOT_USABLE])
+    # A log named by the environment needs no config, and an empty variable names no file.
+    monkeypatch.setenv("NOVAFABRIC_SEAL_DB_PATH", str(host.log))
+    assert resolve_merkle_db_uri() == str(host.log)
+    monkeypatch.delenv("NOVAFABRIC_SEAL_DB_PATH")
+    monkeypatch.setenv("NOVAFABRIC_SEAL_CONFIG", "")
+    assert resolve_merkle_db_uri() == str(host.log)
+
+
 def test_no_file_still_means_the_default_log(host: Host) -> None:
     host.config.unlink()
     assert read_seal_config(host.config) is None
@@ -151,28 +182,28 @@ def test_a_log_named_by_the_environment_needs_no_config(
 
 
 def test_capture_goes_on_unsealed_and_gives_the_reason(
-    bad_host: Host, capsys: pytest.CaptureFixture[str]
+    unusable_host: Host, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    reason = seal_capsule(bad_host.stripped, {"run_id": "again"})
-    assert reason is not None and str(bad_host.config) in reason
+    reason = seal_capsule(unusable_host.stripped, {"run_id": "again"})
+    assert reason is not None and str(unusable_host.config) in reason
     assert MARK not in reason
     assert "NovaSeal config error" in capsys.readouterr().err
-    assert not (bad_host.stripped / ".seal").exists()
-    assert not bad_host.default_log.exists()
+    assert not (unusable_host.stripped / ".seal").exists()
+    assert not unusable_host.default_log.exists()
 
 
-def test_verify_says_it_could_not_check(bad_host: Host) -> None:
-    signed = _nova("verify", str(bad_host.signed), "--json")
+def test_verify_says_it_could_not_check(unusable_host: Host) -> None:
+    signed = _nova("verify", str(unusable_host.signed), "--json")
     report = json.loads(signed.stdout)
     assert signed.exit_code == 1 and report["valid"] is False
-    assert str(bad_host.config) in report["error"]
+    assert str(unusable_host.config) in report["error"]
 
-    stripped = _nova("verify", str(bad_host.stripped), "--json")
+    stripped = _nova("verify", str(unusable_host.stripped), "--json")
     report = json.loads(stripped.stdout)
     assert stripped.exit_code == 1
     assert report["removed_seal_not_checked"] == CONFIG_NOT_USABLE
     assert report["sealed_manifest_digest_status"] == "removal_not_checked"
-    text = _nova("verify", str(bad_host.stripped)).output
+    text = _nova("verify", str(unusable_host.stripped)).output
     assert "Not checked" in text and "was not sealed" not in text
 
 
@@ -184,12 +215,12 @@ def test_assure_says_it_could_not_check(host: Host) -> None:
     assert check_integrity(host.signed).state == "unverifiable"
 
 
-def test_an_export_refuses_what_it_cannot_check(bad_host: Host, tmp_path: Path) -> None:
-    for capsule in (bad_host.stripped, bad_host.signed):
+def test_an_export_refuses_what_it_cannot_check(unusable_host: Host, tmp_path: Path) -> None:
+    for capsule in (unusable_host.stripped, unusable_host.signed):
         with pytest.raises(CapsuleSealInvalidError) as caught:
             seal_is_valid_or_refuse(capsule)
         assert caught.value.reason == "seal_config_unusable"
-        assert str(bad_host.config) in str(caught.value)
+        assert str(unusable_host.config) in str(caught.value)
         assert MARK not in str(caught.value)
 
 
@@ -210,18 +241,18 @@ def test_an_export_refuses_a_removed_seal_with_a_good_config(host: Host) -> None
     assert caught.value.reason == "seal_removed"
 
 
-def test_log_verify_checks_no_other_log(bad_host: Host) -> None:
-    shutil.copy(bad_host.log, bad_host.default_log)  # a consistent log at the default place
+def test_log_verify_checks_no_other_log(unusable_host: Host) -> None:
+    shutil.copy(unusable_host.log, unusable_host.default_log)  # a consistent log at the default place
     done = _nova("seal", "log", "verify")
     assert done.exit_code == 2
     assert "no log was checked" in done.output and "OK" not in done.output
-    assert _nova("seal", "log", "verify", "--db", str(bad_host.log)).exit_code == 0
+    assert _nova("seal", "log", "verify", "--db", str(unusable_host.log)).exit_code == 0
 
 
-def test_the_policy_store_is_not_moved(bad_host: Host) -> None:
+def test_the_policy_store_is_not_moved(unusable_host: Host) -> None:
     done = _nova("policy", "list")
     assert done.exit_code == 2, done.output
-    assert not bad_host.default_log.exists()
+    assert not unusable_host.default_log.exists()
 
 
 @pytest.mark.parametrize("flags", [(), ("--force",), ("--force", "--new-ca")])
@@ -236,10 +267,10 @@ def test_seal_init_changes_nothing(bad_host: Host, flags: tuple[str, ...]) -> No
     assert not bad_host.default_log.exists()
 
 
-def test_doctor_does_not_call_it_ok(bad_host: Host) -> None:
+def test_doctor_does_not_call_it_ok(unusable_host: Host) -> None:
     finding = check_seal_config()
     assert finding.state is State.FAILED
-    assert MARK not in finding.known
+    assert MARK not in finding.known and str(unusable_host.home) not in finding.known
 
 
 def test_init_force_does_not_rotate_a_key_the_config_may_name(bad_host: Host) -> None:
@@ -256,3 +287,50 @@ def test_a_run_ai_binding_is_unknown_not_invalid(host: Host) -> None:
     host.config.write_text(BAD["yaml-error"])
     found = _capsule_problem(None, host.stripped)  # type: ignore[arg-type]  # never compared
     assert found == ("UNKNOWN", "capsule_unreadable")
+
+
+def _misspell(host: Host, key: str = "merkel_db") -> None:
+    marker, _, body = host.config.read_text().partition("\n")
+    raw = yaml.safe_load(body)
+    raw[key] = raw.pop("merkle_db")
+    host.config.write_text(f"{marker}\n{yaml.safe_dump(raw)}")
+
+
+def test_an_unknown_key_is_named_once_and_not_refused(
+    host: Host, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert resolve_merkle_db_uri() == str(host.log)
+    assert capsys.readouterr().err == ""
+    _misspell(host)
+    for _ in range(2):
+        assert resolve_merkle_db_uri() == str(host.default_log)
+    said = capsys.readouterr()
+    assert said.out == ""
+    assert said.err.count("\n") == 1
+    assert "'merkel_db' (did you mean 'merkle_db'?)" in said.err
+    assert str(host.config) in said.err and str(host.log) not in said.err
+
+
+def test_an_unknown_key_cannot_drive_the_terminal(
+    host: Host, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _misspell(host, "merkle\x1b[2J\ndb")
+    resolve_merkle_db_uri()
+    err = capsys.readouterr().err
+    assert "\x1b" not in err and err.count("\n") == 1 and "merkle" in err
+
+
+def test_the_json_report_stays_clean_with_an_unknown_key(host: Host) -> None:
+    _misspell(host)
+    done = _nova("verify", str(host.stripped), "--json")
+    assert json.loads(done.stdout)["sealed"] is False
+    assert "merkel_db" in done.stderr and "merkel_db" not in done.stdout
+
+
+def test_doctor_names_an_unknown_key(host: Host) -> None:
+    assert check_seal_config().state is State.OK
+    _misspell(host)
+    finding = check_seal_config()
+    assert finding.state is State.FAILED
+    assert "'merkel_db' (did you mean 'merkle_db'?)" in finding.known
+    assert str(host.log) not in finding.known

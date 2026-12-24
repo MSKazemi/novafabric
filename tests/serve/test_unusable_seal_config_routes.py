@@ -55,6 +55,18 @@ def test_a_seal_route_answers_422_and_creates_no_log(
     assert not (home / "novaseal-merkle.db").exists()
 
 
+@pytest.mark.parametrize("path", ["/api/seal/policy", "/api/seal/log/verify"])
+def test_a_named_config_that_is_missing_is_not_no_config(
+    client: TestClient, home: Path, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    (home / "novaseal.yaml").unlink()
+    monkeypatch.setenv("NOVAFABRIC_SEAL_CONFIG", str(home / "nowhere.yaml"))
+    answer = client.get(path, headers=HEADERS)
+    assert answer.status_code == 422, answer.text
+    assert str(home) not in answer.text
+    assert not (home / "novaseal-merkle.db").exists()
+
+
 def test_the_policy_route_works_without_a_config(client: TestClient, home: Path) -> None:
     (home / "novaseal.yaml").unlink()
     answer = client.get("/api/seal/policy", headers=HEADERS)

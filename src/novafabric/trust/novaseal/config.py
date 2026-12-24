@@ -95,7 +95,9 @@ unverifiable-other-version`` (``nova verify --strict`` fails on it):
 from __future__ import annotations
 
 import difflib
+import functools
 import os
+import sys
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
@@ -230,6 +232,22 @@ def read_seal_config(path: Path) -> dict[str, Any] | None:
     return raw
 
 
+def _discovered_config() -> tuple[Path, dict[str, Any] | None]:
+    """The ``novaseal.yaml`` this host reads and its mapping, or None when there is none.
+
+    Raises:
+        SealConfigUnusableError: as :func:`read_seal_config`, and when
+            ``NOVAFABRIC_SEAL_CONFIG`` names a file that is not there. Somebody configured
+            sealing then, so it is not "no config".
+    """
+    named = os.environ.get("NOVAFABRIC_SEAL_CONFIG")
+    path = Path(named) if named else _default_config_path()
+    raw = read_seal_config(path)
+    if raw is None and named:
+        raise SealConfigUnusableError(f"NOVAFABRIC_SEAL_CONFIG points to missing file: {path}")
+    return path, raw
+
+
 def _merkle_location(configured: object) -> Path | str:
     """The Merkle log location for a ``merkle_db`` value (``None``: not set).
 
@@ -275,15 +293,20 @@ def resolve_merkle_db_uri(config_path: Path | None = None) -> str:
     verifier, the SealTab and ``nova seal log verify`` read.
 
     The default applies only when there is no file. One that cannot be read, is not
-    valid YAML or is not a mapping raises :class:`SealConfigError`, as does a
-    ``merkle_db`` that is neither a path nor a supported DSN.
+    valid YAML or is not a mapping raises :class:`SealConfigError`, as do a
+    ``NOVAFABRIC_SEAL_CONFIG`` that names a missing file and a ``merkle_db`` that is
+    neither a path nor a supported DSN. An unknown key is only warned about, on stderr.
     """
     configured: object = None
     if not os.environ.get("NOVAFABRIC_SEAL_DB_PATH"):
         if config_path is None:
-            env_cfg = os.environ.get("NOVAFABRIC_SEAL_CONFIG")
-            config_path = Path(env_cfg) if env_cfg else _default_config_path()
-        configured = (read_seal_config(config_path) or {}).get("merkle_db")
+            config_path, raw = _discovered_config()
+        else:
+            raw = read_seal_config(config_path)
+        if raw is not None:
+            configured = raw.get("merkle_db")
+            if unknown := describe_unknown_keys(raw):
+                _warn_unknown_keys(config_path, unknown)
     return str(_merkle_location(configured))
 
 
@@ -310,19 +333,8 @@ def resolve_merkle_db_path() -> Path:
 
 def load_signing_profile() -> Optional[SigningProfile]:
     """Return a SigningProfile if NovaSeal is configured, else None."""
-    env_path = os.environ.get("NOVAFABRIC_SEAL_CONFIG")
-    if env_path:
-        config_path = Path(env_path)
-        raw = read_seal_config(config_path)
-        if raw is None:
-            raise SealConfigError(
-                f"NOVAFABRIC_SEAL_CONFIG points to missing file: {config_path}"
-            )
-        return _profile_of(raw, config_path)
-
-    default_config = _default_config_path()
-    raw = read_seal_config(default_config)
-    return None if raw is None else _profile_of(raw, default_config)
+    config_path, raw = _discovered_config()
+    return None if raw is None else _profile_of(raw, config_path)
 
 
 def seal_config_problem() -> str | None:
@@ -348,16 +360,27 @@ def unknown_seal_keys(raw: dict[str, Any]) -> list[str]:
     return sorted(str(key) for key in raw if key not in CONFIG_KEYS)
 
 
+def describe_unknown_keys(raw: dict[str, Any]) -> str:
+    """The unknown keys of *raw*, each with the key it may stand for; empty when none."""
+    return ", ".join(
+        f"{key!r} (did you mean {difflib.get_close_matches(key, CONFIG_KEYS, 1, 0)[0]!r}?)"
+        for key in unknown_seal_keys(raw)
+    )
+
+
+@functools.lru_cache(maxsize=32)  # once per process: a server looks the log up per request
+def _warn_unknown_keys(path: Path, unknown: str) -> None:
+    print(
+        f"[novafabric] ⚠ unknown key in {path}: {unknown}. It is ignored where the Merkle "
+        "log is looked up, so another log than the one you meant may be used.",
+        file=sys.stderr,
+    )
+
+
 def _refuse_unknown_keys(raw: dict[str, Any], path: Path) -> None:
     """A misspelt ``crl_strct`` or ``ca_bundel`` left its check switched off."""
-    unknown = unknown_seal_keys(raw)
-    if not unknown:
-        return
-    named = ", ".join(
-        f"{key!r} (did you mean {difflib.get_close_matches(key, CONFIG_KEYS, 1, 0)[0]!r}?)"
-        for key in unknown
-    )
-    raise SealConfigError(f"unknown key in {path}: {named}")
+    if unknown := describe_unknown_keys(raw):
+        raise SealConfigError(f"unknown key in {path}: {unknown}")
 
 
 def _parse_profile(path: Path) -> SigningProfile:

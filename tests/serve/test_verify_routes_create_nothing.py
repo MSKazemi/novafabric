@@ -231,7 +231,7 @@ def test_evidence_verify_fails_when_one_runs_local_check_raises(
 @pytest.mark.parametrize(
     ("config_text", "error_type"),
     [
-        (None, "SealConfigError"),
+        (None, "SealConfigUnusableError"),
         ("- a list\n", "SealConfigUnusableError"),
         ("a: [\n", "SealConfigUnusableError"),
     ],

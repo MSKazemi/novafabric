@@ -10868,8 +10868,8 @@ extra, a `nova serve` on `127.0.0.1:4321`, the seal config, crashes while closin
 [knowledge-graph store](#the-graph-in-nova-serve-isolation-and-recovery) and the dashboard token, marked
 `OK`, `FAILED`, `ABSENT` (not set up or not running) or `UNKNOWN`, with the next step. It is
 read-only and offline: the only connections are that loopback request and whatever the
-configured storage backend needs. The report prints no path, value or driver error text, and
-the token is never read. It exits 1 on any `FAILED`. Other notes that `nova doctor` prints on
+configured storage backend needs. The report prints no path, value or driver error text, but it
+names an unknown key of the seal config. The token is never read. It exits 1 on any `FAILED`. Other notes that `nova doctor` prints on
 every run can still appear after or before the report, and can name paths.
 
 A recorded crash of the knowledge-graph worker is printed on every run. It does not change

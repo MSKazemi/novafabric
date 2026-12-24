@@ -16,7 +16,10 @@ Related documents:
 ---
 
 An unknown key in `novaseal.yaml` is a configuration error that names the key and the closest
-valid one. Capture still runs; the capsule is left unsealed with that message.
+valid one. Capture still runs; the capsule is left unsealed with that message. A command that only
+looks up the log does not stop: it ignores the key, prints a warning on stderr that names it, and
+goes on (works today). A misspelt `merkle_db` therefore means the default log, so correct the key
+before you trust "was not sealed". `nova doctor --troubleshoot` names the key too.
 
 ## Table of contents
 
@@ -358,7 +361,8 @@ flowchart TD
 If there is no `novaseal.yaml`, priority 2 is skipped and priority 3 applies. A file that is
 there and cannot be used (it cannot be read, is not valid YAML, is empty or is not a mapping) is
 never treated as absent (works today). The message names the file and the kind of error and
-quotes nothing from it:
+quotes nothing from it. A `NOVAFABRIC_SEAL_CONFIG` that names a missing file is treated the same way:
+only a missing file at the default place means "no config".
 
 - `nova seal log verify`, `nova policy sign` and `list`, `nova seal propose` and the other commands
   that need the log exit `2`; `--db` or `NOVAFABRIC_SEAL_DB_PATH` still names the log;
@@ -370,7 +374,7 @@ quotes nothing from it:
 - a capture goes on. The capsule is not sealed, and `metadata.finalization_error` says why;
 - `nova backup create` writes an unsigned set and gives the reason.
 
-`nova doctor --troubleshoot` reports such a file as `FAILED`.
+`nova doctor --troubleshoot` reports both as `FAILED`.
 
 A `merkle_db` (or `NOVAFABRIC_SEAL_DB_PATH`) that is neither a
 file path nor a supported DSN is a config error (§3.4); it is never used as a file
@@ -531,7 +535,7 @@ trusted signer, so it is not planned.
 
 | Variable | Default | Description |
 |---|---|---|
-| `NOVAFABRIC_SEAL_CONFIG` | `$NOVAFABRIC_HOME/novaseal.yaml` | Path to `novaseal.yaml`. Takes precedence over the default location. Set this in Docker/K8s to point to the config on the mounted volume. |
+| `NOVAFABRIC_SEAL_CONFIG` | `$NOVAFABRIC_HOME/novaseal.yaml` | Path to `novaseal.yaml`. Takes precedence over the default location. Set this in Docker/K8s to point to the config on the mounted volume. A missing file is an error, never "no config" (§3.1). |
 | `NOVAFABRIC_SEAL_DB_PATH` | — | Explicit Merkle log path (or a Postgres DSN for the experimental Postgres backend, §3.4). Overrides `merkle_db` in `novaseal.yaml` for **every** caller — sealing, verification, the dashboard and `nova seal log verify` (§3.1). Intended for CI/test environments. |
 | `NOVAFABRIC_HOME` | `~/.novafabric` | Base directory for the default `novaseal.yaml` and `novaseal-merkle.db`. |
 | `NOVA_BYPASS_NOTIFY_FILE` | — | Append one JSON line per maker-checker bypass to this file (§4.1). |
@@ -645,7 +649,7 @@ bypass notified anyone.
 
 1. `NOVAFABRIC_SEAL_CONFIG` env var — if set and the file exists, use it.
    If set but the file is missing, raise `SealConfigError` (fail fast; do not
-   silently fall through to the default).
+   silently fall through to the default). The lookup of the Merkle log does the same.
 2. `$NOVAFABRIC_HOME/novaseal.yaml` (default `~/.novafabric/novaseal.yaml`) — if it exists, use it.
 3. No config found — NovaSeal is disabled; `load_signing_profile()` returns `None`.
 

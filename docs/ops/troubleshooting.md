@@ -135,7 +135,7 @@ workload.
 | Message | Cause | Fix |
 |---|---|---|
 | No seal on new capsules, no message; `/api/health`, asked with the token, returns `"novaseal_configured": false` | No NovaSeal config was found | `nova seal init` creates a local, self-asserted identity and `novaseal.yaml`, offline |
-| `NOVAFABRIC_SEAL_CONFIG points to missing file: <path>` | The variable names a file that does not exist | Correct the path, or unset the variable to use `$NOVAFABRIC_HOME/novaseal.yaml` |
+| `NOVAFABRIC_SEAL_CONFIG points to missing file: <path>` | The variable names a file that does not exist. New capsules are not sealed, and commands that need the log stop, because its place is unknown | Correct the path, or unset the variable to use `$NOVAFABRIC_HOME/novaseal.yaml` |
 | `NovaSeal key_path not found: <path>` or `NovaSeal cert_path not found: <path>` | The config points at a key or certificate that was moved or deleted | Restore the file from backup. If `nova seal init` wrote the config, running `nova seal init` again reports that it does not load and names `nova seal init --force`. That command archives what is left and issues a new key from the same local CA |
 | `the local seal CA (…) is missing or unreadable, so a new leaf cannot be issued under it.` | Rotation needs the CA private key, which is gone too | Restore the CA, or run `nova seal init --force --new-ca`. Verifiers who pinned the old CA will not validate new capsules |
 | `novaseal.yaml missing required key: '<key>'` or `local profile requires key_path and cert_path` | The config is incomplete | Complete it. A config that `nova seal init` did not write is never replaced, not even with `--force` |
