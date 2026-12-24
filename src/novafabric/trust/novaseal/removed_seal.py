@@ -29,7 +29,7 @@ from novafabric._bounded_yaml import safe_load
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file
 from novafabric._oneline import visible
 from novafabric.trust.novaseal.log_location import normalize_location
-from novafabric.trust.novaseal.merkle import MerkleError, MerkleLog, RunIndex
+from novafabric.trust.novaseal.merkle import MerkleError, MerkleLog, MerkleTrees, RunIndex
 
 _Answer = TypeVar("_Answer")
 
@@ -112,6 +112,8 @@ class ConfiguredLog:
         self._keep = keep
         self._indexes: dict[str, RunIndex] = {}
         self._places: list[str] | None = None
+        #: Of the same logs, for the capsules that do have a seal.
+        self.trees = MerkleTrees()
 
     def run_entries(self, run_id: str) -> list[dict[str, Any]]:
         """As :meth:`RunLog.run_entries`."""
