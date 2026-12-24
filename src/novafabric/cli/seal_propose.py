@@ -20,7 +20,7 @@ from rich.console import Console
 from rich.text import Text
 
 from novafabric import _paths as _nf_paths
-from novafabric._oneline import visible
+from novafabric._oneline import visible_text
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import (
     policy_db_to_read,
@@ -62,7 +62,7 @@ def _shown(value: object) -> str:
     For text that someone else signed. ``safe`` alone keeps newlines, so a field could
     add a line that reads like one of this command.
     """
-    return escape(visible(value))
+    return escape(visible_text(value))
 
 
 def _print_under(head: Text, value: object, *, to: Console) -> None:
@@ -72,7 +72,7 @@ def _print_under(head: Text, value: object, *, to: Console) -> None:
     choice at the start of a line.
     """
     width = max(to.width - head.cell_len, 20)
-    lines = Text(visible(value)).wrap(to, width, overflow="fold")
+    lines = Text(visible_text(value)).wrap(to, width, overflow="fold")
     for line in lines or [Text()]:
         to.print(head + line, soft_wrap=True)
         head = Text(" " * head.cell_len)
@@ -543,7 +543,11 @@ def seal_approve_cmd(
     except typer.Exit:
         raise
     except Exception as exc:  # pragma: no cover
-        err_console.print(f"[red]Error:[/red] Cannot read proposal envelope: {_shown(exc)}")
+        _print_under(
+            Text("Error:", style="red") + Text(" Cannot read proposal envelope: "),
+            exc,
+            to=err_console,
+        )
         raise typer.Exit(code=1)
 
     proposal_pred = signed_object(proposal_payload)
@@ -554,8 +558,10 @@ def seal_approve_cmd(
         raise typer.Exit(code=1)
     if proposal_pred.get("capsule_id") != capsule_id:
         err_console.print(
-            "[red]Error:[/red] --capsule-id does not match the proposal: it was signed for "
-            f"{escape(repr(proposal_pred.get('capsule_id')))}. Nothing was approved."
+            "[red]Error:[/red] --capsule-id does not match the proposal. Nothing was approved."
+        )
+        _print_under(
+            Text("  it was signed for: "), repr(proposal_pred.get("capsule_id")), to=err_console
         )
         raise typer.Exit(code=1)
 
@@ -809,13 +815,16 @@ def _print_replaced(replaced: list[ReplacedDecision]) -> None:
                 "signed for another proposal)"
             )
         else:
-            what = f"{kept.decision} by {kept.approver_subject} at {kept.timestamp}"
-        # One unbroken line, so that the ids can be copied.
+            what = kept.decision
+        # What the signer or a file name chose is never on a line that the terminal wraps.
         console.print(
-            f"  replaced approval {_shown(kept.approval_uuid or 'without an id')}: {_shown(what)}; "
-            f"proposal {_shown(kept.proposal_uuid)}",
+            f"  replaced approval {_shown(kept.approval_uuid or 'without an id')}: {_shown(what)}",
             highlight=False, soft_wrap=True,
         )
+        _print_under(Text("    proposal:   "), kept.proposal_uuid, to=console)
+        if kept.decision is not None:
+            _print_under(Text("    signed by:  "), kept.approver_subject, to=console)
+            _print_under(Text("    signed at:  "), kept.timestamp, to=console)
 
 
 @seal_app.command("bypass")

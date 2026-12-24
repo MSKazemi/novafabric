@@ -8958,7 +8958,8 @@ Options:
 - `--insecure-self-signed` — accept any self-signed proposer certificate (development only)
 
 Each signed field is shown on its own line, whatever was signed: a line break and other characters
-that do not print are spelled as escapes (`\n`, `\u2028`), and a long field wraps under its own value.
+that show nothing or look like a blank are spelled as escapes (`\n`, `\u2028`, `\xa0`), and a long field
+wraps under its own value. Ordinary spaces are shown as they are.
 `nova seal verify` spells them the same way.
 
 If the operator types anything other than `y` at the prompt → exits 0 with "Promotion approval cancelled." No bundle is written.
@@ -9005,7 +9006,8 @@ nova seal verify capsule-abc123 --insecure-self-signed   # development only
 
 **Replaced approvals (experimental).** After the result, pass or fail, the command prints one
 `replaced approval` line for each approval that a later one replaced, for every proposal of the
-capsule: its id, the decision, who signed it and when, and the proposal. They are history and never
+capsule: its id and the decision. The proposal, who signed the approval and when are on lines of their
+own below it. They are history and never
 change the result or the exit code. The signature and the proposal digest of each are checked;
 whether the approver is in the policy is not. A file that proves no decision is named as
 `not established`. The HTTP routes below do not list them.

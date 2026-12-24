@@ -234,10 +234,12 @@ def test_seal_verify_names_every_kept_approval(proposed: tuple[Path, Path, bytes
 
     assert code == 0, output
     assert (
-        f"replaced approval {ids[0]}: rejected by approver at {rejected['timestamp']}; "
-        f"proposal {proposal_uuid}"
+        f"  replaced approval {ids[0]}: rejected\n"
+        f"    proposal:   {proposal_uuid}\n"
+        "    signed by:  approver\n"
+        f"    signed at:  {rejected['timestamp']}\n"
     ) in output
-    assert f"replaced approval {ids[1]}: approved by approver at" in output
+    assert f"  replaced approval {ids[1]}: approved\n" in output
     assert ids[2] not in output
 
 
@@ -253,7 +255,7 @@ def test_a_kept_approval_never_makes_a_rejected_capsule_pass(
         )
     code, output = _verify(database, root)
     assert code == 8, output
-    assert "approved by approver" in output
+    assert ": approved\n" in output
 
 
 @pytest.mark.parametrize("case", ["damaged", "other proposal", "not signed"])
