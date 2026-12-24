@@ -351,6 +351,33 @@ def test_an_unreadable_receipt_is_unknown(tmp_path: Path) -> None:
     report = run.evaluate()
     assert (report.verdict, _reasons(report)) == (
         completeness.UNKNOWN, {(None, None, "unreadable_receipt")})
+    (finding,) = report.findings
+    assert finding.detail == (
+        f"cannot read '{directory.name}/junk.json'; "
+        "may belong to another DAG run, deployment or owner")
+    with pytest.raises(completeness.EvidenceIncompleteError, match="junk.json"):
+        completeness.require_pass(report)
+
+
+def test_unreadable_receipts_of_another_deployment_are_named_and_bounded(tmp_path: Path) -> None:
+    run = _Run(tmp_path)
+    assert run.evaluate().verdict == completeness.PASS
+    other = run.store / "other-tenant"
+    other.mkdir()
+    for name in ("a\n", "b", "c", "d", "e"):
+        (other / f"{name}.json").write_text("{", encoding="utf-8")
+    report = run.evaluate()
+    assert report.verdict == completeness.UNKNOWN
+    (finding,) = report.findings
+    assert finding.detail is not None and "\n" not in finding.detail
+    assert "'other-tenant/c.json' and 2 more; may belong to another" in finding.detail
+    assert "d.json" not in finding.detail
+
+
+def test_only_an_unreadable_receipt_has_a_detail(tmp_path: Path) -> None:
+    run = _Run(tmp_path)
+    report = run.evaluate(states=None)
+    assert [(f.reason, f.detail) for f in report.findings] == [("scheduler_unavailable", None)]
 
 
 def test_a_policy_cannot_be_emptied_or_override_an_expected_task() -> None:

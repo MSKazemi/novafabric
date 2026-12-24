@@ -391,26 +391,27 @@ def load_run(
     found, _, rejected = scan_run(
         receipt_root, dag_id=dag_id, dag_run_id=dag_run_id, deployment=deployment
     )
-    return found, rejected
+    return found, len(rejected)
 
 
 def scan_run(
     receipt_root: str, *, dag_id: str, dag_run_id: str, deployment: str | None
-) -> tuple[tuple[Receipt, ...], tuple[Receipt, ...], int]:
-    """As :func:`load_run`, with the receipts of an unknown deployment in the middle."""
+) -> tuple[tuple[Receipt, ...], tuple[Receipt, ...], tuple[str, ...]]:
+    """As :func:`load_run`, with the receipts of an unknown deployment in the middle and
+    the rejected files as ``directory/file`` in the store."""
     _check_name(deployment)
     found: list[Receipt] = []
     unknown: list[Receipt] = []
-    rejected = 0
+    rejected: list[str] = []
     for path in _receipt_files(receipt_root):
         receipt = _read(path)
         if receipt is None:
-            rejected += 1
+            rejected.append(f"{path.parent.name}/{path.name}")
         elif (receipt.dag_id, receipt.dag_run_id) == (dag_id, dag_run_id):
             same = _same_deployment(receipt, deployment)
             if same is not False:
                 (found if same else unknown).append(receipt)
-    return tuple(found), tuple(unknown), rejected
+    return tuple(found), tuple(unknown), tuple(rejected)
 
 
 def check_receipt(receipt: Receipt, capsule_root: str) -> str:

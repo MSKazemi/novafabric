@@ -212,7 +212,10 @@ validate` always runs; `nova verify` runs too unless `require_seal=False`.
 - **`PASS` is about evidence, not success.** A failed task with its capsule is
   complete. Use Airflow trigger rules for task success.
 - **Any unreadable receipt in the store** gives `UNKNOWN`, also for other DAG
-  runs, because it cannot be told whose it is.
+  runs, because it cannot be told whose it is. The finding's `detail`, also in the message of
+  `require_pass`, names up to three such files and says that they may belong to another DAG run,
+  deployment or owner. So in a shared store one owner's broken file holds up everybody's gate:
+  give owners who do not trust each other a store each.
 - `report.to_dict()` holds identifiers, digests and reasons, no capsule content. It also
   lists the policy's exceptions, `may_skip`, `not_captured` and `may_reattach`.
 - **A retry can reconnect to the job of an earlier try**, as `KubernetesPodOperator` does
