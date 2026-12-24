@@ -268,7 +268,8 @@ def erase_cmd(
         if left:
             err_console.print(
                 f"[yellow]⚠[/yellow] Erasure is incomplete: copies may remain in "
-                f"{', '.join(left)}. Only PII captured with --pii-subject is unreadable there.",
+                f"{escape(', '.join(left))}. "
+                "Only PII captured with --pii-subject is unreadable there.",
                 soft_wrap=True,
             )
     elif isinstance(result, ErasureDeferredReceipt):
