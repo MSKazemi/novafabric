@@ -213,7 +213,8 @@ captures again. Both bundles were built from this release's template
 repository). An upgrade from the published 0.110.0 bundle to a later build and
 back rolled back without the restore. From the first release after 0.110.0, the release workflow runs
 the same check from the previous release's signed bundle before it signs this
-one.
+one. The check runs the restore above every time, also when the previous
+release starts without it.
 
 ## 6. Stop and remove
 

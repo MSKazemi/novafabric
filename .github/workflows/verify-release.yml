@@ -825,7 +825,8 @@ jobs:
           PREVIOUS: ${{ needs.compose.outputs.previous }}
         run: |
           set -euo pipefail
-          # This bundle's README upgrade and roll-back sections (its restore commands
+          # This bundle's README upgrade and roll-back sections, always with the restore of
+          # the pre-upgrade backup (its restore commands
           # run in the previous bundle's directory, as the README says); the step above
           # removed its own project and volumes, so this host is clean again.
           python3 -I tool/compose_bundle_smoke.py "bundle/$FILE" \
