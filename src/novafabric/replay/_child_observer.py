@@ -533,6 +533,14 @@ UNOBSERVED_PATH_EVENT = "network_path_unobserved"
 #: Audit events the path observer reads (``sys.addaudithook``; they are raised in C, so they
 #: also fire for ``_socket.socket`` used directly and for UDP sent without ``connect``).
 _SOCKET_AUDIT_EVENTS = frozenset({"socket.connect", "socket.sendto", "socket.sendmsg"})
+#: The same for a name lookup (``gethostbyname_ex`` raises ``socket.gethostbyname``).
+_LOOKUP_AUDIT_EVENTS = frozenset({
+    "socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyaddr", "socket.getnameinfo",
+})
+#: The event of one name lookup. It never carries the name.
+NAME_LOOKUP_EVENT = "network_name_lookup"
+#: Most name lookups logged per process.
+NAME_LOOKUP_EVENT_CAP = 1000
 #: Most (socket, destination) pairs the path observer remembers to count a datagram once.
 _DATAGRAM_MEMORY = 1024
 
@@ -552,7 +560,11 @@ class SocketPathObserver:
     * an AF_UNIX connect, or a datagram sent to an address, is not an IP destination: it is
       reported once per process as :data:`UNOBSERVED_PATH_EVENT` (``unix_socket``) and the
       coverage reads ``partial``. Past :data:`_DATAGRAM_MEMORY` pairs a datagram is still
-      counted, only no longer de-duplicated.
+      counted, only no longer de-duplicated;
+    * a name lookup through ``socket`` is reported as :data:`NAME_LOOKUP_EVENT`, without the
+      name. It may ask a name server, so it is said; it carries no request to a service, so
+      it is neither a connection nor a gap. A literal address needs no lookup, and the local
+      host's own names and addresses are not reported.
 
     The hook cannot be removed; ``uninstall`` makes it inert. Stdlib only: this module is
     copied into replayed children.
@@ -564,6 +576,7 @@ class SocketPathObserver:
         self._installed = False
         self._datagrams: set[tuple[int, str, int]] = set()
         self._reported: set[str] = set()
+        self._lookups = 0
         self._lock = threading.Lock()
 
     def install(self) -> bool:
@@ -580,10 +593,13 @@ class SocketPathObserver:
         self._active = False
 
     def _hook(self, event: str, args: tuple[Any, ...]) -> None:
-        if not self._active or event not in _SOCKET_AUDIT_EVENTS:
+        if not self._active:
             return
         try:
-            self._seen(event, args)
+            if event in _SOCKET_AUDIT_EVENTS:
+                self._seen(event, args)
+            elif event in _LOOKUP_AUDIT_EVENTS:
+                self._looked_up(event, args)
         except Exception:  # noqa: BLE001 -- observation must never break the workload
             pass
 
@@ -618,6 +634,28 @@ class SocketPathObserver:
             if len(self._datagrams) < _DATAGRAM_MEMORY:
                 self._datagrams.add(key)
         self._counter.seen(sock, address)
+
+    def _looked_up(self, event: str, args: tuple[Any, ...]) -> None:
+        import ipaddress
+
+        host = args[0] if args else None
+        if event == "socket.getnameinfo":
+            host = host[0] if isinstance(host, tuple) and host else None
+        if isinstance(host, (bytes, bytearray)):
+            host = bytes(host).decode("ascii", "replace")
+        if not isinstance(host, str) or not host or is_loopback_host(host):
+            return
+        if event in ("socket.getaddrinfo", "socket.gethostbyname"):
+            try:
+                ipaddress.ip_address(host.split("%", 1)[0])
+                return  # an address already: nothing is asked
+            except ValueError:
+                pass
+        with self._lock:
+            self._lookups += 1
+            if self._lookups > NAME_LOOKUP_EVENT_CAP:
+                return
+        self._counter.events.emit(NAME_LOOKUP_EVENT)
 
     def _report(self, path: str) -> None:
         with self._lock:

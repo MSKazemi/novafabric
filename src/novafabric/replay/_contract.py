@@ -54,6 +54,7 @@ from novafabric.capture.record_roles import (
     is_transport_record,
 )
 from novafabric.replay._child_observer import (
+    NAME_LOOKUP_EVENT,
     NATIVE_TRANSPORT_EVENT,
     NATIVE_TRANSPORTS,
     UNOBSERVED_PATH_EVENT,
@@ -1253,6 +1254,9 @@ class ReplayContractReport:
     #: Native transports (``NATIVE_TRANSPORTS``) an observed process loaded: their
     #: connections are invisible to the socket observer, so the live count is a lower bound.
     network_observation_gaps: set[str] = field(default_factory=set)
+    #: Name lookups the observed processes made through Python's ``socket`` module:
+    #: reported, neither a connection nor a gap.
+    network_name_lookups: int = 0
     child_processes_spawned: int = 0
     child_processes_capped: bool = False
     child_processes_argv0: list[str] = field(default_factory=list)
@@ -1432,6 +1436,8 @@ class ReplayContractReport:
             out["network_connections_capped"] = True
         if self.network_observation_gaps:
             out["network_observation_gaps"] = sorted(self.network_observation_gaps)
+        if self.network_name_lookups:
+            out["network_name_lookups"] = self.network_name_lookups
         if self.child_processes_capped:
             out["child_processes_capped"] = True
         if self.child_processes_read_only_probes:
@@ -1665,6 +1671,8 @@ def summarize(
             path = ev.get("path")
             if isinstance(path, str) and path in UNOBSERVED_PATHS:
                 report.network_observation_gaps.add(path)
+        elif kind == NAME_LOOKUP_EVENT:
+            report.network_name_lookups += 1
         elif kind == "side_request_unserved":
             side = (
                 str(ev.get("method") or ""), str(ev.get("host") or ""),

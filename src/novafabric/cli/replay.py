@@ -816,6 +816,13 @@ def _print_network(contract: dict[str, Any], *, blocked: bool = False) -> None:
             line += "; a lower bound (network_observation_coverage: partial)"
         console.print(printable(line), markup=False, highlight=False)
         _print_unserved_network(contract)
+        lookups = int(contract.get("network_name_lookups") or 0)
+        if lookups:
+            console.print(
+                f"  name lookups: {lookups} through Python's socket module (a name server may "
+                "have been asked); not connections, not in the fidelity verdict",
+                markup=False, highlight=False,
+            )
     if not children:
         return
     names = printable(", ".join(contract.get("child_processes_argv0") or []) or "unnamed")

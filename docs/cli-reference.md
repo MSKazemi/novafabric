@@ -1807,8 +1807,8 @@ verdict. The verdict is not changed by it, so such a run can read `faithful`; `-
 exits `4` on it, as on any `partial` coverage (experimental). Only the modules listed here are
 recognised, so `complete` coverage is still no proof that every connection was seen. File activity is not observed. Neither is a connection that
 native code opens itself, without Python's `socket` module (`grpcio`, `uvloop`'s own TCP
-connect, other native extensions), nor are Unix sockets (named in `network_observation_gaps`; the coverage reads `partial`) and DNS lookups: none is counted or fails a strict replay, and the verdict can
-still read `faithful`; a datagram sent with `sendto` / `sendmsg` and a direct `_socket` connect are counted (experimental); `--hermetic` (experimental, Linux) runs the replay without network
+connect, other native extensions), nor are Unix sockets (named in `network_observation_gaps`; the coverage reads `partial`) and DNS lookups (those made through Python's `socket` module are reported in
+`network_name_lookups`, without the name, and do not change the verdict): none is counted as a connection or fails a strict replay; a datagram sent with `sendto` / `sendmsg` and a direct `_socket` connect are counted (experimental); `--hermetic` (experimental, Linux) runs the replay without network
 access. A command that is not Python is not observed itself; when no Python process reports
 in, `network_observed` is `false` and `nova replay` prints `network: not observed`. A zero
 count never shows that nothing reached the network. In a strict replay, any observed
