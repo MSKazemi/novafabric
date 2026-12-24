@@ -154,7 +154,7 @@ async def rotate_api_key(
         )
     except api_keys.UnknownKeyError as exc:
         raise NotFoundError(f"API key {key_id!r} not found") from exc
-    except api_keys.RevokedKeyError as exc:
+    except (api_keys.RevokedKeyError, api_keys.RotateOverlapError) as exc:
         raise BadRequestError(str(exc)) from exc
 
     return {
