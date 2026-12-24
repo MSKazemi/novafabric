@@ -216,10 +216,27 @@ def test_write_back_keeps_the_verdict_when_the_recheck_does_not_finish(
     assert (capsule / "tool-calls.jsonl").read_text() == line
 
 
+def _short_limit_for_results_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """0.5 s for a check of a result, 30 s for any other.
+
+    One short limit for both also cuts off the check that must finish, on a busy machine.
+    """
+    evaluate = _schema_worker.SchemaSandbox.evaluate
+
+    def with_limit(
+        sandbox: _schema_worker.SchemaSandbox, request: dict[str, Any]
+    ) -> dict[str, Any]:
+        limit = 0.5 if request["target"] == "result" else 30.0
+        monkeypatch.setattr(_schema_worker, "CHECK_TIMEOUT_SECONDS", limit)
+        return evaluate(sandbox, request)
+
+    monkeypatch.setattr(_schema_worker.SchemaSandbox, "evaluate", with_limit)
+
+
 def test_write_back_keeps_an_unfinished_target_beside_a_finished_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(_schema_worker, "CHECK_TIMEOUT_SECONDS", 0.5)
+    _short_limit_for_results_only(monkeypatch)
     capsule = _capsule(tmp_path, {"type": "string"})
     (capsule / "slow.json").write_text(json.dumps(_slow_schema()))
     _with_stored_verdict(capsule, True)
