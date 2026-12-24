@@ -17,7 +17,13 @@ from typing import Any
 from urllib.parse import unquote
 
 from novafabric._percent_names import decode_parameter_names
-from novafabric.capture._url_params import NESTED_CREDENTIAL_PARAMS, innermost_name
+from novafabric.capture._url_params import (
+    CODE_MIN_CHARS,
+    NESTED_CREDENTIAL_PARAMS,
+    RECORDED_CREDENTIAL_PARAMS,
+    flat_name,
+    innermost_name,
+)
 from novafabric.capture.secrets import _NAMED_SECRET
 
 #: Version of the redaction ruleset recorded in ``manifest.json``.
@@ -61,7 +67,9 @@ from novafabric.capture.secrets import _NAMED_SECRET
 #: It also adds Together project and organization keys (``tgp_v1_``, ``tgo_v1_``).
 #: v17 adds ``client_assertion`` as a key, so no separator is needed before it, and reads
 #: a nested parameter that opens a form body (``user[password]=x&a=1``).
-REDACTION_RULESET_VERSION = "v17"
+#: v18 adds the ``auth`` URL query parameter, and reads a repeated one (``auth[]=``,
+#: ``code[0]=``) as the plain name, as the capsule scanner does.
+REDACTION_RULESET_VERSION = "v18"
 
 #: Placeholder written in place of any redacted value.
 REDACTED = "[REDACTED]"
@@ -146,12 +154,15 @@ _HEADER_SECRET_RE = re.compile(
 #: ``X-Amz-Security-Token``), GCS (``X-Goog-Signature``, ``X-Goog-Credential``),
 #: Azure SAS (``sig``) and the generic ``signature``/``token``/``access_token``;
 #: v6 adds ``ticket`` (``nova serve``'s single-use download ticket); from v15 every
-#: name of the capsule scanner's list. ``key`` is not here: the key rule above has it.
+#: name of the capsule scanner's list, from v18 also ``auth``. ``key`` is not here: the
+#: key rule above has it.
 #: Only after ``?``, ``&``, ``;``, ``#`` or ``\u0026``, so prose like "sig=" in a
 #: sentence is kept; the value runs to the next ``&``, ``#``, space or quote, so the other
 #: parameters stay readable. ``code`` (v12) counts from 16 characters only: shorter
 #: ones are status, country or error codes.
-_QUERY_SECRET_NAMES = "ticket|" + "|".join(re.escape(name) for name in NESTED_CREDENTIAL_PARAMS)
+_QUERY_SECRET_NAMES = "ticket|" + "|".join(
+    re.escape(name) for name in RECORDED_CREDENTIAL_PARAMS if name not in ("key", "code")
+)
 _PARAM_START = r"(?:[?&;#]|\\u0026)"
 _QUERY_SECRET_RE = re.compile(
     rf"((?:{_PARAM_START}|(?<![A-Za-z0-9_.\-])(?=client_assertion=))(?:"  # v17: or first in a body
@@ -343,16 +354,22 @@ _URL_TOKEN_RE = re.compile(
 )
 
 
-def _nested_name_is_secret(name: str) -> bool:
+def _nested_name_is_secret(name: str, value_chars: int = CODE_MIN_CHARS) -> bool:
     """Whether the innermost name of ``a[b]`` is a secret one; ``[]`` and ``[0]`` are none.
 
     Only the innermost: in ``token_filter[status]=active`` the value is no secret.
-    ``code`` is left out, as ``filter[code]=`` usually holds a plain one.
+    ``code`` and ``auth`` are left out, as ``filter[code]=`` usually holds a plain one. A
+    name with nothing but indexes (``auth[]``) is no nested one and counts as without them.
     """
+    flat = flat_name(name).lower()
+    if flat == "code":
+        return value_chars >= CODE_MIN_CHARS
     innermost = innermost_name(name)
+    if flat in RECORDED_CREDENTIAL_PARAMS:
+        return True
     return bool(innermost) and bool(
         DENY_KEY_PATTERN.search(innermost)
-        or re.fullmatch(_QUERY_SECRET_NAMES, innermost, re.IGNORECASE)
+        or innermost.lower() in ("ticket", *NESTED_CREDENTIAL_PARAMS)
     )
 
 
@@ -380,10 +397,17 @@ def _mask_nested(
     pieces: list[str] = []
     done = 0
     for match in pattern.finditer(line):
-        if match.start() < done or not _nested_name_is_secret(unquote(match[1])):
+        if match.start() < done:
+            continue
+        name = unquote(match[1])
+        if not _nested_name_is_secret(name):
             continue
         value = _NESTED_VALUE_RE.match(line, match.end())
-        if value is not None and is_parameter(match[1], value):
+        if (
+            value is not None
+            and _nested_name_is_secret(name, len(value[0]))
+            and is_parameter(match[1], value)
+        ):
             pieces += (line[done : match.end()], REDACTED)
             done = value.end()
     return "".join(pieces) + line[done:]
