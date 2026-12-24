@@ -1,0 +1,64 @@
+{
+  "system_id": "demo-support-agent",
+  "previous_cycle": "2026-Q1",
+  "current_cycle": "2026-Q2",
+  "previous_standard": "DEMO-STD/1.0/r1",
+  "current_standard": "DEMO-STD/1.0/r1",
+  "changes": [
+    {
+      "section": "agents",
+      "item": "planner",
+      "kind": "permission_removed",
+      "detail": "refund"
+    },
+    {
+      "section": "tools",
+      "item": "send_email",
+      "kind": "added",
+      "detail": ""
+    },
+    {
+      "section": "evaluations",
+      "item": "case-1",
+      "kind": "new_failure",
+      "detail": "pass -> fail"
+    },
+    {
+      "section": "remediations",
+      "item": "rem-1",
+      "kind": "added",
+      "detail": ""
+    },
+    {
+      "section": "controls",
+      "item": "D-001",
+      "kind": "coverage_changed",
+      "detail": "covered -> missing"
+    }
+  ],
+  "gaps": [
+    {
+      "section": "controls",
+      "item": "D-001",
+      "kind": "coverage_missing",
+      "detail": ""
+    },
+    {
+      "section": "third_party_reports",
+      "item": "pen-test",
+      "kind": "missing_report",
+      "detail": ""
+    }
+  ],
+  "uncertainties": [
+    {
+      "section": "declared",
+      "item": "subprocessors",
+      "kind": "current_declared_unknown",
+      "detail": ""
+    }
+  ],
+  "inventory_basis": "signer_declared",
+  "external_assurance": "none",
+  "equivalent": false
+}

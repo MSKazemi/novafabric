@@ -26,6 +26,9 @@ from novafabric.evidence.signing import LocalSigner, generate_keypair
 
 runner = CliRunner()
 
+#: The command's whole output, committed. Edit it only for an intended output change.
+SNAPSHOTS = Path(__file__).parents[1] / "fixtures" / "assessment-cycle" / "output"
+
 
 @pytest.fixture(scope="module")
 def world(tmp_path_factory: pytest.TempPathFactory) -> _World:
@@ -98,6 +101,25 @@ def test_json_is_the_comparison(files: _Files) -> None:
     assert {c["kind"] for c in document["changes"]} == {
         "added", "permission_removed", "new_failure"
     }
+
+
+@pytest.mark.parametrize(
+    ("extra", "snapshot"), [((), "diff.txt"), (("--json",), "diff.json")]
+)
+def test_the_output_matches_the_snapshot(
+    files: _Files, world: _World, extra: tuple[str, ...], snapshot: str
+) -> None:
+    files.sign(
+        world.q1(),
+        world.q2(
+            controls={"D-001": "missing"},
+            expected_third_party_reports=("pen-test",),
+            declared_unknown=("subprocessors",),
+        ),
+    )
+    result = files.run(*extra)
+    assert result.exit_code == 0, result.output
+    assert result.stdout == (SNAPSHOTS / snapshot).read_text(encoding="utf-8")
 
 
 def test_a_bundle_file_and_its_own_key_are_accepted(files: _Files, world: _World) -> None:
