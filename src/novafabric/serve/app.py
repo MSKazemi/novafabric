@@ -9987,6 +9987,7 @@ def create_app(
             graph_entry,
             not_erased,
         )
+        from novafabric.retention.external import ExternalStores  # noqa: PLC0415
         from novafabric.server import capsule_delete, capsule_index  # noqa: PLC0415
 
         # One safe path segment, the same rule as DELETE /v0/capsules and every
@@ -10055,6 +10056,7 @@ def create_app(
 
         graph = graph_entry(cap_dir)  # before the delete moves it
         kept: list[str] = []  # local stores that keep rows of the run
+        external = ExternalStores(actor=actor_fp)
         conn = capsule_index.open_index(_db_path)
         try:
             outcome = capsule_delete.execute_delete(
@@ -10063,7 +10065,8 @@ def create_app(
                 conn,
                 actor=actor_fp,
                 drop_rows=functools.partial(
-                    drop_derived_rows, run_id, cap_dir, _db_path, graph=graph, left=kept
+                    drop_derived_rows, run_id, cap_dir, _db_path, graph=graph, left=kept,
+                    external=external,
                 ),
             )
         except capsule_delete.DeleteFailedError as exc:
@@ -10084,7 +10087,7 @@ def create_app(
             ) from exc
         finally:
             conn.close()
-        left = not_erased(kept=kept)
+        left = not_erased(kept=kept, cleared=external.cleared(run_id))
         partly: dict[str, Any] = {"not_erased": left} if left else {}
         note = f"Capsule {run_id} deleted"
         if outcome.residue:  # name only: the path is the server's

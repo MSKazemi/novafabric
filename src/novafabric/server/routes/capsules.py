@@ -54,6 +54,7 @@ from novafabric.retention.derived import (
     not_erased,
     set_ingest_tracked,
 )
+from novafabric.retention.external import ExternalStores
 from novafabric.retention.holds import HoldLocations
 from novafabric.serve.refusal_text import delete_refusal, path_refusal, score_refusal
 from novafabric.serve.safe_errors import client_error_text, withheld_text
@@ -691,6 +692,12 @@ def _index_store(auth: AuthContext) -> tuple[Any, uuid.UUID | None]:
         return None, None
 
 
+def _external_stores(auth: AuthContext, tenant_id: uuid.UUID | None) -> ExternalStores:
+    """The other stores of a delete. A tenant's own metadata rows go with the index delete."""
+    has_tenant = tenant_id is not None or getattr(auth, "tenant_id", None) is not None
+    return ExternalStores(actor=auth.subject, caller_deletes_metadata=has_tenant)
+
+
 @router.delete(
     "/{run_id}",
     response_model=None,
@@ -781,6 +788,7 @@ def _delete_one(
     store, tenant_id = _index_store(auth)
     graph = graph_entry(capsule_dir / run_id)  # before the delete moves it
     kept: list[str] = []  # local stores that keep rows of the run
+    external = _external_stores(auth, tenant_id)
     conn = capsule_index.open_index(db_path)
     try:
         outcome = capsule_delete.execute_delete(
@@ -788,7 +796,7 @@ def _delete_one(
             store=store, tenant_id=tenant_id, actor=auth.subject,
             drop_rows=partial(
                 drop_derived_rows, run_id, capsule_dir / run_id, db_path, graph=graph,
-                left=kept,
+                left=kept, external=external,
             ),
         )
     except capsule_delete.DeleteFailedError as exc:
@@ -810,7 +818,11 @@ def _delete_one(
     # ADR-0208 D3 (experimental): negative usage-ledger rows so workspace
     # budgets reflect the reclaimed storage. Fail-safe, never fails the delete.
     _record_usage_capsule_deleted(request, run_id, auth.subject)
-    left = not_erased(metadata_rows_removed=outcome.metadata_rows_removed, kept=kept)
+    left = not_erased(
+        metadata_rows_removed=outcome.metadata_rows_removed,
+        kept=kept,
+        cleared=external.cleared(run_id),
+    )
     partly: dict[str, Any] = {"not_erased": left} if left else {}
     if outcome.residue:  # name only: the path is the server's
         partly["residue"] = Path(outcome.residue).name
@@ -912,6 +924,7 @@ def _bulk_delete(
     left: dict[str, None] = {}  # ordered union over the items actually deleted
 
     store, tenant_id = _index_store(auth)
+    external = _external_stores(auth, tenant_id)  # one for the batch
     refusals: list[dict[str, Any]] = []
     # The app's: storage lost before or during the batch refuses what is left.
     locations = get_hold_locations(request)
@@ -940,7 +953,7 @@ def _bulk_delete(
             raise graph_error
         drop_derived_rows(
             run_id, capsule_dir / run_id, db_path, graph=graph, in_graph=in_graph,
-            known=known, left=rows_left,
+            known=known, left=rows_left, external=external,
         )
 
     conn = capsule_index.open_index(db_path)
@@ -1027,7 +1040,9 @@ def _bulk_delete(
                 continue
             gone[run_id] = graph
             kept = not_erased(
-                metadata_rows_removed=outcome.metadata_rows_removed, kept=rows_left
+                metadata_rows_removed=outcome.metadata_rows_removed,
+                kept=rows_left,
+                cleared=external.cleared(run_id),
             )
             left.update(dict.fromkeys(kept))
             residue = {"residue": Path(outcome.residue).name} if outcome.residue else {}
