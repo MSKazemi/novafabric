@@ -7,12 +7,8 @@
  * validating needs no `Function`/`eval`.
  */
 
-import type { ErrorObject } from 'ajv/dist/2020.js';
-import {
-  validateCapsule as runCapsuleValidator,
-  validateDiff as diffReportValidator,
-} from 'virtual:capsule-validators';
-import { schemas } from './fixtures';
+import * as runCapsule from 'virtual:schema-validator/run-capsule';
+import * as diffReport from 'virtual:schema-validator/diff-report';
 
 export interface ValidationResult {
   ok: boolean;
@@ -22,12 +18,10 @@ export interface ValidationResult {
 }
 
 function run(
-  validate: typeof runCapsuleValidator,
-  schema: object,
-  fallbackVersion: string,
+  validate: typeof runCapsule.validate,
+  schemaVersion: string,
   data: unknown,
 ): ValidationResult {
-  const schemaVersion = (schema as { $id?: string }).$id ?? fallbackVersion;
   const t0 = performance.now();
   const ok = validate(data);
   const durationMs = performance.now() - t0;
@@ -38,7 +32,7 @@ function run(
     ok: false,
     schemaVersion,
     durationMs,
-    errors: (validate.errors ?? []).map((e: ErrorObject) => ({
+    errors: (validate.errors ?? []).map((e) => ({
       path: e.instancePath || '/',
       message: e.message ?? 'unknown error',
       keyword: e.keyword,
@@ -47,9 +41,9 @@ function run(
 }
 
 export function validateCapsule(data: unknown): ValidationResult {
-  return run(runCapsuleValidator, schemas.runCapsule, 'run-capsule.schema.json', data);
+  return run(runCapsule.validate, runCapsule.schemaId, data);
 }
 
 export function validateDiff(data: unknown): ValidationResult {
-  return run(diffReportValidator, schemas.diffReport, 'diff-report.schema.json', data);
+  return run(diffReport.validate, diffReport.schemaId, data);
 }
