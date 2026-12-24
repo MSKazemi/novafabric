@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file, replace_capsule_file
+from novafabric._json_depth import loads_bounded
 from novafabric.capture._control_sequences import (
     SEQUENCE_PATTERN,
     View,
@@ -1311,6 +1312,61 @@ def _mask_shell_flags(line: str, replace: Callable[[str], str]) -> str:
     return "".join(pieces) + line[done:]
 
 
+#: The tokens of a text that is known to be JSON. Possessive, so it cannot backtrack.
+_JSON_TOKEN_RE = re.compile(
+    r"\"(?:[^\"\\]|\\.)*+\"|[{}\[\]:,]|[^\s{}\[\]:,\"]++", re.DOTALL
+)
+
+
+def _mask_json_values(arg: str, replace: Callable[[str], str]) -> str:
+    """*arg* with the values of secret keys masked, if it is a JSON object or list.
+
+    A key is secret if a flag of that name is. Whatever is not masked stays as it was
+    typed, which writing the parsed document back would not give: a repeated key would
+    be lost. An argument too large or too deep to be checked is masked whole.
+    """
+    if not arg.startswith(("{", "[")):
+        return arg
+    if len(arg) > _SCAN_PIECE_CHARS:
+        return replace(arg)
+    try:
+        loads_bounded(arg)
+    except json.JSONDecodeError:
+        return arg
+    except (ValueError, RecursionError):  # a number of too many digits, or too deep
+        return replace(arg)
+    pieces: list[str] = []
+    done = level = 0
+    start = -1  # of a secret key's value, once its first token is seen
+    pending = False
+    previous = ""
+    for token in _JSON_TOKEN_RE.finditer(arg):
+        mark = token.group()
+        if pending:
+            pending, start = False, token.start()
+        elif start < 0:
+            pending = mark == ":" and _is_secret_flag("--" + json.loads(previous))
+            previous = mark
+            continue
+        level += (mark in ("{", "[")) - (mark in ("}", "]"))
+        if level == 0:
+            masked = _mask_json_value(arg[start : token.end()], replace)
+            pieces += (arg[done:start], masked)
+            done, start = token.end(), -1
+    return "".join(pieces) + arg[done:]
+
+
+def _mask_json_value(raw: str, replace: Callable[[str], str]) -> str:
+    """The JSON value *raw* of a secret key, masked whole; an empty one holds no secret."""
+    value = json.loads(raw)
+    if value is None or isinstance(value, bool) or value in ("", [], {}):
+        return raw
+    # As in _left_to_the_pack: masked already, or the pack masks it whole and names it.
+    if _WHOLE_MARKER_RE.fullmatch(redact_secrets_in_text(raw).strip('"')):
+        return raw
+    return json.dumps(replace(value if isinstance(value, str) else raw))
+
+
 def _mask_flag_values(
     argv: Sequence[str], strategy: str
 ) -> tuple[list[str], list[tuple[str, str]]]:
@@ -1333,6 +1389,8 @@ def _mask_flag_values(
             and not _left_to_the_pack(previous, arg)
         ):
             out.append(replace(arg))
+        elif (masked := _mask_json_values(arg, replace)) != arg:
+            out.append(masked)
         elif separator and inline and _is_secret_flag(name):
             keep = _left_to_the_pack(name, inline)
             out.append(arg if keep else f"{name}={replace(inline)}")
@@ -1347,6 +1405,7 @@ def _mask_flag_values(
 def mask_secret_flag_values(argv: Sequence[str]) -> list[str]:
     """*argv* with the value of every ``--password``/``--token``/``--api-key`` style
     flag masked, for a copy that is recorded -- never for the command that is run.
+    So is the value of a key of such a name in an argument that is a JSON object or list.
 
     A value the pack masks whole is left as it is, for the pack to mask and name.
     """
@@ -1362,7 +1421,7 @@ def mask_flag_values_in_text(text: str, argv: Sequence[str], values: Sequence[st
     :data:`_MIN_EVERYWHERE` characters is masked only where it follows a secret
     flag: replaced everywhere, ``1`` would garble the whole text.
     """
-    found = _mask_flag_values(argv, "mask")[1]
+    masked, found = _mask_flag_values(argv, "mask")
     found += [(v, _replacement(str(_FLAG_RULE["id"]), "mask", v)) for v in values if v]
     forms: dict[str, tuple[str, bool]] = {}
     for value, marker in found:
@@ -1370,6 +1429,13 @@ def mask_flag_values_in_text(text: str, argv: Sequence[str], values: Sequence[st
         for plain in (value, value.replace("$", "$$")):
             for form in (plain, shlex.quote(plain), json.dumps(plain)[1:-1]):
                 forms[form] = (marker, short)
+    # A JSON argument also as a whole: no flag is beside a short value in it.
+    for arg, kept in zip(argv, masked, strict=True):
+        if arg != kept and arg.startswith(("{", "[")):
+            for quote in (str, shlex.quote, lambda plain: json.dumps(plain)[1:-1]):
+                for double in ("$", "$$"):
+                    form = quote(arg.replace("$", double))
+                    forms[form] = (quote(kept.replace("$", double)), False)
     for form in sorted(forms, key=len, reverse=True):
         marker, short = forms[form]
         text = _mask_after_flag(text, form, marker) if short else text.replace(form, marker)
