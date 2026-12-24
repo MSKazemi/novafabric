@@ -999,6 +999,24 @@ def _list_evidence_bundles(
 
 
 
+def _kg_ingest_interval() -> float:
+    """``NOVA_KG_INGEST_INTERVAL`` in seconds; 60 when it is not a positive number.
+
+    A bad value used to end the ingest task unrecorded, or spin it with no sleep.
+    """
+    raw = os.environ.get("NOVA_KG_INGEST_INTERVAL", "60")
+    try:
+        seconds = float(raw)
+    except ValueError:
+        seconds = 0.0
+    if 0 < seconds < float("inf"):
+        return seconds
+    logger.warning(
+        "NOVA_KG_INGEST_INTERVAL=%r is not a positive number of seconds; using 60", raw
+    )
+    return 60.0
+
+
 async def _cost_auto_ingest_loop(capsule_dir: Path, interval_seconds: float = 120.0) -> None:
     """Background asyncio task: push new capsule cost events to ClickHouse.
 
@@ -8157,8 +8175,8 @@ def create_app(
         - Poll interval controlled by NOVA_KG_INGEST_INTERVAL env var (default 60s).
         - Uses asyncio.sleep so the event loop is never blocked.
         """
+        interval_seconds = _kg_ingest_interval()  # once: a bad value is logged once
         while True:
-            interval_seconds = float(os.environ.get("NOVA_KG_INGEST_INTERVAL", "60"))
             await asyncio.sleep(interval_seconds)
             if _kg.disabled_reason is not None or not _kg_db_path().exists():
                 # Disabled (already logged) or not yet initialised.

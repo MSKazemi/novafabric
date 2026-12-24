@@ -13845,7 +13845,8 @@ Supported event types (read from `model-calls.jsonl`, `tool-calls.jsonl`, or `ev
 | `EndpointRouted` | `ROUTES_TO` (Agent → InferenceEndpoint); the endpoint node id is the URL without `user:password@`, query string or fragment |
 
 `nova serve` automatically ingests new capsules at the interval set by
-`NOVA_KG_INGEST_INTERVAL` (default `60` seconds) without requiring manual
+`NOVA_KG_INGEST_INTERVAL` (default `60` seconds; a value that is not a positive
+number is logged and `60` is used) without requiring manual
 `nova kg ingest` calls.  Use `nova kg ingest --all` (or the dashboard
 **Re-ingest All** button) to trigger an immediate bulk ingest without waiting
 for the next auto-ingest tick.  Already-ingested directories are tracked in a
