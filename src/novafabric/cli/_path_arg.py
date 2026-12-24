@@ -13,6 +13,11 @@ from novafabric._paths import looks_like_url, registry_db_path
 
 _NOT_A_URL = "must be a local path, not a URL (not shown: it may hold a password)"
 
+_NOT_AN_ADDRESS = (
+    "looks like a database address, not a local path (not shown: it may hold a "
+    "password); start the name of a file with ./"
+)
+
 
 def non_empty_path(value: str | Path) -> Path:
     """Typer ``parser=`` for a path option whose empty value must not mean the cwd."""
@@ -37,8 +42,9 @@ def policy_db_to_write(value: str | Path) -> Path:
     path = non_empty_path(value)
     try:
         refuse_address_without_scheme(value)
-    except MerkleLocationError as exc:
-        raise typer.BadParameter(str(exc).replace("merkle_db", "the database", 1)) from None
+    except MerkleLocationError:
+        # Its text advises a postgresql:// URL, which this option refuses.
+        raise typer.BadParameter(_NOT_AN_ADDRESS) from None
     return path
 
 

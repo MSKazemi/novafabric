@@ -30,6 +30,10 @@ def test_policy_command_refuses_the_address(
     result = CliRunner().invoke(app, [command, "--db", _ADDRESS, *extra])
     assert result.exit_code == 2
     assert _SECRET not in result.output
+    assert "dbhost" not in result.output and "admin" not in result.output
+    # The option takes no URL, so the message must not advise one.
+    assert "://" not in result.output and "postgres" not in result.output
+    assert "./" in result.output and "local path" in " ".join(result.output.split())
     assert list(tmp_path.iterdir()) == []
 
 
