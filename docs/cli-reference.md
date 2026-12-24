@@ -562,6 +562,21 @@ recorded (add) (see nova replay --dry-run)`. It is a report and changes no exit 
 unless `--require-replayable` is passed. A capture delegated to the warm daemon
 (`novacap`) writes the same file but does not print the line.
 
+**Omitted tool payloads** (experimental). When calls of a `record.tool` function or a
+hooked framework tool were stored without their arguments and result because of the capture
+level (below `forensic`), `nova capture` also prints one line:
+
+```
+! 2 declared tool call(s) recorded without direct argument/result payloads; strict replay may need recapture. NOVA_CAPTURE_LEVEL=forensic stores more content; review privacy requirements first.
+```
+
+It is printed even when the `replay:` line says every call would be served, because a
+result can be recovered from a model request. It counts only those records (smolagents
+tool records and MCP calls are not counted), names no tool or value, is not written to the
+capsule and changes no exit code. It does not mean the capsule holds no content: other
+streams, such as model calls, have their own rules. `NOVA_CAPTURE_LEVEL=forensic` is a
+capture level, not a replay check.
+
 Exit code mirrors the wrapped command's exit code, with two exceptions that
 NovaFabric produces itself: `124` when the workload exceeded its wall-clock
 deadline, and `127` when the workload **never started** (the command does not
