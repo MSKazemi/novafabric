@@ -131,6 +131,8 @@ def test_verify_answers_an_unusable_unseal_record_with_a_fixed_message(
             "Run `nova verify` on this capsule for the details."
         ),
         "not_covered_by_seal": None,
+        "sealed_manifest_digest": None,
+        "sealed_manifest_digest_status": "not_sealed",
     }
 
 

@@ -3338,6 +3338,9 @@ def create_app(
           identity_trust, signer_subject, local_seal_identity — signer trust level (ADR-0301)
           not_covered_by_seal — files the seal says nothing about (they never fail valid);
             null when the per-file check did not run
+          sealed_manifest_digest, sealed_manifest_digest_status — the signed manifest this
+            answer is about, or why there is none, as in `nova verify --json`; both are
+            absent when the check did not run
         """
         import json as _json
 
@@ -3345,13 +3348,21 @@ def create_app(
         seal_dir = cdir / ".seal"
         if not os.path.lexists(seal_dir):
             from novafabric.capsule._unseal import UnsealError, unseal_state
+            from novafabric.trust.novaseal.manifest_digest import (
+                no_seal_digest_fields,
+                removed_seal_detail,
+            )
 
+            # The log scan is read-only and may be large: off the event loop.
+            removed = await asyncio.to_thread(removed_seal_detail, cdir)
+            digest = no_seal_digest_fields(removed=removed is not None)
             try:
                 state = unseal_state(cdir)
             except UnsealError as exc:
                 logger.warning("nova serve: capsule %r: %s", cdir.name, exc)
                 return {
                     "sealed": False,
+                    **digest,
                     "configured": None,
                     "message": (
                         "unseal-record.json cannot be used; this capsule is not verified. "
@@ -3360,24 +3371,21 @@ def create_app(
                     "not_covered_by_seal": None,
                 }
             if state is None:
-                from novafabric.trust.novaseal.removed_seal import (
-                    removed_seal_finding_here,
-                    removed_seal_not_checked,
-                )
+                from novafabric.trust.novaseal.removed_seal import removed_seal_not_checked
 
-                # The log scan is read-only and may be large: off the event loop.
-                finding = await asyncio.to_thread(removed_seal_finding_here, cdir)
-                if finding is not None:
+                if removed is not None:
                     return {
                         "sealed": False,
+                        **digest,
                         "tampered": True,
                         "configured": None,
-                        "message": finding,
+                        "message": removed,
                         "not_covered_by_seal": None,
                     }
                 not_checked = await asyncio.to_thread(removed_seal_not_checked, cdir)
                 return {
                     "sealed": False,
+                    **digest,
                     "configured": None,
                     "message": (
                         f"No .seal/ directory. Not checked: {not_checked}."
@@ -3389,6 +3397,7 @@ def create_app(
             if state.unexplained or state.event is None:
                 return {
                     "sealed": False,
+                    **digest,
                     "unsealed": True,
                     "inconsistent": True,
                     "configured": None,
@@ -3399,6 +3408,7 @@ def create_app(
                 }
             return {
                 "sealed": False,
+                **digest,
                 "unsealed": True,
                 "configured": None,
                 "unseal": state.event.model_dump(),
@@ -3435,6 +3445,7 @@ def create_app(
 
         from novafabric.trust.novaseal import _SEAL_LOG_ENTRY_MAX_BYTES
         from novafabric.trust.novaseal.capsule_verify import verify_capsule
+        from novafabric.trust.novaseal.manifest_digest import report_digest_fields
 
         log_file = seal_dir / "log-entry.json"
         capsule_id = ""
@@ -3485,6 +3496,9 @@ def create_app(
             "configured": configured,
             **extra,
             "capsule_id": capsule_id,
+            # Not capsule_id above, which is copied from log-entry.json: the payload
+            # whose signature was checked.
+            **report_digest_fields(report),
             "signature_ok": result.signature_ok,
             # ADR-0301: null when the capsule carries no RFC 3161 token.
             "timestamp_ok": result.timestamp_ok,
