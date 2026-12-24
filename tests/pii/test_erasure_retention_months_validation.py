@@ -7,21 +7,28 @@ a float was silently truncated and ``true`` read as one month.
 
 Pinned here: the value is an integer (not a bool, float or string) in
 ``0..MAX_RETENTION_MONTHS``, otherwise **422** and no key is touched. Absent or ``null``
-keeps the documented default of 6. ``0`` means "no retention window", the same contract
-as ``nova pii erase --retention-months 0``.
+means the server's own window, as in ``nova pii erase``: ``NOVA_AI_ACT_RETENTION_MONTHS``,
+else 6. A value of that variable that cannot be read erases nothing. ``0`` means "no
+retention window", the same contract as ``nova pii erase --retention-months 0``.
 """
 
 from __future__ import annotations
 
 import json
+import sqlite3
 from collections.abc import Iterator
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from novafabric.pii.dek import DEKStore
-from novafabric.pii.erasure_queue import MAX_RETENTION_MONTHS, parse_retention_months
+from novafabric.pii.erasure_queue import (
+    MAX_RETENTION_MONTHS,
+    RETENTION_MONTHS_ENV,
+    parse_retention_months,
+)
 
 SUBJECT = "user-77"
 RUN = "01M5JDD2Y0VKD0XK5YZ4CZNND9"
@@ -69,6 +76,14 @@ def _dek_exists(home: Path) -> bool:
         store.close()
 
 
+def _age_dek(home: Path, days: int) -> None:
+    created = datetime.now(timezone.utc) - timedelta(days=days)
+    conn = sqlite3.connect(home / "dek.db")
+    with conn:
+        conn.execute("UPDATE data_subject_deks SET created_at = ?", (created.isoformat(),))
+    conn.close()
+
+
 def _erase(client: Any, **extra: Any) -> Any:
     return client.post(
         "/api/compliance/pii/erase",
@@ -111,6 +126,54 @@ def test_an_in_range_value_is_honoured(home: Path, client: Any) -> None:
     assert r.status_code == 200, r.text
     assert r.json()["receipt"]["retention_months"] == 120
     assert _dek_exists(home)
+
+
+@pytest.mark.parametrize("extra", [{}, {"retention_months": None}])
+def test_without_a_value_the_window_of_the_server_applies(
+    home: Path, client: Any, monkeypatch: pytest.MonkeyPatch, extra: dict[str, Any]
+) -> None:
+    # 300 days: past the default 6 months, inside the 24 the operator set.
+    _age_dek(home, 300)
+    monkeypatch.setenv(RETENTION_MONTHS_ENV, "24")
+    r = _erase(client, **extra)
+    assert r.status_code == 200, r.text
+    assert r.json()["erased"] is False
+    assert r.json()["receipt"]["retention_months"] == 24
+    assert r.json()["retention_window"] == {"months": 24, "source": RETENTION_MONTHS_ENV}
+    assert _dek_exists(home)
+
+
+@pytest.mark.parametrize("raw", ["two years", "24.0", "-1", str(MAX_RETENTION_MONTHS + 1)])
+def test_an_unreadable_window_of_the_server_erases_nothing(
+    home: Path, client: Any, monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    _age_dek(home, 300)
+    monkeypatch.setenv(RETENTION_MONTHS_ENV, raw)
+    r = _erase(client)
+    assert r.status_code == 500, r.text
+    assert RETENTION_MONTHS_ENV in r.json()["detail"]
+    assert "nothing was erased" in r.json()["detail"]
+    assert _dek_exists(home)
+
+
+@pytest.mark.parametrize("raw", ["24", "two years"])
+def test_a_value_in_the_request_wins_over_the_window_of_the_server(
+    home: Path, client: Any, monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    _age_dek(home, 300)
+    monkeypatch.setenv(RETENTION_MONTHS_ENV, raw)
+    r = _erase(client, retention_months=6)
+    assert r.status_code == 200, r.text
+    assert r.json()["erased"] is True
+    assert r.json()["retention_window"] == {"months": 6, "source": "request"}
+    assert not _dek_exists(home)
+
+
+def test_the_answer_says_when_the_default_window_applied(home: Path, client: Any) -> None:
+    _age_dek(home, 300)
+    r = _erase(client)
+    assert r.json()["erased"] is True
+    assert r.json()["retention_window"] == {"months": 6, "source": "default"}
 
 
 @pytest.mark.parametrize(

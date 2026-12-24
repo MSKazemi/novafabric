@@ -11929,17 +11929,44 @@ def create_app(
         capsule_ids: list[str] = body.get("capsule_ids", []) or []
         from novafabric.pii.erasure_queue import (  # noqa: PLC0415
             DEFAULT_RETENTION_MONTHS,
+            MAX_RETENTION_MONTHS,
+            RETENTION_MONTHS_ENV,
             parse_retention_months,
+            retention_months_from_env,
+            retention_months_source,
         )
 
+        requested = body.get("retention_months")
         try:
             # Typed and bounded: a negative or coerced value used to put the
             # Art.17(3)(b) window in the past, so erasure was never deferred.
             retention_months = parse_retention_months(
-                body.get("retention_months"), default=DEFAULT_RETENTION_MONTHS
+                requested, default=DEFAULT_RETENTION_MONTHS
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if requested is None:
+            # The operator's window, as in `nova pii erase`. A value that cannot be
+            # read is refused here: a destroyed key does not come back.
+            try:
+                retention_months = retention_months_from_env()
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=500,
+                    detail=client_error_text(
+                        exc,
+                        where="POST /api/compliance/pii/erase",
+                        message=(
+                            f"{RETENTION_MONTHS_ENV} on the server is not a whole number "
+                            f"of months between 0 and {MAX_RETENTION_MONTHS}; nothing was "
+                            "erased."
+                        ),
+                    ),
+                ) from exc
+        window = {
+            "months": retention_months,
+            "source": "request" if requested is not None else retention_months_source(),
+        }
         try:
             from novafabric.pii.dek.store import (  # noqa: PLC0415
                 ErasureReceipt,
@@ -11984,6 +12011,7 @@ def create_app(
                         "erased": False,
                         "receipt": receipt.model_dump(mode="json"),
                         "note": receipt.reason,
+                        "retention_window": window,
                         "audit_recorded": audit_recorded,
                     },
                 )
@@ -12009,6 +12037,7 @@ def create_app(
                 "erased": erased,
                 "receipt": receipt.model_dump(mode="json"),
                 "note": note,
+                "retention_window": window,
                 "audit_recorded": audit_recorded,
             }
         except KeyError:
