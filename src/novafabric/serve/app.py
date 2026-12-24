@@ -8609,8 +8609,9 @@ def create_app(
         A batch is marked in *tracker* only after its worker closed the store
         cleanly. A failed batch raises with the earlier outcomes kept.
         """
-        for start in range(0, max(len(dirs), 1), _KG_INGEST_BATCH):
-            batch = {str(d): d for d in dirs[start:start + _KG_INGEST_BATCH]}
+        pending = dirs
+        while True:
+            batch = {str(d): d for d in pending[:_KG_INGEST_BATCH]}
             reply = await _kg_call("ingest", {"dirs": list(batch)})
             for item in reply["items"]:
                 cdir = batch[item["dir"]]
@@ -8631,7 +8632,10 @@ def create_app(
                 outcomes.append((cdir, item))
             if reply["stopped"]:
                 return False
-        return True
+            # A worker can answer for fewer capsules, to free its memory: a new one goes on.
+            pending = pending[len(reply["items"]) or len(batch):]
+            if not pending:
+                return True
 
     def _log_kg_outcomes(outcomes: list[tuple[Path, dict[str, Any]]]) -> None:
         for cdir, item in outcomes:

@@ -12380,6 +12380,7 @@ create`, for example) also exit `1`.
 | `NOVA_OCS_BACKEND` | — | Object-store backend for `nova backup create --profile manifest`, `nova restore` and `nova rebuild-metadata-db`: `s3`, `minio`, `ceph_rgw`, `azure_blob`, `gcs` (`local` is the in-memory test adapter). Same as their `--backend` flag. |
 | `NOVA_S3_BUCKET` | `nova-capsules` | S3 bucket for the `nova storage` commands and the `nova serve` storage views. Setting it, or `NOVA_S3_ENDPOINT_URL`, makes those paths use S3. |
 | `NOVA_S3_ENDPOINT_URL` | — | S3-compatible endpoint URL (e.g. `http://minio:9000` for MinIO). Defaults to AWS S3 when unset. |
+| `NOVAFABRIC_KG_WORKER_MAX_MB` | `4096` | **Works today, Linux only.** Most resident memory, in MiB, of a knowledge-graph worker of `nova serve` or of a purge; one that uses more is stopped ([the graph in `nova serve`](#the-graph-in-nova-serve-isolation-and-recovery)). At least `512`. A value that is not such a whole number is refused: `nova serve` does not start (exit 2), and a purge does not touch the graph and reports that it failed. |
 | `NOVAFABRIC_MAX_STREAM_RECORDS` | `1000000` | **Works today.** Most records `nova replay`, `nova diff` and `nova diagnose` read from one record file (`model-calls.jsonl`, `tool-calls.jsonl` and the like). A longer file is refused whole with an error that names it (`nova diff` exits 2, "cannot compare"); it is never read in part. These commands hold every record in memory, so raise it only on a machine that has the memory. It is not a byte limit: a few very large records are not refused. |
 | `NOVAFABRIC_SPAN_ID` | — | Root span id injected into the subprocess |
 | `NOVAFABRIC_SUGGEST` | `1` | Set to `0` to disable the asset registration suggestion prompt after `nova capture`. |
@@ -14951,8 +14952,8 @@ for writing: if one of them ends the worker, the graph is off for reads too (see
 below for how long).
 
 If a worker dies (except as described next for closing the store), stops responding for
-five minutes, cannot be started, or cannot open the store, the server pauses the
-graph, logs one `Knowledge graph paused` error and keeps serving. The KG routes
+five minutes, takes too much memory (below), cannot be started, or cannot open the
+store, the server pauses the graph, logs one `Knowledge graph paused` error and keeps serving. The KG routes
 answer `503` with `KG unavailable: <reason>`, which says when the next try is. The
 server tries again by itself: after 60 seconds, then after each further failure in a
 row twice as long; no restart is needed. A try that finishes cleanly ends the streak.
@@ -14969,6 +14970,19 @@ paused as above and the capsules are not marked as ingested. `nova doctor` repor
 often this happened to the default store or the one `NOVA_KG_PATH` names. The count is
 kept in `<store>.close-crashes.json` beside the store and starts again with a new store.
 A purge is never reported as done after such a crash.
+
+**A memory limit** stops a worker that uses more than 4096 MiB of resident memory (works
+today; on Linux only, because the server reads it from `/proc`). KuzuDB can take over
+1 GB in a few seconds while it closes a damaged store. Such a stop counts like a crash
+at the same point, with the same rules and the same advice: rebuild the store. The error
+says `the worker used more than 4096 MiB of memory`. The memory is checked ten times a
+second, so a worker can pass the limit for a moment.
+[`NOVAFABRIC_KG_WORKER_MAX_MB`](#environment-variables) changes the limit: set it lower on
+a machine with little memory, or higher if one capsule with thousands of new edges needs
+more. A healthy worker used about 170 MB to read a store of 73 or 301 MB, and about
+0.9 MB more for each edge it created (synthetic stores, one laptop). A long ingest
+therefore goes on in a new worker once it has passed a quarter of the limit. The limit
+does not cover the `nova kg` commands, which open the store themselves.
 
 One cause is known. Releases before 0.115.0 could open the store twice in one process,
 which damages it, and KuzuDB (0.11.3, its last release) can then crash in the checkpoint
