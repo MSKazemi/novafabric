@@ -122,7 +122,7 @@ Helm (`Recreate`) and the Ansible role already stop, migrate and start in this o
 | `nova serve` answers 503 with `Retry-After` while it indexes a shared store, and `nova server` answers 507 or 503 to an upload it cannot store. An unsupported SCIM filter is a 400. | clients retry a 503 |
 | `/readyz` has two new checks, `disk_space` and `storage_writable`. They read `degraded` with status 200. | alert on `nova_readyz_check_status` too |
 | An MCP call answered `input_required`, or with a task handle, is recorded as `error`, not `success`. | filter on `error.type` (`McpInputRequired`, `McpTaskCreated`) |
-| Exported texts changed: the AI-BOM follows CycloneDX 1.7 (`modelCard.considerations`, `externalReferences` for `--citations`), and Annex IV elements 10 to 15 have new titles. | read `element_id`, not `element_title` |
+| Exported texts changed: the AI-BOM follows CycloneDX 1.7 (`modelCard.considerations`, `externalReferences` for `--citations`), and the Annex IV export has new titles for its elements 10 to 15 (NovaFabric's own, beyond the nine points of the law). | read `element_id`, not `element_title` |
 | Go callers: numbers in `CloudEventsExtensions` decode as `json.Number`, and CloudEvents readers accept version 1.0 only. | your build and tests |
 
 Then run the general checks in [§8](#8-post-upgrade-verification).

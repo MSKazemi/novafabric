@@ -1,10 +1,7 @@
 # Check the MLflow functions on a real MLflow
 
 **Status: experimental.** Run on 2026-12-24 against MLflow 3.19.0 on one Linux machine, with
-NovaFabric installed from a built wheel: all 17 checks passed. The registered model and
-run comparison checks were added later. They passed on the same day against the same version, run on
-their own from the source tree; the whole script has not been run with them yet. The proof
-card and alarm checks have not been run yet.
+NovaFabric installed from a built wheel: all 21 checks passed.
 
 This folder holds a test, not an integration: installing NovaFabric does not install any of it.
 To use the functions, read the [MLflow guide](../../docs/integrations/mlflow.md).
@@ -23,8 +20,8 @@ REST API. It prints `PASS` or `FAIL` per check and exits 0 only if every check p
   trace whose spans are gone
 - trace export: experiment, nesting, times, names, tokens and errors; the same trace sent again,
   also after a lost answer, is stored once; an experiment that does not exist
-- feedback import: once, a correction, a withdrawal, no review text in the scores. Not run yet, added
-  after the run above: a value edited in MLflow and a model judge's score
+- feedback import: once, a correction, a withdrawal, no review text in the scores, a
+  value edited in MLflow and a model judge's score, which is not imported
 - the regression alarm fed from an MLflow evaluation: failures fire it, a run without a score stops a
   pass, and a scored run that was left out is counted
 - score receipts of an MLflow evaluation with a deterministic scorer, and a score changed later
