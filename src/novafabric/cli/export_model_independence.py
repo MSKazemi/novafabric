@@ -242,9 +242,10 @@ def _capsule_dir_or_absent(capsule_id: str) -> Path:
     cli-b-01), so an approval of since-changed or missing content reads as unverified.
     """
     from novafabric import _paths
+    from novafabric._safe_path import capsule_ref_path
     from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
 
     try:
         return resolve_capsule_ref(capsule_id)
     except CapsuleRefError:
-        return _paths.default_capsule_dir() / capsule_id
+        return capsule_ref_path(capsule_id, _paths.default_capsule_dir())

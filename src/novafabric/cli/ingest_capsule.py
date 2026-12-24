@@ -15,6 +15,7 @@ import typer
 from rich.console import Console
 
 from novafabric._paths import default_capsule_dir, registry_db_path
+from novafabric._safe_path import is_safe_path_segment
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_local_path
 
@@ -26,7 +27,9 @@ app = typer.Typer(add_completion=False, invoke_without_command=True)
 def ingest_capsule_cmd(
     run_id: Annotated[
         Optional[str],
-        typer.Argument(help="Run ID to ingest (required unless --all or --watch)"),
+        typer.Argument(
+            help="Run ID to ingest, or the path to a capsule (required unless --all or --watch)"
+        ),
     ] = None,
     all_capsules: Annotated[
         bool,
@@ -173,18 +176,19 @@ def ingest_capsule_cmd(
     from novafabric.registry.runs_cache import RunIdConflictError  # noqa: PLC0415
 
     try:
-        found, is_new = watcher.ingest_one(run_id)
+        # The watcher joins a relative value to the store, where "./<id>" is the capsule <id>.
+        target = run_id if is_safe_path_segment(run_id) else str(Path(run_id).absolute())
+        found, is_new = watcher.ingest_one(target)
     except RunIdConflictError as exc:
         console.print(f"[red]refused:[/red] {escape(str(exc))}", soft_wrap=True)
         raise typer.Exit(code=1) from None
     if not found:
-        console.print(
-            f"[red]not found:[/red] no capsule for run_id={run_id!r} in {resolved_dir}"
-        )
+        where = f"for run_id={run_id!r} in {resolved_dir}" if target == run_id else f"at {target}"
+        console.print(f"[red]not found:[/red] no capsule {escape(where)}")
         raise typer.Exit(code=1)
 
     label = r"\[new]" if is_new else r"\[updated]"
     console.print(
         f"indexed  run_id=[bold]{run_id}[/bold]  "
-        f"capsule={resolved_dir / run_id}  {label}"
+        f"capsule={resolved_dir / target}  {label}"
     )
