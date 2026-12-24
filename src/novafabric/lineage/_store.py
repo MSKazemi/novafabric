@@ -330,6 +330,30 @@ class LineageStore:
             if folder is not None:
                 _forget_folder_nodes(self._conn, stale, folder, capsule_run_id)
 
+    def deleted_assets(self, refs: Collection[str]) -> list[str]:
+        """Those of the asset node *refs* that were registered here and are not any more.
+
+        Known from the registry's append-only status history, so an asset deleted before
+        that history existed is not recognised.
+        """
+        tables = {
+            row[0] for row in self._conn.execute("SELECT name FROM sqlite_master").fetchall()
+        }
+        if not {"assets", "asset_status_history"} <= tables:
+            return []
+        deleted = []
+        for ref in dict.fromkeys(refs):
+            name, _, version = ref.removeprefix("local:").rpartition("@")
+            if not ref.startswith("local:") or not name:
+                continue
+            if self._conn.execute(
+                "SELECT 1 FROM asset_status_history WHERE asset_name = ? AND version = ? "
+                "AND NOT EXISTS (SELECT 1 FROM assets WHERE name = ? AND version = ?)",
+                (name, version, name, version),
+            ).fetchone():
+                deleted.append(ref)
+        return deleted
+
     def _resolve_node_id(
         self,
         node_dict: dict[str, Any],

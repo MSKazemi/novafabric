@@ -228,6 +228,10 @@ def blast_radius_cmd(
 
     Traces forward through the lineage graph. Useful for impact analysis:
     which runs will be affected if this asset is retracted or rolled back?
+    An asset that was removed from the registry is named in a note on stderr.
+
+    Scope: lineage graph.
+
     \b
     Examples:
       # Blast radius of an asset version
@@ -252,6 +256,10 @@ def blast_radius_cmd(
         typer.echo(json.dumps(results, indent=2))
     else:
         _render_nodes_text(results, f"Blast radius of {ref}")
+    for gone in store.deleted_assets(
+        [ref, *(str(n["ref"]) for n in results if n["kind"] == "asset")]
+    ):
+        typer.echo(f"Note: {printable(gone)} was deleted from the registry.", err=True)
     if store.cut_by_depth(ref, kind, depth, filter_types, downstream=True):
         _warn_cut_by_depth(depth)
     if with_facets:

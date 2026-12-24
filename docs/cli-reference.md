@@ -3908,6 +3908,10 @@ nova lineage blast-radius my-model@v1.0 --edge-type consumed   # runs that consu
 nova lineage blast-radius my-model --edge-type contains,replayed_from
 ```
 
+When the asset you ask about, or an asset in the result, was removed with `nova unregister`, a note on
+stderr names it; the output on stdout does not change (works today). This is read from the registry's
+status history, so an asset deleted before that history existed is not recognised.
+
 ### nova lineage replay-chain
 
 ```
@@ -10610,6 +10614,10 @@ Options:
 - `--force` — override the status guard; permits deletion of `staging`/`production` assets.
 - `--yes, -y` — skip interactive confirmation (for CI/scripts).
 - `--db <path>` — override registry DB path (`NOVAFABRIC_DB_PATH` env var also accepted).
+
+If registered assets declare the version as a dependency (`name@version`), a warning on stderr names
+them, before the confirmation. The deletion is not blocked and the exit code does not change (works
+today).
 
 | Status at deletion | Default | With `--force` |
 |---|---|---|
