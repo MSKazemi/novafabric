@@ -8,7 +8,8 @@
 # wall-clock limit, and never deletes the spool: events it did not forward stay in
 # it, and epilog.log says so. If the hub is unreachable the drain fails and the spool
 # is kept whole. If the forwarder binary is not installed the drain is skipped and
-# logged.
+# logged. One forwarder drains a spool at a time: when the nodes of a job share one
+# (NOVAFABRIC_SPOOL_BASE on shared storage), the other nodes' drains stop at once.
 #
 # The stream-info request is the other half. The nats CLI has no flush command (it once
 # called `nats stream flush`, which natscli rejects with "expected command but got
@@ -23,7 +24,9 @@
 #                                    take, connect included (default: 50). Stopping
 #                                    the leaf takes up to 5 s more. The name is
 #                                    historical: nothing is flushed.
-#   NOVAFABRIC_SPOOL_BASE            Base directory for per-job spools (default: /tmp/novafabric)
+#   NOVAFABRIC_SPOOL_BASE            Base directory for per-job spools (default: /tmp/novafabric).
+#                                    Keep it local to the node: the path below it holds no
+#                                    node name.
 #   NOVAFABRIC_HPC_STORAGE           Set to "lustre" to use Lustre-based spool path
 #   LUSTRE_SPOOL_PATH                Lustre mount point (required if NOVAFABRIC_HPC_STORAGE=lustre)
 #   NOVAFABRIC_CLUSTER_ID            Cluster identifier string (default: local)
@@ -151,6 +154,7 @@ else
     case "${rc}" in
         0) log "spool ${SPOOL_DIR} drained" ;;
         3) log "spool ${SPOOL_DIR} not empty after the drain limits; kept for a later drain (or it holds *.unreadable or *.jsonl.tmp files)" ;;
+        4) log "another forwarder is draining spool ${SPOOL_DIR}; not drained here, kept" ;;
         124|143|137) log "spool drain gave up after ${DRAIN_TIMEOUT} s; spool ${SPOOL_DIR} kept" ;;
         *) log "spool drain failed: exit ${rc}; spool ${SPOOL_DIR} kept" ;;
     esac

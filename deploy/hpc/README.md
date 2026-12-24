@@ -317,6 +317,13 @@ forwarder exits `0`. A job killed while it wrote an event can leave a `*.jsonl.t
 drain sends only once the file is 5 minutes old; until then the forwarder exits `3`. An `.unreadable` file
 holds events that were **not** sent (see §2e): do not clear it with the directory.
 
+One forwarder drains a spool directory at a time. Keep `NOVAFABRIC_SPOOL_BASE` on a disk local to
+the node: the path below it is only the job id, so on shared storage all nodes of a job use one
+directory. Their epilogs then run one drain; the others find the spool locked, log "another
+forwarder is draining spool" and leave it. The Lustre path has the node name in it and does not
+share. The lock is a `flock`: on NFS or Lustre it holds between nodes only if the mount supports
+that ([which mounts do](../../docs/collector-reference.md#novafabric-spool-forwarder)).
+
 ### 2e. What is guaranteed
 
 - The forwarder deletes an event from its spool only after the `NOVA_EVIDENCE` stream in the
@@ -394,7 +401,7 @@ it. A backup taken on nats-server 2.15.3 does not restore on 2.14 or older.
 
 | Variable | Default | Description |
 |---|---|---|
-| `NOVAFABRIC_SPOOL_BASE` | `/tmp/novafabric` | Base directory for per-job spools (local disk). |
+| `NOVAFABRIC_SPOOL_BASE` | `/tmp/novafabric` | Base directory for per-job spools. Keep it on a local disk: on shared storage the nodes of a job share one spool (§2d). |
 | `NOVAFABRIC_HPC_STORAGE` | _(unset)_ | Set to `lustre` to use a Lustre-based spool path instead of local disk. |
 | `LUSTRE_SPOOL_PATH` | _(unset)_ | Lustre mount point for spool; required when `NOVAFABRIC_HPC_STORAGE=lustre`. |
 | `NOVAFABRIC_EPILOG_FLUSH_TIMEOUT` | `50` | Wall-clock seconds the epilog's stream-info request may take, connect included (capped with `timeout` when the node has it). Stopping the leaf takes up to 5 s more; keep the sum below Slurm's `EpilogTimeout` (or `PrologEpilogTimeout`). The name is historical: nothing is flushed. |

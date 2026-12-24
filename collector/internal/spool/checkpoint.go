@@ -75,10 +75,23 @@ func LoadCheckpoint(dir string) (*Checkpoint, error) {
 	return cp, nil
 }
 
-// Advance atomically updates the checkpoint to (seq, offset).
+// ErrCheckpointMoved is returned by Advance when the checkpoint on disk is already past the
+// new position: another forwarder drains the same directory. Restart to read from there.
+var ErrCheckpointMoved = errors.New(
+	"spool: the checkpoint on disk is ahead; another forwarder drains this spool")
+
+// Advance atomically updates the checkpoint to (seq, offset). It never moves it back: a
+// writer numbers new events above the checkpoint, so one moved back gives them numbers a
+// faster forwarder has already passed, and they are never sent. The check and the rename are
+// two steps, so where forwarders cannot lock the spool this narrows the race, no more.
 // It writes to a .tmp file then renames into place — the only atomic
 // primitive used in the spool.
 func (cp *Checkpoint) Advance(seq uint64, offset int64) error {
+	if disk, err := LoadCheckpoint(cp.dir); err == nil && disk.HasAcked() &&
+		disk.LastAckSeq() != neverAckedSentinel &&
+		(disk.LastAckSeq() > seq || disk.LastAckSeq() == seq && disk.LastAckOffset() > offset) {
+		return fmt.Errorf("%w (at segment %d, not %d)", ErrCheckpointMoved, disk.LastAckSeq(), seq)
+	}
 	cp.data.LastAckSeq = seq
 	cp.data.LastAckOffset = offset
 	cp.data.Initialized = true
