@@ -405,7 +405,7 @@ def test_the_pattern_itself_does_not_reach_over_the_bound() -> None:
         assert pattern.search(NAME + filler * BOUND + AWS_VALUE) is not None
         assert pattern.search(NAME + filler * (BOUND + 1) + AWS_VALUE) is None
     assert pattern.search(NAME + "=" * (BOUND + 1) + AWS_VALUE) is None
-    # The bound is on the whole gap: this one is the refusal's (_AWS_LONG_GAP).
+    # The bound is on the whole gap: this one is the refusal's (_aws_long_gap).
     assert pattern.search(NAME + " " * BOUND + "=" + AWS_VALUE) is None
     assert pattern.search(NAME + "\\n" * BOUND + AWS_VALUE) is not None  # two characters each
     assert pattern.search(NAME + "\\n" * (BOUND + 1) + AWS_VALUE) is None
