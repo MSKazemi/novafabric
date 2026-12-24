@@ -8,6 +8,7 @@
  */
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import EvidenceTab from '@/components/dashboard/tabs/EvidenceTab';
 import EvidenceDetailPanel from '@/components/evidence/EvidenceDetail';
 import { api, type EvidenceDetail, type VerifyResult } from '@/lib/api';
 
@@ -96,5 +97,32 @@ describe('EvidenceDetail verify', () => {
     await verifyWith({ ...OK, valid: false, errors: ['README.md: digest mismatch'] });
     expect(await screen.findByText(/Verification FAILED/)).toBeTruthy();
     expect(screen.getByText('README.md: digest mismatch')).toBeTruthy();
+  });
+
+  it('announces the verdict and takes the focus the Verify button had', async () => {
+    vi.spyOn(api, 'getEvidenceDetail').mockResolvedValue(DETAIL);
+    vi.spyOn(api, 'verifyEvidence').mockResolvedValue(OK);
+    render(<EvidenceDetailPanel bundleId="b1" onBack={() => {}} />);
+    const button = await screen.findByRole('button', { name: /verify bundle/i });
+    const status = screen.getByRole('status');
+    button.focus();
+    fireEvent.click(button);
+    await waitFor(() => expect(status.textContent).toMatch(/operator-trusted key/));
+    expect(document.activeElement).toBe(status);
+  });
+
+  it('moves the focus into the bundle and back to its row', async () => {
+    vi.spyOn(api, 'listEvidence').mockResolvedValue({
+      bundles: [{ bundle_id: 'b1', run_id: 'r1', timestamp: '', size_bytes: 10, verified: true }], count: 1,
+    } as Awaited<ReturnType<typeof api.listEvidence>>);
+    vi.spyOn(api, 'getEvidenceDetail').mockResolvedValue(DETAIL);
+    render(<EvidenceTab />);
+    const row = await screen.findByRole('button', { name: 'Show details for run r1' });
+    row.focus();
+    fireEvent.click(row);
+    const back = await screen.findByRole('button', { name: /Bundles/ });
+    await waitFor(() => expect(document.activeElement).toBe(back));
+    fireEvent.click(back);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Show details for run r1' })));
   });
 });

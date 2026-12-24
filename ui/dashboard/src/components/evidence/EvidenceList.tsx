@@ -249,6 +249,10 @@ export default function EvidenceList({ bundles, total = null, selectedId, onSele
                             ok={result.timestamp_ok}
                           />
                           <CheckBadge label="log" ok={result.log_integrity_ok} />
+                          {/* In words, not in a tooltip: a selection must never read as the whole. */}
+                          {result.valid && result.scope_note && (
+                            <span className="basis-full text-[10px] text-[var(--color-status-pending)] break-words">{result.scope_note}.</span>
+                          )}
                         </div>
                       ) : (
                         <button

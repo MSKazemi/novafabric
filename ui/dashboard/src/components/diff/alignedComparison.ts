@@ -14,6 +14,8 @@
  * could not compare (`content_not_comparable`) is `not_compared`, not `unchanged`.
  */
 
+import { pageOf } from '../../lib/diffPage';
+
 export type StreamKey = 'model_calls' | 'tool_calls';
 export type Verdict = 'changed' | 'added' | 'removed' | 'unchanged' | 'not_compared';
 
@@ -61,9 +63,27 @@ export interface FirstDivergenceDetail {
 }
 
 export type FirstDivergence =
-  | { kind: 'found'; detail: FirstDivergenceDetail; rowKey: string | null }
+  | {
+      kind: 'found';
+      detail: FirstDivergenceDetail;
+      rowKey: string | null;
+      /** Set when no loaded pair matches and more pairs of its stream are not loaded. */
+      notLoaded?: true;
+    }
   | { kind: 'none' }
   | { kind: 'not_derivable'; why: string };
+
+/** One stream of a comparison of which only the first pairs are loaded; counts are the server's. */
+export interface StreamPart {
+  loaded: number;
+  total: number;
+  changed: number;
+  added: number;
+  removed: number;
+  /** How many of the changed, added and removed pairs are not loaded. */
+  differencesNotLoaded: number;
+}
+export type ComparisonPart = Record<StreamKey, StreamPart>;
 
 export interface AlignedComparison {
   /** The ids the comparison was requested with (what `nova diff` takes). */
@@ -89,6 +109,10 @@ export interface AlignedComparison {
    * output changes — the sum `nova diff` prints as `changed= added= removed=`.
    */
   differenceCount: number;
+  /** Set when `rows` holds only the first pairs of a stream; null when it holds all. */
+  part: ComparisonPart | null;
+  /** Calls whose content was not compared, in the whole comparison, loaded or not. */
+  notComparedCount: number;
 }
 
 type Obj = Record<string, unknown>;
@@ -159,6 +183,44 @@ function buildRows(stream: StreamKey, raw: unknown): AlignedRow[] {
       isFirstDivergence: false,
     };
   });
+}
+
+/** What part of the pairs an answer holds, or null when it holds them all. */
+function partOf(raw: unknown, sections: Obj, rows: Record<StreamKey, AlignedRow[]>): ComparisonPart | null {
+  const totals = pageOf(raw)?.totals;
+  if (!totals) return null;
+  const of = (stream: StreamKey): StreamPart => {
+    const counts = asObj(sections[stream]);
+    const loaded = rows[stream].length;
+    const count = (verdict: 'changed' | 'added' | 'removed') =>
+      asInt(counts[verdict]) ?? rows[stream].filter(r => r.verdict === verdict).length;
+    const [changed, added, removed] = [count('changed'), count('added'), count('removed')];
+    return {
+      loaded, total: Math.max(loaded, asInt(totals[stream]) ?? loaded), changed, added, removed,
+      differencesNotLoaded: Math.max(0, changed + added + removed - rows[stream].filter(isDifference).length),
+    };
+  };
+  const part = { model_calls: of('model_calls'), tool_calls: of('tool_calls') };
+  return isPart(part.model_calls) || isPart(part.tool_calls) ? part : null;
+}
+
+/** True when pairs of the stream are not loaded. */
+export function isPart(stream: StreamPart): boolean {
+  return stream.loaded < stream.total;
+}
+
+/** "First 2,000 of 10,000 model calls and first 2,000 of 8,000 tool calls": the streams loaded in part. */
+export function describePart(part: ComparisonPart): string {
+  const text = ([['model_calls', 'model calls'], ['tool_calls', 'tool calls']] as const)
+    .filter(([stream]) => isPart(part[stream]))
+    .map(([stream, name]) => `first ${part[stream].loaded.toLocaleString('en-US')} of ${part[stream].total.toLocaleString('en-US')} ${name}`)
+    .join(' and ');
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** Changed, added and removed calls that are on pages not loaded. */
+export function differencesNotLoaded(c: AlignedComparison): number {
+  return c.part ? c.part.model_calls.differencesNotLoaded + c.part.tool_calls.differencesNotLoaded : 0;
 }
 
 function parseDivergence(raw: unknown): FirstDivergenceDetail | null {
@@ -233,8 +295,15 @@ export function buildAlignedComparison(raw: unknown, requested?: { runA?: string
   const outputChanges = asList(report.output_changes ?? asObj(sections.outputs).changes).length;
   const allRows = [...rows.model_calls, ...rows.tool_calls];
   const differingRows = allRows.filter(isDifference).length;
-  const uncompared = allRows.some(r => r.notCompared !== null);
-  const anyRowDiffers = differingRows > 0;
+  // Pairs that are not loaded count too: the server's counts say what is among them.
+  const part = partOf(wrapper, sections, rows);
+  const callDifferences = differingRows
+    + (part ? part.model_calls.differencesNotLoaded + part.tool_calls.differencesNotLoaded : 0);
+  const notComparedLoaded = allRows.filter(r => r.notCompared !== null).length;
+  const notComparedCount = part
+    ? Math.max(notComparedLoaded, asInt(wrapper.content_not_comparable) ?? 0) : notComparedLoaded;
+  const uncompared = notComparedCount > 0;
+  const anyRowDiffers = callDifferences > 0;
   // The server's verdict wins; without one, any listed difference counts. Never
   // "no changes" because a flag was missing.
   const serverVerdict = typeof wrapper.has_changes === 'boolean' ? wrapper.has_changes
@@ -266,7 +335,10 @@ export function buildAlignedComparison(raw: unknown, requested?: { runA?: string
     } else {
       const row = matchRow(rows[detail.stream], detail);
       if (row) row.isFirstDivergence = true;
-      firstDivergence = { kind: 'found', detail, rowKey: row?.key ?? null };
+      // Without a record id no page could show which pair it is.
+      const notLoaded = !row && part !== null && isPart(part[detail.stream])
+        && (detail.recordIdA !== null || detail.recordIdB !== null);
+      firstDivergence = { kind: 'found', detail, rowKey: row?.key ?? null, ...(notLoaded ? { notLoaded: true as const } : {}) };
     }
   }
 
@@ -281,7 +353,9 @@ export function buildAlignedComparison(raw: unknown, requested?: { runA?: string
     outputChanges,
     approximateStreams,
     serverIncomplete,
-    differenceCount: differingRows + environmentChanges + outputChanges,
+    differenceCount: callDifferences + environmentChanges + outputChanges,
+    part,
+    notComparedCount,
   };
 }
 
@@ -294,10 +368,10 @@ export type ComparisonVerdictKind = 'differs' | 'no_differences' | 'incomplete';
  */
 export function isIncomplete(c: AlignedComparison): boolean {
   return c.serverIncomplete || c.skippedLines > 0
-    || (!c.hasChanges && (c.approximateStreams.length > 0 || notComparedRows(c).length > 0));
+    || (!c.hasChanges && (c.approximateStreams.length > 0 || c.notComparedCount > 0));
 }
 
-/** The pairs whose content the engine could not compare, in display order. */
+/** The loaded pairs whose content the engine could not compare, in display order. */
 export function notComparedRows(c: AlignedComparison): AlignedRow[] {
   return [...c.rows.model_calls, ...c.rows.tool_calls].filter(r => r.notCompared !== null);
 }
@@ -311,17 +385,22 @@ export function mayHaveDivergedEarlier(c: AlignedComparison): boolean {
   if (c.firstDivergence.kind !== 'found') return false;
   const { detail, rowKey } = c.firstDivergence;
   const at = c.rows[detail.stream].find(r => r.key === rowKey)?.position;
-  return notComparedRows(c).some(r => r.verdict === 'not_compared'
+  // Where one that is not loaded stands is not known.
+  const loaded = notComparedRows(c);
+  return c.notComparedCount > loaded.length || loaded.some(r => r.verdict === 'not_compared'
     && (r.stream !== detail.stream || at === undefined || r.position < at));
 }
 
 export const EARLIER_DIVERGENCE_NOTE = 'This is the first difference the server could establish: an earlier call may differ in content it could not compare.';
 
-/** What a view says when some pairs' content was not compared; null when all was. */
-export function notComparedNotice(reasons: string[]): string | null {
-  const n = reasons.length;
+/**
+ * What a view says when some pairs' content was not compared; null when all was.
+ * `count` is the server's, when not every pair is loaded.
+ */
+export function notComparedNotice(reasons: string[], count = reasons.length): string | null {
+  const n = Math.max(count, reasons.length);
   if (n === 0) return null;
-  const why = [...new Set(reasons)].join('; ');
+  const why = [...new Set(reasons), ...(n > reasons.length ? ['some of them are not loaded'] : [])].join('; ');
   return `The content of ${n} call pair${n !== 1 ? 's' : ''} could not be compared (${why}), so ${n !== 1 ? 'those calls are' : 'that call is'} not known to be the same.`;
 }
 
@@ -339,7 +418,7 @@ export function comparisonVerdict(c: AlignedComparison): { kind: ComparisonVerdi
   const counted = n > 0 ? `${n} difference${n !== 1 ? 's' : ''}` : 'differs';
   const qualifiers = [
     ...(c.approximateStreams.length > 0 ? ['approximate'] : []),
-    ...(notComparedRows(c).length > 0 ? ['content not compared'] : []),
+    ...(c.notComparedCount > 0 ? ['content not compared'] : []),
   ];
   const differences = [counted, ...qualifiers].join(' · ');
   if (isIncomplete(c)) {

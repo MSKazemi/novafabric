@@ -24,6 +24,7 @@ import type {
 import type { FilterRunsResponse } from './apiTypes.gen';
 import type { SigstoreTrust } from '../components/dashboard/tabs/seal/sigstoreTrust';
 import { isCookieSession, queryString, withBearer } from './bearer';
+import { DIFF_PAGE_ITEMS } from './diffPage';
 import { forgetInputs, forgetWork } from './signOutMemory';
 
 /** The stored connection. The topology viewer reads the same keys (packages/nova-dashboard/src/auth/serveToken.ts). */
@@ -288,6 +289,9 @@ export interface FullCapsule {
   findings?: Array<{ code: string; message: string }>;
   /** #273: true when the capture stopped before its final manifest (as on RunSummary). */
   capture_incomplete?: boolean;
+  /** Sent for a read with `limit`/`offset` (ADR-0339): how many records each list has in
+   *  all. Absent from a whole read, and from a server that does not page: all is here. */
+  page?: { offset: number; limit: number | null; totals: Record<string, number> };
 }
 
 export interface AssetSummary {
@@ -1994,7 +1998,9 @@ export const api = {
     return request<RunSearchPage>('/api/runs/search', params);
   },
 
-  getRun: (run_id: string) => request<FullCapsule>(`/api/runs/${encodeURIComponent(run_id)}`),
+  /** A run and its records, or one page of each record list. */
+  getRun: (run_id: string, page?: { limit: number; offset?: number }) =>
+    request<FullCapsule>(`/api/runs/${encodeURIComponent(run_id)}`, { ...page }),
   /** The run record with a one-line record page: the manifest is whole, however long the run. */
   getRunManifest: (run_id: string) =>
     request<FullCapsule & { findings?: Array<{ code: string; message: string }> }>(
@@ -2127,8 +2133,9 @@ export const api = {
   replayChain: (run_id: string) =>
     request<{ run_id: string; chain: LineageRecord[] }>(`/api/lineage/replay-chain/${encodeURIComponent(run_id)}`),
   edges: (limit = 100) => request<LineageEdgesPage>('/api/lineage/edges', { limit: String(limit) }),
-  diff: (run_a: string, run_b: string) =>
-    request<unknown>('/api/diff', { run_a, run_b }),
+  /** One page of the comparison's pairs; its counts and verdict are of the whole comparison. */
+  diff: (run_a: string, run_b: string, offset = 0) =>
+    request<unknown>('/api/diff', { run_a, run_b, limit: DIFF_PAGE_ITEMS, offset: offset || undefined }),
 
   // ---------- Layer B mutations (per ADR-0027 §1) ----------
   registerAsset: (spec_yaml: string, confirmed = true) =>

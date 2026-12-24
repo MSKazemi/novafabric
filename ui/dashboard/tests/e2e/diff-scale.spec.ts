@@ -7,6 +7,9 @@
  * one "Next difference" step, one keystroke in the run picker on a 100,000-run
  * store) are printed and attached, never asserted.
  *
+ * Those answers hold every pair, as an older server sends them: the page asks for
+ * a part, and must also carry the whole. One scenario below answers in pages.
+ *
  * `NOVA_DIFF_SCALE_CALLS=100000` measures another size and
  * `NOVA_DIFF_SCALE_CHANGED_EVERY=1` another share of changed pairs (every pair:
  * the case that bounds by the row window, not by the folded unchanged runs).
@@ -173,6 +176,72 @@ test(`with every one of ${CALLS.toLocaleString('en-US')} pairs changed, the keyb
   await page.keyboard.press('Home');
   await expect(models.locator('tr[data-verdict]').first()).toBeFocused();
   expect(await mountedElements(page), 'mounted elements').toBeLessThanOrEqual(MAX_ELEMENTS);
+});
+
+test('a server that answers in pages is asked for the next one only on request', async ({ page }) => {
+  const total = 5_000;
+  const asked: string[] = [];
+  await routeDiffTab(page);
+  const slice = <T,>(list: T[], url: URL) => {
+    const offset = Number(url.searchParams.get('offset') ?? 0);
+    return list.slice(offset, offset + Number(url.searchParams.get('limit')));
+  };
+  const pageOf = (url: URL, totals: Record<string, number>) => ({
+    offset: Number(url.searchParams.get('offset') ?? 0), limit: Number(url.searchParams.get('limit')), totals,
+  });
+  // One changed model call, on the last page.
+  const pairs = Array.from({ length: total }, (_, i) => ({
+    changed: i === total - 1, response_changed: i === total - 1, model_call_id_a: `MC-${i}`, model_call_id_b: `MC-${i}`,
+  }));
+  await page.route((url) => url.pathname === '/api/diff', (route) => {
+    const url = new URL(route.request().url());
+    asked.push(url.searchParams.get('offset') ?? '0');
+    const shown = slice(pairs, url);
+    return route.fulfill({ json: {
+      ...diffBody(CHANGED_EVERY),
+      report: {
+        run_a_id: 'run-000000', run_b_id: 'run-000001', env_changes: [], output_changes: [], model_call_pairs: shown, tool_call_pairs: [],
+        first_divergence: {
+          index: total - 1, index_a: total - 1, index_b: total - 1, stream: 'model_calls', event_type: 'model_call', reason: 'changed',
+          aspects: ['response'], record_id_a: `MC-${total - 1}`, record_id_b: `MC-${total - 1}`, timeline: 'per_stream',
+        },
+      },
+      summary: { changed: 1, added: 0, removed: 0 },
+      sections: {
+        model_calls: { aligned: total, changed: 1, added: 0, removed: 0, pairs: shown },
+        tool_calls: { aligned: 0, changed: 0, added: 0, removed: 0, pairs: [] },
+      },
+      has_changes: true, complete: true, content_not_comparable: 0,
+      page: pageOf(url, { model_calls: total, tool_calls: 0 }),
+    } });
+  });
+  await page.route(/\/api\/runs\/run-00000[01]\b/, (route) => {
+    const url = new URL(route.request().url());
+    const id = url.pathname.split('/').pop()!;
+    const calls = Array.from({ length: total }, (_, i) => ({ model_call_id: `MC-${i}`, 'gen_ai.request.model': 'model-x' }));
+    return route.fulfill({ json: {
+      run_id: id, manifest: {}, trace: [], tool_calls: [], lineage: [], assets: [], inputs: [], outputs: [],
+      model_calls: slice(calls, url), page: pageOf(url, { trace: 0, model_calls: total, tool_calls: 0, lineage: 0, assets: 0 }),
+    } });
+  });
+  await gotoDashboard(page, 'run_a=run-000000&run_b=run-000001');
+
+  const part = page.getByTestId('comparison-part');
+  await expect(part).toContainText('First 2,000 of 5,000 model calls shown.');
+  await expect(part).toContainText('1 difference is in calls that are not loaded');
+  await expect(page.getByRole('button', { name: 'Next difference' })).toBeDisabled();
+  expect(asked).toEqual(['0']);
+
+  await part.getByRole('button', { name: 'Load more' }).click();
+  await expect(part).toContainText('First 4,000 of 5,000 model calls shown.');
+  await part.getByRole('button', { name: 'Load more' }).click();
+  await expect(part).toHaveCount(0);
+  expect(asked).toEqual(['0', '2000', '4000']);
+
+  await page.getByRole('button', { name: 'Next difference' }).click();
+  await expect(page.locator('tr[data-current-difference]')).toContainText(`MC-${total - 1}`);
+  await expect(page.locator('tr[data-current-difference]')).toBeFocused();
+  await expect(page.getByTestId('pair-detail')).toContainText('model-x');
 });
 
 test(`the run picker on a ${STORE_RUNS.toLocaleString('en-US')}-run store holds one page of runs`, async ({ page }, testInfo) => {

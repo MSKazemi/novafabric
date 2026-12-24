@@ -55,6 +55,12 @@ describe('a Langfuse prompt an imported call carries', () => {
     expect(screen.getByText(text)).toBeTruthy();
   });
 
+  it('says that a name was withheld, not that there is none', () => {
+    expect(statedPrompt({
+      'otlp.content_withheld': { 'langfuse.prompt.name': { chars: 900 } }, ...call({ 'langfuse.prompt.version': 2 }),
+    })).toBe('Langfuse prompt (name withheld when the trace was ingested), version 2 (stated by the source, not checked)');
+  });
+
   it('does not invent a version or a name', () => {
     expect(statedPrompt(call({ 'langfuse.observation.prompt.name': 'a', 'langfuse.prompt.version': 2 })))
       .toBe('Langfuse prompt a, version not stated (stated by the source, not checked)');

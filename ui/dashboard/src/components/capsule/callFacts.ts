@@ -40,15 +40,17 @@ export function cutLabel(name: string, shown: number, total: number, parts = 1):
 /**
  * The Langfuse prompt an imported call carries, as the sender stated it, or null.
  * NovaFabric did not look it up, so the text says so. The name and version are
- * read as a pair: one spelling's version is not joined to the other's name.
+ * read as a pair: one spelling's version is not joined to the other's name. A name
+ * that ingest withheld is said to be withheld.
  */
 export function statedPrompt(record: Obj): string | null {
-  const stated = record['otlp.unmapped'];
-  if (typeof stated !== 'object' || stated === null) return null;
+  const mapOf = (v: unknown): Obj => (typeof v === 'object' && v !== null ? (v as Obj) : {});
+  const stated = mapOf(record['otlp.unmapped']);
+  const withheld = mapOf(record['otlp.content_withheld']);
   for (const prefix of ['langfuse.observation.prompt', 'langfuse.prompt']) {
-    const name = (stated as Obj)[`${prefix}.name`];
+    const name = `${prefix}.name` in withheld ? '(name withheld when the trace was ingested)' : stated[`${prefix}.name`];
     if (typeof name !== 'string' || name === '') continue;
-    const version = (stated as Obj)[`${prefix}.version`];
+    const version = stated[`${prefix}.version`];
     const known = Number.isInteger(version) || (typeof version === 'string' && version !== '');
     return `Langfuse prompt ${name}, ${known ? `version ${version}` : 'version not stated'} (stated by the source, not checked)`;
   }
