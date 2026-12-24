@@ -43,8 +43,30 @@ if KIND == "requests":
     session.mount("http://", HTTPAdapter(max_retries=RETRY))
     r = session.post(A + PATH, json=BODY)
     seen = {"status": r.status_code, "body": r.json(), "url": r.url, "history": len(r.history)}
-elif KIND == "upload":  # a redirect to B, then a POST of its own to B
-    requests.post(A + "/v1/away", json=BODY)
+elif KIND.startswith("upload"):  # a redirect to B, then a POST of its own to B
+    AWAY = A + "/v1/away"
+    if KIND == "upload-httpx":
+        import httpx
+        httpx.post(AWAY, json=BODY, follow_redirects=True)
+    elif KIND == "upload-httpx-async":
+        import asyncio, httpx
+
+        async def post():
+            async with httpx.AsyncClient(follow_redirects=True) as client:
+                await client.post(AWAY, json=BODY)
+
+        asyncio.run(post())
+    elif KIND == "upload-aiohttp":
+        import aiohttp, asyncio
+
+        async def post():
+            async with aiohttp.ClientSession() as session:
+                async with session.post(AWAY, json=BODY) as response:
+                    await response.read()
+
+        asyncio.run(post())
+    else:
+        requests.post(AWAY, json=BODY)
     r = requests.post(os.environ["SRV_B"] + PATH, data=b"x")
     seen = {"status": r.status_code}
 else:
@@ -272,11 +294,18 @@ def test_urllib3_without_a_recorded_response_sends_nothing_unless_permissive(
     assert summary["replay_contract"]["model_calls_live"] == len(run.hits) == 2
 
 
-def test_a_redirect_target_is_still_a_recorded_host_and_adds_no_request(run: _Run) -> None:
+@pytest.mark.parametrize(
+    "kind", ["upload", "upload-httpx", "upload-httpx-async"],
+)
+def test_a_redirect_target_is_still_a_recorded_host_and_adds_no_request(
+    run: _Run, monkeypatch: pytest.MonkeyPatch, kind: str,
+) -> None:
     """B has a network event and no model-call record: replay serves the one call,
     and still refuses a POST to B that no record answers."""
     b = run.servers[1]
-    capsule, _, records = run.capture("upload:/upload")
+    if kind != "upload":  # these clients' responses are recorded only with the opt-in
+        monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "forensic")
+    capsule, _, records = run.capture(kind + ":/upload")
     assert len(records) == 1
     events = (capsule / "network_events.jsonl").read_text().splitlines()
     assert [json.loads(line)["url"] for line in events] == [
@@ -290,3 +319,17 @@ def test_a_redirect_target_is_still_a_recorded_host_and_adds_no_request(run: _Ru
     summary, replayed = run.replay(capsule, "permissive")
     assert run.hits == ["/upload"] and replayed == {"status": 200}
     assert summary["replay_contract"]["model_calls_live"] == 1
+
+
+def test_an_aiohttp_redirect_target_is_a_recorded_host(run: _Run) -> None:
+    """aiohttp keeps no redirected response, so strict replay refuses to start; a
+    permissive one counts the POST to B as live beside the recorded call."""
+    capsule, _, records = run.capture("upload-aiohttp:/upload")
+    assert len(records) == 1
+
+    summary, _ = run.replay(capsule, "strict")
+    assert run.hits == [] and summary["status"] == "aborted", summary
+
+    summary, replayed = run.replay(capsule, "permissive")
+    assert replayed == {"status": 200}
+    assert summary["replay_contract"]["model_calls_live"] == 2

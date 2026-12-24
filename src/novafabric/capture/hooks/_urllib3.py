@@ -16,7 +16,8 @@ retry or a redirect on the same pool is ``urlopen`` calling itself back, and tha
 nested call passes through (:func:`_own_reentry`). The record holds the final
 status; a redirect it sends to another scheme, host or port also gets a network
 event of its own (:mod:`._hops`). ``PoolManager`` follows redirects above
-``urlopen``, so there each hop is a call of its own, with its own status.
+``urlopen``, so there each hop to a model host is a call of its own, with its own
+status, and a hop to another host gets a network event (:class:`_Chain`).
 
 This is RFC-0001 Option C, sub-track C-3.2.
 
@@ -39,6 +40,7 @@ import time
 import weakref
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.parse import urlparse
@@ -106,6 +108,61 @@ class _Recording(NamedTuple):
 _recording: ContextVar[_Recording | None] = ContextVar(
     "novafabric_urllib3_recording", default=None
 )
+
+
+@dataclass
+class _Chain:
+    """One ``PoolManager`` request and the redirects it follows, a ``urlopen`` each."""
+
+    manager: Any
+    #: The first URL of the chain that was recorded as a call; ``None`` before one.
+    asked_url: str | None = None
+    #: The manager is about to send: the next ``urlopen`` is its own hop, not a
+    #: request the workload makes meanwhile.
+    sending: bool = True
+
+
+_chain: ContextVar[_Chain | None] = ContextVar("novafabric_urllib3_chain", default=None)
+
+
+def _enter_chain(manager: Any, kwargs: dict[str, Any]) -> _Chain:
+    """The chain this ``PoolManager.urlopen`` belongs to: it calls itself back,
+    with the redirect in ``retries.history``, to follow one."""
+    chain = _chain.get()
+    retries = kwargs.get("retries")
+    if chain is not None and chain.manager is manager and getattr(retries, "history", None):
+        chain.sending = True
+        return chain
+    return _Chain(manager)
+
+
+def _take_chain_hop() -> _Chain | None:
+    chain = _chain.get()
+    if chain is None or not chain.sending:
+        return None
+    chain.sending = False
+    return chain
+
+
+def _send_listed_hop(
+    asked_url: str, pool_self: Any, method: str, url_path: str,
+    args: tuple[Any, ...], kwargs: dict[str, Any], original: Any,
+) -> Any:
+    """Send a ``PoolManager`` redirect hop to a host that is not recorded as a call,
+    and give it a network event when it left *asked_url*'s origin."""
+    trail = HopTrail(asked_url)
+    with fail_open(_LIBRARY, NETWORK_EVENTS_STREAM):
+        trail.open(str(method), _build_url(pool_self, url_path))
+    recording = _recording.set(_Recording(pool_self, trail))
+    response: Any = None
+    try:
+        response = original(method, url_path, *args, **kwargs)
+        return response
+    finally:
+        _recording.reset(recording)
+        trail.close(599 if response is None else getattr(response, "status", None),
+                    safe_response_size(response))
+        record_hop_events(_LIBRARY, trail)
 
 
 def _own_reentry(
@@ -206,6 +263,7 @@ class Urllib3Hook:
         self._parent_span_id = parent_span_id
         self._registry = registry if registry is not None else load_url_registry()
         self._original_urlopen: Any = None
+        self._original_manager_urlopen: Any = None
         #: Set by :meth:`uninstall` (see ``CaptureBinding``).
         self._torn_down = False
 
@@ -232,8 +290,27 @@ class Urllib3Hook:
                 )
 
             connectionpool.HTTPConnectionPool.urlopen = patched_urlopen  # type: ignore[method-assign, assignment]
+            self._patch_manager()
         except (ImportError, AttributeError):
             pass
+
+    def _patch_manager(self) -> None:
+        from urllib3 import poolmanager
+
+        original = poolmanager.PoolManager.urlopen
+        self._original_manager_urlopen = original
+
+        @functools.wraps(original)
+        def patched_manager_urlopen(
+            manager_self: Any, method: str, url: str, *args: Any, **kwargs: Any
+        ) -> Any:
+            token = _chain.set(_enter_chain(manager_self, kwargs))
+            try:
+                return original(manager_self, method, url, *args, **kwargs)
+            finally:
+                _chain.reset(token)
+
+        poolmanager.PoolManager.urlopen = patched_manager_urlopen  # type: ignore[method-assign, assignment]
 
     def is_live(self) -> bool:
         """False once :meth:`uninstall` has run (see ``CaptureBinding``)."""
@@ -246,6 +323,10 @@ class Urllib3Hook:
         try:
             from urllib3 import connectionpool
             connectionpool.HTTPConnectionPool.urlopen = self._original_urlopen  # type: ignore[method-assign]
+            if self._original_manager_urlopen is not None:
+                from urllib3 import poolmanager
+                poolmanager.PoolManager.urlopen = self._original_manager_urlopen  # type: ignore[method-assign]
+                self._original_manager_urlopen = None
         except (ImportError, AttributeError):
             pass
         finally:
@@ -284,12 +365,18 @@ class Urllib3Hook:
                 return original(method, url_path, *args, **kwargs)
             raise RuntimeError("original urlopen function required")
 
+        chain = _take_chain_hop()
         full_url = self._target_url(pool_self, url_path)
         if full_url is None:
             if original is not None:
+                if chain is not None and chain.asked_url is not None:
+                    return _send_listed_hop(chain.asked_url, pool_self, method,
+                                            url_path, args, kwargs, original)
                 return original(method, url_path, *args, **kwargs)
             raise RuntimeError("original urlopen function required")
 
+        if chain is not None and chain.asked_url is None:
+            chain.asked_url = full_url
         call_done = begin_call(MODEL_CALLS)
         started = _now()
         t0 = time.monotonic()

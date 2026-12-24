@@ -1827,7 +1827,8 @@ into an `httpx.MockTransport` or a `TestClient`) is refused too; `--permissive` 
   `HTTPConnection.request` without a pool, `pycurl`, `grpcio` and other native transports;
 - programs that are not Python, and child processes started without the replay's environment or
   with `python -S` / `-I`;
-- an `aiohttp` redirect (it is followed below the patched method);
+- an `aiohttp` redirect (it is followed below the patched method, so replay does not judge the
+  hop; capture does list a redirect to another scheme, host or port as a network event);
 - a URL that `aiohttp` client middleware rewrites (it runs below the patched method);
 - `urllib3`, `requests` or another hooked library re-imported or reloaded after replay
   installed its hooks;

@@ -35,6 +35,9 @@ import functools
 import json
 import sys
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
@@ -56,6 +59,7 @@ from novafabric.capture.hooks._fail_open import (
     fail_open,
     note_capture_failure,
 )
+from novafabric.capture.hooks._hops import HopTrail, record_hop_events
 from novafabric.capture.hooks._layering import take_claimed_request
 from novafabric.capture.hooks._lifecycle import MODEL_CALLS, abandonment_safe, begin_call
 from novafabric.capture.hooks._ollama import RESPONSE_NOT_RECORDED_EXT
@@ -89,6 +93,32 @@ if TYPE_CHECKING:
 _LIBRARY = "aiohttp"
 NETWORK_EVENTS_STREAM = "network_events.jsonl"
 _NOT_RECORDED = "aiohttp responses are not recorded"
+
+
+#: The redirect hops of the request being recorded in this context.
+_hop_trail: ContextVar[HopTrail | None] = ContextVar(
+    "novafabric_aiohttp_hop_trail", default=None
+)
+
+
+@contextmanager
+def _following(trail: HopTrail | None) -> Iterator[None]:
+    """``None`` around a request that is not recorded, so that one made during a
+    recorded request (by a middleware, say) adds nothing to its trail."""
+    token = _hop_trail.set(trail)
+    try:
+        yield
+    finally:
+        _hop_trail.reset(token)
+
+
+def _new_trail(url: str) -> HopTrail:
+    """The trail of a request for *url*, spelled as aiohttp will send it."""
+    with fail_open(_LIBRARY, NETWORK_EVENTS_STREAM):
+        from yarl import URL
+
+        return HopTrail(str(URL(url)))
+    return HopTrail(url)
 
 
 def _bodies_opted_in(writer: Any) -> bool:
@@ -154,6 +184,8 @@ class AiohttpHook:
         self._parent_span_id = parent_span_id
         self._registry = registry if registry is not None else load_url_registry()
         self._original_request: Any = None
+        #: (class, attribute, original) of the redirect patches.
+        self._patched: list[tuple[Any, str, Any]] = []
         #: Set by :meth:`uninstall` (see ``CaptureBinding``).
         self._torn_down = False
 
@@ -179,11 +211,49 @@ class AiohttpHook:
                 )
 
             aiohttp.ClientSession._request = patched_request  # type: ignore[method-assign, assignment]
+            self._patch_redirects(aiohttp)
         except (ImportError, AttributeError):
             pass
 
+    def _patch_redirects(self, aiohttp: Any) -> None:
+        """aiohttp follows redirects inside ``_request``: each request it sends asks
+        the connector for a connection, then starts a response."""
+        connect = aiohttp.BaseConnector.connect
+        start = aiohttp.ClientResponse.start
+
+        @functools.wraps(connect)
+        async def noting_connect(
+            connector_self: Any, req: Any, *args: Any, **kwargs: Any
+        ) -> Any:
+            trail = _hop_trail.get()
+            if trail is not None:
+                with fail_open(_LIBRARY, NETWORK_EVENTS_STREAM):
+                    trail.open(str(req.method), str(req.url))
+            return await connect(connector_self, req, *args, **kwargs)
+
+        @functools.wraps(start)
+        async def noting_start(response_self: Any, *args: Any, **kwargs: Any) -> Any:
+            response = await start(response_self, *args, **kwargs)
+            trail = _hop_trail.get()
+            # A proxy tunnel's ``CONNECT`` answers before the request is sent.
+            if trail is not None and getattr(response_self, "method", "") != "CONNECT":
+                trail.close(
+                    getattr(response, "status", None), safe_response_size(response)
+                )
+            return response
+
+        for cls, attr, original, replacement in (
+            (aiohttp.BaseConnector, "connect", connect, noting_connect),
+            (aiohttp.ClientResponse, "start", start, noting_start),
+        ):
+            self._patched.append((cls, attr, original))
+            setattr(cls, attr, replacement)
+
     def uninstall(self) -> None:
         self._torn_down = True
+        while self._patched:
+            cls, attr, original = self._patched.pop()
+            setattr(cls, attr, original)
         if self._original_request is None:
             return
         try:
@@ -254,7 +324,8 @@ class AiohttpHook:
         )
         if url is None:
             if original is not None:
-                return await original(method, str_or_url, **kwargs)
+                with _following(None):
+                    return await original(method, str_or_url, **kwargs)
             raise RuntimeError("original _request function required")
 
         call_done = begin_call(MODEL_CALLS)
@@ -264,9 +335,11 @@ class AiohttpHook:
         response: Any = None
         error_status: int | None = None
         refusal: Any = None
+        trail = _new_trail(url)
         try:
             if original is not None:
-                response = await original(method, str_or_url, **kwargs)
+                with _following(trail):
+                    response = await original(method, str_or_url, **kwargs)
         except BaseException as exc:
             # BaseException: a cancelled task (CancelledError) or Ctrl-C never got a
             # response either; recording it as a success is review capture-runners-05.
@@ -278,6 +351,9 @@ class AiohttpHook:
         finally:
             self._record(session, request, kwargs, response, refusal, started, t0,
                          error_status)
+            # Closes a hop that never answered; a hop that did is closed already.
+            trail.close(error_status or getattr(response, "status", None))
+            record_hop_events(_LIBRARY, trail)
             call_done()
         return response
 

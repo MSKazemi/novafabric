@@ -3,7 +3,8 @@
 Wraps ``Client.send`` (sync) and ``AsyncClient.send`` (async) and records
 every request whose URL is matched by the active URL registry (see
 :mod:`._url_registry`): one ``model-calls.jsonl`` record per HTTP attempt and
-one ``network_events.jsonl`` event.
+one ``network_events.jsonl`` event. A redirect the client follows to another scheme,
+host or port adds a network event per such hop (:mod:`._hops`).
 
 Two client libraries share this code:
 
@@ -48,6 +49,7 @@ import time
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import urlparse
@@ -60,6 +62,7 @@ from novafabric.capture.hooks._fail_open import (
     fail_open,
     note_capture_failure,
 )
+from novafabric.capture.hooks._hops import HopTrail, record_hop_events
 from novafabric.capture.hooks._layering import claim_request
 from novafabric.capture.hooks._lifecycle import MODEL_CALLS, abandonment_safe, begin_call
 from novafabric.capture.hooks._ollama import (
@@ -103,25 +106,81 @@ if TYPE_CHECKING:
 
 NETWORK_EVENTS_STREAM = "network_events.jsonl"
 
-#: True while an httpx-family send is being recorded in this context. A nested
+@dataclass
+class _Send:
+    """The httpx-family send being recorded in this context."""
+
+    request: Any
+    #: Its redirect hops; ``None`` inside a nested send, whose hops are not its own.
+    trail: HopTrail | None
+    #: Redirect requests the client has built for it and not yet sent.
+    redirects: list[Any] = field(default_factory=list)
+
+
+#: Set while an httpx-family send is being recorded in this context. A nested
 #: send -- ``httpx2.Client`` subclassing or delegating to a patched
 #: ``httpx.Client``, or both hooks patching one inherited ``send`` -- passes
 #: through unrecorded, so one HTTP attempt is never recorded twice.
-_recording_send: ContextVar[bool] = ContextVar("novafabric_httpx_recording_send", default=False)
+_recording_send: ContextVar[_Send | None] = ContextVar(
+    "novafabric_httpx_recording_send", default=None
+)
 
 
 @contextmanager
-def _owning_send(request: Any) -> Iterator[None]:
+def _owning_send(request: Any, trail: HopTrail) -> Iterator[None]:
     """Own one send: a nested httpx-family send passes through unrecorded, and so
     does the one ``aiohttp`` request the transport makes for it (``httpx_aiohttp``,
     behind ``openai.DefaultAioHttpClient``). Other requests made during the send
     (event hooks, auth flows) are still recorded by their own hooks."""
-    token = _recording_send.set(True)
+    token = _recording_send.set(_Send(request, trail))
     try:
         with claim_request(str(request.url)):
             yield
     finally:
         _recording_send.reset(token)
+
+
+@contextmanager
+def _passing_through(request: Any) -> Iterator[None]:
+    """Around a send that is not recorded: one made during a recorded send (by an
+    event hook, say) must not put its redirects on that send's trail. The same
+    request passed on by a second patched ``send`` keeps it."""
+    current = _recording_send.get()
+    if current is None or current.request is request:
+        yield
+        return
+    token = _recording_send.set(_Send(current.request, None))
+    try:
+        yield
+    finally:
+        _recording_send.reset(token)
+
+
+def _note_redirect(request: Any) -> None:
+    send = _recording_send.get()
+    if send is not None and send.trail is not None:
+        send.redirects.append(request)
+
+
+def _open_hop(library: str, request: Any) -> HopTrail | None:
+    """The trail, with a hop opened, when *request* is a redirect being followed."""
+    send = _recording_send.get()
+    if send is None or send.trail is None:
+        return None
+    for index, redirect in enumerate(send.redirects):
+        if redirect is request:
+            del send.redirects[index]
+            with fail_open(library, NETWORK_EVENTS_STREAM):
+                send.trail.open(str(request.method), str(request.url))
+            return send.trail
+    return None
+
+
+def _close_hop(trail: HopTrail, response: Any) -> None:
+    if response is None:
+        trail.close(599)
+    else:
+        trail.close(getattr(response, "status_code", None), safe_response_size(response))
 
 
 def _now() -> str:
@@ -186,12 +245,62 @@ class HttpxHook:
                 request, original=original_bound, **kwargs
             )
 
-        for cls, original, patched in (
-            (sync_cls, original_sync, patched_send),
-            (async_cls, original_async, patched_async_send),
-        ):
-            self._patched.append((cls, "send", original, "send" in vars(cls)))
-            cls.send = patched
+        self._patch(sync_cls, "send", patched_send)
+        self._patch(async_cls, "send", patched_async_send)
+        self._patch_redirects(sync_cls, async_cls)
+
+    def _patch(self, cls: Any, attr: str, replacement: Any) -> None:
+        self._patched.append((cls, attr, getattr(cls, attr), attr in vars(cls)))
+        setattr(cls, attr, replacement)
+
+    def _patch_redirects(self, sync_cls: Any, async_cls: Any) -> None:
+        """See each redirect the client follows inside ``send``. These are private
+        methods: without them the call is recorded and its redirects are not."""
+        build_sync = getattr(sync_cls, "_build_redirect_request", None)
+        build_async = getattr(async_cls, "_build_redirect_request", None)
+        single_sync = getattr(sync_cls, "_send_single_request", None)
+        single_async = getattr(async_cls, "_send_single_request", None)
+        if None in (build_sync, build_async, single_sync, single_async):
+            return
+        library = self.library
+
+        def noting(original: Any) -> Any:
+            @functools.wraps(original)
+            def build(client_self: Any, request: Any, response: Any) -> Any:
+                redirect = original(client_self, request, response)
+                _note_redirect(redirect)
+                return redirect
+
+            return build
+
+        @functools.wraps(single_sync)  # type: ignore[arg-type]
+        def send_single(client_self: Any, request: Any) -> Any:
+            trail = _open_hop(library, request)
+            if trail is None:
+                return single_sync(client_self, request)  # type: ignore[misc]
+            response: Any = None
+            try:
+                response = single_sync(client_self, request)  # type: ignore[misc]
+                return response
+            finally:
+                _close_hop(trail, response)
+
+        @functools.wraps(single_async)  # type: ignore[arg-type]
+        async def send_single_async(client_self: Any, request: Any) -> Any:
+            trail = _open_hop(library, request)
+            if trail is None:
+                return await single_async(client_self, request)  # type: ignore[misc]
+            response: Any = None
+            try:
+                response = await single_async(client_self, request)  # type: ignore[misc]
+                return response
+            finally:
+                _close_hop(trail, response)
+
+        self._patch(sync_cls, "_build_redirect_request", noting(build_sync))
+        self._patch(async_cls, "_build_redirect_request", noting(build_async))
+        self._patch(sync_cls, "_send_single_request", send_single)
+        self._patch(async_cls, "_send_single_request", send_single_async)
 
     def is_live(self) -> bool:
         """False once :meth:`uninstall` has run (see ``CaptureBinding``)."""
@@ -205,7 +314,7 @@ class HttpxHook:
                 if owned:
                     setattr(cls, attr, original)
                 else:
-                    # The class inherited ``send``: drop our override rather than
+                    # The class inherited it: drop our override rather than
                     # pin a copy of whatever the base class held at install time.
                     delattr(cls, attr)
             except (AttributeError, TypeError):
@@ -554,7 +663,7 @@ class HttpxHook:
 
     def _should_record(self, request: Any) -> bool:
         """False for a nested send or an unregistered URL. Never raises."""
-        if _recording_send.get():
+        if _recording_send.get() is not None:
             return False
         try:
             return self._registry.is_known(str(request.url))
@@ -566,7 +675,8 @@ class HttpxHook:
         if original is None:
             raise RuntimeError("original send function required")
         if not self._should_record(request):
-            return original(request, **kwargs)
+            with _passing_through(request):
+                return original(request, **kwargs)
 
         call_done = begin_call(MODEL_CALLS)
         started = _now()
@@ -574,8 +684,9 @@ class HttpxHook:
         response: Any = None
         error_status: int | None = None
         raised: BaseException | None = None
+        trail = HopTrail(str(request.url))
         try:
-            with _owning_send(request):
+            with _owning_send(request, trail):
                 response = original(request, **kwargs)
         except BaseException as exc:
             # BaseException: a cancelled task (CancelledError) or Ctrl-C never got a
@@ -586,6 +697,7 @@ class HttpxHook:
         finally:
             self._record(request, response, started,
                          int((time.monotonic() - t0) * 1000), error_status, raised, t0)
+            record_hop_events(self.library, trail)
             call_done()
         return response
 
@@ -596,7 +708,8 @@ class HttpxHook:
         if original is None:
             raise RuntimeError("original send function required")
         if not self._should_record(request):
-            return await original(request, **kwargs)
+            with _passing_through(request):
+                return await original(request, **kwargs)
 
         call_done = begin_call(MODEL_CALLS)
         started = _now()
@@ -604,8 +717,9 @@ class HttpxHook:
         response: Any = None
         error_status: int | None = None
         raised: BaseException | None = None
+        trail = HopTrail(str(request.url))
         try:
-            with _owning_send(request):
+            with _owning_send(request, trail):
                 response = await original(request, **kwargs)
         except BaseException as exc:
             # BaseException: a cancelled task (CancelledError) or Ctrl-C never got a
@@ -616,6 +730,7 @@ class HttpxHook:
         finally:
             self._record(request, response, started,
                          int((time.monotonic() - t0) * 1000), error_status, raised, t0)
+            record_hop_events(self.library, trail)
             call_done()
         return response
 
