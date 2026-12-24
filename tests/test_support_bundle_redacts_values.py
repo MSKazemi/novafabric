@@ -107,6 +107,44 @@ def test_a_name_no_rule_goes_by_is_left_as_written(line: str) -> None:
     assert redact_line(line) == line
 
 
+@pytest.mark.parametrize(("name", "shown"), [
+    ("user%5Bpassword%5D", "user[password]"),
+    ("user[password]", "user[password]"),
+    ("user%5bpass%77ord%5d", "user[password]"),
+    ("n=1&a[b][api_key]", "n=1&a[b][api_key]"),
+    ("a%5Bsig%5D", "a[sig]"),
+    ("token%5B%5D", "token[]"),
+    ("password[0]", "password[0]"),
+])
+def test_a_nested_secret_parameter_is_redacted(name: str, shown: str) -> None:
+    line = f"GET /x?{name}={_PW}&page=2 200"
+    expected = f"GET /x?{shown}={REDACTED}&page=2 200"
+    assert redact_line(line) == expected
+    assert redact_line(expected) == expected
+    assert redact_value({"u": line}) == {"u": expected}
+
+
+@pytest.mark.parametrize("line", [
+    "GET /x?filter%5Bstatus%5D=active&ids[]=7&ids%5B0%5D=8",
+    "GET /x?token_filter[status]=active",
+    "GET /x?credentials[user]=nova",
+    "GET /x?filter[code]=IT&filter%5Bcode%5D=IT",
+    "GET /x?[]=1&]=2&[0]=3",
+    "see items[password] and a[token] in the form",
+])
+def test_a_nested_parameter_with_another_innermost_name_is_kept(line: str) -> None:
+    assert redact_line(line) == line
+
+
+@pytest.mark.parametrize("run", [
+    "?" + "a[" * 100_000, "?" + "[]" * 100_000 + "=x", "&a[b]=c" * 30_000, "?" + "]" * 200_000,
+])
+def test_a_long_run_of_brackets_is_read_in_linear_time(run: str) -> None:
+    started = time.perf_counter()
+    assert redact_line(run) == run
+    assert time.perf_counter() - started < 5.0
+
+
 @pytest.mark.parametrize("run", ["?" + "%" * 200_000, "?a%" * 60_000, "&%41" * 50_000])
 def test_a_long_run_of_percent_escapes_is_read_in_linear_time(run: str) -> None:
     started = time.perf_counter()

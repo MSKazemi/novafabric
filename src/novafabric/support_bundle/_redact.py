@@ -46,7 +46,8 @@ from novafabric._percent_names import decode_parameter_names
 #: v14 matches Langfuse secret keys and OpenAI project, service and admin keys,
 #: and Anthropic keys of any length, as the capture rule pack does. It also reads a
 #: percent-encoded secret parameter name (``?pass%77ord=``) as written out, so the
-#: rules that go by the name see it.
+#: rules that go by the name see it, and masks a nested parameter whose innermost name
+#: is a secret one (``?user[password]=``).
 REDACTION_RULESET_VERSION = "v14"
 
 #: Placeholder written in place of any redacted value.
@@ -144,6 +145,12 @@ _QUERY_SECRET_RE = re.compile(
     re.IGNORECASE,
 )
 _QUERY_SECRET_NAME_RE = re.compile(_QUERY_SECRET_NAMES + "|code", re.IGNORECASE)
+
+#: Ruleset v14 — a nested query parameter (``user[password]=``, ``token[]=``), which
+#: the rules above miss because ``]`` stands between the name and its ``=``. The run is
+#: possessive and cannot hold the ``?``, ``&`` or ``;`` it starts after, so the scan is
+#: linear.
+_NESTED_PARAM_RE = re.compile(r"""([?&;]([^?&;=#\s"']*+)(?<=\])=)[^&#\s"']+""")
 
 #: Ruleset v5 — the password of ``curl -u user:password`` (also ``--user``,
 #: ``--proxy-user``, ``--user=``). The user name stays; ``-u user`` without a
@@ -302,10 +309,29 @@ _URL_TOKEN_RE = re.compile(
 )
 
 
+def _nested_name_is_secret(name: str) -> bool:
+    """Whether the innermost name of ``a[b]`` is a secret one; ``[]`` and ``[0]`` are none.
+
+    Only the innermost: in ``token_filter[status]=active`` the value is no secret.
+    ``code`` is left out, as ``filter[code]=`` usually holds a plain one.
+    """
+    if not name.endswith("]"):
+        return False
+    parts = name.replace("]", "").split("[")
+    while parts and (not parts[-1] or parts[-1].isdigit()):
+        parts.pop()
+    return bool(parts) and bool(
+        DENY_KEY_PATTERN.search(parts[-1])
+        or re.fullmatch(_QUERY_SECRET_NAMES, parts[-1], re.IGNORECASE)
+    )
+
+
 def _names_a_secret(name: str) -> bool:
     """Whether a rule here goes by *name*; never a name that would break the line."""
     return name.isprintable() and bool(
-        DENY_KEY_PATTERN.search(name) or _QUERY_SECRET_NAME_RE.fullmatch(name)
+        DENY_KEY_PATTERN.search(name)
+        or _QUERY_SECRET_NAME_RE.fullmatch(name)
+        or _nested_name_is_secret(name)
     )
 
 
@@ -368,7 +394,8 @@ def redact_line(line: str) -> str:
     the value after a secret flag and the path of a webhook URL. The header rule
     runs before the key-driven rule, which would otherwise redact only the
     scheme word (``Bearer``) and keep the credential after it. Ruleset v14: a
-    percent-encoded secret parameter name is written out first.
+    percent-encoded secret parameter name is written out first, and a nested one
+    (``user[password]=``) is redacted by its innermost name.
     """
     line = redact_private_key_blocks(line)
     line = decode_parameter_names(line, _names_a_secret)
@@ -376,6 +403,10 @@ def redact_line(line: str) -> str:
     line = _BEARER_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
     line = _BASIC_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
     line = _QUERY_SECRET_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
+    line = _NESTED_PARAM_RE.sub(
+        lambda m: f"{m.group(1)}{REDACTED}" if _nested_name_is_secret(m.group(2)) else m.group(0),
+        line,
+    )
     line = _CLI_USER_PASSWORD_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
     line = _FLAG_VALUE_RE.sub(lambda m: f"{m.group(1)}{m.group(2) or ''}{REDACTED}", line)
     line = _LINE_SECRET_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", line)
