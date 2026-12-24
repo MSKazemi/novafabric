@@ -35,6 +35,7 @@ from novafabric.eval.experiment import (
     load_experiment,
     save_experiment,
 )
+from novafabric.eval.inspect_interop import import_inspect_data
 from novafabric.eval.registry import register_card
 from novafabric.eval.score_store import score_store, stored_score_keys
 from novafabric.eval.scores import (
@@ -696,6 +697,18 @@ def test_an_imported_score_is_no_evidence_unless_accepted(tmp_path: Path) -> Non
     cand = _runs(tmp_path, "cand", lambda i: [_score(True, **(_IMPORTED if i < 2 else {}))])
     assert _gate(base, cand) == ("UNKNOWN", {"score_imported"})
     assert _gate(base, cand, accept_unsigned_scores=True) == ("UNKNOWN", {"score_imported"})
+    assert _gate(base, cand, accept_imported_scores=True) == ("PASS_CANDIDATE", set())
+
+
+def test_a_score_from_an_inspect_log_is_imported_too(tmp_path: Path) -> None:
+    def scores(index: int) -> list[Score]:
+        sample = {"id": index, "epoch": 1, "scores": {"exact_match": {"value": True}}}
+        log = {"version": 2, "eval": {"task": "t", "model": "m"}, "samples": [sample]}
+        return import_inspect_data(log, "log.json").scores
+
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    cand = _runs(tmp_path, "cand", scores)
+    assert _gate(base, cand) == ("UNKNOWN", {"score_imported"})
     assert _gate(base, cand, accept_imported_scores=True) == ("PASS_CANDIDATE", set())
 
 

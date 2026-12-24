@@ -9157,7 +9157,7 @@ when the item does not list that score. So does any store record in a chain of c
 for the metric is part of, whatever metric the record is for, and one that stands for a score the
 item lists but the sealed log does not hold.
 
-**Imported scores.** A score imported from another tool, such as Langfuse or MLflow, is that tool's
+**Imported scores.** A score imported from another tool (Langfuse, MLflow, Inspect AI) is that tool's
 claim: nothing here shows that the evaluation ran. If an item's result rests on one, the gate
 gives `UNKNOWN` (`score_imported`) unless you pass `--accept-imported-scores`. This includes an imported
 record that corrects or withdraws another score, and an imported record in the score store with the id
