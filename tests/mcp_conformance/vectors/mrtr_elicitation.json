@@ -1,0 +1,18 @@
+{
+  "name": "MCP 2026-07-28 multi round-trip elicitation",
+  "why": "The published revision asks for input inside an input_required result and takes it on a retry with a new JSON-RPC id. If either leg is missed, or the two split, the capsule shows no elicitation.",
+  "protocol_version": "2026-07-28",
+  "messages": [
+    {"direction": "client_to_server", "message": {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "create_issue", "arguments": {"title": "t"}}}},
+    {"direction": "server_to_client", "message": {"jsonrpc": "2.0", "id": 1, "result": {"resultType": "input_required", "inputRequests": {"github_login": {"method": "elicitation/create", "params": {"mode": "form", "message": "Your username", "requestedSchema": {"type": "object", "properties": {"name": {"type": "string"}}}}}}, "requestState": "opaque"}}},
+    {"direction": "client_to_server", "message": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "create_issue", "arguments": {"title": "t"}, "inputResponses": {"github_login": {"action": "accept", "content": {"name": "typed-by-the-user"}}}, "requestState": "opaque"}}},
+    {"direction": "server_to_client", "message": {"jsonrpc": "2.0", "id": 2, "result": {"resultType": "complete", "content": []}}}
+  ],
+  "expect": {
+    "record_count": 2,
+    "rounds": [1, 1],
+    "directions": ["server_to_client", "client_to_server"],
+    "shared_exchange_id": true,
+    "no_raw_values": ["typed-by-the-user", "Your username"]
+  }
+}

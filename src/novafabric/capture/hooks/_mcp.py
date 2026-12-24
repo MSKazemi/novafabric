@@ -20,7 +20,9 @@ exit (`capture/workload_health.py`, M14), so they reach `capture-health.json`.
 from __future__ import annotations
 
 import functools
+import json
 import logging
+import threading
 import time
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -28,10 +30,17 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
+from novafabric.capture._jsonable import json_default
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.event_recorder import get_current_recorder, get_current_writer
 from novafabric.capture.hooks._fail_open import exception_text
 from novafabric.capture.hooks._lifecycle import TOOL_CALLS, tracked
+from novafabric.mcp.exchanges import (
+    INPUT_REQUIRED_RESULT_TYPE,
+    WITHHELD_TEXT,
+    ExchangeTracker,
+    omit_typed_values,
+)
 
 if TYPE_CHECKING:
     from novafabric.capture.capsule import CapsuleWriter
@@ -92,7 +101,37 @@ MCP_TOOL_ERROR = "McpToolError"
 MCP_INPUT_REQUIRED = "McpInputRequired"
 
 #: The ``resultType`` of that answer (MCP 2026-07-28, Multi Round-Trip Requests).
-MCP_INPUT_REQUIRED_RESULT_TYPE = "input_required"
+MCP_INPUT_REQUIRED_RESULT_TYPE = INPUT_REQUIRED_RESULT_TYPE
+
+#: ``call_tool`` keyword to the ``tools/call`` parameter it becomes on a retry.
+_RETRY_PARAMS = (("input_responses", "inputResponses"), ("request_state", "requestState"))
+
+
+def _retry_params(kwargs: dict[str, Any]) -> dict[str, Any]:
+    """The ``inputResponses`` and ``requestState`` a retrying ``call_tool`` sends,
+    in wire form. One that cannot be serialized is left out, never the record."""
+    params: dict[str, Any] = {}
+    for keyword, name in _RETRY_PARAMS:
+        value = kwargs.get(keyword)
+        if value is None:
+            continue
+        try:
+            if isinstance(value, dict):
+                value = {
+                    key: item.model_dump(mode="json", by_alias=True, exclude_none=True)
+                    if isinstance(item, BaseModel) else item
+                    for key, item in value.items()
+                }
+            params[name] = json.loads(json.dumps(value, default=json_default))
+        except Exception as exc:  # noqa: BLE001 -- the call is still recorded
+            logger.warning(
+                "capture: MCP %s could not be serialized (%s); left out of the record",
+                name,
+                type(exc).__name__,
+                extra={"nova_event": "capture.mcp_retry_param_dropped",
+                       "error_type": type(exc).__name__},
+            )
+    return params
 
 
 def mcp_tool_error(result: Any) -> dict[str, Any] | None:
@@ -135,6 +174,9 @@ class MCPHook:
         self._patched_class: Any = None
         #: Tool-call records this hook could not persist (fail-open loss count).
         self.dropped_records = 0
+        #: Links an input_required answer to its retry; not thread-safe by itself.
+        self._exchanges = ExchangeTracker()
+        self._exchanges_lock = threading.Lock()
 
     def install(self) -> None:
         try:
@@ -181,6 +223,7 @@ class MCPHook:
                 started = _now()
                 t0 = time.monotonic()
                 request_id = new_ulid()
+                retry_params = _retry_params(kwargs)
                 # Only the tool call itself sits inside this try: an exception
                 # here is the user's, recorded and re-raised unchanged. Recording
                 # runs outside it and is fail-open (_record_safely), so a writer
@@ -200,6 +243,7 @@ class MCPHook:
                         name=name,
                         arguments=arguments,
                         exc=exc,
+                        retry_params=retry_params,
                         request_id=request_id,
                         started=started,
                         finished=_now(),
@@ -214,6 +258,7 @@ class MCPHook:
                     name=name,
                     arguments=arguments,
                     response=response,
+                    retry_params=retry_params,
                     request_id=request_id,
                     started=started,
                     finished=_now(),
@@ -283,14 +328,43 @@ class MCPHook:
             pass
 
     def _build_envelope(
-        self, name: str, arguments: dict[str, Any] | None, request_id: str
+        self,
+        name: str,
+        arguments: dict[str, Any] | None,
+        request_id: str,
+        retry_params: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         return {
             "jsonrpc": "2.0",
             "id": request_id,
             "method": "tools/call",
-            "params": {"name": name, "arguments": arguments or {}},
+            "params": {"name": name, "arguments": arguments or {}, **(retry_params or {})},
         }
+
+    def _record_exchange_legs(
+        self, tool_name: str, request: dict[str, Any], response: dict[str, Any] | None
+    ) -> None:
+        """Append the elicitation records of one ``tools/call``, fail-open."""
+        answer = response.get("result") if response is not None else None
+        asks = (
+            isinstance(answer, dict)
+            and answer.get("resultType") == INPUT_REQUIRED_RESULT_TYPE
+        )
+        if not (asks or {"inputResponses", "requestState"} & request["params"].keys()):
+            return  # an ordinary call: nothing to link, so its arguments are not read
+        try:
+            wire = json.loads(json.dumps(request, default=json_default))
+            with self._exchanges_lock:
+                legs = self._exchanges.observe_all(wire, direction="client_to_server")
+                if response is not None:
+                    legs += self._exchanges.observe_all(
+                        response, direction="server_to_client"
+                    )
+            writer = get_current_writer(self._writer)
+            for leg in legs:
+                writer.append_tool_call(leg)
+        except Exception as exc:  # noqa: BLE001 — fail-open is the invariant
+            self._note_record_dropped(tool_name, exc)
 
     def _build_response_envelope(
         self, request_id: str, response: Any
@@ -354,6 +428,7 @@ class MCPHook:
         started: str,
         finished: str,
         duration_ms: int,
+        retry_params: dict[str, Any] | None = None,
     ) -> None:
         record = self._base_record(
             inner_self=inner_self,
@@ -369,6 +444,9 @@ class MCPHook:
         if tool_error is not None:
             record["status"] = "error"
             record["error"] = tool_error
+        envelope = self._build_envelope(name, arguments, request_id, retry_params)
+        response_envelope = self._build_response_envelope(request_id, response)
+        self._record_exchange_legs(name, envelope, response_envelope)
         record["mcp"] = {
             "server_name": self._server_attr(inner_self, "server_name", "unknown"),
             "server_version": self._server_attr(
@@ -376,8 +454,8 @@ class MCPHook:
             ),
             "method": "tools/call",
             "request_id": request_id,
-            "envelope": self._build_envelope(name, arguments, request_id),
-            "response_envelope": self._build_response_envelope(request_id, response),
+            "envelope": omit_typed_values(envelope),
+            "response_envelope": response_envelope,
         }
         get_current_writer(self._writer).append_tool_call(record)
 
@@ -392,6 +470,7 @@ class MCPHook:
         started: str,
         finished: str,
         duration_ms: int,
+        retry_params: dict[str, Any] | None = None,
     ) -> None:
         record = self._base_record(
             inner_self=inner_self,
@@ -401,15 +480,22 @@ class MCPHook:
             finished=finished,
             duration_ms=duration_ms,
         )
+        envelope = self._build_envelope(name, arguments, request_id, retry_params)
+        stored = omit_typed_values(envelope)
+        message = exception_text(exc)
+        if message and stored != envelope:
+            # An error can quote what was sent, in forms no search would find.
+            message = WITHHELD_TEXT
         record["status"] = "error"
         record["error"] = {
             "type": type(exc).__name__,
-            "message": exception_text(exc) or (
+            "message": message or (
                 "" if isinstance(exc, Exception)
                 else "the call was interrupted before a response arrived"
             ),
             "traceback_ref": None,
         }
+        self._record_exchange_legs(name, envelope, None)
         record["mcp"] = {
             "server_name": self._server_attr(inner_self, "server_name", "unknown"),
             "server_version": self._server_attr(
@@ -417,7 +503,7 @@ class MCPHook:
             ),
             "method": "tools/call",
             "request_id": request_id,
-            "envelope": self._build_envelope(name, arguments, request_id),
+            "envelope": stored,
             "response_envelope": None,
         }
         get_current_writer(self._writer).append_tool_call(record)

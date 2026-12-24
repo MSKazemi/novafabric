@@ -374,6 +374,8 @@ _VOLATILE = (
     (re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"), "<uuid>"),
     (re.compile(r"(?<![0-9A-Z])[0-7][0-9A-HJKMNP-TV-Z]{25}(?![0-9A-Z])"), "<ulid>"),
     (re.compile(r"0x[0-9a-f]{6,}"), "<address>"),
+    # A keyed digest differs per installation, so per test run.
+    (re.compile(r"(?<=^hmac-sha256:)[0-9A-F]{64}$"), "<digest>"),
     (re.compile(re.escape(__name__)), "<module>"),
 )
 _TIMINGS = frozenset({"duration_ms", "latency_ms"})
@@ -387,6 +389,8 @@ def masked(value: Any, key: str = "") -> Any:
         return [masked(v, key) for v in value]
     if key in _TIMINGS and value is not None:
         return 0
+    if key == "io.novafabric.mcp_digest_key_id":
+        return "<key_id>"
     if isinstance(value, str) and key != "parent_span_id":
         for pattern, mark in _VOLATILE:
             value = pattern.sub(mark, value)

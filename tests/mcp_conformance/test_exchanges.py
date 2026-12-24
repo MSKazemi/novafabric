@@ -177,7 +177,9 @@ def test_elicited_value_never_appears_in_the_record() -> None:
 def test_record_carries_a_digest_not_a_payload() -> None:
     t = ExchangeTracker()
     rec = t.observe(_resp(1, value="anything"), direction="client_to_server")
-    assert rec["payload_digest"].startswith("sha256:")
+    # Keyed, because this leg is what a person typed.
+    assert rec["payload_digest"].startswith("hmac-sha256:")
+    assert "anything" not in repr(rec)
     # No key in the record holds the params themselves.
     assert "params" not in rec
     assert "value" not in rec
