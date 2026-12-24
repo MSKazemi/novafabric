@@ -621,6 +621,83 @@ def test_skewed_restore_that_succeeds_carries_no_mismatch_hint(
     assert "version mismatch" not in step.detail
 
 
+# The image carries client 17 and the bundled Postgres is 16: the restore has to work there.
+_SCRIPT_17 = """--
+\\restrict k3Y
+SET statement_timeout = 0;
+SET transaction_timeout = 0;
+SET client_encoding = 'UTF8';
+COPY public.notes (line) FROM stdin;
+SET transaction_timeout = 0;
+\\.
+\\unrestrict k3Y"""
+
+
+def _server_16(fake_bin: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """pg_restore 17 and psql against a server that does not know transaction_timeout."""
+    monkeypatch.setenv("NOVA_FAKE_SCRIPT", _SCRIPT_17)
+    restore_tool = fake_bin / "pg_restore"
+    text = restore_tool.read_text().replace("16.3", "17.12")
+    restore_tool.write_text(text + f"echo '{_TT_ERROR}' >&2\nexit 1\n")
+    psql = fake_bin / "psql"
+    psql.write_text(
+        psql.read_text()
+        + f"echo run >> {fake_bin}/psql.runs\n"
+        # The setting as a statement comes before the data, so before the first COPY.
+        + f"sed '/^COPY/,$d' {fake_bin}/psql.sql | grep -q transaction_timeout || exit 0\n"
+        + f"echo '{_TT_ERROR}' | sed 's/^pg_restore: error/psql:x.sql:4/' >&2\nexit 3\n"
+    )
+    monkeypatch.setattr(restore, "_pg_server_major", lambda dsn: 16)
+    _stub_pg_verifies(monkeypatch)
+
+
+def test_a_newer_pg_restore_restores_into_an_empty_database_of_an_older_server(
+    pg_set: Path, fake_bin: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _server_16(fake_bin, monkeypatch)
+    _fake_psycopg(monkeypatch, table_count=0)
+    out = restore_backup(pg_set, home=tmp_path / "target-home", dsn=FAKE_DSN)
+    step = next(s for s in out.steps if s.name == "pg-restore")
+    assert step.ok is True, step.detail
+    assert "restored without it" in step.detail
+    # Only the setting is left out; the same text in the data stays.
+    expected = _SCRIPT_17.replace("SET transaction_timeout = 0;\n", "", 1)
+    assert (fake_bin / "psql.sql").read_text() == expected + "\n"
+    argv = (fake_bin / "psql.argv").read_text()
+    assert "--single-transaction" in argv and "ON_ERROR_STOP=1" in argv
+    assert "sup3r-secret-pw" not in argv
+
+
+def test_force_with_a_newer_pg_restore_replaces_the_tables_of_an_older_server(
+    pg_set: Path, fake_bin: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _server_16(fake_bin, monkeypatch)
+    _fake_psycopg(monkeypatch, table_count=7)
+    _stub_schema_state(monkeypatch, extensions=[])
+    out = restore_backup(pg_set, home=tmp_path / "target-home", dsn=FAKE_DSN, force=True)
+    step = next(s for s in out.steps if s.name == "pg-restore")
+    assert step.ok is True, step.detail
+    assert "restored without it" in step.detail
+    assert (fake_bin / "psql.runs").read_text().count("run") == 2
+    script = (fake_bin / "psql.sql").read_text()
+    assert 'DROP SCHEMA IF EXISTS "public" CASCADE;' in script
+    assert script.count("SET transaction_timeout = 0;") == 1  # the row of data
+
+
+def test_a_script_psql_must_not_run_is_not_retried(
+    pg_set: Path, fake_bin: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _server_16(fake_bin, monkeypatch)
+    monkeypatch.setenv("NOVA_FAKE_SCRIPT", "SET transaction_timeout = 0;\n\\\\! id")
+    _fake_psycopg(monkeypatch, table_count=0)
+    out = restore_backup(pg_set, home=tmp_path / "target-home", dsn=FAKE_DSN)
+    step = next(s for s in out.steps if s.name == "pg-restore")
+    assert step.ok is False
+    assert "does not start with \\restrict" in step.detail
+    assert "pg_restore 17 is newer than the target server (PostgreSQL 16)" in step.detail
+    assert not (fake_bin / "psql.argv").exists()
+
+
 def test_server_major_probe_never_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     _fake_psycopg(monkeypatch, table_count=0)  # fake connection has no .info
     assert restore._pg_server_major(FAKE_DSN) is None

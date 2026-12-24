@@ -726,7 +726,7 @@ def test_parses_the_source_tree_compose_file() -> None:
     default = {s.name for s in cp.active_services(model, [])}
     assert default == {"postgres", "nova"}
     nova = next(s for s in model.services if s.name == "nova")
-    assert nova.build and nova.ports == ["127.0.0.1:4321:4321"]
+    assert nova.build and nova.ports == ["127.0.0.1:4321:${NOVA_PORT:-4321}"]
     prod = {s.name for s in cp.active_services(model, ["prod"])}
     assert {"clickhouse", "nats", "kafka", "pgbouncer", "janusgraph"} <= prod
     bootstrap = _load(

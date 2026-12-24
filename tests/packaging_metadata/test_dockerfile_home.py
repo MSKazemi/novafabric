@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import yaml
+
 REPO = Path(__file__).resolve().parents[2]
 DOCKERFILE = REPO / "deploy" / "docker" / "Dockerfile"
 
@@ -79,3 +81,55 @@ def test_a_private_home_is_reported() -> None:
         "    && chown -R nova:nova /data /home/nova\n"
     )
     assert len(_arbitrary_uid_problems(private)) == 2
+
+
+#: The three locations ``NOVAFABRIC_HOME`` does not move, and the directory each needs.
+_OUTSIDE_THE_HOME = {
+    "NOVAFABRIC_AUDIT_LOG_PATH": ("/data/nova/audit/audit.jsonl", "/data/nova/audit"),
+    "NOVAFABRIC_KEYRING_DIR": ("/data/nova/keyring", "/data/nova/keyring"),
+    "NOVAFABRIC_VIEWS_DIR": ("/data/nova/views", "/data/nova/views"),
+}
+
+
+def _lost_with_the_container(text: str) -> list[str]:
+    """What a plain ``docker run`` would keep in the container layer, or could not write."""
+    code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    code = code.replace("\\\n", " ")
+    runtime = code[code.rindex("\nFROM ") :]
+    made = re.search(r"mkdir -p ([^&\n]+)", runtime)
+    folders = made.group(1).split() if made else []
+    problems = []
+    for name, (value, folder) in _OUTSIDE_THE_HOME.items():
+        if not re.search(rf"^ENV {name}={re.escape(value)}$", runtime, re.M):
+            problems.append(f"{name} is not set to {value}")
+        if folder not in folders:
+            problems.append(f"{folder} is not created")
+    # For an assigned UID, which has group 0. The chown would undo an earlier chgrp.
+    owned = re.search(r"chown -R nova:nova /data\b", runtime)
+    after = runtime[owned.end() :] if owned else ""
+    if not re.search(r"chgrp -R 0 /data && chmod -R g=u /data(?![/\w])", after):
+        problems.append("group 0 cannot write the data directories")
+    return problems
+
+
+def test_audit_log_keyring_and_views_are_on_the_data_volume() -> None:
+    assert _lost_with_the_container(DOCKERFILE.read_text(encoding="utf-8")) == []
+
+
+def test_an_image_that_keeps_them_in_its_layer_is_reported() -> None:
+    before = (
+        "\nFROM python AS runtime\n"
+        "RUN mkdir -p /data/capsules /data/nova /data/kuzu /home/nova/.config/novafabric \\\n"
+        "    && chgrp -R 0 /data && chmod -R g=u /data && chown -R nova:nova /data /home/nova\n"
+        "ENV NOVAFABRIC_HOME=/data/nova\n"
+    )
+    assert len(_lost_with_the_container(before)) == 7
+
+
+def test_compose_names_the_same_locations_as_the_image() -> None:
+    """One data volume serves both, so moving between them keeps one audit log."""
+    for compose in ("docker-compose.yml", "release/compose.yaml"):
+        text = (DOCKERFILE.parent / compose).read_text(encoding="utf-8")
+        env = yaml.safe_load(text)["services"]["nova"]["environment"]
+        for name, (value, _folder) in _OUTSIDE_THE_HOME.items():
+            assert env[name] == value, (compose, name)

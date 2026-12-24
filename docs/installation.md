@@ -285,16 +285,17 @@ The containers run as uid 1000. Without the two directories, Docker creates them
 owned by root, `nova` restarts with `Permission denied` on `/data/nova`, and
 `make dev-up` fails.
 
-To record a first run that the dashboard shows, write it to the capsule
-directory the dashboard reads:
+To record a first run that the dashboard shows:
 
 ```bash
 docker compose -f deploy/docker/docker-compose.yml exec -T nova \
-  nova capture -o /data/capsules python -c 'print(1)'
+  nova capture python -c 'print(1)'
 ```
 
-Without `-o /data/capsules`, a capture inside the container goes to
-`/data/nova/capsules`, which the dashboard does not list.
+It goes to `/data/capsules`, the store the dashboard reads. Up to v0.122.0, add
+`-o /data/capsules`: without it the capture went to `/data/nova/capsules`, which the
+dashboard does not list. To list runs recorded that way, see the
+[upgrade guide](ops/upgrade-guide.md#53-two-capsule-stores-on-one-data-volume).
 
 What the script does:
 
