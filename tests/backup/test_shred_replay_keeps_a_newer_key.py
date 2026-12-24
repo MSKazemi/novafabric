@@ -11,13 +11,14 @@ and the restore fails.
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
-from novafabric.audit import AuditLog
+from novafabric.audit import AuditEventType, AuditLog
 from novafabric.backup import create_backup, restore_backup
 from novafabric.backup.models import RestoreStepResult
 from novafabric.pii.dek import DEKStore
@@ -196,3 +197,34 @@ def test_a_later_shred_of_another_capsule_decides(home: Path) -> None:
 
     assert (step.ok, key) == (True, None), step.detail
     assert "kept" not in step.detail
+
+
+def test_the_log_shows_a_shred_whose_receipt_is_lost(home: Path) -> None:
+    """The set holds the receipt of the first shred only; the log also has the second."""
+    _shred(home)
+    _capture(home)
+    archive = _backup(home)
+    _shred(home)
+    shutil.rmtree(home)
+
+    step, key = _restore(archive, home)
+
+    assert key is None, "a key the log records as destroyed came back"
+    assert step.ok is True, step.detail
+    assert "kept" not in step.detail
+
+
+def test_a_record_that_destroyed_nothing_does_not_date_a_shred(home: Path) -> None:
+    """``already_shredded`` is logged on each later sweep, also after a new capture."""
+    receipt = _shred(home)
+    new = _capture(home)
+    record = {"action": "crypto-shred", "outcome": "applied", "item_id": RUN,
+              "swept_at": "2999-01-01T00:00:00+00:00", "reason": "already_shredded",
+              "erasure_receipt_ref": str(receipt)}
+    AuditLog(home.parent / "audit.jsonl").append(
+        event_type=AuditEventType.RETENTION_ACTION, actor="test", resource_id=RUN, details=record
+    )
+
+    step, key = _restore(_backup(home), home)
+
+    assert (step.ok, key) == (True, new), step.detail

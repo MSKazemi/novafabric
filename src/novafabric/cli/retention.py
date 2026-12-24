@@ -69,6 +69,7 @@ from novafabric.retention.models import (
 from novafabric.retention.sweep import (
     MANIFEST_YAML,
     HoldContext,
+    UnreadableCapsule,
     capture_exclusion_notice,
     enumerate_capsules,
     load_bindings,
@@ -386,7 +387,7 @@ class _Sweep:
     #: Where the holds, locks and policies may lie; kept so that apply notices a loss.
     locations: HoldLocations
     #: Capsule dirs whose manifest could not be read (crypto-shred refuses).
-    unreadable: tuple[str, ...] = ()
+    unreadable: tuple[UnreadableCapsule, ...] = ()
 
     @property
     def capture_capsules(self) -> int:
@@ -405,11 +406,18 @@ class _Sweep:
     def unknown_subjects(self) -> dict[str, list[str]]:
         """Every capsule whose subjects are unknown, in full (the JSON output)."""
         return {
-            "unreadable_capsules": sorted(self.unreadable),
+            "unreadable_capsules": sorted(u.name for u in self.unreadable),
             "redaction_manifest_unreadable": sorted(
                 i.item_id for i in self.items if i.redaction_manifest_error is not None
             ),
         }
+
+    def blocking(self) -> list[str]:
+        """The directories of :attr:`unreadable`: a skip reason says where to look.
+
+        One without a manifest is no capsule to any other command.
+        """
+        return sorted(str(u.path.absolute()) for u in self.unreadable)
 
     def preview(self, registry: str, plan: list[PlannedDecision]) -> list[RetentionActionRecord]:
         """Dry-run *plan* over apply's own inventory: shows the skips apply would make."""
@@ -419,7 +427,7 @@ class _Sweep:
             audit_log=None,
             hold_roots=self.locations,
         ).execute(
-            plan, dry_run=True, inventory=self.items, unreadable=self.unreadable
+            plan, dry_run=True, inventory=self.items, unreadable=self.blocking()
         )
 
 
@@ -431,7 +439,7 @@ def _unknown_subjects_note(sweep: _Sweep) -> str | None:
     return (
         f"{len(sweep.unreadable)} capsule(s) could not be read; no crypto-shred destroys a "
         "key until they are repaired or removed: "
-        + bounded_names(sorted(sweep.unreadable))
+        + bounded_names(sweep.blocking())
     )
 
 
@@ -473,9 +481,9 @@ def _build_plan(
     )
     plan = plan_sweep(items, bindings, holds, include_sealed=include_sealed)
     acted, excluded = split_by_scope(plan, options)
-    unreadable = tuple(u.name for u in inventory.unreadable)
     return _Sweep(
-        plan, bindings, items, options, acted, excluded, files, locations, unreadable
+        plan, bindings, items, options, acted, excluded, files, locations,
+        tuple(inventory.unreadable),
     )
 
 
@@ -571,7 +579,7 @@ def _emit_records(
         console.print(f"[yellow]Note:[/yellow] {notice}")
     unknown_note = _unknown_subjects_note(sweep)
     if unknown_note is not None:
-        console.print(f"[yellow]Note:[/yellow] {unknown_note}")
+        console.print(f"[yellow]Note:[/yellow] {escape(unknown_note)}", soft_wrap=True)
 
 
 # ---------------------------------------------------------------------------
@@ -796,7 +804,7 @@ def apply_cmd(
         )
         records = executor.execute(
             plan, dry_run=dry_run, limit=limit, inventory=sweep.items,
-            unreadable=sweep.unreadable,
+            unreadable=sweep.blocking(),
         )
     except (SealedCapsuleError, DatabaseUnusableError):
         raise  # main reports these
@@ -988,7 +996,7 @@ def status_cmd(
         console.print(f"[yellow]Note:[/yellow] {notice}")
     unknown_note = _unknown_subjects_note(sweep)
     if unknown_note is not None:
-        console.print(f"[yellow]Note:[/yellow] {unknown_note}")
+        console.print(f"[yellow]Note:[/yellow] {escape(unknown_note)}", soft_wrap=True)
 
 
 @app.command("explain")

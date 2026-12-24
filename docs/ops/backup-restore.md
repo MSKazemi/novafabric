@@ -539,9 +539,12 @@ published.
   first broken line and the reason (see
   [Decision log chain breaks](#decision-log-chain-breaks)). A record's erasure receipt must be a
   regular file named `<item_id>.receipt.json` for that record; a symbolic link
-  or another item's receipt makes the record unresolvable, and the step fails.
+  or another item's receipt makes the record unresolvable, and the step fails. When one sweep
+  shreds a subject with several capsules, the later records (`already_shredded`) name the receipt of
+  the first; they count as repeats when the record that owns the receipt is in the logs too.
   A subject captured again after its shred has a new key, which is **kept**: only a key with the
-  fingerprint in the receipt, or one made before the shred, is destroyed. When the receipt or the
+  fingerprint in the receipt, or one made before the shred (by the time in the
+  receipt or in the log), is destroyed. When the receipt or the
   key has no usable time, the two cannot be told apart: the key is kept, and the step fails and
   names the item.
   **Legal holds win.** If any hold is active, in the deployment's hold store or
