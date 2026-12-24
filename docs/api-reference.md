@@ -546,8 +546,8 @@ path is closed with code
 
 The routes below still answer for a capsule whose seal does not verify, and say so: the
 response carries `seal_status` (`invalid` or `digest_mismatch`) and `seal_reason`. Both are
-absent for a sound or never-sealed capsule. The check uses the `novaseal.yaml` profile, so a
-pinned signer CA applies.
+absent for a sound or never-sealed capsule (one exception: `emit-openlineage`, below). The check
+uses the `novaseal.yaml` profile, so a pinned signer CA applies.
 
 | Route | What else changes |
 |---|---|
@@ -563,7 +563,7 @@ pinned signer CA applies.
 | `GET /api/runs/{run_id}/ledger` | `ok` is `false` and `reasons` names the seal; a ledger that was OK reads `TAMPER` (`exit_code` 3) |
 | `GET /api/runs/{run_id}/redaction-proof` | the flag only |
 | `GET /api/runs/{run_id}/redaction-xray` | `coverage` is `null` |
-| `GET /api/lineage/{run_id}/emit-openlineage` | the flag only; the events are unchanged |
+| `GET /api/lineage/{run_id}/emit-openlineage` | the flag only; the events are unchanged. Also flagged, as `invalid` with `seal_reason: seal_config_unusable`: a run without a seal, or whose seal could not be checked, while the NovaSeal configuration of the server cannot be used. The command refuses these |
 
 The run tree and lineage routes flag each run they list instead, with `seal_invalid: true` (the
 field is absent otherwise); they refuse nothing. `GET /api/runs/{run_id}/tree` flags the nodes,

@@ -8,4 +8,5 @@ section: Fixed
   capsule in a `runs/` folder stops the whole `emit-openlineage` batch before anything is sent, and on a
   host whose `novaseal.yaml` does not load, capsules without a seal are refused too. Unsealed capsules
   are taken as before otherwise. `GET /api/lineage/{run_id}/emit-openlineage` sends nothing and still
-  answers with `seal_status`.
+  answers, with `seal_status`. It now also says when the seal could not be checked because the server's
+  `novaseal.yaml` cannot be used (`seal_reason: seal_config_unusable`), and so does the dashboard panel.
