@@ -302,6 +302,29 @@ def test_the_counts_of_a_cut_stream_are_not_reported_as_the_whole(tmp_path: Path
     assert (report["gpt-4o"]["tokens_in"], report["gpt-4o"]["calls_without_tokens"]) == (1000, 1)
 
 
+def test_the_tokens_of_a_cut_call_are_not_priced_beside_a_whole_one() -> None:
+    def event(kind: str, **payload: Any) -> dict[str, Any]:
+        counts = {"model_id": "gpt-4o", "input_tokens": 1000, "output_tokens": 1000}
+        return {"run_id": _RUN, "event_type": kind, "tenant_id": "a", "payload": counts | payload}
+
+    whole = event("ModelCallCompleted")
+    cut = event("ModelCallFailed", usage_incomplete=True)
+    now = datetime.now(timezone.utc)
+
+    def report(*events: dict[str, Any]) -> dict[str, Any]:
+        with DuckDBAccumulator(Path(":memory:")) as store:
+            store.ingest_capsule_events(list(events))
+            found = store.query_cost_report("a", now - timedelta(days=1), now + timedelta(days=1))
+        entry = found["gpt-4o"]
+        assert isinstance(entry, dict)
+        return entry
+
+    alone, both = report(whole), report(whole, cut)
+    assert alone["cost_usd"] > 0
+    assert (both["cost_usd"], both["unpriced_calls"]) == (alone["cost_usd"], 1)
+    assert both["estimated_tokens"] == 4000  # shown, as a lower bound
+
+
 def test_a_whole_count_carries_no_flag(tmp_path: Path) -> None:
     assert "usage_incomplete" not in _captured_payload(tmp_path)
 
