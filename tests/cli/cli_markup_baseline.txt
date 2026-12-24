@@ -163,15 +163,11 @@ src/novafabric/cli/label.py:label_protect_cmd:5
 src/novafabric/cli/label.py:label_set_cmd:1
 src/novafabric/cli/ledger.py:ledger_status_cmd:3
 src/novafabric/cli/ledger.py:ledger_verify_cmd:4
-src/novafabric/cli/lineage.py:_exit_unknown_ref:2
 src/novafabric/cli/lineage.py:_parse_edge_types:2
 src/novafabric/cli/lineage.py:_print_import_result:4
-src/novafabric/cli/lineage.py:_render_nodes_text:1
 src/novafabric/cli/lineage.py:emit_openlineage_cmd:4
 src/novafabric/cli/lineage.py:export_prov_cmd:4
 src/novafabric/cli/lineage.py:import_cmd:1
-src/novafabric/cli/lineage.py:replay_chain_cmd:1
-src/novafabric/cli/lineage.py:time_travel_cmd:4
 src/novafabric/cli/lineage_export_graph.py:export_graph_cmd:1
 src/novafabric/cli/lineage_migrate.py:migrate_cmd:2
 src/novafabric/cli/list_.py:list_cmd:1

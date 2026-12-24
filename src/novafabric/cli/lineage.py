@@ -145,15 +145,15 @@ def _exit_unknown_ref(ref: str) -> None:
             + node_ref_for_asset("local", ref)
             + ")"
         )
-    console.print(f"[red]x[/red] Unknown ref: {ref}{hint}", markup=True, highlight=False)
+    console.print(f"[red]x[/red] Unknown ref: {safe(ref)}{safe(hint)}", highlight=False)
     raise typer.Exit(code=1)
 
 
 def _render_nodes_text(nodes: list[dict[str, Any]], title: str) -> None:
     if not nodes:
-        console.print(f"[dim]No results for {title}[/dim]")
+        console.print(f"[dim]No results for {safe(title)}[/dim]")
         return
-    tree = Tree(f"[bold]{title}[/bold]")
+    tree = Tree(f"[bold]{safe(title)}[/bold]")
     for n in nodes:
         tree.add(f"[cyan]{safe(n['kind'])}[/cyan]:[yellow]{safe(n['ref'])}[/yellow]")
     console.print(tree)
@@ -287,9 +287,9 @@ def replay_chain_cmd(
         typer.echo(json.dumps(results, indent=2))
     else:
         if not results:
-            console.print(f"[dim]No replay chain found for {run_id}[/dim]")
+            console.print(f"[dim]No replay chain found for {safe(run_id)}[/dim]")
         else:
-            tree = Tree(f"[bold]Replay chain from {run_id}[/bold]")
+            tree = Tree(f"[bold]Replay chain from {safe(run_id)}[/bold]")
             for n in results:
                 step = n.get("step", "?")
                 label = (
@@ -341,9 +341,9 @@ def time_travel_cmd(
         typer.echo(json.dumps(results, indent=2))
     else:
         if not results:
-            console.print(f"[dim]No lineage edges for {ref} as of {asof}[/dim]")
+            console.print(f"[dim]No lineage edges for {safe(ref)} as of {safe(asof)}[/dim]")
         else:
-            console.print(f"[bold]Lineage snapshot for {ref} as of {asof}:[/bold]")
+            console.print(f"[bold]Lineage snapshot for {safe(ref)} as of {safe(asof)}:[/bold]")
             for row in results:
                 console.print(
                     f"  [cyan]{safe(row['edge_type'])}[/cyan]  "

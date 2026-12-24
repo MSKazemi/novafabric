@@ -4326,7 +4326,8 @@ def create_app(
             truncated = False
         except ValueError:
             raise HTTPException(
-                status_code=400, detail="'at' is not an ISO-8601 timestamp"
+                status_code=400,
+                detail="'at' is not an ISO-8601 timestamp in the years 1 to 9999 (UTC)",
             ) from None
         return {
             "ref": ref,
