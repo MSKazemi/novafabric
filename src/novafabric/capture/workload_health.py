@@ -62,6 +62,7 @@ import os
 import threading
 import time
 from collections import deque
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -72,7 +73,6 @@ from novafabric._capsule_fs import (
     CapsuleEntryError,
     open_capsule_file_for_write,
     read_capsule_file,
-    replace_capsule_file,
 )
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.event_recorder import EventRecorder, get_process_recorder
@@ -173,7 +173,8 @@ def _write_handoff(capsule_dir: Path, name: str, drops: dict[str, int]) -> None:
         handle.write(payload.encode("utf-8"))
 
 
-#: Names of the proxy's files that count nothing.
+#: Names of the proxy's files. The next two count nothing; any other is a call it held.
+_PROXY_FILE: Final[str] = f"{WORKLOAD_HEALTH_PREFIX}proxy-"
 _PROXY_MARKER: Final[str] = f"{WORKLOAD_HEALTH_PREFIX}proxy-running-"
 _ANSWER_MARKER: Final[str] = f"{WORKLOAD_HEALTH_PREFIX}proxy-answer-"
 #: How long an answer's token is kept for a client that has not used it; one without hooks
@@ -257,11 +258,14 @@ class ProxyAccounts:
         if not os.path.isfile(self._running):
             return None
         token = new_ulid()
+        proof = self._capsule_dir / _answer_marker(token)
         try:
-            _write_handoff(self._capsule_dir, _answer_marker(token), {})
+            _write_handoff(self._capsule_dir, proof.name, {})
             with self._answers_lock:
-                self._drop_old_answers(self._capsule_dir / _answer_marker(token))
+                self._drop_old_answers(proof)
         except Exception as exc:  # noqa: BLE001 -- the answer goes out either way
+            with suppress(OSError):
+                proof.unlink(missing_ok=True)
             _log.warning(
                 "capture_proxy_answer_not_vouched",
                 extra={"capsule": str(self._capsule_dir), "error_type": type(exc).__name__},
@@ -283,13 +287,22 @@ class ProxyAccounts:
         if over:
             # Said first: a call must not read as missing because its token went.
             self._forgotten += over
-            payload = {"dropped_events": {}, _ANSWERS_FORGOTTEN: self._forgotten}
-            replace_capsule_file(
-                self._capsule_dir, self._running.name, json.dumps(payload).encode(),
-                operation="the capture-health hand-off",
-            )
+            self._say_forgotten()
             for _, path in unused[:over]:
                 path.unlink(missing_ok=True)
+
+    def _say_forgotten(self) -> None:
+        """Write the number into the proxy's own file. It must be there: making it again
+        would open a capsule that was finalised in the meantime."""
+        payload = {
+            "pid": os.getpid(), "dropped_events": {}, _ANSWERS_FORGOTTEN: self._forgotten,
+        }
+        fd = os.open(self._running, os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            # Longer than what was there, so one write replaces it.
+            os.write(fd, (json.dumps(payload) + "\n").encode())
+        finally:
+            os.close(fd)
 
 
 def now_ms() -> int:
@@ -391,7 +404,7 @@ def merge_workload_drops(capsule_dir: Path, recorder: EventRecorder) -> dict[str
     none is left in the capsule. Never raises.
     """
     merged: dict[str, int] = {}
-    uncertain = 0
+    uncertain = lost_for_certain = 0
     try:
         names = _handoff_names(capsule_dir)
         for index, name in enumerate(names):
@@ -403,13 +416,15 @@ def merge_workload_drops(capsule_dir: Path, recorder: EventRecorder) -> dict[str
                 counts = {} if _counts_nothing(name) else {_MODEL_CALLS: 1}
             for stream, n in counts.items():
                 merged[stream] = min(MAX_COUNT, merged.get(stream, 0) + n)
+            if name.startswith(_PROXY_FILE):  # the proxy knows that it wrote no record
+                lost_for_certain += counts.get(_MODEL_CALLS, 0)
             try:
                 os.unlink(capsule_dir / name)  # removes a link itself, never its target
             except OSError:
                 pass
         if merged:
             # Each forgotten token stands for at most one call its client could not take back.
-            uncertain = min(uncertain, merged.get(_MODEL_CALLS, 0))
+            uncertain = min(uncertain, max(0, merged.get(_MODEL_CALLS, 0) - lost_for_certain))
             recorder.merge_drops(
                 merged, source=WORKLOAD_SOURCE,
                 uncertain={_MODEL_CALLS: uncertain} if uncertain else None,

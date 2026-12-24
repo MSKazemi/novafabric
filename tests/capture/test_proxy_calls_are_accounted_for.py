@@ -593,6 +593,45 @@ def test_past_the_limit_a_counted_call_is_not_known_to_be_missing(
     assert ("up to 1 model call not recorded" in line) is not used
 
 
+def test_a_call_the_proxy_did_not_record_stays_missing_past_the_limit(
+    writer: CapsuleWriter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(workload_health, "_MAX_UNUSED_ANSWERS", 1)
+    accounts = ProxyAccounts(writer.capsule_dir)
+    lost = accounts.hold()  # never released: the proxy wrote no record of it
+    assert lost is not None
+    assert lost.vouch() and lost.vouch() and lost.vouch()
+    recorder = EventRecorder(capsule_dir=writer.capsule_dir, run_id="r", capsule_id="r")
+    assert _missing(writer, recorder) == 1
+    recorder.finalize_health()
+
+    report = json.loads((writer.capsule_dir / "capture-health.json").read_text())
+    assert report["dropped_events"] == {STREAM: 1}
+    assert "uncertain_events" not in report
+
+
+def test_a_proxy_past_the_limit_does_not_open_a_finished_capsule_again(
+    writer: CapsuleWriter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(workload_health, "_MAX_UNUSED_ANSWERS", 1)
+    accounts = ProxyAccounts(writer.capsule_dir)
+    held = accounts.hold()
+    assert held is not None
+    assert held.vouch()
+    say = ProxyAccounts._say_forgotten
+
+    def finalised_first(self: ProxyAccounts) -> None:
+        recorder = EventRecorder(capsule_dir=writer.capsule_dir, run_id="r", capsule_id="r")
+        workload_health.merge_workload_drops(writer.capsule_dir, recorder)
+        say(self)
+
+    monkeypatch.setattr(ProxyAccounts, "_say_forgotten", finalised_first)
+    assert held.vouch() is None
+    assert not list(writer.capsule_dir.glob(f"{WORKLOAD_HEALTH_PREFIX}*"))
+    assert accounts.hold() is None
+    assert held.vouch() is None
+
+
 @pytest.mark.parametrize("broken", [False, True])
 def test_a_redirected_request_without_a_hash_is_sent_as_ever(
     broken: bool, writer: CapsuleWriter, recorder: EventRecorder, start_proxy: Start,
