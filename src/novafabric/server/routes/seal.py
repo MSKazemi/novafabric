@@ -42,8 +42,9 @@ from novafabric.server.capsule_store import (
     FilesystemCapsuleStore,
 )
 from novafabric.server.deps import get_capsule_dir, get_capsule_store
-from novafabric.server.errors import BadRequestError, NotFoundError
+from novafabric.server.errors import BadRequestError, NotFoundError, PayloadTooLargeError
 from novafabric.server.rbac import Role, require_role
+from novafabric.server.read_limits import MAX_LIST_ROWS
 from novafabric.server.schemas import error_responses
 
 router = APIRouter(prefix="/seal", tags=["seal"])
@@ -165,7 +166,7 @@ async def get_seal_policy(
 @router.get(
     "/{capsule_id}/proposals",
     response_model=list[ProposalSummary],
-    responses=error_responses(400),
+    responses=error_responses(400, 413),
 )
 async def list_seal_proposals(
     capsule_id: str,
@@ -175,7 +176,8 @@ async def list_seal_proposals(
 
     ``capsule_id`` names a directory of the promote bundle store, so it must be
     one safe path segment (no ``..``, separator or NUL): 400 otherwise, before
-    the store is read.
+    the store is read. More than ``MAX_LIST_ROWS`` of them are a 413: the answer is a
+    bare array, which cannot say that it is cut.
     """
     try:
         capsule_id = require_path_segment(capsule_id, "capsule_id")
@@ -185,6 +187,11 @@ async def list_seal_proposals(
     bundle_store = PromoteBundleStore(data_dir, fallback_dirs=_fallback_dirs(data_dir))
 
     proposal_uuids = bundle_store.list_proposals(capsule_id)
+    if len(proposal_uuids) > MAX_LIST_ROWS:
+        raise PayloadTooLargeError(
+            f"more than {MAX_LIST_ROWS:,} proposals: no part of them is returned",
+            code="too_many_proposals",
+        )
     summaries: list[ProposalSummary] = []
 
     for proposal_uuid in proposal_uuids:

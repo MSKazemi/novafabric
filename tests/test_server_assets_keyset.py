@@ -210,3 +210,29 @@ def test_service_omits_spec_json_and_clamps_limit(db_path: Path, client: TestCli
     rows, total = list_assets_keyset(None, None, limit=0, with_total=True, db_path=db_path)
     assert len(rows) == 1 and total == 2
     assert "spec_json" not in rows[0]
+
+
+def test_an_offset_page_reads_only_its_rows(
+    client: TestClient, db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The deprecated cursor used to load every asset, specs included, for one page."""
+    from novafabric.registry import service
+
+    _register(client, 5)
+    _tie_timestamps(db_path, 2)
+
+    def whole(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("the whole table was read")
+
+    monkeypatch.setattr(service, "list_assets", whole)
+    seen: list[str] = []
+    cursor: str | None = encode_cursor(0)
+    while cursor:
+        resp = client.get("/v0/assets", params={"limit": 2, "cursor": cursor})
+        assert resp.status_code == 200, resp.text
+        assert resp.headers["deprecation"] == "true"
+        assert resp.json()["total"] == 5
+        assert len(resp.json()["items"]) <= 2
+        seen += [a["id"] for a in resp.json()["items"]]
+        cursor = resp.json()["next_cursor"]
+    assert seen == _expected(db_path)

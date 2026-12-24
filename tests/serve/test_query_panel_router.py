@@ -172,7 +172,7 @@ class TestRowCap:
     ) -> None:
         big_rows = [{"status": f"s{i}", "count()": 1} for i in range(6000)]
 
-        def _fake_run_query(plan, base, *, engine=None, now=None):  # noqa: ANN001, ARG001
+        def _fake_run_query(plan, base, *, engine=None, now=None, limits=None):  # noqa: ANN001, ARG001
             return {
                 "schema_version": "0.1.0",
                 "generated_at": "2026-07-24T00:00:00Z",

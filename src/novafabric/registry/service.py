@@ -471,7 +471,7 @@ def list_assets_paginated(
             "promoted_at, git_commit_sha, "
             "(SELECT COUNT(*) FROM eval_results WHERE asset_id = assets.id) "
             f"AS eval_results_total FROM assets {where} "
-            "ORDER BY created_at DESC LIMIT ? OFFSET ?",
+            f"ORDER BY {ASSET_KEYSET_ORDER} LIMIT ? OFFSET ?",
             [*params, limit, offset],
         ).fetchall()
         page = [{k: r[k] for k in r.keys()} for r in rows]

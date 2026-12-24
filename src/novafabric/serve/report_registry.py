@@ -112,6 +112,16 @@ class ReportSpec:
     chart: ReportChartSpec | None = field(default=None)
     # Caveats that travel with the rows (JSON ``notes``, HTML/PDF export).
     notes: Callable[[], list[str]] | None = None
+    # Rows listed at most; ``run`` asks for one more to know whether any was left out.
+    max_rows: int | None = None
+
+    def rows_and_notes(
+        self, capsule_dir: Path, db_path: Path | None, filters: dict[str, str]
+    ) -> tuple[list[str], Rows, list[str]]:
+        """The report's columns, rows and caveats, a cut list of rows among them."""
+        columns, rows = self.run(capsule_dir, db_path, filters)
+        rows, cut = _reports.cut_rows(rows, self.max_rows)
+        return columns, rows, [*(self.notes() if self.notes else []), *cut]
 
     def catalog_entry(self) -> dict[str, Any]:
         return {
@@ -209,6 +219,7 @@ REPORTS: dict[str, ReportSpec] = {
             run=lambda cd, db, f: _reports.report_evidence_inventory(
                 _f(f, "from"), _f(f, "to")
             ),
+            notes=_reports.evidence_inventory_notes,
         ),
         ReportSpec(
             report_id="eval-regression",
@@ -216,8 +227,10 @@ REPORTS: dict[str, ReportSpec] = {
             audience="Developer",
             filter_keys=("from", "to", "suite"),
             run=lambda cd, db, f: _reports.report_eval_regression(
-                db, _f(f, "from"), _f(f, "to"), _f(f, "suite")
+                db, _f(f, "from"), _f(f, "to"), _f(f, "suite"),
+                limit=_reports.MAX_LISTED_ROWS + 1,
             ),
+            max_rows=_reports.MAX_LISTED_ROWS,
             chart=ReportChartSpec(
                 kind="line",
                 x="run_at",
@@ -232,8 +245,10 @@ REPORTS: dict[str, ReportSpec] = {
             audience="Compliance",
             filter_keys=("from", "to", "policy_id", "result"),
             run=lambda cd, db, f: _reports.report_policy_audit(
-                db, _f(f, "from"), _f(f, "to"), _f(f, "policy_id"), _f(f, "result")
+                db, _f(f, "from"), _f(f, "to"), _f(f, "policy_id"), _f(f, "result"),
+                limit=_reports.MAX_LISTED_ROWS + 1,
             ),
+            max_rows=_reports.MAX_LISTED_ROWS,
         ),
         ReportSpec(
             report_id="seal-verification",
@@ -241,8 +256,9 @@ REPORTS: dict[str, ReportSpec] = {
             audience="Compliance",
             filter_keys=("from", "to"),
             run=lambda cd, db, f: _reports.report_seal_verification(
-                db, _f(f, "from"), _f(f, "to")
+                db, _f(f, "from"), _f(f, "to"), limit=_reports.MAX_LISTED_ROWS + 1
             ),
+            max_rows=_reports.MAX_LISTED_ROWS,
         ),
         ReportSpec(
             report_id="capsule-compare",

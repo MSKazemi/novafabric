@@ -211,8 +211,11 @@ class ClusterStore:
         ]
         return encode_subgraph_nodes(node_dicts), encode_subgraph_edges(edge_dicts)
 
-    def fetch_inter_cluster_edges(self) -> list[dict[str, Any]]:
-        """Return cross-cluster edge aggregates as {source_cluster, target_cluster, count}."""
+    def fetch_inter_cluster_edges(self, limit: int | None = None) -> list[dict[str, Any]]:
+        """Return cross-cluster edge aggregates as {source_cluster, target_cluster, count}.
+
+        At most *limit* of them; ask for one more than is used to see a cut.
+        """
         rows = self._read("""
             SELECT
                 src.cluster_id AS source_cluster,
@@ -223,7 +226,7 @@ class ClusterStore:
             JOIN agent_nodes tgt ON e.target_id = tgt.node_id
             WHERE src.cluster_id != tgt.cluster_id
             GROUP BY src.cluster_id, tgt.cluster_id
-        """)
+        """ + ("" if limit is None else f" LIMIT {int(limit)}"))
         return [
             {"source_cluster": int(r[0]), "target_cluster": int(r[1]), "count": int(r[2])}
             for r in rows

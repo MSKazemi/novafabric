@@ -154,21 +154,25 @@ class PolicyStore:
             )
         return int(row[0])
 
-    def list_all(self, namespace: str | None = None) -> list[dict[str, object]]:
+    def list_all(
+        self, namespace: str | None = None, limit: int | None = None
+    ) -> list[dict[str, object]]:
         """Return all policy rows as dicts (version, namespace, created_at).
 
         If *namespace* is None all namespaces are returned, ordered by
-        namespace then version descending.
+        namespace then version descending. *limit* rows at most, when given.
         """
+        most = -1 if limit is None else limit
         if namespace is not None:
             rows = self._query(
                 "SELECT version, namespace, created_at FROM promote_policy "
-                "WHERE namespace = ? ORDER BY version DESC",
-                (namespace,),
+                "WHERE namespace = ? ORDER BY version DESC LIMIT ?",
+                (namespace, most),
             )
         else:
             rows = self._query(
                 "SELECT version, namespace, created_at FROM promote_policy "
-                "ORDER BY namespace, version DESC",
+                "ORDER BY namespace, version DESC LIMIT ?",
+                (most,),
             )
         return [{"version": r[0], "namespace": r[1], "created_at": r[2]} for r in rows]

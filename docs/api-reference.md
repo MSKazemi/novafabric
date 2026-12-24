@@ -879,6 +879,30 @@ return at most 10,000 nodes: over that `nodes_truncated` and `truncated` are tru
 means the depth limit). `/api/lineage/replay-chain/{run_id}` and `GET /api/admin/roles` return at most
 10,000 rows and say so in `truncated`.
 
+**Query and filter routes** *(works today)*. `POST /api/query`, `GET /api/dashboard-widgets/{id}/data`,
+`GET /api/filter/runs` and `GET /api/filter/suggest` read the runs through an index file
+(`$NOVAFABRIC_HOME/query-index.db`), one run at a time. On a shared server, or a local one with any
+`--max-diff-*` limit set, one request reads at most 10,000 runs and 200,000 model calls and scores,
+and adds at most 2,000 new or changed runs, or the byte limit, to the index:
+
+- a query or widget over the runs or rows limit is answered **422** with the limit in `detail`, and no
+  total over part of the runs. Narrow `since`, or use `nova query`, which has no limit;
+- while the index is still being filled, a query or widget is answered **503** with `Retry-After: 1`.
+  Each request adds the next runs, so asking again gets there: a new store of 5,000 runs takes three;
+- `runs` and `suggest` answer from the newest runs, with `truncated: true` and the reason in
+  `incomplete_reasons` (`suggest` sends that field only then);
+- a run with a capsule file over a read limit is left out and named in `unusable_capsules`.
+
+**Other lists with a row limit** *(works today)*, on every server. `/api/reports/eval-regression`,
+`/policy-audit` and `/seal-verification` list the newest 500 rows, and `/evidence-inventory` opens the
+newest 10,000 bundles: when that leaves any out, the JSON has `truncated: true` and the reason in
+`notes`, the export shows the note and the CSV is named `…-partial.csv`.
+`GET /api/compliance/subject-proof`, `/api/policy/list`, `/api/kg/agents/{agent_id}/edges` and
+`/v1/kg/query` return at most 10,000 rows per list and send `truncated: true` only when one is cut.
+`GET /api/seal/{capsule_id}/proposals`, `/topology/{clusters,cluster-edges,cluster-list}` and
+`/api/reports/release-comparison` answer **413** over 10,000 rows, as they cannot mark a cut answer.
+`/api/reports/capsule-compare` answers **413** for a `capsule.yaml` over `NOVA_INDEX_MAX_MANIFEST_KB`.
+
 **Lineage routes** *(works today)*. `POST /api/kg/{detect,attack-path,blast-radius}` and
 `GET /api/lineage/{run_id}/emit-openlineage` load one run's `lineage.jsonl` whole. On a shared
 server, or a local one with any `--max-diff-*` limit set, a file over the record-file limits is
@@ -1345,7 +1369,7 @@ The route indexes without opening a file watcher. Before 2026-10-23 each request
 
 | Method | Path | Summary |
 |---|---|---|
-| `POST` | `/api/query` | Execute a Capsule Query DSL document (`{q, engine?}`) — the same JSON/YAML query object `nova query --query-file` accepts, not a free-text/SQL string (ADR-0129, no new grammar). Read-only, capped at 5000 rows regardless of the plan's own `limit`; a 422 on any parse/allow-list failure; a 500 only when the capsule store itself cannot be indexed, whose `detail` is `indexing the capsule store failed (details in the server log, error ref …)`. A single capsule that cannot be indexed is left out and named in the optional `unusable_capsules: {total, capsule_ids}`. |
+| `POST` | `/api/query` | Execute a Capsule Query DSL document (`{q, engine?}`) — the same JSON/YAML query object `nova query --query-file` accepts, not a free-text/SQL string (ADR-0129, no new grammar). Read-only, capped at 5000 rows regardless of the plan's own `limit`; a 422 on any parse/allow-list failure or, on a shared server, a query over more runs than one request reads; a 503 with `Retry-After` while a shared server is still indexing new runs; a 500 only when the capsule store itself cannot be indexed, whose `detail` is `indexing the capsule store failed (details in the server log, error ref …)`. A single capsule that cannot be indexed is left out and named in the optional `unusable_capsules: {total, capsule_ids}`. |
 
 ## readyz  (1)
 

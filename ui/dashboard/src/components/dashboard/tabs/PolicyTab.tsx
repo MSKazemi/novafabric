@@ -676,7 +676,7 @@ function fmtBytes(n: number): string {
 function PolicyInventoryPanel() {
   const [namespace, setNamespace] = useState('');
   const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState<{ ok: boolean; bundle_path: string; rego_files: Array<{ file: string; size_bytes: number }>; policy_db: string; signed_policies: Array<{ version: number; namespace: string; created_at: string }> } | null>(null);
+  const [result, setResult] = useState<{ ok: boolean; bundle_path: string; rego_files: Array<{ file: string; size_bytes: number }>; policy_db: string; signed_policies: Array<{ version: number; namespace: string; created_at: string }>; truncated?: boolean } | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -749,7 +749,7 @@ function PolicyInventoryPanel() {
             )}
           </div>
           <div className="space-y-1.5">
-            <p className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-faint)]">Signed promotion policies</p>
+            <p className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-faint)]">Signed promotion policies{result.truncated && ' — partial list, more exist'}</p>
             <p className="text-[10px] text-[var(--color-text-faint)] font-mono truncate">{result.policy_db}</p>
             {result.signed_policies.length === 0 ? (
               <p className="text-xs text-[var(--color-text-faint)]">(none)</p>

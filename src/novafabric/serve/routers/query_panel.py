@@ -15,8 +15,10 @@ object, or fails the allow-list (unknown clause/field/operator/function,
 unknown engine) is a 422 with the parser's own message. An index-build
 failure (:class:`~novafabric.query.errors.QueryIndexError` — no readable
 capsule directory) is a 500: it is an environment/data problem, not a bad
-request. A single capsule that cannot be indexed is not a failure: it is left
-out and named in ``unusable_capsules``.
+request. On a server with read limits, a query over more than one request may read is a
+422 too, and one asked while the row index is still being filled a 503. A single
+capsule that cannot be indexed is not a failure: it is left out and named in
+``unusable_capsules``.
 
 Read-only end to end (no writes, no subprocess); not audit-logged — running
 a bounded local aggregate query is not a mutating or boundary-crossing
@@ -31,7 +33,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from novafabric import _bounded_yaml
@@ -44,6 +46,7 @@ from novafabric.query import (
     validate_query_object,
 )
 from novafabric.query.model import Scope
+from novafabric.serve.query_reads import QueryReads
 from novafabric.serve.safe_errors import client_error_text
 
 #: Router-level bound on returned rows, independent of the plan's own
@@ -108,6 +111,7 @@ def build_query_panel_router(
     verify_token: Callable[..., Any],
     *,
     capsule_dir: Path,
+    reads: QueryReads,
 ) -> APIRouter:
     """Build the query-panel router.
 
@@ -117,7 +121,9 @@ def build_query_panel_router(
     router = APIRouter(dependencies=[Depends(verify_token)], tags=["query"])
 
     @router.post("/api/query")
-    async def run_query_endpoint(body: QueryPanelRequest = Body(...)) -> dict[str, Any]:
+    async def run_query_endpoint(
+        request: Request, body: QueryPanelRequest = Body(...)
+    ) -> dict[str, Any]:
         try:
             query_object = _parse_query_document(body.q)
             plan = validate_query_object(query_object)
@@ -125,7 +131,12 @@ def build_query_panel_router(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
         try:
-            result = run_query(plan, capsule_dir, engine=body.engine)
+            result = await reads.run(
+                request,
+                lambda limits: run_query(
+                    plan, capsule_dir, engine=body.engine, limits=limits
+                ),
+            )
         except (QueryParseError, QueryExecutionError, ValueError) as exc:
             # ValueError: an unrecognised `engine` value (QueryIndex.build's
             # own defensive branch raises plain ValueError, not a QueryError).

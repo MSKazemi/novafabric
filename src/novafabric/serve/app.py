@@ -23,7 +23,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import AsyncGenerator, Callable, Iterable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Callable, Iterable, Mapping, Sequence, Sized
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from contextvars import ContextVar, copy_context
@@ -171,6 +171,7 @@ from novafabric.serve.pagination import (
     page_items,
     page_runs,
 )
+from novafabric.serve.query_reads import QueryReads
 from novafabric.serve.refusal_text import delete_refusal, score_refusal
 from novafabric.serve.response_headers import (
     SECURITY_HEADERS as SECURITY_HEADERS,  # re-exported: the tests read it here
@@ -1804,6 +1805,15 @@ def create_app(
         except ComparisonTooLargeError as exc:
             over = whole_file_detail(exc.measure, exc.limit, exc.file or "a capsule file")
             raise HTTPException(status_code=413, detail=f"Not done: {over}") from exc
+
+    def _whole_or_413(rows: Sized, what: str) -> None:
+        """413 for more rows than one answer holds, for a bare array that cannot say it is cut."""
+        most = _reports.MAX_REPORT_ROWS
+        if len(rows) > most:
+            raise HTTPException(
+                status_code=413,
+                detail=f"more than {most:,} {what}: no part of them is returned",
+            )
 
     def _byte_limit(bounds: tuple[int, int, int, int, int] | None) -> int | None:
         """The byte limit of *bounds*, ``None`` when bytes are not limited.
@@ -4914,17 +4924,22 @@ def create_app(
 
     # ---------- dashboard query panel (P4, CLI-parity program Phase C) ----------
     # Wraps the ADR-0129 query DSL's own execution path; no new grammar.
-    app.include_router(build_query_panel_router(verify_token, capsule_dir=capsule_dir))
+    query_reads = QueryReads(
+        lambda headers: read_bounds(diff_configured, shared=diff_shared, headers=headers)
+    )
+    app.include_router(
+        build_query_panel_router(verify_token, capsule_dir=capsule_dir, reads=query_reads)
+    )
     # ADR-0232 D1/D3 + ADR-0233: the Runs view's filter bar (read-only).
     app.include_router(
         build_filter_bar_router(
-            verify_token, capsule_dir=capsule_dir, seal_listing=_seal_listing
+            verify_token, capsule_dir=capsule_dir, seal_listing=_seal_listing, reads=query_reads
         )
     )
     # ADR-0235/0236: the Dashboards view — portable widget files, read-only.
     app.include_router(
         build_dashboards_router(
-            verify_token, capsule_dir=capsule_dir, audit_append=audit.append
+            verify_token, capsule_dir=capsule_dir, reads=query_reads, audit_append=audit.append
         )
     )
 
@@ -7024,10 +7039,11 @@ def create_app(
                 "note": "Redaction index not found — no records for this subject.",
             }
 
+        most = _reports.MAX_REPORT_ROWS
         idx = RedactionSubjectIndex(db_path=db_path)
         try:
             with idx:
-                records = idx.lookup_subject(subject_hmac)
+                records = idx.lookup_subject(subject_hmac, limit=most + 1)
         except Exception as exc:
             raise HTTPException(
                 status_code=500,
@@ -7043,9 +7059,11 @@ def create_app(
                     "legal_basis": r.legal_basis,
                     "redacted_at_utc": r.redacted_at_utc,
                 }
-                for r in records
+                for r in records[:most]
             ],
             "generated_at": datetime.now(timezone.utc).isoformat(),
+            # Sent only for a cut list: a proof of some redactions is not one of all.
+            **({"truncated": True} if len(records) > most else {}),
         }
 
     # ---------- Governance: risk classification (GovernanceTab — ADR-0056) ----------
@@ -7543,7 +7561,9 @@ def create_app(
         )
         summaries: list[dict[str, Any]] = []
 
-        for proposal_uuid in bundle_store.list_proposals(capsule_id):
+        proposal_uuids = bundle_store.list_proposals(capsule_id)
+        _whole_or_413(proposal_uuids, "proposals")
+        for proposal_uuid in proposal_uuids:
             proposer_subject = justification = timestamp = policy_version = ""
 
             try:
@@ -8466,7 +8486,9 @@ def create_app(
         if not _kg_db_path().exists():
             return {"agent_id": agent_id, "models": [], "tools": [], "mcp_servers": []}
         try:
-            edges = await _kg_call("agent_edges", {"agent_id": agent_id})
+            edges = await _kg_call(
+                "agent_edges", {"agent_id": agent_id, "limit": _reports.MAX_REPORT_ROWS}
+            )
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
@@ -9787,7 +9809,9 @@ def create_app(
         if not path.exists():
             return {"ok": False, "agent_id": agent_id, "models": [], "tools": []}
         try:
-            edges = await _kg_call("agent_edges", {"agent_id": agent_id})
+            edges = await _kg_call(
+                "agent_edges", {"agent_id": agent_id, "limit": _reports.MAX_REPORT_ROWS}
+            )
         except (KGUnavailableError, KGBusyError):
             raise
         except Exception as exc:  # noqa: BLE001
@@ -9798,6 +9822,7 @@ def create_app(
         return {
             "ok": True, "agent_id": agent_id,
             "models": edges["models"], "tools": edges["tools"],
+            **({"truncated": True} if edges.get("truncated") else {}),
         }
 
     @app.get("/api/kg/topology", dependencies=[Depends(verify_token)])
@@ -11958,6 +11983,7 @@ def create_app(
         # NovaSeal log (policy-store split, 2026-10-23).
         policy_db = _default_policy_db_or_http()
         signed_policies: list[dict[str, Any]] = []
+        most = _reports.MAX_REPORT_ROWS
         if policy_db.exists():
             try:
                 store = PolicyStore(policy_db)
@@ -11967,7 +11993,7 @@ def create_app(
                         "namespace": row["namespace"],
                         "created_at": row["created_at"],
                     }
-                    for row in store.list_all(namespace=namespace)
+                    for row in store.list_all(namespace=namespace, limit=most + 1)
                 ]
                 store.close()
             except Exception as exc:  # noqa: BLE001
@@ -11979,7 +12005,8 @@ def create_app(
             "bundle_path": shown_path(bundle_path, full=full_paths(request)),
             "rego_files": rego_files,
             "policy_db": shown_path(policy_db, full=full_paths(request)),
-            "signed_policies": signed_policies,
+            "signed_policies": signed_policies[:most],
+            **({"truncated": True} if len(signed_policies) > most else {}),
         }
 
     @app.post("/api/policy/sign", dependencies=[Depends(verify_token)])
@@ -12729,6 +12756,7 @@ def create_app(
         )
         async def topology_clusters_endpoint() -> _StarletteResponse:
             """Return Arrow IPC cluster layer (ADS v1 cluster_layer schema)."""
+            _whole_or_413(range(_topo_store.cluster_count()), "clusters")
             ipc = _topo_store.fetch_cluster_layer_arrow()
             return _StarletteResponse(
                 content=ipc,
@@ -12738,11 +12766,14 @@ def create_app(
         @app.get("/topology/cluster-edges", dependencies=[Depends(verify_token)])
         async def topology_cluster_edges_endpoint() -> list[dict[str, Any]]:
             """Return inter-cluster edge aggregates for drawing edges between super-nodes."""
-            return _topo_store.fetch_inter_cluster_edges()
+            edges = _topo_store.fetch_inter_cluster_edges(limit=_reports.MAX_REPORT_ROWS + 1)
+            _whole_or_413(edges, "cluster edges")
+            return edges
 
         @app.get("/topology/cluster-list", dependencies=[Depends(verify_token)])
         async def topology_cluster_list_endpoint() -> list[dict[str, Any]]:
             """Return clusters as plain JSON rows (largest first) for the Table/Treemap views."""
+            _whole_or_413(range(_topo_store.cluster_count()), "clusters")
             return _topo_store.list_clusters()
 
         @app.websocket("/topology/stream")
@@ -13937,18 +13968,26 @@ def create_app(
             "executive-summary.csv",
         )
 
+    def _listed_report(
+        cols: list[str], rows: list[dict[str, Any]], notes: list[str], fmt: str, name: str
+    ) -> Any:
+        """A row list; when *notes* say it is cut, the JSON and the CSV's name say so too."""
+        if fmt == "csv":
+            return _csv_response(cols, rows, f"{name}-partial.csv" if notes else f"{name}.csv")
+        answer: dict[str, Any] = {"columns": cols, "rows": rows, "count": len(rows)}
+        return {**answer, "truncated": True, "notes": notes} if notes else answer
+
     @app.get("/api/reports/evidence-inventory", dependencies=[Depends(verify_token)])
     async def report_evidence_inventory(
         from_ts: str | None = Query(default=None, alias="from"),
         to_ts: str | None = Query(default=None, alias="to"),
         format: str = Query(default="json"),
     ) -> Any:
-        cols, rows = _reports.report_evidence_inventory(
-            from_ts, to_ts, verdicts=_evidence_verdicts
+        cols, rows = await asyncio.to_thread(
+            _reports.report_evidence_inventory, from_ts, to_ts, verdicts=_evidence_verdicts
         )
-        if format == "csv":
-            return _csv_response(cols, rows, "evidence-inventory.csv")
-        return {"columns": cols, "rows": rows, "count": len(rows)}
+        notes = await asyncio.to_thread(_reports.evidence_inventory_notes)
+        return _listed_report(cols, rows, notes, format, "evidence-inventory")
 
     @app.get("/api/reports/eval-regression", dependencies=[Depends(verify_token)])
     async def report_eval_regression(
@@ -13957,10 +13996,11 @@ def create_app(
         suite: str | None = Query(default=None),
         format: str = Query(default="json"),
     ) -> Any:
-        cols, rows = _reports.report_eval_regression(db_path, from_ts, to_ts, suite)
-        if format == "csv":
-            return _csv_response(cols, rows, "eval-regression.csv")
-        return {"columns": cols, "rows": rows, "count": len(rows)}
+        most = _reports.MAX_LISTED_ROWS
+        cols, found = await asyncio.to_thread(
+            _reports.report_eval_regression, db_path, from_ts, to_ts, suite, limit=most + 1
+        )
+        return _listed_report(cols, *_reports.cut_rows(found, most), format, "eval-regression")
 
     @app.get("/api/reports/policy-audit", dependencies=[Depends(verify_token)])
     async def report_policy_audit(
@@ -13970,10 +14010,11 @@ def create_app(
         result: str | None = Query(default=None),
         format: str = Query(default="json"),
     ) -> Any:
-        cols, rows = _reports.report_policy_audit(db_path, from_ts, to_ts, policy_id, result)
-        if format == "csv":
-            return _csv_response(cols, rows, "policy-audit.csv")
-        return {"columns": cols, "rows": rows, "count": len(rows)}
+        most = _reports.MAX_LISTED_ROWS
+        cols, found = await asyncio.to_thread(
+            _reports.report_policy_audit, db_path, from_ts, to_ts, policy_id, result, limit=most + 1
+        )
+        return _listed_report(cols, *_reports.cut_rows(found, most), format, "policy-audit")
 
     @app.get("/api/reports/seal-verification", dependencies=[Depends(verify_token)])
     async def report_seal_verification(
@@ -13981,10 +14022,11 @@ def create_app(
         to_ts: str | None = Query(default=None, alias="to"),
         format: str = Query(default="json"),
     ) -> Any:
-        cols, rows = _reports.report_seal_verification(db_path, from_ts, to_ts)
-        if format == "csv":
-            return _csv_response(cols, rows, "seal-verification.csv")
-        return {"columns": cols, "rows": rows, "count": len(rows)}
+        most = _reports.MAX_LISTED_ROWS
+        cols, found = await asyncio.to_thread(
+            _reports.report_seal_verification, db_path, from_ts, to_ts, limit=most + 1
+        )
+        return _listed_report(cols, *_reports.cut_rows(found, most), format, "seal-verification")
 
     @app.get("/api/reports/capsule-compare", dependencies=[Depends(verify_token)])
     async def report_capsule_compare(
@@ -14017,7 +14059,9 @@ def create_app(
         version_b: str = Query(),
         format: str = Query(default="json"),
     ) -> Any:
-        cols, rows = _reports.report_release_comparison(db_path, version_a, version_b)
+        cols, rows = await asyncio.to_thread(
+            _reports.report_release_comparison, db_path, version_a, version_b
+        )
         if format == "csv":
             return _csv_response(cols, rows, "release-comparison.csv")
         return {"columns": cols, "rows": rows, "count": len(rows)}

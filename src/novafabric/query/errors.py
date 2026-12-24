@@ -26,3 +26,10 @@ class QueryIndexError(QueryError):
 
 class QueryExecutionError(QueryError):
     """Executing a parsed query failed (e.g. group-cardinality cap exceeded)."""
+
+
+class QueryNotReadyError(QueryError):
+    """A bounded scan read as many new capsules as it may, and more are left.
+
+    Those it read are in the row cache, so asking again gets further.
+    """
