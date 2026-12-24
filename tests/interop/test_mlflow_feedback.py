@@ -9,7 +9,9 @@ from typing import Any
 import pytest
 import yaml
 
+from novafabric.eval import score_submission
 from novafabric.eval.scores import Score, append_score, effective_scores, read_scores
+from novafabric.interop import mlflow_feedback
 from novafabric.interop.mlflow_feedback import import_feedback
 from novafabric.interop.mlflow_link import MlflowLinkError
 
@@ -454,3 +456,60 @@ def test_an_unknown_source_is_refused(capsule: Path, sources: Any) -> None:
     with pytest.raises(MlflowLinkError, match="sources"):
         import_feedback(capsule, TRACE, client=FakeClient(assessment()), sources=sources)
     assert not (capsule / "scores.jsonl").exists()
+
+
+@pytest.fixture
+def reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """One entry for each time the scores are read or the whole capsule is hashed."""
+    seen: list[str] = []
+
+    def count(name: str) -> None:
+        real = getattr(score_submission, name)
+
+        def counted(directory: Any) -> Any:
+            seen.append(name)
+            return real(directory)
+
+        monkeypatch.setattr(score_submission, name, counted)
+
+    count("capsule_scores")
+    count("capsule_known_digests")
+    return seen
+
+
+def test_an_import_reads_the_scores_once(capsule: Path, reads: list[str]) -> None:
+    for value, status, expected in (
+        (1.0, "imported", ["capsule_scores", "capsule_known_digests"]),
+        (1.0, "already_imported", ["capsule_scores"]),
+        (2.0, "revised", ["capsule_scores", "capsule_known_digests"]),
+    ):
+        reads.clear()
+        client = FakeClient(*(assessment(f"a-{n}", value) for n in range(6)))
+        items = import_feedback(capsule, TRACE, client=client).items
+        assert [i.status for i in items] == [status] * 6
+        assert reads == expected
+    assert len(read_scores(capsule / "scores.jsonl")) == 12
+
+
+def test_an_import_sees_what_another_writer_adds_meanwhile(
+    capsule: Path, reads: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = [assessment(f"a-{n}") for n in range(3)]
+    ours = FakeClient(*first, assessment("a-3", True))
+    theirs = FakeClient(*first, assessment("a-3", False))
+    real, calls = mlflow_feedback.submit_request, []
+
+    def submit(*args: Any, **kwargs: Any) -> Any:
+        calls.append(args)
+        if len(calls) == 2:  # one item is written; another import now writes the rest
+            import_feedback(capsule, TRACE, client=theirs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(mlflow_feedback, "submit_request", submit)
+    assert [i.status for i in import_feedback(capsule, TRACE, client=ours).items] == [
+        "imported", "already_imported", "already_imported", "conflict",
+    ]
+    scores = read_scores(capsule / "scores.jsonl")
+    assert len({s.score_id for s in scores}) == len(scores) == 4
+    # Ours at the start, theirs, and ours once more after their change.
+    assert reads.count("capsule_scores") == 3
