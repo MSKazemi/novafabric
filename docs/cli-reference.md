@@ -1634,6 +1634,9 @@ lists them under `not_checked`. The other ADR-0152 surfaces are **planned**, not
 the model group's provenance bind/show/verify, fingerprint pin, rlhf show, reconcile and
 poisoning list verbs, and a model walk under the lineage group.
 
+The same facet can name the [MLflow registered model versions](integrations/mlflow-registry.md) a run
+used (Python API only). These commands do not show them.
+
 ---
 
 ## Replay commands (v0.3)
@@ -2582,6 +2585,7 @@ get figures (works today). A cost with no currency is read as USD.
 re-parsed only when it has actually changed, which is worth roughly **5×** on the
 scan (measured: 1841 ms → 375 ms at 10,000 capsules). Two things follow:
 
+- On a terminal, `nova query` shows "indexing N of M runs" on stderr while it adds new runs to its index.
 - `nova query` **writes to `$NOVAFABRIC_HOME/query-index.db`**. It is a command
   that previously wrote nothing at all, so this is called out rather than left to
   be discovered. **Your capsules are still never written to** — they are signed

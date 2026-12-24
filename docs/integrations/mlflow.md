@@ -2,13 +2,14 @@
 
 What NovaFabric does with MLflow today, and what it does not do.
 
-**Nothing on this page has a recorded run against a real MLflow tracking server.** The link,
-publish, lookup, feedback and score receipt functions are tested with stand-in clients. Link,
-publish and lookup also have tests against a local SQLite store or a local stand-in server, which
-are skipped where `mlflow` is not installed, including the main CI. A separate weekly
-[workflow](../ci.md) installs it and is not a required check. Feedback import and score receipts
-have no such test. No NovaFabric and MLflow version combination has been tested, so there is no
-version matrix. Try it on a test experiment first.
+**Checked against one real MLflow server.** On 2026-12-24 the functions marked "3.19.0" below ran
+against an MLflow 3.19.0 tracking server (SQLite store, one Linux machine, NovaFabric from a
+built wheel) with synthetic runs, and the results were read back through MLflow's REST API. The
+[live check](../../integrations/mlflow/README.md) repeats that run. No other MLflow version has
+been checked, so there is no version matrix. The other tests use stand-in clients; a few use
+a local SQLite store and are skipped where `mlflow` is not installed, including the main CI. A
+separate weekly [workflow](../ci.md) installs it and is not a required check. Try it on a test
+experiment first.
 
 ## Support matrix
 
@@ -18,16 +19,17 @@ only; **not available** is not built. "Since" is the first release that has it.
 | Capability | Status | Since | Tested against MLflow |
 |---|---|---|---|
 | Capture and verify a job that also uses MLflow (`nova capture`, `nova verify`). NovaFabric reads nothing from MLflow | works today | — | Not needed |
-| [Link](#linking-a-run) an existing MLflow run to a capsule (`link_run`, `check_link`) | experimental | 0.111.0 | Stand-in client |
-| [Publish offline runs later](#publishing-offline-runs-later) (`publish_run`) | experimental | 0.124.0 | Stand-in client |
-| [Import human feedback](#importing-human-feedback) as scores (`import_feedback`) | experimental | 0.124.0 | Stand-in client |
-| [Export a capsule over OTLP](#exporting-a-capsule-over-otlp) (`export_capsule`) | experimental | 0.122.0 | Never run |
-| Send it to MLflow tracing (`export_to_mlflow`) | experimental | 0.124.0 | Local fake receiver |
-| Retry, queue and receipt for that export (`otlp_delivery`) | experimental | 0.124.0 | Never run |
-| [Import MLflow traces over OTLP](#importing-mlflow-traces-over-otlp) into a capsule | experimental | 0.59.0 | Never run |
-| [Run lookup](#checking-that-a-run-id-exists): does a run ID exist (`lookup_run`) | experimental | 0.124.0 | Stand-in client |
-| [Score provenance receipts](#score-provenance-receipts) (`score_receipt`) | experimental | 0.124.0 | Stand-in client |
+| [Link](#linking-a-run) an existing MLflow run to a capsule (`link_run`, `check_link`) | experimental | 0.111.0 | 3.19.0 |
+| [Publish offline runs later](#publishing-offline-runs-later) (`publish_run`) | experimental | 0.124.0 | 3.19.0 |
+| [Import human feedback](#importing-human-feedback) as scores (`import_feedback`) | experimental | 0.124.0 | 3.19.0 |
+| [Export a capsule over OTLP](#exporting-a-capsule-over-otlp) (`export_capsule`) | experimental | 0.122.0 | 3.19.0, through the two rows below |
+| Send it to MLflow tracing (`export_to_mlflow`) | experimental | 0.124.0 | 3.19.0 |
+| Retry, queue and receipt for that export (`otlp_delivery`) | experimental | 0.124.0 | 3.19.0 |
+| [Import MLflow traces over OTLP](#importing-mlflow-traces-over-otlp) into a capsule | experimental | 0.59.0 | 3.19.0 |
+| [Run lookup](#checking-that-a-run-id-exists): does a run ID exist (`lookup_run`) | experimental | 0.124.0 | 3.19.0 |
+| [Score provenance receipts](#score-provenance-receipts) (`score_receipt`) | experimental | 0.124.0 | 3.19.0 |
 | [Regression alarm over saved receipts](#regression-alarm-over-saved-receipts) (`score_window`, `window_alarm`) | experimental | 0.125.0 | Not needed |
+| [Name the registered model version](mlflow-registry.md) a run used, in the capsule or in a signed statement (`record_registered_model`, `attest_model_version`) | experimental | Unreleased | Stand-in client |
 | A `nova` command for MLflow, or an `mlflow` extra of the `novafabric` package | not available | — | — |
 
 NovaFabric sends no metrics, parameters, models or artifacts to MLflow and writes no feedback back.
@@ -67,6 +69,9 @@ Publishing needs `mlflow` installed (`pip install mlflow`); NovaFabric does not 
 `MLFLOW_TRACKING_URI` is not read: you name the destination.
 *Since v0.124.0.* A `tracking_uri` that MLflow rejects, such as one without `http://`, raises
 `MlflowLinkError`, here and in the functions below that take one; `lookup_run` reports it in `status`.
+
+While the server cannot be reached, MLflow's client tries again for some minutes before a function
+here returns. `MLFLOW_HTTP_REQUEST_MAX_RETRIES` and `MLFLOW_HTTP_REQUEST_TIMEOUT` bound that.
 
 To see these calls without an MLflow server, run the
 [offline demo](../../examples/mlflow-demo/README.md). It uses a simulated MLflow.
@@ -163,6 +168,12 @@ The run is named after the capsule run id and gets these tags, and nothing else 
 No prompts, responses, environment, command line, file paths, host names, partition or cluster
 names, metrics or timings are sent. A value that does not look like an identifier is left out. The
 capsule is not modified, and the receipt is returned to you rather than written anywhere.
+
+*Since v0.124.0.* MLflow 3.19.0 reports usage to the MLflow project when a run is created, and
+prints the run's address, with the login if the `tracking_uri` holds one, when a run ends.
+`publish_run` turns both off while it writes the run, for the whole process, and then puts your
+settings back. To turn MLflow's usage reporting off everywhere, set
+`MLFLOW_DISABLE_TELEMETRY=true`.
 
 The MLflow run is closed as `FINISHED`. That is the state of the published record, **not the
 outcome of the job**: the outcome stays in the capsule.
@@ -329,8 +340,7 @@ long to wait and how often to retry; set `MLFLOW_HTTP_REQUEST_TIMEOUT` and
 
 ## Exporting a capsule over OTLP
 
-**Status: experimental.** Tested against a local fake receiver only, **not against a running
-MLflow server**.
+**Status: experimental.** Checked against an MLflow 3.19.0 server.
 
 `export_to_mlflow` sends one capsule's model and tool calls to an MLflow experiment as a trace.
 Nothing is sent unless you call it, there is no default URL, and `mlflow` is not needed on the
@@ -360,8 +370,11 @@ the [OTLP exporter](langfuse.md#what-leaves-the-machine).
   added JSON was not checked. MLflow also needs a SQL backend store for OTLP traces.
 - MLflow 3.19.0 does not report partial success: it accepts or fails the whole request. A receiver
   that does report it gives `status="partial"` with `rejected_spans`.
-- Not done: the trace is not read back, no export receipt is written, and sending twice is not
-  detected.
+- MLflow 3.19.0 stores a trace that is sent twice once, because the ids are the same. NovaFabric
+  does not detect that it was sent before.
+- Not done: the trace is not read back and no export receipt is written. The
+  [delivery queue](langfuse.md#retry-queue-and-receipt) writes one, and takes the same URL and an
+  `x-mlflow-experiment-id` header.
 
 ## Score provenance receipts
 
@@ -441,11 +454,13 @@ Limits:
 
 ## Importing MLflow traces over OTLP
 
-**Status: experimental.** Not tested against a running MLflow. What follows comes from the
-MLflow 3.19.0 source and from tests on payloads written by hand to that mapping, not recorded.
+**Status: experimental.** Checked with the OTLP exporter of MLflow 3.19.0, over HTTP with protobuf.
+The tests use two requests recorded from it.
 
 `nova serve` accepts OTLP traces at `/api/otlp/v1/traces`, and imports only spans that carry
-`gen_ai.*` attributes. MLflow writes `mlflow.*` attributes unless you ask for the GenAI ones:
+`gen_ai.*` attributes. MLflow writes `mlflow.*` attributes unless you ask for the GenAI ones. Where the traced program
+runs, install MLflow's exporter, `pip install opentelemetry-exporter-otlp-proto-http`; without it
+MLflow 3.19.0 sent nothing and printed no error. Then set:
 
 | Variable | Value |
 |---|---|

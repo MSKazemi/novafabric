@@ -166,7 +166,7 @@ def _describe_source(tracking_uri: str | None) -> str | None:
     return f"{scheme}:" if scheme else "local"
 
 
-def _default_client(tracking_uri: str) -> TrackingClient:
+def _default_client(tracking_uri: str, **options: str) -> TrackingClient:
     try:
         tracking = importlib.import_module("mlflow.tracking")
     except ImportError as exc:
@@ -174,7 +174,7 @@ def _default_client(tracking_uri: str) -> TrackingClient:
             "publishing needs the mlflow package: pip install mlflow"
         ) from exc
     try:
-        client: TrackingClient = tracking.MlflowClient(tracking_uri=tracking_uri)
+        client: TrackingClient = tracking.MlflowClient(tracking_uri=tracking_uri, **options)
     except Exception as exc:  # noqa: BLE001 — third-party client, e.g. an unsupported URI
         # ``from None``: the exception text can hold the tracking URI with its credentials.
         raise MlflowLinkError(

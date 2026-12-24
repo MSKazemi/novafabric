@@ -172,7 +172,11 @@ from novafabric.serve.pagination import (
     page_items,
     page_runs,
 )
-from novafabric.serve.query_reads import QueryReads
+from novafabric.serve.query_reads import (
+    QueryIndexingError,
+    QueryReads,
+    query_indexing_response,
+)
 from novafabric.serve.refusal_text import delete_refusal, score_refusal
 from novafabric.serve.response_headers import (
     SECURITY_HEADERS as SECURITY_HEADERS,  # re-exported: the tests read it here
@@ -1801,7 +1805,15 @@ def create_app(
 
         *names* are capsule-relative; a callable lists them off the event loop.
         """
-        bounds = read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
+        await _hold_files_to_bounds(
+            cdir, read_bounds(diff_configured, shared=diff_shared, headers=request.headers), names
+        )
+
+    async def _hold_files_to_bounds(
+        cdir: Path,
+        bounds: tuple[int, int, int, int, int] | None,
+        names: Callable[[], list[str]] | list[str],
+    ) -> None:
         if bounds is None:
             return
         from novafabric.diff._engine import ComparisonTooLargeError  # noqa: PLC0415
@@ -5006,7 +5018,10 @@ def create_app(
         ),
     ) -> dict[str, Any]:
         entries, next_cursor = audit.read_recent_tail(
-            limit, before_offset=cursor, action=action
+            limit,
+            before_offset=cursor,
+            action=action,
+            budget=audit.TailBudget(audit.MAX_AUDIT_SCAN_BYTES),
         )
         entries = shown_record(entries, full=full_paths(request))
         return {"count": len(entries), "entries": entries, "next_cursor": next_cursor}
@@ -5038,6 +5053,7 @@ def create_app(
 
     # ---------- dashboard query panel (P4, CLI-parity program Phase C) ----------
     # Wraps the ADR-0129 query DSL's own execution path; no new grammar.
+    app.add_exception_handler(QueryIndexingError, query_indexing_response)
     query_reads = QueryReads(
         lambda headers: read_bounds(diff_configured, shared=diff_shared, headers=headers)
     )
@@ -8493,8 +8509,10 @@ def create_app(
         dirs: list[Path],
         tracker: Any,
         outcomes: list[tuple[Path, dict[str, Any]]],
-    ) -> None:
+    ) -> bool:
         """Ingest *dirs* in batches, appending one ``(dir, item)`` to *outcomes* each.
+
+        Returns False when the worker was told to stop before the end.
 
         A batch is marked in *tracker* only after its worker closed the store
         cleanly. A failed batch raises with the earlier outcomes kept.
@@ -8520,7 +8538,47 @@ def create_app(
                         )
                 outcomes.append((cdir, item))
             if reply["stopped"]:
-                break
+                return False
+        return True
+
+    def _log_kg_outcomes(outcomes: list[tuple[Path, dict[str, Any]]]) -> None:
+        for cdir, item in outcomes:
+            if "error" in item:
+                logger.warning(
+                    "KG auto-ingest: failed to ingest %s — %s", cdir.name, item["error"]
+                )
+            elif item["result"]["ingested"] > 0 or item["result"]["written"] > 0:
+                logger.info(
+                    "KG auto-ingest: %s — ingested=%d skipped=%d written=%d",
+                    cdir.name,
+                    item["result"]["ingested"],
+                    item["result"]["skipped"],
+                    item["result"]["written"],
+                )
+
+    async def _kg_auto_ingest_batch(dirs: list[Path], tracker: Any) -> bool:
+        """Ingest the new ones of *dirs*; False when the worker was told to stop."""
+        from novafabric.kg.capsule_ingest import files_read_whole  # noqa: PLC0415
+
+        pending = await asyncio.to_thread(
+            lambda: [d for d in dirs if not tracker.contains(str(d.resolve()))]
+        )
+        # The limits of a request that no proxy forwarded: none on a local server.
+        bounds = read_bounds(diff_configured, shared=diff_shared, headers={})
+        outcomes: list[tuple[Path, dict[str, Any]]] = []
+        readable: list[Path] = []
+        try:
+            for cdir in pending:
+                try:
+                    await _hold_files_to_bounds(
+                        cdir, bounds, functools.partial(files_read_whole, cdir)
+                    )
+                    readable.append(cdir)
+                except HTTPException as exc:
+                    outcomes.append((cdir, {"error": exc.detail}))
+            return not readable or await _kg_ingest_dirs(readable, tracker, outcomes)
+        finally:
+            _log_kg_outcomes(outcomes)
 
     async def _kg_auto_ingest_loop() -> None:
         """Background asyncio task: auto-ingest new capsules into the KG.
@@ -8528,7 +8586,11 @@ def create_app(
         Behaviour:
         - Runs only when the KG store file exists (schema must have been
           initialised first via ``nova kg init`` or the /api/kg/init endpoint).
-        - Scans *capsule_dir* for all capsule directories on each tick.
+        - Scans *capsule_dir* for all capsule directories on each tick, off the event
+          loop, and handles them ``_KG_INGEST_BATCH`` at a time: only their paths are
+          held for the whole tick, never the results of a backlog.
+        - A capsule over a read limit (ADR-0339) is a failed ingest, as it is for
+          POST /api/kg/ingest.
         - Skips directories already tracked in the SQLite IngestTracker (persists
           across serve restarts — see IngestTracker in kg/ingest_tracker.py).
         - Each failed ingest is logged as a warning; it does not stop other
@@ -8544,15 +8606,13 @@ def create_app(
             if _kg.disabled_reason is not None or not _kg_db_path().exists():
                 # Disabled (already logged) or not yet initialised.
                 continue
-            outcomes: list[tuple[Path, dict[str, Any]]] = []
             try:
                 tracker = _get_kg_ingest_tracker()
-                pending = [
-                    cdir for cdir in discover_capsule_dirs(capsule_dir)
-                    if not tracker.contains(str(cdir.resolve()))
-                ]
-                if pending:
-                    await _kg_ingest_dirs(pending, tracker, outcomes)
+                dirs = await asyncio.to_thread(discover_capsule_dirs, capsule_dir)
+                for start in range(0, len(dirs), _KG_INGEST_BATCH):
+                    batch = dirs[start : start + _KG_INGEST_BATCH]
+                    if not await _kg_auto_ingest_batch(batch, tracker):
+                        break
             except ImportError:
                 continue  # kuzu not installed — task becomes a quiet no-op
             except KGUnavailableError:
@@ -8561,19 +8621,6 @@ def create_app(
                 logger.debug("KG auto-ingest: skipped this tick: %s", exc)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("KG auto-ingest tick error: %s", exc)
-            for cdir, item in outcomes:
-                if "error" in item:
-                    logger.warning(
-                        "KG auto-ingest: failed to ingest %s — %s", cdir.name, item["error"]
-                    )
-                elif item["result"]["ingested"] > 0 or item["result"]["written"] > 0:
-                    logger.info(
-                        "KG auto-ingest: %s — ingested=%d skipped=%d written=%d",
-                        cdir.name,
-                        item["result"]["ingested"],
-                        item["result"]["skipped"],
-                        item["result"]["written"],
-                    )
 
     @app.get("/api/kg/status", dependencies=[Depends(verify_token)])
     async def kg_status_endpoint(request: Request) -> dict[str, Any]:
@@ -13947,13 +13994,8 @@ def create_app(
     def _csv_response(
         columns: list[str], rows: list[dict[str, Any]], name: str, *, cut: bool = False
     ) -> StreamingResponse:
-        """``<name>.csv``; when *cut*, ``<name>-partial.csv`` with the headers that say so."""
         content = _reports.rows_to_csv(columns, rows)
-        filename = f"{name}-partial.csv" if cut else f"{name}.csv"
-        headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
-        if cut:
-            headers[_reports.CSV_TRUNCATED_HEADER] = "true"
-            headers[_reports.CSV_ROWS_HEADER] = str(len(rows))
+        headers = _reports.csv_headers(name, len(rows), cut=cut)
         return StreamingResponse(iter([content]), media_type="text/csv", headers=headers)
 
     @app.get("/api/reports/run-history", dependencies=[Depends(verify_token)])

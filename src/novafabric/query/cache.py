@@ -67,7 +67,9 @@ from novafabric.query.indexer import (
     IndexRows,
     ScoreRow,
     UnusableCapsule,
+    created_at_of,
     each_capsule,
+    manifest_stamp,
     note_unusable,
     scan_capsule,
     warn_unusable,
@@ -231,13 +233,13 @@ def _decode(payload: str) -> tuple[list[CallRow], list[ScoreRow]]:
     )
 
 
-def _open(path: Path, *, write: bool) -> sqlite3.Connection | None:
+def _open(path: Path, *, write: bool, wait_s: float = 0.0) -> sqlite3.Connection | None:
     """Open the cache, returning ``None`` when it cannot be used.
 
     Never raises for a cache problem: an unusable cache is a performance
     outcome, not a correctness one (D3). ``write=True`` additionally takes the
-    write lock immediately; failing to get it returns ``None`` so the caller
-    serves from a full scan instead of waiting (D4).
+    write lock immediately; failing to get it within *wait_s* returns ``None`` so the
+    caller serves from a full scan instead of waiting (D4).
 
     Deliberately not a context manager. Wrapping the caller's body would mean
     catching *its* exceptions too, and a ``@contextmanager`` cannot both handle
@@ -254,7 +256,7 @@ def _open(path: Path, *, write: bool) -> sqlite3.Connection | None:
         # isolation_level=None puts transaction control here rather than in the
         # driver's implicit handling, which BEGIN IMMEDIATE below depends on.
         conn = sqlite3.connect(
-            path, timeout=0.0 if write else 5.0, isolation_level=None
+            path, timeout=wait_s if write else 5.0, isolation_level=None
         )
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(_SCHEMA)
@@ -312,12 +314,22 @@ def _parent(capsule_key: str) -> str:
     return capsule_key.rpartition("/")[0]
 
 
-#: Capsules parsed between two writes of the cache, so that their rows are not all held.
+#: Capsules parsed, or bytes of their files, between two writes of the cache, so that
+#: their rows are not all held.
 _WRITE_BATCH = 500
+_WRITE_BATCH_BYTES = 16 * 1024 * 1024
 
-#: A capsule directory last written this long before a window opens holds no run of the
-#: window: it is written after the run starts. The day allows for clocks that disagree.
-_CLOCK_SLACK_S = 86_400.0
+#: ``progress(done, total)``: how far a scan is in the runs it reads.
+Progress = Callable[[int, int], None]
+
+
+@dataclass(frozen=True)
+class UnfinishedScan:
+    """What a scan would have read, had it been allowed to index all the new capsules."""
+
+    capsule_dir: Path
+    since_epoch: float | None
+    newest_first: bool
 
 
 @dataclass
@@ -327,7 +339,7 @@ class ScanLimits:
     The work of a scan is then bounded by these numbers, not by the size of the store.
     """
 
-    #: Capsules looked at, after those last written before the window are left out.
+    #: Capsules looked at, after those whose run started before the window are left out.
     capsules: int
     #: Index rows (model calls and scores) decoded.
     rows: int
@@ -341,6 +353,17 @@ class ScanLimits:
     #: Damaged capsules by key, so that they do not use up ``new_capsules`` every time:
     #: the signature and store stamps they had, and the reason. One dict per server.
     damaged: dict[str, tuple[str, list[list[str]], str]] = field(default_factory=dict)
+    #: When each run started, by key, with a hash of the manifest stamp it was read at, so
+    #: that a manifest is opened once. One dict per server.
+    started: dict[str, tuple[int, float]] = field(default_factory=dict)
+    #: ``(done, total)`` while another scan is filling the index. An aggregate that needs a
+    #: run not indexed yet is then refused before it reads rows, and a list is made of what
+    #: is indexed.
+    filling: tuple[int, int] | None = None
+    #: Set by a scan that left capsules unread because they are not indexed yet.
+    unfinished: UnfinishedScan | None = None
+    #: ``(done, total)`` runs at that point.
+    reached: tuple[int, int] = (0, 0)
 
 
 class CapsuleScan:
@@ -367,6 +390,8 @@ class CapsuleScan:
         use_cache: bool = True,
         rebuild: bool = False,
         cache_path: Path | None = None,
+        progress: Progress | None = None,
+        write_wait_s: float = 0.0,
     ) -> None:
         self._base = Path(capsule_dir)
         if not self._base.is_dir():
@@ -377,6 +402,12 @@ class CapsuleScan:
         self._use_cache = use_cache
         self._rebuild = rebuild
         self._path = cache_path if cache_path is not None else cache_db_path()
+        #: Called after each capsule that was parsed, not for those already indexed.
+        self._progress = progress
+        #: How long to wait for another writer of the cache. A query does not wait.
+        self._write_wait_s = write_wait_s
+        #: False when parsed rows could not be written to the cache.
+        self.saved = True
         self.capsule_count = 0
         self.unusable: list[UnusableCapsule] = []
         #: Why runs are missing from a *newest_first* scan; empty when none are.
@@ -391,16 +422,46 @@ class CapsuleScan:
             return every, every
         chosen = every
         if self._since is not None:
-            oldest = self._since - _CLOCK_SLACK_S
-            chosen = [n for n in every if _written_at(f"{self._base}/{n}") >= oldest]
+            chosen = self._from_the_window(every, self._since, self._limits.started)
         most = self._limits.capsules
         if len(chosen) > most:
             what = f"{len(chosen):,} runs to read, and one request reads at most {most:,}"
             if not self._newest_first:
-                raise QueryExecutionError(_narrow(what))
+                raise QueryExecutionError(self._narrow(what))
             self.left_out.append(f"there are {what}: those with the latest run ids")
             chosen = chosen[-most:]
         return every, chosen
+
+    def _from_the_window(
+        self, every: list[str], since: float, started: dict[str, tuple[int, float]]
+    ) -> list[str]:
+        """*every* without the runs that started before *since*, by their own manifest.
+
+        The time of a directory says nothing: a copy or a restore can give it any date. A
+        run whose date is not certain stays in, so none is left out unseen.
+        """
+        chosen: list[str] = []
+        base = str(self._base.resolve())
+        for name in every:
+            key = f"{base}/{name}"
+            try:
+                stamp = manifest_stamp(key)
+            except OSError:
+                chosen.append(name)
+                continue
+            if stamp is None:
+                continue  # not a capsule
+            known = started.get(key)
+            if known is None or known[0] != hash(stamp):
+                created = created_at_of(self._base / name, stamp)
+                if created is None:
+                    started.pop(key, None)
+                    chosen.append(name)
+                    continue
+                known = started[key] = (hash(stamp), created)
+            if known[1] >= since:
+                chosen.append(name)
+        return chosen
 
     def __iter__(self) -> Iterator[tuple[list[CallRow], list[ScoreRow]]]:
         if not self._use_cache:
@@ -414,11 +475,21 @@ class CapsuleScan:
         # child was measured at 16.8 ms per 2,000 capsules, against 0.1 ms for the join.
         base = str(self._base.resolve())
         cached = None if self._rebuild else _open(self._path, write=False)
+        if (
+            limits is not None
+            and limits.filling is not None
+            and not self._newest_first
+            and self._any_unindexed(base, chosen, cached, limits)
+        ):
+            _close(cached)
+            raise _not_ready(*limits.filling)
         refreshed: dict[str, tuple[str, str]] = {}
         dead: set[str] = set()  # damaged: a row from before the damage is pruned
-        rows = new_capsules = new_bytes = unread = 0
+        rows = new_capsules = new_bytes = batch_bytes = unread = 0
         try:
-            for name in reversed(chosen) if self._newest_first else chosen:
+            for position, name in enumerate(
+                reversed(chosen) if self._newest_first else chosen, start=1
+            ):
                 key = f"{base}/{name}"
                 child = self._base / name
                 signature, size = _signature(str(child))
@@ -433,10 +504,13 @@ class CapsuleScan:
                             self._skip(child, QueryIndexError(known))
                             dead.add(key)
                             continue
+                        if not _is_capsule(key):
+                            continue
                         if new_capsules >= limits.new_capsules or new_bytes >= limits.new_bytes:
-                            unread += 1
                             if self._newest_first:
+                                unread += 1
                                 continue
+                            unread = len(chosen) - position + 1
                             break
                         new_bytes += size
                     stamps: list[list[str]] = []
@@ -452,17 +526,21 @@ class CapsuleScan:
                             limits.damaged[key] = (signature, stamps, str(exc))
                         continue
                     if found is None:
-                        continue  # not a capsule
+                        new_bytes -= size if limits is not None else 0
+                        continue  # not a capsule, so it is not read
                     new_capsules += 1
                     refreshed[key] = (signature, _encode(*found, stamps))
-                    if len(refreshed) >= _WRITE_BATCH:
-                        _write_back(self._path, refreshed, set())
-                        refreshed = {}
+                    batch_bytes += size
+                    if len(refreshed) >= _WRITE_BATCH or batch_bytes >= _WRITE_BATCH_BYTES:
+                        self._write(refreshed, set())
+                        refreshed, batch_bytes = {}, 0
+                    if self._progress is not None:
+                        self._progress(position, len(chosen))
                 rows += len(found[0]) + len(found[1])
                 if limits is not None and rows > limits.rows:
                     what = f"more than {limits.rows:,} model calls and scores to read"
                     if not self._newest_first:
-                        raise QueryExecutionError(_narrow(what))
+                        raise QueryExecutionError(self._narrow(what))
                     self.left_out.append(f"there are {what}: only the latest runs were read")
                     break
                 self.capsule_count += 1
@@ -471,40 +549,95 @@ class CapsuleScan:
             stale = _stale_keys(cached, base, every, dead)
             _close(cached)
             if refreshed or stale or self._rebuild:
-                _write_back(self._path, refreshed, stale, rebuilt=(
+                self._write(refreshed, stale, rebuilt=(
                     (base, {f"{base}/{n}" for n in every} - dead) if self._rebuild else None
                 ))
             if limits is not None:
                 here = {f"{base}/{n}" for n in every}
-                for key in [k for k in limits.damaged if k not in here]:
-                    del limits.damaged[key]
+                for remembered in (limits.damaged, limits.started):
+                    for key in list(remembered):  # shared with the scan that fills the index
+                        if key not in here:
+                            remembered.pop(key, None)
             warn_unusable(self.unusable)
-        if unread:
-            what = (
-                f"the query index is still being built: this request added {new_capsules:,} "
-                "runs to it and there are more"
-            )
+        if unread and limits is not None:
+            limits.unfinished = UnfinishedScan(self._base, self._since, self._newest_first)
+            limits.reached = (len(chosen) - unread, len(chosen))
+            not_ready = _not_ready(*limits.reached)
             if not self._newest_first:
-                raise QueryNotReadyError(f"{what}; ask again")
-            self.left_out.append(f"{what} ({unread:,} runs not read); ask again")
+                raise not_ready
+            self.left_out.append(str(not_ready))
+
+    def _any_unindexed(
+        self, base: str, names: list[str], cached: sqlite3.Connection | None, limits: ScanLimits
+    ) -> bool:
+        """Does a run of *names* still have to be parsed? Reads no rows.
+
+        From the last name: the scan that fills the index gets to it at the end.
+        """
+        for name in reversed(names):
+            key = f"{base}/{name}"
+            signature, size = _signature(key)
+            if size > limits.capsule_bytes or _is_cached(cached, key, signature):
+                continue
+            if _known_damage(limits, key, self._base / name, signature) is None and _is_capsule(
+                key
+            ):
+                return True
+        return False
+
+    def _write(
+        self,
+        refreshed: dict[str, tuple[str, str]],
+        stale: set[str],
+        rebuilt: tuple[str, set[str]] | None = None,
+    ) -> None:
+        stored = _write_back(
+            self._path, refreshed, stale, rebuilt=rebuilt, wait_s=self._write_wait_s
+        )
+        if refreshed and not stored:
+            self.saved = False
 
     def _skip(self, child: Path, exc: Exception) -> None:
         self.unusable.append(note_unusable(child, exc))
 
+    def _narrow(self, what: str) -> str:
+        how = (
+            "Use a later `since`"
+            if self._since is not None
+            else "Set `since` to read only the latest runs, for example `7d` (it has this "
+            "effect with the scope `node`; the other scopes read every run)"
+        )
+        return (
+            f"no figure was computed: {what}. {how}, or run `nova query` on the server's "
+            "machine, which has no such limit"
+        )
 
-def _narrow(what: str) -> str:
-    return (
-        f"no figure was computed: {what}. Use a later `since`, or run `nova query` on the "
-        "server's machine, which has no such limit"
+
+def _not_ready(done: int, total: int) -> QueryNotReadyError:
+    return QueryNotReadyError(
+        f"the query index is still being built: {done:,} of {total:,} runs are in it; ask again",
+        done=done,
+        total=total,
     )
 
 
-def _written_at(path: str) -> float:
-    """Modification time of *path*; unknown counts as recent."""
+def _is_capsule(key: str) -> bool:
+    """Whether the directory *key* has a manifest; one that cannot be looked into may."""
     try:
-        return os.stat(path).st_mtime
+        return manifest_stamp(key) is not None
     except OSError:
-        return float("inf")
+        return True
+
+
+def _is_cached(conn: sqlite3.Connection | None, key: str, signature: str) -> bool:
+    if conn is None:
+        return False
+    try:
+        return conn.execute(
+            "SELECT 1 FROM capsules WHERE capsule_key = ? AND signature = ?", (key, signature)
+        ).fetchone() is not None
+    except sqlite3.Error:
+        return False
 
 
 def _cached_rows(
@@ -601,8 +734,11 @@ def _write_back(
     stale: set[str],
     *,
     rebuilt: tuple[str, set[str]] | None = None,
-) -> None:
+    wait_s: float = 0.0,
+) -> bool:
     """Persist refreshed ``{key: (signature, payload)}`` and drop the *stale* keys.
+
+    Returns whether it was written.
 
     After a rebuild, which read no stored row, *rebuilt* is the directory just scanned
     and its live keys: every other key directly under it is dropped too.
@@ -612,9 +748,9 @@ def _write_back(
     refresh (OQ-2). The whole thing is best-effort — a cache that cannot be
     written has cost the query nothing but a rebuild next time (D4).
     """
-    conn = _open(path, write=True)
+    conn = _open(path, write=True, wait_s=wait_s)
     if conn is None:
-        return
+        return False
     try:
         try:
             # A purge moves the capsule away before it forgets the row, so a
@@ -639,12 +775,14 @@ def _write_back(
                 [(key, *stored_row) for key, stored_row in refreshed.items()],
             )
             conn.commit()
+            return True
         except sqlite3.Error as exc:
             logger.debug("query cache write failed (%s): cache left unchanged", exc)
             try:
                 conn.rollback()
             except sqlite3.Error:
                 pass
+            return False
     finally:
         _close(conn)
 
@@ -653,7 +791,9 @@ __all__ = [
     "CACHE_SCHEMA_VERSION",
     "CapsuleScan",
     "INDEXER_SCHEMA_VERSION",
+    "Progress",
     "ScanLimits",
+    "UnfinishedScan",
     "cache_db_path",
     "capsule_signature",
     "scan_capsule_dir_cached",

@@ -1,4 +1,4 @@
-"""Record the MLflow 3.19.0 OTLP export (synthetic data only). NOT YET RUN.
+"""Record the MLflow 3.19.0 OTLP export (synthetic data only).
 
 ``mlflow`` is not a NovaFabric dependency and no test imports it. In a throwaway
 environment, with no network beyond loopback and no credential::

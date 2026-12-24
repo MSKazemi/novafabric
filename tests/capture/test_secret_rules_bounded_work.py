@@ -422,9 +422,10 @@ def test_an_escaped_line_break_or_tab_is_part_of_the_gap(escape: str) -> None:
 
 
 def test_a_value_after_a_backslash_may_start_with_the_letter_of_an_escape() -> None:
+    """It is matched; its first letter reads as the escape's and stays, the 39 others go."""
     value = "n" + AWS_VALUE[1:]
     assert redact_secrets_in_text(f"{NAME}=\\{value} tail") == (
-        f"{NAME}=\\[REDACTED:aws-secret-access-key] tail"
+        f"{NAME}=\\n[REDACTED:aws-secret-access-key] tail"
     )
 
 

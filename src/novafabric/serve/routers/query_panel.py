@@ -16,7 +16,8 @@ unknown engine) is a 422 with the parser's own message. An index-build
 failure (:class:`~novafabric.query.errors.QueryIndexError` — no readable
 capsule directory) is a 500: it is an environment/data problem, not a bad
 request. On a server with read limits, a query over more than one request may read is a
-422 too, and one asked while the row index is still being filled a 503. A single
+422 too, and one asked while the row index is still being filled a 503 with
+``Retry-After`` and ``indexing: {done, total}``. A single
 capsule that cannot be indexed is not a failure: it is left out and named in
 ``unusable_capsules``.
 
@@ -102,6 +103,38 @@ def _cli_equivalent(plan: QueryPlan) -> str:
     return " ".join(parts)
 
 
+def capped_answer(result: dict[str, Any], limit: int) -> dict[str, Any]:
+    """*result* with at most :data:`ROW_CAP` rows, and why it is not whole when it is not.
+
+    *limit* is the row limit of the query itself.
+    """
+    rows = result["rows"]
+    reasons = []
+    if result["truncated"] and len(rows) >= limit:
+        reasons.append(
+            f"the query returns at most {limit:,} rows (its `limit`) and more groups match: "
+            "raise `limit`, or add a filter"
+        )
+    if (result.get("tree_scope") or {}).get("expansion_truncated"):
+        reasons.append(
+            "the scope takes in more runs than one query follows: add a filter, or use the "
+            "scope `node`"
+        )
+    if len(rows) > ROW_CAP:
+        reasons.append(
+            f"the dashboard shows at most {ROW_CAP:,} rows: add a filter, or run the query with "
+            "`nova query`"
+        )
+    capped = rows[:ROW_CAP]
+    return {
+        **result,
+        "rows": capped,
+        "row_count": len(capped),
+        "truncated": bool(result["truncated"]) or len(rows) > ROW_CAP,
+        **({"truncated_reasons": reasons} if reasons else {}),
+    }
+
+
 def _shq(value: str) -> str:
     """Single-quote a value for display in a copy-as-CLI chip."""
     return f"'{value}'"
@@ -149,15 +182,6 @@ def build_query_panel_router(
                 detail=client_error_text(exc, where="indexing the capsule store"),
             ) from exc
 
-        rows = result["rows"]
-        capped_rows = rows[:ROW_CAP]
-        truncated = bool(result["truncated"]) or len(rows) > ROW_CAP
-        return {
-            **result,
-            "rows": capped_rows,
-            "row_count": len(capped_rows),
-            "truncated": truncated,
-            "cli_equivalent": _cli_equivalent(plan),
-        }
+        return {**capped_answer(result, plan.limit), "cli_equivalent": _cli_equivalent(plan)}
 
     return router
