@@ -16,7 +16,7 @@ import logging
 import os
 import sys
 from codecs import getincrementaldecoder
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -354,6 +354,45 @@ def check_lineage(capsule_dir: Path, limits: ReadLimits, *, manifest: bool) -> N
         if handle is not None:
             _refuse_oversize(handle, "lineage.jsonl", limits)
             read.hold(handle, call_file=False)
+
+
+def check_files(capsule_dir: Path, limits: ReadLimits, names: Iterable[str]) -> None:
+    """Hold each named capsule file to *limits*, for a reader that loads it whole.
+
+    Each file is counted on its own: ``capsule.yaml`` against the manifest limit, a
+    ``.jsonl`` file a line at a time (the record limit counts its lines), any other
+    file as one document. Nothing is kept. A file that is missing or cannot be read
+    counts as nothing: the reader reports it. Of a linked file only the size of its
+    target is checked.
+
+    Raises:
+        ComparisonTooLargeError: a file exceeds one of *limits*; ``file`` names it.
+    """
+    for name in names:
+        try:
+            _check_file(capsule_dir, name, limits)
+        except ComparisonTooLargeError as exc:
+            raise ComparisonTooLargeError(
+                exc.measure, exc.limit, exc.found, file=name
+            ) from exc
+
+
+def _check_file(capsule_dir: Path, name: str, limits: ReadLimits) -> None:
+    if name == "capsule.yaml":
+        with suppress(OSError, CapsuleEntryError):
+            RunRead(limits, 0, None).manifest(capsule_dir, name)
+        return
+    with suppress(OSError):  # follows a link, as some readers do
+        size = (capsule_dir / name).stat().st_size
+        if size > limits.max_bytes:
+            raise ComparisonTooLargeError("bytes", limits.max_bytes, size)
+    if name.endswith(".jsonl"):
+        with suppress(OSError), _record_file(capsule_dir, name) as handle:
+            if handle is not None:
+                RunRead(limits, 0, None).hold(handle, call_file=True)
+        return
+    with suppress(OSError, CapsuleEntryError):
+        read_bounded_file(capsule_dir, name, limits)
 
 
 def _refuse_oversize(handle: BinaryIO, name: str, limits: ReadLimits) -> None:

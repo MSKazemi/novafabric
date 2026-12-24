@@ -604,6 +604,11 @@ whose seal does not verify is refused (**422** `capsule_not_sealed`), a stored c
 longer verifies is not served (**500** `capsule_integrity_failed`), and the list does not check
 seals.
 
+`GET /v0/capsules/{run_id}` answers **413** `capsule_file_too_large` for a run whose `capsule.yaml`
+is over 16 MiB (works today). `GET /v0/capsules` lists a run whose `capsule.yaml` is over the index
+limit (`NOVA_INDEX_MAX_MANIFEST_KB`, default 4 MiB) with the status `unreadable`, also when it is
+paged with an old offset cursor.
+
 ## Writes into a sealed capsule (works today)
 
 When a directory the server writes to (for example the evidence directory or
@@ -811,6 +816,19 @@ and sent from memory.
 capsule files, the cost report then computes no total and says which limit, and the seed leaves out
 that run's model calls and names it in `errors`.
 
+**Compliance reports, energy, ledger and safety case** *(works today)*. On a shared server, or a
+local one with any `--max-diff-*` limit set, each capsule file these routes load whole is held to the
+limits on its own, before it is loaded: `capsule.yaml` to the manifest limit, a `.jsonl` file to the
+record, byte, value and depth limits, any other file to the byte, value and depth limits. A file over
+one is answered **413**, naming the file and the limit, and no report is built from part of it:
+
+- `GET /api/runs/{run_id}/energy` (`energy-receipts.jsonl`), `/ledger` (the `.jsonl` streams and
+  `.ledger/`) and `/safety-case` (`capsule.yaml` and the evidence files it reads)
+- `GET /api/compliance/annex-iv`, `GET /api/compliance/nis2`, `GET /api/governance/classify`
+- `POST /api/compliance/export/{ropa,nist-rmf}`
+
+The `nova` command line has no such limit. The other export routes are not covered by this check.
+
 **Lineage routes** *(works today)*. `POST /api/kg/{detect,attack-path,blast-radius}` and
 `GET /api/lineage/{run_id}/emit-openlineage` load one run's `lineage.jsonl` whole. On a shared
 server, or a local one with any `--max-diff-*` limit set, a file over the record-file limits is
@@ -973,7 +991,7 @@ quoted or unquoted; one with no timezone offset is a gap (works today). Each sou
 | `GET` | `/api/assets/{name}/diff` | Field diff of two registered specs (`from_version`, `to_version`). `true` and `1` differ; an added or removed empty object is listed (works today). `latest` means the newest registration; when the `latest` label names another version, `latest_notes` says so. |
 | `POST` | `/api/assets/{name}/rollback` | Roll back to the most recent version the registry's status history shows was in production (ADR-0312 D1); never to a version without production history. 409 when there is none; a gated target without a `promote_direct` allow is 403. |
 | `DELETE` | `/api/assets/{name}/{version}` | Hard-delete an asset from the registry (nova unregister). |
-| `GET` | `/api/assets/{name}/{version}` | One asset with its eval results. `latest` means the newest registration; when the `latest` label names another version, `latest_note` says so (works today). |
+| `GET` | `/api/assets/{name}/{version}` | One asset with its newest eval results (bounded: `eval_limit` default and max 500; adds `eval_results_total`/`eval_results_truncated`). `latest` means the newest registration; when the `latest` label names another version, `latest_note` says so (works today). |
 | `POST` | `/api/assets/{name}/{version}/eval` | eval asset endpoint |
 | `POST` | `/api/assets/{name}/{version}/promote` | Single-actor promotion, gated exactly like `nova promote direct` (ADR-0312): `production` needs an explicit `promote_direct` policy allow (403 otherwise); `force` does not bypass it. |
 | `GET` | `/api/diff` | diff two runs; returns `summary` (changed/added/removed), `sections` (the `nova diff --output-format json` sections) and `has_changes` (the `--assert-no-regressions` property) beside the legacy `report`. Opt-in `limit`/`offset`; 413 above a comparison limit, 503 with `Retry-After` when the limit on comparisons at once is reached ([long runs](#long-runs-paging-and-the-comparison-limits)) |
@@ -1094,7 +1112,7 @@ Both routes bind to the served capsule's content (review cli-b-01): a bypass sig
 | Method | Path | Summary |
 |---|---|---|
 | `GET` | `/api/kg/agents/{agent_id}/edges` | Return models, tools, and MCP servers called by an agent (DB-KG-1). |
-| `GET` | `/api/kg/aliases` | List all alias-table entries, optionally filtered by canonical entity id. |
+| `GET` | `/api/kg/aliases` | List all alias-table entries, optionally filtered by canonical entity id. **413** when more than 10,000 match: filter with `canonical`, or use `nova kg alias list` (works today). |
 | `POST` | `/api/kg/aliases` | Register (upsert) an alias into the Tier-2 alias table. |
 | `POST` | `/api/kg/attack-path` | Shortest attack path between two entities — mirrors `nova kg attack-path` (UC2). **API only:** no dashboard panel. |
 | `POST` | `/api/kg/blast-radius` | Impact/blast-radius of an entity — mirrors `nova kg blast-radius` (UC3). **API only:** no dashboard panel. |

@@ -26,8 +26,6 @@ from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 from typing import Any, Protocol
 
-from novafabric import _bounded_yaml
-from novafabric._capsule_fs import read_capsule_member_or_none
 from novafabric._safe_path import fsync_dir, fsync_tree, require_path_segment, safe_child
 from novafabric.server import capsule_index
 from novafabric.server.ingest import SPOOL_DIR_NAME
@@ -189,6 +187,11 @@ class FilesystemCapsuleStore:
         capsule_index.sync_index(conn, self._root)
 
     def scan_manifests(self) -> Iterator[dict[str, Any]]:
+        from novafabric.serve.capsule_loader import (  # noqa: PLC0415
+            UNREADABLE_STATUS,
+            load_manifest_for_index,
+        )
+
         if not self._root.exists():
             return
         for entry in sorted(self._root.iterdir(), key=lambda p: p.name, reverse=True):
@@ -198,9 +201,12 @@ class FilesystemCapsuleStore:
             if not yaml_path.exists():
                 continue
             try:
-                text = read_capsule_member_or_none(yaml_path, operation="nova server") or ""
-                manifest = _bounded_yaml.safe_load(text) or {}
+                manifest = load_manifest_for_index(entry)
+            except FileNotFoundError:  # a link or a special file: listed, never read
+                manifest = {}
             except Exception:  # noqa: BLE001 — one bad capsule must not fail the listing
                 continue
-            if isinstance(manifest, dict):
-                yield ScannedManifest(manifest, entry)
+            if manifest.get("status") == UNREADABLE_STATUS:
+                # Over the read limit: named by its directory, as in the runs index.
+                manifest.setdefault("run_id", entry.name)
+            yield ScannedManifest(manifest, entry)
