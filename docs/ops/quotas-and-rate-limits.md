@@ -200,8 +200,10 @@ construction: a retried upload hits the 409-duplicate path, and a replayed
 ledger insert is a no-op under the `(metric, ref)` unique index. Deleting a
 capsule (single or bulk, ADR-0206) appends **negative** ledger rows so
 budgets reflect reclaimed storage, however old the capsule is: when retention
-prunes the ledger rows of a capsule that is still stored, its workspace and size
-are kept (in `usage_pruned_uploads`, without the actor) until it is deleted. Rows
+prunes the ledger rows of a capsule, its run id, workspace and size are kept (in
+`usage_pruned_uploads`, without the actor) until it is deleted and the month of the
+delete is past the rollup retention. The upload and its delete so leave the budget
+figure together, and the figure never falls below what the window holds. Rows
 pruned by an earlier version cannot be recovered, so deleting those capsules is
 still not metered and shows as negative drift. Capsules uploaded before metering shipped
 appear only in the derived `global`/`drift` figures. A capsule uploaded again

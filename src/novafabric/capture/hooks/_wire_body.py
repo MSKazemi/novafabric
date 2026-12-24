@@ -118,6 +118,12 @@ CREDENTIAL_QUERY_PREFIXES: tuple[str, ...] = ("x-amz-",)
 #: usually a plain value (a country, a language), and dropping it would let two
 #: different questions match.
 _V2_CREDENTIAL_KEYS: frozenset[str] = frozenset(CREDENTIAL_PARAMS) - {"code"}
+#: A ``token`` nested directly in one of these is a pagination cursor (``page[token]``).
+#: It stays in a version 2 key, or one page's answer would be served for another.
+_PAGINATION_NAMES: frozenset[str] = frozenset({
+    "page", "next_page", "pagination", "paging", "next", "prev", "previous", "cursor",
+    "continuation",
+})
 #: Top-level JSON request keys that change between runs: never part of the match key.
 VOLATILE_BODY_KEYS: frozenset[str] = frozenset({
     "request_id", "requestId", "client_request_id", "timestamp", "nonce",
@@ -140,12 +146,20 @@ def records_body(gen_ai_system: str, *, in_sdk_call: bool, dedicated: bool) -> b
 # ── the match key ────────────────────────────────────────────────────────────
 
 
+def _pagination_cursor(name: str) -> bool:
+    """Whether *name* (lower case) is a ``token`` nested in a pagination name."""
+    parts = [p for p in name.replace("]", "").split("[") if p and not p.isdigit()]
+    return len(parts) > 1 and parts[-1] == "token" and parts[-2] in _PAGINATION_NAMES
+
+
 def _credential_key(name: str, version: int) -> bool:
     lowered = name.lower()
     if lowered in CREDENTIAL_QUERY_KEYS or lowered.startswith(CREDENTIAL_QUERY_PREFIXES):
         return True
     return version >= 2 and (
-        lowered in _V2_CREDENTIAL_KEYS or innermost_name(lowered) in NESTED_CREDENTIAL_PARAMS
+        lowered in _V2_CREDENTIAL_KEYS
+        or (innermost_name(lowered) in NESTED_CREDENTIAL_PARAMS
+            and not _pagination_cursor(lowered))
     )
 
 

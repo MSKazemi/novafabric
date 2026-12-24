@@ -535,6 +535,8 @@ query parameters the digest leaves out:
 | 2 (recorded now) | those, and every other name the recorded-URL mask knows (`password`, `client_secret`, `subscription-key`, `refresh_token`, …), also nested (`user[password]`, `token[]`) |
 
 `code`, `filter[key]` and `filter[code]` stay in the digest: they usually hold a plain value.
+So does a pagination cursor (`page[token]`, `next[token]`, `page_token`, `cursor`), or one page's
+answer would be served for another; the recorded URL still masks the value of `page[token]`.
 A replay computes the key by the version its recording names, so a version 1 capsule matches
 exactly as before and is never rewritten: a `password` rotated since such a recording is
 still a `wire_request_mismatch`. A version this NovaFabric does not know is a
