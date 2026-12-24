@@ -23,7 +23,7 @@ _NAMES = [
     "refresh_token", "id_token", "secret", "X-Goog-Signature",
     "session_token", "client_assertion", "passwd", "pwd", "passphrase", "password_confirmation",
     "confirm_password", "current_password", "new_password", "old_password", "private_key",
-    "secret_key",
+    "secret_key", "x-goog-credential",
 ]
 
 

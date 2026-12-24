@@ -17,7 +17,7 @@ CREDENTIAL_PARAMS: tuple[str, ...] = (
     "passwd", "pwd", "passphrase", "password_confirmation", "confirm_password",
     "current_password", "new_password", "old_password", "private_key", "secret_key",
     "sig", "signature", "x-amz-credential", "x-amz-security-token", "x-amz-signature",
-    "x-goog-signature", "code",
+    "x-goog-credential", "x-goog-signature", "code",
 )
 
 #: ``code`` is more often a status, country, language or error code. It is taken for a
