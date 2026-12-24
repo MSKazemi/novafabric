@@ -50,14 +50,18 @@ import types
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 from urllib.parse import urlsplit
 
 from novafabric.capture import _tool_codec
 from novafabric.capture.file_effects import install_replay_write_observer
 from novafabric.capture.hooks._aiohttp_wire import full_url, is_websocket, request_body
 from novafabric.capture.hooks._bedrock import model_path as bedrock_model_path
-from novafabric.capture.hooks._mcp import MCP_TOOL_ERROR
+from novafabric.capture.hooks._mcp import (
+    MCP_INPUT_REQUIRED,
+    MCP_INPUT_REQUIRED_RESULT_TYPE,
+    MCP_TOOL_ERROR,
+)
 from novafabric.capture.hooks._reply_blocks import (
     CONTENT_BLOCKS_NOT_RECORDED_EXT,
     served_reply_blocks,
@@ -2477,7 +2481,7 @@ class MockModelDispatcher:
 # ── tool calls ───────────────────────────────────────────────────────────────
 
 
-def _raise_recorded_tool_error(record: dict[str, Any], envelope: Any) -> None:
+def _raise_recorded_tool_error(record: dict[str, Any], envelope: Any) -> NoReturn:
     rpc_error = envelope.get("error") if isinstance(envelope, dict) else None
     if isinstance(rpc_error, dict):
         try:
@@ -2499,6 +2503,24 @@ def _raise_recorded_tool_error(record: dict[str, Any], envelope: Any) -> None:
     )
 
 
+def _mcp_input_required_from(
+    payload: dict[str, Any], record: dict[str, Any], envelope: Any
+) -> Any:
+    """The answer of a recorded ``input_required`` round, as the SDK returned it.
+
+    An SDK with no ``InputRequiredResult`` accepts such an answer only when it is
+    also a valid ``CallToolResult``; otherwise the original caller got no result,
+    so none is invented here.
+    """
+    try:
+        import mcp.types as mcp_types
+
+        model = getattr(mcp_types, "InputRequiredResult", None) or mcp_types.CallToolResult
+        return model.model_validate(payload)
+    except Exception:  # noqa: BLE001 -- not buildable by this SDK: fail as recorded
+        _raise_recorded_tool_error(record, envelope)
+
+
 def _mcp_result_from_record(record: dict[str, Any]) -> Any:
     """Rebuild the ``CallToolResult`` a recorded MCP ``tools/call`` returned.
 
@@ -2516,8 +2538,15 @@ def _mcp_result_from_record(record: dict[str, Any]) -> Any:
     # A tool the server reported failing (``isError: true``) is recorded as an error,
     # but the original call *returned* that result: serve it, do not raise.
     raw_error = record.get("error")
+    error_type = raw_error.get("type") if isinstance(raw_error, dict) else None
+    # Likewise an ``input_required`` round: the call returned that answer.
+    if (
+        error_type == MCP_INPUT_REQUIRED and isinstance(payload, dict)
+        and payload.get("resultType") == MCP_INPUT_REQUIRED_RESULT_TYPE
+    ):
+        return _mcp_input_required_from(payload, record, envelope)
     tool_reported = (
-        isinstance(raw_error, dict) and raw_error.get("type") == MCP_TOOL_ERROR
+        error_type == MCP_TOOL_ERROR
         and isinstance(payload, dict) and payload.get("isError") is True
     )
     if (record.get("status") not in (None, "success") and not tool_reported) or (
