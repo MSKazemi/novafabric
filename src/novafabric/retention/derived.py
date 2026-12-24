@@ -82,6 +82,8 @@ _REGISTRY_RUN_IDS = (
     ("lineage_nodes", "first_seen_capsule_run_id"),
     ("runs_cache", "run_id"),
 )
+#: Where the content-search index, also in the registry database, keeps a run id.
+_SEARCH_RUN_IDS = (("capsule_docs", "run_id"), ("capsule_index_state", "run_id"))
 _METADATA_RUN_IDS = (("runs", "run_id"), ("capsules", "run_id"), ("signatures", "run_id"))
 
 
@@ -482,16 +484,40 @@ def _listed_elsewhere(conn: sqlite3.Connection, run_id: str, entry: GraphEntry) 
     return bool(row and row[0]) and str(Path(row[0]).resolve()) != entry.resolved
 
 
-def _holds_rows(conn: sqlite3.Connection, columns: Iterable[tuple[str, str]]) -> bool:
-    """Whether a (table, run-id column) of *columns* that exists has a row of any run."""
+def _holds_rows(
+    conn: sqlite3.Connection,
+    columns: Iterable[tuple[str, str]],
+    run_ids: Iterable[str] | None = None,
+) -> bool:
+    """Whether a (table, run-id column) of *columns* that exists has a row.
+
+    A row of one of *run_ids*, or of any run when that is None.
+    """
     present = {row[0] for row in conn.execute("SELECT name FROM sqlite_master")}
+    wanted = None if run_ids is None else list(run_ids)
     return any(
         conn.execute(
-            f"SELECT 1 FROM {table} WHERE {column} IS NOT NULL LIMIT 1"  # noqa: S608
+            f"SELECT 1 FROM {table} WHERE {column} "  # noqa: S608
+            + ("IS NOT NULL LIMIT 1" if i is None else "= ? LIMIT 1"),
+            () if i is None else (i,),
         ).fetchone()
         for table, column in columns
         if table in present
+        for i in ([None] if wanted is None else wanted)
     )
+
+
+def _search_index_keeps(
+    conn: sqlite3.Connection, doubt: Iterable[str], unsure: bool
+) -> bool:
+    """Whether indexed text of a run that was to be removed may be left.
+
+    Call it after the removal: what is left of a *doubt* id was kept, and when the
+    capsule's own run id is *unsure* any indexed run may be it.
+    """
+    if unsure and _holds_rows(conn, _SEARCH_RUN_IDS):
+        return True
+    return _holds_rows(conn, _SEARCH_RUN_IDS, doubt)
 
 
 def _would_remove(
@@ -652,6 +678,8 @@ def drop_derived_rows(
                 unsure and _holds_rows(registry, _REGISTRY_RUN_IDS)
             ):
                 remains.append("local-lineage")
+            if _search_index_keeps(registry, doubt, unsure):
+                remains.append("local-search-index")
         if metadata is not None:
             for i in ids:
                 if i not in kept:
@@ -734,6 +762,8 @@ def drop_index_rows(
                     remove(conn, run_id)
             if _would_remove(conn, remove, doubt):
                 remains.append("local-lineage" if is_registry else "local-metadata-store")
+            if is_registry and _search_index_keeps(conn, doubt, unsure=False):
+                remains.append("local-search-index")
             conn.commit()
         finally:
             conn.close()

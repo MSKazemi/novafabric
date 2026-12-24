@@ -12022,8 +12022,8 @@ Which capsules "stay" is read from the `capsule.yaml` files of the deleted capsu
   shows or, when it contains a backslash, may hide.
 - A manifest that is a **link to nothing** keeps only the rows of its directory name.
 - Rows kept because a manifest does not say which run it has are an **incomplete erasure**: the
-  stores are named under `not_erased` (`local-lineage`, `local-metadata-store`, `knowledge-graph`),
-  and the command and `nova retention apply` exit 4. Repair or remove such a capsule **before** you
+  stores are named under `not_erased` (`local-lineage`, `local-search-index`,
+  `local-metadata-store`, `knowledge-graph`), and the command and `nova retention apply` exit 4. Repair or remove such a capsule **before** you
   delete for erasure: the kept rows are not removed later. Rows of a run that another capsule is
   known to have are that capsule's, and are not named.
 - The same holds when the **deleted capsule's own manifest** is missing, unreadable, damaged or
@@ -12103,6 +12103,7 @@ store *may* hold the run's data. It is detected from:
 | Name under `not_erased` | Detected from |
 |---|---|
 | `local-lineage` | rows of the run kept in the registry database, because another capsule's manifest does not say which run it has; or rows of any run, when the deleted capsule's own manifest does not say |
+| `local-search-index` | the same for the content-search index (`nova search`), which is also in the registry database: indexed text of the run may still be searchable |
 | `local-metadata-store` | the same in the local metadata database |
 | `knowledge-graph` | the same for a local graph file, which is not searched, so it *may* hold the run; or a bulk delete whose second graph purge failed |
 | `postgresql-metadata-store` | `NOVAFABRIC_METADATA_BACKEND=postgres` (a server delete that removed the run's rows there does not name it, unless the capsule's manifest does not say which run it has) |
