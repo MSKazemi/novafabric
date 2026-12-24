@@ -247,3 +247,44 @@ test.describe('replay error states (#269)', () => {
     await expect(page.getByText('Similarity gauge')).toHaveCount(0);
   });
 });
+
+test.describe('an action that writes, and that the server did not carry out', () => {
+  const RUN = 'run-001';
+  for (const { button, title, confirm, path } of [
+    { button: /^export/i, title: 'Export signed evidence bundle', confirm: 'Export bundle', path: `/api/evidence/${RUN}` },
+    { button: /^redact$/i, title: 'Re-scan & redact capsule', confirm: 'Re-scan & write proof', path: `/api/runs/${RUN}/redact` },
+    { button: /^delete$/i, title: 'Delete capsule', confirm: 'Delete capsule', path: `/api/runs/${RUN}` },
+  ]) {
+    for (const [how, answer, said] of [
+      ['a 200 body of ok:false', { status: 200, json: { ok: false, error: 'stopped by policy' } }, /^Error: \w+ failed: stopped by policy/],
+      ['a 403', { status: 403, json: { detail: 'read-only credential' } }, /^Error: \w+ refused by the server \(HTTP 403\): read-only credential/],
+    ] as const) {
+      test(`${title}: ${how} is an error, never a success, and changes nothing`, async ({ page }) => {
+        await mockApi(page, {
+          [`/api/runs/${RUN}`]: {
+            body: { run_id: RUN, capsule_path: `/capsules/${RUN}`, manifest: { run_id: RUN }, trace: [], model_calls: [], tool_calls: [], lineage: [], assets: [], inputs: [], outputs: [] },
+          },
+        });
+        let writes = 0;
+        await page.route((url) => url.pathname === path, (route) => {
+          if (route.request().method() === 'GET') return route.fallback();
+          writes += 1;
+          return route.fulfill(answer);
+        });
+        await gotoDashboard(page, `tab=runs&run=${RUN}`);
+        const row = page.locator(`[data-run-row="${RUN}"]`).locator('xpath=..');
+        await row.getByRole('button', { name: button }).click();
+        // Nothing is sent before the confirmation.
+        const dialog = page.getByRole('dialog', { name: title });
+        await expect(dialog).toBeVisible();
+        expect(writes).toBe(0);
+        await dialog.getByRole('button', { name: confirm, exact: true }).click();
+
+        await expect(page.getByRole('button', { name: said })).toBeVisible();
+        await expect(page.getByRole('button', { name: /^Success:/ })).toHaveCount(0);
+        expect(writes).toBe(1);
+        await expect(page.locator(`[data-run-row="${RUN}"]`)).toBeVisible();
+      });
+    }
+  }
+});

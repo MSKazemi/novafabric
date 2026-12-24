@@ -138,8 +138,7 @@ const OTHER_HEX_BASELINE: Record<string, number> = {
 /** Tailwind palette classes. Ratchet only: use a `--color-*` token. */
 const PALETTE_BASELINE: Record<string, number> = {
   'components/dashboard/tabs/HomeTab.tsx': 7, // decorative stripes on the journey cards
-  'components/dashboard/tabs/admin/TokensPanel.tsx': 1, // this and the next four: modal scrims
-  'components/dashboard/tabs/registry/ApprovalsDialog.tsx': 1,
+  'components/dashboard/tabs/registry/ApprovalsDialog.tsx': 1, // this and the next three: modal scrims
   'components/dashboard/tabs/registry/CompareVersionsDialog.tsx': 1,
   'components/dashboard/tabs/registry/SuggestionDraftDialog.tsx': 1,
   'components/ui/CommandPalette.tsx': 1,

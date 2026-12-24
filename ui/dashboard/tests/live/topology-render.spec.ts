@@ -286,6 +286,10 @@ test.describe('topology viewer in a real browser', () => {
       await button.click();
       await expect(button).toHaveAttribute('aria-pressed', 'true');
       await expect(name === 'Table' ? page.getByRole('table') : page.getByLabel('Agent topology graph')).toBeVisible();
+      // Asked for here: a layer that covers the page, as the graph does, looks like an open
+      // dialog to axe, and its rules for one h1 and one main landmark then always pass.
+      await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1);
+      await expect(page.getByRole('main')).toHaveCount(1);
       const { violations } = await new AxeBuilder({ page }).analyze();
       expect(violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)).toEqual([]);
       for (const view of ['Cluster', 'Call-graph', 'Table']) {

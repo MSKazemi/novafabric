@@ -112,6 +112,7 @@ const NOT_GATED: Record<string, string> = {
   border:
     'panel, card, table-rule and divider edges only (decoration, outside SC 1.4.11); form fields use border-control, gated above',
   'border-strong': 'decorative divider / hover outline; measured and listed in docs/dashboard.md, below 3:1 (owner decision)',
+  'focus-canvas': 'focus on the lineage canvas only, which is dark in both themes; gated against it below',
   'bg-overlay': 'modal scrim; no text is painted directly on it',
   'surface-hover': 'hover feedback on a control already identified by its text',
   'surface-active': 'pressed feedback on a control already identified by its text',
@@ -307,6 +308,31 @@ describe('tokens.css structure', () => {
 
   it('draws the keyboard focus ring with the accent token gated above', () => {
     expect(GLOBAL_CSS).toMatch(/:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--color-accent\)/);
+  });
+});
+
+// React Flow's own dark background (`--xy-background-color-default`), in both themes.
+const LINEAGE_CANVAS: Rgba = [0x14, 0x14, 0x14, 1];
+
+describe('the lineage canvas', () => {
+  it('shows keyboard focus at 3:1 or more', () => {
+    for (const theme of ['dark', 'light'] as const) {
+      const focus = parseColour('var(--color-focus-canvas)', themeVars(theme, 'green'));
+      expect(contrast(focus, LINEAGE_CANVAS), theme).toBeGreaterThanOrEqual(NON_TEXT);
+    }
+    // One outline rule per thing that takes focus there: nodes, zoom buttons, edges.
+    expect(GLOBAL_CSS.match(/\.react-flow [^{]*:focus-visible[^{]*\{[^}]*var\(--color-focus-canvas\)/g)).toHaveLength(3);
+  });
+
+  it('draws every edge type at 3:1 or more, in both themes', () => {
+    const drawn = parseRules(GLOBAL_CSS).filter((r) => r.selector === '.react-flow.react-flow__edges');
+    expect(drawn).toHaveLength(1);
+    const dark = themeVars('dark', 'green');
+    for (const e of EDGES) {
+      const value = drawn[0].decls[`--color-edge-${e}`];
+      expect(value, `${e}: the dark theme's colour`).toBe(dark[`--color-edge-${e}`]);
+      expect(contrast(parseColour(value, {}), LINEAGE_CANVAS), e).toBeGreaterThanOrEqual(NON_TEXT);
+    }
   });
 });
 
