@@ -11006,6 +11006,7 @@ def create_app(
             from novafabric.compliance.euaiact import (  # noqa: PLC0415
                 EuAiActConfig,
                 EuAiActExporter,
+                skipped_summary,
             )
         except ImportError as exc:
             raise HTTPException(
@@ -11031,13 +11032,17 @@ def create_app(
             limits = None if bounds is None else ReadLimits(*bounds)
             exporter = EuAiActExporter(capsule_dir, limits=limits, say=whole_file_detail)
             # One at a time with the other run reads, and off the event loop.
+            skipped: list[str] = []
             records = await asyncio.get_running_loop().run_in_executor(
-                run_reads, copy_context().run, exporter.export, from_dt, to_dt
+                run_reads,
+                copy_context().run,
+                lambda: exporter.export(from_dt, to_dt, skipped=skipped),
             )
             partial = ("not_examined", "manifest_error", "capture_incomplete")
             incomplete = sum(1 for r in records if any(key in r for key in partial))
             return {
                 **({"incomplete_records": incomplete} if incomplete else {}),
+                **({"skipped_directories": skipped_summary(skipped)} if skipped else {}),
                 "ok": True,
                 "records": records,
                 "count": len(records),

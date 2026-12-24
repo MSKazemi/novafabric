@@ -831,7 +831,8 @@ run's record then carries `not_examined`, naming the file and the limit, and its
 `logging_event_type` may lack an event type. A run whose `capsule.yaml` is over the manifest limit is
 listed with `manifest_error` and is neither filtered by date nor seal-checked. When any record is
 incomplete for either reason the answer carries `incomplete_records`, their number. `nova euaiact
-export` has no such limit.
+export` has no such limit. Directories with no `capsule.yaml` get no record: the answer counts and
+names them (at most 20 names) in `skipped_directories`.
 
 **Evidence bundles** *(works today)*. A bundle is verified by hashing its capsule copy a piece at a
 time, so the size of the run's `outputs/` does not add to the server's memory. The redaction proof in

@@ -87,6 +87,7 @@ def euaiact_export_cmd(
     control.
 
     Scope: every capsule in the capsules directory that falls in the date range.
+    A directory with no capsule.yaml gets no record; it is named on stderr.
 
     \b
     Examples:
@@ -97,6 +98,7 @@ def euaiact_export_cmd(
         EuAiActConfig,
         EuAiActExporter,
         parse_range_bound,
+        skipped_summary,
     )
 
     cfg = EuAiActConfig()
@@ -132,7 +134,17 @@ def euaiact_export_cmd(
         )
         raise typer.Exit(code=1)
     exporter = EuAiActExporter(resolved_dir)
-    records = exporter.export(from_dt=from_dt, to_dt=to_dt)
+    skipped: list[str] = []
+    records = exporter.export(from_dt=from_dt, to_dt=to_dt, skipped=skipped)
+    if skipped:
+        # stderr: stdout may carry the JSON export, a list with no place for this.
+        summary = skipped_summary(skipped)
+        more = " …" if summary["count"] > len(summary["names"]) else ""
+        Console(stderr=True).print(
+            f"Notice: not in this export, {summary['reason']}: {summary['count']} "
+            f"directory(ies): {escape(', '.join(summary['names']))}{more}",
+            soft_wrap=True,
+        )
 
     if not records:
         console.print("[yellow]![/yellow] No capsules found in the specified date range.")
