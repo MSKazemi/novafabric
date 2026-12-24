@@ -2,6 +2,8 @@
 
 **Status: experimental.** Python API only; there is no `nova` command for it. It has been tested
 against a local fake receiver only, **not against a running Langfuse**.
+[A script](../../integrations/langfuse/README.md) starts a self-hosted Langfuse v4 and checks the
+export against it; it has not been run on a real one yet.
 
 For a walkthrough with no API key, see
 [Use NovaFabric next to Langfuse](../tutorials/use-novafabric-with-langfuse.md).
