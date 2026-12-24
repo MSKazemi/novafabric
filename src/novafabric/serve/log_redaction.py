@@ -95,18 +95,26 @@ def _redact_named(chunk: str, in_url: bool = False) -> str:
         start = inner.end()
 
 
-def _holds_credential(text: str) -> bool:
-    return any(_redact_named(chunk) != chunk for chunk in _CHUNK_RE.findall(text))
+def _after_separator(match: re.Match[str]) -> bool:
+    return match.start() > 0 and match.string[match.start() - 1] in "&#"
+
+
+def _holds_credential(text: str, in_url: bool = False) -> bool:
+    """Whether decoded *text* has a credential parameter; *in_url* as in :func:`_redact_named`."""
+    return any(
+        _redact_named(m.group(), _after_separator(m) or (in_url and m.start() == 0)) != m.group()
+        for m in _CHUNK_RE.finditer(text)
+    )
 
 
 def _redact_chunk(match: re.Match[str]) -> str:
-    before = match.string[match.start() - 1] if match.start() else ""
-    chunk = _redact_named(match.group(), in_url=before in ("&", "#"))
+    in_url = _after_separator(match)
+    chunk = _redact_named(match.group(), in_url)
     if "%" not in chunk:
         return chunk
     # A parameter encoded inside a value (a URL in a URL), or behind an encoded "=".
     head, equals, value = chunk.partition("=")
-    if _holds_credential(_decoded(chunk)) or _holds_credential(_decoded(value)):
+    if _holds_credential(_decoded(chunk), in_url) or _holds_credential(_decoded(value)):
         return head + equals + REDACTED if equals else REDACTED
     return chunk
 
