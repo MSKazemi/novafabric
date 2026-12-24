@@ -212,8 +212,10 @@ def _check_side(
                 ref,
             )
         chained = _in_chains(every, metric)
-        # Whole records: one in the store can have the id of a sealed score.
-        if not accept_unsigned_scores and any(s not in log for s in [*judged, *chained]):
+        # Whole records: one in the store can have the id of a sealed score. Every listed one,
+        # whatever its metric: the store can name any metric for a score that no seal holds.
+        listed = [s for s in every if s.score_id in run.score_ids]
+        if not accept_unsigned_scores and any(s not in log for s in [*judged, *chained, *listed]):
             add(
                 "score_unsigned",
                 "the score rests on a record in the score store, which no seal covers",
