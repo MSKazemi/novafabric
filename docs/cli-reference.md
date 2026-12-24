@@ -1004,7 +1004,8 @@ recorded with `status: error`. Every other answer is sent whole.
 
 SIGINT, SIGTERM and SIGHUP stop the proxy: it records each call still open (a stream as far
 as the client got it, any other call as `NoResponse`) and exits with 128 plus the signal
-number.
+number. systemd counts an exit code of 143 as a failure, so if you run `nova api-proxy` or
+`nova mcp-proxy` from a unit of your own, add `SuccessExitStatus=143` to its `[Service]` section.
 
 A request body over 32 MiB is refused with `413`, and an unusable `Content-Length`
 with `400`; nothing is forwarded or recorded.
