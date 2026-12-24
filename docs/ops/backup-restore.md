@@ -134,7 +134,7 @@ manifest, RLS re-applied and proven, schema-skew
 comparator `ok`, storage check). Exit codes: `0` success · `1` any failure (an
 invalid set, missing tooling, a refused non-empty target, or a failed step — the
 message and per-step receipts say which) · `2` a manifest-only set whose bucket is
-unreachable, or a usage error (`cli/backup.py`). The DSN is treated as a
+unreachable at the first check, or a usage error (`cli/backup.py`). The DSN is treated as a
 secret throughout — never logged, scrubbed from any surfaced stderr.
 
 A pg set also holds the home it was made from (registry snapshot, capsules), and the
@@ -779,8 +779,11 @@ create (exit 1), naming the run. Before writing anything, restore
 applies the local restore's member checks (no absolute or `..` path, no key
 path, regular files only, no path that is both a file and a directory) and requires the manifest to list the object-store
 listing. It then verifies every pinned head as an *ancestor* of the live
-chain, rebuilds the metadata DB from the chain (ADR-0175 path), and exits
-**2** when the bucket is unreachable. Note there is no global point-in-time
+chain and rebuilds the metadata DB from the chain (ADR-0175 path) into
+`nova-metadata-rebuild.db`; `--force` moves an older file of that name aside
+with the other data. It exits **2** when the bucket is unreachable at the first
+check, before anything is written. When the store is lost later, the steps that
+need it fail, the others run, and it exits **1**. Note there is no global point-in-time
 cut across runs — each chain is individually consistent (append-only makes
 this safe).
 

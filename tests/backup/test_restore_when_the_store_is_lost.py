@@ -8,6 +8,7 @@ others run, and the result names both.
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -117,15 +118,17 @@ def test_a_store_lost_between_two_chains_says_how_many_were_not_checked(
 
 
 def test_one_commit_that_cannot_be_parsed_does_not_stop_the_other_checks(
-    archive: Path, store: InMemoryWormAdapter, tmp_path: Path
+    archive: Path, store: InMemoryWormAdapter, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.delenv("NOVA_S3_ENDPOINT_URL")  # its password hides the text of every error
     key = next(k for k in store.all_keys() if k.startswith("_capsule_log/acme/run-1/"))
     store._store[key] = b'{"stored-text-7731": 1}'
     result = _restore(archive, store, tmp_path)
     detail = _steps(result)["verify-chains"].detail
     assert result.ok is False
     assert "acme/run-1" in detail and "not checked" not in detail
-    assert "stored-text-7731" not in detail
+    assert "acme/run-1" in _steps(result)["rebuild-metadata"].detail
+    assert "stored-text-7731" not in " ".join(step.detail for step in result.steps)
     assert _steps(result)["verify-state-dbs"].ok
 
 
@@ -144,3 +147,44 @@ def test_the_command_reports_the_failed_steps(
     assert isinstance(result.exception, SystemExit), repr(result.exception)
     assert "verify-chains" in result.output and "verify-state-dbs" in result.output
     assert SECRET not in result.output
+
+
+@pytest.mark.parametrize(
+    "error", [sqlite3.OperationalError("database or disk is full"), PermissionError(13, "denied")]
+)
+def test_a_metadata_database_that_cannot_be_written_is_a_failed_step(
+    archive: Path,
+    store: InMemoryWormAdapter,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+) -> None:
+    def rebuild(*_args: Any, **_kwargs: Any) -> Any:
+        raise error
+
+    monkeypatch.setattr("novafabric.object_capsule_store.rebuild.rebuild_metadata_db", rebuild)
+    result = _restore(archive, store, tmp_path)
+    assert [step.name for step in result.steps if not step.ok] == ["rebuild-metadata"]
+    assert str(error) in _steps(result)["rebuild-metadata"].detail
+    assert {"crypto-shred-replay", "verify-state-dbs"} <= set(_steps(result))
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_an_older_rebuilt_database_is_moved_aside(
+    archive: Path, store: InMemoryWormAdapter, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch, lost: bool,
+) -> None:
+    """The rebuild adds to the file it finds, so runs of another store stayed in it."""
+    home = tmp_path / "used"
+    home.mkdir()
+    old = home / "nova-metadata-rebuild.db"
+    old.write_bytes(b"an older file")
+    if lost:
+        monkeypatch.setattr(store, "iter_objects", _lost([]))
+    result = restore_backup(
+        archive, home=home, adapter=store, force=True, audit_log_path=tmp_path / "audit.jsonl"
+    )
+    assert result.moved_aside is not None
+    assert (Path(result.moved_aside) / old.name).read_bytes() == b"an older file"
+    assert result.ok is not lost
+    assert old.exists() is not lost

@@ -14,6 +14,7 @@ its bucket restores nothing.
 from __future__ import annotations
 
 import json
+import sqlite3
 import tarfile
 from pathlib import Path
 from typing import Optional
@@ -47,6 +48,9 @@ from novafabric.backup.restore import (
 from novafabric.backup.verify import read_manifest
 from novafabric.object_capsule_store._failure import store_failure_text
 from novafabric.object_capsule_store.worm.base import WormAdapter
+
+#: The metadata database that a restore rebuilds from the chain, in the restored home.
+_REBUILT_DB = "nova-metadata-rebuild.db"
 
 
 class BucketUnreachableError(RestoreError):
@@ -138,7 +142,10 @@ def restore_manifest_backup(
         m for m in manifest.members
         if m.origin == "home" and m.path != OBJECT_STORE_MANIFEST_NAME
     ]
-    moved_aside = _prepare_home(home, [m.path for m in home_members], force=force)
+    # The rebuild adds to the database it finds, so an older one is moved aside as well.
+    moved_aside = _prepare_home(
+        home, [*(m.path for m in home_members), _REBUILT_DB], force=force
+    )
     steps.append(
         RestoreStepResult(
             name="prepare-home",
@@ -337,7 +344,7 @@ def _rebuild_metadata(
     from novafabric.object_capsule_store.rebuild import RebuildListingError, rebuild_metadata_db
 
     name = "rebuild-metadata"
-    target = home / "nova-metadata-rebuild.db"
+    target = home / _REBUILT_DB
     total = 0
     warnings: list[str] = []
     for tenant in listing.tenants:
@@ -346,6 +353,12 @@ def _rebuild_metadata(
         except RebuildListingError as exc:
             return RestoreStepResult(
                 name=name, ok=False, detail=f"{exc}; {total} capsule(s) rebuilt before that"
+            )
+        except (sqlite3.Error, OSError) as exc:  # as a full disk: the later steps still run
+            return RestoreStepResult(
+                name=name,
+                ok=False,
+                detail=f"{target.name} cannot be written: {type(exc).__name__}: {exc}",
             )
         total += report.capsules_found
         warnings.extend(report.integrity_warnings)
