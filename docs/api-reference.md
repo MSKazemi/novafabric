@@ -988,7 +988,9 @@ proxy runs on the same host, does not add a forwarding header and no host is lis
 caps explicitly
 (the options or variables in the table), because the server then treats requests as local. An SSH tunnel to a loopback server counts as local.
 
-The message names the limit that was exceeded, its value and the `nova diff` command. **`nova diff`
+The message names the limit that was exceeded, its value and the `nova diff` command. When one side is
+a replay, the command names it by its path, which `nova diff` needs; only `admin` is shown the path, and
+any other scope is told where to find it on the server. **`nova diff`
 is not held to these limits** (only to the [per-stream record limit](cli-reference.md#environment-variables)). A pair over the record or byte limit is refused before it is loaded, and the same
 limits hold on what is read afterwards, so a run that is still being written cannot grow past them. On a shared server,
 comparing long agent runs therefore needs **the byte, record and value limits raised as the runs

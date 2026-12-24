@@ -248,6 +248,19 @@ def replays_root() -> Path:
 _CAPSULE_MODES: Final[frozenset[str]] = frozenset({"mocked", "intervention"})
 
 
+def replay_path(replay_id: str) -> Path | None:
+    """The real directory *replay_id* under :func:`replays_root` that holds a capsule.
+
+    File checks only; :func:`replay_capsule` reads what the capsule says it is.
+    """
+    from novafabric._safe_path import is_safe_path_segment  # noqa: PLC0415
+
+    if not is_safe_path_segment(replay_id):
+        return None
+    cdir = replays_root() / replay_id
+    return cdir if not cdir.is_symlink() and (cdir / _REPLAY_CAPSULE_FILE).is_file() else None
+
+
 def replay_capsule(replay_id: str) -> tuple[Path, str] | None:
     """``(directory, source run id)`` of the replay capsule *replay_id*, or ``None``.
 
@@ -256,12 +269,9 @@ def replay_capsule(replay_id: str) -> tuple[Path, str] | None:
     decides whether that run is one it may show.
     """
     from novafabric import _bounded_yaml  # noqa: PLC0415
-    from novafabric._safe_path import is_safe_path_segment  # noqa: PLC0415
 
-    if not is_safe_path_segment(replay_id):
-        return None
-    cdir = replays_root() / replay_id
-    if cdir.is_symlink() or not cdir.is_dir():
+    cdir = replay_path(replay_id)
+    if cdir is None:
         return None
     try:
         text = _read_bounded(cdir / _REPLAY_CAPSULE_FILE, MAX_RESULT_BYTES)
