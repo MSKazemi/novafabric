@@ -8,3 +8,6 @@ section: Fixed
   stored hash is not 64 hex digits; the command used to stop with a traceback and the route with HTTP 500.
   `nova verify` and `nova ledger verify` report a failed log check. Sealing into such a log is refused,
   also when the hash is hex of the wrong length, which used to be accepted.
+- **A Merkle log entry body or tree head that is not text is reported the same way** (works today, SQLite
+  and Postgres): `entry N has an unreadable body` and `the tree head of size N has an unreadable hash`,
+  instead of a traceback or HTTP 500. The root is still computed, from the leaf hashes.
