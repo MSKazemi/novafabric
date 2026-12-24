@@ -959,7 +959,7 @@ def _replay_modes(directory: Path, seal_invalid: bool) -> tuple[dict[str, Any], 
     except _ReplayInput:  # as in the engine: a proof that cannot be used states no version
         proof = None
     served = recover_tool_results_from_echo(
-        tool_calls, recorded, pack=recorded_pack_of_text(proof, recorded, tool_calls)
+        tool_calls, recorded, pack=recorded_pack_of_text(proof)
     )
     try:
         evaluator = PolicyEvaluator(policy, ReplayFlags(mode="mocked"))
