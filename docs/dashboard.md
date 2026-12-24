@@ -1455,7 +1455,7 @@ The capability list is read off the routes the running server has mounted, so a 
 listed only when the server was started with it. `flag_dependent` names those capabilities. An
 optional `identity` block names the Run Capsule schema version and the topology wire protocols
 ([API reference](api-reference.md#the-identity-block-of-get-apiversion)); the dashboard does not read
-it yet. The
+it yet (the topology viewer reads its `topology_protocols`). The
 dashboard compares the response with the contract and capabilities it was built for (the contract is
 also recorded as `info.x-nova-api-contract` in `api/openapi-dashboard.yaml`).
 
@@ -1516,7 +1516,7 @@ The supported deployment is the bundled one: the dashboard and the server come f
 | Server without `GET /api/version` (404) | Unreported: an upgrade hint, every view behaves as before and calls its own route | "a server without /api/version is unreported, and noticed" |
 | `/api/version` unreadable, denied, failed or malformed | Says nothing, retries a bounded number of times, a 404 is final | "a failed read or a malformed body says nothing", "a failed read is retried with a bounded backoff" |
 | A flag-dependent capability left off (`topology` without `--topology`) | Configuration, not a version difference: names the flag | "a flag left off is configuration, not a version difference" |
-| Topology viewer | Ships in the same wheel and is served by the same server; it makes no version comparison of its own. A viewer opened on another origin receives a read-only credential from the server (`POST /api/topology/credential`, since v0.121.0); a server without that route gives it nothing and the viewer says its token is missing | `test_topology_viewer_credential.py`, `topology-launcher-url.test.ts` |
+| Topology viewer | Ships in the same wheel and is served by the same server; since this change *(experimental)* it reads `GET /api/version` once and shows a notice when the contract MAJOR differs, or the server's `identity.topology_protocols` lacks the stream protocol or a data format the viewer decodes. It blocks nothing, and says nothing about an answer it cannot read. A viewer opened on another origin receives a read-only credential from the server (`POST /api/topology/credential`, since v0.121.0); a server without that route gives it nothing and the viewer says its token is missing | `server-compat.test.tsx`, `test_topology_viewer_version_pins.py`, `test_topology_viewer_credential.py`, `topology-launcher-url.test.ts` |
 | A browser holding an old page after an upgrade | The server answers every HTML page with `Cache-Control: no-cache` (since v0.121.0), so the browser asks again before using it; the hashed files under `/_astro/` and `/topology/assets/` are left to the browser, and a new build names them differently | `test_static_html_is_revalidated.py` |
 
 **Not supported and not tested:** the dashboard served from one release against a server of another

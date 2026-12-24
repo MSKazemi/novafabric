@@ -18,6 +18,7 @@
 
 import { type Table, tableFromIPC } from "apache-arrow";
 
+import { TDP_SUBPROTOCOL } from "../api/serverCompat.js";
 import type {
   TdpDeltaEvent,
   TdpClientMessage,
@@ -165,7 +166,7 @@ export class TDPClient {
   }
 
   private _openWs(wsUrl: string, source: StreamUrl): void {
-    const ws = new WebSocket(wsUrl, ["nova-tdp-v1"]);
+    const ws = new WebSocket(wsUrl, [TDP_SUBPROTOCOL]);
     this.ws = ws;
 
     ws.onopen = () => {

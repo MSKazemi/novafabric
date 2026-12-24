@@ -14,6 +14,8 @@
  * opens on the table with a plain notice, and those three views say why they are off.
  * A server started without `--topology` answers HTTP 404 for the topology routes: the
  * page then says topology is not enabled and gives the command that enables it.
+ * A server whose API contract or stream protocols differ from this viewer's is named
+ * in a notice ({@link readCompatibilityNotice}).
  */
 
 import { useEffect, useRef, useState } from "react";
@@ -38,6 +40,7 @@ import {
   mintStreamTicket,
   topologyStreamWsUrl,
 } from "./api/endpoints.js";
+import { readCompatibilityNotice } from "./api/serverCompat.js";
 
 export type ViewMode = "cluster" | "callgraph" | "treemap" | "table" | "tv5";
 
@@ -81,6 +84,7 @@ export default function App(): React.ReactElement {
   const [error, setError] = useState<string | null>(null);
   const [down, setDown] = useState({ topology: false, metrics: false });
   const [notEnabled, setNotEnabled] = useState(false);
+  const [mismatch, setMismatch] = useState<string | null>(null);
   // Asked once: without a WebGL context the graph renderer cannot start.
   const [graphOff, setGraphOff] = useState(() => !webglAvailable());
   const [mode, setMode] = useState<ViewMode>(() => (graphOff ? "table" : "cluster"));
@@ -110,6 +114,11 @@ export default function App(): React.ReactElement {
           "because nova serve restarted. Connect the dashboard again, then reopen this view " +
           "with its Topology button.",
       );
+    });
+
+    const versionRead = new AbortController();
+    void readCompatibilityNotice(token, window.location.origin, versionRead.signal).then((n) => {
+      if (!versionRead.signal.aborted) setMismatch(n);
     });
 
     // FA2 worker for layout settling
@@ -190,6 +199,7 @@ export default function App(): React.ReactElement {
 
     return () => {
       offRejected();
+      versionRead.abort();
       client.disconnect();
       worker.terminate();
       renderer?.destroy();
@@ -234,6 +244,7 @@ export default function App(): React.ReactElement {
     return (
       <div style={{ padding: 24, fontFamily: "monospace", color: "#e55" }}>
         <strong>Nova Dashboard error:</strong> {error}
+        {mismatch && <p role="alert">{mismatch}</p>}
       </div>
     );
   }
@@ -305,6 +316,22 @@ export default function App(): React.ReactElement {
           }}
         >
           {NO_WEBGL_NOTICE}
+        </div>
+      )}
+
+      {mismatch && (
+        <div
+          role="alert"
+          style={{
+            padding: "6px 12px",
+            background: "#fffbeb",
+            borderBottom: "1px solid #e5e7eb",
+            color: "#374151",
+            fontSize: 12,
+            fontFamily: "monospace",
+          }}
+        >
+          {mismatch}
         </div>
       )}
 
