@@ -164,6 +164,13 @@ def parse_retention_months(value: object, *, default: int) -> int:
     return value
 
 
+def retention_months_source() -> str:
+    """Where :func:`retention_months_from_env` takes its value from."""
+    if os.environ.get(RETENTION_MONTHS_ENV, "").strip():
+        return RETENTION_MONTHS_ENV
+    return "default"
+
+
 def retention_window_notice(months: int, *, from_option: bool) -> str:
     """One line naming the window in force and where it came from.
 
@@ -172,10 +179,10 @@ def retention_window_notice(months: int, *, from_option: bool) -> str:
     """
     if from_option:
         source = "--retention-months"
-    elif os.environ.get(RETENTION_MONTHS_ENV, "").strip():
-        source = RETENTION_MONTHS_ENV
     else:
-        source = "the default"
+        source = retention_months_source()
+        if source == "default":
+            source = "the default"
     return f"Retention window for destroying a key: {months} month(s), from {source}."
 
 

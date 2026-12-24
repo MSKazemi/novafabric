@@ -2866,10 +2866,12 @@ export const api = {
     }>('/api/aibom/status'),
 
   // ---------- PII DEK crypto-shredding (nova pii erase — ADR-0069) ----------
-  piiErase: (subject_id: string, capsule_ids: string[] = [], retention_months = 6) =>
+  // Without `retention_months` the server applies its own window (JSON drops the key).
+  piiErase: (subject_id: string, capsule_ids: string[] = [], retention_months?: number) =>
     postJson<{
       ok: boolean; subject_id: string; erased: boolean;
       receipt: object; note: string; error?: string; not_erased?: string[];
+      retention_window?: { months: number; source: string };
     }>('/api/compliance/pii/erase', { subject_id, capsule_ids, retention_months }),
 
   // ---------- HIPAA Safe Harbor proof (nova export-hipaa-proof) ----------
