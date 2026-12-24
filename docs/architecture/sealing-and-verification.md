@@ -286,11 +286,11 @@ and an entry that records `run_id`: a capsule sealed by an earlier release, or v
 no log is configured, still reads as not sealed. A capsule with no `.seal/` whose
 `capsule.yaml` cannot be parsed has no `run_id` to match: where the log names any run, it
 is reported the same way, because nothing tells whether it was sealed.
-**A log in Postgres is not read by this check.** `nova verify` (also in `--json`, as
+**A log in Postgres is not read by this check, and a log file can be damaged or closed to this user.** `nova verify` (also in `--json`, as
 `removed_seal_not_checked`), `nova assure`, `nova forensics timeline` and
-`POST /api/runs/{run_id}/verify` then say that the log was not checked and that a removed seal
-cannot be ruled out. The [MCP evidence server](../integrations/mcp-evidence-server.md#the-digest-to-quote)
-answers with the status `removal_not_checked`, also for a log that cannot be opened or read. Exports, regulatory reports and the trust radar do not say it: there such a
+`POST /api/runs/{run_id}/verify` then say that the log was not checked, or could not be opened or read, and that a removed seal
+cannot be ruled out. It is not a finding: the verdict and the exit code stay those of a capsule without a seal. The [MCP evidence server](../integrations/mcp-evidence-server.md#the-digest-to-quote)
+answers with the status `removal_not_checked` in the same cases. Where there is no log file at all, nothing is said. Exports, regulatory reports and the trust radar do not say it: there such a
 capsule reads as not sealed.
 
 A seal **renamed** away (a `.seal.unsealed-*` directory that no unseal record names, or a record
