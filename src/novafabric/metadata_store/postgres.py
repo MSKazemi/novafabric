@@ -371,12 +371,21 @@ class PostgresMetadataStore(MetadataStore):
         for row" — a second defect that was hidden behind the first. A
         ``started_at`` without an offset is read as UTC.
 
-        **Residual race, stated rather than papered over:** two concurrent
-        registrations of the same run with *different* ``started_at`` can both
-        pass the ``NOT EXISTS`` probe and insert. The database cannot prevent it
-        while the partition key is a timestamp. See ADR-0226.
+        The first registration wins: a later one changes nothing, whatever
+        ``started_at`` it carries. That holds for concurrent ones too. Two that
+        overlapped both passed the ``NOT EXISTS`` probe, so the run was stored
+        twice, or the second failed when both named the same ``started_at``.
+        Each now takes a lock on the run until its transaction ends; other runs
+        do not wait. A transaction that registers several runs should do so in
+        a fixed order, or two of them can deadlock.
         """
         conn = self._conn()
+        # A statement of its own: under READ COMMITTED the probe below then sees the
+        # row that the previous holder of the lock committed.
+        conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+            (f"novafabric.runs:{UUID(str(tenant_id))}:{UUID(str(run_id))}",),
+        )
         conn.execute(
             """
             INSERT INTO runs
@@ -401,10 +410,15 @@ class PostgresMetadataStore(MetadataStore):
         )
 
     def lookup_run(self, run_id: UUID, tenant_id: UUID) -> dict[str, Any] | None:
-        """Return run row dict or None if not found within the tenant's scope."""
+        """Return run row dict or None if not found within the tenant's scope.
+
+        An earlier release could store a run twice; the earliest row is the run, the
+        one migration v004 keeps.
+        """
         conn = self._conn()
         row: dict[str, Any] | None = conn.execute(
-            "SELECT * FROM runs WHERE run_id = %s AND tenant_id = %s",
+            "SELECT * FROM runs WHERE run_id = %s AND tenant_id = %s "
+            "ORDER BY started_at LIMIT 1",
             (str(run_id), str(tenant_id)),
         ).fetchone()
         return row
@@ -440,6 +454,10 @@ class PostgresMetadataStore(MetadataStore):
                 ``run_id``) nor a legacy offset cursor.
             RLSContextMissing: called outside ``begin_tenant_context``.
 
+        A run that an earlier release stored twice is listed once, by its earliest
+        row, as :meth:`lookup_run` returns it. Its other row is left out of its page, which
+        is then shorter than ``limit``: only a ``next_cursor`` of None ends the list.
+
         ``filters`` are accepted for interface compatibility and ignored.
         ``limit < 1`` is clamped to 1.
         """
@@ -461,6 +479,15 @@ class PostgresMetadataStore(MetadataStore):
             offset = parsed.offset
         sql += f" ORDER BY {RUNS_ORDER_BY} LIMIT %s OFFSET %s"
         params.extend([page_size + 1, offset])
+        # Asked about the page's rows only: the same condition inside the page query
+        # made Postgres join the tenant's whole table with itself for each page.
+        sql = (
+            f"WITH page AS MATERIALIZED ({sql}) "  # noqa: S608
+            "SELECT page.*, EXISTS (SELECT 1 FROM runs AS earlier "
+            "WHERE earlier.run_id = page.run_id AND earlier.tenant_id = page.tenant_id "
+            "AND earlier.started_at < page.started_at) AS repeated "
+            f"FROM page ORDER BY {RUNS_ORDER_BY}"
+        )
         conn = self._conn()
         rows: list[dict[str, Any]] = conn.execute(sql, params).fetchall()
 
@@ -472,7 +499,7 @@ class PostgresMetadataStore(MetadataStore):
             next_cursor = encode_keyset_cursor(
                 timestamp_key(last["started_at"]), str(last["run_id"])
             )
-        return page, next_cursor
+        return [row for row in page if not row.pop("repeated")], next_cursor
 
     def delete_run(self, run_id: UUID, tenant_id: UUID) -> int:
         """Remove one run's index rows (runs, capsules, signatures) in the open transaction.
@@ -481,12 +508,13 @@ class PostgresMetadataStore(MetadataStore):
         :meth:`MetadataStore.delete_run`. Atomic with the enclosing
         ``begin_tenant_context()`` transaction, so deleting several runs inside one
         context is all-or-nothing. RLS scopes every statement to the tenant; the explicit
-        ``tenant_id`` predicate is defence in depth. Returns ``runs`` rows removed.
+        ``tenant_id`` predicate is defence in depth. Returns 1 when the run was there,
+        also when an earlier release had stored it twice, else 0.
         """
         conn = self._conn()
         rid, tid = str(run_id), str(tenant_id)
         cur = conn.execute("DELETE FROM runs WHERE run_id = %s AND tenant_id = %s", (rid, tid))
-        removed = cur.rowcount
+        removed = min(cur.rowcount, 1)
         conn.execute("DELETE FROM capsules WHERE run_id = %s AND tenant_id = %s", (rid, tid))
         conn.execute("DELETE FROM signatures WHERE run_id = %s AND tenant_id = %s", (rid, tid))
         return int(removed)

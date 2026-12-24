@@ -10748,6 +10748,7 @@ contacted and nothing is reported as passed. A source table that cannot be read 
 pages, missing key columns) also exits `2`; the tables before it stay migrated.
 
 A row that Postgres already holds is skipped, so the command is safe to re-run after a partial failure. A run without a start time gets the time of the migration, and a start time without a UTC offset is read as UTC. The source SQLite file is never modified.
+A server may use the database meanwhile: its uploads wait only while the runs are added at the end.
 
 A connection lost part way exits `2`: run the command again. A table in Postgres whose ids are not of
 type `uuid` also exits `2`. An earlier version of this command created such tables, with text ids, and the

@@ -2594,8 +2594,8 @@ trees, and a change to the other universe needs its own revisions.
 **Touching `runs` in the MetadataStore Postgres track?** It is partitioned by `started_at`, so
 any unique constraint must include that column, and its key is
 `(run_id, tenant_id, started_at)` (ADR-0226). `register_run` keeps the documented
-`(run_id, tenant_id)` idempotency with a `WHERE NOT EXISTS` guard rather than an
-`ON CONFLICT` clause — see [architecture](architecture.md#schema-migrations). The registry
+`(run_id, tenant_id)` idempotency with an advisory lock on the pair and a `WHERE NOT EXISTS`
+guard rather than an `ON CONFLICT` clause — see [architecture](architecture.md#schema-migrations). The registry
 universe is also shipped inside the wheel: the repo-root `alembic/` tree is mapped to
 `novafabric/migrations/registry` at build time (`[tool.hatch.build.targets.wheel.force-include]`
 in `pyproject.toml`; there is no such directory under `src/`), so an installed CLI can migrate
