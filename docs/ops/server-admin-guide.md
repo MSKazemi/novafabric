@@ -56,7 +56,7 @@ processes and `nova doctor --check-server` apply the same checks:
 | an unknown variable that starts with `NOVA_TLS_`, `NOVAFABRIC_SERVER_TLS_`, `NOVAFABRIC_SERVER_STEP_UP_` or `NOVAFABRIC_SERVER_API_KEYS_`, or is one slip from a real one (`NOVAFABRIC_SERVER_STEPUP_ENABLED`) | refused, exit `2`, naming the closest variable |
 | any other unknown `NOVAFABRIC_SERVER_*` variable | warning |
 | `rate_limits` settings or quotas without `rate_limits.enabled` | warning |
-| the server token file, the `NOVAFABRIC_OFFLINE_KEY_PATH` private key or the `NOVAFABRIC_WEBHOOKS_KEK_PATH` file open to group or others | warning (`FAIL` in `nova doctor`) |
+| the server token file, the `NOVAFABRIC_OFFLINE_KEY_PATH` private key or the `NOVAFABRIC_WEBHOOKS_KEK_PATH` file open to group or others; the registry database too, once it holds a webhook | warning (`FAIL` in `nova doctor`) |
 | `NOVA_API_KEY_ROTATE_OVERLAP_S` that is not a whole number from 0 to 3153600000 (100 years) | warning at start; a rotation is refused, so the old key does not stay valid for the default 24 hours |
 
 The variables Kubernetes sets in a pod for each Service of its namespace are not settings and are
@@ -757,8 +757,11 @@ Operating notes:
   `POST /v0/webhooks` and is never retrievable afterwards. At rest it is
   wrapped via the ADR-0185 key-wrapping path when
   `NOVAFABRIC_WEBHOOKS_KEK_PATH` names a local 256-bit KEK file; otherwise it
-  is stored **as-is** in the 0600 registry DB (a documented fallback —
+  is stored **as-is** in the registry DB (a documented fallback —
   `secret_at_rest: plaintext|wrapped` on every GET shows your posture).
+  Creating a webhook, or changing its URL, takes the database's group and
+  other permissions away. For webhooks an earlier release created, run
+  `chmod 600` on the database and on its `-wal` and `-shm` files.
   Secret rotation is future design (ADR-0205 P2, no ROADMAP target); until
   then, delete + recreate.
 - **Verify deliveries** with the `X-NovaFabric-Signature: t=<unix>,v1=<hex>`

@@ -347,6 +347,7 @@ def _offline_private_key(offline_key_path: str) -> tuple[Path | None, Path]:
 def check_secret_files(cfg: ServerConfig | None) -> PreflightResult:
     """Secret files the server reads are owner-only (no group/world bits)."""
     from novafabric import _paths
+    from novafabric.server._protections import open_webhook_database_files
 
     candidates: list[tuple[str, Path]] = [
         ("server token", _paths.server_token_path()),
@@ -381,6 +382,10 @@ def check_secret_files(cfg: ServerConfig | None) -> PreflightResult:
         if st.st_mode & _SECRET_MODE_MASK:
             exposed.append(f"{label} {path} (mode {_mode(st)})")
             exposed_paths.append(str(path))
+
+    for path in open_webhook_database_files(None if cfg is None else cfg.db_path):
+        exposed.append(f"registry database (webhook secrets) {path}")
+        exposed_paths.append(str(path))
 
     if missing_configured:
         return _result(
