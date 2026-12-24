@@ -69,7 +69,9 @@ def _write_cert(path: Path, key: ec.EllipticCurvePrivateKey, name: str) -> None:
     path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
 
 
-def _signed_pair(tmp_path: Path, *, same_key: bool, decision: str = "approved") -> PromoteBundleStore:
+def _signed_pair(
+    tmp_path: Path, *, same_key: bool, decision: str = "approved", digest: str = "a" * 64
+) -> PromoteBundleStore:
     """A proposal by ``alice`` and a decision by ``alice-2``, stored for CAPSULE."""
     maker = _write_key(tmp_path / "maker.pem")
     checker = maker if same_key else ec.generate_private_key(ec.SECP256R1())
@@ -86,7 +88,7 @@ def _signed_pair(tmp_path: Path, *, same_key: bool, decision: str = "approved") 
     proposal = sign_promote_envelope(
         json.dumps(
             build_proposal_predicate(
-                CAPSULE, "a" * 64, "staging", "a justification long enough", "alice", "1"
+                CAPSULE, digest, "staging", "a justification long enough", "alice", "1"
             )
         ).encode(),
         PROPOSAL_PAYLOAD_TYPE,
@@ -275,3 +277,21 @@ def test_a_newer_eval_failure_blocks_when_the_clock_steps_back(
         assert conn.execute("SELECT COUNT(*) FROM eval_results").fetchone()[0] == 2
     finally:
         conn.close()
+
+
+def _policies(tmp_path: Path, **changes: object) -> PolicyStore:
+    policies = PolicyStore(tmp_path / "policy.db")
+    policies.put(json.dumps({**build_policy_predicate(["alice"], ["alice-2"]), **changes}))
+    return policies
+
+
+def test_a_proposal_signed_for_another_capsule_does_not_verify(tmp_path: Path) -> None:
+    store = _signed_pair(tmp_path, same_key=False)
+    (tmp_path / "promote" / CAPSULE).rename(tmp_path / "promote" / "cap-other")
+    policies = _policies(tmp_path)
+
+    # No capsule_dir: the signed capsule id is all that names the capsule.
+    moved = verify_sod("cap-other", policies, store, trust=SELF_SIGNED)
+
+    assert (moved.passed, moved.exit_code) == (False, 10)
+    assert CAPSULE in moved.message

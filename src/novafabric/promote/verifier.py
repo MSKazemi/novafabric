@@ -98,7 +98,9 @@ def verify_sod(
     ``capsule_digest`` must equal the SHA-256 of that capsule's ``capsule.yaml``
     now; an absent capsule, a changed one, or a digest of the id string (what
     releases up to v0.107.0 signed) exits 10. Without it the result carries
-    ``content_checked=False``.
+    ``content_checked=False``, and the signed ``capsule_id`` is all that ties the
+    proposal to this capsule. That id must always match (exit 10): the directory a
+    bundle is stored under is not signed.
     """
     # ------------------------------------------------------------------
     # Trust root (ADR-0315): every envelope below is signed by a certificate the
@@ -174,6 +176,14 @@ def verify_sod(
         if problem is not None:
             log.warning("proposal for %s: %s", capsule_id, problem)
             return VerifyResult(passed=False, exit_code=10, message=problem)
+    signed_id = proposal_predicate.get("capsule_id")
+    if signed_id != capsule_id:
+        msg = (
+            f"the proposal stored for capsule {capsule_id!r} was signed for capsule "
+            f"{signed_id!r}"
+        )
+        log.warning(msg)
+        return VerifyResult(passed=False, exit_code=10, message=msg)
     policy_version_str = proposal_predicate.get("policy_version", "")
 
     try:

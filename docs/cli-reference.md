@@ -8418,7 +8418,8 @@ Additional exit codes:
 - `10` — the capsule does not exist (including a path that names no capsule), or is not the one that was proposed: the proposal's (or a
   bypass's) signed `capsule_digest` is not the SHA-256 of its `capsule.yaml` now — the capsule
   changed after approval, or the proposal predates content binding (it signed a hash of the id;
-  the message says to re-propose). A bypass signed for other content is ignored.
+  the message says to re-propose), or the proposal names another capsule id. A bypass signed for
+  other content is ignored.
 - `11` — the proposal or approval bundle file is damaged: it cannot be read, is not a JSON
   object, or holds no `envelope` string (the message names the bundle). Releases before this fix
   ended in a traceback. A damaged bypass file is ignored. With more than one stored proposal, one
