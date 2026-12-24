@@ -42,6 +42,24 @@ def default_audit_log_path() -> Path:
     """
     return resolve_audit_log_path()
 
+#: The capsule trees of a NovaFabric home. Backup, restore and every search for the
+#: holds beside a store take them from here, so no tree is handled by only some.
+HOME_CAPSULE_TREES: tuple[str, ...] = ("capsules", "runs")
+
+
+def capsule_stores(home: Path, capsule_dir: Optional[Path] = None) -> list[Path]:
+    """Every capsule store of a deployment rooted at *home*.
+
+    The home's own trees, the store capture writes to, and *capsule_dir* when the
+    caller was given one. As written: a store that is a link is not resolved.
+    """
+    stores = [home / name for name in HOME_CAPSULE_TREES]
+    stores.append(capsule_dir_for_home(home))
+    if capsule_dir is not None:
+        stores.append(capsule_dir)
+    return list(dict.fromkeys(stores))
+
+
 #: Arc-path prefix for members that do not live under the home.
 EXTERNAL_PREFIX = "external"
 
@@ -596,7 +614,7 @@ def _report_legacy_holds(home: Path) -> CollectedComponent:
         str(root)
         for root in (
             legacy_cli_holds_root(),
-            *capsule_base_holds_roots(capsule_dir_for_home(home)),
+            *(r for store in capsule_stores(home) for r in capsule_base_holds_roots(store)),
         )
         if root.is_dir() and root.resolve() != canonical
     ]
