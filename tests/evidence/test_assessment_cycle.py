@@ -207,6 +207,21 @@ def test_unknowns_and_missing_reports_are_listed(world: _World) -> None:
     assert ("third_party_reports", "pentest", "missing_report") in _kinds(diff.gaps)
 
 
+def test_current_failures_show_without_earlier_evaluations(world: _World) -> None:
+    current = {
+        "case-1": {"suite_revision": "s1", "outcome": "fail", "run_id": world.q2_run},
+        "case-2": {"suite_revision": "s1", "outcome": "not_run"},
+    }
+    diff = world.diff(
+        world.q1(evaluations=None), world.q2(evaluations=current, remediations={})
+    )
+    assert ("evaluations", "case-1", "failure_without_open_remediation") in _kinds(diff.gaps)
+    assert ("evaluations", "case-2", "not_run") in _kinds(diff.uncertainties)
+    assert ("evaluations", "*", "not_inventoried") in _kinds(diff.uncertainties)
+    # Without an earlier result, nothing is known to be new.
+    assert not any(f.section == "evaluations" for f in diff.changes)
+
+
 @pytest.mark.parametrize("side", ["previous_bundles", "current_bundles"])
 def test_a_tampered_or_absent_bundle_stops_the_comparison(world: _World, side: str) -> None:
     with pytest.raises(AssessmentCycleError):
