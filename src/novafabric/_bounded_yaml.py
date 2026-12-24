@@ -216,7 +216,6 @@ def top_level_texts(text: str, names: frozenset[str]) -> dict[str, str] | None:
     open_nodes: list[bool | None] = []
     wanted: str | None = None
     # To the end even when it is not clear: a syntax error further down must still raise.
-    event: Any
     for event in yaml.parse(text, Loader=_EventLoader):
         if isinstance(event, yaml.DocumentStartEvent):
             documents += 1
@@ -225,18 +224,20 @@ def top_level_texts(text: str, names: frozenset[str]) -> dict[str, str] | None:
         elif isinstance(event, yaml.NodeEvent):
             is_key = bool(open_nodes) and open_nodes[-1] is True
             scalar = isinstance(event, yaml.ScalarEvent)
+            value: Any = getattr(event, "value", None)
+            quoted = scalar and bool(getattr(event, "style", None))
             if event.anchor is not None or getattr(event, "tag", None) is not None:
                 clear = False
             if not open_nodes and not isinstance(event, yaml.MappingStartEvent):
                 clear = False
-            if (is_key and not scalar) or (scalar and not event.style and _may_fail(event.value)):
+            if (is_key and not scalar) or (scalar and not quoted and _may_fail(value)):
                 clear = False
             if len(open_nodes) == 1:
                 if is_key:
-                    wanted = event.value if scalar and event.value in names else None
+                    wanted = value if scalar and value in names else None
                 elif wanted is not None:
-                    if scalar and event.style:  # quoted, so it is text for the loader too
-                        found[wanted] = event.value
+                    if quoted:  # so it is text for the loader too
+                        found[wanted] = value
                     else:
                         clear = False
             if open_nodes and open_nodes[-1] is not None:
