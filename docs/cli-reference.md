@@ -343,7 +343,10 @@ These commands write or print nothing and exit non-zero, with one `error:` line,
 
 `pii status` exits 1 on a damaged manifest only; with no `capsule.yaml` it reports that it found
 no manifest and exits 0. `evidence completeness --coverage` reports what is missing, so it still
-runs on a damaged capsule. A sealed capsule is judged by the seal check, not by this one.
+runs on a damaged capsule. A sealed capsule is judged by the seal check, not by this one. When
+`.seal` itself cannot be read (a file or a link in its place, or no permission), the commands above
+that do not verify the seal refuse with the exit code in the table and name `nova verify`; so does
+`pii status` (`1`), and `kg` commands and `eval inter-rater` (`2`).
 
 `lineage emit-openlineage` also refuses a manifest with no `run_id`, and checks every capsule of a
 `runs/` directory before it emits any. `lineage import` indexes the other capsules of a `runs/`
@@ -5072,6 +5075,14 @@ JSONL stream capture writes, and counts readable lines, not logical calls. A lin
 not a JSON object is a record nobody can read: it is counted in `unreadable_counts`, per
 stream, and a safety case that rests on such an assertion is contested. `nova verify`
 checks that sealed bytes are unchanged; it does not check completeness.
+
+**Exit code 0 is not a verdict on the evidence** (works today). The command gives an account of what
+the capsule holds and exits `0` when it could give one. When the capsule's seal does not verify (a file
+changed after sealing, or a seal that is damaged, removed or cannot be read), the account is still
+given. It then says so on stderr, and the JSON has two more fields, also in the `-o` file and with
+`--coverage`: `seal_status` (`invalid` or `digest_mismatch`) and `seal_reason`. A script that needs a
+verdict must run `nova verify`. Neither field appears for a sound seal or a capsule never sealed. With
+`--key` nothing is signed over such a seal (exit `2`).
 
 **Coverage report** (`--coverage`, experimental). Prints JSON with
 `capture_mode`, `capture_level` and one entry per stream, each with a `state`:

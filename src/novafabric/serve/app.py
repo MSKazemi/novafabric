@@ -14848,7 +14848,7 @@ def _resolve_sealed_capsule(run_id: str, capsule_dir: Path) -> Path:
         candidate = capsule_dir / run_id
         if exc.status_code != 404 or candidate.is_symlink() or not candidate.is_dir():
             raise
-        if not (candidate / ".seal").is_dir():
+        if not os.path.lexists(candidate / ".seal"):
             raise
         return _refuse_top_level_links(candidate)
 

@@ -286,16 +286,15 @@ def _identity_error(data: Mapping[str, object], item_dir: Path) -> str | None:
 def _signed_created_at(item_dir: Path) -> datetime | None:
     """``created_at`` of the signed manifest, or now when it cannot be read."""
     from novafabric._capsule_manifest import (  # noqa: PLC0415
-        SEALED_ENVELOPE,
         CapsuleManifestError,
         read_capsule_manifest,
     )
 
-    if not os.path.lexists(item_dir / SEALED_ENVELOPE):
+    if not os.path.lexists(item_dir / ".seal"):
         return None
     try:
         manifest = read_capsule_manifest(item_dir, operation="a retention sweep")
-        if manifest is not None:
+        if manifest is not None and manifest.sealed:  # never the copy beside an empty .seal
             return _parse_created_at(manifest.data["created_at"])
     except (
         CapsuleManifestError, CapsuleEntryError, OSError, KeyError, TypeError, ValueError

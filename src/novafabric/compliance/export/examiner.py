@@ -48,7 +48,7 @@ from novafabric._capsule_fs import (
     read_required_capsule_member,
     refuse_capsule_links,
 )
-from novafabric._capsule_manifest import MANIFEST_NAMES, SEALED_ENVELOPE
+from novafabric._capsule_manifest import MANIFEST_NAMES
 from novafabric._hashutil import sha256_file_hex, sha256_hex
 
 from ._seal_guard import (
@@ -861,7 +861,7 @@ class ISO42001Exporter:
                 continue
             if capsule_text is None:
                 # Another manifest or a seal says this is a capsule all the same.
-                if any(os.path.lexists(child / n) for n in (*MANIFEST_NAMES, SEALED_ENVELOPE)):
+                if any(os.path.lexists(child / n) for n in (*MANIFEST_NAMES, ".seal")):
                     omit(child, "no capsule.yaml")
                 continue
             data = _bounded_yaml.safe_load(capsule_text)

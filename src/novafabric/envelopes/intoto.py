@@ -30,6 +30,7 @@ verifying-but-wrong attestation.
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 from typing import Any
 
@@ -118,8 +119,7 @@ def _refuse_unsealed_substitutes(capsule_dir: Path) -> None:
         unsealed_substitutes,
     )
 
-    envelope = capsule_dir / SEALED_ENVELOPE
-    if not (envelope.exists() or envelope.is_symlink()):
+    if not os.path.lexists(capsule_dir / ".seal"):
         return
     try:
         dsse = read_capsule_file(

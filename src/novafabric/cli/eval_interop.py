@@ -198,6 +198,7 @@ def export_inspect_cmd(
         "nova eval export-inspect",
         code=2,
         records=("scores.jsonl", str(IMPORT_RECORD_PATH)),
+        seal_checked=True,
     )
     log = export_inspect_log(capsule)
     payload = json.dumps(log, indent=2)

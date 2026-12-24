@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
+import socket
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -74,3 +78,59 @@ def nothing_added(capsule: Path) -> bool:
     done = CliRunner().invoke(app, ["verify", str(capsule), "--strict", "--json"])
     report = json.loads(done.stdout)
     return bool(report["signature_ok"]) and report["not_covered_by_seal"] == []
+
+
+#: What stands at ``.seal`` instead of a seal, and what the report says about it.
+UNUSABLE_SEALS = {
+    "file": ".seal is not a directory",
+    "fifo": ".seal is not a directory",
+    "socket": ".seal is not a directory",
+    "link": "symlink",
+    "dangling-link": "symlink",
+    "no-access": "Permission denied",
+    "list-only": "Permission denied",
+    "envelope-no-access": "Permission denied",
+    "log-entry-no-access": "Permission denied",
+}
+
+
+@contextmanager
+def unusable_seal(capsule: Path, kind: str) -> Iterator[None]:
+    """Until the block ends, *capsule* has *kind* at ``.seal``.
+
+    The seal it had is moved next to the directory that holds the capsule."""
+    seal = capsule / ".seal"
+    denied = {
+        "no-access": (seal, 0),
+        "list-only": (seal, 0o400),
+        "envelope-no-access": (seal / "manifest.dsse", 0),
+        "log-entry-no-access": (seal / "log-entry.json", 0),
+    }.get(kind)
+    if denied is not None:
+        if os.geteuid() == 0:
+            pytest.skip("root reads any file")
+        path, mode = denied
+        before = path.stat().st_mode
+        path.chmod(mode)
+        try:
+            yield
+        finally:
+            path.chmod(before)
+        return
+    elsewhere = capsule.parent.parent / "moved-seal"
+    seal.rename(elsewhere)
+    if kind == "file":
+        seal.write_text("not a seal")
+    elif kind == "fifo":
+        os.mkfifo(seal)
+    elif kind == "socket":
+        here = os.getcwd()
+        os.chdir(capsule)  # an absolute path may be too long for a socket
+        try:
+            with socket.socket(socket.AF_UNIX) as sock:
+                sock.bind(".seal")
+        finally:
+            os.chdir(here)
+    else:
+        seal.symlink_to(elsewhere if kind == "link" else capsule / "nowhere")
+    yield

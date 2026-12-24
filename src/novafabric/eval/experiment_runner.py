@@ -369,9 +369,11 @@ def run_experiment(
             except ScoreSealBrokenError as exc:
                 # The run's result stands; only the store entry is not written. The
                 # score_id stays recorded, so a comparison fails on the missing record.
-                _log.warning("experiment item %s: score not stored: %s", item.item_id, exc)
+                # A caller that is told says it once, after the result.
                 if on_score_refused is not None:
                     on_score_refused(item.item_id, str(exc))
+                else:
+                    _log.warning("experiment item %s: score not stored: %s", item.item_id, exc)
             except (ScoreStoreError, SealedCapsuleError) as exc:
                 # The score has nowhere to go without changing sealed bytes: an
                 # error item, as for a link left in the capsule.

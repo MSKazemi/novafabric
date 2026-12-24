@@ -472,7 +472,10 @@ def export_prov_cmd(
         raise typer.Exit(code=2)
 
     require_readable_capsule(
-        capsule_dir, "nova lineage export-prov", records=("lineage.jsonl",)
+        capsule_dir,
+        "nova lineage export-prov",
+        records=("lineage.jsonl",),
+        seal_checked=True,
     )
 
     try:

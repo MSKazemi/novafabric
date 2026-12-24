@@ -15,15 +15,13 @@ from __future__ import annotations
 
 import datetime
 import json
-import os
 import shutil
-import socket
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 import yaml
+from _sealed_capsule import UNUSABLE_SEALS, unusable_seal
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -300,60 +298,6 @@ def test_a_linked_envelope_fails(capsules: tuple[Path, Path, Path], tmp_path: Pa
     assert build_trust_radar(flags_from_capsule(a)).verdict is RadarVerdict.critical
 
 
-#: What stands at ``.seal`` instead of a seal, and what the report says about it.
-UNUSABLE_SEALS = {
-    "file": ".seal is not a directory",
-    "fifo": ".seal is not a directory",
-    "socket": ".seal is not a directory",
-    "link": "symlink",
-    "dangling-link": "symlink",
-    "no-access": "Permission denied",
-    "list-only": "Permission denied",
-    "envelope-no-access": "Permission denied",
-    "log-entry-no-access": "Permission denied",
-}
-
-
-@contextmanager
-def _unusable_seal(capsule: Path, kind: str) -> Iterator[None]:
-    """Until the block ends, *capsule* has *kind* at ``.seal``."""
-    seal = capsule / ".seal"
-    denied = {
-        "no-access": (seal, 0),
-        "list-only": (seal, 0o400),
-        "envelope-no-access": (seal / "manifest.dsse", 0),
-        "log-entry-no-access": (seal / "log-entry.json", 0),
-    }.get(kind)
-    if denied is not None:
-        if os.geteuid() == 0:
-            pytest.skip("root reads any file")
-        path, mode = denied
-        before = path.stat().st_mode
-        path.chmod(mode)
-        try:
-            yield
-        finally:
-            path.chmod(before)
-        return
-    elsewhere = capsule.parent.parent / "moved-seal"
-    seal.rename(elsewhere)
-    if kind == "file":
-        seal.write_text("not a seal")
-    elif kind == "fifo":
-        os.mkfifo(seal)
-    elif kind == "socket":
-        here = os.getcwd()
-        os.chdir(capsule)  # an absolute path may be too long for a socket
-        try:
-            with socket.socket(socket.AF_UNIX) as sock:
-                sock.bind(".seal")
-        finally:
-            os.chdir(here)
-    else:
-        seal.symlink_to(elsewhere if kind == "link" else capsule / "nowhere")
-    yield
-
-
 @pytest.mark.parametrize("where", ["sealing-host", "elsewhere"])
 @pytest.mark.parametrize("kind", list(UNUSABLE_SEALS))
 def test_a_seal_that_cannot_be_read_is_a_failed_seal(
@@ -368,7 +312,7 @@ def test_a_seal_that_cannot_be_read_is_a_failed_seal(
     if where == "elsewhere":
         monkeypatch.delenv("NOVAFABRIC_SEAL_CONFIG")
         monkeypatch.setenv("NOVAFABRIC_HOME", str(a.parent.parent / "empty-home"))
-    with _unusable_seal(a, kind):
+    with unusable_seal(a, kind):
         as_json = runner.invoke(app, ["verify", str(a), "--json"])
         as_text = runner.invoke(app, ["verify", str(a)])
         flags = flags_from_capsule(a)
@@ -402,7 +346,7 @@ def test_serve_verify_says_why_a_seal_cannot_be_read(
     api = create_app(
         token=token, capsule_dir=a.parent, db_path=tmp_path / "registry.db", static_dir=None
     )
-    with _unusable_seal(a, kind), TestClient(api, raise_server_exceptions=False) as client:
+    with unusable_seal(a, kind), TestClient(api, raise_server_exceptions=False) as client:
         answer = client.post(
             f"/api/runs/{a.name}/verify",
             headers={"host": "127.0.0.1:4321", "Authorization": f"Bearer {token}"},

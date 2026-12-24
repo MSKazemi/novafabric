@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shlex
 import sqlite3
@@ -128,7 +129,7 @@ def _promote_trust(ca_bundle: Path | None, insecure_self_signed: bool) -> Promot
 def _refuse_broken_seal(manifest_path: Path) -> None:
     """Exit 2, signing nothing, when *manifest_path* sits in a capsule whose seal fails."""
     capsule_dir = manifest_path.parent
-    if not manifest_path.is_file() or not (capsule_dir / ".seal").exists():
+    if not manifest_path.is_file() or not os.path.lexists(capsule_dir / ".seal"):
         return
     from novafabric.compliance.export._seal_guard import (
         CapsuleSealInvalidError,
@@ -153,7 +154,7 @@ def _say_trust_flags(manifest_path: Path) -> None:
     """Print the flags of the capsule the signed manifest sits in, if it sits in one."""
     capsule_dir = manifest_path.parent
     if not manifest_path.is_file() or not (
-        (capsule_dir / "capsule.yaml").exists() or (capsule_dir / ".seal").exists()
+        (capsule_dir / "capsule.yaml").exists() or os.path.lexists(capsule_dir / ".seal")
     ):
         console.print("  Capsule seal: not checked (the manifest is not in a capsule)")
         return

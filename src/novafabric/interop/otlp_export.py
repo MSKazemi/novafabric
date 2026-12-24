@@ -126,9 +126,6 @@ def _capsule_identity(capsule_dir: Path) -> tuple[str, Literal["absent", "valid"
     from novafabric.trust.novaseal.capsule_verify import seal_status_of  # noqa: PLC0415
 
     try:
-        manifest = read_capsule_manifest(capsule_dir, operation="otlp-export")
-        if manifest is None:
-            raise OtlpExportError(f"{capsule_dir} is not a capsule: no manifest")
         # A seal that verifies but does not bind a stream read here would label
         # unsealed bytes "valid".
         present = [
@@ -137,12 +134,16 @@ def _capsule_identity(capsule_dir: Path) -> tuple[str, Literal["absent", "valid"
             if (capsule_dir / name).exists() or (capsule_dir / name).is_symlink()
         ]
         seal = seal_status_of(seal_verdict(capsule_dir, present))
+        # Before the manifest, which a broken seal can make unreadable: this names the cause.
+        if seal == "invalid":
+            raise OtlpExportError(
+                "the capsule seal does not verify or does not cover its records; not exporting it"
+            )
+        manifest = read_capsule_manifest(capsule_dir, operation="otlp-export")
+        if manifest is None:
+            raise OtlpExportError(f"{capsule_dir} is not a capsule: no manifest")
     except (OSError, CapsuleEntryError, CapsuleManifestError) as exc:
         raise OtlpExportError(f"cannot read capsule {capsule_dir}: {exc}") from exc
-    if seal == "invalid":
-        raise OtlpExportError(
-            "the capsule seal does not verify or does not cover its records; not exporting it"
-        )
     return str(manifest.data.get("run_id", capsule_dir.name)), seal
 
 

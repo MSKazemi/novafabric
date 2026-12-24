@@ -236,7 +236,7 @@ def aibom_generate_cmd(
         for entry in sorted(resolved_dir.iterdir()):
             if not entry.is_dir() or not (entry / "capsule.yaml").exists():
                 continue
-            problem = capsule_problem(entry, "nova aibom generate")
+            problem = capsule_problem(entry, "nova aibom generate", seal_checked=True)
             if problem is not None:
                 failed += 1
                 console.print(f"[yellow]⚠[/yellow] {safe(problem)}")
@@ -271,7 +271,7 @@ def aibom_generate_cmd(
     if not (cap / "capsule.yaml").exists():
         console.print(f"[red]✗[/red] Not a valid capsule directory: {safe(cap)}")
         raise typer.Exit(code=1)
-    require_readable_capsule(cap, "nova aibom generate")
+    require_readable_capsule(cap, "nova aibom generate", seal_checked=True)
     try:
         wrote = _generate_one(cap)
     except typer.BadParameter:
