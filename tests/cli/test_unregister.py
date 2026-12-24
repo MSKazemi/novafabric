@@ -318,3 +318,17 @@ class TestUnregisterCLI:
         result = runner.invoke(app, ["unregister", "unreg-tool", "--yes"])
         assert result.exit_code == 1
         assert "name@version" in result.output
+
+
+def test_inspect_shows_description_dependencies_and_external_refs(tmp_path: Path) -> None:
+    text = _TOOL_YAML.replace("tool for unregister tests", '"a [red]bold[/red] tool"') + (
+        'dependencies: ["other@2.0.0"]\nexternal_refs:\n  mlflow: "runs:/[bold]abc"\n'
+    )
+    runner.invoke(app, ["register", str(_write_spec(tmp_path, text))])
+
+    result = runner.invoke(app, ["inspect", "unreg-tool@1.0.0"])
+
+    assert result.exit_code == 0
+    assert "a [red]bold[/red] tool" in result.output
+    assert "other@2.0.0" in result.output
+    assert "runs:/[bold]abc" in result.output

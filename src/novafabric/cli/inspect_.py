@@ -52,6 +52,11 @@ def inspect_cmd(
         if k == "spec_json":
             continue
         lines.append(f"[bold]{safe(k)}:[/bold] {safe(v)}")
+    for k in ("description", "dependencies", "external_refs"):
+        value = spec_data.get(k)
+        if value:
+            shown = value if isinstance(value, str) else json.dumps(value, indent=2)
+            lines.append(f"[bold]{k}:[/bold] {safe(shown)}")
     lines.append("[bold]spec:[/bold]")
     lines.append(safe(json.dumps(spec_data.get("spec", {}), indent=2)))
 

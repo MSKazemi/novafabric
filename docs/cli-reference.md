@@ -8459,7 +8459,8 @@ lifecycle status (`development`, `staging`, `production`, `archived`).
 
 ### nova inspect \<name[@version]\>
 
-Show full metadata for an asset. If version is omitted, shows the latest registered version.
+Show full metadata for an asset, with the description, dependencies and external references its spec
+declares. If version is omitted, shows the latest registered version.
 
 ### nova promote
 
