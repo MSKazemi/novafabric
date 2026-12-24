@@ -110,7 +110,7 @@ from novafabric.evidence.ray_attempts import aggregate_ray_attempts
 context = new_invocation()  # keep the ids you send: they are the expected set
 ray.get(score.remote("a", nova_context=context))
 
-# Pass directories only. Keep the hidden lock file beside the directory of a process that died.
+# Pass directories only. Keep the hidden lock file beside the directory of an unfinished attempt.
 capsules = [d for d in Path("capsules").iterdir() if d.is_dir()]
 report = aggregate_ray_attempts(capsules, expected_logical_ids=[context.logical_id])
 print(report.completeness)

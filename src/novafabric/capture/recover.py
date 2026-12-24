@@ -157,11 +157,13 @@ def recover_capsules(
             continue
         if not holds_unredacted_streams(capsule):
             # Scanned, finished or empty: nothing to redact. A run that died before it wrote
-            # a record is named all the same, when its lock says which call it was.
+            # a record, or could write none (a full store), is named all the same, when its
+            # lock says which call it was.
             if lock is not None and _died_empty(store, run_id, lock):
                 outcomes.append(Outcome(
                     run_id, "unfinished",
-                    "it stopped before it recorded anything; nothing to redact",
+                    "it stopped, or its store was full, before it recorded anything; "
+                    "nothing to redact",
                 ))
             continue
         if lock is not None and _run_lock.is_held(lock):
