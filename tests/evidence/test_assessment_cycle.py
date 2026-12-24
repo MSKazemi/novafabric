@@ -24,6 +24,7 @@ from seal.test_verify_unreadable_members import DAMAGE
 
 from novafabric.capture import orchestrator
 from novafabric.capture.orchestrator import CaptureOrchestrator
+from novafabric.evidence import assessment_cycle
 from novafabric.evidence.assessment_cycle import (
     AssessmentCycleError,
     CycleDiff,
@@ -31,7 +32,7 @@ from novafabric.evidence.assessment_cycle import (
     diff_cycles,
     sign_cycle,
 )
-from novafabric.evidence.bundle import EvidenceBundleBuilder
+from novafabric.evidence.bundle import CapsuleSetBundleBuilder, EvidenceBundleBuilder
 from novafabric.evidence.bundle_verify import (
     ARCHIVE_OPEN_ERRORS,
     BundleArchiveError,
@@ -84,7 +85,7 @@ class _World:
             "cycle_id": "2026-Q1",
             "system_id": "demo-support-agent",
             "period_start": datetime(2026, 1, 1, tzinfo=timezone.utc),
-            "period_end": datetime(2026, 3, 31, tzinfo=timezone.utc),
+            "period_end": datetime(2026, 3, 31, 23, 59, 59, 999999, tzinfo=timezone.utc),
             "standard_id": "DEMO-STD",
             "standard_version": "1.0",
             "control_map_revision": "r1",
@@ -418,7 +419,7 @@ def test_a_bundle_of_a_run_outside_the_period_is_refused(
 
 def test_a_run_on_the_edges_of_the_period_is_inside_it(world: _World, tmp_path: Path) -> None:
     path, digest, _ = _bundle(
-        tmp_path, "edges", world.signer, "2026-01-01T00:00:00Z", "2026-03-31T00:00:00Z"
+        tmp_path, "edges", world.signer, "2026-01-01T00:00:00Z", "2026-03-31T23:59:59.999999Z"
     )
     assert world.diff(world.q1(bundles=(digest,)), world.q2(), previous_bundles=[path])
 
@@ -484,3 +485,122 @@ def test_sign_cycle_refuses_what_no_reader_would_open(world: _World) -> None:
     names = tuple(f"{number:0200d}" for number in range(65_000))
     with pytest.raises(AssessmentCycleError, match="too large"):
         sign_cycle(world.q2(declared_unknown=names), world.signer)
+
+
+def _unchanged(world: _World, **changes: Any) -> CycleManifest:
+    """A second quarter that declares what the first one declared."""
+    q1 = world.q1().model_dump()
+    passed = {"suite_revision": "s1", "outcome": "pass", "run_id": world.q2_run}
+    data = {k: q1[k] for k in ("agents", "tools", "remediations")}
+    return world.q2(**{**data, "evaluations": {"case-1": passed}, **changes})
+
+
+@pytest.mark.parametrize(
+    ("left_out", "curation", "note"),
+    [
+        (["run-left-out"], None, "1 of the 2 runs"),
+        (None, {"items": []}, "an operator picked these runs"),
+        ([], {"items": []}, "an operator picked these runs"),
+        # It holds every run it lists: saying so counts no more than saying nothing.
+        ([], None, None),
+    ],
+)
+def test_a_partial_or_curated_bundle_is_an_uncertainty(
+    world: _World,
+    tmp_path: Path,
+    left_out: list[str] | None,
+    curation: dict[str, Any] | None,
+    note: str | None,
+) -> None:
+    (capsule,) = (m.parent for m in tmp_path.glob("runs-q1/**/capsule.yaml"))
+    path = CapsuleSetBundleBuilder(
+        [capsule],
+        world.signer,
+        tmp_path / "set.zip",
+        curation=curation,
+        population=None if left_out is None else [world.q1_run, *left_out],
+    ).build()
+    digest = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+    diff = world.diff(
+        world.q1(bundles=(digest,)), _unchanged(world), previous_bundles=[path]
+    )
+    assert diff.equivalent is (note is None)
+    if note is not None:
+        (found,) = diff.uncertainties
+        assert (found.section, found.item, found.kind) == (
+            "cycle", digest, "previous_bundle_scope_limited"
+        )
+        assert note in found.detail
+
+
+@pytest.mark.parametrize("label", ["previous", "current"])
+def test_what_a_seal_does_not_cover_is_an_uncertainty(
+    world: _World, monkeypatch: pytest.MonkeyPatch, label: str
+) -> None:
+    note = "run r: not exported, not covered by the seal x\u202e"
+    noted = world.q1_run if label == "previous" else world.q2_run
+
+    def verify(*args: Any, **kwargs: Any) -> Any:
+        result = verify_bundle_archive(*args, **kwargs)
+        if noted in result.signatures.signed_run_ids:
+            result.signatures.seal_notes.append(note)
+        return result
+
+    monkeypatch.setattr(assessment_cycle, "verify_bundle_archive", verify)
+    diff = world.diff(world.q1(), _unchanged(world))
+    digest = world.q1_digest if label == "previous" else world.q2_digest
+    (found,) = diff.uncertainties
+    assert (found.item, found.kind, found.detail) == (
+        digest, f"{label}_seal_does_not_cover_everything", note
+    )
+    assert "\u202e" not in diff.render_text()
+
+
+def test_an_expected_report_that_is_no_longer_expected_is_a_gap(world: _World) -> None:
+    dropped = ("third_party_reports", "pentest", "expected_report_dropped")
+    q1 = world.q1(expected_third_party_reports=("pentest",))
+    diff = world.diff(q1, _unchanged(world))
+    assert _kinds(diff.gaps) == {dropped}
+    # Named without a digest is not supplied; with one, nothing is missing.
+    named = {"pentest": None}
+    assert dropped in _kinds(world.diff(q1, _unchanged(world, third_party_reports=named)).gaps)
+    supplied = {"pentest": _digest("report")}
+    assert not world.diff(q1, _unchanged(world, third_party_reports=supplied)).gaps
+    # Still expected and not there: one gap, not two.
+    kept = _unchanged(world, expected_third_party_reports=("pentest",))
+    assert _kinds(world.diff(q1, kept).gaps) == {
+        ("third_party_reports", "pentest", "missing_report")
+    }
+
+
+@pytest.mark.parametrize("name", ["pentest", "pentest-2026"])
+def test_the_report_of_the_earlier_cycle_is_an_uncertainty(world: _World, name: str) -> None:
+    diff = world.diff(
+        world.q1(third_party_reports={"pentest": _digest("report")}),
+        _unchanged(world, third_party_reports={name: _digest("report")}),
+    )
+    reused = ("third_party_reports", name, "report_reused_from_previous_cycle")
+    assert _kinds(diff.uncertainties) == {reused}
+    fresh = world.diff(
+        world.q1(third_party_reports={"pentest": _digest("report")}),
+        _unchanged(world, third_party_reports={name: _digest("new report")}),
+    )
+    assert not fresh.uncertainties
+
+
+@pytest.mark.parametrize(
+    ("start", "uncovered"),
+    [
+        (datetime(2026, 4, 1, tzinfo=timezone.utc), False),
+        (datetime(2026, 4, 1, 0, 0, 0, 999999, tzinfo=timezone.utc), False),  # one second
+        (datetime(2026, 4, 1, 0, 0, 1, tzinfo=timezone.utc), True),
+        (datetime(2026, 5, 1, tzinfo=timezone.utc), True),
+    ],
+)
+def test_time_that_neither_period_covers_is_an_uncertainty(
+    world: _World, start: datetime, uncovered: bool
+) -> None:
+    diff = world.diff(world.q1(), _unchanged(world, period_start=start))
+    found = ("cycle", "2026-Q2", "time_between_periods_not_covered")
+    assert _kinds(diff.uncertainties) == ({found} if uncovered else set())
+    assert diff.equivalent is not uncovered
