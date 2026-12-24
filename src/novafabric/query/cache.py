@@ -739,7 +739,7 @@ def _cached_rows(
             (key, signature),
         ).fetchall()
         return _decode(found[0][0]) if found else None
-    except (sqlite3.Error, KeyError, TypeError, ValueError) as exc:
+    except (sqlite3.Error, KeyError, TypeError, ValueError, RecursionError) as exc:
         # A damaged cache or payload is a cache problem, not a query failure (D3).
         logger.debug("query cache row unusable for %s (%s): rescanning", key, exc)
         return None

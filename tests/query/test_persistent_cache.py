@@ -244,12 +244,13 @@ class TestDegradation:
             conn.commit()
         _assert_matches_full_scan(capsules)
 
+    @pytest.mark.parametrize("payload", ["{{{not json", "[" * 100_000], ids=["text", "too-deep"])
     def test_damaged_row_falls_back_to_rescanning_that_capsule(
-        self, capsules: Path, cache: Path
+        self, capsules: Path, cache: Path, payload: str
     ) -> None:
         scan_capsule_dir_cached(capsules)
         with sqlite3.connect(cache) as conn:
-            conn.execute("UPDATE capsules SET payload = '{{{not json'")
+            conn.execute("UPDATE capsules SET payload = ?", (payload,))
             conn.commit()
         _assert_matches_full_scan(capsules)
 

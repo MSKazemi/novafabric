@@ -302,7 +302,7 @@ async def _flag_broken_seals(request: Request, items: list[dict[str, Any]]) -> N
             ),
             "headers": LEGACY_CURSOR_HEADERS,
         },
-        **error_responses(400, 401, 403),
+        **error_responses(400, 401, 403, 422),
     },
 )
 async def list_capsules(

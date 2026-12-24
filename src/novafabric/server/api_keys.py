@@ -48,6 +48,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from novafabric._sqlite_util import add_column_if_missing
+from novafabric._stored_record import reading_stored_record, stored_json
 
 if TYPE_CHECKING:
     # Annotation only. novafabric.server.auth imports PyJWT, which ships with the
@@ -208,12 +209,13 @@ def key_status(row: dict[str, Any], *, now: datetime | None = None) -> str:
     now = now or datetime.now(timezone.utc)
     if row.get("revoked_at"):
         return "revoked"
-    rotate_expires_at = row.get("rotate_expires_at")
-    if rotate_expires_at and now >= datetime.fromisoformat(rotate_expires_at):
-        return "revoked"
-    expires_at = row.get("expires_at")
-    if expires_at and now >= datetime.fromisoformat(expires_at):
-        return "expired"
+    with reading_stored_record("a stored API key", row.get("key_id")):
+        rotate_expires_at = row.get("rotate_expires_at")
+        if rotate_expires_at and now >= datetime.fromisoformat(rotate_expires_at):
+            return "revoked"
+        expires_at = row.get("expires_at")
+        if expires_at and now >= datetime.fromisoformat(expires_at):
+            return "expired"
     return "active"
 
 
@@ -543,7 +545,8 @@ def list_keys(
     out: list[dict[str, Any]] = []
     for row in rows:
         d = dict(row)
-        d["roles"] = json.loads(d["roles"])
+        with reading_stored_record("a stored API key", d["key_id"]):
+            d["roles"] = stored_json(d["roles"], list)
         out.append(d)
     return out
 

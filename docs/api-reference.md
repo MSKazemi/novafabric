@@ -441,6 +441,34 @@ file contents from it. The log line is redacted with the support-bundle ruleset:
 URL or a libpq `password=`, `token=` and `ticket=` values, and bearer or basic credentials are
 written as `[REDACTED]`. Field names, status codes and the `ok` flag are unchanged.
 
+### Stored records that cannot be read (works today)
+
+A stored record can be damaged: a partial restore or a manual edit can leave a row that holds text that
+is not JSON, JSON of the wrong type, or a word where a time belongs. A route that reads such a record
+answers **422** with a fixed text and an error reference, for example
+`a stored webhook cannot be read (details in the server log, error ref 3f9c2a7d1e04)`. The answer never
+repeats what is stored. The server log has the cause under the same reference and, except for the
+promotion policy and the durations of `GET /api/analytics/summary`, the id of the record. One damaged
+record refuses the whole list, so a list never leaves a record out without saying so. The routes are:
+
+| Server | Record | `GET` routes |
+|---|---|---|
+| `nova serve` | a run in the runs index | `/api/runs`, `/api/runs/search`, `/api/runs/{run_id}` (when only the index still has the run), `/api/reports/run-history`, `/api/analytics/summary` |
+| `nova serve` | an asset spec | `/api/assets/{name}/diff` |
+| `nova serve` | an erasure request | `/api/compliance/erasure/status` |
+| `nova serve` | an entity review item | `/api/kg/entity-queue` |
+| both | the promotion policy | `/api/seal/policy`, `/v0/seal/policy` |
+| `nova server` | a run in the runs index | `/v0/capsules` |
+| `nova server` | an API key | `/v0/api-keys` |
+| `nova server` | a webhook | `/v0/webhooks`, `/v0/webhooks/{hook_id}`, `/v0/webhooks/{hook_id}/deliveries` |
+| `nova server` | a replay job | `/v0/replays/{replay_id}`, `/v0/replays/{replay_id}/events` |
+| `nova server` | a SCIM user | `/scim/v2/Users`, `/scim/v2/Users/{user_id}` (in the SCIM error shape) |
+
+Some fields have a fallback instead, and the route still answers 200: the payload of a lineage node or
+edge and the context of a review item read as empty, an erasure receipt reads as
+`{"kind": "unparseable_receipt"}`, and an evaluation score reads as `null`. `GET /api/admin/api-keys`
+reports a key store it cannot read in its `error` field.
+
 ## Aggregates and the honest-degradation rule (ADR-0234, experimental)
 
 > An aggregate that cannot be computed faithfully must refuse, and say why. It may not render an

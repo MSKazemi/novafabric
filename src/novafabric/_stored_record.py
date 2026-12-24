@@ -1,0 +1,45 @@
+"""A stored record that cannot be read: one error, with a text that is safe to show.
+
+A row can hold text that is not JSON, JSON of the wrong type, or a word where a time belongs: a
+partial restore, a manual edit or a writer of another version leaves such a row. The parser's own
+error can repeat what is stored, so it is chained and noted for the log, and never the message.
+Both servers answer :class:`StoredRecordError` with a 422, its message and an error reference.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Any
+
+__all__ = ["StoredRecordError", "reading_stored_record", "stored_json"]
+
+
+class StoredRecordError(ValueError):
+    """A stored record cannot be read. The message holds nothing that is stored."""
+
+
+@contextmanager
+def reading_stored_record(what: str, key: object = None) -> Iterator[None]:
+    """Turn a parse error of the block into a :class:`StoredRecordError` about *what*.
+
+    *key* identifies the record in the server log, and is not part of the message.
+    """
+    try:
+        yield
+    except StoredRecordError:
+        raise
+    except (ValueError, TypeError, RecursionError) as exc:
+        error = StoredRecordError(f"{what} cannot be read")
+        if key is not None:
+            error.add_note(f"the record is {key!r}")
+        raise error from exc
+
+
+def stored_json[T](text: Any, kind: type[T]) -> T:
+    """The *kind* that the JSON *text* holds; :class:`TypeError` when it holds another type."""
+    value = json.loads(text)
+    if not isinstance(value, kind):
+        raise TypeError(f"expected a JSON {kind.__name__}, found {type(value).__name__}")
+    return value

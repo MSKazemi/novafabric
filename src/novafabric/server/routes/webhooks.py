@@ -151,7 +151,7 @@ async def create_webhook(
     return {"webhook": _served(record), "secret": secret, "note": _SECRET_NOTE}
 
 
-@router.get("", responses=answers(200, WebhookListResponse))
+@router.get("", responses=answers(200, WebhookListResponse, 422))
 async def list_webhooks(
     request: Request,
     auth: Annotated[AuthContext, Depends(require_role(Role.auditor))],
@@ -165,7 +165,7 @@ async def list_webhooks(
     return {"webhooks": rows, "total": len(rows), "truncated": len(found) > MAX_LIST_ROWS}
 
 
-@router.get("/{hook_id}", responses=answers(200, WebhookResponse, 404))
+@router.get("/{hook_id}", responses=answers(200, WebhookResponse, 404, 422))
 async def get_webhook(
     hook_id: str,
     request: Request,
@@ -179,7 +179,7 @@ async def get_webhook(
         raise NotFoundError(f"webhook {hook_id!r} not found") from exc
 
 
-@router.patch("/{hook_id}", responses=answers(200, WebhookResponse, 400, 404))
+@router.patch("/{hook_id}", responses=answers(200, WebhookResponse, 400, 404, 422))
 async def update_webhook(
     hook_id: str,
     body: UpdateWebhookRequest,
@@ -230,7 +230,7 @@ async def update_webhook(
     return {"webhook": _served(record)}
 
 
-@router.delete("/{hook_id}", responses=answers(200, WebhookDeleted, 404))
+@router.delete("/{hook_id}", responses=answers(200, WebhookDeleted, 404, 422))
 async def delete_webhook(
     hook_id: str,
     request: Request,
@@ -246,7 +246,7 @@ async def delete_webhook(
 
 
 @router.post(
-    "/{hook_id}/ping", status_code=202, responses=answers(202, WebhookPinged, 404, 409)
+    "/{hook_id}/ping", status_code=202, responses=answers(202, WebhookPinged, 404, 409, 422)
 )
 async def ping_webhook(
     hook_id: str,
@@ -264,7 +264,7 @@ async def ping_webhook(
 
 
 @router.get(
-    "/{hook_id}/deliveries", responses=answers(200, WebhookDeliveryListResponse, 400, 404)
+    "/{hook_id}/deliveries", responses=answers(200, WebhookDeliveryListResponse, 400, 404, 422)
 )
 async def list_deliveries(
     hook_id: str,
@@ -315,7 +315,7 @@ async def list_deliveries(
 @router.post(
     "/{hook_id}/deliveries/{delivery_id}/redeliver",
     status_code=202,
-    responses=answers(202, WebhookRedelivered, 404, 409),
+    responses=answers(202, WebhookRedelivered, 404, 409, 422),
 )
 async def redeliver(
     hook_id: str,

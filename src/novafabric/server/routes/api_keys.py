@@ -102,7 +102,7 @@ async def create_api_key(
     }
 
 
-@router.get("", responses=answers(200, ApiKeyListResponse))
+@router.get("", responses=answers(200, ApiKeyListResponse, 422))
 async def list_api_keys(
     request: Request,
     auth: Annotated[AuthContext, Depends(require_role(Role.admin))],
@@ -116,7 +116,7 @@ async def list_api_keys(
     return {"api_keys": rows, "total": len(rows), "truncated": len(found) > MAX_LIST_ROWS}
 
 
-@router.delete("/{key_id}", responses=answers(200, ApiKeyRevoked, 404))
+@router.delete("/{key_id}", responses=answers(200, ApiKeyRevoked, 404, 422))
 async def revoke_api_key(
     key_id: str,
     request: Request,
@@ -134,7 +134,7 @@ async def revoke_api_key(
 @router.post(
     "/{key_id}/rotate",
     status_code=201,
-    responses=answers(201, ApiKeyRotated, 400, 404),
+    responses=answers(201, ApiKeyRotated, 400, 404, 422),
     dependencies=[Depends(require_step_up("role.assign"))],
 )
 async def rotate_api_key(

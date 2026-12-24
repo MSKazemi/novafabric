@@ -69,6 +69,7 @@ from novafabric._lines import split_lines
 from novafabric._safe_path import is_safe_path_segment
 from novafabric._skipped_lines import count_skipped_lines
 from novafabric._sqlite_util import read_database
+from novafabric._stored_record import StoredRecordError, reading_stored_record, stored_json
 from novafabric._time_bounds import lower_bound, upper_bound
 from novafabric.capsule._manifest_write import (
     SEALED_DIRECTORY_REFUSAL,
@@ -869,6 +870,12 @@ class MCPScanRequest(BaseModel):
     threshold: str = "HIGH"
 
 
+def _stored_spec(asset: dict[str, Any]) -> dict[str, Any]:
+    """The spec of a registry row. Raises ``StoredRecordError`` when it is not a JSON object."""
+    with reading_stored_record("a stored asset spec", f"{asset['name']}@{asset['version']}"):
+        return stored_json(asset.get("spec_json") or "{}", dict)
+
+
 def _extract_score(raw: object) -> float | None:
     """Extract a float score from a raw score_json column value.
 
@@ -885,7 +892,7 @@ def _extract_score(raw: object) -> float | None:
         return None
     try:
         parsed = _json.loads(raw) if isinstance(raw, str) else raw
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return None
     if isinstance(parsed, (int, float)):
         return float(parsed)
@@ -1599,6 +1606,13 @@ def create_app(
     @app.exception_handler(YamlLimitError)
     async def yaml_document_refused(request: Request, exc: YamlLimitError) -> JSONResponse:
         return JSONResponse(status_code=422, content={"detail": str(exc)})
+
+    # A stored record that does not parse: 422 with a fixed text. The parser's error,
+    # which can repeat what is stored, and the record's id are in the log only.
+    @app.exception_handler(StoredRecordError)
+    async def stored_record_refused(request: Request, exc: StoredRecordError) -> JSONResponse:
+        detail = client_error_text(exc, where="reading a stored record", message=str(exc))
+        return JSONResponse(status_code=422, content={"detail": detail})
 
     @app.exception_handler(_BundleNotReadable)
     async def bundle_not_readable(request: Request, exc: _BundleNotReadable) -> JSONResponse:
@@ -2435,7 +2449,11 @@ def create_app(
             _stats_payload_memo["payload"] = payload
         return conditional_json(request, payload, max_age=15)
 
-    @app.get("/api/runs", dependencies=[Depends(verify_token)])
+    @app.get(
+        "/api/runs",
+        dependencies=[Depends(verify_token)],
+        responses=documented_refusals(422),
+    )
     async def list_runs(
         request: Request,
         limit: int = Query(default=100, ge=1, le=500),
@@ -2884,7 +2902,11 @@ def create_app(
             "partly_indexed": partial.as_dict(),
         }
 
-    @app.get("/api/runs/search", dependencies=[Depends(verify_token)])
+    @app.get(
+        "/api/runs/search",
+        dependencies=[Depends(verify_token)],
+        responses=documented_refusals(422),
+    )
     async def search_runs_cursor(
         request: Request,
         cursor: str | None = Query(default=None, description="Opaque cursor from previous response"),  # noqa: E501
@@ -3121,6 +3143,7 @@ def create_app(
         "/api/runs/{run_id}",
         dependencies=[Depends(verify_token)],
         response_model=dict[str, Any],
+        responses=documented_refusals(422),
     )
     async def get_run(
         request: Request,
@@ -3649,14 +3672,16 @@ def create_app(
     # NOTE: specific-path routes ({asset_id}/eval-history, {name}/diff) must be
     # registered before the catch-all {name}/{version} to prevent FastAPI from
     # matching e.g. /api/assets/foo/diff as name=foo, version=diff.
-    @app.get("/api/assets/{name}/diff", dependencies=[Depends(verify_token)])
+    @app.get(
+        "/api/assets/{name}/diff",
+        dependencies=[Depends(verify_token)],
+        responses=documented_refusals(422),
+    )
     async def asset_spec_diff_endpoint(
         name: str,
         from_version: str = Query(..., alias="from_version"),
         to_version: str = Query(..., alias="to_version"),
     ) -> dict[str, Any]:
-        import json as _json
-
         # Each value must be one safe path segment (no '/', '\\', '..', '.', NUL).
         for param, val in (
             ("name", name),
@@ -3681,8 +3706,7 @@ def create_app(
             raise HTTPException(status_code=404, detail=str(e))
 
         added, removed, changed = spec_field_diff(
-            _json.loads(asset_from.get("spec_json") or "{}"),
-            _json.loads(asset_to.get("spec_json") or "{}"),
+            _stored_spec(asset_from), _stored_spec(asset_to)
         )
         result: dict[str, Any] = {
             "name": name,
@@ -4479,8 +4503,6 @@ def create_app(
         keyset ``cursor``/``next_cursor`` pair, the true ``total`` edge count,
         and ``truncated: true`` whenever older edges were not returned.
         """
-        import json
-
         from novafabric.registry.store import get_connection, init_schema
 
         conn = get_connection(db_path)
@@ -4533,8 +4555,8 @@ def create_app(
             for r in rows:
                 payload = {}
                 try:
-                    payload = json.loads(r["payload"] or "{}")
-                except (ValueError, TypeError):
+                    payload = stored_json(r["payload"] or "{}", dict)
+                except (ValueError, TypeError, RecursionError):
                     pass
                 edges.append({
                     "edge_id": r["edge_id"],
@@ -9156,7 +9178,11 @@ def create_app(
             "request": view,
         }
 
-    @app.get("/api/compliance/erasure/status", dependencies=[Depends(verify_token)])
+    @app.get(
+        "/api/compliance/erasure/status",
+        dependencies=[Depends(verify_token)],
+        responses=documented_refusals(422),
+    )
     async def erasure_status_endpoint(
         subject_id: str | None = Query(default=None),
         limit: int = Query(default=200, ge=1, le=1000),
@@ -10431,7 +10457,11 @@ def create_app(
             "entity_type": entity_type_val,
         }
 
-    @app.get("/api/kg/entity-queue", dependencies=[Depends(verify_token)])
+    @app.get(
+        "/api/kg/entity-queue",
+        dependencies=[Depends(verify_token)],
+        responses=documented_refusals(422),
+    )
     async def kg_entity_queue_list_endpoint(
         limit: int = Query(default=200, ge=1, le=1000),
     ) -> dict[str, Any]:
@@ -14346,7 +14376,11 @@ def create_app(
         headers = _reports.csv_headers(name, len(rows), cut=cut)
         return StreamingResponse(iter([content]), media_type="text/csv", headers=headers)
 
-    @app.get("/api/reports/run-history", dependencies=[Depends(verify_token)])
+    @app.get(
+        "/api/reports/run-history",
+        dependencies=[Depends(verify_token)],
+        responses=documented_refusals(422),
+    )
     async def report_run_history(
         from_ts: str | None = Query(default=None, alias="from"),
         to_ts: str | None = Query(default=None, alias="to"),
