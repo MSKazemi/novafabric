@@ -24,9 +24,31 @@ A misspelt `merkle_db` means that the default log is looked up, not the one you 
 unknown key and no `merkle_db`, `nova verify` does not say that a capsule was never sealed, but that
 a removed seal was not checked, and `nova assure` fails it (exit `1`, `unverifiable`).
 
-Exports refuse **every capsule without a seal** on a host whose `novaseal.yaml` does not load, for an
-unknown key or another reason such as a missing key file. Both this and the failure of `nova assure`
-include capsules that were never sealed: nothing tells them from one whose seal was removed.
+<a id="when-the-config-does-not-load"></a>
+**When the config does not load**, for an unknown key or another reason such as a missing key file or a
+missing log under `previous_merkle_dbs`, these refuse **every capsule without a seal**, with reason
+`seal_config_unusable` or, when the log still shows that the run was sealed, `seal_removed` (works today):
+
+- evidence and archives: `nova export-evidence`, `export-blob`, `export-cat`, `export --html`, `export-examiner`,
+  `evidence export-selection` and `evidence bind-custody`;
+- standard formats: `nova export-c2pa`, `export-aibom`, `aibom generate`, `export-rocrate`,
+  `export-rocrate-science`, `lineage export-prov` and `eval export-inspect`;
+- compliance: `nova export-nist-rmf`, `export-ropa`, `export-system-card`, `export-adverse-action`,
+  `export-compliance genai-profile`, `export-compliance iso42001 --capsule`, and the Python function
+  `build_art12_report`;
+- the OTLP export and the MLflow link.
+
+`nova eval run` and `POST /api/eval/run` do not pass such a capsule. The evidence gate, a Ray report and the
+promotion of a failure to a regression case do not accept it.
+
+The rest does not refuse it. `nova export-nis2`, `export-annex-iv`, `export-hipaa-proof`, `nova euaiact export`
+and `nova evidence completeness` are written. `nova lineage emit-openlineage` and `nova energy attest` do not
+check for a removed seal, with any config. A mocked replay, a new score, `nova diff` and run lists take the
+capsule as not sealed unless the log shows that its seal was removed. None of these is a statement that the
+capsule was never sealed: ask `nova verify`, which says what was not checked.
+
+Both the refusals and the failure of `nova assure` include capsules that were never sealed: nothing
+tells them from one whose seal was removed.
 
 ## Table of contents
 
@@ -375,7 +397,8 @@ only a missing file at the default place means "no config".
   that need the log exit `2`; `--db` or `NOVAFABRIC_SEAL_DB_PATH` still names the log;
 - `nova seal init` exits `1` and changes nothing, with `--force` too: a rotation would move the log
   to the default place. Fix the file, or move it away first;
-- exports refuse with reason `seal_config_unusable`, also a capsule that was never sealed;
+- the exports [listed above](#when-the-config-does-not-load) refuse with reason `seal_config_unusable`, also a
+  capsule that was never sealed;
 - `nova verify` and the verify routes say what was not checked;
 - `nova assure` exits `1` (`unverifiable`), also for a capsule that was never sealed;
 - a capture goes on. The capsule is not sealed, and `metadata.finalization_error` says why;

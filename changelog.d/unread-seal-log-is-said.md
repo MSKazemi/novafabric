@@ -2,8 +2,8 @@
 section: Fixed
 ---
 
-- **A NovaSeal log that cannot be opened or read is no longer passed over in silence (works today).** For a
+- **A directory at the place of the NovaSeal log is no longer passed over in silence (works today).** For a
   capsule without a seal, `nova verify`, `nova assure`, `nova forensics timeline` and
-  `POST /api/runs/{run_id}/verify` said that a removed seal cannot be ruled out only when the log is in
-  Postgres. They now say it also for a damaged log file, one this user may not read, or a directory at its place. `nova verify --json`
-  has `removed_seal_not_checked` in these cases too. Verdicts and exit codes are unchanged.
+  `POST /api/runs/{run_id}/verify` now say that a removed seal cannot be ruled out, as they already did for a
+  log in Postgres, a damaged log file and one this user may not read. `nova verify --json`
+  has `removed_seal_not_checked` in this case too. Verdicts and exit codes are unchanged.
