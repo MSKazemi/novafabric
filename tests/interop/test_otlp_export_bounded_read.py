@@ -6,15 +6,17 @@ It read every stream whole, prompts and results included, before it counted the 
 from __future__ import annotations
 
 import json
+import os
 import tracemalloc
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 import pytest
 import yaml
 
 from novafabric.interop import otlp_delivery, otlp_export
-from novafabric.interop.otlp_delivery import deliver_capsule
+from novafabric.interop.otlp_delivery import ExportQueue, deliver_capsule
 from novafabric.interop.otlp_export import OtlpExportError, build_trace_request, export_capsule
 from novafabric.otel import genai_emitter
 
@@ -162,4 +164,111 @@ def test_records_that_need_too_much_memory_are_refused_by_file(
     file = f"{stream.replace('_', '-')}.jsonl"
     with pytest.raises(OtlpExportError, match=f"{file}.*nothing was exported"):
         export_capsule(capsule, ENDPOINT)
+    assert len(sent) == 1
+
+
+def _spoil(path: Path, how: str) -> None:
+    path.unlink(missing_ok=True)
+    if how == "link":
+        path.symlink_to(path.parent / "elsewhere")
+    elif how == "fifo":
+        os.mkfifo(path)
+    elif how == "folder":
+        path.mkdir()
+    else:
+        path.write_text('{"tool_name": "t"}\n')
+        path.chmod(0)
+
+
+@pytest.mark.parametrize("stream", ["model-calls.jsonl", "tool-calls.jsonl", "trace.jsonl"])
+@pytest.mark.parametrize("how", ["link", "fifo", "folder", "no permission"])
+def test_a_stream_that_cannot_be_opened_is_refused(
+    tmp_path: Path, sent: list[bytes], stream: str, how: str
+) -> None:
+    """It read as an empty one, so the export was ``accepted`` with nothing skipped."""
+    if how == "no permission" and os.geteuid() == 0:
+        pytest.skip("root reads it")
+    capsule = _capsule(tmp_path, tool_calls=_tools(1), model_calls=[{"gen_ai.request.model": "m"}])
+    _spoil(capsule / stream, how)
+
+    with pytest.raises(OtlpExportError, match=stream):
+        build_trace_request(capsule)
+    with pytest.raises(OtlpExportError, match=stream):
+        export_capsule(capsule, ENDPOINT)
+    with pytest.raises(OtlpExportError, match=stream):
+        deliver_capsule(
+            capsule, ENDPOINT, allowed_hosts=["127.0.0.1"], receipt_dir=tmp_path / "r"
+        )
+    assert sent == []
+
+
+@pytest.mark.parametrize("end", ["\r", "\r\n", "\n"])
+def test_each_line_end_ends_a_line_of_a_large_stream(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sent: list[bytes], end: str
+) -> None:
+    """A stream with ``\\r`` line ends over the line limit was dropped as one line."""
+    monkeypatch.setattr(otlp_export, "MAX_LINE_BYTES", 500)
+    capsule = _capsule(tmp_path)
+    records = [json.dumps({"tool_name": f"t{i}"}) for i in range(100)]
+    records[50] = json.dumps({"tool_name": "long", "result": "x" * 5000})
+    (capsule / "tool-calls.jsonl").write_bytes(end.join(records).encode())
+
+    result = export_capsule(capsule, ENDPOINT)
+
+    assert (result.spans_sent, result.skipped_lines) == (100, 1)
+    expected = [f"execute_tool t{i}" for i in range(100) if i != 50]
+    assert _names(json.loads(sent[0]))[1:] == expected
+
+
+def test_a_line_end_on_the_edge_of_a_read_is_one_line_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sent: list[bytes]
+) -> None:
+    capsule = _capsule(tmp_path)
+    text = b'{"tool_name": "a"}\r\n{"tool_name": "\xc3\xa9"}\r{"tool_name": "c"}'
+    (capsule / "tool-calls.jsonl").write_bytes(text)
+    for size in range(1, len(text) + 1):
+        monkeypatch.setattr(genai_emitter, "_READ_BYTES", size)
+        assert export_capsule(capsule, ENDPOINT).skipped_lines == 0
+        assert _names(json.loads(sent[-1]))[1:] == [f"execute_tool {n}" for n in "aéc"]
+
+
+def test_too_many_records_with_bare_cr_line_ends_are_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sent: list[bytes]
+) -> None:
+    monkeypatch.setattr(otlp_export, "MAX_LINE_BYTES", 500)
+    monkeypatch.setattr(otlp_export, "MAX_SPANS", 50)
+    capsule = _capsule(tmp_path)
+    (capsule / "tool-calls.jsonl").write_bytes(b'{"tool_name": "t"}\r' * 1000)
+    with pytest.raises(OtlpExportError, match="more than 50 spans"):
+        export_capsule(capsule, ENDPOINT)
+    assert sent == []
+
+
+def test_a_read_error_in_a_stream_is_an_export_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sent: list[bytes]
+) -> None:
+    """It left as ``OSError``, so one such capsule ended ``drain()`` for the others."""
+    bad = _capsule(tmp_path, tool_calls=[{"tool_name": "bad"}, {"tool_name": "t"}])
+    (tmp_path / "good").mkdir()
+    good = _capsule(tmp_path / "good", tool_calls=_tools(3))
+    real = genai_emitter._lines
+
+    def lines(handle: BinaryIO, most: int | None) -> Iterator[str | None]:
+        for line in real(handle, most):
+            yield line
+            if line and "bad" in line:
+                raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(genai_emitter, "_lines", lines)
+    with pytest.raises(OtlpExportError, match="Input/output error"):
+        build_trace_request(bad)
+    with pytest.raises(OtlpExportError, match="Input/output error"):
+        export_capsule(bad, ENDPOINT)
+
+    queue = ExportQueue(ENDPOINT, allowed_hosts=["127.0.0.1"], receipt_dir=tmp_path / "r")
+    queue.submit(bad)
+    queue.submit(good)
+    results = queue.drain()
+    assert [r.status for r in results] == ["refused", "accepted"]
+    assert "Input/output error" in (results[0].error or "")
     assert len(sent) == 1

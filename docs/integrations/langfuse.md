@@ -168,7 +168,8 @@ are longer than 16 MiB: no span was sent for them, and `accepted` says nothing a
 
 An unusable capsule, endpoint or header, or a request over 10,000 spans or 4 MiB, raises
 `OtlpExportError` before anything is sent. So does a capsule of which more than 128 MiB would have
-to be held in memory, without its prompts and results, which are read past. The timeout (`timeout_s`, 10 s by default) applies to
+to be held in memory, without its prompts and results, which are read past, and one with a record
+stream that is there but cannot be read, such as a link or a file without read permission. The timeout (`timeout_s`, 10 s by default) applies to
 each network step. An attempt that has connected is cut after four times that, also when the receiver
 answers a byte at a time, and its status is `unconfirmed`. With the defaults, a delivery with retries
 therefore ends within about three minutes: three attempts of at most 40 s and two waits of at most

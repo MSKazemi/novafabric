@@ -50,7 +50,12 @@ from novafabric._capsule_fs import CapsuleEntryError
 from novafabric._capsule_manifest import CapsuleManifestError, read_capsule_manifest
 from novafabric.otel.content_bridge import redact_text
 from novafabric.otel.content_gate import MAX_LABEL_CHARS, bound_name
-from novafabric.otel.genai_emitter import EmitLimitError, EmitLimits, emit_spans
+from novafabric.otel.genai_emitter import (
+    EmitLimitError,
+    EmitLimits,
+    StreamUnreadableError,
+    emit_spans,
+)
 
 #: Most spans one request may hold; there is no batching.
 MAX_SPANS = 10_000
@@ -227,6 +232,8 @@ def _request_for(capsule_dir: Path, skipped: dict[str, int] | None = None) -> di
         spans = emit_spans(capsule_dir, capture_content=False, skipped=skipped, limits=limits)
     except EmitLimitError as exc:
         raise OtlpExportError(f"the capsule is too large: {exc}; nothing was exported") from exc
+    except StreamUnreadableError as exc:
+        raise OtlpExportError(f"cannot read the capsule: {exc}; nothing was exported") from exc
     return {
         "resourceSpans": [
             {
@@ -246,8 +253,9 @@ def build_trace_request(capsule_dir: str | Path) -> dict[str, Any]:
     """The request :func:`export_capsule` would send, for inspection. No network.
 
     Raises:
-        OtlpExportError: not a capsule, a seal that fails or does not cover the records, too
-            many spans, or records over :data:`MAX_HELD_BYTES`.
+        OtlpExportError: not a capsule, a seal that fails or does not cover the records, a
+            record stream that is there but cannot be read, too many spans, or records over
+            :data:`MAX_HELD_BYTES`.
     """
     directory = Path(capsule_dir)
     _capsule_identity(directory)
@@ -448,9 +456,9 @@ def export_capsule(
 
     Raises:
         OtlpExportError: not a capsule, a seal that fails, does not cover the records
-            or could not be checked (NovaSeal configuration), unsafe endpoint or header,
-            or a request over :data:`MAX_SPANS`, :data:`MAX_HELD_BYTES` or
-            :data:`MAX_REQUEST_BYTES`.
+            or could not be checked (NovaSeal configuration), a record stream that is
+            there but cannot be read, unsafe endpoint or header, or a request over
+            :data:`MAX_SPANS`, :data:`MAX_HELD_BYTES` or :data:`MAX_REQUEST_BYTES`.
             Nothing has been sent.
     """
     _check_endpoint(endpoint)
