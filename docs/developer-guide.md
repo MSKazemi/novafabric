@@ -1274,10 +1274,9 @@ Point `NOVAFABRIC_SEAL_DB_PATH` at a Postgres DSN (or set `merkle_db` in `novase
 
 ```bash
 export NOVAFABRIC_SEAL_DB_PATH=postgresql://user:pass@host:5432/nova
-nova seal log verify          # samples the entry re-hash; the root pass is
-                              # always O(N) by design (ADR-0268) — ~1.9 s
-                              # at 1M entries, measured on a CI runner
-nova seal log verify --full   # full O(N) re-hash audit
+nova seal log verify          # samples the entry re-hash; the root pass always
+                              # covers every size by design (ADR-0268): O(N log N)
+nova seal log verify --full   # also re-hashes every entry
 ```
 
 `NovaSeal.__init__` calls `open_merkle_log(db_path)` which dispatches by URI prefix:

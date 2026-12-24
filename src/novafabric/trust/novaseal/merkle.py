@@ -55,13 +55,16 @@ Scale-S4 — Postgres backend
     recomputation is never sampled — that full pass *is* the tamper
     detection for the stored leaf_hash column.
 
-    **Full recompute is the guarantee; its linear cost is documented, not
-    optimised away (ADR-0268, owner decision 2026-10-09).**  Recomputing
-    the root over 1M leaves costs ~1M SHA-256 calls in Python: measured at
-    1361 ms in-process with no database involved at all, plus the cost of
-    streaming 1M hashes out of Postgres (~1879 ms end-to-end on a CI
-    runner).  The former Scale-S4 criterion of p99 < 200 ms at 1M entries
-    was never met and is withdrawn, not deferred.
+    **Full recompute is the guarantee; its cost is documented, not optimised
+    away (ADR-0268, owner decision 2026-10-09).**  Recomputing the newest
+    root over 1M leaves costs ~1M SHA-256 calls in Python: measured at
+    1361 ms in-process with no database involved at all.  Checking the stored
+    head of every earlier size as well needs O(N log N) calls, about 10
+    (v2) or 19 (v1) per leaf at 1M leaves (:func:`_prefix_roots`), and is most
+    of the time.  The ~1.9 s end-to-end figure of earlier releases covers the
+    newest root only; the time of the whole check at 1M entries has not been
+    measured yet.  The former Scale-S4 criterion of p99 < 200 ms at 1M
+    entries was never met and is withdrawn, not deferred.
 
     Reaching 200 ms would mean not recomputing the full root — verifying
     inclusion proofs for the sampled leaves against a signed tree head
@@ -354,17 +357,30 @@ def _prefix_roots(leaf_hashes: list[str], root_version: int) -> Iterator[str]:
     """Yield the root of the first 1, 2, … n leaves, in O(n log n) hashes in total.
 
     Holds the roots of the perfect subtrees tiling the leaves seen so far, and
-    folds them for each size under *root_version*'s padding rule.
+    folds them for each size under *root_version*'s padding rule (the rule of
+    :func:`_fold_subtrees`, here on raw digests: this runs about 10 (v2) or 19 (v1)
+    hashes per leaf at 1M leaves, and hex conversion took over a third of the time).
+
+    The count cannot be lowered. The nodes on the right edge of the tree of size k
+    belong to no other size, so checking every stored head needs all of them.
     """
-    version = _check_root_version(root_version)
-    stack: list[tuple[int, str]] = []
-    for leaf in leaf_hashes:
-        height, digest = 0, leaf
+    pad = _check_root_version(root_version) == ROOT_VERSION_V1
+    sha256 = hashlib.sha256
+    stack: list[tuple[int, bytes]] = []
+    for size, leaf in enumerate(leaf_hashes, start=1):
+        height, digest = 0, bytes.fromhex(leaf)
         while stack and stack[-1][0] == height:
-            digest = _node_hash(stack.pop()[1], digest)
+            digest = sha256(b"\x01" + stack.pop()[1] + digest).digest()
             height += 1
         stack.append((height, digest))
-        yield _fold_subtrees(stack, version)
+        for target_height, left in stack[-2::-1]:
+            while pad and height < target_height:
+                digest = sha256(b"\x01" + digest + digest).digest()
+                height += 1
+            digest = sha256(b"\x01" + left + digest).digest()
+            height += 1
+        # One leaf is its own root, as the log stores it.
+        yield leaf if size == 1 else digest.hex()
 
 
 def _fold_subtrees(stack: list[tuple[int, str]], version: int) -> str:
@@ -1478,8 +1494,8 @@ class PostgresMerkleLog:
     Install: ``pip install novafabric[seal-postgres]``
 
     ``verify_consistency()`` samples the entry_json re-hash but always recomputes
-    the root from every stored leaf hash, so it is O(N) even on the fast path
-    (~1.9 s at 1M entries).  That cost is the guarantee (ADR-0268); the former
+    the root of every size from the stored leaf hashes, so it is O(N log N) even on
+    the fast path.  That cost is the guarantee (ADR-0268); the former
     Scale-S4 target of p99 < 200 ms is **withdrawn** —
     see the module docstring.  Pass ``full=True`` to additionally re-hash every
     entry_json.
@@ -1866,8 +1882,8 @@ class PostgresMerkleLog:
         Fast path (default): spot-checks up to SAMPLE_SIZE random leaves, then
         reads all leaf_hashes (not entry_json) to recompute the root of every size
         and compare each with its stored tree head.
-        "Fast" is relative to ``full=True`` only — the root pass is O(N) and
-        measures ~1.9 s at 1M entries.  That pass is the guarantee and is never
+        "Fast" is relative to ``full=True`` only — the root pass is O(N log N) and
+        takes most of the time.  That pass is the guarantee and is never
         sampled (ADR-0268); the former Scale-S4 target of p99 < 200 ms is
         withdrawn.  See the module docstring for the measurement and why.
 

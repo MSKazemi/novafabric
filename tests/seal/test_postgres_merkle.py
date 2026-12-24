@@ -7,6 +7,7 @@ Unit tests run without Postgres. Integration + benchmark tests require:
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from pathlib import Path
@@ -246,7 +247,7 @@ class TestPostgresMerkleLogIntegration:
 
 
 # ---------------------------------------------------------------------------
-# Integration benchmark: 1M entries — regression guard on the documented O(N)
+# Integration benchmark: 1M entries — regression guard on the documented O(N log N)
 # cost of verify_consistency() (the 200 ms target is withdrawn, ADR-0268)
 # ---------------------------------------------------------------------------
 
@@ -356,7 +357,8 @@ class TestPostgresMerkleLogBenchmark:
         conn.close()
         yield
 
-    def test_verify_consistency_1m_entries_regression_baseline(self):
+    @pytest.mark.parametrize("root_version", [1, 2])
+    def test_verify_consistency_1m_entries_regression_baseline(self, root_version):
         """Regression guard on `verify_consistency()` cost at 1M log entries.
 
         **This is not the Scale-S4 acceptance criterion, and deliberately no
@@ -380,49 +382,37 @@ class TestPostgresMerkleLogBenchmark:
         keeps the full root recompute as the guarantee and withdraws the target.
         Reaching it would mean verifying sampled inclusion proofs against a
         signed tree head instead — a weaker guarantee, rejected for now. The
-        expectation pinned here is the documented linear cost, bounded by the
-        ceiling below; neither the ceiling nor the algorithm should be changed
-        to chase the old number.
+        expectation pinned here is the documented cost, bounded by the ceiling
+        below; neither the ceiling nor the algorithm should be changed to chase
+        the old number.
+
+        The log holds a head for every size, as `append` writes it: the check
+        compares them all, which is most of what is measured here.
         """
-        from novafabric.trust.novaseal.merkle import PostgresMerkleLog
+        from novafabric.trust.novaseal.merkle import PostgresMerkleLog, _leaf_hash, _prefix_roots
 
-        log = PostgresMerkleLog(PG_DSN)
+        log = PostgresMerkleLog(PG_DSN, root_version=root_version)
+        assert log.root_version == root_version  # recorded while the log is empty
 
-        # Bulk-insert 1M entries using execute_many for speed
-        log._ensure_connected()
         TOTAL = 1_000_000
-        import json
-
-        with log._conn.transaction():
-            # Pre-generate batch
-            rows = [
-                (
-                    i,
-                    __import__("hashlib").sha256(
-                        b"\x00" + json.dumps({"i": i}, sort_keys=True, separators=(",", ":")).encode()
-                    ).hexdigest(),
-                    json.dumps({"i": i}, sort_keys=True, separators=(",", ":")),
-                )
-                for i in range(TOTAL)
-            ]
-            # Insert root for total size
-            leaf_hashes = [r[1] for r in rows]
-            root = _compute_root_for_benchmark(leaf_hashes)
-            with log._conn.cursor() as cur:
-                # copy_rows is psycopg3 fast path
-                cur.executemany(
-                    "INSERT INTO nova_seal_leaves (leaf_index, leaf_hash, entry_json) VALUES (%s, %s, %s)",
-                    rows,
-                )
-                cur.execute(
-                    "INSERT INTO nova_seal_tree_heads (tree_size, root_hash) VALUES (%s, %s)",
-                    (TOTAL, root),
-                )
+        entries = [json.dumps({"i": i}, separators=(",", ":")) for i in range(TOTAL)]
+        leaf_hashes = [_leaf_hash(entry.encode()) for entry in entries]
+        with log._conn.transaction(), log._conn.cursor() as cur:
+            with cur.copy(
+                "COPY nova_seal_leaves (leaf_index, leaf_hash, entry_json) FROM STDIN"
+            ) as copy:
+                for row in zip(range(TOTAL), leaf_hashes, entries, strict=True):
+                    copy.write_row(row)
+            with cur.copy(
+                "COPY nova_seal_tree_heads (tree_size, root_hash, root_version) FROM STDIN"
+            ) as copy:
+                for size, root in enumerate(_prefix_roots(leaf_hashes, root_version), start=1):
+                    copy.write_row((size, root, root_version))
 
         # Worst of N runs, reported as exactly that. The ceiling is a regression
-        # bound with headroom over the ~1.9 s this measures on a GitHub-hosted
-        # runner — it is NOT an acceptance target, and tightening it toward
-        # 200 ms is a code change, not a number change.
+        # bound, set when only the newest head was compared (~1.9 s on a
+        # GitHub-hosted runner). It is NOT an acceptance target, and tightening it
+        # toward 200 ms is a code change, not a number change.
         ROUNDS = 5
         REGRESSION_CEILING_MS = 5_000
 
@@ -435,8 +425,9 @@ class TestPostgresMerkleLogBenchmark:
         log.close()
 
         worst_ms = max(times) * 1000
+        print(f"v{root_version} at {TOTAL:,}:", ", ".join(f"{t * 1000:.0f}ms" for t in times))
         assert result.leaf_count == TOTAL
-        assert result.consistent is True
+        assert result.consistent is True, result.errors
         assert worst_ms < REGRESSION_CEILING_MS, (
             f"worst of {ROUNDS} verify_consistency() runs at {TOTAL:,} entries "
             f"was {worst_ms:.1f}ms, past the {REGRESSION_CEILING_MS}ms "
@@ -444,10 +435,3 @@ class TestPostgresMerkleLogBenchmark:
             f"{', '.join(f'{t * 1000:.0f}ms' for t in times)}). This guards "
             f"against a slowdown, not against the withdrawn 200ms target."
         )
-
-
-def _compute_root_for_benchmark(leaf_hashes: list[str]) -> str:
-    """Helper: compute Merkle root for benchmark setup."""
-    from novafabric.trust.novaseal.merkle import _compute_root
-
-    return _compute_root(leaf_hashes)
