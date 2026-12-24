@@ -1,0 +1,15 @@
+---
+section: Fixed
+---
+
+- **A `novaseal.yaml` that is there and cannot be used is no longer read as "no config"** (works
+  today): one that cannot be read, is not valid YAML, is empty or is not a mapping. The default log
+  was used instead of the configured one, so a capsule whose seal had been deleted read as never
+  sealed and could be exported, `nova policy sign` wrote to another store, and
+  `nova seal init --force` moved the log to the default place. Now the commands that need the log
+  exit `2`, `nova seal init` exits `1` and changes nothing, exports refuse
+  (`seal_config_unusable`), and `nova verify` and `nova assure` say what was not checked. A capture
+  goes on and records why the capsule is not sealed. Messages name the file and the kind of error
+  and quote nothing from it. **What may change for you:** with such a file, `nova verify` exits `1`
+  with a report instead of `2`, and `nova backup create` writes an unsigned set and says why. With
+  no file nothing changes.

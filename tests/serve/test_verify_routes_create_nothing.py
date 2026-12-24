@@ -230,7 +230,11 @@ def test_evidence_verify_fails_when_one_runs_local_check_raises(
 
 @pytest.mark.parametrize(
     ("config_text", "error_type"),
-    [(None, "SealConfigError"), ("- a list\n", "SealConfigError"), ("a: [\n", "ParserError")],
+    [
+        (None, "SealConfigError"),
+        ("- a list\n", "SealConfigUnusableError"),
+        ("a: [\n", "SealConfigUnusableError"),
+    ],
     ids=["missing-file", "not-a-mapping", "bad-yaml"],
 )
 def test_evidence_verify_fails_when_the_seal_config_cannot_be_loaded(
@@ -243,8 +247,8 @@ def test_evidence_verify_fails_when_the_seal_config_cannot_be_loaded(
     config = env["tmp"] / "unusable.yaml"
     if config_text is not None:
         config.write_text(config_text)
+    _bundle_for_run(env["evidence"], "b4")  # first: an export refuses under such a config
     monkeypatch.setenv("NOVAFABRIC_SEAL_CONFIG", str(config))
-    _bundle_for_run(env["evidence"], "b4")
 
     response = _client(env).post("/api/evidence/b4/verify", headers=AUTH_HEADERS)
 

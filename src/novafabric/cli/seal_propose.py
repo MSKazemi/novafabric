@@ -1056,10 +1056,11 @@ def log_verify_cmd(
     Exit codes:
       0 — log is consistent (or empty)
       1 — consistency errors found
-      2 — consistency proof failed (--consistency), or --old-root without --consistency
+      2 — consistency proof failed (--consistency), --old-root without --consistency, or
+          novaseal.yaml cannot be used, so the log's place is unknown (nothing was checked)
       3 — no log exists at that location (nothing was created)
     """
-    from novafabric.trust.novaseal.config import resolve_merkle_db_uri
+    from novafabric.trust.novaseal.config import SealConfigError, resolve_merkle_db_uri
     from novafabric.trust.novaseal.log_location import is_postgres_dsn, redact_location
     from novafabric.trust.novaseal.merkle import (
         PostgresMerkleLog,
@@ -1070,7 +1071,15 @@ def log_verify_cmd(
     if old_root is not None and consistency is None:
         err_console.print("[red]Error:[/red] --old-root needs --consistency N")
         raise typer.Exit(code=2)
-    resolved_db = db if db is not None else resolve_merkle_db_uri()
+    try:
+        resolved_db = db if db is not None else resolve_merkle_db_uri()
+    except SealConfigError as exc:
+        err_console.print(
+            f"[red]Error:[/red] no log was checked: {escape(str(exc))}. Fix the file, or name "
+            "the log with --db.",
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=2) from None
     # Review cli-b-05: verification must never create a log (ADR-0297 S2).
     merkle_log = open_existing_merkle_log(
         resolved_db, read_only=not is_postgres_dsn(str(resolved_db))

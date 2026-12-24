@@ -196,6 +196,40 @@ class SealConfigError(Exception):
     """Raised when novaseal.yaml is missing or malformed."""
 
 
+class SealConfigUnusableError(SealConfigError):
+    """The file is there and holds no usable mapping. The message quotes nothing from it."""
+
+
+def read_seal_config(path: Path) -> dict[str, Any] | None:
+    """The mapping in *path*, or None when nothing is there.
+
+    A file that is there and cannot be used is never "not there": reading it as absent
+    moved the log to the default place and turned a removed seal into "never sealed".
+
+    Raises:
+        SealConfigUnusableError: it cannot be read or parsed, or is not a mapping. The
+            message names the file and the kind of error only: a YAML error quotes the text.
+    """
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as exc:
+        raise SealConfigUnusableError(f"{path} cannot be read ({type(exc).__name__})") from None
+    if yaml is None:  # pragma: no cover
+        raise SealConfigError("PyYAML is required for novaseal config parsing")
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = _bounded_yaml.safe_load(f)
+    except OSError as exc:
+        raise SealConfigUnusableError(f"{path} cannot be read ({type(exc).__name__})") from None
+    except Exception as exc:  # noqa: BLE001 — PyYAML lets more than YAMLError out
+        raise SealConfigUnusableError(f"{path} is not valid YAML ({type(exc).__name__})") from None
+    if not isinstance(raw, dict):
+        raise SealConfigUnusableError(f"novaseal.yaml must be a YAML mapping: {path}")
+    return raw
+
+
 def _merkle_location(configured: object) -> Path | str:
     """The Merkle log location for a ``merkle_db`` value (``None``: not set).
 
@@ -240,29 +274,17 @@ def resolve_merkle_db_uri(config_path: Path | None = None) -> str:
     is computed by the same rule, so the log capture seals into is the log every
     verifier, the SealTab and ``nova seal log verify`` read.
 
-    A ``novaseal.yaml`` that is not valid YAML is skipped (the default applies);
-    a ``merkle_db`` that is neither a path nor a supported DSN raises
-    :class:`SealConfigError`.
+    The default applies only when there is no file. One that cannot be read, is not
+    valid YAML or is not a mapping raises :class:`SealConfigError`, as does a
+    ``merkle_db`` that is neither a path nor a supported DSN.
     """
     configured: object = None
     if not os.environ.get("NOVAFABRIC_SEAL_DB_PATH"):
         if config_path is None:
             env_cfg = os.environ.get("NOVAFABRIC_SEAL_CONFIG")
             config_path = Path(env_cfg) if env_cfg else _default_config_path()
-        configured = _configured_merkle_db(config_path)
+        configured = (read_seal_config(config_path) or {}).get("merkle_db")
     return str(_merkle_location(configured))
-
-
-def _configured_merkle_db(config_path: Path) -> object:
-    """The raw ``merkle_db`` of *config_path*, or None (absent, unreadable, not YAML)."""
-    if yaml is None or not config_path.is_file():
-        return None
-    try:
-        with open(config_path) as f:
-            raw = _bounded_yaml.safe_load(f)
-    except Exception:  # noqa: BLE001 — malformed yaml: fall through to the default
-        return None
-    return raw.get("merkle_db") if isinstance(raw, dict) else None
 
 
 def resolve_merkle_db_path() -> Path:
@@ -291,16 +313,25 @@ def load_signing_profile() -> Optional[SigningProfile]:
     env_path = os.environ.get("NOVAFABRIC_SEAL_CONFIG")
     if env_path:
         config_path = Path(env_path)
-        if not config_path.exists():
+        raw = read_seal_config(config_path)
+        if raw is None:
             raise SealConfigError(
                 f"NOVAFABRIC_SEAL_CONFIG points to missing file: {config_path}"
             )
-        return _parse_profile(config_path)
+        return _profile_of(raw, config_path)
 
     default_config = _default_config_path()
-    if default_config.exists():
-        return _parse_profile(default_config)
+    raw = read_seal_config(default_config)
+    return None if raw is None else _profile_of(raw, default_config)
 
+
+def seal_config_problem() -> str | None:
+    """Why this host's NovaSeal configuration cannot be used, or None."""
+    try:
+        load_signing_profile()
+        resolve_merkle_db_uri()  # NOVAFABRIC_SEAL_DB_PATH, with no file too
+    except SealConfigError as exc:
+        return str(exc)
     return None
 
 
@@ -330,12 +361,13 @@ def _refuse_unknown_keys(raw: dict[str, Any], path: Path) -> None:
 
 
 def _parse_profile(path: Path) -> SigningProfile:
-    if yaml is None:  # pragma: no cover
-        raise SealConfigError("PyYAML is required for novaseal config parsing")
-    with open(path) as f:
-        raw = _bounded_yaml.safe_load(f)
-    if not isinstance(raw, dict):
-        raise SealConfigError(f"novaseal.yaml must be a YAML mapping: {path}")
+    raw = read_seal_config(path)
+    if raw is None:
+        raise SealConfigError(f"no such file: {path}")
+    return _profile_of(raw, path)
+
+
+def _profile_of(raw: dict[str, Any], path: Path) -> SigningProfile:
     _refuse_unknown_keys(raw, path)
     previous_merkle_dbs = _parse_previous_merkle_dbs(raw)
     return replace(_profile_from_raw(raw), previous_merkle_dbs=previous_merkle_dbs)

@@ -355,8 +355,24 @@ flowchart TD
 | 2 | `merkle_db:` field in `novaseal.yaml` | **Production config** — set this for non-default paths |
 | 3 | `$NOVAFABRIC_HOME/novaseal-merkle.db` (default `~/.novafabric/novaseal-merkle.db`) | Default for local laptop use |
 
-If `novaseal.yaml` is not found, or is not valid YAML, priority 2 is skipped and
-priority 3 applies. A `merkle_db` (or `NOVAFABRIC_SEAL_DB_PATH`) that is neither a
+If there is no `novaseal.yaml`, priority 2 is skipped and priority 3 applies. A file that is
+there and cannot be used (it cannot be read, is not valid YAML, is empty or is not a mapping) is
+never treated as absent (works today). The message names the file and the kind of error and
+quotes nothing from it:
+
+- `nova seal log verify`, `nova policy sign` and `list`, `nova seal propose` and the other commands
+  that need the log exit `2`; `--db` or `NOVAFABRIC_SEAL_DB_PATH` still names the log;
+- `nova seal init` exits `1` and changes nothing, with `--force` too: a rotation would move the log
+  to the default place. Fix the file, or move it away first;
+- exports refuse with reason `seal_config_unusable` where a seal, or a removed seal, would have to
+  be checked;
+- `nova verify`, `nova assure` and the verify routes say what was not checked;
+- a capture goes on. The capsule is not sealed, and `metadata.finalization_error` says why;
+- `nova backup create` writes an unsigned set and gives the reason.
+
+`nova doctor --troubleshoot` reports such a file as `FAILED`.
+
+A `merkle_db` (or `NOVAFABRIC_SEAL_DB_PATH`) that is neither a
 file path nor a supported DSN is a config error (§3.4); it is never used as a file
 name. Loading the config creates nothing on disk. The SQLite file and its directory
 are created the first time something appends to the log.

@@ -1135,6 +1135,7 @@ SEAL_REASONS: frozenset[str] = frozenset(
         "signing_intent_mismatch",  # the unsigned intent label was edited after signing
         "signer_chain_invalid",  # the signer does not chain to the pinned CA bundle
         "timestamp_untrusted",  # pinned TSA anchors: no token, or one they do not vouch for
+        "seal_config_unusable",  # the host's NovaSeal configuration cannot be used: not checked
         "verification_error",  # verification raised; not valid by default
         "seal_failed",  # fails for a reason not listed above
         "unbound_files",  # verifies, but a must_cover file is not named by the seal

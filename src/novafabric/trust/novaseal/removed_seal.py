@@ -52,6 +52,12 @@ LOG_NOT_CHECKED = (
     "so it cannot be ruled out that a seal was removed from this capsule"
 )
 
+#: Said when the configuration that names the log cannot be used. No path: a server says it too.
+CONFIG_NOT_USABLE = (
+    "the NovaSeal configuration here cannot be used, so the log it names was not checked for "
+    "this run and it cannot be ruled out that a seal was removed from this capsule"
+)
+
 
 class RunLog(Protocol):
     """The part of a Merkle log this check reads."""
@@ -192,10 +198,11 @@ def _explained(capsule_dir: Path) -> bool:
 
 
 def removed_seal_not_checked(capsule_dir: Path) -> str | None:
-    """:data:`LOG_NOT_CHECKED` when :func:`removed_seal_finding_here` did not look, or None.
+    """What to say when :func:`removed_seal_finding_here` did not look, or None.
 
     For a capsule with no ``.seal/`` and no finding: a caller that then says "not sealed"
-    says this too. None when the removal is explained or the log is not a Postgres one.
+    says this too. :data:`LOG_NOT_CHECKED` for a log in Postgres, :data:`CONFIG_NOT_USABLE`
+    when the log's place is unknown; None when the removal is explained.
     """
     from novafabric.trust.novaseal.config import (  # noqa: PLC0415
         SealConfigError,
@@ -207,7 +214,9 @@ def removed_seal_not_checked(capsule_dir: Path) -> str | None:
         return None
     try:
         in_postgres = isinstance(normalize_location(resolve_merkle_db_uri()), str)
-    except (SealConfigError, OSError, ValueError):
+    except SealConfigError:
+        return CONFIG_NOT_USABLE
+    except (OSError, ValueError):
         return None
     return LOG_NOT_CHECKED if in_postgres else None
 

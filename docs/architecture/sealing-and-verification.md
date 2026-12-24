@@ -289,9 +289,11 @@ is reported the same way, because nothing tells whether it was sealed.
 **A log in Postgres is not read by this check.** `nova verify` (also in `--json`, as
 `removed_seal_not_checked`), `nova assure`, `nova forensics timeline` and
 `POST /api/runs/{run_id}/verify` then say that the log was not checked and that a removed seal
-cannot be ruled out. The [MCP evidence server](../integrations/mcp-evidence-server.md#the-digest-to-quote)
-answers with the status `removal_not_checked`, also for a log that cannot be opened or read. Exports, regulatory reports and the trust radar do not say it: there such a
-capsule reads as not sealed.
+cannot be ruled out. They say the same when `novaseal.yaml` is there and cannot be used, because
+the log's place is then unknown; an export of a capsule with no `.seal/` refuses in that case
+(`seal_config_unusable`). The [MCP evidence server](../integrations/mcp-evidence-server.md#the-digest-to-quote)
+answers with the status `removal_not_checked`, also for a log that cannot be opened or read. For a log in Postgres or one that cannot be read, exports do not say it, and
+regulatory reports and the trust radar never do: there such a capsule reads as not sealed.
 
 A seal **renamed** away (a `.seal.unsealed-*` directory that no unseal record names, or a record
 that cannot be used) needs no log. `nova verify` reports `UNSEALED` and exits `1`; `nova assure`,

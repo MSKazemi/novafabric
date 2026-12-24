@@ -7684,7 +7684,7 @@ def create_app(
         from novafabric.promote.exceptions import PolicyNotFoundError
         from novafabric.promote.policy_store import PolicyStore
 
-        db_path = _seal_db_path()
+        db_path = _default_policy_db_or_http()
         # Inside a sealed capsule the store is read without writing anything.
         policy_store = PolicyStore(
             db_path, read_only=sealed_capsule_containing(db_path) is not None
@@ -8123,7 +8123,7 @@ def create_app(
         bundle_store = PromoteBundleStore(
             data_dir, fallback_dirs=_nf_paths.seal_fallback_data_dirs(data_dir)
         )
-        policy_store = PolicyStore(_seal_db_path(), read_only=True)
+        policy_store = PolicyStore(_default_policy_db_or_http(), read_only=True)
         try:
             result = verify_sod(
                 capsule_id, policy_store, bundle_store,

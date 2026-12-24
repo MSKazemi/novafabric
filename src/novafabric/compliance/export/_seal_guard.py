@@ -80,7 +80,12 @@ from novafabric.trust.novaseal.capsule_verify import (
     seal_predates_file_digests,
     uncovered_files,
 )
-from novafabric.trust.novaseal.removed_seal import CANNOT_TELL_SEALED
+from novafabric.trust.novaseal.config import seal_config_problem
+from novafabric.trust.novaseal.removed_seal import (
+    CANNOT_TELL_SEALED,
+    CONFIG_NOT_USABLE,
+    removed_seal_not_checked,
+)
 
 from .models import CompletenessSummaryEntry
 from .provenance import CAPSULE_REF_FILES, EvidenceSource
@@ -101,6 +106,8 @@ class CapsuleSealInvalidError(ValueError):
             problem = detail.rstrip(".")
         elif reason == "seal_removed":
             problem = "the capsule's .seal was removed and no record explains it"
+        elif reason == "seal_config_unusable":
+            problem = f"its seal could not be checked, the NovaSeal configuration failed: {detail}"
         else:
             problem = "the capsule carries a .seal that failed seal verification"
         super().__init__(
@@ -254,11 +261,18 @@ def seal_is_valid_or_refuse(
 
     With *require*, a capsule that carries no ``.seal`` raises :class:`CapsuleSealRequiredError`
     instead of answering ``False``. A seal that verifies but does not name every *must_cover*
-    file answers ``False``: it exists, so it is not refused.
+    file answers ``False``: it exists, so it is not refused. A NovaSeal configuration that
+    is there and cannot be used refuses too: neither a seal nor its removal can be checked.
     """
     if holds_unredacted_streams(capsule_dir):
         raise CapsuleUnredactedError(capsule_dir)
     verdict = _verdict(capsule_dir, must_cover)
+    if verdict.reason == "verification_error" or (
+        verdict.coverage == "absent" and removed_seal_not_checked(capsule_dir) == CONFIG_NOT_USABLE
+    ):
+        problem = seal_config_problem()
+        if problem is not None:
+            raise CapsuleSealInvalidError(capsule_dir, "seal_config_unusable", problem)
     if verdict.coverage == "invalid":
         raise CapsuleSealInvalidError(capsule_dir, verdict.reason, verdict.detail)
     if require and verdict.coverage == "absent":
