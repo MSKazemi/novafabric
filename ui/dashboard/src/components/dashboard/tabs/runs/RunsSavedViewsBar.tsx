@@ -87,7 +87,8 @@ export default function RunsSavedViewsBar({
 
   const save = async () => {
     const trimmed = name.trim();
-    if (!trimmed) return;
+    // Until the list has answered, where the view would go is not known.
+    if (!trimmed || server.kind === 'loading') return;
     setMessage(null);
     if (server.kind !== 'ok') {
       local.save(trimmed, current);
@@ -112,6 +113,8 @@ export default function RunsSavedViewsBar({
       setBusy(false);
     }
   };
+
+  const canSave = !!name.trim() && !busy && server.kind !== 'loading';
 
   const applyServer = (v: ServerSavedView) => {
     if (!v.dashboard) return;
@@ -179,7 +182,9 @@ export default function RunsSavedViewsBar({
           </span>
         ))}
         {(server.kind !== 'ok' || server.views.length === 0) && local.views.length === 0 && (
-          <span className="text-[10px] text-[var(--color-text-faint)] italic">none saved</span>
+          <span className="text-[10px] text-[var(--color-text-faint)] italic">
+            {server.kind === 'loading' ? 'loading…' : server.kind === 'ok' ? 'none saved' : 'none saved in this browser'}
+          </span>
         )}
         <input
           value={name}
@@ -192,11 +197,11 @@ export default function RunsSavedViewsBar({
         <button
           type="button"
           onClick={() => void save()}
-          disabled={!name.trim() || busy}
+          disabled={!canSave}
           title={server.kind === 'ok' ? 'Save as a NovaFabric saved view (nova view)' : 'Save in this browser'}
           className={clsx(
             'text-[10px] font-mono px-2 py-0.5 rounded border transition-colors',
-            name.trim() && !busy
+            canSave
               ? 'border-[var(--color-accent)] text-[var(--color-accent)] hover:bg-[var(--color-accent)] hover:text-[var(--color-accent-fg)]'
               : 'border-[var(--color-border)] text-[var(--color-text-faint)] cursor-not-allowed',
           )}

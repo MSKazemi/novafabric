@@ -103,6 +103,22 @@ describe('EvidenceCartPanel', () => {
     expect(container).toBeEmptyDOMElement();
   });
 
+  it('keeps keyboard focus in the panel while signing and at the outcome', async () => {
+    seed('A');
+    let answer: (r: unknown) => void = () => {};
+    exportEvidenceCart.mockReturnValue(new Promise(r => { answer = r; }));
+    render(<EvidenceCartPanel />);
+    fireEvent.click(screen.getByTestId('cart-export'));
+    const button = await screen.findByRole('button', { name: 'Export' });
+    await waitFor(() => expect(button).toBeEnabled());
+    button.focus();
+    fireEvent.click(button);
+    const panel = screen.getByTestId('evidence-cart');
+    expect(panel).toContainElement(document.activeElement as HTMLElement);
+    await act(async () => { answer(okResult); });
+    expect(document.activeElement).toContainElement(screen.getByTestId('cart-export-done'));
+  });
+
   it('exports after confirmation and shows the bundle and how to verify it', async () => {
     seed('A', 'B');
     exportEvidenceCart.mockResolvedValue(okResult);

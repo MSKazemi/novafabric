@@ -184,6 +184,24 @@ describe("GraphologyModel: where the members of an expanded cluster go", () => {
 
   const SENT: Array<[number, number]> = [[0, 0.1], [0.1, 0], [-0.1, 0], [0, -0.1], [0.05, 0.05]];
 
+  it("closing a cluster puts back its label, its size and its links", async () => {
+    const { model } = await expanded(SENT);
+    model.collapseCluster(0);
+    model.applyClusterEdges([{ source_cluster: 0, target_cluster: 1, count: 4 }, { source_cluster: 2, target_cluster: 0, count: 1 }]);
+    const before = { node: model.graph.getNodeAttributes("cluster:0"), links: model.graph.edges().length };
+    expect(before.links).toBe(2);
+    expect(before.node.label).toBe("cluster 0 (5)");
+
+    const { Table, Utf8, tableToIPC, vectorFromArray } = await import("apache-arrow");
+    const none = tableToIPC(new Table({ source_id: vectorFromArray(["m0"], new Utf8()), target_id: vectorFromArray(["m0"], new Utf8()) }), "stream");
+    const members = tableToIPC(new Table({ node_id: vectorFromArray(["m0"], new Utf8()) }), "stream");
+    model.expandCluster(0, members, none);
+    model.collapseCluster(0);
+    expect(model.graph.getNodeAttributes("cluster:0")).toEqual(before.node);
+    expect(model.graph.hasEdge("cluster:0", "cluster:1")).toBe(true);
+    expect(model.graph.hasEdge("cluster:2", "cluster:0")).toBe(true);
+  });
+
   it("the same answer gives the same places, inside the cluster", async () => {
     const first = (await expanded(SENT)).at();
     expectWithinCluster(first);

@@ -13,6 +13,12 @@ import { fitIntoDisc, memberRadius, type Point } from "./placement.js";
 
 const LOD_CEILING = 5;
 
+export interface ClusterLink {
+  source_cluster: number;
+  target_cluster: number;
+  count: number;
+}
+
 // Callback type for notifying the renderer to refresh.
 export type RefreshCallback = (newNodeIds?: string[]) => void;
 
@@ -20,6 +26,9 @@ export class GraphologyModel {
   readonly graph: Graph;
   private _expandedClusters: number[] = [];  // LRU order (oldest first)
   private _clusterCentroid: Map<number, { x: number; y: number }> = new Map();
+  // As the server sent them: closing an expanded cluster puts its node and links back.
+  private _clusterAttrs: Map<number, Record<string, unknown>> = new Map();
+  private _clusterLinks: ClusterLink[] = [];
   private _refreshCb: RefreshCallback | null = null;
   private _fa2Worker: Worker | null = null;
 
@@ -74,6 +83,8 @@ export class GraphologyModel {
         inter_cluster_edges: Number(interEdges.get(i)),
       };
 
+      this._clusterAttrs.set(cid, attrs);
+
       if (!this.graph.hasNode(nodeId)) {
         this.graph.addNode(nodeId, attrs);
       } else {
@@ -84,10 +95,15 @@ export class GraphologyModel {
     this._refreshCb?.();
   }
 
-  applyClusterEdges(
-    edges: Array<{ source_cluster: number; target_cluster: number; count: number }>,
-  ): void {
-    for (const e of edges) {
+  applyClusterEdges(edges: ClusterLink[]): void {
+    this._clusterLinks = edges;
+    this._drawLinks(edges);
+    this._refreshCb?.();
+  }
+
+  /** Draw the links whose two clusters are both in the graph as one node. */
+  private _drawLinks(links: ClusterLink[]): void {
+    for (const e of links) {
       const src = `cluster:${e.source_cluster}`;
       const tgt = `cluster:${e.target_cluster}`;
       if (this.graph.hasNode(src) && this.graph.hasNode(tgt)) {
@@ -97,7 +113,6 @@ export class GraphologyModel {
         });
       }
     }
-    this._refreshCb?.();
   }
 
   // -----------------------------------------------------------------------
@@ -157,6 +172,10 @@ export class GraphologyModel {
     nodesBatch: Uint8Array,
     edgesBatch: Uint8Array,
   ): void {
+    // Opened again from a list: it is one expanded cluster, not two.
+    const already = this._expandedClusters.indexOf(clusterId);
+    if (already !== -1) this._expandedClusters.splice(already, 1);
+
     // LOD ceiling: collapse oldest if already at limit
     if (this._expandedClusters.length >= LOD_CEILING) {
       const oldest = this._expandedClusters.shift()!;
@@ -271,7 +290,11 @@ export class GraphologyModel {
       y: centroid.y,
       size: 16,
       color: "#3b82f6",
+      ...this._clusterAttrs.get(clusterId),
     });
+    this._drawLinks(
+      this._clusterLinks.filter((l) => l.source_cluster === clusterId || l.target_cluster === clusterId),
+    );
 
     this._refreshCb?.();
   }
@@ -280,6 +303,8 @@ export class GraphologyModel {
     this.graph.clear();
     this._expandedClusters = [];
     this._clusterCentroid.clear();
+    this._clusterAttrs.clear();
+    this._clusterLinks = [];
   }
 
   private _onWorkerMessage(ev: MessageEvent): void {

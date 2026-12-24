@@ -2,6 +2,7 @@ import { Component, useCallback, useEffect, useMemo, useRef, useState } from 're
 import type { ReactNode } from 'react';
 import { clsx } from 'clsx';
 import { capsules } from '../../lib/fixtures';
+import { durationText, recordedDuration } from './callFacts';
 import { api } from '../../lib/api';
 import type { RunSummary } from '../../lib/api';
 import { validateCapsule } from '../../lib/validate';
@@ -653,7 +654,7 @@ function ModelCallsView({ calls, hoveredSpan }: { calls: unknown[]; hoveredSpan:
                 <code className="text-[var(--color-text)] font-medium">
                   {c.system ? `${c.system}.${c.model}` : c.model}
                 </code>
-                <span className="text-xs text-[var(--color-text-faint)]">{c.durationMs} ms</span>
+                <span className="text-xs text-[var(--color-text-faint)]">{recordedDuration(c.raw) === null ? durationText(c.raw) : `${c.durationMs} ms`}</span>
                 <span className={clsx(
                   'text-[9px] uppercase tracking-wider px-1 py-px rounded font-medium',
                   ok
@@ -758,7 +759,7 @@ function ToolCallsView({ calls, hoveredSpan }: { calls: unknown[]; hoveredSpan: 
                   <span className="text-[10px] uppercase tracking-wider text-[var(--color-status-pending)] px-1.5 py-0.5 border border-[var(--color-status-pending)]/30 rounded">mutating</span>
                 )}
               </div>
-              <span className="text-xs text-[var(--color-text-faint)]">{c.durationMs} ms</span>
+              <span className="text-xs text-[var(--color-text-faint)]">{recordedDuration(c.raw) === null ? durationText(c.raw) : `${c.durationMs} ms`}</span>
             </header>
             <dl className="text-xs text-[var(--color-text-muted)] space-y-1">
               {c.arguments && (

@@ -14,6 +14,7 @@ import {
 } from '../../lib/traceUtils';
 import { WINDOW_ABOVE } from './rowFind';
 import WindowedRows from './WindowedRows';
+import { callOutcome, durationText, recordedDuration } from './callFacts';
 
 /** The event a drawn model/tool call row stands for (#268 synchronized selection). */
 export interface TraceRowEvent {
@@ -70,7 +71,12 @@ interface SpanNode {
   durationMs: number;
   kind: string;
   startOffset: number;   // ms from root start
+  /** The duration as shown: a missing or withheld one is not 0. */
+  durationText: string;
+  timed: boolean;
   status: RawSpan['status'];
+  /** Model/tool call rows only. */
+  outcome?: TraceRowEvent['outcome'];
   agent?: string;
   children: SpanNode[];
   depth: number;
@@ -80,13 +86,17 @@ interface SpanNode {
   untimed?: boolean;
 }
 
+function durationOf(record: Record<string, unknown>): Pick<SpanNode, 'durationText' | 'timed'> {
+  return { durationText: durationText(record), timed: recordedDuration(record) !== null };
+}
+
 function buildTree(
   spans: RawSpan[],
   modelCalls: Record<string, unknown>[],
   toolCalls: Record<string, unknown>[],
   rowEvents?: ReadonlyMap<object, TraceRowEvent>,
-): { root: SpanNode | null; totalMs: number; agentColors: Map<string, string>; untimed: number } {
-  if (spans.length === 0) return { root: null, totalMs: 0, agentColors: new Map(), untimed: 0 };
+): { root: SpanNode | null; totalMs: number; agentColors: Map<string, string>; untimed: number; undrawn: number } {
+  if (spans.length === 0) return { root: null, totalMs: 0, agentColors: new Map(), untimed: 0, undrawn: 0 };
 
   // Build agent map from spans (uses nova.agent.id attribute or nearest ancestor name)
   const spanAgentMap = buildSpanAgentMap(spans);
@@ -160,6 +170,7 @@ function buildTree(
       id,
       name: sp.name ?? 'span',
       durationMs: sp.duration_ms ?? 0,
+      ...durationOf(sp as Record<string, unknown>),
       kind: sp.kind ?? 'internal',
       startOffset: tsMap.get(id) ?? 0,
       status: sp.status,
@@ -195,6 +206,8 @@ function buildTree(
     }
   }
   if (root) fillOffsets(root);
+  // A span whose parent is not recorded, or under another root, is in no row.
+  const undrawn = Math.max(0, spans.length - visibleRows(root, NONE_COLLAPSED).length);
 
   // Attach synthetic child nodes for model calls and tool calls.
   // All model/tool calls are direct children of the root capture span.
@@ -207,6 +220,8 @@ function buildTree(
         id: event?.key ?? (mc.id || `model-#${i}`),
         name: mc.model || 'model-call',
         durationMs: mc.durationMs,
+        ...durationOf(mc.raw),
+        outcome: callOutcome(mc.raw),
         kind: 'model',
         startOffset: mc.startedMs > 0 ? Math.max(0, mc.startedMs - t0) : 0,
         status: mc.status === 'success' || mc.status === 'ok' ? 'ok' : 'error',
@@ -224,6 +239,8 @@ function buildTree(
         id: event?.key ?? (tc.id || `tool-#${i}`),
         name: tc.toolName,
         durationMs: tc.durationMs,
+        ...durationOf(tc.raw),
+        outcome: callOutcome(tc.raw),
         kind: 'tool',
         startOffset: tc.startedMs > 0 ? Math.max(0, tc.startedMs - t0) : 0,
         status: tc.status === 'success' || tc.status === 'ok' ? 'ok' : 'error',
@@ -244,10 +261,10 @@ function buildTree(
       ...[...root.children, ...timed].sort((a, b) => a.startOffset - b.startOffset),
       ...untimedCalls,
     ];
-    return { root, totalMs: root.durationMs, agentColors, untimed: untimedCalls.length };
+    return { root, totalMs: root.durationMs, agentColors, untimed: untimedCalls.length, undrawn };
   }
 
-  return { root, totalMs: 0, agentColors, untimed: 0 };
+  return { root, totalMs: 0, agentColors, untimed: 0, undrawn };
 }
 
 /** The tree's rows from top to bottom, without what is inside a collapsed span. */
@@ -291,7 +308,7 @@ function SpanRow({
   const hasChildren = node.children.length > 0;
   // A call row with an event takes the Events view's outcome: a call with no
   // recorded status is unknown, not an error.
-  const outcome = node.event?.outcome ?? (spanStatusOk(node.status) ? 'ok' : 'failed');
+  const outcome = node.event?.outcome ?? node.outcome ?? (spanStatusOk(node.status) ? 'ok' : 'failed');
   const ok = outcome !== 'failed';
   const unknown = outcome === 'unknown';
   const selectable = !!(sync && node.event);
@@ -312,10 +329,6 @@ function SpanRow({
 
   // Agent accent for the label column dot
   const agentColor = node.agent ? (agentColors.get(node.agent) ?? '#6b7280') : '#6b7280';
-
-  const durationLabel = node.durationMs >= 1000
-    ? `${(node.durationMs / 1000).toFixed(2)}s`
-    : `${node.durationMs}ms`;
 
   return (
     <div
@@ -409,7 +422,7 @@ function SpanRow({
           <div
             className={clsx('absolute h-3.5 rounded-sm opacity-75 group-hover:opacity-100 transition-opacity', barColor)}
             style={{ left: `${leftPct}%`, width: `${widthPct}%`, minWidth: '3px' }}
-            title={`${node.name}: ${durationLabel} (offset ${node.startOffset}ms)${node.agent ? ` [${node.agent}]` : ''}`}
+            title={`${node.name}: ${node.durationText} (offset ${node.startOffset}ms)${node.agent ? ` [${node.agent}]` : ''}`}
           />
         )}
       </div>
@@ -425,8 +438,8 @@ function SpanRow({
       )}
 
       {/* Duration */}
-      <div className="shrink-0 text-[10px] font-mono text-[var(--color-text-faint)] tabular-nums w-16 text-right pr-2">
-        {durationLabel}
+      <div className="shrink-0 text-[10px] font-mono text-[var(--color-text-faint)] tabular-nums w-16 text-right pr-2" title={node.timed ? undefined : node.durationText}>
+        {node.timed ? node.durationText : 'unknown'}
       </div>
     </div>
   );
@@ -451,7 +464,7 @@ export default function TraceWaterfall({ trace, modelCalls, toolCalls, sync }: T
   });
 
   const rowEvents = sync?.rows;
-  const { root, totalMs, agentColors, untimed } = useMemo(
+  const { root, totalMs, agentColors, untimed, undrawn } = useMemo(
     () => buildTree(
       trace as RawSpan[],
       modelCalls as Record<string, unknown>[],
@@ -540,7 +553,11 @@ export default function TraceWaterfall({ trace, modelCalls, toolCalls, sync }: T
         {liveRegion}
         {notDrawnNote}
         <div className="p-8 text-center">
-          <p className="text-sm text-[var(--color-text-muted)]">No trace spans recorded in this capsule.</p>
+          <p className="text-sm text-[var(--color-text-muted)]">
+            {trace.length === 0
+              ? 'No trace spans recorded in this capsule.'
+              : `${trace.length} span${trace.length === 1 ? ' is' : 's are'} recorded, but no root span, so the tree cannot be drawn.`}
+          </p>
         </div>
       </div>
     );
@@ -549,7 +566,7 @@ export default function TraceWaterfall({ trace, modelCalls, toolCalls, sync }: T
   const tickCount = 5;
   const ticks = Array.from({ length: tickCount + 1 }, (_, i) => ({
     pct: (i / tickCount) * 100,
-    label: `${Math.round((totalMs * i) / tickCount)}ms`,
+    label: root.timed ? `${Math.round((totalMs * i) / tickCount)}ms` : '',
   }));
 
   // Unique agents with colours for legend
@@ -586,9 +603,14 @@ export default function TraceWaterfall({ trace, modelCalls, toolCalls, sync }: T
           {untimed} call{untimed === 1 ? ' has' : 's have'} no recorded start time: listed last (model calls, then tool calls, each in file order), with no bar.
         </p>
       )}
+      {undrawn > 0 && (
+        <p className="px-2 mb-2 text-[10px] text-[var(--color-text-muted)]" data-testid="trace-undrawn">
+          {undrawn} of {trace.length} spans {undrawn === 1 ? 'is' : 'are'} not drawn: no recorded parent links {undrawn === 1 ? 'it' : 'them'} to the root span shown.
+        </p>
+      )}
       {/* Stats bar */}
       <div className="flex items-center gap-4 px-2 py-2 mb-2 text-[10px] font-mono text-[var(--color-text-faint)]">
-        <span>total: <strong className="text-[var(--color-text)]">{totalMs}ms</strong></span>
+        <span>total: <strong className="text-[var(--color-text)]">{root.timed ? `${totalMs}ms` : root.durationText}</strong></span>
         <span>spans: {trace.length}</span>
         <span>models: {modelCalls.length}</span>
         <span>tools: {toolCalls.length}</span>

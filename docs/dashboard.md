@@ -373,6 +373,8 @@ or written.
     selection (`event=` empty) the Waterfall highlights nothing, even though the Events view
     opens on the first observed failure. A link to an event this capsule does not hold
     says so in both views.
+  - A duration that was not recorded, or that a content policy withheld, reads "unknown" and
+    is left out of the average; spans that cannot be drawn are counted above the bars.
   - The Waterfall now lists a call without a recorded start time last, with no bar and the
     text *start time not recorded*, and counts them above the chart; before, such a call was
     drawn at offset 0, as if it ran first. A call with no recorded status is drawn grey
@@ -1206,7 +1208,8 @@ super-node rather than scattered as visual noise.
 A browser that gives the page no WebGL context does not draw them. This happens when
 WebGL is turned off, the machine has no usable GPU driver, or the driver is
 blocklisted. The page then opens on the **Table** view with a plain notice saying the
-graph views need WebGL. The Table and Treemap views work as usual. The three WebGL
+graph views need WebGL. The Table and Treemap views list the clusters as usual; a cluster
+cannot be opened from them, because there is no graph to open it in. The three WebGL
 views are disabled, and each says why in its title. The page checks this once when
 it opens. If the graph renderer fails to start even though a context was available,
 the page falls back the same way rather than going blank. With WebGL, nothing changes.

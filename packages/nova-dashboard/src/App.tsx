@@ -227,7 +227,8 @@ export default function App(): React.ReactElement {
         model.applyClusterEdges(edges);
       } catch (e: unknown) {
         if (rejected || !loads.isLatest(ticket)) return;
-        if (e instanceof HttpError && e.status === 404) {
+        // Clusters that were read show that the routes are there: then only the links are missing.
+        if (e instanceof HttpError && e.status === 404 && !clustersRead) {
           // The routes are not mounted: stop the streams, which would only fail too.
           client.disconnect();
           setNotEnabled(true);
@@ -309,11 +310,14 @@ export default function App(): React.ReactElement {
     }
   }, [mode]);
 
-  // Expanding a cluster from the treemap/table jumps back to the cluster graph.
-  const handleSelectCluster = (clusterId: number): void => {
-    clientRef.current?.sendExpandRequest(clusterId);
-    setMode("cluster");
-  };
+  // Expanding a cluster from the treemap/table jumps back to the cluster graph. Without
+  // WebGL there is no graph to go to, and going there left an empty page.
+  const handleSelectCluster = graphOff
+    ? undefined
+    : (clusterId: number): void => {
+        clientRef.current?.sendExpandRequest(clusterId);
+        setMode("cluster");
+      };
 
   if (notEnabled) {
     return (

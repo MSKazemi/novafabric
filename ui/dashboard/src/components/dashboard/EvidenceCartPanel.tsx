@@ -108,6 +108,15 @@ export default function EvidenceCartPanel({ onFlash }: {
   useEffect(() => {
     if (phase.kind === 'confirm') confirmRef.current?.focus();
   }, [phase.kind]);
+  // The button that had focus goes away with the confirmation: without this, focus falls
+  // back to the top of the page while the bundle is signed.
+  const outcomeRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const held = document.activeElement;
+    if (phase.kind !== 'idle' && phase.kind !== 'confirm' && (!held || held === document.body)) {
+      outcomeRef.current?.focus();
+    }
+  }, [phase.kind]);
   // Counts the previews asked for, so an answer that arrives after a cancel is dropped.
   const asked = useRef(0);
   const cancelConfirm = () => {
@@ -289,6 +298,7 @@ export default function EvidenceCartPanel({ onFlash }: {
         </div>
       )}
 
+      <div ref={outcomeRef} tabIndex={-1}>
       {phase.kind === 'busy' && (
         <p role="status" aria-live="polite" className="mt-2 text-[var(--color-text-muted)]">
           Resolving references and signing the bundle…
@@ -342,6 +352,7 @@ export default function EvidenceCartPanel({ onFlash }: {
           {exportGate.status === 'denied' && <ActionGateNote availability={exportGate} />}
         </div>
       )}
+      </div>
     </section>
   );
 }
