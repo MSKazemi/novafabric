@@ -918,7 +918,7 @@ content-addressed *transform history* (operation digests only, never raw values)
 
 ```bash
 nova dataset provenance-card dataset:gaia@2026-05 \
-    --source oci://reg/gaia:2026-05 --version 2026-05 --hash b17a... \
+    --source oci://reg/gaia:2026-05 --version 2026-05 --hash <sha256-of-the-dataset> \
     --license CC-BY-4.0 --tlp TLP:CLEAR --sign --out card.json
 ```
 
