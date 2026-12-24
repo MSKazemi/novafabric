@@ -12015,6 +12015,10 @@ An unexpired WORM lock or a legal hold in a `worm.db` there that the home does n
 `worm.db` there that cannot be read, refuses the restore (exit 1) before anything changes.
 See [Backup and restore](ops/backup-restore.md).
 
+A `local` or `pg` set whose manifest has no `registries` coverage row, as backups of v0.122.0 and earlier,
+holds no legal holds, WORM locks, retention policies or sessions. The restore says so on stderr;
+the exit code does not change (works today). A set that looked and found none does not warn.
+
 `pg`-dump sets restore automatically (ADR-0217): a non-empty target DB is
 refused without `--force`. With `--force`, a pre-flight first refuses a schema
 that holds an extension or a dump script psql could run a command from, a safety

@@ -154,7 +154,7 @@ def ingest_capsule_dir(
     says. Omitted, behaviour is exactly as before.
     """
     if is_unfinished_capture(capsule_dir):
-        raise UnredactedCapsuleError("nova kg ingest")
+        raise UnredactedCapsuleError("nova kg ingest", capsule_dir)
     if seal_status == "invalid":
         novaseal_valid = False
     pipeline.flush_to_store()
