@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 import os
 import sqlite3
+from collections.abc import Iterable
 from pathlib import Path
 
 from novafabric._paths import metadata_db_path, registry_db_path
@@ -115,6 +116,36 @@ def drop_derived_rows(
     finally:
         for conn in opened.values():
             conn.close()  # discards whatever was not committed
+
+
+def drop_index_rows(
+    run_ids: Iterable[str], *, registry: Path | None, metadata: Path | None
+) -> None:
+    """Remove erased runs from index databases that a restore brought back.
+
+    Only the two databases a backup set carries, at the paths given: not the ones
+    this process is configured with. Both are scrubbed afterwards. Raises on any
+    failure.
+    """
+    ids = list(run_ids)
+    for path, is_registry in ((registry, True), (metadata, False)):
+        if path is None or not path.is_file():
+            continue
+        conn = connect_sqlite(path)
+        try:
+            conn.execute("PRAGMA secure_delete=ON")
+            if is_registry:
+                ensure_runs_cache(conn)
+            for run_id in ids:
+                if is_registry:
+                    capsule_index.remove_run(conn, run_id)
+                    remove_run_lineage(conn, run_id)
+                else:
+                    remove_run_rows(conn, run_id)
+            conn.commit()
+        finally:
+            conn.close()
+        _scrub_one(path)
 
 
 def _scrub_one(path: Path) -> None:

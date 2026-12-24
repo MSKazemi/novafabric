@@ -11305,7 +11305,8 @@ hard-link tar entry) is refused before the home is touched, and no member is eve
 through a link at its destination. A destination behind a link that does not resolve, which the
 restore would not move aside, is also refused before anything changes.
 
-Legal holds
+A restore does not undo a retention purge: a capsule purged after the set was taken stays out,
+with its scores and index rows (`nova capsule delete` and API deletes are undone). Legal holds
 beside a linked capsule store that `--force` replaces are copied into `<home>/registries/` first.
 See [Backup and restore](ops/backup-restore.md).
 

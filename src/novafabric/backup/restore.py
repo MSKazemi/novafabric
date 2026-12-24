@@ -16,6 +16,8 @@
 3. **Extract members** — path-traversal-safe: only paths listed in the
    manifest are extracted, absolute and ``..`` paths are rejected, and the
    normative key-material deny-filter applies again (defense in depth).
+   A capsule that a retention purge erased after the set was taken is not
+   restored, nor are its stored scores or index rows (:func:`_erased_since`).
    A set holds regular files only, so each restored capsule then gets back
    the format's required ``inputs/`` and ``outputs/`` directories when they
    are missing (an empty directory is not a member of any set).
@@ -55,6 +57,7 @@ import re
 import shutil
 import sqlite3
 import tarfile
+import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -99,6 +102,7 @@ from novafabric.backup.models import (
 from novafabric.backup.verify import BackupVerifyError, read_manifest, verify_backup
 from novafabric.capsule._manifest_write import SealedCapsuleError, check_export_directory
 from novafabric.retention.actions import bounded_names
+from novafabric.retention.derived import drop_index_rows
 from novafabric.retention.holds import (
     RETENTION_POLICY_FILENAME,
     UNRESOLVED_LINK_REASON,
@@ -110,6 +114,7 @@ from novafabric.retention.holds import (
     read_holds_to_carry,
     unread_holds_line,
 )
+from novafabric.retention.models import PURGE_RESIDUE_REASON
 
 #: Where displaced pre-existing data goes under the home when ``force`` is used.
 _PRE_RESTORE_PREFIX = ".pre-restore-"
@@ -310,11 +315,23 @@ def restore_backup(
         if m.kind != "key_material" or restore_keys
     ]
     skipped_keys = len(manifest.members) - len(restorable)
+    # Read before anything is moved aside, which takes the live decision log with it.
+    decision_log = decision_log_path or audit_log_path or default_audit_log_path()
+    erased = _erased_since(
+        set_path, manifest, [decision_log, *_aside_audit_logs(home)]
+    )
     # The pg dump member is restored into the DATABASE, never into the home.
     pg_dump_member = next(
         (m for m in restorable if is_pg and m.path == _PG_DUMP_MEMBER), None
     )
     restorable = [m for m in restorable if m is not pg_dump_member]
+    # What is moved aside follows the whole set; an erased capsule is only never
+    # written, so a live file under its id stays where it is.
+    set_members = restorable
+    restorable = [m for m in set_members if _erased_capsule(m, erased) is None]
+    erased_in_set = sorted(
+        {run_id for m in set_members if (run_id := _erased_capsule(m, erased))}
+    )
     # Holds, WORM locks and policies only get added back, never rolled back: a
     # hold placed after the backup must survive a restore.
     live_registry_files = {
@@ -334,7 +351,7 @@ def restore_backup(
     # An absent queue database is listed so that stale sidecars of it are.
     home_paths = [
         m.path
-        for m in restorable
+        for m in set_members
         if m.origin == "home"
         and not _is_registry_member(m)
         and (not _is_record_member(m) or m.path == ERASURE_QUEUE_DB)
@@ -383,6 +400,12 @@ def restore_backup(
     # Again: a registry file from the set may have been written where a hold was copied.
     carry_holds(home / REGISTRIES_DIR, carried.lines)
     detail = f"{extracted} member(s) extracted"
+    if erased_in_set:
+        detail += (
+            f"; {len(erased_in_set)} capsule(s) NOT restored: a retention purge erased them "
+            f"after this set was taken ({bounded_names(erased_in_set)}); they remain only "
+            "in the set"
+        )
     replaced_in_set = _conflicting_copies(home, restorable, roots)
     if replaced_in_set:
         detail += (
@@ -436,6 +459,9 @@ def restore_backup(
 
     # --- 4. migrations to head ----------------------------------------------
     steps.append(_run_migrations(home))
+    index_dbs = {m.path for m in restorable} & {"registry.db", "metadata.db"}
+    if erased and (index_dbs or is_pg):
+        steps.append(_replay_capsule_erasures(home, sorted(erased), index_dbs, is_pg=is_pg))
 
     # --- 5. NORMATIVE crypto-shred replay (ADR-0181 D4) ----------------------
     # Default decision log = the deployment audit-log path; when the set
@@ -447,12 +473,7 @@ def restore_backup(
     # moved aside: the log restored over it never held those shreds. All are
     # replayed; replay is idempotent, so the union is safe and the only correct
     # choice (D4: shredded stays shredded).
-    decision_logs: list[Path] = []
-    if decision_log_path is not None:
-        decision_logs.append(decision_log_path)
-    else:
-        decision_logs.append(audit_log_path or default_audit_log_path())
-    decision_logs.extend(_aside_audit_logs(home))
+    decision_logs = [decision_log, *_aside_audit_logs(home)]
     steps.append(
         _replay_crypto_shreds(
             home,
@@ -817,6 +838,118 @@ def _carry_holds_from_replaced_store(
             f"no longer read ({bounded_names(left)}): move them into {REGISTRIES_DIR}/"
         )
     return _CarriedHolds(lines, detail)
+
+
+def _erased_since(
+    set_path: Path, manifest: BackupManifest, decision_logs: list[Path]
+) -> set[str]:
+    """Run ids of capsules a retention purge erased after the set was taken.
+
+    Read from the retention decision logs and from the audit log in the set (a
+    purge can run while a set is being written). Only a purge: a ``nova capsule
+    delete`` or an API delete is an ordinary delete and is restored. A purge older
+    than the set says nothing about what the set holds, which was written later.
+    A record whose time cannot be compared counts.
+
+    The log's hash chain is not consulted here: leaving a capsule in the set
+    destroys nothing, and a broken chain fails the restore in the replay step.
+    """
+    erased: set[str] = set()
+    try:
+        for log_path in decision_logs:
+            if log_path.is_file():
+                erased |= _purged_ids(log_path, manifest.created_at)
+        with tempfile.TemporaryDirectory(prefix="nova-restore-log-") as tmp:
+            for member in manifest.members:
+                if member.origin != "audit" or member.path != AUDIT_ARC:
+                    continue
+                copy = Path(tmp) / "audit.jsonl"
+                with tarfile.open(set_path, "r:gz") as tar:
+                    fh = tar.extractfile(member.path)
+                    if fh is not None:
+                        with fh:
+                            _write_member_bytes(fh, copy, mode=0o600)
+                        erased |= _purged_ids(copy, manifest.created_at)
+    except OSError as exc:
+        raise RestoreError(
+            f"cannot read the retention decision log ({exc}), so capsules erased since "
+            "the set was taken cannot be told apart. Nothing was changed."
+        ) from exc
+    return erased
+
+
+def _purged_ids(log_path: Path, since: str) -> set[str]:
+    """``item_id`` of every purge in *log_path* at or after *since* that removed a capsule."""
+    purged: set[str] = set()
+    for entry in _iter_log_entries(log_path):
+        if entry is None or entry.get("event_type") != _RETENTION_EVENT:
+            continue
+        details = entry.get("details")
+        if not isinstance(details, dict) or details.get("action") != "purge":
+            continue
+        removed = details.get("outcome") == "applied" or (
+            details.get("outcome") == "error"
+            and str(details.get("reason", "")).startswith(PURGE_RESIDUE_REASON)
+        )
+        item_id = details.get("item_id")
+        if removed and isinstance(item_id, str) and _not_before(details.get("swept_at"), since):
+            purged.add(item_id)
+    return purged
+
+
+def _not_before(stamp: object, since: str) -> bool:
+    """False only when *stamp* is certainly earlier than *since* (ISO 8601 times)."""
+    try:
+        return datetime.fromisoformat(
+            str(stamp).replace("Z", "+00:00")
+        ) >= datetime.fromisoformat(since.replace("Z", "+00:00"))
+    except (ValueError, TypeError):  # unreadable, or one of them has no offset
+        return True
+
+
+def _erased_capsule(member: BackupMember, erased: set[str]) -> Optional[str]:
+    """The erased run id whose capsule or stored scores *member* is part of."""
+    parts = PurePosixPath(member.path).parts
+    if member.origin == "home" and parts[:1] and parts[0] in (*_HOME_CAPSULE_TREES, "scores"):
+        rest = parts[1:]
+    elif member.origin == CAPSULE_DIR_ORIGIN and parts[:2] == PurePosixPath(CAPSULE_DIR_ARC).parts:
+        rest = parts[2:]
+    else:
+        return None
+    return rest[0] if len(rest) > 1 and rest[0] in erased else None
+
+
+def _replay_capsule_erasures(
+    home: Path, erased: list[str], index_dbs: set[str], *, is_pg: bool
+) -> RestoreStepResult:
+    """Remove erased runs from the restored index databases."""
+    name = "capsule-erasure-replay"
+    try:
+        drop_index_rows(
+            erased,
+            registry=home / "registry.db" if "registry.db" in index_dbs else None,
+            metadata=home / "metadata.db" if "metadata.db" in index_dbs else None,
+        )
+    except (OSError, sqlite3.Error) as exc:
+        return RestoreStepResult(
+            name=name,
+            ok=False,
+            detail=(
+                f"index rows of {len(erased)} erased capsule(s) "
+                f"({bounded_names(erased)}) could not be removed ({exc}) — restore failed"
+            ),
+        )
+    detail = (
+        f"{len(erased)} capsule(s) erased by a retention purge since the set was taken "
+        f"({bounded_names(erased)}): their index rows were removed from "
+        f"{', '.join(sorted(index_dbs)) or 'no restored database'}"
+    )
+    if is_pg:
+        detail += (
+            "; the restored PostgreSQL database may hold rows for them again — delete "
+            "them there"
+        )
+    return RestoreStepResult(name=name, ok=True, detail=detail)
 
 
 def _new_aside_dir(home: Path) -> Path:

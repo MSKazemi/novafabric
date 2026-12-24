@@ -44,6 +44,7 @@ from novafabric.pii.dek import (
 )
 from novafabric.retention.derived import drop_derived_rows, not_erased, scrub
 from novafabric.retention.models import (
+    PURGE_RESIDUE_REASON,
     Decision,
     PlannedDecision,
     RetentionAction,
@@ -430,8 +431,7 @@ class SweepExecutor:
             return self._record(
                 decision,
                 SweepOutcome.ERROR,
-                reason=f"backend_error: capsule removed from the store but bytes remain "
-                f"at {outcome.residue}",
+                reason=f"{PURGE_RESIDUE_REASON} at {outcome.residue}",
                 seal_root_digest=seal_digest,
                 not_erased=not_erased(),
             )
