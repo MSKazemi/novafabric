@@ -60,7 +60,9 @@ the old release still serves.
 ### During
 
 One database migration is new: MetadataStore `v006` on Postgres and `v002` on SQLite. The registry track has none.
-**Stop every old server before you migrate**: a server on v0.122.0 cannot store signatures in the migrated table.
+**Stop every old server before you migrate**: on Postgres, a server on v0.122.0 cannot store signatures in the migrated
+table. Nothing warns you: on a migrated SQLite home `nova server start` of v0.122.0 still starts, and only its
+`nova db upgrade` stops.
 Helm (`Recreate`) and the Ansible role already stop, migrate and start in this order; for Compose, run
 `docker compose down` first.
 
@@ -113,6 +115,20 @@ Helm (`Recreate`) and the Ansible role already stop, migrate and start in this o
 | A saved copy of the offline browser verifier from an earlier release can answer PASSED for a bundle that `nova verify` fails. Replace the copy, and check again the bundles you accepted with it. | `nova verify <bundle>.zip` |
 | A Caddy site copied from our example compressed API answers. Limit `encode` as the example of this release does. | `grep -n encode <your Caddyfile>` |
 | Two organizations that use the same workspace slug: only administrators and auditors still see its usage. Give the workspaces distinct slugs. | `GET /v0/usage` as a member shows the rows |
+| `nova capture --require-replayable` exits 4 when a model call went to a host that is not in your URL registry. v0.122.0 did not notice the call. Add the host to the registry. | `grep -l '"model-calls.jsonl"' <capsule store>/*/capture-health.json` lists new captures with a call that was not recorded |
+| `.novafabric/masking.yaml` now also applies to replays, `nova experiment run` and `novacap`. A masker that cannot be loaded stops them (exit 2); a masked output is not compared and not scored. Framework adapters, `@agent` and the OTLP import still run no masker. | `ls .novafabric/masking.yaml` in each project |
+| A masking step that failed left files with only the built-in rules applied (v0.59.0 to v0.122.0). Look at those captures before you share them. | `grep -l novafabric.masking.pipeline <capsule store>/*/redaction-proof.json`, and `masking pipeline failed` in the capture logs |
+| Commands no longer create a path you name, and exit 2 when it is missing: `nova policy list --bundle`, `experiment list`, `view list`, `insights`, `drift collect`, `suggest-register`, `export-model-independence`, `server api-key list`, `server list-scim-events`, `server usage export` and `reconcile`. Create the path first. | run them once with the options of your scripts |
+| More values are refused: `nan` or infinity for a decimal option, an empty `--masker`, `--host`, `--home` or `--output-dir`, a proxy `--span-id` that is not 16 hex characters, an API key overlap over 100 years, and a `nova doctor` option without its check. | exit 2 with the reason; `nova server start` only warns about the overlap |
+| `nova doctor --recover` and `--check-tokens` exit 1 for something they cannot read, and `nova init` exits 1 for a key pair that does not work. Before, all three could report that all was well. | run each once and look at `echo $?` |
+| On a shared `nova serve`, `/api/query` and dashboard widgets answer 422 over 10,000 runs or 200,000 model calls and scores, not a total over part of them. `/api/holds` and `/v0/usage` answer 413 over [their limits](server-admin-guide.md). | `ls <capsule store> \| wc -l`; narrow the query, for example by time |
+| Below capture level `forensic`, `network_events.jsonl` (experimental) keeps the URL without its query. | `grep -rn network_events <your scripts>` |
+| DuckDB cost report (experimental): after you set `NOVA_COLLECTOR_TENANT`, calls stored by v0.122.0 stay under the tenant `default` and are not in the total. | `aggregate.notes.default_tenant_calls` in `GET /api/cost/report` |
+| `nova unregister` refuses a version that a protected label (experimental) points at, also with `--force`. Move the label first, with `nova label propose-move` and `approve-move`. | `nova label status <asset>` |
+| Maker-checker (experimental): `nova seal verify` exits 6 when one key signed both the proposal and the approval. A stored policy is refused when its key ids are one string, its `approval_threshold` is not 1 or it has an unknown key, and a bypass needs a numeric `bypass_valid_duration_hours`. | `nova seal verify <capsule>` on a capsule you approved before |
+| `nova assure-case` and `nova assure-coverage` (experimental) exit 2 for a misspelt document key such as `defeater`. `nova diagnose` (experimental) answers `INCONCLUSIVE` in more cases, for example when a model call was refused. | run your documents and scripts once |
+| Stored evidence that was accepted before can be refused: a bundle that lists more than 20,000 attestations or one path twice; an object store commit without its hash link (a writer older than 0.64 could leave one); a ledger key rotation line without `prior_sha256`, which only the Python library could write. | `nova verify <bundle>.zip`; `Hash-chain link missing` in the error; `nova ledger verify --root-pubkey <key>` exits 3 |
+| Python and HTTP callers: `started_at` of an event must be an RFC 3339 time with a zone, and `POST /api/assets/{name}/rollback` answers 422 for a body field it does not know. | your tests; search client logs for 422 |
 | A new capsule leaves out a binary file that holds such a key. Do not rely on finding that file in `outputs/`. | `redaction-proof.json` lists it with the strategy `drop` |
 | A mocked replay with a gap in its network observation reads `not_compared`, not `faithful`. A script that treats every verdict but `diverged` as a pass must check for `faithful`. | `fidelity.verdict` in `replay_result.yaml` |
 | `nova capture` now masks a secret inside a JSON argument, for example `agent '{"password": "…"}'`, so `nova replay` in mocked mode **refuses the new capsule** (exit 1, `argv_redacted`), and `--permissive` does not help. It goes by the name of the key, so a JSON schema such as `{"password":{"type":"string"}}` is masked too. Capsules captured by v0.122.0 still replay, and still hold the secret in clear text. For a CI replay gate, capture again with the JSON in a file, or in an environment variable that you also set for the replay. | `nova capture` prints `strict mocked replay would refuse`; `grep -lE '"(password\|token\|api_key)"' <capsule store>/*/capsule.yaml` lists old capsules to look at |
@@ -148,12 +164,14 @@ on SQLite). The image, the chart and the systemd unit run it first, so they do n
 | 3. Stop every server, then follow [Back to v0.122.0](#back-to-v01220-from-metadatastore-v006): restore the backup, or undo the one migration by hand. That section also explains a false `Restore FAILED` of v0.122.0. | `nova db upgrade` of v0.122.0 exits 0 |
 | 4. Keep HTTPS on names that used it (see After). | `curl -I https://<name>/livez` |
 
-v0.122.0 reads the capsules written by this release, with two exceptions; keep this release installed for them:
+v0.122.0 reads the capsules written by this release, with three exceptions; keep this release installed for them:
 
 - Its `nova validate` rejects the capsule of a requeued Slurm job (`'restart_count' was unexpected`). The capsule is not
   damaged.
 - It cannot read a `scores.jsonl` that holds feedback imported from MLflow (`external_ref`: `Extra inputs are not
   permitted`).
+- Its `nova replay` refuses a generic HTTP model call (experimental) whose URL query held a credential
+  (`wire_request_mismatch`). `grep -lE '"v": ?2' <capsule store>/*/model-calls.jsonl` lists the capsules to look at.
 
 v0.122.0 also verifies an Evidence Bundle from `nova evidence export-selection` without saying that it holds only some of
 the runs. Tell a reviewer who uses it to read the bundle's `README.md`. The extra ClickHouse table and column do no harm.
