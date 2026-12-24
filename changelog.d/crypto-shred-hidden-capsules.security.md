@@ -11,3 +11,5 @@ section: Security
   The same now holds for a directory with a `redaction_manifest.json` but no capsule manifest, which a stopped capture
   leaves, and for a `redaction_manifest.json` without a list of entries or with an encrypted entry that names no
   subject; these were read as "no subject".
+  The skip reason and the note give the directories to look at. A stopped capture blocks until you move its directory
+  away or delete it by hand; `nova capsule delete` does not find it.

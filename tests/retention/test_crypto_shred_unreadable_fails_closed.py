@@ -462,6 +462,8 @@ def test_nova_retention_apply_refuses_a_shred_beside_an_unreadable_capsule(
     capture_shaped(home / "capsules", "run-dev", [ref])
     prod = capture_shaped(home / "capsules", "run-prod", [ref], env="production")
     (prod / "capsule.yaml").write_text("run_id: run-prod\ncreated_at: [unterminated\n")
+    stopped = capture_shaped(home / "capsules", "run-stopped", [ref])
+    (stopped / "capsule.yaml").unlink()
 
     policy = cwd / ".novafabric" / "registries" / "reg" / "retention-policy.yaml"
     policy.parent.mkdir(parents=True)
@@ -479,8 +481,9 @@ def test_nova_retention_apply_refuses_a_shred_beside_an_unreadable_capsule(
     assert payload["due"] == []
     [record] = payload["held"]
     assert (record["item_id"], record["outcome"]) == ("run-dev", "skipped")
-    assert record["reason"].startswith("inventory_incomplete")
-    assert "run-prod" in record["reason"]
+    # The directories, not only their names: no command finds a capsule without a manifest.
+    assert record["reason"] == f"inventory_incomplete: {prod}, {stopped}"
+    assert payload["unknown_subjects"]["unreadable_capsules"] == ["run-prod", "run-stopped"]
 
     store = DEKStore(home / "dek.db")
     try:

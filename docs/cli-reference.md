@@ -13518,12 +13518,14 @@ dashboard show the stored token, which can no longer be opened. Know before you 
   directory with a `redaction_manifest.json` but no capsule manifest (a capture that stopped),
   or a sibling that is not due for crypto-shred and has an unusable
   `redaction_manifest.json`, every crypto-shred that would destroy a key in that sweep is
-  `skipped` with reason `inventory_incomplete: <capsules>`. Those capsules could carry the
-  same subject. A linked run directory (a symbolic link in place of `<run_id>/`) is never
+  `skipped` with reason `inventory_incomplete: <capsules>`, which gives the directory of each one
+  that could not be read. Those capsules could carry the same subject. A linked run directory (a symbolic link in place of `<run_id>/`) is never
   followed and counts as such a capsule, also when its target is missing. The reason names
   the first 20 capsules, then
   `… and N more`; `--json` lists every one under `unknown_subjects`. Repair or remove the
-  named capsules and re-run. `plan`, `apply --dry-run` and `status` show the same
+  named capsules and re-run. A directory that a stopped capture left has no manifest, so
+  `nova capsule delete` does not find it: when no capture is still writing to it, move it away or
+  delete it by hand. `plan`, `apply --dry-run` and `status` show the same
   refusals, from the same check. Other actions are unaffected,
   and the unreadable capsules are never acted on. Releases up to v0.110.0 recorded the first
   case as `applied` / `no_dek` while the key stayed live, and in the second case could
