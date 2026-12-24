@@ -121,6 +121,38 @@ def _read_installed_packages() -> list[dict[str, Any]]:
     return sorted(pkgs, key=lambda p: (str(p["name"]).lower(), str(p["version"])))
 
 
+# The last ``python`` section serialised and its text; one assignment, as above.
+_PYTHON_SECTION_CACHE: tuple[str, str] | None = None
+
+
+def dump_env_lock(env_lock: Mapping[str, Any]) -> str:
+    """``yaml.dump(env_lock, allow_unicode=True)``, reusing the ``python`` section's text.
+
+    That section holds the installed-package list: most of an ``env.lock``, slow to
+    serialise, and the same for every capsule a long-lived process writes. PyYAML writes
+    each key of a top-level block mapping on its own, so the sections joined are the bytes
+    one dump writes, as long as no list or mapping is in two sections (true of
+    :func:`capture_environment`). The text is reused only for a section whose ``repr``
+    is unchanged.
+    """
+    import yaml
+
+    global _PYTHON_SECTION_CACHE
+    parts: list[str] = []
+    for key in sorted(env_lock):
+        section = {key: env_lock[key]}
+        if key != "python":
+            parts.append(yaml.dump(section, allow_unicode=True))
+            continue
+        seen = repr(section)
+        cached = _PYTHON_SECTION_CACHE
+        if cached is None or cached[0] != seen:
+            cached = (seen, yaml.dump(section, allow_unicode=True))
+            _PYTHON_SECTION_CACHE = cached
+        parts.append(cached[1])
+    return "".join(parts)
+
+
 def _runtime_env(environ: Mapping[str, str]) -> dict[str, Any]:
     deny_patterns = [re.compile(p) for p in _DEFAULT_DENY_PATTERNS]
     recorded: dict[str, str] = {}
