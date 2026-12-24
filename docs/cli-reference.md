@@ -2782,7 +2782,8 @@ Options:
   re-extraction of already-indexed capsules. A capsule directory that does
   not exist or cannot be listed exits `2` and changes nothing, rather than
   reading as "every capsule was deleted" and emptying the index.
-- `--capsule-dir` / `--db-path` — override the standard locations.
+- `--capsule-dir` / `--db-path` — override the standard locations. Both take a local path:
+  a URL (`postgresql://…`) exits `2` without printing it or creating anything.
 
 Guarantees (ADR-0204): only **post-redaction** capsule bytes are indexed, and
 the corpus is a strict subset of the secret scanner's targets
