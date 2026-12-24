@@ -1528,12 +1528,14 @@ document omits `GET /livez`, `GET /readyz` and `GET /metrics` (registered with
 - This document covers the **local, experimental** `nova serve --experimental` HTTP surface —
   a read-first (Layer A) dashboard over capsules on your own machine. The separate
   multi-user `nova server` API is specified in `api/openapi.yaml`.
-- **`api/openapi.yaml` is a hand-curated spec, not a generated one — but is now essentially
-  complete.** As of this pass it documents 76 operations, matching all 76 always-mounted
-  `nova server` routes (the resource routers under `/v0` plus the `/scim/v2/*` surface;
-  previously-noted gaps — `/v0/orgs`, `/v0/workspaces`, `/v0/service-accounts`,
-  `/v0/admin/roles`, `/v0/runs/suggest-register`, `/v0/seal/*`, `/v0/auth/saml/*`, SCIM — are
-  all present now). The one real remaining gap: the RFC 8628 device-authorization-grant demo
+- **`api/openapi.yaml` is generated from the `nova server` routes** by
+  `scripts/gen_openapi.py`; do not edit it by hand. It documents all 77 operations that are
+  always mounted (the resource routers under `/v0` plus the `/scim/v2/*` surface). For each
+  `/v0` operation it states the status codes, response bodies, error bodies, headers and
+  accepted parameters, and `tests/server/test_openapi_matches_server.py` compares them with
+  what the running app answers. The `/scim/v2/*` operations are listed, but their error
+  answers and their `application/scim+json` media type are not documented yet. One group is
+  absent: the RFC 8628 device-authorization-grant demo
   trio (`POST /v0/auth/device/code`, `POST /v0/auth/token`, `POST /v0/auth/approve`,
   `src/novafabric/server/routes/auth.py`) is absent from the spec. That's arguably correct
   scoping rather than drift — those three are unauthenticated demo scaffolding mounted only

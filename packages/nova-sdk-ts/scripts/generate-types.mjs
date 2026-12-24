@@ -7,8 +7,8 @@
  * /admin/flush-jwks path referenced `#/components/responses/Unauthorized` and
  * `Forbidden` without defining either, and openapi-typescript v7 bundles with
  * Redocly, for which a dangling $ref is fatal. The spec is now generated from
- * the server app (scripts/gen_openapi.py) and has no `components.responses`
- * section and no dangling references at all, so the workaround was removed —
+ * the server app (scripts/gen_openapi.py), which defines every shared response
+ * it refers to and leaves no dangling reference, so the workaround was removed —
  * it had also stopped doing anything, having patched a copy of the section
  * rather than the document, while still printing its warning on every run.
  *

@@ -51,6 +51,13 @@ from novafabric.server.errors import (
 )
 from novafabric.server.rbac import Role, check_role, require_role
 from novafabric.server.read_limits import hold_run
+from novafabric.server.resource_schemas import ReplayJob, ScheduleReplayRequest
+from novafabric.server.schemas import (
+    ErrorEnvelope,
+    answers,
+    error_responses,
+    request_body,
+)
 from novafabric.server.stream_recheck import guard_stream, run_bounded
 
 router = APIRouter(prefix="/replays", tags=["replays"])
@@ -143,11 +150,14 @@ def _require_server_execution(request: Request, auth: AuthContext) -> None:
     "",
     status_code=202,
     response_model=None,
+    openapi_extra=request_body(ScheduleReplayRequest),
     responses={
+        **answers(202, ReplayJob, 400, 404, 413),
         403: {
+            "model": ErrorEnvelope,
             "description": "Role too low, or `mocked` mode while `replays.allow_mocked` is "
-            "off (`server_execution_disabled`)."
-        }
+            "off (`server_execution_disabled`).",
+        },
     },
 )
 async def schedule_replay(
@@ -210,7 +220,7 @@ async def schedule_replay(
 # ---------- get ----------
 
 
-@router.get("/{replay_id}", response_model=None)
+@router.get("/{replay_id}", response_model=None, responses=answers(200, ReplayJob, 404))
 async def get_replay(
     replay_id: str,
     _auth: Annotated[AuthContext, Depends(require_role(Role.reader))] = None,  # type: ignore[assignment]
@@ -221,7 +231,9 @@ async def get_replay(
 # ---------- cancel ----------
 
 
-@router.delete("/{replay_id}", response_model=None)
+@router.delete(
+    "/{replay_id}", response_model=None, responses=answers(200, ReplayJob, 404, 409)
+)
 async def cancel_replay(
     replay_id: str,
     _auth: Annotated[AuthContext, Depends(require_role(Role.writer))] = None,  # type: ignore[assignment]
@@ -239,11 +251,26 @@ async def cancel_replay(
 # ---------- SSE events ----------
 
 
-@router.get("/{replay_id}/events", response_model=None)
+@router.get(
+    "/{replay_id}/events",
+    response_model=None,
+    response_class=StreamingResponse,
+    responses={
+        200: {
+            "description": "Server-sent events, until the replay ends.",
+            "content": {"text/event-stream": {"schema": {"type": "string"}}},
+        },
+        **error_responses(404),
+    },
+)
 async def replay_events(
     request: Request,
     replay_id: str,
-    last_event_id: str | None = Query(default=None, alias="Last-Event-ID"),
+    last_event_id: str | None = Query(
+        default=None,
+        alias="Last-Event-ID",
+        description="Resume after this event id. Read from the query, not from a header.",
+    ),
     _auth: Annotated[AuthContext, Depends(require_role(Role.reader))] = None,  # type: ignore[assignment]
 ) -> StreamingResponse:
     """Replay progress. The stream ends if the credential stops being accepted."""

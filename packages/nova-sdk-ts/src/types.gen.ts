@@ -1301,6 +1301,79 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** ApiKeyCreated */
+        ApiKeyCreated: {
+            api_key: components["schemas"]["ApiKeyRecord"];
+            /**
+             * Key
+             * @description The full key. Shown once, never stored.
+             */
+            key: string;
+            /** Note */
+            note: string;
+        };
+        /** ApiKeyListResponse */
+        ApiKeyListResponse: {
+            /** Api Keys */
+            api_keys: components["schemas"]["ListedApiKey"][];
+            /**
+             * Total
+             * @description The number of keys in this answer.
+             */
+            total: number;
+            /**
+             * Truncated
+             * @description True when there are more rows than the 10,000 this route returns.
+             */
+            truncated: boolean;
+        };
+        /**
+         * ApiKeyRecord
+         * @description API-key metadata. The key itself is only in the answer that created it.
+         */
+        ApiKeyRecord: {
+            /** Created At */
+            created_at: string;
+            /** Expires At */
+            expires_at: string | null;
+            /** Key Id */
+            key_id: string;
+            /** Owner */
+            owner: string;
+            /** Revoked At */
+            revoked_at: string | null;
+            /** Roles */
+            roles: string[];
+            /** Workspace */
+            workspace: string | null;
+        };
+        /** ApiKeyRevoked */
+        ApiKeyRevoked: {
+            /** Key Id */
+            key_id: string;
+            /** Ok */
+            ok: boolean;
+            /** Revoked */
+            revoked: boolean;
+        };
+        /** ApiKeyRotated */
+        ApiKeyRotated: {
+            api_key: components["schemas"]["RotatedApiKeyRecord"];
+            /**
+             * Key
+             * @description The successor's full key. Shown once, never stored.
+             */
+            key: string;
+            /** Note */
+            note: string;
+            /** Overlap Seconds */
+            overlap_seconds: number;
+            /**
+             * Rotate Expires At
+             * @description When the replaced key stops working.
+             */
+            rotate_expires_at: string;
+        };
         /**
          * AssetDetail
          * @description A single asset with its spec and promotion provenance.
@@ -1414,6 +1487,60 @@ export interface components {
             /** Run Ids */
             run_ids?: string[];
         };
+        /** BulkDeleteResponse */
+        BulkDeleteResponse: {
+            /**
+             * Audit Errors
+             * @description Present when audit entries could not be written: how many.
+             */
+            audit_errors?: number | null;
+            /**
+             * Not Erased
+             * @description Present when a store may still hold rows of a deleted run.
+             */
+            not_erased?: string[] | null;
+            /** Results */
+            results: components["schemas"]["BulkDeleteResult"][];
+            summary: components["schemas"]["BulkDeleteSummary"];
+        };
+        /** BulkDeleteResult */
+        BulkDeleteResult: {
+            /**
+             * Code
+             * @description Present on `held` and `error`.
+             */
+            code?: string | null;
+            /** Message */
+            message?: string | null;
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: "deleted" | "held" | "not_found" | "invalid_id" | "duplicate" | "error";
+            /** Residue */
+            residue?: string | null;
+            /** Run Id */
+            run_id: string;
+        };
+        /** BulkDeleteSummary */
+        BulkDeleteSummary: {
+            /** Deleted */
+            deleted: number;
+            /** Dry Run */
+            dry_run: boolean;
+            /** Duplicate */
+            duplicate: number;
+            /** Errors */
+            errors: number;
+            /** Held */
+            held: number;
+            /** Invalid Id */
+            invalid_id: number;
+            /** Not Found */
+            not_found: number;
+            /** Requested */
+            requested: number;
+        };
         /**
          * BundleSummary
          * @description Evidence-bundle metadata.
@@ -1431,6 +1558,27 @@ export interface components {
             seal_notes?: string[] | null;
             /** Size Bytes */
             size_bytes: number;
+        };
+        /** CapsuleDeleted */
+        CapsuleDeleted: {
+            /** Audit */
+            audit: {
+                [key: string]: unknown;
+            };
+            /**
+             * Not Erased
+             * @description Present when a store may still hold rows of the run: its names.
+             */
+            not_erased?: string[] | null;
+            /** Ok */
+            ok: boolean;
+            /**
+             * Residue
+             * @description Present when files were left on disk: the directory's name.
+             */
+            residue?: string | null;
+            /** Run Id */
+            run_id: string;
         };
         /**
          * CapsuleDetail
@@ -1597,6 +1745,21 @@ export interface components {
             /** Slug */
             slug: string;
         };
+        /** DeletedById */
+        DeletedById: {
+            /** Id */
+            id: string;
+            /** Ok */
+            ok: boolean;
+        };
+        /**
+         * DetailError
+         * @description An error the web framework answers, which does not use the error envelope.
+         */
+        DetailError: {
+            /** Detail */
+            detail: string;
+        };
         /**
          * ErrorDetail
          * @description The inner object of the standard error envelope.
@@ -1627,10 +1790,125 @@ export interface components {
         ErrorEnvelope: {
             error: components["schemas"]["ErrorDetail"];
         };
+        /** FlushJwksResponse */
+        FlushJwksResponse: {
+            /** Message */
+            message: string;
+            /** Ok */
+            ok: boolean;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /** LineageNode */
+        LineageNode: {
+            /** Kind */
+            kind: string;
+            /** Node Id */
+            node_id: string;
+            /** Payload */
+            payload: unknown;
+            /** Ref */
+            ref: string;
+        };
+        /** LineageNodeListResponse */
+        LineageNodeListResponse: {
+            /** Items */
+            items: components["schemas"]["LineageNode"][];
+            /**
+             * Next Cursor
+             * @description Opaque cursor for the next page; null when no more pages.
+             */
+            next_cursor?: string | null;
+            /**
+             * Total
+             * @description Total count of matching items, without pagination applied. Present on the first page only; keyset pages omit it by design.
+             */
+            total?: number | null;
+        };
+        /** LineageWalkResponse */
+        LineageWalkResponse: {
+            /** Depth */
+            depth: number;
+            /** Kind */
+            kind: string | null;
+            /** Nodes */
+            nodes: components["schemas"]["LineageNode"][];
+            /**
+             * Nodes Truncated
+             * @description More nodes exist past the row limit, which a greater depth cannot help.
+             */
+            nodes_truncated: boolean;
+            /** Ref */
+            ref: string;
+            /**
+             * Truncated
+             * @description More nodes exist past the depth or the row limit.
+             */
+            truncated: boolean;
+        };
+        /** ListedApiKey */
+        ListedApiKey: {
+            /** Created At */
+            created_at: string;
+            /** Expires At */
+            expires_at: string | null;
+            /** Key Id */
+            key_id: string;
+            /** Last Used At */
+            last_used_at: string | null;
+            /** Owner */
+            owner: string;
+            /** Revoked At */
+            revoked_at: string | null;
+            /** Roles */
+            roles: string[];
+            /** Rotate Expires At */
+            rotate_expires_at: string | null;
+            /** Rotated To */
+            rotated_to: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "active" | "revoked" | "expired";
+            /** Workspace */
+            workspace: string | null;
+        };
+        /** Membership */
+        Membership: {
+            /** Created At */
+            created_at: string;
+            /** Created By */
+            created_by: string;
+            /** Principal */
+            principal: string;
+            /** Role */
+            role: string;
+            /** Scope Id */
+            scope_id: string;
+            /** Scope Type */
+            scope_type: string;
+        };
+        /** MembershipGranted */
+        MembershipGranted: {
+            /**
+             * Created
+             * @description False when the principal already had the role.
+             */
+            created: boolean;
+            /** Ok */
+            ok: boolean;
+            /** Principal */
+            principal: string;
+            /** Role */
+            role: string;
+            /** Scope Id */
+            scope_id: string;
+            /** Scope Type */
+            scope_type: string;
         };
         /** MembershipRequest */
         MembershipRequest: {
@@ -1638,6 +1916,53 @@ export interface components {
             principal: string;
             /** Role */
             role: string;
+        };
+        /** MembershipRevoked */
+        MembershipRevoked: {
+            /** Ok */
+            ok: boolean;
+            /** Principal */
+            principal: string;
+            /** Role */
+            role: string;
+            /** Scope Id */
+            scope_id: string;
+        };
+        /** OrgListResponse */
+        OrgListResponse: {
+            /** Orgs */
+            orgs: components["schemas"]["Organization"][];
+            /**
+             * Truncated
+             * @description True when there are more rows than the 10,000 this route returns.
+             */
+            truncated: boolean;
+        };
+        /** OrgResponse */
+        OrgResponse: {
+            org: components["schemas"]["Organization"];
+        };
+        /** OrgUsage */
+        OrgUsage: {
+            /** Metrics */
+            metrics: {
+                [key: string]: number;
+            };
+            /** Org */
+            org: string;
+        };
+        /** Organization */
+        Organization: {
+            /** Created At */
+            created_at: string;
+            /** Created By */
+            created_by: string;
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Slug */
+            slug: string;
         };
         /** PolicyResponse */
         PolicyResponse: {
@@ -1673,16 +1998,149 @@ export interface components {
             /** Uuid */
             uuid: string;
         };
+        /** RegistrationSuggestion */
+        RegistrationSuggestion: {
+            /** Asset Type */
+            asset_type: string;
+            /** Call Count */
+            call_count: number;
+            /** Confidence */
+            confidence: number;
+            /** Detected Name */
+            detected_name: string;
+            /** Detected Version */
+            detected_version: string;
+            /** Draft Spec Yaml */
+            draft_spec_yaml: string;
+            /** Warnings */
+            warnings: string[];
+        };
+        /** ReplayChainResponse */
+        ReplayChainResponse: {
+            /** Chain */
+            chain: components["schemas"]["LineageNode"][];
+            /** Run Id */
+            run_id: string;
+            /** Truncated */
+            truncated: boolean;
+        };
+        /** ReplayJob */
+        ReplayJob: {
+            /** Created At */
+            created_at: string;
+            /** Error */
+            error: string | null;
+            /** Finished At */
+            finished_at: string | null;
+            /** Mode */
+            mode: string;
+            /** Replay Id */
+            replay_id: string;
+            /** Run Id */
+            run_id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pending" | "running" | "completed" | "failed" | "cancelled";
+        };
         /** RevokeOfflineTokenRequest */
         RevokeOfflineTokenRequest: {
             /** Reason */
             reason?: string | null;
+        };
+        /** RevokedOfflineToken */
+        RevokedOfflineToken: {
+            /** Already Revoked */
+            already_revoked: boolean;
+            /** Ok */
+            ok: boolean;
+            /** Revoked */
+            revoked: boolean;
+            /** Revoked At */
+            revoked_at: string;
+            /** Token Id */
+            token_id: string;
         };
         /**
          * Role
          * @enum {string}
          */
         Role: "reader" | "writer" | "admin" | "auditor";
+        /** RoleAssigned */
+        RoleAssigned: {
+            /** Assigned By */
+            assigned_by: string;
+            /** Ok */
+            ok: boolean;
+            /** Role */
+            role: string;
+            /** Subject */
+            subject: string;
+        };
+        /** RoleAssignment */
+        RoleAssignment: {
+            /** Assigned At */
+            assigned_at: string;
+            /** Assigned By */
+            assigned_by: string;
+            /**
+             * Effective Now
+             * @description False while stored assignments are not in force.
+             */
+            effective_now: boolean;
+            /** Role */
+            role: string;
+            /** Subject */
+            subject: string;
+        };
+        /** RoleListResponse */
+        RoleListResponse: {
+            /**
+             * Message
+             * @description Why assignments are not in force; empty when they are.
+             */
+            message: string;
+            /** Roles */
+            roles: components["schemas"]["RoleAssignment"][];
+            /** Server Mode */
+            server_mode: boolean;
+            /**
+             * Truncated
+             * @description True when there are more rows than the 10,000 this route returns.
+             */
+            truncated: boolean;
+        };
+        /** RoleRevoked */
+        RoleRevoked: {
+            /** Ok */
+            ok: boolean;
+            /** Role */
+            role: string;
+            /** Subject */
+            subject: string;
+        };
+        /** RotatedApiKeyRecord */
+        RotatedApiKeyRecord: {
+            /** Created At */
+            created_at: string;
+            /** Expires At */
+            expires_at: string | null;
+            /** Key Id */
+            key_id: string;
+            /** Owner */
+            owner: string;
+            /** Revoked At */
+            revoked_at: string | null;
+            /** Roles */
+            roles: string[];
+            /** Rotate Expires At */
+            rotate_expires_at: string;
+            /** Rotate Overlap Seconds */
+            rotate_overlap_seconds: number;
+            /** Workspace */
+            workspace: string | null;
+        };
         /**
          * ScoreSubmissionResult
          * @description ``POST /v0/capsules/{run_id}/scores``.
@@ -1711,6 +2169,90 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /** ServiceAccount */
+        ServiceAccount: {
+            /** Created At */
+            created_at: string;
+            /** Created By */
+            created_by: string;
+            /** Description */
+            description: string;
+            /**
+             * Disabled
+             * @description 1 when disabled, else 0.
+             */
+            disabled: number;
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Token Jti */
+            token_jti: string | null;
+        };
+        /** ServiceAccountCreated */
+        ServiceAccountCreated: {
+            /** Note */
+            note: string;
+            service_account: components["schemas"]["ServiceAccount"];
+            /** Subject */
+            subject: string;
+            /**
+             * Token
+             * @description The offline token. Shown once, never stored.
+             */
+            token: string;
+            /** Token Id */
+            token_id: string;
+        };
+        /** ServiceAccountDisabled */
+        ServiceAccountDisabled: {
+            /** Disabled */
+            disabled: boolean;
+            /** Id */
+            id: string;
+            /** Ok */
+            ok: boolean;
+            /** Token Revoked */
+            token_revoked: boolean;
+        };
+        /** ServiceAccountListResponse */
+        ServiceAccountListResponse: {
+            /** Service Accounts */
+            service_accounts: components["schemas"]["ServiceAccount"][];
+            /**
+             * Truncated
+             * @description True when there are more rows than the 10,000 this route returns.
+             */
+            truncated: boolean;
+        };
+        /** StepUpDetail */
+        StepUpDetail: {
+            /** Action */
+            action: string;
+            /**
+             * Code
+             * @constant
+             */
+            code: "step_up_required";
+            /** Max Age Seconds */
+            max_age_seconds: number;
+            /** Message */
+            message: string;
+        };
+        /**
+         * StepUpError
+         * @description 401 of a destructive route when the sign-in is older than the step-up limit.
+         */
+        StepUpError: {
+            detail: components["schemas"]["StepUpDetail"];
+        };
+        /** SuggestionsResponse */
+        SuggestionsResponse: {
+            /** Suggestions */
+            suggestions: components["schemas"]["RegistrationSuggestion"][];
+            /** Total Capsules Analyzed */
+            total_capsules_analyzed: number;
+        };
         /** UpdateWebhookRequest */
         UpdateWebhookRequest: {
             /** Description */
@@ -1725,6 +2267,28 @@ export interface components {
             url?: string | null;
             /** Workspace */
             workspace?: string | null;
+        };
+        /**
+         * UsageResponse
+         * @description ``GET /v0/usage``. ``global`` and ``drift`` are answered to an admin or auditor only.
+         */
+        UsageResponse: {
+            /** Drift */
+            drift?: {
+                [key: string]: unknown;
+            } | null;
+            /** Global */
+            global?: {
+                [key: string]: unknown;
+            } | null;
+            /** Next Cursor */
+            next_cursor: string | null;
+            /** Orgs */
+            orgs: components["schemas"]["OrgUsage"][];
+            /** Period */
+            period: string;
+            /** Workspaces */
+            workspaces: components["schemas"]["WorkspaceUsage"][];
         };
         /** ValidationError */
         ValidationError: {
@@ -1761,9 +2325,299 @@ export interface components {
             /** Target Environment */
             target_environment?: string | null;
         };
+        /** VersionResponse */
+        VersionResponse: {
+            /** Build Sha Source */
+            build_sha_source: string;
+            /** Extras */
+            extras: string[];
+            /** Features */
+            features: {
+                [key: string]: boolean;
+            };
+            /** Git Sha */
+            git_sha: string;
+            /** Schema Revision */
+            schema_revision: string;
+            /** Version */
+            version: string;
+        };
+        /** Webhook */
+        Webhook: {
+            /** Created At */
+            created_at: string;
+            /** Created By */
+            created_by: string;
+            /** Description */
+            description: string;
+            /** Disabled */
+            disabled: boolean;
+            /** Event Types */
+            event_types: string[] | null;
+            /** Hook Id */
+            hook_id: string;
+            /**
+             * Secret At Rest
+             * @enum {string}
+             */
+            secret_at_rest: "wrapped" | "plaintext";
+            /** Updated At */
+            updated_at: string;
+            /**
+             * Url
+             * @description The target, with every part that can carry a token masked.
+             */
+            url: string;
+            /** Workspace */
+            workspace: string | null;
+        };
+        /** WebhookCreated */
+        WebhookCreated: {
+            /** Note */
+            note: string;
+            /**
+             * Secret
+             * @description The signing secret. Shown once.
+             */
+            secret: string;
+            webhook: components["schemas"]["Webhook"];
+        };
+        /** WebhookDeleted */
+        WebhookDeleted: {
+            /** Deleted */
+            deleted: boolean;
+            /** Hook Id */
+            hook_id: string;
+            /** Ok */
+            ok: boolean;
+        };
+        /** WebhookDelivery */
+        WebhookDelivery: {
+            /** Attempts */
+            attempts: number;
+            /** Created At */
+            created_at: string;
+            /** Delivery Id */
+            delivery_id: string;
+            /** Event Id */
+            event_id: string;
+            /** Event Type */
+            event_type: string;
+            /** Hook Id */
+            hook_id: string;
+            /** Last Error */
+            last_error: string | null;
+            /** Last Status Code */
+            last_status_code: number | null;
+            /** Next Attempt At */
+            next_attempt_at: string | null;
+            /** Payload */
+            payload: string;
+            /** Redelivery Of */
+            redelivery_of: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pending" | "retrying" | "delivered" | "failed" | "dropped";
+            /** Updated At */
+            updated_at: string;
+        };
+        /** WebhookDeliveryListResponse */
+        WebhookDeliveryListResponse: {
+            /** Deliveries */
+            deliveries: components["schemas"]["WebhookDelivery"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+            /** Total */
+            total: number;
+        };
+        /** WebhookListResponse */
+        WebhookListResponse: {
+            /**
+             * Total
+             * @description The number of subscriptions in this answer.
+             */
+            total: number;
+            /**
+             * Truncated
+             * @description True when there are more rows than the 10,000 this route returns.
+             */
+            truncated: boolean;
+            /** Webhooks */
+            webhooks: components["schemas"]["Webhook"][];
+        };
+        /** WebhookPinged */
+        WebhookPinged: {
+            /** Delivery Id */
+            delivery_id: string;
+        };
+        /** WebhookRedelivered */
+        WebhookRedelivered: {
+            /** Delivery Id */
+            delivery_id: string;
+            /** Ok */
+            ok: boolean;
+            /** Redelivery */
+            redelivery: boolean;
+        };
+        /** WebhookResponse */
+        WebhookResponse: {
+            webhook: components["schemas"]["Webhook"];
+        };
+        /** Workspace */
+        Workspace: {
+            /** Created At */
+            created_at: string;
+            /** Created By */
+            created_by: string;
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Org Id */
+            org_id: string;
+            /** Slug */
+            slug: string;
+        };
+        /** WorkspaceCreated */
+        WorkspaceCreated: {
+            workspace: components["schemas"]["Workspace"];
+        };
+        /** WorkspaceListResponse */
+        WorkspaceListResponse: {
+            /**
+             * Truncated
+             * @description True when there are more rows than the 10,000 this route returns.
+             */
+            truncated: boolean;
+            /** Workspaces */
+            workspaces: components["schemas"]["Workspace"][];
+        };
+        /** WorkspaceResponse */
+        WorkspaceResponse: {
+            /** Memberships */
+            memberships: components["schemas"]["Membership"][];
+            workspace: components["schemas"]["Workspace"];
+        };
+        /** WorkspaceUsage */
+        WorkspaceUsage: {
+            /** Metrics */
+            metrics: {
+                [key: string]: number;
+            };
+            /** Org */
+            org: string;
+            /**
+             * Quota
+             * @description Present for a workspace with a configured budget.
+             */
+            quota?: {
+                [key: string]: unknown;
+            } | null;
+            /** Workspace */
+            workspace: string;
+        };
     };
-    responses: never;
-    parameters: never;
+    responses: {
+        /** @description The stored capsule failed its integrity check and is not served (`capsule_integrity_failed`). */
+        CapsuleIntegrity: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorEnvelope"];
+            };
+        };
+        /** @description Authenticated but not permitted: a missing role, or a workspace-bound API key used outside its workspace. */
+        Forbidden: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorEnvelope"];
+            };
+        };
+        /** @description Invalid request parameters or body. A body that cannot be decoded at all is answered with `detail` instead of the error envelope. */
+        MalformedBody: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorEnvelope"] | components["schemas"]["DetailError"];
+            };
+        };
+        /** @description Not supported when capsules are kept in an object store (`unsupported_with_object_store`). */
+        NotWithObjectStore: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorEnvelope"];
+            };
+        };
+        /** @description The request body, or a capsule file the route reads, exceeds a size limit. */
+        PayloadTooLarge: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorEnvelope"];
+            };
+        };
+        /** @description `rate_limited`, with `Retry-After` and the `X-RateLimit-*` headers, when rate limiting is on; or `quota_exceeded`, without them, when a hard storage quota is reached. */
+        TooManyRequests: {
+            headers: {
+                /** @description Seconds to wait before a retry. */
+                "Retry-After"?: number;
+                /** @description The most requests one burst may hold. */
+                "X-RateLimit-Limit"?: number;
+                /** @description Requests left in the current burst. */
+                "X-RateLimit-Remaining"?: number;
+                /** @description Seconds until the burst is full again. */
+                "X-RateLimit-Reset"?: number;
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorEnvelope"];
+            };
+        };
+        /** @description Missing or invalid bearer token. */
+        Unauthenticated: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorEnvelope"];
+            };
+        };
+        /** @description Missing or invalid bearer token; or, with step-up authentication on, a sign-in older than its limit (`detail.code` is `step_up_required`). */
+        UnauthenticatedOrStale: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorEnvelope"] | components["schemas"]["StepUpError"];
+            };
+        };
+        /** @description The server cannot answer now: it is busy, or the registry or the capsule store did not answer. `Retry-After` is present when the server knows how long to wait. */
+        Unavailable: {
+            headers: {
+                /** @description Seconds to wait before a retry. */
+                "Retry-After"?: number;
+                /** @description `busy` when the request was refused before any of it was handled, so sending it again is safe. */
+                "X-Nova-Admission"?: string;
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorEnvelope"];
+            };
+        };
+    };
+    parameters: {
+        /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+        "X-NovaFabric-Workspace": string;
+    };
     requestBodies: never;
     headers: never;
     pathItems: never;
@@ -2170,7 +3024,10 @@ export interface operations {
     flush_jwks_v0_admin_flush_jwks_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -2182,15 +3039,22 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["FlushJwksResponse"];
                 };
             };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     revoke_offline_token_v0_admin_offline_tokens__token_id__revoke_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path: {
                 token_id: string;
             };
@@ -2208,9 +3072,13 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["RevokedOfflineToken"];
                 };
             };
+            400: components["responses"]["MalformedBody"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            413: components["responses"]["PayloadTooLarge"];
             /** @description Validation Error */
             422: {
                 headers: {
@@ -2220,12 +3088,17 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     list_roles_v0_admin_roles_get: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -2237,17 +3110,22 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["RoleListResponse"];
                 };
             };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     assign_role_v0_admin_roles_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -2263,11 +3141,13 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["RoleAssigned"];
                 };
             };
+            400: components["responses"]["MalformedBody"];
+            401: components["responses"]["UnauthenticatedOrStale"];
+            403: components["responses"]["Forbidden"];
+            413: components["responses"]["PayloadTooLarge"];
             /** @description Validation Error */
             422: {
                 headers: {
@@ -2277,12 +3157,17 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     revoke_role_v0_admin_roles__subject___role__delete: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path: {
                 subject: string;
                 role: string;
@@ -2297,9 +3182,27 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["RoleRevoked"];
+                };
+            };
+            401: components["responses"]["UnauthenticatedOrStale"];
+            403: components["responses"]["Forbidden"];
+            /** @description The subject does not hold the role. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DetailError"];
+                };
+            };
+            /** @description Revoking the role would leave no way to administer the server. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DetailError"];
                 };
             };
             /** @description Validation Error */
@@ -2311,12 +3214,17 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     list_api_keys_v0_api_keys_get: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -2328,17 +3236,22 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ApiKeyListResponse"];
                 };
             };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     create_api_key_v0_api_keys_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -2354,11 +3267,21 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ApiKeyCreated"];
                 };
             };
+            /** @description Invalid request parameters or body. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"] | components["schemas"]["DetailError"];
+                };
+            };
+            401: components["responses"]["UnauthenticatedOrStale"];
+            403: components["responses"]["Forbidden"];
+            413: components["responses"]["PayloadTooLarge"];
             /** @description Validation Error */
             422: {
                 headers: {
@@ -2368,12 +3291,17 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     revoke_api_key_v0_api_keys__key_id__delete: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path: {
                 key_id: string;
             };
@@ -2387,9 +3315,18 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ApiKeyRevoked"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            /** @description The requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             /** @description Validation Error */
@@ -2401,12 +3338,17 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     rotate_api_key_v0_api_keys__key_id__rotate_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path: {
                 key_id: string;
             };
@@ -2420,9 +3362,27 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ApiKeyRotated"];
+                };
+            };
+            /** @description Invalid request parameters or body. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            401: components["responses"]["UnauthenticatedOrStale"];
+            403: components["responses"]["Forbidden"];
+            /** @description The requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             /** @description Validation Error */
@@ -2434,6 +3394,8 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     listAssets: {
@@ -2444,7 +3406,10 @@ export interface operations {
                 asset_type?: string | null;
                 status?: string | null;
             };
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -2453,6 +3418,8 @@ export interface operations {
             /** @description A page of assets. `total` is present on the first page only — keyset pages omit it by design (ADR-0206). */
             200: {
                 headers: {
+                    /** @description `true` when the request used a legacy offset cursor (ADR-0188). */
+                    Deprecation?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -2495,18 +3462,29 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     createAsset: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path?: never;
             cookie?: never;
         };
         requestBody: {
             content: {
                 "application/json": {
+                    /**
+                     * Spec Yaml
+                     * @description The asset spec, as YAML text.
+                     */
+                    spec_yaml: string;
+                } & {
                     [key: string]: unknown;
                 };
             };
@@ -2527,7 +3505,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
+                    "application/json": components["schemas"]["ErrorEnvelope"] | components["schemas"]["DetailError"];
                 };
             };
             /** @description Missing or invalid bearer token. */
@@ -2557,21 +3535,27 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Validation Error */
+            413: components["responses"]["PayloadTooLarge"];
+            /** @description The request does not match its schema (`detail`), or its content is refused. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | components["schemas"]["ErrorEnvelope"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     getAsset: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path: {
                 asset_id: string;
             };
@@ -2624,12 +3608,17 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     promoteAsset: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path: {
                 asset_id: string;
             };
@@ -2638,6 +3627,18 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    /**
+                     * Force
+                     * @description Promote although a gate refuses. A promotion to `production` still needs a policy that allows it.
+                     * @default false
+                     */
+                    force?: boolean | null;
+                    /**
+                     * AssetStatus
+                     * @enum {string}
+                     */
+                    to_status: "development" | "validated" | "pending_approval" | "staging" | "production" | "archived";
+                } & {
                     [key: string]: unknown;
                 };
             };
@@ -2658,7 +3659,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
+                    "application/json": components["schemas"]["ErrorEnvelope"] | components["schemas"]["DetailError"];
                 };
             };
             /** @description Missing or invalid bearer token. */
@@ -2706,6 +3707,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["PayloadTooLarge"];
             /** @description Validation Error */
             422: {
                 headers: {
@@ -2715,6 +3717,8 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     assertion_consumer_service_v0_auth_saml_acs_post: {
@@ -2724,9 +3728,16 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/x-www-form-urlencoded": {
+                    /** @description The base64-encoded response. Other fields, `RelayState` among them, are ignored. */
+                    SAMLResponse: string;
+                };
+            };
+        };
         responses: {
-            /** @description Successful Response */
+            /** @description Not answered yet: this server cannot issue a session for a SAML sign-in, so a verified assertion is answered with 501. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2735,6 +3746,54 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            /** @description Invalid request parameters or body. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"] | components["schemas"]["DetailError"];
+                };
+            };
+            /** @description The assertion was rejected. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+            /** @description The operation failed on the server. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description SAML sign-in is not enabled (`saml_not_available`), or the assertion verified but this server cannot issue a session for it yet (`saml_session_unavailable`). */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            503: components["responses"]["Unavailable"];
         };
     };
     sp_initiated_login_v0_auth_saml_login_get: {
@@ -2746,13 +3805,40 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description Never answered: a sign-in that starts is the 302. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description To the identity provider's sign-in page. */
+            302: {
+                headers: {
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            429: components["responses"]["TooManyRequests"];
+            /** @description Not supported by this server's configuration. */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -2766,15 +3852,25 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description The service-provider metadata. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/samlmetadata+xml": string;
                 };
             };
+            /** @description The requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            429: components["responses"]["TooManyRequests"];
         };
     };
     listCapsules: {
@@ -2783,7 +3879,10 @@ export interface operations {
                 limit?: number;
                 cursor?: string | null;
             };
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -2792,6 +3891,8 @@ export interface operations {
             /** @description A page of run capsules. `total` is present on the first page only — keyset pages omit it by design (ADR-0206). */
             200: {
                 headers: {
+                    /** @description `true` when the request used a legacy offset cursor (ADR-0188). */
+                    Deprecation?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -2834,12 +3935,18 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            500: components["responses"]["CapsuleIntegrity"];
+            503: components["responses"]["Unavailable"];
         };
     };
     uploadCapsule: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -2852,6 +3959,8 @@ export interface operations {
             /** @description The stored capsule. */
             201: {
                 headers: {
+                    /** @description Present when a soft storage quota is exceeded: `<kind> <usage>/<limit>`. */
+                    "X-NovaFabric-Quota-Warning"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -2864,7 +3973,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
+                    "application/json": components["schemas"]["ErrorEnvelope"] | components["schemas"]["DetailError"];
                 };
             };
             /** @description Missing or invalid bearer token. */
@@ -2903,21 +4012,27 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Validation Error */
+            /** @description The request does not match its schema (`detail`), or its content is refused. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | components["schemas"]["ErrorEnvelope"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            500: components["responses"]["CapsuleIntegrity"];
+            503: components["responses"]["Unavailable"];
         };
     };
     bulk_delete_capsules_v0_capsules_bulk_delete_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -2933,24 +4048,42 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["BulkDeleteResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Invalid request parameters or body. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"] | components["schemas"]["DetailError"];
+                };
+            };
+            401: components["responses"]["UnauthenticatedOrStale"];
+            403: components["responses"]["Forbidden"];
+            413: components["responses"]["PayloadTooLarge"];
+            /** @description The request does not match its schema (`detail`), or its content is refused. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | components["schemas"]["ErrorEnvelope"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            501: components["responses"]["NotWithObjectStore"];
+            503: components["responses"]["Unavailable"];
         };
     };
     getCapsule: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path: {
                 run_id: string;
             };
@@ -2965,6 +4098,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CapsuleDetail"];
+                };
+            };
+            /** @description Invalid request parameters or body. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             /** @description Missing or invalid bearer token. */
@@ -2994,21 +4136,45 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Validation Error */
+            /** @description The request conflicts with the current state of the resource. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The request body, or a capsule file the route reads, exceeds a size limit. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The request does not match its schema (`detail`), or its content is refused. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | components["schemas"]["ErrorEnvelope"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            500: components["responses"]["CapsuleIntegrity"];
+            503: components["responses"]["Unavailable"];
         };
     };
     delete_capsule_v0_capsules__run_id__delete: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path: {
                 run_id: string;
             };
@@ -3022,7 +4188,36 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["CapsuleDeleted"];
+                };
+            };
+            /** @description Invalid request parameters or body. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            401: components["responses"]["UnauthenticatedOrStale"];
+            403: components["responses"]["Forbidden"];
+            /** @description The requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The request conflicts with the current state of the resource. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             /** @description Validation Error */
@@ -3034,12 +4229,27 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            /** @description The operation failed on the server. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            501: components["responses"]["NotWithObjectStore"];
+            503: components["responses"]["Unavailable"];
         };
     };
     submitCapsuleScore: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path: {
                 run_id: string;
             };
@@ -3104,6 +4314,8 @@ export interface operations {
             /** @description Idempotent replay — `score_id` was already present with an identical body, so no second line was appended. The body is the same as the 201; only the status differs. */
             200: {
                 headers: {
+                    /** @description Present when a soft storage quota is exceeded: `<kind> <usage>/<limit>`. */
+                    "X-NovaFabric-Quota-Warning"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -3113,6 +4325,8 @@ export interface operations {
             /** @description Score appended. */
             201: {
                 headers: {
+                    /** @description Present when a soft storage quota is exceeded: `<kind> <usage>/<limit>`. */
+                    "X-NovaFabric-Quota-Warning"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -3125,7 +4339,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
+                    "application/json": components["schemas"]["ErrorEnvelope"] | components["schemas"]["DetailError"];
                 };
             };
             /** @description Missing or invalid bearer token. */
@@ -3173,21 +4387,27 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Validation Error */
+            /** @description The request does not match its schema (`detail`), or its content is refused. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | components["schemas"]["ErrorEnvelope"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            501: components["responses"]["NotWithObjectStore"];
+            503: components["responses"]["Unavailable"];
         };
     };
     exportEvidence: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -3232,7 +4452,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
+                    "application/json": components["schemas"]["ErrorEnvelope"] | components["schemas"]["DetailError"];
                 };
             };
             /** @description Missing or invalid bearer token. */
@@ -3280,21 +4500,27 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Validation Error */
+            /** @description The request does not match its schema (`detail`), or its content is refused. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | components["schemas"]["ErrorEnvelope"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            500: components["responses"]["CapsuleIntegrity"];
+            503: components["responses"]["Unavailable"];
         };
     };
     getEvidenceBundle: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path: {
                 bundle_id: string;
             };
@@ -3347,12 +4573,17 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     downloadEvidenceBundle: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path: {
                 bundle_id: string;
             };
@@ -3363,10 +4594,11 @@ export interface operations {
             /** @description The bundle archive. */
             200: {
                 headers: {
+                    /** @description `attachment`, with the file name. */
+                    "Content-Disposition"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
                     "application/zip": unknown;
                 };
             };
@@ -3406,6 +4638,8 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     blast_radius_v0_lineage_blast_radius_get: {
@@ -3415,7 +4649,10 @@ export interface operations {
                 kind?: string | null;
                 depth?: number;
             };
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -3427,9 +4664,20 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["LineageWalkResponse"];
                 };
             };
+            /** @description Invalid request parameters or body. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             /** @description Validation Error */
             422: {
                 headers: {
@@ -3439,6 +4687,8 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     list_lineage_nodes_v0_lineage_nodes_get: {
@@ -3448,7 +4698,10 @@ export interface operations {
                 cursor?: string | null;
                 kind?: string | null;
             };
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -3457,12 +4710,25 @@ export interface operations {
             /** @description Successful Response */
             200: {
                 headers: {
+                    /** @description `true` when the request used a legacy offset cursor (ADR-0188). */
+                    Deprecation?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["LineageNodeListResponse"];
                 };
             };
+            /** @description Invalid request parameters or body. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             /** @description Validation Error */
             422: {
                 headers: {
@@ -3472,6 +4738,8 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     provenance_v0_lineage_provenance_get: {
@@ -3481,7 +4749,10 @@ export interface operations {
                 kind?: string | null;
                 depth?: number;
             };
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -3493,9 +4764,20 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["LineageWalkResponse"];
                 };
             };
+            /** @description Invalid request parameters or body. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             /** @description Validation Error */
             422: {
                 headers: {
@@ -3505,6 +4787,8 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     replay_chain_v0_lineage_replay_chain_get: {
@@ -3512,7 +4796,10 @@ export interface operations {
             query: {
                 run_id: string;
             };
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -3524,9 +4811,20 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ReplayChainResponse"];
                 };
             };
+            /** @description Invalid request parameters or body. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             /** @description Validation Error */
             422: {
                 headers: {
@@ -3536,12 +4834,17 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     list_orgs_v0_orgs_get: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -3553,17 +4856,22 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["OrgListResponse"];
                 };
             };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     create_org_v0_orgs_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -3579,11 +4887,22 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["OrgResponse"];
                 };
             };
+            400: components["responses"]["MalformedBody"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            /** @description The request conflicts with the current state of the resource. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
             /** @description Validation Error */
             422: {
                 headers: {
@@ -3593,12 +4912,26 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            /** @description Not supported by this server's configuration. */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            503: components["responses"]["Unavailable"];
         };
     };
     get_org_v0_orgs__org_id__get: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path: {
                 org_id: string;
             };
@@ -3612,9 +4945,18 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["OrgResponse"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            /** @description The requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             /** @description Validation Error */
@@ -3626,12 +4968,17 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     delete_org_v0_orgs__org_id__delete: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path: {
                 org_id: string;
             };
@@ -3645,9 +4992,27 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["DeletedById"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            /** @description The requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The request conflicts with the current state of the resource. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             /** @description Validation Error */
@@ -3659,18 +5024,34 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     schedule_replay_v0_replays_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path?: never;
             cookie?: never;
         };
         requestBody: {
             content: {
                 "application/json": {
+                    /**
+                     * Mode
+                     * @enum {string}
+                     */
+                    mode: "forensic" | "mocked" | "dry_run";
+                    /**
+                     * Run Id
+                     * @description The capsule to replay.
+                     */
+                    run_id: string;
+                } & {
                     [key: string]: unknown;
                 };
             };
@@ -3682,15 +5063,45 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ReplayJob"];
                 };
             };
+            /** @description Invalid request parameters or body. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"] | components["schemas"]["DetailError"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
             /** @description Role too low, or `mocked` mode while `replays.allow_mocked` is off (`server_execution_disabled`). */
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The request body, or a capsule file the route reads, exceeds a size limit. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
             };
             /** @description Validation Error */
             422: {
@@ -3701,12 +5112,18 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            501: components["responses"]["NotWithObjectStore"];
+            503: components["responses"]["Unavailable"];
         };
     };
     get_replay_v0_replays__replay_id__get: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path: {
                 replay_id: string;
             };
@@ -3720,7 +5137,18 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ReplayJob"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            /** @description The requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             /** @description Validation Error */
@@ -3732,12 +5160,18 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            501: components["responses"]["NotWithObjectStore"];
+            503: components["responses"]["Unavailable"];
         };
     };
     cancel_replay_v0_replays__replay_id__delete: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path: {
                 replay_id: string;
             };
@@ -3751,7 +5185,27 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ReplayJob"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            /** @description The requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The request conflicts with the current state of the resource. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             /** @description Validation Error */
@@ -3763,14 +5217,21 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            501: components["responses"]["NotWithObjectStore"];
+            503: components["responses"]["Unavailable"];
         };
     };
     replay_events_v0_replays__replay_id__events_get: {
         parameters: {
             query?: {
+                /** @description Resume after this event id. Read from the query, not from a header. */
                 "Last-Event-ID"?: string | null;
             };
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path: {
                 replay_id: string;
             };
@@ -3778,13 +5239,24 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description Server-sent events, until the replay ends. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "text/event-stream": string;
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            /** @description The requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             /** @description Validation Error */
@@ -3796,6 +5268,9 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            501: components["responses"]["NotWithObjectStore"];
+            503: components["responses"]["Unavailable"];
         };
     };
     get_registration_suggestions_v0_runs_suggest_register_get: {
@@ -3803,7 +5278,10 @@ export interface operations {
             query?: {
                 capsule_limit?: number;
             };
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -3815,7 +5293,18 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["SuggestionsResponse"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            /** @description The request body, or a capsule file the route reads, exceeds a size limit. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             /** @description Validation Error */
@@ -3827,12 +5316,18 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            501: components["responses"]["NotWithObjectStore"];
+            503: components["responses"]["Unavailable"];
         };
     };
     get_seal_policy_v0_seal_policy_get: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -3847,12 +5342,28 @@ export interface operations {
                     "application/json": components["schemas"]["PolicyResponse"];
                 };
             };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            /** @description The requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     list_seal_proposals_v0_seal__capsule_id__proposals_get: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path: {
                 capsule_id: string;
             };
@@ -3869,6 +5380,17 @@ export interface operations {
                     "application/json": components["schemas"]["ProposalSummary"][];
                 };
             };
+            /** @description Invalid request parameters or body. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             /** @description Validation Error */
             422: {
                 headers: {
@@ -3878,12 +5400,17 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     verify_seal_chain_v0_seal__capsule_id__verify_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path: {
                 capsule_id: string;
             };
@@ -3900,6 +5427,17 @@ export interface operations {
                     "application/json": components["schemas"]["VerifyResponse"];
                 };
             };
+            /** @description Invalid request parameters or body. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             /** @description Validation Error */
             422: {
                 headers: {
@@ -3909,12 +5447,18 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            500: components["responses"]["CapsuleIntegrity"];
+            503: components["responses"]["Unavailable"];
         };
     };
     list_service_accounts_v0_service_accounts_get: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -3926,17 +5470,22 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ServiceAccountListResponse"];
                 };
             };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     create_service_account_v0_service_accounts_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -3952,11 +5501,30 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ServiceAccountCreated"];
                 };
             };
+            /** @description Invalid request parameters or body. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"] | components["schemas"]["DetailError"];
+                };
+            };
+            401: components["responses"]["UnauthenticatedOrStale"];
+            403: components["responses"]["Forbidden"];
+            /** @description The request conflicts with the current state of the resource. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
             /** @description Validation Error */
             422: {
                 headers: {
@@ -3966,12 +5534,17 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     disable_service_account_v0_service_accounts__account_id__disable_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path: {
                 account_id: string;
             };
@@ -3985,9 +5558,18 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ServiceAccountDisabled"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            /** @description The requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             /** @description Validation Error */
@@ -3999,6 +5581,8 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     get_usage_v0_usage_get: {
@@ -4009,7 +5593,10 @@ export interface operations {
                 limit?: number;
                 cursor?: string | null;
             };
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -4021,9 +5608,20 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["UsageResponse"];
                 };
             };
+            /** @description Invalid request parameters or body. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             /** @description Validation Error */
             422: {
                 headers: {
@@ -4033,6 +5631,9 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            501: components["responses"]["NotWithObjectStore"];
+            503: components["responses"]["Unavailable"];
         };
     };
     export_usage_v0_usage_export_get: {
@@ -4049,7 +5650,10 @@ export interface operations {
                 /** @description Only this org slug. */
                 org?: string | null;
             };
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -4058,6 +5662,8 @@ export interface operations {
             /** @description Chargeback rows as an attachment (RFC 4180 CSV or NDJSON). */
             200: {
                 headers: {
+                    /** @description `attachment`, with the file name. */
+                    "Content-Disposition"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -4065,13 +5671,17 @@ export interface operations {
                     "text/csv": string;
                 };
             };
-            /** @description Invalid period, period range or format (error envelope). */
+            /** @description Invalid period, period range or format. */
             400: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
             };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             /** @description Validation Error */
             422: {
                 headers: {
@@ -4081,19 +5691,30 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
-            /** @description Registry exists but could not be read, e.g. locked (error envelope). */
+            429: components["responses"]["TooManyRequests"];
+            501: components["responses"]["NotWithObjectStore"];
+            /** @description Registry exists but could not be read, e.g. locked. */
             503: {
                 headers: {
+                    /** @description Seconds to wait before a retry. */
+                    "Retry-After"?: number;
+                    /** @description `busy` when the request was refused before any of it was handled, so sending it again is safe. */
+                    "X-Nova-Admission"?: string;
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
             };
         };
     };
     version_v0_version_get: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -4105,17 +5726,22 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["VersionResponse"];
                 };
             };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     list_webhooks_v0_webhooks_get: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -4127,17 +5753,22 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["WebhookListResponse"];
                 };
             };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     create_webhook_v0_webhooks_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -4153,11 +5784,21 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["WebhookCreated"];
                 };
             };
+            /** @description Invalid request parameters or body. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"] | components["schemas"]["DetailError"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            413: components["responses"]["PayloadTooLarge"];
             /** @description Validation Error */
             422: {
                 headers: {
@@ -4167,12 +5808,17 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     get_webhook_v0_webhooks__hook_id__get: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path: {
                 hook_id: string;
             };
@@ -4186,9 +5832,18 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["WebhookResponse"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            /** @description The requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             /** @description Validation Error */
@@ -4200,12 +5855,17 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     delete_webhook_v0_webhooks__hook_id__delete: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path: {
                 hook_id: string;
             };
@@ -4219,9 +5879,18 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["WebhookDeleted"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            /** @description The requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             /** @description Validation Error */
@@ -4233,12 +5902,17 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     update_webhook_v0_webhooks__hook_id__patch: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path: {
                 hook_id: string;
             };
@@ -4256,11 +5930,30 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["WebhookResponse"];
                 };
             };
+            /** @description Invalid request parameters or body. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"] | components["schemas"]["DetailError"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            /** @description The requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
             /** @description Validation Error */
             422: {
                 headers: {
@@ -4270,16 +5963,23 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     list_deliveries_v0_webhooks__hook_id__deliveries_get: {
         parameters: {
             query?: {
+                /** @description Only deliveries in this state; an unknown state matches none. */
                 status?: string | null;
                 cursor?: string | null;
+                /** @description Rows per page. A value outside 1 to 500 is clamped, not refused. */
                 limit?: number;
             };
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path: {
                 hook_id: string;
             };
@@ -4293,9 +5993,27 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["WebhookDeliveryListResponse"];
+                };
+            };
+            /** @description Invalid request parameters or body. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            /** @description The requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             /** @description Validation Error */
@@ -4307,12 +6025,17 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     redeliver_v0_webhooks__hook_id__deliveries__delivery_id__redeliver_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path: {
                 hook_id: string;
                 delivery_id: string;
@@ -4327,9 +6050,27 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["WebhookRedelivered"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            /** @description The requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The request conflicts with the current state of the resource. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             /** @description Validation Error */
@@ -4341,12 +6082,17 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     ping_webhook_v0_webhooks__hook_id__ping_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path: {
                 hook_id: string;
             };
@@ -4360,9 +6106,27 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["WebhookPinged"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            /** @description The requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The request conflicts with the current state of the resource. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             /** @description Validation Error */
@@ -4374,6 +6138,8 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     list_workspaces_v0_workspaces_get: {
@@ -4381,7 +6147,10 @@ export interface operations {
             query?: {
                 org_id?: string | null;
             };
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -4393,11 +6162,11 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["WorkspaceListResponse"];
                 };
             };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             /** @description Validation Error */
             422: {
                 headers: {
@@ -4407,12 +6176,17 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     create_workspace_v0_workspaces_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -4428,11 +6202,31 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["WorkspaceCreated"];
                 };
             };
+            400: components["responses"]["MalformedBody"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            /** @description The requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The request conflicts with the current state of the resource. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
             /** @description Validation Error */
             422: {
                 headers: {
@@ -4442,12 +6236,17 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     get_workspace_v0_workspaces__ws_id__get: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path: {
                 ws_id: string;
             };
@@ -4461,9 +6260,18 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["WorkspaceResponse"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            /** @description The requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             /** @description Validation Error */
@@ -4475,12 +6283,17 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     delete_workspace_v0_workspaces__ws_id__delete: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path: {
                 ws_id: string;
             };
@@ -4494,9 +6307,27 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["DeletedById"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            /** @description The requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The request conflicts with the current state of the resource. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             /** @description Validation Error */
@@ -4508,12 +6339,17 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     grant_membership_v0_workspaces__ws_id__memberships_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path: {
                 ws_id: string;
             };
@@ -4531,11 +6367,22 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["MembershipGranted"];
                 };
             };
+            400: components["responses"]["MalformedBody"];
+            401: components["responses"]["UnauthenticatedOrStale"];
+            403: components["responses"]["Forbidden"];
+            /** @description The requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
             /** @description Validation Error */
             422: {
                 headers: {
@@ -4545,12 +6392,17 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     revoke_membership_v0_workspaces__ws_id__memberships__principal___role__delete: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
+                "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
+            };
             path: {
                 ws_id: string;
                 principal: string;
@@ -4566,9 +6418,18 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["MembershipRevoked"];
+                };
+            };
+            401: components["responses"]["UnauthenticatedOrStale"];
+            403: components["responses"]["Forbidden"];
+            /** @description The requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             /** @description Validation Error */
@@ -4580,6 +6441,8 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
 }

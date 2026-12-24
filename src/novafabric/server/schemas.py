@@ -15,7 +15,9 @@ The cost of a documentation-only model is that nothing checks it, so it can
 quietly start lying. That cost is paid by
 ``tests/server/test_openapi_schema_conformance.py``, which validates a real
 response from every in-scope route against the model declared for it. If a route
-changes shape without its model following, the suite fails by name.
+changes shape without its model following, the suite fails by name. The other
+``/v0`` operations are in ``resource_schemas.py``, and
+``tests/server/test_openapi_matches_server.py`` checks all of them.
 
 Models reuse the project's existing enums and request models wherever they
 exist (``spec.models.AssetType``/``AssetStatus``). A restated enum is how the
@@ -61,6 +63,25 @@ _ERROR_DESCRIPTIONS: dict[int, str] = {
     409: "The request conflicts with the current state of the resource.",
     412: "A precondition on the request was not met.",
     413: "The request body, or a capsule file the route reads, exceeds a size limit.",
+    422: "The request does not match its schema (`detail`), or its content is refused.",
+    500: "The operation failed on the server.",
+    501: "Not supported by this server's configuration.",
+}
+
+#: On the answer of a listing that still serves legacy offset cursors.
+LEGACY_CURSOR_HEADERS: dict[str, Any] = {
+    "Deprecation": {
+        "description": "`true` when the request used a legacy offset cursor (ADR-0188).",
+        "schema": {"type": "string"},
+    }
+}
+
+#: On the answer of a route that serves a file.
+ATTACHMENT_HEADERS: dict[str, Any] = {
+    "Content-Disposition": {
+        "description": "`attachment`, with the file name.",
+        "schema": {"type": "string"},
+    }
 }
 
 
@@ -70,16 +91,22 @@ def error_responses(*codes: int) -> dict[int | str, dict[str, Any]]:
     Documentation-only, like everything else in this module — the handlers in
     ``server/errors.py`` already produce these bodies at runtime.
 
-    ``422`` is deliberately absent. Two different shapes answer on it: the
-    project's own ``ValidationError`` returns the envelope, while FastAPI's
-    request-validation failure returns ``HTTPValidationError``. Declaring one of
-    them as *the* 422 body would document a half-truth, so the framework's
-    automatic ``HTTPValidationError`` entry is left to stand alone.
+    Declare ``422`` only on a route that raises the project's own
+    ``ValidationError``, which returns the envelope. FastAPI's request-validation
+    failure answers the same status with ``HTTPValidationError``, so
+    ``server/openapi_document.py`` documents both bodies there; every other route
+    keeps the framework's entry alone. The refusals a route has because of what it
+    depends on (401, 403, 413, 429, 503) are added there too.
     """
     return {
         code: {"model": ErrorEnvelope, "description": _ERROR_DESCRIPTIONS[code]}
         for code in codes
     }
+
+
+def answers(status: int, model: type[BaseModel], *errors: int) -> dict[int | str, dict[str, Any]]:
+    """Declare a route's success body and its own error statuses. Documentation-only."""
+    return {status: {"model": model}, **error_responses(*errors)}
 
 
 # ---------------------------------------------------------------------------
@@ -317,6 +344,7 @@ class BundleSummary(BaseModel):
 
 
 __all__ = [
+    "ATTACHMENT_HEADERS",
     "AssetDetail",
     "AssetListResponse",
     "AssetSummary",
@@ -328,8 +356,10 @@ __all__ = [
     "ErrorDetail",
     "ErrorEnvelope",
     "EvidenceExportRequest",
+    "LEGACY_CURSOR_HEADERS",
     "PaginationMeta",
     "ScoreSubmissionResult",
+    "answers",
     "error_responses",
     "request_body",
 ]

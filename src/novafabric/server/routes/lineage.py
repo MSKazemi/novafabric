@@ -28,6 +28,12 @@ from novafabric.server.pagination import (
 )
 from novafabric.server.rbac import Role, reads_every_workspace, require_role
 from novafabric.server.read_limits import MAX_LIST_ROWS
+from novafabric.server.resource_schemas import (
+    LineageNodeListResponse,
+    LineageWalkResponse,
+    ReplayChainResponse,
+)
+from novafabric.server.schemas import LEGACY_CURSOR_HEADERS, answers, error_responses
 
 if TYPE_CHECKING:
     from novafabric.lineage._store import LineageStore
@@ -38,7 +44,14 @@ router = APIRouter(prefix="/lineage", tags=["lineage"])
 # ---------- nodes ----------
 
 
-@router.get("/nodes", response_model=None)
+@router.get(
+    "/nodes",
+    response_model=None,
+    responses={
+        200: {"model": LineageNodeListResponse, "headers": LEGACY_CURSOR_HEADERS},
+        **error_responses(400),
+    },
+)
 async def list_lineage_nodes(
     response: Response,
     limit: int = Query(default=50, ge=1, le=500),
@@ -170,7 +183,9 @@ def _node_item(r: Any) -> dict[str, Any]:
 # ---------- blast-radius ----------
 
 
-@router.get("/blast-radius", response_model=None)
+@router.get(
+    "/blast-radius", response_model=None, responses=answers(200, LineageWalkResponse, 400)
+)
 async def blast_radius(
     ref: str = Query(...),
     kind: str | None = Query(default=None),
@@ -208,7 +223,9 @@ async def blast_radius(
 # ---------- provenance ----------
 
 
-@router.get("/provenance", response_model=None)
+@router.get(
+    "/provenance", response_model=None, responses=answers(200, LineageWalkResponse, 400)
+)
 async def provenance(
     ref: str = Query(...),
     kind: str | None = Query(default=None),
@@ -246,7 +263,9 @@ async def provenance(
 # ---------- replay-chain ----------
 
 
-@router.get("/replay-chain", response_model=None)
+@router.get(
+    "/replay-chain", response_model=None, responses=answers(200, ReplayChainResponse, 400)
+)
 async def replay_chain(
     run_id: str = Query(...),
     db_path: Annotated[Path | None, Depends(get_db_path)] = None,

@@ -84,4 +84,5 @@ def require_step_up(
                 },
             )
 
+    _dep.step_up_action = action  # type: ignore[attr-defined]  # read by openapi_document
     return _dep

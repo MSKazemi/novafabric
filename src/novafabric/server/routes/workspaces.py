@@ -20,6 +20,15 @@ from novafabric.server.deps import DbPath
 from novafabric.server.errors import ConflictError, NotFoundError
 from novafabric.server.rbac import Role, require_role
 from novafabric.server.read_limits import MAX_LIST_ROWS
+from novafabric.server.resource_schemas import (
+    DeletedById,
+    MembershipGranted,
+    MembershipRevoked,
+    WorkspaceCreated,
+    WorkspaceListResponse,
+    WorkspaceResponse,
+)
+from novafabric.server.schemas import answers
 from novafabric.server.step_up import require_step_up
 
 router = APIRouter(prefix="/workspaces", tags=["workspaces"])
@@ -52,7 +61,7 @@ def _actor_fp(auth: AuthContext) -> str:
     return auth.subject[:8] if auth.subject else "anonymous"
 
 
-@router.post("", status_code=201)
+@router.post("", status_code=201, responses=answers(201, WorkspaceCreated, 404, 409))
 async def create_workspace(
     body: CreateWorkspaceRequest,
     auth: Annotated[AuthContext, Depends(require_role(Role.admin))],
@@ -77,7 +86,7 @@ async def create_workspace(
     return {"workspace": ws}
 
 
-@router.get("")
+@router.get("", responses=answers(200, WorkspaceListResponse))
 async def list_workspaces(
     _auth: Annotated[AuthContext, Depends(require_role(Role.admin))],
     db_path: DbPath,
@@ -88,7 +97,7 @@ async def list_workspaces(
     return {"workspaces": rows[:MAX_LIST_ROWS], "truncated": len(rows) > MAX_LIST_ROWS}
 
 
-@router.get("/{ws_id}")
+@router.get("/{ws_id}", responses=answers(200, WorkspaceResponse, 404))
 async def get_workspace(
     ws_id: str,
     _auth: Annotated[AuthContext, Depends(require_role(Role.admin))],
@@ -104,7 +113,7 @@ async def get_workspace(
     return {"workspace": ws, "memberships": memberships}
 
 
-@router.delete("/{ws_id}")
+@router.delete("/{ws_id}", responses=answers(200, DeletedById, 404, 409))
 async def delete_workspace(
     ws_id: str,
     auth: Annotated[AuthContext, Depends(require_role(Role.admin))],
@@ -131,6 +140,7 @@ async def delete_workspace(
     "/{ws_id}/memberships",
     status_code=201,
     dependencies=[Depends(require_step_up("role.assign"))],
+    responses=answers(201, MembershipGranted, 404),
 )
 async def grant_membership(
     ws_id: str,
@@ -165,6 +175,7 @@ async def grant_membership(
 @router.delete(
     "/{ws_id}/memberships/{principal}/{role}",
     dependencies=[Depends(require_step_up("role.revoke"))],
+    responses=answers(200, MembershipRevoked, 404),
 )
 async def revoke_membership(
     ws_id: str,
