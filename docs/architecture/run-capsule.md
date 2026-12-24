@@ -584,6 +584,9 @@ it is a placeholder (`https://user:$PASSWORD@host`).
   ` = ` without quotes that reads as code (lower-case words joined by `_` or `.`); one after a quoted name,
   as in JSON (`"password": "…"`); one after a name of a place in a list (`next_token`, `page_token`,
   `continuation_token`); and one after any other name (`DB_PASS=…`, `pwd=…`);
+- a value after an arrow, `:=` or `==`, as Ruby, PHP and other tools print it (`password => …`, `password -> …`), after a name
+  in brackets (`[password] => …`, `[password] = …`), or after a colon with a space before it (`password : …`). A support bundle masks
+  the arrow forms (works today), a capsule does not;
 - the rest of a value after a name when it is split: over two chunks of a streamed answer, two events or two
   lines, each part is read alone, so the part that follows the name is masked only when it is long enough by
   itself, and the part without the name is kept;
