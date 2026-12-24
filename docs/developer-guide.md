@@ -1432,6 +1432,11 @@ and refuses an event with both. Both readers refuse an event missing
 when it is a valid W3C version-00 value (lowercase hex ids); a malformed one is ignored. The
 Go writer emits `traceparent` only for well-formed ids.
 
+`payload_hash` covers the payload's value (sorted keys, no whitespace), not the bytes on the wire, which
+differ between the two writers: see section 2.1 of
+[the envelope specification](../schemas/event-envelope-v1/envelope-v1.md). No component computes or
+checks it today.
+
 Extension attribute names are lowercase `[a-z0-9]` per the CloudEvents naming
 rule (no hyphens or dots). Unknown broker-injected extension attributes are
 preserved across a `from_cloudevents()` → `to_cloudevents()` round-trip (stashed

@@ -1,0 +1,74 @@
+[
+  {
+    "name": "html characters",
+    "received": "{\"q\":\"a < b && c > d\"}",
+    "sent": "{\"q\":\"a \\u003c b \\u0026\\u0026 c \\u003e d\"}",
+    "payload_hash": "sha256:4b4e68cdf810a0fb96a246821ec0de4a69641193f3db8750162f0265fe429932"
+  },
+  {
+    "name": "html characters in a key",
+    "received": "{\"<k&>\":1}",
+    "sent": "{\"\\u003ck\\u0026\\u003e\":1}",
+    "payload_hash": "sha256:a26ca6cfce4eed40f20223b6825734705a6f3be10dc60b981cf420bdb0ba1d83"
+  },
+  {
+    "name": "raw line separators",
+    "received": "{\"t\":\"a\u2028b\u2029c\"}",
+    "sent": "{\"t\":\"a\\u2028b\\u2029c\"}",
+    "payload_hash": "sha256:71d2ca3dc8154c7191d76dff0a5e8eb8f2bfc8e5c810f02718257b75f075a76c"
+  },
+  {
+    "name": "whitespace",
+    "received": "{ \"a\" : [ 1 , 2 ] ,\t\"b\" : { \"c\" : \" kept  inside \" } }",
+    "sent": "{\"a\":[1,2],\"b\":{\"c\":\" kept  inside \"}}",
+    "payload_hash": "sha256:9532674b73c00c5248e8c9a87ff80b7a0e2010a2e72859f7dbf79574e7c426c5"
+  },
+  {
+    "name": "key order",
+    "received": "{\"z\":1,\"a\":{\"y\":2,\"b\":3},\"M\":4}",
+    "sent": "{\"z\":1,\"a\":{\"y\":2,\"b\":3},\"M\":4}",
+    "payload_hash": "sha256:248933fc368f974eabbff4006c1ee03dccd42b394ecfad9c44ad072f84d09833"
+  },
+  {
+    "name": "big integers",
+    "received": "{\"i\":[9007199254740993,18446744073709551617,-123456789012345678901234567890]}",
+    "sent": "{\"i\":[9007199254740993,18446744073709551617,-123456789012345678901234567890]}",
+    "payload_hash": "sha256:ed95752384e036b7f19037a463b28655ba6bb59a3cca2b788775b4ce218033bf"
+  },
+  {
+    "name": "floats",
+    "received": "{\"f\":[1.0,1e3,1E+2,1e-7,0.1,-0.0,-0,3.141592653589793238]}",
+    "sent": "{\"f\":[1.0,1e3,1E+2,1e-7,0.1,-0.0,-0,3.141592653589793238]}",
+    "payload_hash": "sha256:5f082dbd15fd8baff4e2418391f7877d28311d6b06e00cfe14be3cdb81026d75"
+  },
+  {
+    "name": "escapes already written",
+    "received": "{\"e\":\"\\u003c \\u2028 \\/ \\u00E9 \\ud83d\\ude00 \\n \\\" \\\\\"}",
+    "sent": "{\"e\":\"\\u003c \\u2028 \\/ \\u00E9 \\ud83d\\ude00 \\n \\\" \\\\\"}",
+    "payload_hash": "sha256:88aa1fcb40c04db22c9e699a6d603e228639c95b27db9b97d0d6f5cafa7f36d8"
+  },
+  {
+    "name": "raw non-ASCII",
+    "received": "{\"n\u00e9\":\"caf\u00e9 \u65e5\u672c \ud83d\ude00\"}",
+    "sent": "{\"n\u00e9\":\"caf\u00e9 \u65e5\u672c \ud83d\ude00\"}",
+    "payload_hash": "sha256:f63d09f85c2ac23994ec8f0c0c109a9d36b4abd25df85d0aeb90dd2ab85ae908"
+  },
+  {
+    "name": "lone surrogate escape",
+    "received": "{\"s\":\"\\ud800\"}",
+    "sent": "{\"s\":\"\\ud800\"}",
+    "payload_hash": "sha256:d06a70a1ca4d3ac4099cd5f35ecbb551be652247e0950c05790e8f0c58010851"
+  },
+  {
+    "name": "duplicate key",
+    "received": "{\"d\":1,\"d\":2}",
+    "sent": "{\"d\":1,\"d\":2}",
+    "payload_hash": "sha256:1b8adba507eae44988a5f4e416dacb926dffedfe3d649fcfa8bcd33a268be15d"
+  },
+  {
+    "name": "empty object",
+    "received": "{ }",
+    "sent": "{}",
+    "payload_hash": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+  }
+]
