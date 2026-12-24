@@ -311,10 +311,20 @@ elsewhere is not drained at job end.
 The epilog drains the job's spool before it stops the leaf: it runs the forwarder with
 `--drain-until-empty`, bounded by `NOVAFABRIC_EPILOG_DRAIN_PASSES` and
 `NOVAFABRIC_EPILOG_DRAIN_TIMEOUT`, and never deletes the spool. If the hub is unreachable or a
-limit is reached, the events stay in the spool, and `epilog.log` says so. Run the forwarder on it
-again before the directory is cleared (`/tmp` is cleared on reboot); it is drained when no
-`*.jsonl` or `*.unreadable` file is left. An `.unreadable` file
+limit is reached, the events not yet acknowledged stay in the spool, and `epilog.log` says so. The
+drain saves its position about once a second, so a drain killed at the limit is not lost work: the
+next one goes on from there and sends at most about the last second again. Run the forwarder on it
+again before the directory is cleared (`/tmp` is cleared on reboot); it is drained when the
+forwarder exits `0`. A job killed while it wrote an event can leave a `*.jsonl.tmp` file, which a
+drain sends only once the file is 5 minutes old; until then the forwarder exits `3`. An `.unreadable` file
 holds events that were **not** sent (see §2e): do not clear it with the directory.
+
+One forwarder drains a spool directory at a time. Keep `NOVAFABRIC_SPOOL_BASE` on a disk local to
+the node: the path below it is only the job id, so on shared storage all nodes of a job use one
+directory. Their epilogs then run one drain; the others find the spool locked, log "another
+forwarder is draining spool" and leave it. The Lustre path has the node name in it and does not
+share. The lock is a `flock`: on NFS or Lustre it holds between nodes only if the mount supports
+that ([which mounts do](../../docs/collector-reference.md#novafabric-spool-forwarder)).
 
 ### 2e. What is guaranteed
 
@@ -332,6 +342,9 @@ holds events that were **not** sent (see §2e): do not clear it with the directo
 - The spool is bounded: for `nova capture --emit-spool`, `NOVAFABRIC_SPOOL_MAX_MB` (256 MiB)
   and, with the pure-Python writer, 10 000 undrained events. When it is full during a long
   outage, **new events are dropped**, with a logged warning; the spooled ones are kept.
+- When the disk under the spool is full, the forwarder deletes segments the hub has already
+  acknowledged to make room for its position file. If other files fill the disk again, it exits
+  `1` and sends the last events again after each restart; free some space there.
 - The spool writers refuse an event over 1 MiB less 4 KiB, which leaves room for the publish
   headers under the default NATS payload limit. A larger event spooled by an earlier version
   is never acknowledged, so the forwarder stops at it and keeps the spool.
@@ -393,7 +406,7 @@ it. A backup taken on nats-server 2.15.3 does not restore on 2.14 or older.
 
 | Variable | Default | Description |
 |---|---|---|
-| `NOVAFABRIC_SPOOL_BASE` | `/tmp/novafabric` | Base directory for per-job spools (local disk). |
+| `NOVAFABRIC_SPOOL_BASE` | `/tmp/novafabric` | Base directory for per-job spools. Keep it on a local disk: on shared storage the nodes of a job share one spool (§2d). |
 | `NOVAFABRIC_HPC_STORAGE` | _(unset)_ | Set to `lustre` to use a Lustre-based spool path instead of local disk. |
 | `LUSTRE_SPOOL_PATH` | _(unset)_ | Lustre mount point for spool; required when `NOVAFABRIC_HPC_STORAGE=lustre`. |
 | `NOVAFABRIC_EPILOG_FLUSH_TIMEOUT` | `50` | Wall-clock seconds the epilog's stream-info request may take, connect included (capped with `timeout` when the node has it). Stopping the leaf takes up to 5 s more; keep the sum below Slurm's `EpilogTimeout` (or `PrologEpilogTimeout`). The name is historical: nothing is flushed. |

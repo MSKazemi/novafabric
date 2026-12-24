@@ -98,7 +98,7 @@ def join(
     contradicting one, so it leaves no row ``JOINED``.
 
     Raises:
-        OSError: *receipt_root* cannot be listed.
+        OSError: *receipt_root*, or a directory in it, cannot be listed.
     """
     loaded = receipts.load(
         receipt_root, dag_id=dag_id, dag_run_id=dag_run_id,

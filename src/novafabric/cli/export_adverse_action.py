@@ -24,6 +24,7 @@ import typer
 from rich.console import Console
 
 from novafabric.cli._markup import safe as escape
+from novafabric.cli._path_arg import require_local_path
 
 console = Console()
 err_console = Console(stderr=True)
@@ -66,6 +67,7 @@ def export_adverse_action_cmd(
       nova export-adverse-action --run-id 01KZ... --json
       nova export-adverse-action --run-id 01KZ... --out aa-pack.json
     """
+    require_local_path(capsule_dir, "--capsule-dir")
     from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
     from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
     from novafabric.compliance.export.finance.adverse_action import build_adverse_action_pack

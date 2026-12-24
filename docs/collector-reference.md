@@ -132,9 +132,9 @@ Flags use Go's `flag` package, so `-spool` and `--spool` are the same flag.
 | `--subject-prefix P` | `nova.evidence` | `NOVAFABRIC_SPOOL_SUBJECT` | Each event goes to `<P>.<run_id>`; an event with no parseable `run_id`, or a `run_id` that is not one NATS subject token (it contains a space, control character, `.`, `*` or `>`, or is over 256 bytes), goes to `<P>.unknown` |
 | `--interval D` | `500ms` | — | Pause between drain passes (Go duration: `500ms`, `2s`). Must be positive |
 | `--max-events N` | `1000` | — | Most events read and published in one pass. Must be positive |
-| `--drain-until-empty` | off | — | Job-end mode (experimental): run drain passes until the spool is empty, then exit `0`. It stops early at `--max-passes` or `--drain-timeout`, keeps the events it did not forward and exits `3`. It also exits `3` when the spool holds `*.unreadable` segments. It never deletes the spool, and it does not stay resident |
+| `--drain-until-empty` | off | — | Job-end mode (experimental): run drain passes until the spool is empty, then exit `0`. It stops early at `--max-passes` or `--drain-timeout`, keeps the events it did not forward and exits `3`. It also exits `3` when the spool holds `*.unreadable` segments, or a complete event its writer was killed before committing (a `*.jsonl.tmp` file; a drain started 5 minutes after it was written sends it). It never deletes the spool, and it does not stay resident |
 | `--max-passes N` | `100` | — | Job-end mode only: most drain passes. Must be positive |
-| `--drain-timeout D` | `60s` | — | Job-end mode only: wall-clock limit for the whole drain (Go duration: `45s`). Checked between passes, so a pass already running finishes first. Must be positive |
+| `--drain-timeout D` | `60s` | — | Job-end mode only: wall-clock limit for the whole drain (Go duration: `45s`). Checked between passes, so a pass already running finishes first; if something kills it instead, what it committed is kept. Must be positive |
 
 The job-end mode is what the Slurm epilog runs before it stops the leaf (see
 [`deploy/hpc/epilog.sh`](../deploy/hpc/epilog.sh)); the epilog bounds it again with `timeout` and
@@ -178,11 +178,35 @@ never calls that code, so the variable has no effect on it. The same is true of
   key, can still forge one (`deploy/hpc/README.md` §1). What it guarantees is that stream's
   configuration: with the HPC hub reference config and file storage, the event has been
   flushed to the hub's disk.
-- The checkpoint advances only after every event in the pass is acknowledged. If one is not
+- The checkpoint advances only past acknowledged events, about once a second within a pass and
+  at its end. A process killed in a pass sends again only what followed the last advance, so a
+  drain that is always cut short still gets further each time. If an event is not acknowledged
   (the hub is unreachable, the stream is missing or full, the subject is refused, or another
-  stream answered), the process exits `1` without advancing it. After a restart the spool
+  stream answered), the process exits `1` without advancing further. After a restart the spool
   resumes from the first unacknowledged event, so delivery is at least once, not exactly
   once, and consumers should deduplicate by `event_id`.
+- **One forwarder drains a spool directory at a time.** It holds an exclusive `flock` on
+  `forwarder.lock` in that directory until it ends, and a second one exits `4` before it reads
+  or sends anything. The kernel releases the lock when the process ends, also on `SIGKILL`.
+  How far the lock reaches depends on the filesystem:
+
+  | Spool on | A second forwarder is refused |
+  |---|---|
+  | A local disk or `tmpfs` | Always |
+  | NFS | From any node, when the mount uses the server's lock service. With `nolock` or `local_lock=flock` (or `all`), only on the same node |
+  | Lustre | From any node with the client mount option `flock`; only on the same node with `localflock` |
+  | A filesystem that refuses `flock` | Never: the forwarder logs a warning and drains without a lock, because stopping would leave every event there unsent |
+
+  Where the lock does not reach, a forwarder still refuses to move `checkpoint.json` back: it
+  exits `1`, and a restart reads from the newer position. That check and the write are two
+  steps, so it narrows the race and does not close it. On such a filesystem give each node its
+  own spool directory. The NFS and Lustre rows describe the Linux clients; NovaFabric's tests
+  run on a local disk only.
+- **A full disk.** `checkpoint.json` is replaced through a temporary file, which needs free
+  space. If there is none, the forwarder deletes the older segments the stream has already
+  acknowledged and tries once more. If that does not help (the acknowledged events are all in
+  one segment, or something else takes the space), it exits `1`, and each restart sends the last
+  events again until there is space. No unacknowledged event is deleted.
 - A segment it cannot open or read (permissions, a failing disk) is left as it is: the
   forwarder delivers what comes before it and exits `1`, on every restart until the file can be
   read. A segment that cannot be renamed aside stops it the same way.
@@ -205,7 +229,8 @@ never calls that code, so the variable has no effect on it. The same is true of
 | `0` | Stopped cleanly on SIGINT/SIGTERM; also `-h` / `--help` |
 | `1` | The spool could not be opened, NATS was unreachable, the stream could not be created or was refused (`--create-stream`), a spool read failed, or an event was not acknowledged |
 | `2` | Usage error: no spool directory (neither `--spool` nor `NOVAFABRIC_SPOOL_DIR`), a zero or negative `--interval` or `--max-events`, a server URL that is not `tls://`, a credential in `--nats`, or an unknown flag |
-| `3` | Job-end mode only (`--drain-until-empty`): events are left unsent, because a pass or time limit stopped the drain or the spool holds `*.unreadable` segments. They stay in the spool |
+| `3` | Job-end mode only (`--drain-until-empty`): events are left unsent, because a pass or time limit stopped the drain, or the spool holds `*.unreadable` segments or a complete event its writer never committed (`*.jsonl.tmp`). They stay in the spool |
+| `4` | Another forwarder is draining the spool directory. Nothing was sent, and the spool is unchanged |
 
 **Files** (in the spool directory):
 
@@ -214,6 +239,7 @@ never calls that code, so the variable has no effect on it. The same is true of
 | `<seq>.jsonl` | the spool writers | One committed segment: a 16-byte header (writer PID, 64-bit sequence, complete flag, version 1, little-endian) followed by JSONL events. `<seq>` is 20 zero-padded digits |
 | `<seq>[.<pid>].jsonl.tmp` | the spool writers | A segment being written. When the forwarder starts, a temp file older than 5 minutes is promoted if its header says the write completed, and deleted otherwise |
 | `checkpoint.json` | the forwarder | The last acknowledged sequence and offset |
+| `forwarder.lock` | the forwarder | Empty. The running forwarder holds a lock on it; it stays when the forwarder ends. Do not delete it while one runs: a second one could then start |
 | `<seq>.jsonl.<unix-nanos>.unreadable` | the forwarder | A committed segment whose content it cannot take (unknown header version, unfinished header, a line over 1 MiB). It is renamed aside with a warning that names it, and **its events are not forwarded**. Nothing deletes it, and its bytes count toward the spool's size bound, so enough of them make writers drop new events. To re-send one after fixing it, move it into an **empty** spool directory as `<seq>.jsonl`; renamed back in place after the checkpoint has passed it, it counts as acknowledged and is deleted unsent |
 
 ---

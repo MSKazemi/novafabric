@@ -91,6 +91,8 @@ _REGISTRY_RUN_IDS = (
     ("lineage_nodes", "first_seen_capsule_run_id"),
     ("runs_cache", "run_id"),
 )
+#: Where the content-search index, also in the registry database, keeps a run id.
+_SEARCH_RUN_IDS = (("capsule_docs", "run_id"), ("capsule_index_state", "run_id"))
 _METADATA_RUN_IDS = (("runs", "run_id"), ("capsules", "run_id"), ("signatures", "run_id"))
 
 
@@ -501,16 +503,40 @@ def _listed_elsewhere(conn: sqlite3.Connection, run_id: str, entry: GraphEntry) 
     return bool(row and row[0]) and str(Path(row[0]).resolve()) != entry.resolved
 
 
-def _holds_rows(conn: sqlite3.Connection, columns: Iterable[tuple[str, str]]) -> bool:
-    """Whether a (table, run-id column) of *columns* that exists has a row of any run."""
+def _holds_rows(
+    conn: sqlite3.Connection,
+    columns: Iterable[tuple[str, str]],
+    run_ids: Iterable[str] | None = None,
+) -> bool:
+    """Whether a (table, run-id column) of *columns* that exists has a row.
+
+    A row of one of *run_ids*, or of any run when that is None.
+    """
     present = {row[0] for row in conn.execute("SELECT name FROM sqlite_master")}
+    wanted = None if run_ids is None else list(run_ids)
     return any(
         conn.execute(
-            f"SELECT 1 FROM {table} WHERE {column} IS NOT NULL LIMIT 1"  # noqa: S608
+            f"SELECT 1 FROM {table} WHERE {column} "  # noqa: S608
+            + ("IS NOT NULL LIMIT 1" if i is None else "= ? LIMIT 1"),
+            () if i is None else (i,),
         ).fetchone()
         for table, column in columns
         if table in present
+        for i in ([None] if wanted is None else wanted)
     )
+
+
+def _search_index_keeps(
+    conn: sqlite3.Connection, doubt: Iterable[str], unsure: bool
+) -> bool:
+    """Whether indexed text of a run that was to be removed may be left.
+
+    Call it after the removal: what is left of a *doubt* id was kept, and when the
+    capsule's own run id is *unsure* any indexed run may be it.
+    """
+    if unsure and _holds_rows(conn, _SEARCH_RUN_IDS):
+        return True
+    return _holds_rows(conn, _SEARCH_RUN_IDS, doubt)
 
 
 def _would_remove(
@@ -519,8 +545,9 @@ def _would_remove(
     run_ids: Iterable[str],
 ) -> bool:
     """Whether *remove* finds rows of any of *run_ids*. Changes nothing."""
-    before = conn.total_changes
     conn.execute("SAVEPOINT would_remove")
+    # Counted after it: FTS5 writes its pending deletes when a savepoint opens.
+    before = conn.total_changes
     try:
         for run_id in run_ids:
             remove(conn, run_id)
@@ -616,9 +643,13 @@ def drop_derived_rows(
     rows of *run_id* and the directory name go then, and each store that still has
     rows of any run is named, because they may be this one's.
 
-    *external* is the pass's :class:`ExternalStores`. They come last, after the
-    local commit, and never fail the delete: ``external.cleared(run_id)`` tells
-    :func:`not_erased` which of them no longer hold the run.
+    *external* is the pass's :class:`ExternalStores`. The run is only queued there,
+    after the local commit: the caller purges it with ``external.purge`` once nothing
+    can restore the capsule, and ``external.cleared(run_id)`` then tells
+    :func:`not_erased` which of them no longer hold the run. It is not queued, so
+    these stores keep its rows and are named, when another capsule in the store has or
+    may have the run id, or when the manifest names another run than the directory:
+    that run may be a capsule kept elsewhere.
 
     Raises on any other failure, so the caller keeps the capsule and can retry. The
     graph is purged first, before any database is write-locked, because that call
@@ -647,8 +678,7 @@ def drop_derived_rows(
         remains: list[str] = []
         unsure = not graph.run_id_known
         has_graph = any(path.exists() for path in _by_graph([graph]))
-        external = external or ExternalStores()
-        has_external = external.present()
+        has_external = external is not None and external.present()
         if registry is not None or metadata is not None or has_graph or has_external:
             ids = sorted({run_id, graph.run_id, graph.capsule_path.name})
             # Before the first delete: an unlistable store removes nothing.
@@ -660,6 +690,8 @@ def drop_derived_rows(
             set_ingest_tracked([graph], False)
         if has_graph and (graph.run_id in doubt or unsure):
             remains.append("knowledge-graph")
+        if registry is not None:
+            ensure_runs_cache(registry)  # commits, so before any delete: the jobs may be here too
         jobs = _existing(default_jobs_db_path())
         running = False
         if jobs is not None:
@@ -668,7 +700,6 @@ def drop_derived_rows(
                 _remove_replay_report(graph.capsule_path.parent, replay_id)
                 running = running or state == "running"  # it may still write its output
         if registry is not None:
-            ensure_runs_cache(registry)
             for i in ids:
                 if i not in kept or not _listed_elsewhere(registry, i, graph):
                     capsule_index.remove_run(registry, i)
@@ -678,6 +709,8 @@ def drop_derived_rows(
                 unsure and _holds_rows(registry, _REGISTRY_RUN_IDS)
             ):
                 remains.append("local-lineage")
+            if _search_index_keeps(registry, doubt, unsure):
+                remains.append("local-search-index")
         if metadata is not None:
             for i in ids:
                 if i not in kept:
@@ -711,8 +744,9 @@ def drop_derived_rows(
             )
         if left is not None:
             left.extend(remains + records)
-        if has_external and not doubt:  # in doubt: these rows are kept too, and named
-            external.purge(run_id, [i for i in ids if i not in kept], all_ids=not unsure)
+        # One id only: the directory name, which the manifest does not contradict.
+        if external is not None and has_external and not kept and len(ids) == 1:
+            external.add(run_id, graph.capsule_path, run_id_known=not unsure)
     finally:
         for conn in opened.values():
             conn.close()  # discards whatever was not committed
@@ -762,6 +796,8 @@ def drop_index_rows(
                     remove(conn, run_id)
             if _would_remove(conn, remove, doubt):
                 remains.append("local-lineage" if is_registry else "local-metadata-store")
+            if is_registry and _search_index_keeps(conn, doubt, unsure=False):
+                remains.append("local-search-index")
             conn.commit()
         finally:
             conn.close()

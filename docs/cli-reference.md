@@ -350,6 +350,13 @@ runs on a damaged capsule. A sealed capsule is judged by the seal check, not by 
 directory and exits 1. Both still exit 0 on a directory that holds no capsule, unless it holds a
 `lineage.jsonl` with no `capsule.yaml`.
 
+**A URL where a local path is expected** (works today). An option that names a capsule store, a
+NovaFabric home, another local store or a database file refuses a URL: exit `2`, no part of the
+value is printed (it may hold a password) and nothing is created. Two options also take a Postgres
+DSN and keep doing so: `nova seal log verify --db` and `nova ledger verify --merkle-db`. Output
+files and directories, key files, `--bundle-dir`, `--root`, `--replay-dir`, `--crl-dir`, positional
+arguments and most path environment variables are not checked this way.
+
 ## Setup (v0.38)
 
 ### nova init
@@ -407,7 +414,7 @@ nova capture --output-dir /mnt/runs python agent.py
 Options:
 - `--output-dir, -o PATH` — base directory for capsule storage (default: `$NOVAFABRIC_HOME/capsules/`)
 - `--daemon` / `--no-daemon` — hand a plain capture to the [warm capture daemon](warm-capture-daemon.md) when one is running; falls back to in-process capture when none is (experimental).
-- `--timeout FLOAT` — wall-clock deadline in seconds for the captured command: a positive, finite number (`inf`, `nan`, zero and negative values are a usage error, exit 2). Unset, `local`, `docker` and `kubernetes` use 600 s. For `slurm`, `lsf` and `pbs` the value becomes the job's time limit (`--time` in minutes, rounded up, `-W`, `-l walltime=`; an explicit `time`/`walltime` runner option wins); unset, Slurm uses the partition default, LSF `1:00` and PBS `01:00:00`, and NovaFabric waits 3600 s before cancelling the job. With `--timeout` unset, a time limit you asked for (`time` or `SBATCH_TIMELIMIT` for Slurm, `walltime` for LSF and PBS) is added to those 3600 s, so queue wait beyond one hour still counts against it; an unlimited Slurm time (`UNLIMITED`, `0`) means no deadline. A Slurm job whose state cannot be read for 3600 s in a row (with any deadline) is no longer waited for: the runner tries to cancel it and records `timeout` (exit 124), with `runner_metadata.final_state: UNKNOWN` and the last state it did read in `last_state_read`. A longer partition or queue default is not read: pass `--timeout`. If the submit itself (`sbatch`, `bsub`, `qsub`, `kubectl apply`) times out, the job may exist all the same: the run is recorded as `timeout` (exit 124) and the runner tries to cancel it, with `runner_metadata.cancelled: false` when it could not confirm that. To find a job whose id never came back, Slurm and LSF jobs are named `nf-<run-id>` and PBS jobs `nf-<last 12 characters of the run id>` (PBS looks it up with `qselect`). A name you chose (`SBATCH_JOB_NAME`, the `job_name` runner option) is kept, and then nothing is cancelled. Increase for long-running agents: `nova capture --timeout 3600 python agent.py`
+- `--timeout FLOAT` — wall-clock deadline in seconds for the captured command: a positive, finite number (`inf`, `nan`, zero and negative values are a usage error, exit 2). Unset, `local`, `docker` and `kubernetes` use 600 s. For `slurm`, `lsf` and `pbs` the value becomes the job's time limit (`--time` in minutes, rounded up, `-W`, `-l walltime=`; an explicit `time`/`walltime` runner option wins); unset, Slurm uses the partition default, LSF `1:00` and PBS `01:00:00`, and NovaFabric waits 3600 s before cancelling the job. With `--timeout` unset, a time limit you asked for (`time` or `SBATCH_TIMELIMIT` for Slurm, `walltime` for LSF and PBS) is added to those 3600 s, so queue wait beyond one hour still counts against it; an unlimited Slurm time (`UNLIMITED`, `0`) means no deadline. A Slurm or LSF job whose state cannot be read for 3600 s in a row (with any deadline) is no longer waited for: the runner tries to cancel it and records `timeout` (exit 124), with `runner_metadata.final_state: UNKNOWN` and the last state it did read in `last_state_read`. A longer partition or queue default is not read: pass `--timeout`. If the submit itself (`sbatch`, `bsub`, `qsub`, `kubectl apply`) times out, the job may exist all the same: the run is recorded as `timeout` (exit 124) and the runner tries to cancel it, with `runner_metadata.cancelled: false` when it could not confirm that. To find a job whose id never came back, Slurm and LSF jobs are named `nf-<run-id>` and PBS jobs `nf-<last 12 characters of the run id>` (PBS looks it up with `qselect`). A name you chose (`SBATCH_JOB_NAME`, the `job_name` runner option) is kept, and then nothing is cancelled. Increase for long-running agents: `nova capture --timeout 3600 python agent.py`
 - **Output cap.** For `slurm`, `lsf` and `pbs`, as for `local`, the capsule keeps the first 64 MiB of the job's stdout and of its stderr, with a line saying how many bytes were not kept. The log files themselves are left as the scheduler wrote them.
 - **Working directory.** A `slurm` job runs in the directory you ran `nova capture` in (`sbatch --chdir`), like `local`, `lsf` and `pbs` jobs, so that directory must be on the shared filesystem for relative paths in the command to resolve. Releases up to v0.110.0 ran it in the capsule store directory, where `python agent.py` could not find `agent.py`.
 - **When `--timeout` passes**, the runner stops the job before the capsule is sealed, so it cannot keep writing into it: `local` kills the process group, `docker` removes the container (`docker rm -f`), and `slurm`/`lsf`/`pbs` cancel the job (`scancel`/`bkill`/`qdel`). `runner_metadata` records `cancelled` (and `cancel_error` when the cancel failed). Before, batch jobs and containers ran on after the timeout. For `local` the deadline applies to the workload's own exit: a detached child (`setsid`, a daemon it started) that keeps stdout or stderr open neither stretches the run nor turns a success into a timeout — the capsule records the workload's exit code and notes that later output was not captured (releases up to v0.107.0 waited for the pipes to close, recorded `exit_code: 124`, and could block for the detached child's whole life).
@@ -992,7 +999,11 @@ client as it arrives, chunked when the upstream declared no usable length.
 **Works today (from a checkout; not in a release yet):** when a client retries an
 `input_required` call with `inputResponses`, the message is forwarded unchanged, but the
 recorded request keeps only each input key and its `action`; what a person typed reads
-`(withheld)`. What the server sends back is recorded as it is, under secret redaction. See
+`(withheld)`. If that retry fails with a JSON-RPC error, the error can quote what was typed, so
+its `message` and `data` read `(withheld)` too and only a numeric `code` is kept (this also
+covers the proxy's own "upstream unreachable" error). A stdio request over the 16 MiB
+limit is not read for this, so the error that answers it is kept. Any other answer, a tool
+result with `isError` included, is recorded as it is, under secret redaction. See
 [MCP capture](concepts.md) for the digest kept instead and what is not covered.
 
 In HTTP mode an SSE answer (`text/event-stream`) is relayed to the client as it
@@ -2747,6 +2758,8 @@ nova trend --metric cost --view prod-summarizer
   `skipped_count` with a warning — the report is never aborted by one bad
   capsule. An empty directory, or a window no capsule falls in, succeeds with
   an empty series.
+- A capsule where only some calls have a recorded cost is counted, and a warning says how many
+  calls have none: its cost is then a lower bound.
 
 Exit codes: usage errors (unknown metric/group-by, `--stat` on a non-latency
 metric, unparsable or pathological window) exit 2; runtime errors (missing
@@ -8841,7 +8854,8 @@ An improvement is never one.
 
 Exit codes: `0` every baseline metric held or improved; `1` a regression; `2` the files
 cannot be compared — different `suite_id`s, `suite_version`s or `oci_digest`s, a baseline metric is missing from the
-candidate (a suite that crashed before writing it, or a renamed metric), or a compared
+candidate (a suite that crashed before writing it, or a renamed metric), a compared metric is
+listed twice in one file with different values, or a compared
 value, or a confidence bound used by the z-test, is `NaN` or infinite. This includes
 one-sided intervals written with an infinite bound. So
 `nova eval compare baseline.json candidate.json && echo "No regression"` works as a CI
@@ -9080,6 +9094,14 @@ nothing is written through it or beside it.
 **One import per capsule** (works today): a capsule that already holds an
 `extensions/org.inspect/import.json` is refused with exit 2 and nothing is written, because a
 second import would replace the first one's record. Import each log into its own capsule.
+
+**Sample totals** (works today): the JSON export states the `total_samples` and
+`completed_samples` of the imported log, so samples that errored before they were scored still
+count in the total. Those samples are not written to `samples`, which lists scored ones only.
+
+**Sample ids** (works today): the JSON export gives each sample the `id` and `epoch` of the
+imported log. The import record keeps them (`samples`), with any secret in an id masked. Samples
+it does not name, such as those of a capsule imported by an earlier version, are numbered from 1.
 
 **Input bounds** (works today): the log must be a regular file of at most 256 MiB, nested no more
 than 512 levels; otherwise the command exits 2 and writes nothing.
@@ -9336,6 +9358,11 @@ nova experiment run --dataset items.jsonl --target my-agent@1.3.0 \
     --score-config exact_match@1 -- python agent.py "{input}"
 nova experiment compare <baseline_id> <candidate_id> --require-comparable
 ```
+
+**Numeric metrics.** The SPRT reads pass/fail outcomes, so it is not applied to a numeric metric.
+`compare` prints both means, the shift and whether it is drift (a 95% confidence interval that
+excludes 0, from 2 paired items up). A shift is reported, never gated: the exit code stays `0`
+however large it is, unless an item scored in the baseline has no score in the candidate (`3`).
 
 **Item counts.** The record's `item_counts` holds `attempted`, `errored`, `not_evaluated` (the run
 did not error but has no score, for example an item without `expected`) and `scored`;
@@ -10089,12 +10116,16 @@ nova doctor --troubleshoot
 ```
 
 With `--troubleshoot` (**experimental**): one line each for the storage backend, the `serve`
-extra, a `nova serve` on `127.0.0.1:4321`, the seal config and the dashboard token, marked
+extra, a `nova serve` on `127.0.0.1:4321`, the seal config, crashes while closing the
+[knowledge-graph store](#the-graph-in-nova-serve-isolation-and-recovery) and the dashboard token, marked
 `OK`, `FAILED`, `ABSENT` (not set up or not running) or `UNKNOWN`, with the next step. It is
 read-only and offline: the only connections are that loopback request and whatever the
 configured storage backend needs. The report prints no path, value or driver error text, and
 the token is never read. It exits 1 on any `FAILED`. Other notes that `nova doctor` prints on
 every run can still appear after or before the report, and can name paths.
+
+A recorded crash of the knowledge-graph worker is printed on every run. It does not change
+the exit code.
 
 With `--check-tokens`: reports how many serve-token records still store the secret itself
 rather than only a fingerprint. ADR-0252 stopped writing the secret, but could not rewrite
@@ -11466,7 +11497,7 @@ computer only; nothing is uploaded. It contains ONLY allowlisted members:
 | `logs/*.log` | Redacted tails of `*.log` files modified within `--log-window-hours`, only if you keep logs in `NOVAFABRIC_LOG_DIR` or `$NOVAFABRIC_HOME/logs` (`logs/README.txt` says when none were found, and names any recent log left out because it could not be read or the 5 MiB log limit was used up) |
 | `manifest.json` | SHA-256 and size of every other member, the redaction ruleset version and the local scrub version |
 
-Two passes run on every member. **Redaction** (ruleset `v11`) replaces values
+Two passes run on every member. **Redaction** (ruleset `v15`) replaces values
 under secret-like keys (from `v8` a quoted value up to its closing quote), known credential shapes (from `v7` also Google API keys, GitLab
 tokens and Stripe live keys) and the password of a URL's
 userinfo (`postgresql://nova:[REDACTED]@db/nova`) whatever key holds them, plus
@@ -11481,7 +11512,14 @@ From `v11` Groq (`gsk_`) and Perplexity (`pplx-`) keys are replaced too.
 From `v13` (works today) a URL password is also replaced when the user name holds `@`, and a
 PostgreSQL, MySQL or MariaDB URL password when it holds an unescaped `/`, `?` or `#`.
 From `v14` (works today) a secret parameter name written with percent escapes
-(`?pass%77ord=`) is read as written out, so its value is replaced too.
+(`?pass%77ord=`) is read as written out, so its value is replaced too. So is the value of a
+nested parameter whose innermost name is a secret one, with its brackets escaped or not
+(`?user[password]=`, `?user%5Bpassword%5D=`, `?token[]=`).
+From `v15` (works today) the URL query parameters include every name on the
+[capsule scanner's list](faq.md#what-does-the-secret-scan-not-catch), which adds `client_assertion`;
+`code` still counts from 16 characters only. They are also read after `#` and a JSON-escaped `&`
+(`\u0026`), and a nested name with percent-encoded brackets also as the first parameter of a form
+body (`user%5Bpassword%5D=`).
 Only regular `*.log` files are read; a symbolic link is skipped. Every
 archive entry carries the bundle's creation time and the gzip header no file name. The **local identity scrub** (`v1`) replaces your home directory with `~`;
 the name after any home prefix (`/home/`, `/Users/`, `C:\Users\`, also JSON-escaped
@@ -11745,7 +11783,7 @@ failed).
 | `NOVA_INTEGRATION` | `0` | Set to `1` to enable integration-gated tests (metadata scale, JanusGraph) (v0.24.0) |
 | `NOVAFABRIC_HPC_STORAGE` | — | Set to `lustre` (with `LUSTRE_SPOOL_PATH`) for the Slurm Prolog/Epilog to put the per-job spool on Lustre; any other value is ignored by them. Neither the Go leaf node nor `deploy/hpc/leaf-node.conf.tmpl` keeps a JetStream store: events wait in the spool until the hub acknowledges them |
 | `NOVAFABRIC_EPILOG_FLUSH_TIMEOUT` | `50` | Wall-clock seconds the Slurm Epilog's stream-info request may take. The whole epilog (this, the spool drain, up to 10 s more for a hung forwarder and 5 s for the leaf stop) must stay below Slurm's `EpilogTimeout` (or `PrologEpilogTimeout`): 105 s with the defaults |
-| `NOVAFABRIC_EPILOG_DRAIN_TIMEOUT` | `40` | Wall-clock seconds the Epilog's spool drain may take; checked between passes, with a hard kill 10 s later (experimental) |
+| `NOVAFABRIC_EPILOG_DRAIN_TIMEOUT` | `40` | Wall-clock seconds the Epilog's spool drain may take, a whole number (anything else is logged and the default is used); checked between passes, with a hard kill 10 s later (experimental) |
 | `NOVAFABRIC_EPILOG_DRAIN_PASSES` | `100` | Most drain passes the Epilog makes (experimental) |
 | `NOVAFABRIC_SPOOL_FORWARDER` | `novafabric-spool-forwarder` | Forwarder binary the Epilog runs to drain the spool (experimental) |
 | `NOVA_NATS_URL` | — | NATS server URL for `NATSJetStreamConsumer` (Evidence Fabric Tier 2); e.g. `nats://nats:4222`. The bundled Compose stack's NATS asks clients on port 4222 for a password (its monitoring port 8222 does not): `nats://nova:<NOVA_NATS_PASSWORD>@localhost:4222`. Requires `pip install novafabric[nats]` (v0.29.0) |
@@ -12048,8 +12086,8 @@ Which capsules "stay" is read from the `capsule.yaml` files of the deleted capsu
   shows or, when it contains a backslash, may hide.
 - A manifest that is a **link to nothing** keeps only the rows of its directory name.
 - Rows kept because a manifest does not say which run it has are an **incomplete erasure**: the
-  stores are named under `not_erased` (`local-lineage`, `local-metadata-store`, `knowledge-graph`),
-  and the command and `nova retention apply` exit 4. Repair or remove such a capsule **before** you
+  stores are named under `not_erased` (`local-lineage`, `local-search-index`,
+  `local-metadata-store`, `knowledge-graph`), and the command and `nova retention apply` exit 4. Repair or remove such a capsule **before** you
   delete for erasure: the kept rows are not removed later. Rows of a run that another capsule is
   known to have are that capsule's, and are not named.
 - The same holds when the **deleted capsule's own manifest** is missing, unreadable, damaged or
@@ -12093,10 +12131,28 @@ purged a second time after them. If that fails, each deleted item reports `error
 may still hold its run. No command removes one run afterwards: to clear it, move the graph files
 and `ingest_tracker.db` aside, run `nova kg init` and ingest the remaining capsules again.
 
-**PostgreSQL metadata store and KuzuDB lineage file** (experimental). After the local rows, the
-same commands and routes also remove the run from these two. A failure there never keeps the
-capsule: the store is named under `not_erased` instead. After three failures in a row a store is
-not tried again in the same `retention apply` or bulk delete.
+**PostgreSQL metadata store and KuzuDB lineage file** (experimental). Once the capsule is deleted
+for good, the same commands and routes also remove the run from these two. A failure or Ctrl-C
+there never brings the capsule back: the store is named under `not_erased` instead. After three
+failures in a row a store is not tried again in the same `retention apply` or bulk delete. Those
+two purge up to 20 deleted capsules together, and write the audit entries of the group after it: a
+process that is killed (SIGKILL, power loss) at that moment loses those entries, not the deletes.
+An audit entry that cannot be written (a full disk) does not cost the group its other entries, and
+nothing more is deleted after that group. `retention apply` then fails with the first error. A bulk
+delete still answers 200: a capsule that was deleted without its entry reports `error` with code
+`audit_append_failed`, one that was therefore kept reports `audit_unavailable`, and the top-level
+`audit_errors` counts the entries that are missing, the batch's own summary entry included.
+
+- **Which runs go.** Both stores keep the run, and are named, when the capsule's manifest names
+  another run than its directory, and when another capsule in the same store has or may have the
+  run id. They also keep it when, at that moment, any legal hold is active, a WORM lock names the
+  run (any lock, when the manifest does not say which run it has), or the holds or locks cannot be
+  read. All registries that this process can see count.
+- **Capsule stores that share these two are not compared.** NovaFabric keeps no list of your other
+  capsule stores, and the rows do not say which one they came from. Deleting the staging copy of a
+  run therefore also removes the rows of a production copy in another capsule store, even one that
+  is WORM-locked in a registry this process cannot see, and does not report it. Give each capsule
+  store its own metadata tenant and its own lineage file.
 
 - **PostgreSQL metadata store** (`NOVAFABRIC_METADATA_BACKEND=postgres`). Set
   `NOVAFABRIC_METADATA_TENANT_ID` to the UUID of the tenant whose rows may be removed. The rows of
@@ -12111,9 +12167,9 @@ not tried again in the same `retention apply` or bulk delete.
   `./.nova/kg/lineage.kuzu`, and at `NOVA_KUZU_DB_PATH` when set. The edges that the run's own
   events recorded go, then their nodes that no edge uses. An edge that a child run recorded stays
   and still names the run as its parent. The file stays named when another process has it open (a
-  running consumer does), when KuzuDB is not installed or cannot open it, when it holds tables or
-  edge types that NovaFabric did not write, and when a file that a setting names is not on this
-  host. Its free pages are not scrubbed. Events still in the NATS stream can add the run again.
+  running consumer does), when KuzuDB is not installed or cannot open it, when it holds tables that
+  NovaFabric did not write or the run has an edge of such a type, and when a file that a setting
+  names is not on this host. Its free pages are not scrubbed. Events still in the NATS stream can add the run again.
 
 **What is not erased** (experimental). This command and `nova retention apply` do not clear:
 
@@ -12151,11 +12207,12 @@ opened over the network, so a named store *may* hold the run's data. It is detec
 | Name under `not_erased` | Detected from |
 |---|---|
 | `local-lineage` | rows of the run kept in the registry database, because another capsule's manifest does not say which run it has; or rows of any run, when the deleted capsule's own manifest does not say |
+| `local-search-index` | the same for the content-search index (`nova search`), which is also in the registry database: indexed text of the run may still be searchable |
 | `local-metadata-store` | the same in the local metadata database |
 | `knowledge-graph` | the same for a local graph file, which is not searched, so it *may* hold the run; or a bulk delete whose second graph purge failed |
-| `postgresql-metadata-store` | `NOVAFABRIC_METADATA_BACKEND=postgres`, unless the delete removed the run's rows; named even then when the capsule's manifest does not say which run it has |
+| `postgresql-metadata-store` | `NOVAFABRIC_METADATA_BACKEND=postgres`, unless the delete removed the run's rows; named even then when the capsule's manifest does not say which run it has. Not named does not mean that no other capsule store used the removed rows |
 | `postgresql-lineage` | `NOVAFABRIC_BACKEND` or `NOVAFABRIC_SERVER_BACKEND` = `postgres`, or `NOVAFABRIC_POSTGRES_DSN` or `NOVA_DSN` set |
-| `kuzudb-lineage` | a file at `NOVA_KUZU_PATH` (else `./.nova/kg/lineage.kuzu`), or `NOVA_LINEAGE_BACKEND=kuzudb`, or `NOVA_KUZU_DB_PATH` set, unless the delete cleared the file |
+| `kuzudb-lineage` | a file at `NOVA_KUZU_PATH` (else `./.nova/kg/lineage.kuzu`), or `NOVA_LINEAGE_BACKEND=kuzudb`, or `NOVA_KUZU_DB_PATH` set, unless the delete cleared the run from the file. Not named does not mean that no other capsule store used the removed rows |
 | `janusgraph-lineage` | `NOVA_LINEAGE_BACKEND=janusgraph` or `NOVA_JANUSGRAPH_URL` set |
 | `non-sqlite-lineage` | any other value of `NOVA_LINEAGE_BACKEND` except `sqlite` |
 | `nats-jetstream` | `NOVA_NATS_URL`, `NOVA_NATS_STREAM` or `NOVAFABRIC_SPOOL_STREAM` set |
@@ -12245,6 +12302,7 @@ capsule store's `../registries/*/`), the same files `nova retention` reads. What
 | A readable `worm.db` whose row for the capsule carries a legal hold (`LocalWormAdapter.lock`), whatever its retention date | Refused, `worm_hold` (`locked_until` reads `9999-12-31T23:59:59.999999+00:00`: a hold has no expiry) |
 | A `worm.db` entry that cannot be read: not SQLite, empty, no `worm_capsules` table, a `locked_until` that does not parse, a directory, a dangling symbolic link, permission denied, or locked by another writer for 2 s | Refused, `worm_state_unavailable`; nothing is deleted. There is no override (`--force` included) |
 | A registry directory, a whole `registries` location, or a folder above it (such as `$NOVAFABRIC_HOME`) that is a symbolic link which does not resolve, for example to unmounted storage | Refused. Holds are checked first, so `nova capsule delete` and the delete routes refuse as an active legal hold `__corrupt__:<registry>` (`__corrupt__:*` when the whole location is unreachable); `nova retention` refuses with `retention_policy_unavailable`; a WORM-only check reports `worm_state_unavailable` naming the link. Releases up to this one read such a registry as absent, so its holds and locks did not apply |
+| The working directory of the command or server is gone (deleted, or replaced by a new one), so `./.novafabric/registries` cannot be located (works today) | Refused as an active legal hold `__corrupt__:*`. A server still starts. Start the command or server again in a directory that exists |
 | A `registries` location, a registry in it or the capsule store that `nova serve`, `nova server`, `nova retention apply` or `nova pii erase` saw earlier in the same run and that is gone now (storage unmounted, with or without a link) | Refused as an active legal hold `__corrupt__:<registry>` (`__corrupt__:*` for the store itself) until it is back. If you moved or removed it on purpose, restart the server or run the command again. A server looks when it starts and at every delete, and remembers only until it stops: after a restart, storage that is still away and has no link to it reads as never there, so mount it before you start the server. Each `nova server` worker process remembers what it saw itself. A single `nova capsule delete` has no earlier look to compare with |
 
 A damaged `worm.db` therefore blocks every delete until it is repaired or restored; see
@@ -13476,7 +13534,7 @@ result = PBSRunner().run(job)
 print(result.exit_code, result.runner_status)
 ```
 
-The runner submits via `qsub`, polls via `qstat`, and cancels via `qdel` on timeout or signal. Job script is injected at `PBS_JOBSCRIPT`. A job that `qstat -f` no longer lists is looked up with `qstat -x -f` (OpenPBS shows finished jobs only there; Torque's XML form is read too), and OpenPBS's `Exit_status` is read as the exit code. PBS's own values are mapped and reported as `killed`: a negative status (PBS could not run the job) gives exit 1, and `256+N` (killed by signal N) gives `128+N`. A job that left the queue with no exit status (for example deleted before it ran) is recorded as a failure. Logs are written to `stdout.<run_id>.log` / `stderr.<run_id>.log` in `output_dir`, so captures sharing an `output_dir` never read each other's output. Releases up to v0.107.0 polled a finished OpenPBS job until the timeout and used one `stdout.log` for every job.
+The runner submits via `qsub`, polls via `qstat`, and cancels via `qdel` on timeout or signal. Job script is injected at `PBS_JOBSCRIPT`. A job that `qstat -f` no longer lists is looked up with `qstat -x -f` (OpenPBS shows finished jobs only there; Torque's XML form is read too), and OpenPBS's `Exit_status` is read as the exit code. PBS's own values are mapped and reported as `killed`: a negative status (PBS could not run the job, or OpenPBS killed it at a resource limit, `-24` to `-29`, which `runner_error` names) gives exit 1, and `256+N` (killed by signal N) gives `128+N`. A server that keeps no finished jobs (OpenPBS without `job_history_enable`, its default) reports an unknown job; the exit status the job script recorded is then used, and `final_state` is `UNKNOWN`. A job with no exit status from either (for example killed, or deleted before it ran) is recorded as `killed`, exit 1. Logs are written to `stdout.<run_id>.log` / `stderr.<run_id>.log` in `output_dir`, so captures sharing an `output_dir` never read each other's output. Releases up to v0.107.0 polled a finished OpenPBS job until the timeout and used one `stdout.log` for every job.
 
 ### LSFRunner (Python API)
 
@@ -13498,7 +13556,7 @@ result = LSFRunner().run(job)
 print(result.exit_code, result.runner_status)
 ```
 
-The runner submits via `bsub`, polls via `bjobs`, and cancels via `bkill`. The job script shell-quotes every exported value (the capsule path, `PYTHONPATH`, `extra_env`); `#BSUB` directive values cannot be quoted, so a `job_name`, `queue`, `walltime` or `output_dir` (which defaults to the capsule directory) containing whitespace or a line break is refused with `failed_setup` before anything is submitted. So is a `job_name` containing `[`, which LSF reads as a job array whose tasks would all write into one capsule; run `nova capture` inside each array task instead. `resource_requirement` is wrapped in double quotes. The PBS runner applies the same rules to its `#PBS` lines. Releases up to v0.107.0 interpolated these unquoted, so a capsule path with a space silently produced an empty capture. Only the job's own `stdout.<jobid>.log` / `stderr.<jobid>.log` is read; a missing one is empty (releases up to v0.107.0 fell back to another job's log in a shared `output_dir`). The job script is piped to `bsub` on stdin; it is never written to disk or put on a command line, because it carries the `extra_env` values.
+The runner submits via `bsub`, polls via `bjobs`, and cancels via `bkill`. The job script shell-quotes every exported value (the capsule path, `PYTHONPATH`, `extra_env`); `#BSUB` directive values cannot be quoted, so a `job_name`, `queue`, `walltime` or `output_dir` (which defaults to the capsule directory) containing whitespace or a line break is refused with `failed_setup` before anything is submitted. So is a `job_name` containing `[`, which LSF reads as a job array whose tasks would all write into one capsule; run `nova capture` inside each array task instead. `resource_requirement` is wrapped in double quotes. The PBS runner applies the same rules to its `#PBS` lines. Releases up to v0.107.0 interpolated these unquoted, so a capsule path with a space silently produced an empty capture. Only the job's own `stdout.<jobid>.log` / `stderr.<jobid>.log` is read; a missing one is empty (releases up to v0.107.0 fell back to another job's log in a shared `output_dir`). The job script is piped to `bsub` on stdin; the runner never writes it to disk or puts it on a command line, because it carries the `extra_env` values. LSF quotes the script in the job report it adds to `stdout.<jobid>.log`; the runner masks the `extra_env` values and secret arguments in that report once the job ends.
 
 ---
 
@@ -13786,6 +13844,11 @@ sum. The same applies to `POST /api/cost/usage-breakdown`.
 of the prompt for OpenAI-style counts. For Anthropic-style counts it is not, and
 it can exceed 1.0.
 
+**No usage reported is unknown, not zero.** When the document reports no category (a manifest
+with no `usage_totals`, or one with only `total_tokens`), the text output says `unknown`. With
+`--json` and over the API, `counted_tokens`, `has_reasoning_tokens`, `is_multimodal` and
+`extra_total` are `null`.
+
 Exit codes: `0` rendered; `2` the input is missing or malformed.
 
 ### nova pricing list|show|add (experimental, ADR-0133)
@@ -13836,9 +13899,14 @@ nova pricing add claude-opus-4 --input 0.012 --output 0.060 \
 
 Prices are keyed by the ADR-0132 usage types (`--input`, `--output`,
 `--cached`, `--reasoning`, `--audio`, `--image`) with per-`unit` math
-(`per_1k`, `per_1m`; images are `per_image`), an ISO-4217 `--currency`
+(`per_1k`, `per_1m`, `per_image`), an ISO-4217 `--currency`
 (default USD, never converted), and an optional `--effective-from` date —
 the resolver picks the entry in force at the capsule's capture time.
+A `per_image` price is stored and shown but not used to price a call: a capsule records image
+**tokens**, not a number of images. `--image` always writes `per_image`, and the command says on stderr that the
+price is not used; to price image tokens,
+set the `image` price's `unit` to `per_1k` or `per_1m` in the catalog file. Otherwise
+`nova cost estimate` lists image tokens that no rate covers as `not charged`.
 `nova pricing add` writes the project catalog (`./.novafabric/pricing.yaml`) unless `--user`
 (the user catalog) or `--catalog PATH` (an explicit file) is given. A catalog it cannot write
 (a parent that is a file, no write permission) exits `1` with `Pricing error: cannot write catalog …`.
@@ -14192,7 +14260,7 @@ The dashboard's KG reads open the store read-only, with the same fallback as
 for writing: if one of them ends the worker, the graph is off for reads too (see
 below for how long).
 
-If a worker dies (while working or while closing the store), stops responding for
+If a worker dies (except as described next for closing the store), stops responding for
 five minutes, cannot be started, or cannot open the store, the server pauses the
 graph, logs one `Knowledge graph paused` error and keeps serving. The KG routes
 answer `503` with `KG unavailable: <reason>`, which says when the next try is. The
@@ -14203,10 +14271,21 @@ graph stays off until `nova serve` is restarted. A store that another process ho
 (for example a running `nova kg ingest`) also answers `503`, but does not count as a
 failure and is tried again. Shutting the server down ends the worker too.
 
-The cause of a crash while closing the store in the Kuzu library is not established
-(it has not been reproduced with synthetic stores of up to 420 MB). Everything the
-worker wrote was committed to the store's log before it closed. If failures keep
-happening, recover the store as described below.
+**A crash while closing the store** is treated apart when the write had already finished
+(works today). Its commits are in the store's log by then, so the server starts up to
+three new workers, one after the other, to read the store. If one can, the write counts
+as done, the graph stays on, and the server logs the crash. If none can, the graph is
+paused as above and the capsules are not marked as ingested. `nova doctor` reports how
+often this happened to the default store or the one `NOVA_KG_PATH` names. The count is
+kept in `<store>.close-crashes.json` beside the store and starts again with a new store.
+A purge is never reported as done after such a crash.
+
+One cause is known. Releases before 0.115.0 could open the store twice in one process,
+which damages it, and KuzuDB (0.11.3, its last release) can then crash in the checkpoint
+it runs on close, even in a release that opens the store once. A damaged store can still
+answer `store_health: ok`, and it can stop opening at any later write. Nothing here
+repairs it: **if a release before 0.115.0 ever wrote to your store, rebuild it as
+described below.** Other causes are not ruled out.
 
 To report such a crash, send the server's log and, if you can, the store files. The
 log holds the sizes of the store files after each failure and, for a segmentation
@@ -15582,7 +15661,11 @@ library. In a sealed capsule a rotation line must be signed for that seal or be 
 written before sealing). A rotation line, and every line after it, must name the manifest's
 `run_id`; lines before the first rotation may name the capsule directory instead, as earlier releases
 wrote them. A capsule whose manifest has no `run_id` cannot be rotated. If a run stops after the line was written and before the checkpoint, run the
-same command again; it adds no second line. If the old private key is lost, the capsule cannot be rotated and
+same command again; it adds no second line. A write that fails part way (a full disk) is undone, so the
+ledger still verifies as before. A process killed in the middle of the write can leave a partial last
+line: `nova ledger verify --root-pubkey` then exits `3`, and every anchor and rotation is refused. Compare
+the stream with a copy you trust, remove only the bytes after its last newline, and run the rotation
+again. If the old private key is lost, the capsule cannot be rotated and
 keeps its last checkpoint. On a sealed capsule a rotation can create `attestations.jsonl`, which
 `nova verify --strict` then reports, with or without `--ledger-pubkey`.
 

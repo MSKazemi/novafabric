@@ -485,6 +485,66 @@ def test_a_failed_retry_does_not_repeat_the_typed_value_in_its_error(
     assert _files_holding(writer.capsule_dir, PASSWORD) == []
 
 
+def _proxied(tmp_path: Path, transport: str, messages: list[dict[str, Any]]) -> CapsuleWriter:
+    from novafabric.proxy.mcp_proxy import MCPHttpProxy, MCPProxy
+
+    writer = _writer(tmp_path)
+    if transport == "stdio":
+        stdio = MCPProxy(upstream_cmd=["unused"], writer=writer, parent_span_id=SPAN,
+                         client_in=io.BytesIO(), client_out=io.BytesIO())
+        for index, message in enumerate(messages):
+            inspect = (stdio._inspect_server_message if index % 2
+                       else stdio._inspect_client_message)
+            inspect(json.dumps(message).encode() + b"\n")
+        return writer
+    http = MCPHttpProxy(listen_host="127.0.0.1", listen_port=0,
+                        upstream_url="http://upstream/mcp", writer=writer,
+                        parent_span_id=SPAN)
+    for request, answer in zip(messages[::2], messages[1::2]):
+        response = MagicMock(status_code=200, headers={"content-type": "application/json"},
+                             content=json.dumps(answer).encode())
+        with patch("httpx.post", return_value=response):
+            http.serve_one_request_for_test(json.dumps(request).encode())
+    return writer
+
+
+@pytest.mark.parametrize("transport", ["stdio", "http"])
+@pytest.mark.parametrize(
+    ("error", "stored"),
+    [
+        ({"code": -32602, "message": f"bad password {PASSWORD}", "data": {"got": PASSWORD}},
+         {"code": -32602, "message": WITHHELD_TEXT, "data": WITHHELD_TEXT}),
+        ({"code": PASSWORD, "message": "no", PASSWORD: 1},
+         {"code": WITHHELD_TEXT, "message": WITHHELD_TEXT}),
+        (f"bad password {PASSWORD}", WITHHELD_TEXT),
+    ],
+)
+def test_a_failed_retry_through_the_proxy_keeps_no_error_text(
+    tmp_path: Path, transport: str, error: Any, stored: Any,
+) -> None:
+    messages = [*_login_rounds()[:3], {"jsonrpc": "2.0", "id": 2, "error": error}]
+    writer = _proxied(tmp_path, transport, messages)
+    retry = [r for r in _records(writer.capsule_dir) if not is_exchange_leg(r)][-1]
+    assert retry["status"] == "error"
+    assert retry["error"] == {
+        "type": "JsonRpcError", "message": WITHHELD_TEXT, "traceback_ref": None,
+    }
+    assert retry["mcp"]["response_envelope"] == {"jsonrpc": "2.0", "id": 2, "error": stored}
+    assert _files_holding(writer.capsule_dir, PASSWORD) == []
+
+
+@pytest.mark.parametrize("transport", ["stdio", "http"])
+@pytest.mark.parametrize("retry", [{}, {"inputResponses": {"login": {"action": "decline"}}}])
+def test_the_proxy_keeps_the_error_text_when_nothing_was_typed(
+    tmp_path: Path, transport: str, retry: dict[str, Any],
+) -> None:
+    answer = {"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "disk full"}}
+    writer = _proxied(tmp_path, transport, [_call(1, **retry), answer])
+    record = [r for r in _records(writer.capsule_dir) if not is_exchange_leg(r)][-1]
+    assert record["error"]["message"] == "disk full"
+    assert record["mcp"]["response_envelope"] == answer
+
+
 def test_mocked_replay_matches_the_retry_although_its_value_is_withheld(
     tmp_path: Path,
 ) -> None:

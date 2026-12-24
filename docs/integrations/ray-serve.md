@@ -21,6 +21,24 @@ Put `capture_request` on the method, not on the class. Sync and `async def` meth
 Generator handlers are refused. To record what a *client* saw, including request and response
 text, see [`examples/ray-serve-capture`](../../examples/ray-serve-capture/README.md).
 
+## Recording the request id
+
+Ray Serve has no public function that returns the current request id (checked against Ray 2.61.0),
+and NovaFabric does not read headers by itself. To record the id, say where it is. For HTTP, Ray
+Serve documents the [`X-Request-ID` header](https://docs.ray.io/en/latest/serve/monitoring.html#set-request-id):
+
+```python
+    @capture_request("chat", request_id=lambda self, request: request.headers.get("x-request-id"))
+    async def __call__(self, request):
+        ...
+```
+
+The function gets the same arguments as the method and runs in the request path, so keep it to a
+lookup. Only its return value is recorded, and only if it is 1 to 128 letters, digits or `. _ : -`;
+anything else, or an exception in the function, gives `unknown` and the request continues. The
+client can choose the header, so ids can repeat or be forged: use the id to find matching Ray Serve
+log lines, not to prove who called. `run_id` is the unique one.
+
 ## What a receipt says
 
 `extensions["io.novafabric.ray_serve"]` in `capsule.yaml`. A value that could not be read is
@@ -30,12 +48,12 @@ text, see [`examples/ray-serve-capture`](../../examples/ray-serve-capture/README
 |---|---|
 | `app_name`, `deployment`, `replica_id` | From `serve.get_replica_context()` (a Ray *developer* API). |
 | `multiplexed_model_id` | From `serve.get_multiplexed_model_id()` (beta). The caller chooses it, so it is a claim, not proof of which model answered. |
-| `request_id` | Always `unknown`: Ray Serve has no public getter for it. |
+| `request_id` | What your `request_id=` function returned, otherwise `unknown`. The client can choose it. |
 | `outcome_scope` | `handler_return`: the status is how the method ended. A streaming response it returned may still fail later. |
 
 The capsule also has the usual `run_id` (one per request), start and end times, `status`, the
 exception **type** on failure, and the environment record every capsule has. Arguments, return
-values, headers and exception messages are not recorded.
+values, headers and exception messages are not recorded, apart from the one id you select above.
 
 ## Cost and limits
 

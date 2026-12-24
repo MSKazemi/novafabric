@@ -153,12 +153,50 @@ def check_seal_config() -> Finding:
     )
 
 
+def check_knowledge_graph() -> Finding:
+    """Whether a worker of ``nova serve`` crashed closing the default graph store.
+
+    Reads the record beside the store, never the store itself.
+    """
+    from novafabric._paths import default_capsule_dir
+    from novafabric.kg.close_crashes import read_close_crashes
+
+    topic = "knowledge graph"
+    named = os.environ.get("NOVA_KG_PATH")
+    store = (
+        Path(named) if named else default_capsule_dir() / ".nova" / "kg" / "nova_kg.kuzu"
+    )
+    try:
+        crashes = read_close_crashes(store)
+        exists = store.is_file()
+    except (OSError, ValueError):
+        return Finding(
+            topic,
+            State.UNKNOWN,
+            "The record of crashes beside the store could not be read.",
+            "Check the permissions of the store's folder.",
+        )
+    if not exists:
+        return Finding(topic, State.ABSENT, "No knowledge-graph store at the default place.")
+    if crashes is None:
+        return Finding(topic, State.OK, "No crash while closing the store is recorded.")
+    return Finding(
+        topic,
+        State.UNKNOWN,
+        f"A worker crashed {crashes.count} time(s) while closing the store. Its finished "
+        "writes were committed first, but the store may be damaged.",
+        "Rebuild the store if a release before 0.115.0 ever wrote to it, or if the count "
+        'grows: docs/cli-reference.md, "The graph in nova serve: isolation and recovery".',
+    )
+
+
 def run_checks() -> list[Finding]:
     return [
         check_storage(),
         check_serve_extra(),
         check_server(),
         check_seal_config(),
+        check_knowledge_graph(),
         Finding(
             "dashboard token",
             State.UNKNOWN,

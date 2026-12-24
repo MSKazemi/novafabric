@@ -74,7 +74,7 @@ def correlate(
     exported. A receipt that never arrived is only visible in *expected_tries*.
 
     Raises:
-        OSError: *receipt_root* cannot be listed.
+        OSError: *receipt_root*, or a directory in it, cannot be listed.
     """
     loaded = receipts.load(
         receipt_root, dag_id=dag_id, dag_run_id=dag_run_id,

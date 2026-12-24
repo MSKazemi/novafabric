@@ -1,13 +1,14 @@
 """The knowledge-graph worker process: ``python -P -m novafabric.kg.worker``.
 
 One request per process. It opens the store once, runs one operation, closes the
-connection and then the database, and only then answers, so a crash while closing
-is never reported as success. Kuzu is a native library; running it here means a
-segmentation fault ends this process and not ``nova serve``.
+connection and then the database, and only then answers. Kuzu is a native library;
+running it here means a segmentation fault ends this process and not ``nova serve``.
 
 Protocol (JSON lines). The parent writes one request to stdin and keeps it open;
 closing it asks a long ingest to stop between capsules. The child writes ``log``,
-``progress`` and ``closing`` messages, then one ``result`` or ``error``.
+``progress`` and ``closing`` messages, then one ``result`` or ``error``. ``closing``
+holds the ``value`` of a finished write whose commits outlive a crash from there on;
+the parent uses it only after a new worker has read the store.
 """
 from __future__ import annotations
 
@@ -36,6 +37,11 @@ _ORPHAN_GRACE_S = 30.0
 
 #: Operations that write nothing: the store is opened read-only for them.
 _READ_OPS = frozenset({"status", "audit", "topology", "agent_edges"})
+
+#: Writes that stand if closing the store then crashes: Kuzu syncs its log at every
+#: commit and replays it on the next open, and running one again changes nothing.
+#: Not ``forget_run``: an erasure is reported done only after a clean close.
+_KEPT_IF_CLOSE_CRASHES = frozenset({"init", "ingest", "ingest_capsule"})
 
 
 def _ingest_dir(pipeline: KGIngestionPipeline, target: Path) -> dict[str, Any]:
@@ -205,6 +211,7 @@ def _serve(request: dict[str, Any], channel: _Channel, stop: threading.Event) ->
         kind = "busy" if LOCKED_MESSAGE in str(exc) else "open"
         channel.send({"type": "error", "kind": kind, "message": str(exc)})
         return
+    closing: dict[str, Any] = {"type": "closing"}
     try:
         try:
             value = (
@@ -220,9 +227,11 @@ def _serve(request: dict[str, Any], channel: _Channel, stop: threading.Event) ->
                     should_stop=stop.is_set,
                 )
             )
+            if request["op"] in _KEPT_IF_CLOSE_CRASHES:
+                closing["value"] = value
         finally:
             # A crash from here on is the store's, not the last capsule's.
-            channel.send({"type": "closing"})
+            channel.send(closing)
             store.close()
     except Exception as exc:  # noqa: BLE001 — reported, never a silent exit
         channel.send({"type": "error", "kind": "op", "message": str(exc)})

@@ -46,12 +46,15 @@ _MULTIMODAL_FIELDS: tuple[str, ...] = (
 
 
 class UsageBreakdown(BaseModel):
-    counted_tokens: int  # sum of reported categories; they can overlap (see module docstring)
+    """The breakdown. Every field but ``composition`` is None when nothing was reported:
+    a capsule that recorded no usage is not a capsule that used no tokens."""
+
+    counted_tokens: int | None  # sum of reported categories; can overlap (see module docstring)
     composition: dict[str, float]  # usage type -> share of counted_tokens (present types only)
     cached_read_ratio: float | None  # cached_tokens / input_tokens, None when not computable
-    has_reasoning_tokens: bool
-    is_multimodal: bool
-    extra_total: int  # sum of the open ``extra`` map (0 when absent)
+    has_reasoning_tokens: bool | None
+    is_multimodal: bool | None
+    extra_total: int | None  # sum of the open ``extra`` map (0 when only it is absent)
     # Intentionally NO cost/usd/efficient/within_budget/verdict field — token composition only.
 
 
@@ -67,8 +70,8 @@ def compute_usage_breakdown(usage_totals: Mapping[str, object]) -> UsageBreakdow
     ``usage_totals`` is the manifest aggregate: named token fields present only when the provider
     reported them, plus an open ``extra`` map. The composition gives each present usage type's share
     of ``counted_tokens`` (named fields except ``total_tokens``, plus ``extra.<key>`` entries;
-    categories can overlap). Absent types stay absent; an empty input yields a safe zero
-    breakdown.
+    categories can overlap). Absent types stay absent; when no category was reported the
+    counts and flags are unknown (``None``), not zero.
     """
     counts: dict[str, int] = {}
     for field in NAMED_USAGE_FIELDS:
@@ -86,6 +89,16 @@ def compute_usage_breakdown(usage_totals: Mapping[str, object]) -> UsageBreakdow
             if isinstance(key, str) and count is not None:
                 counts[f"extra.{key}"] = count
                 extra_total += count
+
+    if not counts:
+        return UsageBreakdown(
+            counted_tokens=None,
+            composition={},
+            cached_read_ratio=None,
+            has_reasoning_tokens=None,
+            is_multimodal=None,
+            extra_total=None,
+        )
 
     counted_tokens = sum(counts.values())
     composition = (

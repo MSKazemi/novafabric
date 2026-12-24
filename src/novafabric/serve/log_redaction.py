@@ -18,6 +18,8 @@ import re
 from collections.abc import Iterable, Mapping
 from urllib.parse import unquote
 
+from novafabric.capture._url_params import NESTED_CREDENTIAL_PARAMS, innermost_name
+
 #: What a redacted value is replaced with.
 REDACTED = "[REDACTED]"
 
@@ -26,10 +28,13 @@ UVICORN_LOGGERS: tuple[str, ...] = ("uvicorn", "uvicorn.error", "uvicorn.access"
 
 # A query/form parameter is named like a credential when its name, percent-decoded, ends
 # in "token" (token, access_token, id_token, …), "secret" or "password", or is an API key,
-# the page key or a ``ticket``. The server accepts none of the added names as a URL
-# credential; a client that sends one anyway must not have its value logged.
+# the page key, a ``ticket`` or a name on the capsule scanner's list (``sig``, ``passwd``;
+# ``key`` and ``code`` are left out, as they are often plain). The server accepts none of
+# the added names as a URL credential; a client that sends one anyway must not have its
+# value logged. A nested name (``user[password]``) goes by its innermost part.
 _CREDENTIAL_NAME_RE = re.compile(
-    r"[A-Za-z0-9_.-]*(?:token|secret|password|api[_-]?key)|page_key|ticket",
+    r"[A-Za-z0-9_.-]*(?:token|secret|password|api[_-]?key)|page_key|ticket|"
+    + "|".join(re.escape(name) for name in NESTED_CREDENTIAL_PARAMS),
     re.IGNORECASE,
 )
 # A value runs to the next &, #, whitespace or quote; a parameter starts after one of
@@ -49,6 +54,10 @@ def _decoded(text: str) -> str:
     return text
 
 
+def _names_credential(name: str) -> bool:
+    return any(_CREDENTIAL_NAME_RE.fullmatch(part) for part in (name, innermost_name(name)))
+
+
 def _redact_named(chunk: str) -> str:
     """*chunk* with all that follows its first credential-named ``name=`` redacted."""
     start = 0
@@ -56,9 +65,7 @@ def _redact_named(chunk: str) -> str:
         inner = _INNER_START_RE.search(chunk, start)
         end = inner.start() if inner else len(chunk)
         equals = chunk.find("=", start, end)
-        if 0 <= equals < len(chunk) - 1 and _CREDENTIAL_NAME_RE.fullmatch(
-            _decoded(chunk[start:equals])
-        ):
+        if 0 <= equals < len(chunk) - 1 and _names_credential(_decoded(chunk[start:equals])):
             return chunk[: equals + 1] + REDACTED
         if inner is None:
             return chunk

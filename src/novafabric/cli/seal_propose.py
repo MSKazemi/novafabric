@@ -18,7 +18,7 @@ from rich.console import Console
 
 from novafabric import _paths as _nf_paths
 from novafabric.cli._markup import safe as escape
-from novafabric.cli._path_arg import policy_db_to_read
+from novafabric.cli._path_arg import policy_db_to_read, require_local_path
 from novafabric.promote.bundle_store import PromoteBundleStore
 from novafabric.promote.exceptions import (
     BundleNotFoundError,
@@ -215,6 +215,7 @@ def seal_sign_cmd(
       nova seal sign path/to/manifest.json --backend sigstore \\
         --capsule-id abc123 --home ~/.novafabric
     """
+    require_local_path(home, "--home")
     import json as _json
     from pathlib import Path as _Path
 
@@ -363,6 +364,8 @@ def seal_propose_cmd(
         --target-env staging \\
         --key ~/.novafabric/keys/alice.key --cert ~/.novafabric/keys/alice.crt
     """
+    require_local_path(data_dir, "--data-dir")
+    require_local_path(db_path, "--db")
     # Validate justification length before any signing
     if len(justification) < 20:
         err_console.print(
@@ -471,6 +474,8 @@ def seal_approve_cmd(
       nova seal approve <proposal-uuid> --capsule-id <capsule-id> \\
         --key ~/.novafabric/keys/bob.key --cert ~/.novafabric/keys/bob.crt
     """
+    require_local_path(data_dir, "--data-dir")
+    require_local_path(db_path, "--db")
     capsule_id = _run_id_or_exit(capsule_id)
     bundle_store = _bundle_store(data_dir)
 
@@ -697,6 +702,8 @@ def seal_verify_cmd(
            proposal signed a hash of the id)
       11 — the proposal or approval bundle file is damaged and cannot be read
     """
+    require_local_path(data_dir, "--data-dir")
+    require_local_path(db_path, "--db")
     capsule_dir = _capsule_dir_or_absent(capsule_id)
     capsule_id = _run_id_or_exit(capsule_id, code=10)
     policy_store = PolicyStore(_policy_db(db_path), read_only=True)
@@ -767,6 +774,8 @@ def seal_bypass_cmd(
     time (notification_status pending or not_configured, never sent); delivery
     follows and its outcome is the seal.bypass.notify audit entry.
     """
+    require_local_path(data_dir, "--data-dir")
+    require_local_path(db_path, "--db")
     from datetime import UTC, datetime, timedelta
 
     from cryptography.x509 import NameOID, load_pem_x509_certificate

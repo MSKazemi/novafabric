@@ -43,6 +43,7 @@ from rich.console import Console
 from rich.table import Table
 
 from novafabric.cli._markup import safe
+from novafabric.cli._path_arg import require_directory
 from novafabric.eval.annotation_queue import (
     AnnotationError,
     AnnotationQueue,
@@ -542,8 +543,6 @@ def queue_populate(
             "--capsule-dir",
             help="Capsule root to scan (default: $NOVAFABRIC_CAPSULE_DIR, "
             "then $NOVAFABRIC_HOME/capsules).",
-            exists=True,
-            file_okay=False,
         ),
     ] = None,
     dry_run: Annotated[
@@ -568,6 +567,7 @@ def queue_populate(
       nova annotate queue populate triage-q
       nova annotate queue populate triage-q --dry-run --json
     """
+    require_directory(capsule_dir, "--capsule-dir", must_exist=True)
     from novafabric._paths import default_capsule_dir
     from novafabric.eval.annotation_store import populate_queue
 

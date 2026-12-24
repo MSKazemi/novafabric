@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from novafabric._sqlite_util import refuse_database_in_sealed_capsule
+from novafabric.kg.close_crashes import forget_close_crashes
 from novafabric.kg.ingest_tracker import forget_tracked_capsules
 
 logger = logging.getLogger(__name__)
@@ -308,6 +309,7 @@ class KGStore:
         # Before the store exists, so a failure here is retried on the next open.
         if str(db_path) != ":memory:" and not self.db_path.exists():
             forget_tracked_capsules(self.db_path)
+            forget_close_crashes(self.db_path)
 
         self._db = _open_database(_kuzu, self.db_path, read_only=read_only)
         self._conn = _kuzu.Connection(self._db)

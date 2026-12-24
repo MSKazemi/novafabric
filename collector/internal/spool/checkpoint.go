@@ -1,6 +1,7 @@
 package spool
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -75,10 +76,23 @@ func LoadCheckpoint(dir string) (*Checkpoint, error) {
 	return cp, nil
 }
 
-// Advance atomically updates the checkpoint to (seq, offset).
+// ErrCheckpointMoved is returned by Advance when the checkpoint on disk is already past the
+// new position: another forwarder drains the same directory. Restart to read from there.
+var ErrCheckpointMoved = errors.New(
+	"spool: the checkpoint on disk is ahead; another forwarder drains this spool")
+
+// Advance atomically updates the checkpoint to (seq, offset). It never moves it back: a
+// writer numbers new events above the checkpoint, so one moved back gives them numbers a
+// faster forwarder has already passed, and they are never sent. The check and the rename are
+// two steps, so where forwarders cannot lock the spool this narrows the race, no more.
 // It writes to a .tmp file then renames into place — the only atomic
 // primitive used in the spool.
 func (cp *Checkpoint) Advance(seq uint64, offset int64) error {
+	if disk, err := LoadCheckpoint(cp.dir); err == nil && disk.HasAcked() &&
+		disk.LastAckSeq() != neverAckedSentinel &&
+		(disk.LastAckSeq() > seq || disk.LastAckSeq() == seq && disk.LastAckOffset() > offset) {
+		return fmt.Errorf("%w (at segment %d, not %d)", ErrCheckpointMoved, disk.LastAckSeq(), seq)
+	}
 	cp.data.LastAckSeq = seq
 	cp.data.LastAckOffset = offset
 	cp.data.Initialized = true
@@ -135,25 +149,33 @@ func (cp *Checkpoint) HasAcked() bool { return cp.data.Initialized }
 func (cp *Checkpoint) LastAckOffset() int64 { return cp.data.LastAckOffset }
 
 // partlyAcked reports whether path is the checkpoint's segment with events after the
-// acknowledged offset. The offset must end a line of this file, so a segment that merely
-// reuses the number is not read from the middle of an event.
-func partlyAcked(path string, cp *Checkpoint) bool {
+// acknowledged offset, and where to resume reading it. That is the offset, if it ends a line
+// of this file. An earlier version counted an event that ends in \r one byte short, so its
+// offset can lie inside a line, never past what was sent: reading then resumes at the start
+// of that line, which may send events twice but skips none.
+func partlyAcked(path string, cp *Checkpoint) (resume int64, ok bool) {
 	off := cp.LastAckOffset()
 	if !cp.HasAcked() || seqFromPath(path) != cp.LastAckSeq() || off <= 0 {
-		return false
+		return 0, false
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return false
+		return 0, false
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil || info.Size()-headerSize <= off {
-		return false
+		return 0, false
 	}
-	var last [1]byte
-	_, err = f.ReadAt(last[:], headerSize+off-1)
-	return err == nil && last[0] == '\n'
+	before := make([]byte, min(off, maxLineBytes+1))
+	start := off - int64(len(before))
+	if _, err := f.ReadAt(before, headerSize+start); err != nil {
+		return 0, false
+	}
+	if nl := bytes.LastIndexByte(before, '\n'); nl >= 0 {
+		return start + int64(nl) + 1, true
+	}
+	return 0, true
 }
 
 // recoverSegments scans dir and returns the paths of all fully committed
@@ -219,6 +241,42 @@ func setHeaderSeq(path string, seq uint64) error {
 	return errors.Join(err, f.Close())
 }
 
+// completeTmpHeader returns the header of a .jsonl.tmp file whose writer finished writing the
+// event but may not have committed it; false for a half-written or unreadable one.
+func completeTmpHeader(path string) (segmentHeader, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return segmentHeader{}, false
+	}
+	defer f.Close()
+	var buf [headerSize]byte
+	if _, err := io.ReadFull(f, buf[:]); err != nil {
+		return segmentHeader{}, false
+	}
+	hdr, err := decodeHeader(buf)
+	return hdr, err == nil && hdr.WriteComplete == 1
+}
+
+// UncommittedEvents counts the temp files in dir that hold a complete event. Its writer is
+// about to commit it, or was killed first; recovery promotes the file once it is older than
+// tmpGrace. Until then a drain does not send it, so a spool that holds one is not drained.
+func UncommittedEvents(dir string) (int, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, fmt.Errorf("spool: list %s: %w", dir, err)
+	}
+	n := 0
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".jsonl.tmp") {
+			continue
+		}
+		if _, ok := completeTmpHeader(filepath.Join(dir, e.Name())); ok {
+			n++
+		}
+	}
+	return n, nil
+}
+
 // promoteCompleteTmp renames a completed <seq>[.pid].jsonl.tmp to <seq>.jsonl and returns the
 // new path. It reports false (leaving the file for the caller to discard) when the header is
 // unreadable, the writer had not finished, the sequence in the header disagrees with the
@@ -228,18 +286,8 @@ func setHeaderSeq(path string, seq uint64) error {
 // acknowledged, so such a segment is given a new one above the checkpoint and every committed
 // segment. If it had been forwarded after all, it is sent twice (delivery is at least once).
 func promoteCompleteTmp(dir, tmpPath string) (string, bool) {
-	f, err := os.Open(tmpPath)
-	if err != nil {
-		return "", false
-	}
-	var buf [headerSize]byte
-	_, readErr := io.ReadFull(f, buf[:])
-	_ = f.Close()
-	if readErr != nil {
-		return "", false
-	}
-	hdr, err := decodeHeader(buf)
-	if err != nil || hdr.WriteComplete != 1 {
+	hdr, ok := completeTmpHeader(tmpPath)
+	if !ok {
 		return "", false
 	}
 	base := filepath.Base(tmpPath)

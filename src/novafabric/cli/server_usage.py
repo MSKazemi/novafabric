@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Annotated, Optional
 
 import typer
 
-from novafabric.cli._path_arg import require_sqlite_database
+from novafabric.cli._path_arg import require_local_path, require_sqlite_database
 
 if TYPE_CHECKING:
     from novafabric.server.config import ServerConfig
@@ -106,6 +106,7 @@ def usage_reconcile_cmd(
       nova server usage reconcile --json
       nova server usage reconcile --apply --actor alice@example.com
     """
+    require_local_path(capsule_dir, "--capsule-dir")
     from novafabric._paths import default_capsule_dir
     from novafabric.server.usage_reconcile import ReconciliationError, reconcile
 

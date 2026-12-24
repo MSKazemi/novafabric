@@ -82,23 +82,36 @@ func (ss *SpoolStore) Write(eventJSON []byte) error {
 	return ss.sp.Write(eventJSON)
 }
 
+// commitInterval is how often Drain commits within a pass. A process killed in a
+// pass sends again what it sent since the last commit; a commit costs two fsyncs.
+const commitInterval = time.Second
+
 // Drain reads up to maxEvents events from the spool, calls fn for each one,
-// and commits them on success.  If fn returns an error the batch is not
-// committed and the error is returned.
+// and commits those fn accepted, about every commitInterval and at the end.  If
+// fn returns an error, the events since the last commit stay uncommitted and the
+// error is returned.
+//
+// The commits within a pass are what lets a drain that is always killed before the
+// pass ends (a job epilog's time limit) get further each time.
 func (ss *SpoolStore) Drain(maxEvents int, fn func([]byte) error) error {
 	batch, err := ss.sp.ReadBatch(maxEvents)
 	if err != nil {
 		return fmt.Errorf("hpc spool store: ReadBatch: %w", err)
 	}
+	accepted, lastCommit := 0, time.Now()
 	for _, ev := range batch {
-		if fnErr := fn(ev); fnErr != nil {
-			return fnErr
+		if err := fn(ev); err != nil {
+			return err
+		}
+		accepted++
+		if time.Since(lastCommit) >= commitInterval {
+			if err := ss.sp.Commit(accepted); err != nil {
+				return err
+			}
+			accepted, lastCommit = 0, time.Now()
 		}
 	}
-	if len(batch) > 0 {
-		return ss.sp.Commit(len(batch))
-	}
-	return nil
+	return ss.sp.Commit(accepted)
 }
 
 // Stats returns a point-in-time snapshot of spool state.

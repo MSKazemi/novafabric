@@ -56,3 +56,14 @@ def test_non_object_usage_totals_exits_two(tmp_path):
         app, ["cost", "usage-breakdown", str(_write(tmp_path, "bad.json", doc))]
     )
     assert result.exit_code == 2
+
+
+def test_manifest_without_usage_totals_is_unknown(tmp_path):
+    doc = _write(tmp_path, "manifest.json", {"schema_version": "1", "run_id": "r-1"})
+    as_json = runner.invoke(app, ["cost", "usage-breakdown", str(doc), "--json"])
+    assert as_json.exit_code == 0, as_json.output
+    assert json.loads(as_json.output)["counted_tokens"] is None
+    text = runner.invoke(app, ["cost", "usage-breakdown", str(doc)])
+    assert text.exit_code == 0, text.output
+    assert "unknown" in text.output
+    assert "0 summed" not in text.output

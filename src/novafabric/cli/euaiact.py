@@ -12,6 +12,7 @@ from rich.table import Table
 from novafabric._capsule_incomplete import CAPTURE_INCOMPLETE_REASON
 from novafabric._paths import default_capsule_dir
 from novafabric.cli._markup import safe as escape
+from novafabric.cli._path_arg import require_local_path
 
 if TYPE_CHECKING:
     from novafabric.compliance.euaiact import EuAiActConfig
@@ -94,6 +95,7 @@ def euaiact_export_cmd(
       nova euaiact export --from 2026-01-01 --output euaiact-export.json
       nova euaiact export --capsules-dir ./capsules --pretty
     """
+    require_local_path(capsules_dir, "--capsules-dir")
     from novafabric.compliance.euaiact import (
         EuAiActConfig,
         EuAiActExporter,
@@ -141,8 +143,8 @@ def euaiact_export_cmd(
         summary = skipped_summary(skipped)
         more = " …" if summary["count"] > len(summary["names"]) else ""
         Console(stderr=True).print(
-            f"Notice: not in this export, {summary['reason']}: {summary['count']} "
-            f"directory(ies): {escape(', '.join(summary['names']))}{more}",
+            f"Notice: not in this export, {escape(summary['reason'])}: {int(summary['count'])} "
+            f"directory(ies): {escape(', '.join(summary['names']))}{escape(more)}",
             soft_wrap=True,
         )
 

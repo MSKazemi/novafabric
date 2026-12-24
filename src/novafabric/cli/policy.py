@@ -14,6 +14,7 @@ from novafabric.cli._path_arg import (
     policy_db_to_read,
     policy_db_to_write,
     require_directory,
+    require_local_path,
 )
 from novafabric.policy._opa_engine import _get_bundle_default
 
@@ -203,6 +204,7 @@ def policy_sign(
         --proposer-subjects "alice" \\
         --approver-subjects "bob,carol"
     """
+    require_local_path(db_path, "--db")
     if not (1 <= bypass_valid_hours <= 168):
         err_console.print(
             f"[red]Error:[/red] --bypass-valid-hours must be between 1 and 168 "
@@ -289,6 +291,7 @@ def policy_list(
       nova policy list
       nova policy list --namespace production
     """
+    require_local_path(db, "--db")
     from novafabric.promote.policy_location import legacy_policy_db
     from novafabric.promote.policy_store import PolicyStore
 

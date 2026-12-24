@@ -19,7 +19,8 @@ bounded queue; when the queue is full the receipt is dropped and counted, and a 
 never replaces the handler's result or exception.
 
 A fact that cannot be read is recorded as ``unknown``. Ray Serve has no public getter for the
-request id, so ``request_id`` is always ``unknown``.
+request id (checked against Ray 2.61.0), so ``request_id`` is ``unknown`` unless the deployment
+passes ``request_id=``, a function that picks it out of the handler's own arguments.
 """
 from __future__ import annotations
 
@@ -29,6 +30,7 @@ import functools
 import inspect
 import logging
 import queue
+import re
 import sys
 import threading
 import time
@@ -52,6 +54,9 @@ UNKNOWN = "unknown"
 #: Receipts waiting to be written, per process. Beyond it they are dropped, not waited for.
 MAX_PENDING = 64
 _MAX_VALUE = 256
+#: A caller can put any text in ``X-Request-ID``: only an identifier is kept, never a cut one,
+#: because two long ids that share a prefix would become the same id.
+_REQUEST_ID = re.compile(r"[A-Za-z0-9._:\-]{1,128}")
 _HOOK = "adapter-ray_serve"
 _F = TypeVar("_F", bound=Callable[..., Any])
 
@@ -77,12 +82,21 @@ _worker: threading.Thread | None = None
 
 
 def capture_request(
-    name: str | None = None, *, data_dir: Path | None = None
+    name: str | None = None,
+    *,
+    data_dir: Path | None = None,
+    request_id: Callable[..., str | None] | None = None,
 ) -> Callable[[_F], _F]:
     """Decorate a Ray Serve deployment method so each request writes a metadata receipt.
 
     The outcome is that of the handler's return: a streaming response it returns may still
     fail afterwards. Generator handlers are refused for that reason.
+
+    *request_id* is a plain function called with the handler's own arguments (``self`` included)
+    before the handler runs; it returns the Ray Serve request id. For an HTTP deployment that is
+    the ``X-Request-ID`` header, which Ray Serve documents as the way to set the id:
+    https://docs.ray.io/en/latest/serve/monitoring.html#set-request-id
+    The client can choose the value, so it is a correlation hint, not an identity.
     """
 
     def decorate(func: _F) -> _F:
@@ -94,7 +108,7 @@ def capture_request(
 
             @functools.wraps(func)
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
-                receipt = _begin(label, data_dir)
+                receipt = _begin(label, data_dir, request_id, args, kwargs)
                 try:
                     return await guarded(func(*args, **kwargs))
                 except BaseException as exc:
@@ -107,7 +121,7 @@ def capture_request(
 
         @functools.wraps(func)
         def sync_wrapper(*args: Any, **kwargs: Any) -> Any:
-            receipt = _begin(label, data_dir)
+            receipt = _begin(label, data_dir, request_id, args, kwargs)
             try:
                 return func(*args, **kwargs)
             except BaseException as exc:
@@ -127,12 +141,36 @@ def flush(timeout: float = 10.0) -> bool:
         return _PENDING.all_tasks_done.wait_for(lambda: not _PENDING.unfinished_tasks, timeout)
 
 
-def _begin(name: str, data_dir: Path | None) -> _Receipt | None:
+def _begin(
+    name: str,
+    data_dir: Path | None,
+    request_id: Callable[..., str | None] | None,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+) -> _Receipt | None:
     try:
-        return _Receipt(name, data_dir, _serve_facts(), _now(), time.monotonic())
+        # Before the caller's function runs, so its time counts as part of the request.
+        created_at, t0 = _now(), time.monotonic()
+        facts = _serve_facts()
+        if request_id is not None:
+            facts["request_id"] = _read_request_id(request_id, args, kwargs)
+        return _Receipt(name, data_dir, facts, created_at, t0)
     except Exception as exc:  # noqa: BLE001 -- capture never fails the request
         note_capture_failure(_HOOK, "begin", exc)
         return None
+
+
+def _read_request_id(
+    getter: Callable[..., str | None], args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> str:
+    try:
+        value = getter(*args, **kwargs)
+    except Exception as exc:  # noqa: BLE001 -- the type only: a message can quote the request
+        logger.debug("novafabric: request_id function failed: %s", type(exc).__name__)
+        return UNKNOWN
+    if isinstance(value, str) and _REQUEST_ID.fullmatch(value):
+        return value
+    return UNKNOWN
 
 
 def _record(receipt: _Receipt | None, exc: BaseException) -> None:
@@ -219,6 +257,10 @@ def _write(receipt: _Receipt) -> None:
 def _serve_facts() -> dict[str, str]:
     """Replica and request metadata from Ray Serve's ``get_replica_context`` and
     ``get_multiplexed_model_id``; whatever cannot be read stays ``unknown``.
+
+    Both are in https://docs.ray.io/en/latest/serve/api/index.html. The request context that
+    holds the request id (``ray.serve.context._get_serve_request_context``) is private to Ray,
+    so it is not used here.
     """
     facts = dict.fromkeys(
         ("app_name", "deployment", "replica_id", "multiplexed_model_id", "request_id"), UNKNOWN

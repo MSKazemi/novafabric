@@ -8,7 +8,8 @@
 # wall-clock limit, and never deletes the spool: events it did not forward stay in
 # it, and epilog.log says so. If the hub is unreachable the drain fails and the spool
 # is kept whole. If the forwarder binary is not installed the drain is skipped and
-# logged.
+# logged. One forwarder drains a spool at a time: when the nodes of a job share one
+# (NOVAFABRIC_SPOOL_BASE on shared storage), the other nodes' drains stop at once.
 #
 # The stream-info request is the other half. The nats CLI has no flush command (it once
 # called `nats stream flush`, which natscli rejects with "expected command but got
@@ -23,13 +24,18 @@
 #                                    take, connect included (default: 50). Stopping
 #                                    the leaf takes up to 5 s more. The name is
 #                                    historical: nothing is flushed.
-#   NOVAFABRIC_SPOOL_BASE            Base directory for per-job spools (default: /tmp/novafabric)
+#   NOVAFABRIC_SPOOL_BASE            Base directory for per-job spools (default: /tmp/novafabric).
+#                                    Keep it local to the node: the path below it holds no
+#                                    node name.
 #   NOVAFABRIC_HPC_STORAGE           Set to "lustre" to use Lustre-based spool path
 #   LUSTRE_SPOOL_PATH                Lustre mount point (required if NOVAFABRIC_HPC_STORAGE=lustre)
 #   NOVAFABRIC_CLUSTER_ID            Cluster identifier string (default: local)
-#   NOVAFABRIC_EPILOG_DRAIN_TIMEOUT  Wall-clock seconds the spool drain may take (default: 40).
-#                                    The forwarder checks it between passes; a hard kill
-#                                    follows 10 s later.
+#   NOVAFABRIC_EPILOG_DRAIN_TIMEOUT  Wall-clock seconds the spool drain may take (default: 40;
+#                                    a whole number, anything else means the default).
+#                                    The forwarder checks it between passes of up to 1000
+#                                    events; a hard kill follows 10 s later. It saves its
+#                                    position about once a second, so a killed drain keeps
+#                                    what it sent.
 #   NOVAFABRIC_EPILOG_DRAIN_PASSES   Most drain passes (default: 100).
 #   NOVAFABRIC_SPOOL_FORWARDER       Forwarder binary (default: novafabric-spool-forwarder).
 #
@@ -125,6 +131,14 @@ is_hub() {
 DRAIN_TIMEOUT="${NOVAFABRIC_EPILOG_DRAIN_TIMEOUT:-40}"
 DRAIN_PASSES="${NOVAFABRIC_EPILOG_DRAIN_PASSES:-100}"
 FORWARDER="${NOVAFABRIC_SPOOL_FORWARDER:-novafabric-spool-forwarder}"
+# A value such as "40s" or "08" in the arithmetic below ends a POSIX shell with a
+# non-zero status: the drain never runs and Slurm drains the node.
+case "${DRAIN_TIMEOUT}" in
+    *[!0-9]*|0*)
+        log "NOVAFABRIC_EPILOG_DRAIN_TIMEOUT=${DRAIN_TIMEOUT} is not a whole number of seconds; using 40"
+        DRAIN_TIMEOUT=40
+        ;;
+esac
 if [ -z "${SPOOL_OK}" ] || [ -z "${LOG_OK}" ]; then
     :  # no usable spool, or no log to write to: the redirect below would never run
 elif ! command -v "${FORWARDER}" > /dev/null 2>&1; then
@@ -141,7 +155,8 @@ else
     rc=$?
     case "${rc}" in
         0) log "spool ${SPOOL_DIR} drained" ;;
-        3) log "spool ${SPOOL_DIR} not empty after the drain limits; kept for a later drain (or it holds *.unreadable files)" ;;
+        3) log "spool ${SPOOL_DIR} not empty after the drain limits; kept for a later drain (or it holds *.unreadable or *.jsonl.tmp files)" ;;
+        4) log "another forwarder is draining spool ${SPOOL_DIR}; not drained here, kept" ;;
         124|143|137) log "spool drain gave up after ${DRAIN_TIMEOUT} s; spool ${SPOOL_DIR} kept" ;;
         *) log "spool drain failed: exit ${rc}; spool ${SPOOL_DIR} kept" ;;
     esac

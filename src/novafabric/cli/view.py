@@ -22,7 +22,7 @@ import typer
 import yaml
 
 from novafabric._paths import default_capsule_dir
-from novafabric.cli._path_arg import require_directory
+from novafabric.cli._path_arg import require_directory, require_local_path
 from novafabric.cli.query import _format_table, _unusable_note
 from novafabric.query import (
     QueryError,
@@ -232,6 +232,7 @@ def save_cmd(
         --where 'status = error' --since 7d --description 'Failed runs, last week'
       nova view save cost-by-model --query-file q.yaml --columns 'model,avg_cost' --json
     """
+    require_local_path(views_dir, "--views-dir")
     try:
         query_object = load_query_file(query_file) if query_file is not None else {}
         plan = plan_from_query_object(
@@ -311,6 +312,8 @@ def run_cmd(
     views_dir: Annotated[Optional[Path], _VIEWS_DIR_OPTION] = None,
 ) -> None:
     """Execute a saved view's stored query — exactly `nova query` over it (I2)."""
+    require_local_path(capsule_dir, "--capsule-dir")
+    require_local_path(views_dir, "--views-dir")
     if output_format is not None and output_format not in _FORMATS:
         _fail(f"--format must be one of {', '.join(_FORMATS)}, got {output_format!r}", code=2)
     try:
@@ -423,6 +426,7 @@ def show_cmd(
     views_dir: Annotated[Optional[Path], _VIEWS_DIR_OPTION] = None,
 ) -> None:
     """Print a stored view — query, prefs, metadata. Never executes it."""
+    require_local_path(views_dir, "--views-dir")
     try:
         path = resolve_view_file(name, views_dir)
         view = load_view(name, views_dir)
@@ -446,6 +450,7 @@ def rm_cmd(
     views_dir: Annotated[Optional[Path], _VIEWS_DIR_OPTION] = None,
 ) -> None:
     """Delete a saved view's file."""
+    require_local_path(views_dir, "--views-dir")
     try:
         path = delete_view(name, views_dir)
     except ViewError as exc:

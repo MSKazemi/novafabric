@@ -16,6 +16,7 @@ from rich.console import Console
 
 from novafabric._paths import default_capsule_dir, registry_db_path
 from novafabric.cli._markup import safe as escape
+from novafabric.cli._path_arg import require_local_path
 
 console = Console()
 app = typer.Typer(add_completion=False, invoke_without_command=True)
@@ -84,6 +85,8 @@ def ingest_capsule_cmd(
       # Watch for new capsules and ingest them automatically
       nova ingest-capsule --watch --interval 5
     """
+    require_local_path(capsule_dir, "--capsule-dir")
+    require_local_path(db_path, "--db-path")
     from novafabric.serve.capsule_watcher import (  # noqa: PLC0415
         CapsuleWatcher,
         WatcherConfigError,

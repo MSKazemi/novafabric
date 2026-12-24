@@ -60,7 +60,12 @@ from novafabric.capture._tool_codec import RECORD_TRUNCATED_EXT
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.hooks._fail_open import note_capture_failure
 from novafabric.capture.hooks._mcp import mcp_tool_error
-from novafabric.mcp.exchanges import ExchangeTracker, omit_typed_values
+from novafabric.mcp.exchanges import (
+    ExchangeTracker,
+    carries_typed_values,
+    omit_error_text,
+    omit_typed_values,
+)
 from novafabric.proxy import _bounded
 from novafabric.proxy._bounded import Answer, BoundedMessage
 from novafabric.proxy._relay import (
@@ -178,6 +183,8 @@ class _PendingCall:
     started_at: str
     t0: float
     truncated: bool = False
+    #: The request held what a person typed, so its error text is not stored.
+    typed: bool = False
 
 
 @dataclass
@@ -400,6 +407,7 @@ class MCPProxy:
             started_at=_now(),
             t0=time.monotonic(),
             truncated=truncated,
+            typed=carries_typed_values(msg),
         )
         key = _id_key(rpc_id)
         with self._state.lock:
@@ -544,6 +552,8 @@ class MCPProxy:
                 protocol_version=self._state.server.protocol_version,
             )
         is_error = "error" in response_envelope
+        if pending.typed:
+            response_envelope = omit_error_text(response_envelope)
         record: dict[str, Any] = {
             "schema_version": "0.1.0",
             "tool_call_id": new_ulid(),
@@ -623,8 +633,8 @@ def _jsonrpc_error(err: Any) -> dict[str, Any]:
 
 
 def _mark_tool_error(record: dict[str, Any], result: dict[str, Any]) -> None:
-    """A failed (``isError``), unfinished (``input_required``) or invalid (unrecognised
-    ``resultType``) result is not a success."""
+    """A failed (``isError``), unfinished (``input_required``, ``task``) or unknown
+    (``resultType``) result is not a success."""
     tool_error = mcp_tool_error(result)
     if tool_error is not None:
         record["status"] = "error"
@@ -724,6 +734,8 @@ def _record_from_http_call(
         if isinstance(params.get("arguments"), dict):
             arguments = params["arguments"]
     is_error = "error" in response_envelope
+    if carries_typed_values(request_envelope):
+        response_envelope = omit_error_text(response_envelope)
     record: dict[str, Any] = {
         "schema_version": "0.1.0",
         "tool_call_id": new_ulid(),

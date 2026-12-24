@@ -23,6 +23,7 @@ from rich.table import Table
 from novafabric.cli._capsule_check import require_readable_capsule
 from novafabric.cli._extras import rich_install_command
 from novafabric.cli._markup import safe as escape
+from novafabric.cli._path_arg import require_local_path
 
 console = Console()
 logger = logging.getLogger(__name__)
@@ -124,6 +125,7 @@ def kg_init_cmd(
       nova kg init
       nova kg init --path /custom/kg/store
     """
+    require_local_path(path, "--path")
     try:
         from novafabric.kg.store import KGStore
     except ImportError as exc:
@@ -158,6 +160,7 @@ def kg_status_cmd(
       nova kg status
       nova kg status --path /custom/kg/store
     """
+    require_local_path(path, "--path")
     try:
         from novafabric.kg.store import KGStore
     except ImportError as exc:
@@ -293,6 +296,8 @@ def kg_ingest_cmd(
       # Ingest from a NATS JetStream subject
       nova kg ingest --source nats --nats-url nats://localhost:4222
     """
+    require_local_path(capsule_dir_base, "--capsule-dir")
+    require_local_path(path, "--path")
     # ── --all mode ──────────────────────────────────────────────────────────
     if all_capsules:
         from rich.progress import Progress, SpinnerColumn, TextColumn  # noqa: PLC0415
@@ -526,6 +531,7 @@ def kg_query_cmd(
       nova kg query my-agent-id
       nova kg query my-agent-id --output text
     """
+    require_local_path(path, "--path")
     try:
         from novafabric.kg.store import KGStore
     except ImportError as exc:
@@ -605,6 +611,7 @@ def kg_audit_cmd(
       nova kg audit
       nova kg audit --output json
     """
+    require_local_path(path, "--path")
     try:
         from novafabric.kg.store import KGStore
     except ImportError as exc:
@@ -679,6 +686,7 @@ def kg_alias_list_cmd(
       nova kg alias list "gpt-4o-mini-2024-07-18"
       nova kg alias list "my-agent" --output json
     """
+    require_local_path(alias_db, "--alias-db")
     from novafabric.kg.alias_resolver import AliasTableResolver
 
     resolver = AliasTableResolver(db_path=Path(alias_db))
@@ -750,6 +758,7 @@ def kg_alias_register_cmd(
       nova kg alias register "gpt-4o-mini" "gpt-4o-mini-2024-07-18" --type model
       nova kg alias register "my-agent" "my-company/my-agent-v2" --type agent
     """
+    require_local_path(alias_db, "--alias-db")
     from datetime import datetime, timezone
 
     from novafabric.kg.alias_resolver import AliasEntry, AliasTableResolver
@@ -793,6 +802,7 @@ def kg_queue_list_cmd(
       nova kg entity-queue list
       nova kg entity-queue list --output json
     """
+    require_local_path(queue_db, "--queue-db")
     from novafabric.kg.review_queue import HumanReviewQueueWriter
 
     q = HumanReviewQueueWriter(db_path=Path(queue_db))
@@ -870,6 +880,7 @@ def kg_queue_approve_cmd(
       nova kg entity-queue approve <item-id> --canonical "gpt-4o-mini-2024-07-18"
       nova kg entity-queue approve <item-id> --canonical "my-agent" --by alice
     """
+    require_local_path(queue_db, "--queue-db")
     from novafabric.kg.review_queue import HumanReviewQueueWriter
 
     q = HumanReviewQueueWriter(db_path=Path(queue_db))
@@ -909,6 +920,7 @@ def kg_queue_reject_cmd(
       nova kg entity-queue reject <item-id>
       nova kg entity-queue reject <item-id> --by alice
     """
+    require_local_path(queue_db, "--queue-db")
     from novafabric.kg.review_queue import HumanReviewQueueWriter
 
     q = HumanReviewQueueWriter(db_path=Path(queue_db))
@@ -943,6 +955,7 @@ def kg_queue_stats_cmd(
       nova kg entity-queue stats
       nova kg entity-queue stats --output json
     """
+    require_local_path(queue_db, "--queue-db")
     from novafabric.kg.review_queue import HumanReviewQueueWriter
 
     q = HumanReviewQueueWriter(db_path=Path(queue_db))
@@ -1103,6 +1116,7 @@ def kg_build_cmd(
       nova kg build path/to/capsule/ --path .nova/kg/spkg.kuzu
       nova kg build path/to/capsule/ --no-validate
     """
+    require_local_path(path, "--path")
     _require_lineage_capsule(capsule_dir, "nova kg build")
     try:
         from novafabric.kg.spkg.build import SpkgValidationError, build_spkg

@@ -12,9 +12,13 @@ from urllib.parse import unquote
 
 __all__ = ["decode_parameter_names"]
 
-# A name holding "%", after "?", "&" or ";" and before "=". The first run stops at
-# the first "%" and both are possessive, so the scan stays linear.
-_ENCODED_NAME = re.compile(r"(?<=[?&;])[^?&;=#\s\"'%]*+%[^?&;=#\s\"']*+(?==)")
+# A name holding "%", after "?", "&", ";", "#" or a JSON-escaped "&" (``\u0026``) and
+# before "=". The first run stops at the first "%", neither run passes a separator, and
+# both are possessive, so the scan stays linear.
+_ENCODED_NAME = re.compile(
+    r"(?:(?<=[?&;#])|(?<=\\u0026))"
+    r"(?:[^?&;=#\s\"'%\\]++|\\(?!u0026))*+%(?:[^?&;=#\s\"'\\]++|\\(?!u0026))*+(?==)"
+)
 
 
 def decode_parameter_names(text: str, is_secret: Callable[[str], object]) -> str:

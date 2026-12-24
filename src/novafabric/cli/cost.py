@@ -299,7 +299,9 @@ def cost_estimate_cmd(
             # Sum unrounded; round once below. Rounding the running sum lost
             # every call priced under 5e-7 (10,000 calls at 4e-7 summed to 0).
             row["amount"] += cost["amount"]
-            resolved = resolve_entry(catalog, model_id, at=at_date)
+            # The model that was priced: the requested alias when the catalog has no
+            # entry for the reported one.
+            resolved = resolve_entry(catalog, cost.get("model_id", model_id), at=at_date)
             if basis == "estimated" and resolved is not None:
                 for name, found in zip(
                     ("uncharged_usage_types", "double_charged_usage_types"),
