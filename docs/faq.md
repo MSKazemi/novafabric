@@ -341,8 +341,10 @@ nested `key` or `code` (`filter[key]`) is kept too, as it usually holds a plain 
 That is why the project says *secret-scanned*, never
 *secret-free*. It does **not** detect:
 
-- passwords outside a URL or a recorded command's secret flag (`password=…` assignments,
-  keyword connection strings);
+- passwords outside a URL or a recorded command's secret flag, except directly after a name such as
+  `password=`, `api_key:` or `client_secret=` in plain text, with 8 characters or more, a digit and a
+  letter (rule `named-secret-value`, pack 0.14.0, works today). A shorter one, one of only letters or
+  only digits, and one under a quoted JSON key are kept;
 - credentials of a provider that has no rule;
 - an AWS secret access key with no key name next to it (a bare 40-character value
   looks like any other identifier);

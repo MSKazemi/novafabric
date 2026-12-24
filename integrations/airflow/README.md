@@ -439,7 +439,8 @@ less; only NovaFabric could tell that a record was changed later.
 - **Secrets in `arguments`.** The capsule masks a value with a known token shape, a password in a URL,
   the value after a flag such as `--password`, and the value of a key such as `password` in an argument
   that is a JSON object (`{{ dag_run.conf | tojson }}`). A password without a known shape is **kept**
-  as a bare argument or in the command's output. See
+  as a bare argument, and in the command's output unless it stands directly after a name such as `password=`
+  and has 8 characters or more, a digit and a letter. See
   [what capture masks](../../docs/architecture/run-capsule.md). Airflow also stores and shows the
   rendered `arguments` itself. Let the command read a secret from its environment instead.
 - A worker that ends without a signal the task can handle (SIGKILL, out of memory,
