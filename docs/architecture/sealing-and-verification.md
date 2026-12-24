@@ -294,7 +294,7 @@ user.** `nova verify` (also in `--json`, as
 `POST /api/runs/{run_id}/verify` then say that the log was not checked and that a removed seal
 cannot be ruled out. They say so too when the log cannot be opened or read, when its place is
 unknown (`novaseal.yaml` is there and cannot be used, `NOVAFABRIC_SEAL_CONFIG` names a missing file,
-the file has an unknown key that may be a misspelt `merkle_db` or `previous_merkle_dbs`, or a log listed under
+the file has an unknown key, which may be a misspelt `merkle_db` or `previous_merkle_dbs`, or a log listed under
 `previous_merkle_dbs` is not there), when the log holds an entry
 that cannot be read and none for this run (the damaged entry may be this run's), and when
 `capsule.yaml` is missing or has no `run_id` while the log names any run. It is not a finding: the verdict and the

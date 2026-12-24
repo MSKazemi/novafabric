@@ -48,7 +48,10 @@ def _not_checked(capsule: Path) -> None:
 
 @pytest.mark.parametrize(
     "key",
-    ["previous_merkle_db", "previous_merkel_dbs", "old_seal_logs", "merkle_path", "db_path"],
+    [
+        "previous_merkle_db", "previous_merkel_dbs", "old_seal_logs", "merkle_path", "db_path",
+        "merkel_path", "merklepath", "sqlite_path", "tree_path", "ledger_path", "catalog_path",
+    ],
 )
 def test_a_misspelt_list_of_previous_logs_is_not_checked(host: Host, key: str) -> None:  # noqa: F811
     never = _never_sealed(host)
@@ -71,15 +74,17 @@ def test_a_misspelt_log_beside_the_variable_is_not_checked(
 
 
 @pytest.mark.parametrize("place", ["merkle_db", "environment"])
-def test_a_misspelt_key_that_names_no_log_hides_none(
+def test_any_other_unknown_key_is_not_checked_too(
     host: Host, monkeypatch: pytest.MonkeyPatch, place: str  # noqa: F811
 ) -> None:
+    """Which key was meant is a guess, and the exports refuse for every one of them."""
     never = _never_sealed(host)
     _add(host, crl_strct=True, tsa_ulr="")
     if place == "environment":
         monkeypatch.setenv("NOVAFABRIC_SEAL_DB_PATH", str(host.log))
-    assert removed_seal_not_checked(never) is None
-    assert check_integrity(never).state == "unsealed"
+    _not_checked(never)
+    assert check_integrity(host.stripped).state == "seal_invalid"  # the named log is searched
+    assert "Not checked" not in _nova("verify", str(host.signed)).output
 
 
 def _notes(*capsules: Path) -> list[str]:

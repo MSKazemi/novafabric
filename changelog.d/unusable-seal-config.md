@@ -18,8 +18,8 @@ section: Fixed
   looked up** (works today), no longer as "no config". `nova seal init` only warns about it.
 - **An unknown top-level key in `novaseal.yaml`, such as `merkel_db`, is named in a warning on
   stderr** when the log is looked up, and by `nova doctor --troubleshoot`, which called the file OK
-  and now exits `1` (works today). The lookup still ignores the key; captures stay unsealed. When
-  `merkle_db` is not set, `nova verify` says that a removed seal was not checked.
+  and now exits `1` (works today). The lookup still ignores the key; captures stay unsealed. `nova verify`
+  says that a removed seal was not checked.
 - **`nova export-evidence` and the other exports that check the seal refuse every capsule without one while
   the NovaSeal configuration does not load** (works today), with reason `seal_config_unusable`: an unknown
   key, a missing key file or any other error. Before, a removed seal was looked for in the default log only,
@@ -35,7 +35,6 @@ section: Fixed
   nothing tells the two apart. Correct `novaseal.yaml` first. Hosts without one are not affected.
 - **`nova assure` fails every capsule without a seal when the place of the NovaSeal log is unknown**
   (works today): exit `1`, `integrity: unverifiable`. That is so with a `novaseal.yaml` that cannot be
-  used, a `NOVAFABRIC_SEAL_CONFIG` that names a missing file, and an unknown key while `merkle_db` is
-  not set. Before, it failed such a capsule only if the default log recorded the run. **What may
-  change for you:** on such a host a capsule that was never sealed fails too. Correct the
-  configuration first. Hosts without one are not affected.
+  used, a `NOVAFABRIC_SEAL_CONFIG` that names a missing file, and an unknown key. Before, it
+  failed such a capsule only if the default log recorded the run. **What may change for you:** on such a
+  host a capsule that was never sealed fails too. Correct the configuration first. Hosts without one are not affected.

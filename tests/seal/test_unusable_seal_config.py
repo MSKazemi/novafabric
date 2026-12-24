@@ -396,8 +396,8 @@ def test_a_log_whose_place_is_known_is_searched_despite_an_unknown_key(
         monkeypatch.setenv("NOVAFABRIC_SEAL_DB_PATH", str(host.log))
     assert check_integrity(host.stripped).state == "seal_invalid"
     assert _refusal(host.stripped) == "seal_removed"
-    assert removed_seal_not_checked(never) is None
-    # An export still refuses: this configuration cannot be used.
+    # What that log does not hold is not known to be unsealed: the key may name another one.
+    assert removed_seal_not_checked(never) == CONFIG_NOT_USABLE
     assert _refusal(never) == "seal_config_unusable"
 
 
