@@ -26,7 +26,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-import yaml
+from novafabric import _bounded_yaml
 
 HERE = Path(__file__).resolve().parent
 AGENT_FILES = ("agent.mts", "package.json", "package-lock.json")
@@ -238,7 +238,7 @@ def _withheld(calls: list[dict[str, Any]]) -> bool:
 
 def check_capsule(capsule: Path, scenario: str) -> None:
     """The capsule states the scenario's outcome and holds none of its content."""
-    manifest = yaml.safe_load((capsule / "capsule.yaml").read_text(encoding="utf-8"))
+    manifest = _bounded_yaml.safe_load((capsule / "capsule.yaml").read_text(encoding="utf-8"))
     status, models, tools = EXPECTED[scenario]
     model_calls = _records(capsule, "model-calls.jsonl")
     found = (
