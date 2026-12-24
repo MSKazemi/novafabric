@@ -149,6 +149,7 @@ from novafabric.serve.diff_limits import (
 )
 from novafabric.serve.diff_limits import max_diff_values as resolve_max_diff_values
 from novafabric.serve.diff_slots import DiffSlots
+from novafabric.serve.documented_refusals import documented_refusals
 from novafabric.serve.download_tickets import (
     DownloadTicketStore,
     TicketBundleMismatchError,
@@ -927,29 +928,6 @@ def _log_sigstore_failure(call: asyncio.Future[Any]) -> None:
 #: /api/policy/explain matches it exactly; a pattern keeps wildcards and empty
 #: strings out of the query entirely.
 _DECISION_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
-
-#: Documents the 422 of the routes that use the promotion-policy store. FastAPI's own entry
-#: names only the body of a request that does not match its schema.
-_POLICY_STORE_UNUSABLE: dict[int | str, dict[str, Any]] = {
-    422: {
-        "description": "The request does not match its schema (`detail` is a list), or its "
-        "content or the promotion-policy store cannot be used (`detail` is a text).",
-        "content": {
-            "application/json": {
-                "schema": {
-                    "anyOf": [
-                        {"$ref": "#/components/schemas/HTTPValidationError"},
-                        {
-                            "type": "object",
-                            "properties": {"detail": {"type": "string"}},
-                            "required": ["detail"],
-                        },
-                    ]
-                }
-            }
-        },
-    }
-}
 
 
 def _list_evidence_bundles(
@@ -6769,7 +6747,11 @@ def create_app(
 
     # ---------- Policy check (DC-5) ----------
 
-    @app.post("/api/policy/check", dependencies=[Depends(verify_token)])
+    @app.post(
+        "/api/policy/check",
+        dependencies=[Depends(verify_token)],
+        responses=documented_refusals(400, 401, 403, 413, 422),
+    )
     async def policy_check_endpoint(
         request: Request,
         body: dict = Body(...),  # type: ignore[type-arg]
@@ -7788,7 +7770,7 @@ def create_app(
     @app.get(
         "/api/seal/policy",
         dependencies=[Depends(verify_token)],
-        responses=_POLICY_STORE_UNUSABLE,
+        responses=documented_refusals(401, 403, 422),
     )
     async def seal_policy_endpoint() -> dict[str, Any]:
         """Return the latest promotion policy predicate.
@@ -8218,7 +8200,7 @@ def create_app(
     @app.post(
         "/api/seal/{capsule_id}/verify",
         dependencies=[Depends(verify_token)],
-        responses=_POLICY_STORE_UNUSABLE,
+        responses=documented_refusals(422),
     )
     async def seal_verify_endpoint(capsule_id: str) -> dict[str, Any]:
         """Run the five-check SoD verifier for a capsule's promote bundles."""
@@ -8876,7 +8858,11 @@ def create_app(
 
     # ---------- DB-CAP-1: Capture-level policy routes (v0.18.0) ----------
 
-    @app.get("/api/policy/capture-level", dependencies=[Depends(verify_token)])
+    @app.get(
+        "/api/policy/capture-level",
+        dependencies=[Depends(verify_token)],
+        responses=documented_refusals(401, 403),
+    )
     async def capture_level_get_endpoint() -> dict[str, Any]:
         """Return the current capture level, each tier's field allowlist, and
         whether selecting the tier changes capture today (DB-CAP-1, cap-004).
@@ -8921,7 +8907,11 @@ def create_app(
             ),
         }
 
-    @app.post("/api/policy/capture-level", dependencies=[Depends(verify_token)])
+    @app.post(
+        "/api/policy/capture-level",
+        dependencies=[Depends(verify_token)],
+        responses=documented_refusals(400, 401, 403, 413, 422),
+    )
     async def capture_level_set_endpoint(body: dict[str, Any]) -> dict[str, Any]:
         """Validate a capture-level value and return restart instructions (DB-CAP-1)."""
         try:
@@ -11056,7 +11046,11 @@ def create_app(
 
         return {"ok": all(c["ok"] for c in checks), "checks": checks, "extras": extras}
 
-    @app.post("/api/policy/test", dependencies=[Depends(verify_token)])
+    @app.post(
+        "/api/policy/test",
+        dependencies=[Depends(verify_token)],
+        responses=documented_refusals(400, 401, 403, 413),
+    )
     async def policy_test_endpoint(request: Request, body: dict[str, Any]) -> dict[str, Any]:
         """Run the Rego test suite for the policy bundle (nova policy test).
 
@@ -11131,7 +11125,11 @@ def create_app(
                 "output": client_error_text(exc, where="opa test"),
             }
 
-    @app.get("/api/policy/recent-decisions", dependencies=[Depends(verify_token)])
+    @app.get(
+        "/api/policy/recent-decisions",
+        dependencies=[Depends(verify_token)],
+        responses=documented_refusals(401, 403),
+    )
     async def policy_recent_decisions_endpoint(
         limit: int = Query(default=50, ge=1, le=200),
         cursor: int | None = Query(
@@ -11182,7 +11180,11 @@ def create_app(
             "truncated": next_cursor is not None,
         }
 
-    @app.get("/api/policy/explain", dependencies=[Depends(verify_token)])
+    @app.get(
+        "/api/policy/explain",
+        dependencies=[Depends(verify_token)],
+        responses=documented_refusals(401, 403),
+    )
     async def policy_explain_endpoint(
         request: Request,
         decision_id: str = Query(
@@ -12502,7 +12504,7 @@ def create_app(
     @app.get(
         "/api/policy/list",
         dependencies=[Depends(verify_token)],
-        responses=_POLICY_STORE_UNUSABLE,
+        responses=documented_refusals(401, 403, 422),
     )
     async def policy_list_endpoint(
         request: Request,
@@ -12556,7 +12558,7 @@ def create_app(
     @app.post(
         "/api/policy/sign",
         dependencies=[Depends(verify_token)],
-        responses=_POLICY_STORE_UNUSABLE,
+        responses=documented_refusals(400, 401, 403, 409, 413, 422),
     )
     async def policy_sign_endpoint(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         """Sign and store a new promotion policy — nova policy sign."""
