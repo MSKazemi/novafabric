@@ -163,11 +163,12 @@ Each `export_capsule` call sends one request. It retries, queues and writes noth
 | `unreachable` | Nothing was sent: no connection was made, or this computer had no thread or file handle left for it. |
 | `unconfirmed` | Sent, or partly sent, with no usable answer. It may or may not have arrived. |
 
-`skipped_lines` is the number of lines of the capsule's record streams that could not be read: no
-span was sent for them, and `accepted` says nothing about them.
+`skipped_lines` is the number of lines of the capsule's record streams that could not be read, or
+are longer than 16 MiB: no span was sent for them, and `accepted` says nothing about them.
 
 An unusable capsule, endpoint or header, or a request over 10,000 spans or 4 MiB, raises
-`OtlpExportError` before anything is sent. The timeout (`timeout_s`, 10 s by default) applies to
+`OtlpExportError` before anything is sent. So does a capsule of which more than 128 MiB would have
+to be held in memory, without its prompts and results, which are read past. The timeout (`timeout_s`, 10 s by default) applies to
 each network step. An attempt that has connected is cut after four times that, also when the receiver
 answers a byte at a time, and its status is `unconfirmed`. With the defaults, a delivery with retries
 therefore ends within about three minutes: three attempts of at most 40 s and two waits of at most

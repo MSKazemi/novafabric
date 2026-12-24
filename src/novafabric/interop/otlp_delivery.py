@@ -102,7 +102,7 @@ class DeliveryResult:
     not sent at all. ``possibly_delivered`` is true when the receiver may hold
     the spans after any attempt: a clear refusal does not undo an earlier
     attempt that got no answer. ``skipped_lines`` counts the lines of the capsule's
-    record streams that could not be read, for which no span was sent; ``None`` when
+    record streams that could not be read or are too long, for which no span was sent; ``None`` when
     ``error`` is set.
     """
 
