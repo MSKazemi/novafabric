@@ -157,6 +157,8 @@ describe('registry split modules', () => {
         selectedIds={new Set(['a-1'])}
         setSelectedIds={() => {}}
         sparklineHistory={{}}
+        sparklineErrors={{}}
+        onRetrySparkline={() => {}}
         rowRefCallback={() => {}}
         versionsByName={{ 'my-agent': ['1.0.0'] }}
         onEval={() => {}}

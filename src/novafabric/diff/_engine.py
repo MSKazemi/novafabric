@@ -30,6 +30,14 @@ from novafabric.diff._shape import (
     scan_yaml,
 )
 from novafabric.diff._wire import is_generic_wire, wire_request_view, wire_response_view
+from novafabric.diff._withheld import (
+    ADAPTER_STREAMS,
+    NOT_COMPARABLE_ONE_SIDE,
+    NOT_COMPARABLE_OTHER_KEY,
+    NOT_COMPARABLE_UNAVAILABLE,
+    error_not_compared,
+    stream_not_compared,
+)
 
 
 class CapsuleFileError(ValueError):
@@ -567,12 +575,6 @@ def _error_message_changed(a: dict[str, Any], b: dict[str, Any]) -> bool:
 _CONTENT_WITHHELD = "otlp.content_withheld"
 _CONTENT_DIGESTS = "otlp.content_digests"
 
-#: Why two records' content digests cannot be compared.
-NOT_COMPARABLE_OTHER_KEY = "digest from another installation"
-NOT_COMPARABLE_UNAVAILABLE = "digest unavailable"
-NOT_COMPARABLE_ONE_SIDE = "content digests on one side only"
-
-
 #: Extension of a natively captured record projected by its run's content policy
 #: (``capture/_content_projection.py``; internal, experimental).
 _NATIVE_CONTENT_EXT = "io.novafabric.content"
@@ -755,6 +757,9 @@ class DiffEngine:
         tool_calls = self._diff_tool_calls(capsule_a, capsule_b, report, budget)
         self._diff_outputs(capsule_a, capsule_b, report)
         self._diff_assets(capsule_a, capsule_b, report, budget)
+        self._note_withheld(capsule_a, capsule_b, report, budget)
+        if error_not_compared(manifest_a, manifest_b):
+            report.withheld_not_compared["the run's error message"] = NOT_COMPARABLE_UNAVAILABLE
         # Issue #74: the earliest call where the two runs stop agreeing.
         report.first_divergence = first_divergence((model_calls, tool_calls))
         if report.approximate_alignment and report.first_divergence is not None:
@@ -1017,6 +1022,17 @@ class DiffEngine:
         for side, count in (("a", skipped_a + unreadable[0]), ("b", skipped_b + unreadable[1])):
             if count:
                 report.skipped_malformed_lines[side]["assets"] = count
+
+    def _note_withheld(
+        self, capsule_a: Path, capsule_b: Path, report: DiffReport, budget: _ReadBudget | None
+    ) -> None:
+        """Name each adapter stream whose content was withheld and may differ."""
+        for name in ADAPTER_STREAMS:
+            records_a, skipped_a = _read_jsonl(capsule_a / name, budget)
+            records_b, skipped_b = _read_jsonl(capsule_b / name, budget)
+            reason = stream_not_compared(records_a, records_b, skipped_a + skipped_b)
+            if reason is not None:
+                report.withheld_not_compared[name] = reason
 
     def _diff_outputs(
         self, capsule_a: Path, capsule_b: Path, report: DiffReport

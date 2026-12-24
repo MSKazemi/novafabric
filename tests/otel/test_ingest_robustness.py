@@ -114,11 +114,11 @@ def test_many_attribute_keys_are_listed_in_linear_time(monkeypatch: pytest.Monke
     from novafabric.otel import genai_ingest
 
     count = 2000
-    spans = genai_ingest.parse_otlp_json(
+    spans = genai_ingest._parse_export(
         _payload(_span({"gen_ai.request.model": {"stringValue": "m"}}))
     )
     spans[0]["attributes"].update({Counted(f"x.{i}"): 1 for i in range(count)})
-    monkeypatch.setattr(genai_ingest, "parse_otlp_json", lambda _: spans)
+    monkeypatch.setattr(genai_ingest, "_parse_export", lambda _: spans)
     result = ingest_otlp_json({}, digest_key=_KEY)
     assert len(result.dropped_keys) == count
     assert comparisons < count * 50

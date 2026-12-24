@@ -1310,6 +1310,10 @@ components:
           - over_limit
           title: Calls State
           type: string
+        comparison:
+          anyOf:
+          - $ref: '#/components/schemas/ReplayComparison'
+          - type: 'null'
         counts:
           additionalProperties:
             anyOf:
@@ -1413,6 +1417,25 @@ components:
       - name
       - holds
       title: RegistryHolds
+      type: object
+    ReplayComparison:
+      description: Whether ``GET /api/diff`` answers for the run and this replay, and if not, why.
+      properties:
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason
+        state:
+          enum:
+          - available
+          - not_openable
+          - no_capsule
+          title: State
+          type: string
+      required:
+      - state
+      title: ReplayComparison
       type: object
     ReplayabilityResponse:
       description: Body of ``GET /api/runs/{run_id}/replayability``.
@@ -1714,6 +1737,22 @@ components:
       - type
       title: ValidationError
       type: object
+    VersionAccess:
+      description: What the credential of this request may not call. A report, not a decision.
+      properties:
+        held_scope:
+          title: Held Scope
+          type: string
+        refused:
+          additionalProperties:
+            type: string
+          title: Refused
+          type: object
+      required:
+      - held_scope
+      - refused
+      title: VersionAccess
+      type: object
     VersionArtifactSchemas:
       description: The schema version each of the server's writers stamps.
       properties:
@@ -1727,6 +1766,9 @@ components:
     VersionContractResponse:
       description: '``GET /api/version`` — what this server is and what it serves.'
       properties:
+        access:
+          $ref: '#/components/schemas/VersionAccess'
+          title: Access
         api_contract:
           title: Api Contract
           type: string
@@ -8496,6 +8538,15 @@ paths:
         a capsule that was not written. Its spans are counted in
 
         ``partialSuccess.rejectedSpans``. The request is a 500 if none was written.
+
+
+        The same request sent again with the same credential writes no second capsule
+
+        (experimental): the answer names the ones it already made, and
+
+        ``received_again`` says how often it came before. A capsule deleted since is
+
+        not written again; its entry is ``{"capsule_id": null, "deleted": true}``.
 
 
         By default, OTLP ingest keeps span structure and keyed digests and

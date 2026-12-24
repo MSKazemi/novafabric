@@ -2,6 +2,9 @@ package novasealbatchsigner
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -9,6 +12,8 @@ import (
 	"go.opentelemetry.io/collector/consumer/consumertest"
 	"go.opentelemetry.io/collector/pdata/plog"
 	"go.opentelemetry.io/collector/processor/processortest"
+
+	"github.com/MSKazemi/novafabric/collector/pkg/novaseal"
 )
 
 // Review go-collector-ts-packages-01: createLogsProcessor never built a signer, so
@@ -81,6 +86,41 @@ func TestFactoryBuildsTheLocalWALSigner(t *testing.T) {
 	attrs := logs[0].ResourceLogs().At(0).Resource().Attributes()
 	if _, ok := attrs.Get("nova.batch.signature"); !ok {
 		t.Fatal("the forwarded batch carries no nova.batch.signature")
+	}
+}
+
+// With fail_open the refusal used to become a log line and unsigned batches.
+func TestStartRefusesTheDevKeyInProduction(t *testing.T) {
+	for _, env := range []string{"production", "prod", "PROD\n"} {
+		for _, failOpen := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%q fail_open=%v", env, failOpen), func(t *testing.T) {
+				home := t.TempDir()
+				t.Setenv("HOME", home)
+				t.Setenv("NOVAFABRIC_ENV", env)
+				cfg := createDefaultConfig().(*Config)
+				cfg.LocalWAL = true
+				cfg.FailOpen = failOpen
+				p, err := createVia(t, cfg, new(consumertest.LogsSink))
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = p.Start(context.Background(), componenttest.NewNopHost())
+				if !errors.Is(err, novaseal.ErrDevKeyInProduction) {
+					t.Fatalf("want ErrDevKeyInProduction, got %v", err)
+				}
+				for _, want := range []string{"NOVAFABRIC_ENV", "local_wal: false", "fail_open: true"} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("the refusal does not name %q: %v", want, err)
+					}
+				}
+				if strings.Contains(err.Error(), "\n") {
+					t.Errorf("the refusal is not one line: %q", err.Error())
+				}
+				if entries, _ := os.ReadDir(home); len(entries) != 0 {
+					t.Errorf("a refused start wrote %v", entries)
+				}
+			})
+		}
 	}
 }
 

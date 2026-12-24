@@ -15,7 +15,7 @@ import EvalSparkline, { type EvalHistoryEntry } from '../../EvalSparkline';
 import TruncationNotice from '../../../ui/TruncationNotice';
 import { writeResumeItem } from '../HomeTab';
 import { StatusBadge } from './lifecycle';
-import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
+import { ActionGateNotes, useActionAvailability } from '../../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 
 export interface AssetListProps {
@@ -26,6 +26,9 @@ export interface AssetListProps {
   selectedIds: Set<string>;
   setSelectedIds: React.Dispatch<React.SetStateAction<Set<string>>>;
   sparklineHistory: Record<string, EvalHistoryEntry[]>;
+  /** Why an asset's trend could not be read; a blank cell means no evaluations. */
+  sparklineErrors: Record<string, string>;
+  onRetrySparkline: (assetId: string) => void;
   rowRefCallback: (el: HTMLTableCellElement | null, assetId: string) => void;
   versionsByName: Record<string, string[]>;
   onEval: (a: AssetSummary) => void;
@@ -50,6 +53,8 @@ export default function AssetList({
   selectedIds,
   setSelectedIds,
   sparklineHistory,
+  sparklineErrors,
+  onRetrySparkline,
   rowRefCallback,
   versionsByName,
   onEval,
@@ -66,6 +71,9 @@ export default function AssetList({
   loadMore,
 }: AssetListProps) {
   const promoteGate = useActionAvailability(FEATURE_CAPABILITY.assetPromote);
+  const evalGate = useActionAvailability(FEATURE_CAPABILITY.assetEval);
+  const rollbackGate = useActionAvailability(FEATURE_CAPABILITY.assetRollback);
+  const deleteGate = useActionAvailability(FEATURE_CAPABILITY.assetDelete);
 
   // Virtual scroll — BL-5: collapse DOM at 10K rows
   const tableContainerRef = useRef<HTMLDivElement>(null);
@@ -78,7 +86,7 @@ export default function AssetList({
 
   return (
     <>
-      <ActionGateNote availability={promoteGate} />
+      <ActionGateNotes gates={[promoteGate, evalGate, rollbackGate, deleteGate]} />
       {/* Lifecycle action table — BL-5: virtual scroll to collapse DOM at 10K rows */}
       {visibleAssets.length > 0 && (
         <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] overflow-hidden">
@@ -148,6 +156,17 @@ export default function AssetList({
                         ref={(el) => rowRefCallback(el, a.id)}
                       >
                         <EvalSparkline history={sparklineHistory[a.id] ?? []} maxBars={10} />
+                        {sparklineErrors[a.id] !== undefined && (
+                          <button
+                            type="button"
+                            onClick={() => onRetrySparkline(a.id)}
+                            title={`Could not load the eval history: ${sparklineErrors[a.id]}`}
+                            aria-label={`Eval trend of ${a.name} ${sparklineHistory[a.id] ? 'may not be current' : 'unknown'}: ${sparklineErrors[a.id]}. Retry`}
+                            className="text-[10px] underline text-[var(--color-status-failure)]"
+                          >
+                            {sparklineHistory[a.id] ? 'not current, retry' : 'unknown, retry'}
+                          </button>
+                        )}
                       </td>
                       <td className="px-4 py-2.5 text-right">
                         <div className="inline-flex items-center gap-1">
@@ -161,8 +180,9 @@ export default function AssetList({
                                 icon: '◈',
                               });
                             }}
+                            disabled={!evalGate.enabled}
                             title="Run eval suites"
-                            className="px-2 py-1 rounded border border-[var(--color-border)] hover:border-[var(--color-border-strong)] hover:text-[var(--color-text)] text-[var(--color-text-muted)] text-[10px] uppercase tracking-wider font-medium transition-colors"
+                            className="px-2 py-1 rounded border border-[var(--color-border)] hover:border-[var(--color-border-strong)] hover:text-[var(--color-text)] text-[var(--color-text-muted)] text-[10px] uppercase tracking-wider font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                           >eval</button>
                           <button
                             onClick={() => onPromote(a)}
@@ -180,8 +200,9 @@ export default function AssetList({
                           {a.status === 'production' && (
                             <button
                               onClick={() => onRollback(a)}
+                              disabled={!rollbackGate.enabled}
                               title="Roll back to previous production version"
-                              className="px-2 py-1 rounded border border-[var(--color-border)] hover:border-[var(--color-status-failure)] hover:text-[var(--color-status-failure)] text-[var(--color-text-muted)] text-[10px] uppercase tracking-wider font-medium transition-colors"
+                              className="px-2 py-1 rounded border border-[var(--color-border)] hover:border-[var(--color-status-failure)] hover:text-[var(--color-status-failure)] text-[var(--color-text-muted)] text-[10px] uppercase tracking-wider font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                             >rollback</button>
                           )}
                           {(a.status === 'staging' || a.status === 'pending_approval') && (
@@ -194,8 +215,9 @@ export default function AssetList({
                           {(a.status === 'development' || a.status === 'archived') && (
                             <button
                               onClick={() => onUnregister(a)}
+                              disabled={!deleteGate.enabled}
                               title="Permanently remove this asset from the registry"
-                              className="px-2 py-1 rounded border border-[var(--color-border)] hover:border-[var(--color-status-failure)] hover:text-[var(--color-status-failure)] text-[var(--color-text-muted)] text-[10px] uppercase tracking-wider font-medium transition-colors"
+                              className="px-2 py-1 rounded border border-[var(--color-border)] hover:border-[var(--color-status-failure)] hover:text-[var(--color-status-failure)] text-[var(--color-text-muted)] text-[10px] uppercase tracking-wider font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                             >delete</button>
                           )}
                         </div>

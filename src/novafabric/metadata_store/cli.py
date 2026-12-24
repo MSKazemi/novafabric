@@ -13,6 +13,7 @@ Exit codes
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import random
@@ -26,7 +27,12 @@ from rich.table import Table
 
 from novafabric import _paths as _nf_paths
 from novafabric._dsn import redact_dsn
-from novafabric._sqlite_util import refuse_database_in_sealed_capsule
+from novafabric._sqlite_util import (
+    DatabaseUnusableError,
+    connect_sqlite,
+    naming_database,
+    refuse_database_in_sealed_capsule,
+)
 from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.cli._extras import rich_install_command
 from novafabric.cli._markup import safe as escape
@@ -555,6 +561,7 @@ def db_upgrade_cmd(
         note = _legacy_db_path_note()
         if note:
             console.print(f"  [yellow]note:[/yellow] {note}", highlight=False)
+        _prepare_sqlite_target(Path(db_path))
 
     try:
         proc = subprocess.run(  # noqa: S603 — fixed argv, no shell
@@ -589,6 +596,30 @@ def _legacy_db_path_note() -> str | None:
     )
 
 
+def _prepare_sqlite_target(db_path: Path) -> None:
+    """Create the folder of *db_path* and check that alembic can write there.
+
+    Alembic does not create the folder, and it reports a target it cannot open as a
+    traceback or a bare exception name. Exit 2 with one line instead.
+    """
+    try:
+        refuse_database_in_sealed_capsule(db_path)
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        with contextlib.closing(connect_sqlite(db_path)) as conn, naming_database(db_path):
+            conn.execute("BEGIN IMMEDIATE")
+            conn.rollback()
+    except DatabaseUnusableError as exc:
+        problem = str(exc)
+    except OSError as exc:
+        problem = f"cannot create {db_path.parent}: {exc.strerror or exc}"
+    except sqlite3.Error:
+        return  # busy, or not a database: alembic says so
+    else:
+        return
+    console.print(f"[red]Error:[/red] {escape(problem)}", highlight=False, soft_wrap=True)
+    raise typer.Exit(code=2)
+
+
 def _upgrade_registry_track(backend: str, revision: str) -> None:
     """``nova db upgrade --track registry`` (ADR-0211 D5, experimental).
 
@@ -615,6 +646,7 @@ def _upgrade_registry_track(backend: str, revision: str) -> None:
         from novafabric.registry.store import get_db_path  # noqa: PLC0415
 
         db_path = get_db_path()
+        _prepare_sqlite_target(db_path)
         url = f"sqlite:///{db_path}"
         target_desc = str(db_path)
 

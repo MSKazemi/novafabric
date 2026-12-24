@@ -198,6 +198,21 @@ export function uncheckedOf(replay: RecordedReplay): string[] {
   return Array.isArray(names) ? names.map(String) : [];
 }
 
+/**
+ * Whether the comparison of the run and *replay* can be opened, and why not. Only the
+ * server knows where a replay capsule is and whether it may read it, so an answer without
+ * `comparison` (an older server) or with a state this dashboard does not know gives no link.
+ */
+export function comparisonView(replay: RecordedReplay): { openable: boolean; reason: string | null } {
+  const comparison: unknown = replay.comparison;
+  const { state, reason } = (comparison && typeof comparison === 'object' ? comparison : {}) as {
+    state?: unknown; reason?: unknown;
+  };
+  if (state === 'available') return { openable: true, reason: null };
+  if (typeof reason === 'string' && reason !== '') return { openable: false, reason };
+  return { openable: false, reason: 'this server does not say whether it can open one' };
+}
+
 export interface ProvenanceLabel {
   text: string;
   tone: BadgeTone;

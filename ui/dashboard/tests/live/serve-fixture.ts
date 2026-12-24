@@ -83,6 +83,11 @@ export interface StartOptions {
   python?: string;
   /** How many of the seeded capsules (the last ones) record a failed run. */
   failing?: number;
+  /**
+   * Fill the throwaway home before anything is captured or served, for a store too
+   * large to capture run by run (dashboard-perf.spec.ts).
+   */
+  prepare?: (seed: { python: string; home: string; env: NodeJS.ProcessEnv }) => void;
 }
 
 /** A recorded model call for `model`, in the shape the topology seed reads. */
@@ -295,6 +300,7 @@ export async function startServer(capsules = 2, opts: StartOptions = {}): Promis
     rmSync(home, { recursive: true, force: true });
   };
   try {
+    opts.prepare?.({ python: py, home, env });
     if (opts.alerts) {
       env.NOVA_ALERTS_WEBHOOK = `http://127.0.0.1:${await freePort()}/alerts`;
       env.NOVA_ALERTS_MAX_RETRIES = '0';

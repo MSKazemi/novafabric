@@ -36,7 +36,7 @@ func TestSpool_KillRecovery(t *testing.T) {
 	require.NoError(t, os.Chtimes(crashedTmp, old, old))
 
 	// recoverSegments should discard the .tmp and return only .jsonl files.
-	segments, err := recoverSegments(dir)
+	segments, err := recoverSegments(dir, 0)
 	require.NoError(t, err)
 
 	// Verify .tmp is gone.
@@ -132,7 +132,7 @@ func TestRecoverSegments_SortsCorrectly(t *testing.T) {
 	}
 	_ = m
 
-	segments, err := recoverSegments(dir)
+	segments, err := recoverSegments(dir, 0)
 	require.NoError(t, err)
 	require.Len(t, segments, 5)
 

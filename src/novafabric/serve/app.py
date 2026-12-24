@@ -198,7 +198,11 @@ from novafabric.serve.routers.forensics import build_forensics_router
 from novafabric.serve.routers.holds import build_holds_router
 from novafabric.serve.routers.maintenance import build_maintenance_router
 from novafabric.serve.routers.query_panel import build_query_panel_router
-from novafabric.serve.routers.replay_workspace import build_replay_workspace_router
+from novafabric.serve.routers.replay_workspace import (
+    build_replay_workspace_router,
+    replay_capsule,
+    replay_path,
+)
 from novafabric.serve.routers.report_export import build_report_export_router
 from novafabric.serve.routers.saved_views import build_saved_views_router
 from novafabric.serve.routers.stream_tickets import build_stream_tickets_router
@@ -3071,7 +3075,8 @@ def create_app(
         offset: int = Query(0, ge=0),
     ) -> dict[str, Any] | StreamingResponse:
         try:
-            cdir = _resolve_capsule(run_id, capsule_dir)
+            # A replay's own records too: the comparison of a run and its replay shows them.
+            cdir = _resolve_run_or_replay(run_id, capsule_dir)
         except HTTPException as exc:
             # Capsule missing on disk — degrade to indexed metadata rather than
             # leaving the dashboard stuck on "Loading…". Only for 404s.
@@ -4600,6 +4605,22 @@ def create_app(
 
     # ---------- OTLP GenAI ingest (NF-034, ADR-0098; experimental) ----------
 
+    #: Running attempts; the event loop itself keeps only weak references to tasks.
+    otlp_attempts: set[asyncio.Task[dict[str, Any]]] = set()
+
+    def _otlp_capsule_entry(
+        capsule_id: str, manifest: dict[str, Any], result: Any, sealed: bool
+    ) -> dict[str, Any]:
+        reasons = (manifest.get("metadata") or {}).get("otlp.status_reasons")
+        return {
+            "capsule_id": capsule_id,
+            "status": manifest.get("status"),
+            "status_reasons": str(reasons).split(",") if reasons else [],
+            "model_call_count": len(result.model_calls),
+            "tool_call_count": len(result.tool_calls),
+            "sealed": sealed,
+        }
+
     @app.post("/api/otlp/v1/traces")
     async def otlp_ingest_traces(
         request: Request, actor_fp: str = Depends(verify_token)
@@ -4631,6 +4652,11 @@ def create_app(
         a capsule that was not written. Its spans are counted in
         ``partialSuccess.rejectedSpans``. The request is a 500 if none was written.
 
+        The same request sent again with the same credential writes no second capsule
+        (experimental): the answer names the ones it already made, and
+        ``received_again`` says how often it came before. A capsule deleted since is
+        not written again; its entry is ``{"capsule_id": null, "deleted": true}``.
+
         By default, OTLP ingest keeps span structure and keyed digests and
         withholds message content (``content: "digest"``; the withheld fields are
         listed in ``content_fields_withheld``). The server's
@@ -4639,6 +4665,7 @@ def create_app(
         capsule appends one ``otlp.ingest.content_stored`` dashboard audit record
         (counts and ids, never content); a default ingest appends none.
         """
+        from novafabric.capsule._manifest_write import is_sealed  # noqa: PLC0415
         from novafabric.capture._ulid import new_ulid  # noqa: PLC0415
         from novafabric.otel import genai_ingest  # noqa: PLC0415
         from novafabric.otel.genai_ingest import (  # noqa: PLC0415
@@ -4650,6 +4677,7 @@ def create_app(
             ingest_otlp_protobuf_by_trace,
             split_traces_enabled,
         )
+        from novafabric.serve import otlp_resend  # noqa: PLC0415
         from novafabric.serve.body_limits import read_otlp_body  # noqa: PLC0415
         from novafabric.serve.otlp_content_audit import record_content_stored  # noqa: PLC0415
 
@@ -4690,94 +4718,161 @@ def create_app(
                 "note": "no OTel GenAI spans in payload; no capsule written",
             }
 
-        capsules: list[dict[str, Any]] = []
-        written: list[genai_ingest.GenAIIngestResult] = []
-        finalization_errors: list[str] = []
-        first_failure: Exception | None = None
-        for result in writable:
-            # Scan + digest + optional seal (a TSA round trip) off the event loop.
-            # The id is chosen here so a write that raises is still audited by
-            # capsule id.
-            run_id = new_ulid()
-            try:
-                cdir, finalized = await asyncio.to_thread(
-                    genai_ingest.write_ingest_capsule_finalized,
-                    result,
-                    capsule_dir,
-                    run_id=run_id,
-                )
-            except Exception as exc:  # noqa: BLE001 — the other traces still get written
+        async def store(attempt: otlp_resend.Attempt | None) -> dict[str, Any]:
+            capsules: list[dict[str, Any]] = []
+            # Stored by this request or by an earlier copy of it.
+            stored: list[genai_ingest.GenAIIngestResult] = []
+            rejected: list[genai_ingest.GenAIIngestResult] = []
+            finalization_errors: list[str] = []
+            first_failure: Exception | None = None
+            again = 0
+            for number, result in enumerate(writable):
+                if attempt is not None and attempt.received_before:
+                    state = await asyncio.to_thread(
+                        otlp_resend.slot_state, attempt, number, capsule_dir
+                    )
+                    earlier = attempt.slots[number].capsule_id
+                    if state == "deleted":
+                        again += 1
+                        logger.warning(
+                            "OTLP trace ingest: a request was received again; its capsule %s "
+                            "has been deleted and is not written again",
+                            earlier,
+                        )
+                        capsules.append({"capsule_id": None, "deleted": True})
+                        continue
+                    if state == "kept":
+                        again += 1
+                        logger.warning(
+                            "OTLP trace ingest: a request was received again (%d times before); "
+                            "capsule %s is kept and no second one is written",
+                            attempt.received_before,
+                            earlier,
+                        )
+                        cdir = capsule_dir / earlier
+                        await asyncio.to_thread(otlp_resend.count_in_capsule, cdir)
+                        manifest = (
+                            await asyncio.to_thread(otlp_resend.stored_manifest, cdir) or {}
+                        )
+                        stored.append(result)
+                        capsules.append(
+                            _otlp_capsule_entry(cdir.name, manifest, result, is_sealed(cdir))
+                        )
+                        error = (manifest.get("metadata") or {}).get("finalization_error")
+                        if error:
+                            finalization_errors.append(str(error))
+                        continue
+                # Scan + digest + optional seal (a TSA round trip) off the event loop.
+                # The id is chosen here so a write that raises is still audited by
+                # capsule id.
+                run_id = attempt.slots[number].capsule_id if attempt else new_ulid()
+                result.request_digest = attempt.digest if attempt else None
+                try:
+                    cdir, finalized = await asyncio.to_thread(
+                        genai_ingest.write_ingest_capsule_finalized,
+                        result,
+                        capsule_dir,
+                        run_id=run_id,
+                    )
+                except Exception as exc:  # noqa: BLE001 — the other traces still get written
+                    record_content_stored(
+                        result, capsule_id=run_id, actor_token_fp=actor_fp, write_error=exc
+                    )
+                    logger.warning(
+                        "OTLP trace ingest: capsule %s was not written: %s",
+                        run_id,
+                        type(exc).__name__,
+                    )
+                    first_failure = first_failure or exc
+                    rejected.append(result)
+                    # No id: the response never names a capsule that was not written.
+                    # The log and audit records above keep it for the operator.
+                    capsules.append({"capsule_id": None, "write_error": "capsule write failed"})
+                    continue
                 record_content_stored(
-                    result, capsule_id=run_id, actor_token_fp=actor_fp, write_error=exc
+                    result, capsule_id=cdir.name, actor_token_fp=actor_fp, finalized=finalized
                 )
-                logger.warning(
-                    "OTLP trace ingest: capsule %s was not written: %s",
-                    run_id,
-                    type(exc).__name__,
+                if attempt is not None:
+                    await asyncio.to_thread(otlp_resend.finish, attempt, number, cdir)
+                stored.append(result)
+                if "duplicate_span_id" in result.status_reasons:
+                    logger.warning(
+                        "OTLP trace ingest: capsule %s holds different spans with one span id; "
+                        "all are kept, so its call and token totals may be too high",
+                        cdir.name,
+                    )
+                capsules.append(
+                    _otlp_capsule_entry(cdir.name, finalized.manifest, result, finalized.sealed)
                 )
-                first_failure = first_failure or exc
-                # No id: the response never names a capsule that was not written.
-                # The log and audit records above keep it for the operator.
-                capsules.append({"capsule_id": None, "write_error": "capsule write failed"})
-                continue
-            record_content_stored(
-                result, capsule_id=cdir.name, actor_token_fp=actor_fp, finalized=finalized
-            )
-            written.append(result)
-            metadata = finalized.manifest.get("metadata") or {}
-            reasons = metadata.get("otlp.status_reasons")
-            capsules.append({
-                "capsule_id": cdir.name,
-                "status": finalized.manifest.get("status"),
-                "status_reasons": str(reasons).split(",") if reasons else [],
-                "model_call_count": len(result.model_calls),
-                "tool_call_count": len(result.tool_calls),
-                "sealed": finalized.sealed,
-            })
-            if finalized.unsealed_reason is not None:
-                from novafabric.capture.secrets import (  # noqa: PLC0415
-                    redact_secrets_in_text,
-                )
+                if finalized.unsealed_reason is not None:
+                    from novafabric.capture.secrets import (  # noqa: PLC0415
+                        redact_secrets_in_text,
+                    )
 
-                # The same redacted reason metadata.finalization_error records.
-                finalization_errors.append(
-                    redact_secrets_in_text(finalized.unsealed_reason)
-                )
-        if first_failure is not None and not written:
-            # Nothing on disk to duplicate, so the exporter may retry.
-            raise first_failure
+                    # The same redacted reason metadata.finalization_error records.
+                    finalization_errors.append(
+                        redact_secrets_in_text(finalized.unsealed_reason)
+                    )
+            if first_failure is not None and not stored:
+                # An error, so the exporter sends it again and the missing ones are written.
+                raise first_failure
 
-        response: dict[str, Any] = {
-            "capsule_id": next(c["capsule_id"] for c in capsules if c["capsule_id"]),
-            "capsules": capsules,
-            "spans_ingested": sum(r.genai_spans for r in written),
-            "spans_skipped": skipped,
-            "model_call_count": sum(len(r.model_calls) for r in written),
-            "tool_call_count": sum(len(r.tool_calls) for r in written),
-            "capture_level": CAPTURE_LEVEL,
-            "unmapped_attribute_keys": sorted(
-                {key for r in written for key in r.unmapped_keys}
-            ),
-            "content": written[0].content_mode,
-            "content_fields_withheld": sorted(
-                {key for r in written for key in r.withheld_keys}
-            ),
-            "sealed": all(entry.get("sealed", False) for entry in capsules),
-        }
-        if finalization_errors:
-            response["finalization_error"] = finalization_errors[0]
-        if len(written) < len(writable):
-            # The OTLP field a standard exporter reads: without it a 200 says every
-            # span was accepted. Still a 200, so the written traces are not resent.
-            response["partialSuccess"] = {
-                "rejectedSpans": sum(r.genai_spans for r in writable)
-                - response["spans_ingested"],
-                "errorMessage": (
-                    f"{len(writable) - len(written)} of {len(writable)} "
-                    "capsules could not be written"
+            response: dict[str, Any] = {
+                "capsule_id": next((c["capsule_id"] for c in capsules if c["capsule_id"]), None),
+                "capsules": capsules,
+                "spans_ingested": sum(r.genai_spans for r in stored),
+                "spans_skipped": skipped,
+                "model_call_count": sum(len(r.model_calls) for r in stored),
+                "tool_call_count": sum(len(r.tool_calls) for r in stored),
+                "capture_level": CAPTURE_LEVEL,
+                "unmapped_attribute_keys": sorted(
+                    {key for r in stored for key in r.unmapped_keys}
                 ),
+                "content": writable[0].content_mode,
+                "content_fields_withheld": sorted(
+                    {key for r in stored for key in r.withheld_keys}
+                ),
+                "sealed": all(entry.get("sealed", False) for entry in capsules),
             }
-        return response
+            if again and attempt is not None:
+                response["received_again"] = attempt.received_before
+            if finalization_errors:
+                response["finalization_error"] = finalization_errors[0]
+            if rejected:
+                # The OTLP field a standard exporter reads: without it a 200 says every
+                # span was accepted. Still a 200, so the written traces are not resent.
+                response["partialSuccess"] = {
+                    "rejectedSpans": sum(r.genai_spans for r in rejected),
+                    "errorMessage": (
+                        f"{len(rejected)} of {len(writable)} capsules could not be written"
+                    ),
+                }
+            return response
+
+        digest = await asyncio.to_thread(
+            otlp_resend.request_digest,
+            body,
+            media_type=content_type,
+            # The whole credential: the fingerprint in actor_fp is cut to 32 bits.
+            credential=extract_bearer(request.headers.get("authorization")) or actor_fp,
+            capsule_dir=capsule_dir,
+            split=split,
+        )
+
+        async def store_once() -> dict[str, Any]:
+            if digest is None:
+                return await store(None)
+            async with otlp_resend.exclusive(digest):
+                return await store(
+                    await asyncio.to_thread(otlp_resend.begin, digest, len(writable))
+                )
+
+        # A sender that hangs up must not stop a write half-way and let its retry start
+        # a second one beside it: the attempt runs on, and the retry waits for it.
+        task = asyncio.create_task(store_once())
+        otlp_attempts.add(task)
+        task.add_done_callback(otlp_attempts.discard)
+        return await asyncio.shield(task)
 
     # POST /api/otlp/v1/logs — span-less log records go to the sidecar store,
     # never into a capsule (ADR-0293, experimental).
@@ -4788,8 +4883,8 @@ def create_app(
     async def _compare_runs(
         request: Request, run_a: str, run_b: str, limit: int | None, offset: int
     ) -> dict[str, Any] | StreamingResponse:
-        cdir_a = _resolve_capsule(run_a, capsule_dir)
-        cdir_b = _resolve_capsule(run_b, capsule_dir)
+        cdir_a = _resolve_run_or_replay(run_a, capsule_dir)
+        cdir_b = _resolve_run_or_replay(run_b, capsule_dir)
         try:
             from novafabric.diff._engine import (
                 CapsuleFileError,
@@ -4812,7 +4907,10 @@ def create_app(
             report = await asyncio.to_thread(engine.compare, cdir_a, cdir_b, limits=limits)
         except ComparisonTooLargeError as exc:
             detail = too_large_detail(
-                exc.measure, exc.limit, exc.found, run_a, run_b, exc.file
+                exc.measure, exc.limit, exc.found, run_a, run_b, exc.file,
+                replays=_shown_replays(
+                    (run_a, run_b), capsule_dir, full=full_paths(request)
+                ),
             )
             raise HTTPException(status_code=413, detail=detail) from exc
         except CapsuleFileError as exc:
@@ -4893,7 +4991,10 @@ def create_app(
             logger.warning("refused a comparison: %d are already in progress", bound)
             raise HTTPException(
                 status_code=503,
-                detail=busy_detail(bound, run_a, run_b),
+                detail=busy_detail(
+                    bound, run_a, run_b,
+                    _shown_replays((run_a, run_b), capsule_dir, full=full_paths(request)),
+                ),
                 headers={"Retry-After": str(DIFF_RETRY_AFTER_S)},
             )
         # Released when the report is built; sending it takes no place among these.
@@ -4939,7 +5040,9 @@ def create_app(
     )
 
     # ---------- recent operational alerts (ADR-0192 D6 read surface) ----------
-    app.include_router(build_alerts_router(verify_token, db_path=db_path))
+    app.include_router(
+        build_alerts_router(verify_token, db_path=db_path, capsule_dir=capsule_dir)
+    )
 
     # ---------- admin API-keys read view (ADR-0193 slice 2) ----------
     # Read-only, secret-free projection for the dashboard admin console.
@@ -5030,7 +5133,10 @@ def create_app(
     # replayability.json) and which modes the dashboard may start. Read-only.
     app.include_router(
         build_replay_workspace_router(
-            verify_token, capsule_dir=capsule_dir, resolve_capsule=_resolve_capsule
+            verify_token,
+            capsule_dir=capsule_dir,
+            resolve_capsule=_resolve_capsule,
+            resolve_run_or_replay=_resolve_run_or_replay,
         )
     )
 
@@ -9141,8 +9247,18 @@ def create_app(
         # promise that cost data needs no external infrastructure.
         _by_model_raw: dict[str, Any] = {}
         _unreadable: list[str] = []  # runs the capsule scan could not read
+        # DuckDB calls under a name that is not this deployment's tenant. They can be
+        # another tenant's, so they are said and never added.
+        _set_apart: dict[str, int] = {}
         _backend = "duckdb"
         try:
+            from novafabric.evidence_fabric._event_fields import (
+                UNKNOWN_TENANT,  # noqa: PLC0415
+            )
+            from novafabric.evidence_fabric._ingest_tenant import (  # noqa: PLC0415
+                DEFAULT_TENANT,
+                deployment_tenant,
+            )
             from novafabric.evidence_fabric.duckdb_accumulator import (
                 DuckDBAccumulator,  # noqa: PLC0415
             )
@@ -9156,17 +9272,31 @@ def create_app(
             _end = _dt.datetime.now(_dt.timezone.utc).replace(tzinfo=None)
             _start = _end - _dt.timedelta(days=days)
 
-            def _duckdb_query() -> dict[str, Any]:
+            def _duckdb_query() -> tuple[dict[str, Any], dict[str, int]]:
+                mine = deployment_tenant()
                 with DuckDBAccumulator(_duckdb_path) as _acc:
-                    return _acc.query_cost_report(
-                        tenant="default",
-                        start=_start,
-                        end=_end,
-                        run_id=run_id or None,  # "?run_id=" means every run
-                    )
+                    found = {
+                        tenant: _acc.query_cost_report(
+                            tenant=tenant,
+                            start=_start,
+                            end=_end,
+                            run_id=run_id or None,  # "?run_id=" means every run
+                        )
+                        for tenant in (mine, DEFAULT_TENANT, UNKNOWN_TENANT)
+                    }
+                    apart = {
+                        note: sum(int(v["calls"]) for v in found[tenant].values())
+                        for note, tenant in (
+                            # Up to v0.123.0 every event without a tenant went here.
+                            ("default_tenant_calls", DEFAULT_TENANT),
+                            ("unknown_tenant_calls", UNKNOWN_TENANT),
+                        )
+                        if tenant != mine
+                    }
+                    return found[mine], {note: calls for note, calls in apart.items() if calls}
 
-            _by_model_raw = await asyncio.get_event_loop().run_in_executor(
-                None, _duckdb_query
+            _by_model_raw, _set_apart = (
+                await asyncio.get_event_loop().run_in_executor(None, _duckdb_query)
             )
         except Exception as exc:  # noqa: BLE001 — duckdb is an optional extra
             logger.debug("cost/report: DuckDB backend unavailable: %s", exc)
@@ -9289,6 +9419,24 @@ def create_app(
                 unpriced_models=unpriced,
                 backend=_backend,
                 **left_out,
+                **_set_apart,
+            )
+        elif _set_apart and not by_model:
+            cost_total = None
+            verdict = refuse(
+                AggregateCondition.ABSENT_CONTRIBUTOR,
+                reason=(
+                    "no model call in this window is stored for this deployment's tenant, "
+                    f"but the evidence store holds {sum(_set_apart.values())} under "
+                    "`default` or `(unknown)`, so no total can be stated"
+                ),
+                remedy=(
+                    "those calls can belong to another tenant, so they are not added; check "
+                    "NOVA_COLLECTOR_TENANT, and see 'Events stored up to v0.123.0' in the "
+                    "collector reference"
+                ),
+                backend=_backend,
+                **_set_apart,
             )
         elif unpriced_calls and not priced_calls:
             cost_total = None
@@ -9304,10 +9452,11 @@ def create_app(
                 ),
                 unpriced_models=unpriced,
                 backend=_backend,
+                **_set_apart,
             )
         else:
             cost_total = round(total_cost, 6)
-            notes: dict[str, Any] = {"backend": _backend}
+            notes: dict[str, Any] = {"backend": _backend, **_set_apart}
             if unpriced_calls:
                 notes["unpriced_models"] = unpriced
                 notes["unpriced_calls"] = unpriced_calls
@@ -9326,7 +9475,9 @@ def create_app(
                 "cost_usd": cost_total,
                 # Additive: non-zero makes the token totals lower bounds.
                 "calls_without_tokens": no_tokens,
-                "tokens_are_lower_bound": bool(no_tokens) or bool(_unreadable),
+                "tokens_are_lower_bound": (
+                    bool(no_tokens or _unreadable) or bool(_set_apart and not by_model)
+                ),
                 **left_out,
             },
             "by_model": sorted(by_model, key=lambda r: r["cost_usd"], reverse=True),
@@ -12605,6 +12756,7 @@ def create_app(
         )
         from novafabric.serve.topology.cluster_store import ClusterStore as _ClusterStore
         from novafabric.serve.topology.delta_buffer import DeltaBuffer as _DeltaBuffer
+        from novafabric.serve.topology.router_tv5 import TOPOLOGY_PROBLEM_HEADER
         from novafabric.serve.topology.topology_extractor import (
             TopologyExtractor as _TopologyExtractor,
         )
@@ -12741,12 +12893,14 @@ def create_app(
             if tv5_pipe is not None:
                 window_id = f"seed_{int(_time.time())}"
                 try:
-                    await tv5_pipe.compute_snapshot(
+                    if await tv5_pipe.compute_snapshot(
                         _topo_extractor.get_edges(),
                         _topo_extractor.get_node_types(),
                         window_id,
-                    )
-                    tv5_window_id = window_id
+                    ):
+                        tv5_window_id = window_id
+                    else:
+                        errors.append("tv5 snapshot: the 3D layout failed; none was saved")
                 except Exception as _e:  # noqa: BLE001
                     errors.append(client_error_text(_e, where="tv5 snapshot"))
 
@@ -12814,12 +12968,18 @@ def create_app(
             response_model=None,
         )
         async def topology_clusters_endpoint() -> _StarletteResponse:
-            """Return Arrow IPC cluster layer (ADS v1 cluster_layer schema)."""
+            """Return Arrow IPC cluster layer (ADS v1 cluster_layer schema).
+
+            ``X-Nova-Topology-Problem`` names what the last grouping could not do:
+            ``layout`` (stand-in positions) or ``grouping`` (clusters of an earlier pass).
+            """
             _whole_or_413(range(_topo_store.cluster_count()), "clusters")
+            problem = _topo_extractor.problem
             ipc = _topo_store.fetch_cluster_layer_arrow()
             return _StarletteResponse(
                 content=ipc,
                 media_type="application/vnd.apache.arrow.stream",
+                headers={TOPOLOGY_PROBLEM_HEADER: problem} if problem else None,
             )
 
         @app.get("/topology/cluster-edges", dependencies=[Depends(verify_token)])
@@ -13830,14 +13990,11 @@ def create_app(
     # ── Reports ──────────────────────────────────────────────────────────────
 
     def _csv_response(
-        columns: list[str], rows: list[dict[str, Any]], filename: str
+        columns: list[str], rows: list[dict[str, Any]], name: str, *, cut: bool = False
     ) -> StreamingResponse:
         content = _reports.rows_to_csv(columns, rows)
-        return StreamingResponse(
-            iter([content]),
-            media_type="text/csv",
-            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-        )
+        headers = _reports.csv_headers(name, len(rows), cut=cut)
+        return StreamingResponse(iter([content]), media_type="text/csv", headers=headers)
 
     @app.get("/api/reports/run-history", dependencies=[Depends(verify_token)])
     async def report_run_history(
@@ -13852,17 +14009,24 @@ def create_app(
         cut = await asyncio.to_thread(
             _reports.run_history_truncation, capsule_dir, db_path
         )
+        if format == "csv" and cut:
+            # One bounded read: there is no index to page by.
+            _cols, rows = await asyncio.to_thread(
+                _reports.report_run_history,
+                capsule_dir, from_ts, to_ts, status, agent, seals=_seal_listing,
+            )
+            columns = [*_reports.RUN_HISTORY_COLS, SEAL_INVALID_FIELD]
+            return _csv_response(columns, rows, "run-history", cut=True)
         if format == "csv":
             # Streamed in keyset pages — bounded memory at any store size
-            # (ADR-0199 rule 1). A file holds rows only, so its name says it is cut.
-            name = "run-history-partial.csv" if cut else "run-history.csv"
+            # (ADR-0199 rule 1).
             return StreamingResponse(
                 _reports.iter_run_history_csv(
                     capsule_dir, from_ts, to_ts, status, agent,
                     db_path=db_path, seals=_seal_listing,
                 ),
                 media_type="text/csv",
-                headers={"Content-Disposition": f'attachment; filename="{name}"'},
+                headers={"Content-Disposition": 'attachment; filename="run-history.csv"'},
             )
         after = _decode_cursor(cursor) if cursor else None
         cols, rows, next_after, total = await asyncio.to_thread(
@@ -13933,7 +14097,7 @@ def create_app(
     def _aggregate_report(
         build: Callable[[], tuple[list[str], list[dict[str, Any]]]],
         fmt: str,
-        filename: str,
+        name: str,
     ) -> Any:
         """Run an aggregate report under the honest-degradation rule.
 
@@ -13952,7 +14116,7 @@ def create_app(
                 return JSONResponse(status_code=409, content={"aggregate": verdict.as_dict()})
             return {"columns": [], "rows": [], "count": 0, "aggregate": verdict.as_dict()}
         if fmt == "csv":
-            return _csv_response(cols, rows, filename)
+            return _csv_response(cols, rows, name)
         return {
             "columns": cols,
             "rows": rows,
@@ -13963,14 +14127,14 @@ def create_app(
     async def _summed_report(
         build: Callable[[], tuple[list[str], list[dict[str, Any]]]],
         fmt: str,
-        filename: str,
+        name: str,
     ) -> Any:
         """:func:`_aggregate_report` off the event loop, with the seal counts.
 
         The reports check seals, which hashes evidence files. The counts of the
         rows are summed into ``seal_invalid_count`` and ``seal_unchecked_count``.
         """
-        answer = await asyncio.to_thread(_aggregate_report, build, fmt, filename)
+        answer = await asyncio.to_thread(_aggregate_report, build, fmt, name)
         if isinstance(answer, dict):
             answer.update(
                 SealCounts(
@@ -13991,7 +14155,7 @@ def create_app(
                 capsule_dir, from_ts, to_ts, db_path=db_path, seals=_seal_listing
             ),
             format,
-            "cost-burn.csv",
+            "cost-burn",
         )
 
     @app.get("/api/reports/throughput", dependencies=[Depends(verify_token)])
@@ -14007,7 +14171,7 @@ def create_app(
                 db_path=db_path, seals=_seal_listing,
             ),
             format,
-            "throughput.csv",
+            "throughput",
         )
 
     @app.get("/api/reports/executive-summary", dependencies=[Depends(verify_token)])
@@ -14021,15 +14185,15 @@ def create_app(
                 capsule_dir, from_ts, to_ts, db_path=db_path, seals=_seal_listing
             ),
             format,
-            "executive-summary.csv",
+            "executive-summary",
         )
 
     def _listed_report(
         cols: list[str], rows: list[dict[str, Any]], notes: list[str], fmt: str, name: str
     ) -> Any:
-        """A row list; when *notes* say it is cut, the JSON and the CSV's name say so too."""
+        """A row list; when *notes* say it is cut, the JSON and the CSV answer say so too."""
         if fmt == "csv":
-            return _csv_response(cols, rows, f"{name}-partial.csv" if notes else f"{name}.csv")
+            return _csv_response(cols, rows, name, cut=bool(notes))
         answer: dict[str, Any] = {"columns": cols, "rows": rows, "count": len(rows)}
         return {**answer, "truncated": True, "notes": notes} if notes else answer
 
@@ -14094,7 +14258,7 @@ def create_app(
             _reports.report_capsule_compare, capsule_dir, run_a, run_b, seals=_seal_listing
         )
         if format == "csv":
-            return _csv_response(cols, rows, "capsule-compare.csv")
+            return _csv_response(cols, rows, "capsule-compare")
         invalid = sum(
             1
             for row in rows
@@ -14119,7 +14283,7 @@ def create_app(
             _reports.report_release_comparison, db_path, version_a, version_b
         )
         if format == "csv":
-            return _csv_response(cols, rows, "release-comparison.csv")
+            return _csv_response(cols, rows, "release-comparison")
         return {"columns": cols, "rows": rows, "count": len(rows)}
 
     # ---------- generic compliance-export registry (ADR-0200 §2) ----------
@@ -14343,6 +14507,41 @@ def _resolve_capsule(run_id: str, capsule_dir: Path) -> Path:
     if found is not None:
         return _refuse_top_level_links(found)
     raise HTTPException(status_code=404, detail=f"run not found: {run_id}")
+
+
+def _shown_replays(
+    run_ids: Iterable[str], capsule_dir: Path, *, full: bool
+) -> dict[str, str | None]:
+    """Which of *run_ids* are replays outside *capsule_dir*, each with its path if *full*.
+
+    For a refusal's ``nova diff`` command. A shortened path would name another place, so
+    a caller who is not shown the full one gets ``None``. File checks only: a server that
+    refuses because it is busy parses no manifest here.
+    """
+    shown: dict[str, str | None] = {}
+    for run_id in run_ids:
+        replay = replay_path(run_id)
+        if replay is not None and not (capsule_dir / run_id).is_dir():
+            shown[run_id] = str(replay.absolute()) if full else None
+    return shown
+
+
+def _resolve_run_or_replay(run_id: str, capsule_dir: Path) -> Path:
+    """:func:`_resolve_capsule`, or the capsule of a replay of a run in *capsule_dir*.
+
+    ``nova replay`` writes outside the capsule store by default. For read-only routes
+    alone: a replay is not a run of the store, so it is not deleted, held or exported
+    as one. When the run it was made from is not in the store, that run is the 404.
+    """
+    try:
+        return _resolve_capsule(run_id, capsule_dir)
+    except HTTPException as exc:
+        found = replay_capsule(run_id) if exc.status_code == 404 else None
+        if found is None:
+            raise
+    cdir, source_run_id = found
+    _resolve_capsule(source_run_id, capsule_dir)
+    return _refuse_top_level_links(cdir)
 
 
 _ULID_RE = re.compile(r"^[0-9A-HJKMNP-TV-Z]{26}$")

@@ -33,7 +33,12 @@ from novafabric.report.generator import PDF_LIBS_HINT
 from novafabric.serve.capsule_loader import TooManyCapsulesError
 from novafabric.serve.http_cache import conditional_json
 from novafabric.serve.report_registry import REPORTS, ReportSpec
-from novafabric.serve.reports import cut_off_refusal, rows_to_csv, run_history_truncation
+from novafabric.serve.reports import (
+    csv_headers,
+    cut_off_refusal,
+    rows_to_csv,
+    run_history_truncation,
+)
 from novafabric.serve.shown_paths import full_paths, shown_record
 from novafabric.viz.report_html import render_report_html
 
@@ -121,11 +126,7 @@ def build_report_export_router(
                 return Response(
                     content=rows_to_csv(columns, rows),
                     media_type="text/csv",
-                    headers={
-                        "Content-Disposition": (
-                            f'attachment; filename="{rid}{"-partial" if cut else ""}.csv"'
-                        )
-                    },
+                    headers=csv_headers(rid, len(rows), cut=cut),
                 )
             payload: dict[str, Any] = {"columns": columns, "rows": rows, "count": len(rows)}
             if cut:

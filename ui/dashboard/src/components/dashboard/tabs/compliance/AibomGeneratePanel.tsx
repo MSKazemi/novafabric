@@ -2,11 +2,14 @@ import { useState } from 'react';
 import { api } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
+import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 
 // ---------- AIBOM generate panel (nova aibom generate — cap-008) ----------
 
 export default function AibomGeneratePanel({ runIds }: { runIds: string[] }) {
   const [runId, setRunId] = useState('');
+  const gate = useActionAvailability(FEATURE_CAPABILITY.aibomGenerate);
   const [all, setAll] = useState(false);
   const [force, setForce] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -54,12 +57,13 @@ export default function AibomGeneratePanel({ runIds }: { runIds: string[] }) {
         <button
           type="button"
           onClick={handleGenerate}
-          disabled={loading || (!all && !runId.trim())}
+          disabled={loading || (!all && !runId.trim()) || !gate.enabled}
           className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
         >
           {loading ? 'Generating…' : 'Generate'}
         </button>
       </div>
+      <ActionGateNote availability={gate} />
 
       <div className="flex gap-4">
         <label className="flex items-center gap-2 cursor-pointer">

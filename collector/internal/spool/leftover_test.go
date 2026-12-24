@@ -63,7 +63,7 @@ func TestRecoveryKeepsALeftoverItCannotCommit(t *testing.T) {
 	_, err := NewSpool(dir, 1<<20, &noopMetrics{})
 	require.NoError(t, err)
 	require.FileExists(t, left)
-	n, err := UncommittedEvents(dir)
+	n, err := UncommittedEvents(dir, 0)
 	require.NoError(t, err)
 	assert.Equal(t, 1, n, "a drain must not call this spool empty")
 

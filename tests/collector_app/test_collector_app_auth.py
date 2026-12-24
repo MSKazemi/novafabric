@@ -251,14 +251,18 @@ def test_a_body_tenant_other_than_the_principals_is_refused(
     acc.ingest_capsule_events.assert_not_called()
 
 
+@pytest.mark.parametrize("field", ["tenant", "tenant_id"])
 def test_an_event_tenant_other_than_the_principals_is_refused(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, field: str
 ) -> None:
-    """Per-event ``tenant`` used to win over everything (``setdefault``)."""
+    """Per-event ``tenant`` used to win over everything (``setdefault``).
+
+    An envelope's ``tenant_id`` was not looked at: it was stored for the principal.
+    """
     monkeypatch.setenv("NOVA_COLLECTOR_TOKEN", TOKEN)
     monkeypatch.setenv("NOVA_COLLECTOR_TENANT", "acme")
     acc = _acc()
-    body = _payload(tenant_id="acme", events=[{"event_type": "x"}, {"event_type": "y", "tenant": "victim"}])
+    body = _payload(tenant_id="acme", events=[{"event_type": "x"}, {"event_type": "y", field: "victim"}])
     resp = _client(acc).post("/capsule", json=body, headers={"X-Nova-Token": TOKEN})
     assert resp.status_code == 403
     acc.ingest_capsule_events.assert_not_called()

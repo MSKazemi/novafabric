@@ -508,7 +508,7 @@ route table in `src/novafabric/serve/authz.py`.* User-facing behaviour is in
 | `POST` | `/api/dashboards/apply` | `operate` | Validate then store atomically; 409 if the file changed since the preview digest; refuses `builtin`, symlinked targets, bad ids and undecodable JSON (422); audited as `dashboard_apply` whatever the outcome, an unexpected 500 included. |
 | `POST` | `/api/evidence/cart/preview` | `admin` | What an export of the cart would do (**experimental**); writes nothing. `capsules[]`: `run_id`, the `capsule_hash` and the predicate types (`statements`) that would be signed, files `left_out` because the seal does not cover them, and the `problem` when the export would refuse the capsule. `signing_key`: `action` `use` with its `key_id`, or `create` with the paths the new pair gets. Also `creates`, `appends_to`, `bundle_statements`, `unresolved`, the legal holds, `not_checked` (the export policy is evaluated only at the export) and `exportable`. Send `expect` back with the export to have it refused if anything differs. One export or preview at a time (429). |
 | `POST` | `/api/evidence/cart/export` | `admin` | Resolve a cart once and write one signed Evidence Bundle (ADR-0239); one export at a time (429). The bundle is `cart-<cart_id>-<UTC second>.zip`; an existing bundle is never replaced, so a second export of the same cart within that second is written as `…-2.zip`, `…-3.zip`. A cart holding a capsule whose `.seal/` fails verification is refused (409) and nothing is written; with `"require_seal": true` in the body, so is a capsule that has no `.seal` (**experimental**, off by default). With `expect` from a preview, a cart, a capsule or a signing key that is not the one previewed is refused (409, `error: "preview_outdated"`, `changed`) before anything is written. A capsule that changes while it is being exported is refused (409) and nothing is signed. |
-| `GET` | `/api/runs/{run_id}/replayability` | `read` | What a strict `mocked` replay of the run would do — `current`, classified now with the same rules as `nova replay` (servable / not-servable model and tool calls, the refusal, the reasons), and `recorded`, the capsule's own `replayability.json` (`present` / `absent` / `invalid`) — plus `dashboard_modes`, the replay modes the dashboard may start (`mocked` and `intervention` are always `false`: they re-run the workload), and `mode_access`, per startable mode the scope its `POST` route requires and whether the calling credential holds it (a hint; the route still enforces it). Executes and writes nothing; each member read is bounded at 16 MiB, and a call stream above that is not classified (`current: null`, `current_over_limit` names the member, its size and the bound); a classification error is returned in `current_error`, not as a 500. Also `recorded_replays` (additive, optional): replay results already written for the run — `replay_result.yaml` files whose `replay_of_run_id` is the run, in the top-level directories of `$NOVAFABRIC_HOME/replays` and of the capsule's parent — newest first, up to 10 (`recorded_replays_not_listed` counts the rest; a listing failure is `recorded_replays_error`); only a result in a directory named after its `replay_id` is listed, at most the 2,000 newest directory names per root are examined, and `recorded_replays_dirs_not_scanned` counts the rest (non-zero: an older replay may exist and not be listed). A result over 16 KiB is first read from its end: one whose `replay_of_run_id` names another run is not read further. Each has `replay_id`, `replay_dir`, `mode`, `status`, times, `exit_code`, the recorded `fidelity` block verbatim (`null` when the result has none), `counts` (the recorded not-served / not-observed counters), `network_observation_coverage` and `network_observation_gaps` as recorded (additive; `null` and empty when the result has none: a `faithful` verdict beside `partial` was written before the coverage decided the verdict) and, for a mocked replay, `calls`: one row per call of the replay capsule with `provenance` `served` / `live` / `refused` / `unmatched` (`unknown` for a placeholder value this server does not know) and only its id, name, provider, surface and mutation class — never a request, response or argument. `calls_state` is `present`, `absent` (no mocked replay capsule), `invalid` or `over_limit` (a stream over 4 MiB: no row is listed); up to 200 rows, the rest counted in `calls_not_listed`, which also counts any stream line that is not a JSON object (a truncated write, say). |
+| `GET` | `/api/runs/{run_id}/replayability` | `read` | What a strict `mocked` replay of the run would do — `current`, classified now with the same rules as `nova replay` (servable / not-servable model and tool calls, the refusal, the reasons), and `recorded`, the capsule's own `replayability.json` (`present` / `absent` / `invalid`) — plus `dashboard_modes`, the replay modes the dashboard may start (`mocked` and `intervention` are always `false`: they re-run the workload), and `mode_access`, per startable mode the scope its `POST` route requires and whether the calling credential holds it (a hint; the route still enforces it). Executes and writes nothing; each member read is bounded at 16 MiB, and a call stream above that is not classified (`current: null`, `current_over_limit` names the member, its size and the bound); a classification error is returned in `current_error`, not as a 500. Also `recorded_replays` (additive, optional): replay results already written for the run — `replay_result.yaml` files whose `replay_of_run_id` is the run, in the top-level directories of `$NOVAFABRIC_HOME/replays` and of the capsule's parent — newest first, up to 10 (`recorded_replays_not_listed` counts the rest; a listing failure is `recorded_replays_error`); only a result in a directory named after its `replay_id` is listed, at most the 2,000 newest directory names per root are examined, and `recorded_replays_dirs_not_scanned` counts the rest (non-zero: an older replay may exist and not be listed). A result over 16 KiB is first read from its end: one whose `replay_of_run_id` names another run is not read further. Each has `replay_id`, `replay_dir`, `mode`, `status`, times, `exit_code`, the recorded `fidelity` block verbatim (`null` when the result has none), `counts` (the recorded not-served / not-observed counters), `network_observation_coverage` and `network_observation_gaps` as recorded (additive; `null` and empty when the result has none: a `faithful` verdict beside `partial` was written before the coverage decided the verdict) and, for a mocked replay, `calls`: one row per call of the replay capsule with `provenance` `served` / `live` / `refused` / `unmatched` (`unknown` for a placeholder value this server does not know) and only its id, name, provider, surface and mutation class — never a request, response or argument. `calls_state` is `present`, `absent` (no mocked replay capsule), `invalid` or `over_limit` (a stream over 4 MiB: no row is listed); up to 200 rows, the rest counted in `calls_not_listed`, which also counts any stream line that is not a JSON object (a truncated write, say). `comparison` (additive) says whether `GET /api/diff` can compare the replay with the run: `state` is `available`, `no_capsule` (nothing to compare) or `not_openable` (`nova diff` with the capsule paths may still work), with a `reason` for the last two. |
 
 ## Conditional routes: TV-5 and WebSockets (experimental)
 
@@ -680,14 +680,14 @@ and counts the records as rejected (`partialSuccess`).
 | `POST` | `/api/stream-ticket` | Mint a single-use ticket for one live stream (`read` scope). See [Live streams](#live-streams-tickets-and-token-re-checks). |
 | `GET` | `/api/stats` | Aggregate counts for the HomeTab. `incomplete_run_count` (additive, experimental, #273): runs whose capsule still carries `metadata.capture_incomplete` (the run list's `capture_incomplete`), also counted by recorded status. It is `null` when the run counts are refused (the runs index is behind the disk, or there is no index and the store is over the [no-index limit](#reads-with-no-runs-index)), and while a large store is being checked: each refresh reads at most 2,000 manifests or 64 MiB, so a store of N capsules reaches a number after about N / 2,000 refreshes (the stats refresh every few seconds). Absent on older servers. |
 | `POST` | `/api/validate-spec` | Validate an asset YAML spec without registering — mirrors `nova validate <spec>`. |
-| `GET` | `/api/version` | Server `version`, `build_sha` and `build_sha_source` (`stamp`: the commit a release build was stamped with, or `NOVA_BUILD_SHA`; `git`: a source checkout's commit, not a release build; `unknown`: an installed wheel without a stamp), dashboard API contract (`api_contract`, `MAJOR.MINOR`) and the `capabilities` it serves, read off the mounted routes (flag-dependent ones listed in `flag_dependent`), and an optional `identity` block ([what it carries](#the-identity-block-of-get-apiversion)). `read` scope. Experimental (#263); see "Version diagnostics" in [dashboard.md](dashboard.md). |
+| `GET` | `/api/version` | Server `version`, `build_sha` and `build_sha_source` (`stamp`: the commit a release build was stamped with, or `NOVA_BUILD_SHA`; `git`: a source checkout's commit, not a release build; `unknown`: an installed wheel without a stamp), dashboard API contract (`api_contract`, `MAJOR.MINOR`) and the `capabilities` it serves, read off the mounted routes (flag-dependent ones listed in `flag_dependent`), and an optional `identity` block ([what it carries](#the-identity-block-of-get-apiversion)) and an optional `access` block ([what the credential may not call](#the-access-block-of-get-apiversion)). `read` scope. Experimental (#263); see "Version diagnostics" in [dashboard.md](dashboard.md). |
 
 ## Runs & capsules  (34)
 
 | Method | Path | Summary |
 |---|---|---|
 | `POST` | `/api/capsule-migrate` | Migrate a v0.1.x capsule directory to v1.0.0 format (ADR-0034 §6). `source` must be under a read root and `output` under a write root (see [Paths in requests](#paths-in-requests)). |
-| `POST` | `/api/otlp/v1/traces` | Ingest OTLP OTel GenAI spans into a run capsule (NF-034, experimental). The response lists the written capsules in `capsules`. With the server's `NOVA_OTLP_SPLIT_TRACES=1` (experimental) each trace gets its own capsule, up to 32 per request, and `capsule_id` is only the first written: see "One capsule per trace" in [user-guide.md](user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental). |
+| `POST` | `/api/otlp/v1/traces` | Ingest OTLP OTel GenAI spans into a run capsule (NF-034, experimental). The response lists the written capsules in `capsules`. With the server's `NOVA_OTLP_SPLIT_TRACES=1` (experimental) each trace gets its own capsule, up to 32 per request, and `capsule_id` is only the first written. A request sent again gets the capsules it already made, with `received_again` (experimental): see "One capsule per trace" and "A request that is sent again" in [user-guide.md](user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental). |
 | `POST` | `/api/otlp/v1/logs` | Ingest OTLP log records into the sidecar log store, never into a capsule (ADR-0293, experimental). The body is read bounded: over 16 MiB is a 413 before it is buffered. Both OTLP routes take `Content-Encoding: gzip` (one member; experimental): the cap applies to the decompressed bytes too, and another encoding is a 415 that names it. A resource, scope or log record entry that is not an object is a 400, and nothing is stored (works today). |
 | `GET` | `/api/runs` | list runs. With no runs index it can be partial: see [reads with no runs index](#reads-with-no-runs-index). |
 | `GET` | `/api/runs/cost-summary` | Return per-run token and cost totals from ClickHouse. |
@@ -749,7 +749,7 @@ One request reads at most 2,000 of them.
 |---|---|
 | `/api/runs`, `/api/runs/search` | the 2,000 last by directory name (for run ids, the newest) are read. The response adds `truncation: {read, on_disk, reason, remedy}`; `total` and `total_approx` count only what was read, and filters and search do not see the other runs |
 | `/api/stats` | no manifest is read; the run counts are `null` and `aggregate.condition` is `truncated_source` |
-| `/api/reports/run-history` and its export | the report covers only the capsules read and says so: the JSON adds `truncation` and `notes`, and the CSV is named `run-history-partial.csv` |
+| `/api/reports/run-history` and its export | the report covers only the capsules read and says so: the JSON adds `truncation` and `notes`, and the CSV is named `run-history-partial.csv`, with the headers below |
 | `/api/reports/{cost-burn,throughput,executive-summary}` and their exports | no total is computed: `aggregate.condition` is `truncated_source` in JSON, and an export answers `409` |
 | `/api/cost/report` | only capsules whose `model-calls.jsonl` was written inside the `days` window are read. If those are still over the limit, `totals` is `null`, `by_model` is empty and `aggregate.condition` is `truncated_source`. A `run_id` query reads that run only |
 
@@ -764,6 +764,14 @@ names the runs. When no other call in the window has a cost, `cost_usd` is `null
 runs the `nova serve` ingest could not read (`nova.cost_unread_runs`), and adds
 `notes.unreadable_runs_checked: false` when it cannot count them. A run that was ingested
 before its file became unreadable is counted too.
+
+*(Experimental.)* When the DuckDB evidence store answers `/api/cost/report`, the report is that of
+the tenant in `NOVA_COLLECTOR_TENANT`, else `default`. `aggregate.notes.unknown_tenant_calls` is the number of model calls in the
+window whose tenant is not known, and, when `NOVA_COLLECTOR_TENANT` names another tenant,
+`default_tenant_calls` is the number stored under `default` (up to v0.123.0 every event without a
+tenant was). They can belong to another tenant, so they are added to none of the totals. When they
+are the only calls in the window, `cost_usd` is `null` and `aggregate.condition` is
+`absent_contributor`. When the total comes from the capsules instead, those can be the same calls.
 `/api/cost/report` does not use the runs index: choose a shorter window or one run, or use the
 ClickHouse store.
 
@@ -923,6 +931,9 @@ and adds at most 2,000 new or changed runs, or the byte limit, to the index:
 newest 10,000 bundles: when that leaves any out, the JSON has `truncated: true` and the reason in
 `notes`, the export shows the note and the CSV is named `…-partial.csv`. `/alert-digest` (1,000 rows from the
 last 8 MiB of each log) and `/dashboard-audit` (5,000 entries from the last 8 MiB) say it the same way.
+The answer that carries a cut CSV also has the headers `X-Nova-Report-Truncated: true` and
+`X-Nova-Report-Rows: <number of rows in the file>`. The file holds the column line and rows only, so
+every CSV reader can open it. A complete CSV has neither header.
 `GET /api/views` and `GET /api/dashboards` list the first 500 files of a kind, with `truncated`, and
 `GET /api/holds` answers **413** when the hold ledgers are over 16 MiB together. All limits are in one
 table in the [server admin guide](ops/server-admin-guide.md#6b-limits-of-one-answer).
@@ -993,7 +1004,9 @@ proxy runs on the same host, does not add a forwarding header and no host is lis
 caps explicitly
 (the options or variables in the table), because the server then treats requests as local. An SSH tunnel to a loopback server counts as local.
 
-The message names the limit that was exceeded, its value and the `nova diff` command. **`nova diff`
+The message names the limit that was exceeded, its value and the `nova diff` command. When one side is
+a replay, the command names it by its path, which `nova diff` needs; only `admin` is shown the path, and
+any other scope is told where to find it on the server. **`nova diff`
 is not held to these limits** (only to the [per-stream record limit](cli-reference.md#environment-variables)). A pair over the record or byte limit is refused before it is loaded, and the same
 limits hold on what is read afterwards, so a run that is still being written cannot grow past them. On a shared server,
 comparing long agent runs therefore needs **the byte, record and value limits raised as the runs
@@ -1097,7 +1110,7 @@ quoted or unquoted; one with no timezone offset is a gap (works today). Each sou
 | `GET` | `/api/assets/{name}/{version}` | One asset with its newest eval results (bounded: `eval_limit` default and max 500; adds `eval_results_total`/`eval_results_truncated`). `latest` means the newest registration; when the `latest` label names another version, or either is archived, `latest_note` says so (works today). |
 | `POST` | `/api/assets/{name}/{version}/eval` | eval asset endpoint |
 | `POST` | `/api/assets/{name}/{version}/promote` | Single-actor promotion, gated exactly like `nova promote direct` (ADR-0312): `production` needs an explicit `promote_direct` policy allow (403 otherwise); `force` does not bypass it. |
-| `GET` | `/api/diff` | diff two runs; returns `summary` (changed/added/removed), `sections` (the `nova diff --output-format json` sections) and `has_changes` (the `--assert-no-regressions` property) beside the legacy `report`. Opt-in `limit`/`offset`; 413 above a comparison limit, 503 with `Retry-After` when the limit on comparisons at once is reached ([long runs](#long-runs-paging-and-the-comparison-limits)) |
+| `GET` | `/api/diff` | diff two runs, or a run and one of its replays by `replay_id` (a mocked or intervention replay in `$NOVAFABRIC_HOME/replays` whose run is in this store; `GET /api/runs/{run_id}` reads such a replay too, no other route does); returns `summary` (changed/added/removed), `sections` (the `nova diff --output-format json` sections) and `has_changes` (the `--assert-no-regressions` property) beside the legacy `report`. Opt-in `limit`/`offset`; 413 above a comparison limit, 503 with `Retry-After` when the limit on comparisons at once is reached ([long runs](#long-runs-paging-and-the-comparison-limits)) |
 | `POST` | `/api/eval/compare` | Compare two EvalResult JSON objects for regression — mirrors `nova eval compare`. |
 | `POST` | `/api/eval/run` | Run a standard eval suite against a capsule — nova eval run. |
 | `GET` | `/api/eval/suites` | List registered eval suite adapters — nova eval list. |
@@ -1328,7 +1341,7 @@ Mounted only when `nova serve` is started with `--topology`.
 | `GET` | `/api/topology/snapshot` | Return current topology counts for the SPA status bar. |
 | `GET` | `/topology/cluster-edges` | Return inter-cluster edge aggregates for drawing edges between super-nodes. |
 | `GET` | `/topology/cluster-list` | Return clusters as plain JSON rows (largest first) for the Table/Treemap views. |
-| `GET` | `/topology/clusters` | Return Arrow IPC cluster layer (ADS v1 cluster_layer schema). |
+| `GET` | `/topology/clusters` | Return Arrow IPC cluster layer (ADS v1 cluster_layer schema). The response header `X-Nova-Topology-Problem` is absent when all is well; `layout` means stand-in positions, `grouping` means the clusters of an earlier pass. |
 
 ## Admin  (11)
 
@@ -1511,6 +1524,22 @@ optional: an older server does not send it, and a reader treats its absence as "
 The TV-5 messages carry no version, so none is reported for them. The block does not identify the
 dashboard files the server serves and does not verify them. It grants nothing: the server authorizes
 every request whatever a client reads here.
+
+### The access block of `GET /api/version`
+
+*(experimental; contract `1.9`)*
+
+`access` tells the caller which writes its own credential does not hold the scope for, so a client can
+say so before it sends one.
+
+| Field | Meaning |
+|---|---|
+| `access.held_scope` | The scope of the credential that made this request. |
+| `access.refused` | A map from `METHOD /path/{template}` to the scope that route needs, for each mounted route other than `GET`, `HEAD` and `OPTIONS` whose scope the credential does not hold. Empty for `admin`. |
+
+It is a report, not a decision: the server authorizes every request with the same scope table. A
+route that is not listed may still refuse, for example on the content of the body. When the block is
+absent (an older server), nothing is known; that does not mean every write is allowed.
 
 The whole response is described by
 [`schemas/dashboard-version.schema.json`](../schemas/dashboard-version.schema.json). A later server

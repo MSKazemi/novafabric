@@ -222,7 +222,7 @@ def test_evidence_export_names_the_bundle_in_full_to_admin_only(srv: Path) -> No
     assert short.json()["bundle_path"] == f"{run_id}.zip"
 
     full = client.post(url, json=confirm, headers=_headers(ADMIN))
-    assert full.json()["bundle_path"] == str(srv / "nova" / "evidence" / f"{run_id}.zip")
+    assert full.json()["bundle_path"] == str(srv / "evidence" / f"{run_id}.zip")
 
 
 def test_policy_test_output_names_the_bundle_in_full_to_admin_only(

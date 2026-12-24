@@ -43,7 +43,28 @@ loader logs a warning naming every such key path (never its value), and one for 
 found in the YAML, and `nova doctor` server preflight reports them as `WARN`. A future release
 may refuse unknown keys. Under `tls`, `step_up` and `api_keys` this is already so: an unknown key
 stops the server and the message names it and the closest valid key. So does a top-level key one
-slip away from one of those three names (`tsl`, `stepup`, `api_key`). See [Server Deployment Guide — Scenario 2](server-deployment.md) for the
+slip away from one of those three names (`tsl`, `stepup`, `api_key`), and one of those blocks, or a
+key in it, given twice (YAML keeps only the last). Any other repeated key is a warning.
+
+**A protection that reads as on but is not** (works today). `nova server start`, its `--workers`
+processes and `nova doctor --check-server` apply the same checks:
+
+| Setting | Result |
+|---|---|
+| `tls.cert_path` / `tls.key_path` (or `NOVA_TLS_CERT_PATH` / `NOVA_TLS_KEY_PATH`) without `tls.enabled` | refused, exit `2`: the listener would serve plain HTTP |
+| `step_up.max_age_seconds` without `step_up.enabled` | refused, exit `2` |
+| an unknown variable that starts with `NOVA_TLS_`, `NOVAFABRIC_SERVER_TLS_`, `NOVAFABRIC_SERVER_STEP_UP_` or `NOVAFABRIC_SERVER_API_KEYS_`, or is one slip from a real one (`NOVAFABRIC_SERVER_STEPUP_ENABLED`) | refused, exit `2`, naming the closest variable |
+| any other unknown `NOVAFABRIC_SERVER_*` variable | warning |
+| `rate_limits` settings or quotas without `rate_limits.enabled` | warning |
+| the server token file, the `NOVAFABRIC_OFFLINE_KEY_PATH` private key or the `NOVAFABRIC_WEBHOOKS_KEK_PATH` file open to group or others | warning (`FAIL` in `nova doctor`) |
+| `NOVA_API_KEY_ROTATE_OVERLAP_S` that is not a whole number from 0 to 3153600000 (100 years) | warning at start; a rotation is refused, so the old key does not stay valid for the default 24 hours |
+
+The variables Kubernetes sets in a pod for each Service of its namespace are not settings and are
+skipped. For a Service called `nova-tls` they are `NOVA_TLS_PORT=tcp://…`, `NOVA_TLS_SERVICE_HOST`,
+`NOVA_TLS_SERVICE_PORT…` and `NOVA_TLS_PORT_443_TCP…`. A Service called `novafabric-server` sets
+`NOVAFABRIC_SERVER_PORT=tcp://…`: the server then keeps the port of its file, or the default.
+
+A TLS path that is `null` or has no value (`cert_path:`) counts as not set. Write `enabled: false` to keep a block's settings with the protection off. See [Server Deployment Guide — Scenario 2](server-deployment.md) for the
 Postgres backend and migration from SQLite.
 
 > **Local auth (ADR-0184, experimental — shipped 2026-07-16).** With OIDC
@@ -588,7 +609,8 @@ run, by default 100,000 records, 60 MB of record files, 2,400,000 values, 100 le
 
 The `nova` commands on the server's machine (`nova query`, `nova view list`, `nova hold list`,
 `nova server usage export`) have none of the fixed limits. Listing the runs folder is not limited: it
-costs one directory read and one file status per run.
+costs one directory read and one file status per run. For a time window, a shared server also reads
+each manifest once, to see when the run started (12 s of CPU for 50,000 runs, after each start).
 
 ## 7. Backup and restore
 

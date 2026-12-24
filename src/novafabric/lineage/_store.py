@@ -15,7 +15,7 @@ from novafabric.lineage._types import (
     node_from_edge_dict,
     node_ref_for_asset,
 )
-from novafabric.registry.store import get_connection
+from novafabric.registry.store import get_connection, get_read_connection
 
 #: Node identity is defined once, in ``_types``; every backend shares it.
 _make_node_from_edge_dict = node_from_edge_dict
@@ -145,10 +145,13 @@ class LineageStore:
     store as a context manager (``with LineageStore(path) as store: ...``); a store
     that is never closed keeps working as before and releases its connection when
     it is garbage-collected.
+
+    *read* is for a caller that only reads: a database that does not exist is then an
+    empty graph and is not created.
     """
 
-    def __init__(self, db_path: Path | None = None) -> None:
-        self._conn = get_connection(db_path)
+    def __init__(self, db_path: Path | None = None, *, read: bool = False) -> None:
+        self._conn = get_read_connection(db_path) if read else get_connection(db_path)
         self._migrate()
         self._conn.execute("PRAGMA foreign_keys = ON")
 

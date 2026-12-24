@@ -37,11 +37,16 @@ def test_resolve_config_reads_path_and_checks_bind(monkeypatch, tmp_path):
 
     monkeypatch.setattr("novafabric.server.config.load_config", _load)
     monkeypatch.setattr("novafabric.server.config.check_insecure_bind", _check)
+    monkeypatch.setattr(
+        "novafabric.server._protections.check_protections",
+        lambda cfg: seen.setdefault("protections", cfg),
+    )
 
     cfg = factory.resolve_config(cfg_path)
     assert seen["path"] == cfg_path
     assert seen["strict"] is True  # a vanished CONFIG_ENV file fails, not defaults
     assert seen["checked"] is cfg  # the ADR-0184 bind guard ran
+    assert seen["protections"] is cfg
 
 
 def test_make_app_uses_config_env_and_sets_local_token(monkeypatch, tmp_path):

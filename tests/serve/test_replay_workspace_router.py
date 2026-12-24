@@ -11,6 +11,7 @@ See src/novafabric/serve/routers/replay_workspace.py.
 from __future__ import annotations
 
 import json
+import shlex
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -688,3 +689,162 @@ class TestRecordedReplayScanBounds:
         res = _get(client)
         assert res.status_code == 200
         assert res.json()["recorded_replays"] == []
+
+
+def _openable_replay(root: Path, **result: object) -> Path:
+    """A replay capsule as ``nova replay`` writes it: it names itself and its run."""
+    rdir = _write_replay(root, _replay_result(**result))
+    (rdir / "capsule.yaml").write_text(yaml.safe_dump(_replay_manifest()))
+    return rdir
+
+
+def _replay_manifest(**overrides: object) -> dict[str, Any]:
+    return _manifest(REPLAY_ID, replay_mode="mocked", replay_of_run_id=RUN_ID, **overrides)
+
+
+def _authed(client: TestClient, url: str) -> Any:
+    return client.get(url, headers={**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"})
+
+
+_DIFF_URL = f"/api/diff?run_a={RUN_ID}&run_b={REPLAY_ID}"
+
+
+class TestCompareWithReplay:
+    """The replay result says whether the comparison opens, and ``/api/diff`` agrees."""
+
+    @staticmethod
+    def _comparison(client: TestClient) -> dict[str, Any]:
+        (replay,) = _get(client).json()["recorded_replays"]
+        comparison: dict[str, Any] = replay["comparison"]
+        return comparison
+
+    def test_a_replay_outside_the_capsule_store_opens(
+        self, client: TestClient, replays_root: Path
+    ) -> None:
+        _openable_replay(replays_root)
+        assert self._comparison(client) == {"state": "available", "reason": None}
+        diff = _authed(client, _DIFF_URL)
+        assert diff.status_code == 200
+        assert (diff.json()["run_a_id"], diff.json()["run_b_id"]) == (RUN_ID, REPLAY_ID)
+        assert _authed(client, _DIFF_URL.replace("/api/diff?", "/api/diff?limit=1&")).is_success
+        records = _authed(client, f"/api/runs/{REPLAY_ID}")
+        assert records.status_code == 200
+        assert records.json()["manifest"]["replay_of_run_id"] == RUN_ID
+
+    def test_a_replay_is_not_a_run_of_the_store(
+        self, client: TestClient, replays_root: Path
+    ) -> None:
+        rdir = _openable_replay(replays_root)
+        res = client.delete(
+            f"/api/runs/{REPLAY_ID}",
+            headers={**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"},
+        )
+        assert res.status_code == 404
+        assert (rdir / "capsule.yaml").is_file()
+        listed = _authed(client, "/api/runs").json()["runs"]
+        assert REPLAY_ID not in {row["run_id"] for row in listed}
+
+    @pytest.mark.parametrize(
+        ("result", "said"),
+        [
+            ({"status": "aborted"}, "refused"),
+            ({"status": "failure"}, "failed"),
+            ({"status": "dry_run"}, "dry run"),
+            ({"mode": "forensic"}, "a forensic replay does not run the command again"),
+            ({"status": "success"}, "still being written, was removed"),
+        ],
+    )
+    def test_without_a_replay_capsule_the_reason_is_said(
+        self, client: TestClient, replays_root: Path, result: dict[str, Any], said: str
+    ) -> None:
+        _write_replay(replays_root, _replay_result(**result), replay_mode=None)
+        comparison = self._comparison(client)
+        assert comparison["state"] == "no_capsule"
+        assert said in comparison["reason"]
+        assert _authed(client, _DIFF_URL).status_code == 404
+
+    @pytest.mark.parametrize(
+        "manifest",
+        [
+            "not: [closed",
+            yaml.safe_dump(_replay_manifest() | {"run_id": "another"}),
+            yaml.safe_dump(_replay_manifest() | {"replay_of_run_id": "no-such-run"}),
+            yaml.safe_dump(_replay_manifest() | {"replay_mode": None}),
+        ],
+        ids=["damaged", "other-id", "other-run", "not-a-replay"],
+    )
+    def test_a_capsule_the_server_cannot_open_is_said_and_not_opened(
+        self, client: TestClient, replays_root: Path, manifest: str
+    ) -> None:
+        rdir = _openable_replay(replays_root)
+        (rdir / "capsule.yaml").write_text(manifest)
+        comparison = self._comparison(client)
+        assert comparison["state"] == "not_openable"
+        assert "damaged, or is outside" in comparison["reason"]
+        assert str(rdir) not in comparison["reason"]
+        assert _authed(client, _DIFF_URL).status_code == 404
+        assert _authed(client, f"/api/runs/{REPLAY_ID}").status_code == 404
+
+    def test_a_replay_capsule_holding_a_link_is_refused(
+        self, client: TestClient, replays_root: Path, tmp_path: Path
+    ) -> None:
+        rdir = _openable_replay(replays_root)
+        (rdir / "trace.jsonl").symlink_to(tmp_path / "elsewhere")
+        comparison = self._comparison(client)
+        assert comparison["state"] == "not_openable"
+        assert "link" in comparison["reason"]
+        assert _authed(client, _DIFF_URL).status_code == 403
+
+    def test_a_linked_replay_directory_is_not_followed(
+        self, client: TestClient, replays_root: Path, tmp_path: Path
+    ) -> None:
+        rdir = _openable_replay(replays_root)
+        rdir.rename(tmp_path / "moved")
+        rdir.symlink_to(tmp_path / "moved")
+        assert _authed(client, _DIFF_URL).status_code == 404
+
+    @pytest.mark.parametrize("refusal", ["too large", "busy"])
+    def test_a_refusal_names_a_replay_by_path_to_admin_only(
+        self, capsule_dir: Path, tmp_path: Path, replays_root: Path,
+        monkeypatch: pytest.MonkeyPatch, refusal: str,
+    ) -> None:
+        """``nova diff`` does not find a replay by its id."""
+        from novafabric.serve import token_store
+        from novafabric.serve.diff_slots import DiffSlots
+
+        rdir = _openable_replay(replays_root)
+        secret = "issued-read-" + "token-abcdefghijklmnop"
+        token_store.issue("reader", secret, "read")
+        if refusal == "busy":
+            take = DiffSlots.take  # also limits the reports being sent, by its own number
+            monkeypatch.setattr(
+                DiffSlots, "take", lambda self, limit: None if limit == 1 else take(self, limit)
+            )
+        app = create_app(
+            token=VALID_TOKEN, capsule_dir=capsule_dir, db_path=tmp_path / "r.db",
+            static_dir=None, max_diff_bytes=1, max_diff_concurrency=1,
+        )
+        with TestClient(app) as client:
+            admin = _authed(client, _DIFF_URL)
+            read = client.get(
+                _DIFF_URL, headers={**HEADERS, "Authorization": f"Bearer {secret}"}
+            )
+            two_runs = _authed(client, f"/api/diff?run_a={RUN_ID}&run_b={RUN_ID}")
+        assert admin.status_code == read.status_code == (503 if refusal == "busy" else 413)
+        assert f"`nova diff {RUN_ID} {shlex.quote(str(rdir))}`" in admin.json()["detail"]
+        shown = read.json()["detail"]
+        assert f"`nova diff {RUN_ID} <path of {REPLAY_ID}>`" in shown
+        assert "`replays` under NOVAFABRIC_HOME" in shown
+        assert str(tmp_path) not in shown
+        assert f"`nova diff {RUN_ID} {RUN_ID}`" in two_runs.json()["detail"]
+        assert "replay" not in two_runs.json()["detail"]
+
+    def test_a_missing_original_is_the_run_that_is_named(
+        self, client: TestClient, replays_root: Path, capsule_dir: Path
+    ) -> None:
+        _openable_replay(replays_root)
+        (capsule_dir / RUN_ID).rename(capsule_dir.parent / "gone")
+        for url in (_DIFF_URL, f"/api/diff?run_a={REPLAY_ID}&run_b={RUN_ID}"):
+            res = _authed(client, url)
+            assert res.status_code == 404
+            assert res.json()["detail"] == f"run not found: {RUN_ID}"

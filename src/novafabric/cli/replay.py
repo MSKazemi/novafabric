@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shlex
 import textwrap
 from enum import Enum
 from pathlib import Path
@@ -677,6 +678,16 @@ def replay_cmd(
             "  [yellow]⚠ substitution not delivered to the re-executed workload: "
             f"{escape(str(result.intervention.get('substitution_note', '')))}[/yellow]",
             highlight=False,
+        )
+
+    if result.replay_capsule_ref is not None and (
+        result_path / result.replay_capsule_ref
+    ).is_file():
+        # The replay by path: `nova diff` looks a bare id up among captured runs only.
+        console.print(
+            f"  compare with the recorded run: nova diff {shlex.quote(capsule)} "
+            f"{shlex.quote(str(result_path))}",
+            markup=False, highlight=False, soft_wrap=True,
         )
 
     if result.error and (result.status == "aborted" or masking_failed):

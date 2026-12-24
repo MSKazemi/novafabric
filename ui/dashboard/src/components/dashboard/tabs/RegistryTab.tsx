@@ -94,7 +94,7 @@ export default function RegistryTab({
   }, [assetParam, assets, asked, inspected, error, hasMore, loadingMore, loadMore, onFlash, setAssetParam]);
 
   // Lazy sparkline history via IntersectionObserver.
-  const { sparklineHistory, rowRefCallback, refetch: refetchSparkline } = useSparklineHistory();
+  const { sparklineHistory, sparklineErrors, rowRefCallback, refetch: refetchSparkline } = useSparklineHistory();
 
   // C-2 — suggestion engine (empty-state list + register-modal quick-picks)
   const [suggestions, setSuggestions] = useState<RegistrationSuggestion[] | null>(null);
@@ -105,6 +105,8 @@ export default function RegistryTab({
   const registerGate = useActionAvailability(FEATURE_CAPABILITY.assetRegister);
   // Quick-pick suggestions shown inside the Register dialog
   const [registerSuggestions, setRegisterSuggestions] = useState<RegistrationSuggestion[]>([]);
+  const [registerSuggestionsError, setRegisterSuggestionsError] = useState<string | null>(null);
+  const [registerSuggestionsTry, setRegisterSuggestionsTry] = useState(0);
 
   const loadSuggestions = useCallback(() => {
     api.getSuggestions(10)
@@ -135,10 +137,11 @@ export default function RegistryTab({
   const { registerOpen } = actions;
   useEffect(() => {
     if (!registerOpen) { setRegisterSuggestions([]); return; }
+    setRegisterSuggestionsError(null);
     api.getSuggestions(8)
       .then((r) => setRegisterSuggestions(r.suggestions))
-      .catch(() => setRegisterSuggestions([]));
-  }, [registerOpen]);
+      .catch((e) => { setRegisterSuggestions([]); setRegisterSuggestionsError((e as Error).message); });
+  }, [registerOpen, registerSuggestionsTry]);
 
   const onSuggestionRegister = useCallback(async (yaml: string) => {
     setSuggestionRegisterBusy(true);
@@ -289,6 +292,8 @@ export default function RegistryTab({
         selectedIds={selectedIds}
         setSelectedIds={setSelectedIds}
         sparklineHistory={sparklineHistory}
+        sparklineErrors={sparklineErrors}
+        onRetrySparkline={refetchSparkline}
         rowRefCallback={rowRefCallback}
         versionsByName={versionsByName}
         onEval={actions.setEvalTarget}
@@ -311,6 +316,8 @@ export default function RegistryTab({
         yaml={actions.registerYaml}
         setYaml={actions.setRegisterYaml}
         suggestions={registerSuggestions}
+        suggestionsError={registerSuggestionsError}
+        onRetrySuggestions={() => setRegisterSuggestionsTry((n) => n + 1)}
         busy={actions.registerBusy}
         onConfirm={actions.onRegisterConfirm}
         onCancel={() => actions.setRegisterOpen(false)}

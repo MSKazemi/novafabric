@@ -70,6 +70,17 @@ describe('RunsSavedViewsBar', () => {
     expect(two).toHaveAttribute('title', expect.stringContaining('no filter-bar form'));
   });
 
+  it('does not say "none saved", nor save in this browser, before the list has answered', () => {
+    listSavedViews.mockReturnValue(new Promise(() => {}));
+    render(<RunsSavedViewsBar current={current} onApply={() => {}} />);
+    expect(screen.queryByText('none saved')).toBeNull();
+    const name = screen.getByLabelText('Saved view name');
+    fireEvent.change(name, { target: { value: 'mine' } });
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    fireEvent.keyDown(name, { key: 'Enter' });
+    expect(localStorage.getItem('nova.savedViews.runs')).toBeNull();
+  });
+
   it('falls back to browser-local views when the server has none to offer', async () => {
     listSavedViews.mockRejectedValue(new Error('404 Not Found'));
     render(<RunsSavedViewsBar current={current} onApply={() => {}} />);

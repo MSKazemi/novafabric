@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useCallback, useState, useMemo } from 'react';
 import { clsx } from 'clsx';
 import {
   normalizeModelCall,
@@ -10,17 +10,16 @@ import {
   type NormalizedToolCall,
 } from '../../lib/traceUtils';
 import type { TraceRowEvent, TraceSync } from './TraceWaterfall';
+import { callOutcome, cutLabel, durationText } from './callFacts';
 import { CallSelectionNotes, callRowId, outcomeWords, useCallSelection } from './callSelection';
+import { WINDOW_ABOVE } from './rowFind';
+import WindowedRows from './WindowedRows';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-function fmtDuration(ms: number): string {
-  if (ms >= 1000) return `${(ms / 1000).toFixed(2)}s`;
-  return `${ms}ms`;
-}
-
-function outcomeOk(status: string): boolean {
-  return status === 'success' || status === 'ok';
+/** The part of a message the expanded call shows. */
+function messageText(content: unknown): string {
+  return (typeof content === 'string' ? content : JSON.stringify(content) ?? '').slice(0, 800);
 }
 
 // ─── Agent avatar ─────────────────────────────────────────────────────────────
@@ -28,12 +27,12 @@ function outcomeOk(status: string): boolean {
 function AgentAvatar({
   agent,
   color,
-  ok,
+  outcome,
   letter,
 }: {
   agent: string | undefined;
   color: string;
-  ok: boolean;
+  outcome: TraceRowEvent['outcome'];
   letter: string;
 }) {
   return (
@@ -42,7 +41,7 @@ function AgentAvatar({
       style={{
         background: `${color}22`,
         color,
-        borderColor: ok ? color : 'var(--color-status-failure)',
+        borderColor: outcome === 'ok' ? color : outcome === 'failed' ? 'var(--color-status-failure)' : 'var(--color-text-faint)',
       }}
       title={agent ?? 'unknown agent'}
     >
@@ -71,22 +70,25 @@ function ModelBubble({
   color,
   expanded,
   onToggle,
+  tabIndex,
 }: {
   data: NormalizedModelCall;
   color: string;
   expanded: boolean;
   onToggle: () => void;
+  tabIndex?: 0 | -1;
 }) {
-  const ok = outcomeOk(data.status);
+  const outcome = callOutcome(data.raw);
   const letter = data.agent ? agentInitial(data.agent) : 'M';
   const hasDetail = !!(data.completionPreview || data.messages.length > 0);
 
   return (
     <div className="flex gap-3">
-      <AgentAvatar agent={data.agent} color={color} ok={ok} letter={letter} />
+      <AgentAvatar agent={data.agent} color={color} outcome={outcome} letter={letter} />
       <div className="flex-1 min-w-0">
         {/* Header row */}
         <button
+          tabIndex={tabIndex}
           className="w-full text-left"
           onClick={hasDetail ? onToggle : undefined}
           title={hasDetail ? (expanded ? 'Collapse' : 'Expand details') : undefined}
@@ -104,7 +106,7 @@ function ModelBubble({
             <span className="text-xs font-medium text-[var(--color-text)]">{data.model}</span>
             {data.system && <span className="text-[10px] text-[var(--color-text-faint)]">{data.system}</span>}
             <span className="text-[10px] font-mono text-[var(--color-text-faint)] tabular-nums">
-              {fmtDuration(data.durationMs)}
+              {durationText(data.raw)}
             </span>
             {/* Token counts */}
             {(data.inputTokens != null || data.outputTokens != null) && (
@@ -137,9 +139,14 @@ function ModelBubble({
               </span>
             )}
             {/* Status badge (when not success) */}
-            {!ok && (
-              <span className="text-[9px] uppercase tracking-wider px-1 py-px rounded bg-[color-mix(in_oklab,var(--color-status-failure)_12%,transparent)] text-[var(--color-status-failure)] font-medium">
-                {data.status}
+            {outcome !== 'ok' && (
+              <span className={clsx(
+                'text-[9px] uppercase tracking-wider px-1 py-px rounded font-medium',
+                outcome === 'failed'
+                  ? 'bg-[color-mix(in_oklab,var(--color-status-failure)_12%,transparent)] text-[var(--color-status-failure)]'
+                  : 'bg-[var(--color-bg-sunken)] text-[var(--color-text-muted)]',
+              )}>
+                {outcome === 'failed' ? data.status : 'outcome unknown'}
               </span>
             )}
             {/* Expand chevron */}
@@ -176,13 +183,14 @@ function ModelBubble({
         {expanded && (
           <div className="mt-2 space-y-2">
             {data.completionPreview && (
-              <ExpandSection label="completion" content={data.completionPreview} />
+              <ExpandSection
+                label={cutLabel('completion', data.completionPreview.length, data.completionChars)}
+                content={data.completionPreview}
+              />
             )}
             {data.messages.length > 0 && (() => {
               const last = data.messages[data.messages.length - 1];
-              const content = typeof last.content === 'string'
-                ? last.content.slice(0, 800)
-                : JSON.stringify(last.content).slice(0, 800);
+              const content = messageText(last.content);
               return (
                 <ExpandSection
                   label={`last message (${last.role})`}
@@ -204,13 +212,15 @@ function ToolBubble({
   color,
   expanded,
   onToggle,
+  tabIndex,
 }: {
   data: NormalizedToolCall;
   color: string;
   expanded: boolean;
   onToggle: () => void;
+  tabIndex?: 0 | -1;
 }) {
-  const ok = outcomeOk(data.status) && !data.resultError;
+  const outcome = callOutcome(data.raw, data.resultError);
   const letter = data.agent ? agentInitial(data.agent) : 'T';
 
   const argsStr = data.arguments
@@ -219,9 +229,9 @@ function ToolBubble({
 
   return (
     <div className="flex gap-3">
-      <AgentAvatar agent={data.agent} color={color} ok={ok} letter={letter} />
+      <AgentAvatar agent={data.agent} color={color} outcome={outcome} letter={letter} />
       <div className="flex-1 min-w-0">
-        <button className="w-full text-left" onClick={onToggle}>
+        <button tabIndex={tabIndex} className="w-full text-left" onClick={onToggle}>
           <div className="flex items-baseline gap-2 flex-wrap mb-0.5">
             {/* Agent badge */}
             {data.agent && (
@@ -239,7 +249,7 @@ function ToolBubble({
               <span className="text-[10px] text-[var(--color-text-faint)]">{data.transport}</span>
             )}
             <span className="text-[10px] font-mono text-[var(--color-text-faint)] tabular-nums">
-              {fmtDuration(data.durationMs)}
+              {durationText(data.raw)}
             </span>
             {data.mutates && (
               <span className="text-[9px] uppercase tracking-wider px-1 py-px rounded bg-[color-mix(in_oklab,var(--color-status-pending)_15%,transparent)] text-[var(--color-status-pending)]">
@@ -248,11 +258,13 @@ function ToolBubble({
             )}
             <span className={clsx(
               'text-[9px] uppercase tracking-wider px-1 py-px rounded font-medium',
-              ok
+              outcome === 'ok'
                 ? 'bg-[color-mix(in_oklab,var(--color-status-success)_10%,transparent)] text-[var(--color-status-success)]'
-                : 'bg-[color-mix(in_oklab,var(--color-status-failure)_10%,transparent)] text-[var(--color-status-failure)]',
+                : outcome === 'failed'
+                ? 'bg-[color-mix(in_oklab,var(--color-status-failure)_10%,transparent)] text-[var(--color-status-failure)]'
+                : 'bg-[var(--color-bg-sunken)] text-[var(--color-text-muted)]',
             )}>
-              {data.status}
+              {outcome === 'unknown' ? 'outcome unknown' : data.status}
             </span>
             <span className="text-[10px] text-[var(--color-text-faint)] ml-auto">{expanded ? '▲' : '▼'}</span>
           </div>
@@ -280,7 +292,12 @@ function ToolBubble({
         {expanded && (
           <div className="mt-2 space-y-2">
             {argsStr && <ExpandSection label="arguments" content={argsStr} />}
-            {data.resultText && <ExpandSection label="result" content={data.resultText} />}
+            {data.resultText && (
+              <ExpandSection
+                label={cutLabel('result', data.resultText.length, data.resultChars, data.resultParts)}
+                content={data.resultText}
+              />
+            )}
           </div>
         )}
       </div>
@@ -316,6 +333,12 @@ interface ConversationThreadProps {
    */
   sync?: TraceSync;
 }
+
+const UNKNOWN = 'unattributed';
+const UNKNOWN_COLOR = '#6b7280';
+
+/** First guess of a call's height in the windowed list; each is measured once drawn. */
+const CALL_PX = 96;
 
 type EventItem =
   | { kind: 'model'; ts: number; data: NormalizedModelCall }
@@ -367,6 +390,20 @@ export default function ConversationThread({ modelCalls, toolCalls, sync }: Conv
     }
     return null;
   }, [rows, selectedKey, events]);
+  const selectedIndex = useMemo(
+    () => (drawn ? events.findIndex(ev => rows?.get(ev.data.raw) === drawn) : -1),
+    [drawn, rows, events],
+  );
+  const textOf = useCallback((i: number) => {
+    const { kind, data } = events[i];
+    const label = rows?.get(data.raw)?.label ?? '';
+    // What the call shows, collapsed or expanded.
+    const shown = kind === 'model'
+      ? [data.model, data.system, data.completionPreview, data.finishReason, data.phase,
+        messageText(data.messages.at(-1)?.content)]
+      : [data.toolName, data.transport, data.arguments ? JSON.stringify(data.arguments) : '', data.resultText];
+    return [label, data.agent, data.status, ...shown].filter(Boolean).join('\n');
+  }, [events, rows]);
   const notDrawn = sync && selectedKey && !drawn
     ? (sync.notDrawn ?? 'The Thread lists recorded model and tool calls only.')
     : null;
@@ -384,10 +421,101 @@ export default function ConversationThread({ modelCalls, toolCalls, sync }: Conv
     );
   }
 
-  const UNKNOWN = 'unattributed';
-  const UNKNOWN_COLOR = '#6b7280';
+  const windowed = events.length > WINDOW_ABOVE;
 
-  let prevAgent: string | undefined = undefined;
+  const drawCall = (i: number, tabIndex?: 0 | -1) => {
+    const ev = events[i];
+    const id = ev.kind === 'model' ? ev.data.id : ev.data.id;
+    const agent = (ev.kind === 'model' ? ev.data.agent : ev.data.agent) ?? UNKNOWN;
+    const color = agentColors.get(agent) ?? UNKNOWN_COLOR;
+    const isExpanded = expanded.has(id || String(i));
+
+    const showDivider = i === 0 || agent !== (events[i - 1].data.agent ?? UNKNOWN);
+    const rowEvent = rows?.get(ev.data.raw);
+    const selectable = !!(sync && rowEvent);
+    const isSelected = selectable && rowEvent!.key === selectedKey;
+
+    return (
+      <div key={id || i}>
+        {/* Agent group divider when agent changes */}
+        {showDivider && (
+          <AgentDivider agent={agent} color={color} />
+        )}
+
+        <div
+          id={rowEvent ? callRowId('Thread', rowEvent.key) : undefined}
+          data-selected={isSelected ? 'true' : undefined}
+          className={clsx(
+            'rounded',
+            isSelected && 'bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] outline outline-1 outline-[var(--color-accent)] p-1',
+          )}
+        >
+        {/* Timestamp, and the selection controls (#268) */}
+        {(ev.ts > 0 || selectable) && (
+          <div className="flex items-center gap-2 mb-1.5 pl-10">
+            {ev.ts > 0 && (
+              <span className="text-[9px] font-mono text-[var(--color-text-faint)]">
+                {new Date(ev.ts).toISOString().slice(11, 23)}
+              </span>
+            )}
+            {selectable && (
+              <button
+                type="button"
+                tabIndex={tabIndex}
+                onClick={() => sync!.onSelect(rowEvent!.key)}
+                aria-current={isSelected ? 'true' : undefined}
+                aria-label={`Select ${rowEvent!.label}, ${outcomeWords(rowEvent!.outcome)}`}
+                className={clsx(
+                  'text-[10px] rounded-sm px-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]',
+                  isSelected ? 'text-[var(--color-text)] font-medium' : 'text-[var(--color-accent)] hover:underline',
+                )}
+              >
+                Select
+              </button>
+            )}
+            {isSelected && (
+              // Visual only: aria-current on the Select button already says it.
+              <span aria-hidden="true" className="text-[9px] uppercase tracking-wider text-[var(--color-accent)]">selected</span>
+            )}
+            {isSelected && sync!.onOpenDetail && (
+              <button
+                type="button"
+                tabIndex={tabIndex}
+                onClick={() => sync!.onOpenDetail!(rowEvent!.key)}
+                className="text-[10px] text-[var(--color-accent)] hover:underline rounded-sm px-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]"
+              >
+                Open in Events
+              </button>
+            )}
+          </div>
+        )}
+
+        {ev.kind === 'model' ? (
+          <ModelBubble
+            data={ev.data}
+            color={color}
+            expanded={isExpanded}
+            tabIndex={tabIndex}
+            onToggle={() => toggleExpand(id || String(i))}
+          />
+        ) : (
+          <ToolBubble
+            data={ev.data}
+            color={color}
+            expanded={isExpanded}
+            tabIndex={tabIndex}
+            onToggle={() => toggleExpand(id || String(i))}
+          />
+        )}
+        </div>
+
+        {/* Connector line between events in same agent group */}
+        {i < events.length - 1 && (
+          <div className="ml-3.5 mt-2 w-px h-3 bg-[var(--color-border)]" aria-hidden="true" />
+        )}
+      </div>
+    );
+  };
 
   return (
     <div className="space-y-3 py-2">
@@ -397,96 +525,24 @@ export default function ConversationThread({ modelCalls, toolCalls, sync }: Conv
           <strong>Select</strong> on a call selects the same event in Events and the other trace tabs; the link keeps it.
         </p>
       )}
-      {events.map((ev, i) => {
-        const id = ev.kind === 'model' ? ev.data.id : ev.data.id;
-        const agent = (ev.kind === 'model' ? ev.data.agent : ev.data.agent) ?? UNKNOWN;
-        const color = agentColors.get(agent) ?? UNKNOWN_COLOR;
-        const isExpanded = expanded.has(id || String(i));
-
-        const showDivider = i === 0 || agent !== prevAgent;
-        const previousAgent = prevAgent;
-        prevAgent = agent;
-        const rowEvent = rows?.get(ev.data.raw);
-        const selectable = !!(sync && rowEvent);
-        const isSelected = selectable && rowEvent!.key === selectedKey;
-
-        return (
-          <div key={id || i}>
-            {/* Agent group divider when agent changes */}
-            {showDivider && (
-              <AgentDivider agent={agent} color={color} />
-            )}
-
-            <div
-              id={rowEvent ? callRowId('Thread', rowEvent.key) : undefined}
-              data-selected={isSelected ? 'true' : undefined}
-              className={clsx(
-                'rounded',
-                isSelected && 'bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] outline outline-1 outline-[var(--color-accent)] p-1',
-              )}
-            >
-            {/* Timestamp, and the selection controls (#268) */}
-            {(ev.ts > 0 || selectable) && (
-              <div className="flex items-center gap-2 mb-1.5 pl-10">
-                {ev.ts > 0 && (
-                  <span className="text-[9px] font-mono text-[var(--color-text-faint)]">
-                    {new Date(ev.ts).toISOString().slice(11, 23)}
-                  </span>
-                )}
-                {selectable && (
-                  <button
-                    type="button"
-                    onClick={() => sync!.onSelect(rowEvent!.key)}
-                    aria-current={isSelected ? 'true' : undefined}
-                    aria-label={`Select ${rowEvent!.label}, ${outcomeWords(rowEvent!.outcome)}`}
-                    className={clsx(
-                      'text-[10px] rounded-sm px-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]',
-                      isSelected ? 'text-[var(--color-text)] font-medium' : 'text-[var(--color-accent)] hover:underline',
-                    )}
-                  >
-                    Select
-                  </button>
-                )}
-                {isSelected && (
-                  // Visual only: aria-current on the Select button already says it.
-                  <span aria-hidden="true" className="text-[9px] uppercase tracking-wider text-[var(--color-accent)]">selected</span>
-                )}
-                {isSelected && sync!.onOpenDetail && (
-                  <button
-                    type="button"
-                    onClick={() => sync!.onOpenDetail!(rowEvent!.key)}
-                    className="text-[10px] text-[var(--color-accent)] hover:underline rounded-sm px-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]"
-                  >
-                    Open in Events
-                  </button>
-                )}
-              </div>
-            )}
-
-            {ev.kind === 'model' ? (
-              <ModelBubble
-                data={ev.data}
-                color={color}
-                expanded={isExpanded}
-                onToggle={() => toggleExpand(id || String(i))}
-              />
-            ) : (
-              <ToolBubble
-                data={ev.data}
-                color={color}
-                expanded={isExpanded}
-                onToggle={() => toggleExpand(id || String(i))}
-              />
-            )}
-            </div>
-
-            {/* Connector line between events in same agent group */}
-            {i < events.length - 1 && (
-              <div className="ml-3.5 mt-2 w-px h-3 bg-[var(--color-border)]" aria-hidden="true" />
-            )}
-          </div>
-        );
-      })}
+      {windowed ? (
+        <WindowedRows
+          label="Calls"
+          count={events.length}
+          rowHeight={CALL_PX}
+          measured
+          selectedKey={selectedKey}
+          selectedIndex={selectedIndex}
+          textOf={textOf}
+          nameOf={i => {
+            const { kind, data } = events[i];
+            return rows?.get(data.raw)?.label ?? (kind === 'model' ? data.model : data.toolName);
+          }}
+          hasControl={() => true}
+          searchNote="Of a long text, only the part shown here is searched."
+          renderRow={(i, tabIndex) => <div className="px-1 pt-1 pb-2">{drawCall(i, tabIndex)}</div>}
+        />
+      ) : events.map((_, i) => drawCall(i))}
     </div>
   );
 }

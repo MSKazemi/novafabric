@@ -9,8 +9,15 @@ import Graph from "graphology";
 import { tableFromIPC } from "apache-arrow";
 import type { SerializedGraph } from "graphology-types";
 import type { TdpDeltaEvent } from "../tdp/types.js";
+import { fitIntoDisc, memberRadius, type Point } from "./placement.js";
 
 const LOD_CEILING = 5;
+
+export interface ClusterLink {
+  source_cluster: number;
+  target_cluster: number;
+  count: number;
+}
 
 // Callback type for notifying the renderer to refresh.
 export type RefreshCallback = (newNodeIds?: string[]) => void;
@@ -19,6 +26,9 @@ export class GraphologyModel {
   readonly graph: Graph;
   private _expandedClusters: number[] = [];  // LRU order (oldest first)
   private _clusterCentroid: Map<number, { x: number; y: number }> = new Map();
+  // As the server sent them: closing an expanded cluster puts its node and links back.
+  private _clusterAttrs: Map<number, Record<string, unknown>> = new Map();
+  private _clusterLinks: ClusterLink[] = [];
   private _refreshCb: RefreshCallback | null = null;
   private _fa2Worker: Worker | null = null;
 
@@ -73,6 +83,8 @@ export class GraphologyModel {
         inter_cluster_edges: Number(interEdges.get(i)),
       };
 
+      this._clusterAttrs.set(cid, attrs);
+
       if (!this.graph.hasNode(nodeId)) {
         this.graph.addNode(nodeId, attrs);
       } else {
@@ -83,10 +95,15 @@ export class GraphologyModel {
     this._refreshCb?.();
   }
 
-  applyClusterEdges(
-    edges: Array<{ source_cluster: number; target_cluster: number; count: number }>,
-  ): void {
-    for (const e of edges) {
+  applyClusterEdges(edges: ClusterLink[]): void {
+    this._clusterLinks = edges;
+    this._drawLinks(edges);
+    this._refreshCb?.();
+  }
+
+  /** Draw the links whose two clusters are both in the graph as one node. */
+  private _drawLinks(links: ClusterLink[]): void {
+    for (const e of links) {
       const src = `cluster:${e.source_cluster}`;
       const tgt = `cluster:${e.target_cluster}`;
       if (this.graph.hasNode(src) && this.graph.hasNode(tgt)) {
@@ -96,7 +113,6 @@ export class GraphologyModel {
         });
       }
     }
-    this._refreshCb?.();
   }
 
   // -----------------------------------------------------------------------
@@ -156,6 +172,10 @@ export class GraphologyModel {
     nodesBatch: Uint8Array,
     edgesBatch: Uint8Array,
   ): void {
+    // Opened again from a list: it is one expanded cluster, not two.
+    const already = this._expandedClusters.indexOf(clusterId);
+    if (already !== -1) this._expandedClusters.splice(already, 1);
+
     // LOD ceiling: collapse oldest if already at limit
     if (this._expandedClusters.length >= LOD_CEILING) {
       const oldest = this._expandedClusters.shift()!;
@@ -178,6 +198,11 @@ export class GraphologyModel {
     const posYs = nodeTable.getChild("pos_y");
 
     if (nids) {
+      const sent = Array.from({ length: nodeTable.numRows }, (_, i) => ({
+        x: Number(posXs?.get(i) ?? 0),
+        y: Number(posYs?.get(i) ?? 0),
+      }));
+      const placed = this._withinCluster(clusterId, centroid, sent);
       for (let i = 0; i < nodeTable.numRows; i++) {
         const nodeId = nids.get(i) as string;
         nodeIds.push(nodeId);
@@ -187,8 +212,8 @@ export class GraphologyModel {
           agent_type: agentType,
           status: statuses?.get(i) ?? "idle",
           cluster_id: clusterId,
-          x: centroid.x + (Math.random() - 0.5) * 10,
-          y: centroid.y + (Math.random() - 0.5) * 10,
+          x: placed[i].x,
+          y: placed[i].y,
           size: 8,
           color: agentType === "model" ? "#8b5cf6" : "#6366f1",
           label: nodeId,
@@ -218,6 +243,7 @@ export class GraphologyModel {
       const snapshot = this.graph.toJSON() as SerializedGraph;
       this._fa2Worker.postMessage({
         type: "settle",
+        clusterId,
         newNodeIds: nodeIds,
         graphSnapshot: snapshot,
       });
@@ -235,6 +261,12 @@ export class GraphologyModel {
   // -----------------------------------------------------------------------
   // Private helpers
   // -----------------------------------------------------------------------
+
+  /** `points` fitted into the area of their cluster, clear of the other clusters. */
+  private _withinCluster(clusterId: number, centre: Point, points: Point[]): Point[] {
+    const others = [...this._clusterCentroid].filter(([id]) => id !== clusterId).map(([, at]) => at);
+    return fitIntoDisc(points, centre, memberRadius(centre, others));
+  }
 
   private _collapseClusterInternal(clusterId: number): void {
     // Remove every node the expand added for this cluster — agent AND model nodes — so the
@@ -258,7 +290,11 @@ export class GraphologyModel {
       y: centroid.y,
       size: 16,
       color: "#3b82f6",
+      ...this._clusterAttrs.get(clusterId),
     });
+    this._drawLinks(
+      this._clusterLinks.filter((l) => l.source_cluster === clusterId || l.target_cluster === clusterId),
+    );
 
     this._refreshCb?.();
   }
@@ -267,17 +303,23 @@ export class GraphologyModel {
     this.graph.clear();
     this._expandedClusters = [];
     this._clusterCentroid.clear();
+    this._clusterAttrs.clear();
+    this._clusterLinks = [];
   }
 
   private _onWorkerMessage(ev: MessageEvent): void {
-    const data = ev.data as { type: string; positions?: Record<string, { x: number; y: number }> };
-    if (data.type === "settled" && data.positions) {
-      for (const [nodeId, pos] of Object.entries(data.positions)) {
-        if (this.graph.hasNode(nodeId)) {
-          this.graph.setNodeAttribute(nodeId, "x", pos.x);
-          this.graph.setNodeAttribute(nodeId, "y", pos.y);
-        }
-      }
+    const data = ev.data as { type: string; clusterId?: number; positions?: Record<string, Point> };
+    // The clusters were read again meanwhile, or this one was closed: nothing to move.
+    if (data.type === "settled" && data.positions && data.clusterId !== undefined &&
+        this._expandedClusters.includes(data.clusterId)) {
+      const centre = this._clusterCentroid.get(data.clusterId) ?? { x: 0, y: 0 };
+      const ids = Object.keys(data.positions);
+      const placed = this._withinCluster(data.clusterId, centre, Object.values(data.positions));
+      ids.forEach((nodeId, i) => {
+        if (!this.graph.hasNode(nodeId)) return;
+        this.graph.setNodeAttribute(nodeId, "x", placed[i].x);
+        this.graph.setNodeAttribute(nodeId, "y", placed[i].y);
+      });
     }
     this._refreshCb?.();
   }

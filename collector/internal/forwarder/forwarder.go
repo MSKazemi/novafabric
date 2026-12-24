@@ -22,6 +22,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/MSKazemi/novafabric/collector/internal/spool"
 )
 
 // ErrInvalidOptions reports a drain option that can never work: a non-positive
@@ -49,7 +51,8 @@ type Publisher interface {
 
 // Drainer reads up to maxEvents from the spool, calls fn for each, and commits
 // only events whose fn call succeeded, or that it kept elsewhere because fn's error
-// wraps spool.ErrEventRefused. *hpc.SpoolStore satisfies this.
+// wraps spool.ErrEventRefused. If fn returns spool.ErrStopDrain, it commits the
+// events before that one and returns nil. *hpc.SpoolStore satisfies this.
 type Drainer interface {
 	Drain(maxEvents int, fn func([]byte) error) error
 }
@@ -59,6 +62,11 @@ type Forwarder struct {
 	drainer Drainer
 	pub     Publisher
 	prefix  string
+
+	// MaxDrainBytes, if positive, ends DrainUntilEmpty before the event that would take
+	// what it sent over this many bytes. One event is always sent, however large, so that
+	// a spool drained again and again gets empty.
+	MaxDrainBytes int64
 }
 
 // New returns a Forwarder. prefix is the NATS subject prefix (e.g.
@@ -74,18 +82,22 @@ func New(drainer Drainer, pub Publisher, prefix string) *Forwarder {
 // maxEvents must be positive: the spool reads nothing for zero or less, so such
 // a pass would "succeed" while forwarding nothing, forever.
 func (f *Forwarder) DrainBatch(maxEvents int) error {
-	_, _, err := f.drainPass(maxEvents)
+	_, _, err := f.drainPass(maxEvents, func([]byte) error { return nil })
 	return err
 }
 
 // drainPass is DrainBatch that also reports how many events the committed
 // batch held (read) and how many of them were published (forwarded); the others were set
 // aside. Both are 0 for a failed one, although the Drainer may have committed its start.
-func (f *Forwarder) drainPass(maxEvents int) (read, forwarded int, err error) {
+// admit is asked before each event is published.
+func (f *Forwarder) drainPass(maxEvents int, admit func([]byte) error) (read, forwarded int, err error) {
 	if maxEvents <= 0 {
 		return 0, 0, fmt.Errorf("%w: max events per pass must be positive, got %d", ErrInvalidOptions, maxEvents)
 	}
 	err = f.drainer.Drain(maxEvents, func(ev []byte) error {
+		if err := admit(ev); err != nil {
+			return err
+		}
 		read++
 		if err := f.pub.Publish(f.subjectFor(ev), ev); err != nil {
 			return fmt.Errorf("forwarder: publish: %w", err)
@@ -101,7 +113,7 @@ func (f *Forwarder) drainPass(maxEvents int) (read, forwarded int, err error) {
 
 // DrainUntilEmpty is the job-end drain. It drains the spool in passes of
 // at most maxEvents, for at most maxPasses passes, and stops early when a pass
-// finds nothing to read or when ctx is done (the time limit). It returns how
+// finds nothing to read, at MaxDrainBytes, or when ctx is done (the time limit). It returns how
 // many events were forwarded and committed, and whether the spool was found
 // empty (drained). An unfinished drain is not an error: the events it did not
 // forward stay in the spool for a later drain.
@@ -118,15 +130,27 @@ func (f *Forwarder) DrainUntilEmpty(ctx context.Context, maxEvents, maxPasses in
 	if maxPasses <= 0 {
 		return 0, false, fmt.Errorf("%w: max passes must be positive, got %d", ErrInvalidOptions, maxPasses)
 	}
+	admitted, full := int64(0), false // bytes of events, those the destination refused included
+	admit := func(ev []byte) error {
+		if f.MaxDrainBytes > 0 && admitted > 0 && admitted+int64(len(ev)) > f.MaxDrainBytes {
+			full = true
+			return spool.ErrStopDrain
+		}
+		admitted += int64(len(ev))
+		return nil
+	}
 	for pass := 0; pass < maxPasses; pass++ {
 		if ctx.Err() != nil {
 			return forwarded, false, nil
 		}
-		read, sent, err := f.drainPass(maxEvents)
+		read, sent, err := f.drainPass(maxEvents, admit)
 		if err != nil {
 			return forwarded, false, err
 		}
 		forwarded += sent
+		if full {
+			return forwarded, false, nil
+		}
 		if read == 0 {
 			return forwarded, true, nil
 		}

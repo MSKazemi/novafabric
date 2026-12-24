@@ -16,6 +16,7 @@ from collections.abc import Iterator
 import pytest
 import uvicorn.config
 
+from novafabric.server.config import RateLimitsConfig, StepUpConfig, TlsConfig
 from novafabric.server.request_id import configure_logging
 
 CANARY = "nf-secret-0123456789abcdef"
@@ -91,10 +92,10 @@ class _Cfg:
     class oidc:
         enabled = False
 
-    class tls:
-        enabled = False
-        cert_file = None
-        key_file = None
+    tls = TlsConfig()
+    step_up = StepUpConfig()
+    rate_limits = RateLimitsConfig()
+    offline_key_path = None
 
 
 def test_nova_server_start_redacts_before_uvicorn_serves(

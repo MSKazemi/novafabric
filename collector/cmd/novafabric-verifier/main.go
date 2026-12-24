@@ -58,7 +58,7 @@ Output (stdout):
 
 Environment:
   HOME             locates the dev-keys directory for --local-wal
-  NOVAFABRIC_ENV   "production" makes --local-wal refuse to run
+  NOVAFABRIC_ENV   "production" or "prod" (any case) makes --local-wal refuse to run
 
 Exit codes:
   0  the signature verifies
@@ -87,7 +87,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	pubkeyPath := fs.String("pubkey", "",
 		"Path to a PEM Ed25519 public key: SPKI \"PUBLIC KEY\" or a raw 32-byte body. Needs --key-id")
 	localWAL := fs.Bool("local-wal", false,
-		"Verify with the local dev key in $HOME/.novafabric/dev-keys/ (exactly one *.pem; one is generated if none exists). Wins over --pubkey. Refused when NOVAFABRIC_ENV=production")
+		"Verify with the local dev key in $HOME/.novafabric/dev-keys/ (exactly one *.pem; one is generated if none exists). Wins over --pubkey. Refused when NOVAFABRIC_ENV is production or prod")
 	keyID := fs.String("key-id", "",
 		"Key ID the batch must carry in nova.batch.signing_key_id (required with --pubkey)")
 	fs.Usage = func() {
@@ -125,6 +125,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case *localWAL:
 		kstore := novaseal.NewLocalWALKeystore(novaseal.LocalWALConfig{})
 		s, err := kstore.GetActiveSigner(ctx)
+		if errors.Is(err, novaseal.ErrDevKeyInProduction) {
+			fmt.Fprintf(stderr, "error: local-wal: %v: use --pubkey and --key-id\n", err)
+			return 1
+		}
 		if err != nil {
 			fmt.Fprintf(stderr, "error: local-wal: failed to get signer: %v\n", err)
 			return 1

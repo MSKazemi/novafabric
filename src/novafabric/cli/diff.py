@@ -144,8 +144,8 @@ def _variant_group(capsule: Path) -> str:
 
 
 def _capsule_diff(
-    capsule_a: Path,
-    capsule_b: Path,
+    ref_a: str,
+    ref_b: str,
     output_format: DiffOutputFormat,
     assert_no_regressions: bool,
     group_by: str | None = None,
@@ -163,9 +163,9 @@ def _capsule_diff(
     )
 
     resolved: list[Path] = []
-    for p in (capsule_a, capsule_b):
+    for ref in (ref_a, ref_b):
         try:
-            resolved.append(resolve_capsule_ref(p))
+            resolved.append(resolve_capsule_ref(ref))
         except CapsuleRefError as exc:
             # markup=False: the message quotes the user's ref, which may contain "[".
             console.print(str(exc), style="red", markup=False)
@@ -635,7 +635,7 @@ def diff_cmd(
     # Route to capsule diff if neither arg looks like an asset ref (name@version)
     if "@" not in ref_a or "@" not in ref_b:
         _capsule_diff(
-            Path(ref_a), Path(ref_b), output_format, assert_no_regressions,
+            ref_a, ref_b, output_format, assert_no_regressions,
             group_by=group_by,
             graph_shape=graph_shape,
             assert_same_shape=assert_same_shape,
@@ -723,6 +723,11 @@ def _why_incomplete(report: DiffReport) -> str:
         return (
             f"{len(report.assets_not_comparable)} recorded asset(s) have an unresolved "
             "version, so the runs cannot be shown to agree (exit 2)."
+        )
+    if report.withheld_not_compared:
+        return (
+            f"content was withheld ({', '.join(report.withheld_not_compared)}), so the runs "
+            "cannot be shown to agree (exit 2)."
         )
     return (
         f"the content of {report.content_not_comparable_count} call(s) is held as keyed "

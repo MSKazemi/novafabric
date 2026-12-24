@@ -1,0 +1,107 @@
+/**
+ * The trace tabs do not turn a value the record lacks into a fact: no duration is
+ * not "0ms", no status is not a failure, a cut text says it is cut, and spans that
+ * are not drawn are counted. Content in the providers' list form does not crash them.
+ */
+import { fireEvent, render, screen } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
+import AgentSwimlane from '@/components/capsule/AgentSwimlane';
+import ConversationThread from '@/components/capsule/ConversationThread';
+import TraceView from '@/components/capsule/TraceView';
+import TraceWaterfall from '@/components/capsule/TraceWaterfall';
+import { callOutcome, cutLabel, durationText } from '@/components/capsule/callFacts';
+import { normalizeModelCall, normalizeToolCall } from '@/lib/traceUtils';
+
+const START = '2026-12-02T10:00:00.000Z';
+const ROOT = { span_id: 'S0', name: 'nova.capture', duration_ms: 100, started_at: START };
+const tool = (over: Record<string, unknown> = {}) => ({
+  tool_call_id: 'T1', tool_name: 'read', started_at: START, status: 'success', duration_ms: 40, ...over,
+});
+const WITHHELD = {
+  duration_ms: 0,
+  extensions: { 'io.novafabric.content': { content_stored: false, withheld: ['duration_ms'] } },
+};
+
+describe('call facts', () => {
+  it('tells a recorded zero from a missing and a withheld duration', () => {
+    expect(durationText({ duration_ms: 0 })).toBe('0ms');
+    expect(durationText({ duration_ms: 1500 })).toBe('1.50s');
+    expect(durationText({})).toBe('duration not recorded');
+    expect(durationText(WITHHELD)).toBe('duration withheld');
+  });
+
+  it('does not call a missing or withheld status a failure', () => {
+    expect(callOutcome({})).toBe('unknown');
+    expect(callOutcome({ status: '(withheld)' })).toBe('unknown');
+    expect(callOutcome({ status: 'timeout' })).toBe('failed');
+    expect(callOutcome({ status: 'success' })).toBe('ok');
+    expect(callOutcome({ status: 'success' }, true)).toBe('failed');
+  });
+
+  it('says how much of a text is shown', () => {
+    expect(cutLabel('result', 20, 20)).toBe('result');
+    expect(cutLabel('result', 500, 3000, 2)).toBe('result (first 500 of 3,000 characters, part 1 of 2)');
+  });
+});
+
+describe('captured content that is not a plain string', () => {
+  const listed = [{ type: 'text', text: 'You are the Planner.' }];
+
+  it('is read as text', () => {
+    const call = normalizeModelCall({
+      'gen_ai.request.messages': [{ role: 'system', content: listed }],
+      'gen_ai.response.choices': [{ message: { content: { a: 1 } } }],
+    });
+    expect(call.agent).toBe('planner');
+    expect(call.completionPreview).toBe('{"a":1}');
+    expect(normalizeModelCall({ 'gen_ai.request.messages': 'hello' }).messages).toEqual([]);
+    expect(normalizeToolCall({ result: { content: [null] } }).resultText).toBe('');
+  });
+
+  it('does not take the trace down', () => {
+    const calls = [{
+      model_call_id: 'M1', started_at: START, status: 'success', duration_ms: 5,
+      'gen_ai.request.messages': [{ role: 'system', content: listed }],
+      'gen_ai.response.choices': [{ message: { content: [{ type: 'text', text: 'a list answer' }] } }],
+    }];
+    render(<ConversationThread modelCalls={calls} toolCalls={[]} />);
+    expect(screen.getByText('a list answer')).toBeInTheDocument();
+  });
+});
+
+describe('the trace tabs', () => {
+  it('Waterfall: an unknown duration is not 0ms, and the average leaves it out', () => {
+    render(<TraceView trace={[ROOT]} modelCalls={[]} toolCalls={[tool(), tool({ tool_call_id: 'T2', ...WITHHELD })]} />);
+    expect(screen.queryByText('0ms', { selector: '.w-16' })).toBeNull();
+    expect(screen.getByTitle('duration withheld')).toHaveTextContent('unknown');
+    expect(screen.getByText(/2× · avg 40ms over 1/)).toBeInTheDocument();
+  });
+
+  it('Waterfall: counts the spans it does not draw', () => {
+    render(<TraceWaterfall trace={[ROOT, { span_id: 'S9', parent_span_id: 'gone', name: 'lost' }]} modelCalls={[]} toolCalls={[]} />);
+    expect(screen.getByTestId('trace-undrawn')).toHaveTextContent('1 of 2 spans is not drawn');
+  });
+
+  it('Waterfall: spans without a root are not "no spans"', () => {
+    render(<TraceWaterfall trace={[{ span_id: 'S9', parent_span_id: 'gone' }]} modelCalls={[]} toolCalls={[]} />);
+    expect(screen.queryByText(/No trace spans recorded/)).toBeNull();
+    expect(screen.getByText(/1 span is recorded, but no root span/)).toBeInTheDocument();
+  });
+
+  it('Thread: a missing status and duration are said, and a cut result says it is cut', () => {
+    render(<ConversationThread modelCalls={[]} toolCalls={[tool({
+      status: undefined, duration_ms: undefined, result: { content: [{ type: 'text', text: 'x'.repeat(3000) }] },
+    })]} />);
+    expect(screen.getByText('outcome unknown')).toBeInTheDocument();
+    expect(screen.getByText('duration not recorded')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button'));
+    expect(screen.getByText('result (first 500 of 3,000 characters)')).toBeInTheDocument();
+  });
+
+  it('Swimlane: a missing status has its own colour', () => {
+    render(<AgentSwimlane modelCalls={[]} toolCalls={[tool({ status: undefined })]} />);
+    const bar = screen.getByTitle(/read — 40ms/);
+    expect(bar.className).not.toContain('status-failure');
+    expect(bar.className).not.toContain('status-success');
+  });
+});

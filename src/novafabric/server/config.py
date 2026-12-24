@@ -27,6 +27,7 @@ from pydantic import ValidationError as PydanticValidationError
 from novafabric import _bounded_yaml
 from novafabric._safe_path import require_path_segment
 from novafabric._token_env import read_token_env
+from novafabric.server._protections import duplicate_yaml_keys, is_service_link, near_miss
 from novafabric.server.saml import SamlConfig
 
 logger = logging.getLogger(__name__)
@@ -747,7 +748,8 @@ class ServerConfig(BaseModel):
         """Apply NOVAFABRIC_SERVER_* environment variable overrides."""
         if val := os.environ.get("NOVAFABRIC_SERVER_HOST"):
             self.host = val
-        if val := os.environ.get("NOVAFABRIC_SERVER_PORT"):
+        val = os.environ.get("NOVAFABRIC_SERVER_PORT")
+        if val and not is_service_link("NOVAFABRIC_SERVER_PORT", val):
             self.port = int(val)
         if val := os.environ.get("NOVAFABRIC_SERVER_BACKEND"):
             self.backend = val
@@ -964,8 +966,8 @@ def _yaml_error_location(exc: yaml.YAMLError) -> str:
     return ""
 
 
-def _load_explicit_file(path: Path) -> dict[str, Any]:
-    """Read *path* as a YAML mapping, or raise :class:`ServerConfigFileError`."""
+def _load_explicit_file(path: Path) -> tuple[dict[str, Any], str]:
+    """*path* as a YAML mapping and its text, or raise :class:`ServerConfigFileError`."""
     if not path.is_file():
         raise ServerConfigFileError(
             f"server config {path} does not exist or is not a regular file"
@@ -983,13 +985,13 @@ def _load_explicit_file(path: Path) -> dict[str, Any]:
             f"({type(exc).__name__}{_yaml_error_location(exc)})"
         ) from exc
     if raw is None:
-        return {}
+        return {}, text
     if not isinstance(raw, dict):
         raise ServerConfigFileError(
             f"server config {path} must be a YAML mapping of server keys, "
             f"not {type(raw).__name__}"
         )
-    return raw
+    return raw, text
 
 
 def _model_in(annotation: Any) -> tuple[str, type[BaseModel]] | None:
@@ -1065,21 +1067,6 @@ def yaml_secret_keys(raw: Mapping[Any, Any]) -> list[str]:
 _STRICT_BLOCKS = ("tls", "step_up", "api_keys")
 
 
-def _near_miss(key: str, name: str) -> bool:
-    """True when *key* is one slip from *name*, ignoring case, ``_`` and ``-``.
-
-    One slip is a character added, dropped or changed, or two neighbours swapped.
-    A similarity ratio would not do: ``tools`` scores above ``tsl`` against ``tls``.
-    """
-    a, b = (text.lower().replace("_", "").replace("-", "") for text in (key, name))
-    start = 0
-    while start < min(len(a), len(b)) and a[start] == b[start]:
-        start += 1
-    a, b = a[start:], b[start:]
-    swapped = len(a) > 1 and len(b) > 1 and a[1::-1] == b[:2] and a[2:] == b[2:]
-    return a == b or a[1:] == b or a == b[1:] or a[1:] == b[1:] or swapped
-
-
 def refused_config_keys(raw: Mapping[Any, Any]) -> list[str]:
     """One line for each unknown key that must be spelt right: any key inside a
     strict block, and a top-level near-miss of the block's own name."""
@@ -1087,7 +1074,7 @@ def refused_config_keys(raw: Mapping[Any, Any]) -> list[str]:
     for path in unknown_config_keys(raw):
         block, _, key = path.partition(".")
         if not key:
-            near = next((name for name in _STRICT_BLOCKS if _near_miss(block, name)), None)
+            near = next((name for name in _STRICT_BLOCKS if near_miss(block, name)), None)
             if near:
                 refused.append(f"{path} (did you mean {near}?)")
             continue
@@ -1098,6 +1085,33 @@ def refused_config_keys(raw: Mapping[Any, Any]) -> list[str]:
         closest = difflib.get_close_matches(key, list(model[1].model_fields), 1, 0)[0]
         refused.append(f"{path} (did you mean {block}.{closest}?)")
     return refused
+
+
+def repeated_config_keys(text: str) -> list[str]:
+    """Dotted paths of the keys *text* holds twice; YAML keeps only the last value."""
+    loader = _bounded_yaml.BoundedSafeLoader(text)
+    try:
+        return sorted(duplicate_yaml_keys(loader.get_single_node()))
+    finally:
+        loader.dispose()
+
+
+def _check_repeated(source: Path, text: str) -> None:
+    """Refuse a repeated security block or key; warn about any other repeated key."""
+    repeated = repeated_config_keys(text)
+    strict = [path for path in repeated if path.partition(".")[0] in _STRICT_BLOCKS]
+    if strict:
+        raise ServerConfigFileError(
+            f"server config {source}: key(s) given more than once, and only the last one "
+            f"counts: {', '.join(strict)}"
+        )
+    if repeated:
+        logger.warning(
+            "server config %s: key(s) given more than once, and only the last one counts: %s",
+            source,
+            ", ".join(repeated),
+            extra={"config_path": str(source), "repeated_keys": repeated},
+        )
 
 
 def _warn_ignored(source: Path, raw: Mapping[Any, Any]) -> None:
@@ -1137,8 +1151,8 @@ def load_config(config_path: Path | None = None, *, strict: bool = False) -> Ser
     location is optional either way: a missing default file means defaults plus
     environment, unchanged.
 
-    An unknown key under ``tls``, ``step_up`` or ``api_keys``, or a near-miss of
-    one of those names, raises
+    An unknown key under ``tls``, ``step_up`` or ``api_keys``, a near-miss of
+    one of those names, or one of those blocks given twice, raises
     :class:`ServerConfigFileError`. Other keys no config field reads, and secret
     keys that must come from the environment, are logged as a warning naming each
     key path (never a value): see :func:`unknown_config_keys`. They are still
@@ -1146,13 +1160,16 @@ def load_config(config_path: Path | None = None, *, strict: bool = False) -> Ser
     """
     if strict and config_path is not None:
         path = config_path
-        raw: Any = _load_explicit_file(config_path)
+        raw: Any
+        raw, text = _load_explicit_file(config_path)
     else:
         path = config_path or default_config_path()
         if not path.exists():
             return ServerConfig()
-        raw = _bounded_yaml.safe_load(path.read_text()) or {}
+        text = path.read_text()
+        raw = _bounded_yaml.safe_load(text) or {}
     if isinstance(raw, Mapping):
+        _check_repeated(path, text)
         # Warn, do not refuse: an unknown key is ignored today and refusing it now
         # would stop servers whose files carry a stray key (review server item 1).
         if refused := refused_config_keys(raw):

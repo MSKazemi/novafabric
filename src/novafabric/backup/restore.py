@@ -2710,6 +2710,25 @@ def _verify_storage(home: Path, *, is_pg: bool = False) -> RestoreStepResult:
     )
 
 
+def _holds_only_promotion_policy(db_path: Path) -> bool:
+    """Whether *db_path* has the promotion policy's table and no other.
+
+    ``PolicyStore`` keeps its table in the seal log's file and creates that file, so
+    a server that never sealed a capsule has one with no log in it. Any other
+    content without the log's tables is a damaged log and must fail.
+    """
+    from novafabric._sqlite_snapshot import read_without_writing
+
+    names = read_without_writing(
+        db_path,
+        lambda conn: {
+            str(row[0])
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        },
+    )
+    return names - {"sqlite_sequence"} == {"promote_policy"}
+
+
 def _verify_seal_log(home: Path) -> RestoreStepResult:
     """`nova seal log verify` equivalent, when a Merkle log exists under home."""
     merkle_db = home / "novaseal-merkle.db"
@@ -2722,6 +2741,15 @@ def _verify_seal_log(home: Path) -> RestoreStepResult:
     from novafabric.trust.novaseal.merkle import MerkleLog
 
     try:
+        if _holds_only_promotion_policy(merkle_db):
+            return RestoreStepResult(
+                name="verify-seal-log",
+                ok=True,
+                detail=(
+                    f"{merkle_db.name} holds only the promotion policy, no Merkle log "
+                    "— seal log verify skipped"
+                ),
+            )
         log = MerkleLog(merkle_db, read_only=True)
         try:
             result = log.verify_consistency()

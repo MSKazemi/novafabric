@@ -42,7 +42,6 @@ import struct
 import zipfile
 import zlib
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -450,9 +449,10 @@ def export_eval_archive(capsule: str | Path, output: str | Path) -> bool:
     changed since gets that file back, byte for byte. Otherwise an archive is
     **synthesised from the scores and the import ledger**: every ledger sample
     is written, errored and unscored ones included, with the run status and
-    sample totals of the source log. Inputs, targets, messages and error text
-    are not in it, and the header says so in its metadata. It has not been
-    opened in Inspect's viewer.
+    sample totals of the source log. A capsule with no import is written from its
+    own run (:func:`~novafabric.eval.inspect_interop.export_inspect_log`). Inputs,
+    targets, messages and error text are not in it, and the header says so in its
+    metadata. It has not been opened in Inspect's viewer.
 
     Raises:
         FileNotFoundError: *capsule* is not a directory.
@@ -484,6 +484,8 @@ def _synthesised_samples(
     exported: list[dict[str, Any]], ledger: dict[str, Any]
 ) -> list[dict[str, Any]]:
     """Every sample the ledger names, then any scored subject it does not know."""
+    if not ledger:
+        return exported
     by_subject: dict[str, dict[str, Any]] = {}
     for sample in exported:
         first = next(iter(sample["scores"].values()))
@@ -504,11 +506,7 @@ def _synthesised_samples(
         if meta.get("errored"):
             entry["error"] = {"message": _ERROR_NOT_COPIED, "traceback": "", "traceback_ansi": ""}
         samples.append(entry)
-    samples += [
-        {"id": s["id"], "epoch": s["epoch"], "input": "", "target": "", "scores": s["scores"]}
-        for s in by_subject.values()
-    ]
-    return samples
+    return samples + list(by_subject.values())
 
 
 def _synthesise(capsule_dir: Path, ledger: dict[str, Any]) -> bytes:
@@ -518,18 +516,11 @@ def _synthesise(capsule_dir: Path, ledger: dict[str, Any]) -> bytes:
         if _unsafe_name(f"samples/{sample['id']}"):
             raise InspectLogError(f"sample id {sample['id']!r} cannot name a member")
 
-    status = log["status"]
-    if ledger:
-        status = ledger.get("status")
-        if status not in _RUN_STATUSES:
-            status = "started"
+    status = ledger.get("status") if ledger else log["status"]
+    if status not in _RUN_STATUSES:
+        status = "started"
 
     results = log["results"]
-    # Inspect metrics are numeric; a categorical capsule-level score is not one.
-    for entry in results["scores"]:
-        entry["metrics"] = {
-            k: v for k, v in entry["metrics"].items() if isinstance(v["value"], (int, float))
-        }
     # The source log's totals: samples it never wrote are not in the ledger.
     original = ledger.get("results")
     original = original if isinstance(original, dict) else {}
@@ -542,12 +533,7 @@ def _synthesise(capsule_dir: Path, ledger: dict[str, Any]) -> bytes:
     spec = log["eval"]
     for key in ("task", "model"):
         spec[key] = provenance.get(key) or spec[key]
-    spec["created"] = (
-        provenance.get("created")
-        or spec["created"]
-        or datetime.now(timezone.utc).isoformat(timespec="seconds")
-    )
-    spec["config"] = {}
+    spec["created"] = provenance.get("created") or spec["created"]
     spec["metadata"]["dev.novafabric.synthesised_from_scores"] = True
     header = {
         "version": version,
@@ -555,6 +541,8 @@ def _synthesise(capsule_dir: Path, ledger: dict[str, Any]) -> bytes:
         "eval": spec,
         "plan": log["plan"],
         "results": results,
+        "stats": log["stats"],
+        "error": log["error"],
     }
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:

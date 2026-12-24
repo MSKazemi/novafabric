@@ -45,6 +45,19 @@ MAX_REPORT_ROWS = 10_000
 #: Newest rows the evaluation, policy and seal reports list.
 MAX_LISTED_ROWS = 500
 
+#: Answer headers of a CSV that is cut. A note line in the file would read as a row.
+CSV_TRUNCATED_HEADER = "X-Nova-Report-Truncated"
+CSV_ROWS_HEADER = "X-Nova-Report-Rows"
+
+
+def csv_headers(name: str, rows: int, *, cut: bool) -> dict[str, str]:
+    """For ``<name>.csv``; when *cut*, for ``<name>-partial.csv`` with the headers that say so."""
+    filename = f"{name}-partial.csv" if cut else f"{name}.csv"
+    headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
+    if cut:
+        headers |= {CSV_TRUNCATED_HEADER: "true", CSV_ROWS_HEADER: str(rows)}
+    return headers
+
 
 def cut_rows(
     rows: list[dict[str, Any]], most: int | None

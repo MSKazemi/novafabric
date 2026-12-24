@@ -46,6 +46,14 @@ class _RecordingOp:
     def execute(self, sql: str) -> None:
         self.statements.append(sql)
 
+    def get_bind(self) -> _RecordingOp:
+        return self
+
+    def exec_driver_sql(self, sql: str) -> types.SimpleNamespace:
+        """A query, recorded like a statement; it finds no run stored twice."""
+        self.statements.append(sql)
+        return types.SimpleNamespace(fetchall=list)
+
 
 # ── the guard text ──────────────────────────────────────────────────────────
 

@@ -11,6 +11,8 @@ import { useMutation } from '../../../lib/useMutation';
 import TabShell from './TabShell';
 import DataTable, { type Column } from '../../ui/DataTable';
 import ActionButton from '../../ui/ActionButton';
+import ActionGateNote, { useActionAvailability } from '../../ui/ActionGateNote';
+import { FEATURE_CAPABILITY } from '../../../lib/featureGate';
 import EmptyState from '../../ui/EmptyState';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import SubmitScoreForm from './eval/SubmitScoreForm';
@@ -44,6 +46,7 @@ export default function EvalTab() {
   };
   useEffect(loadSuites, []);
 
+  const runGate = useActionAvailability(FEATURE_CAPABILITY.evalRun);
   const runEval = useMutation(
     (rid: string, s: string) => api.evalRun(rid, s),
     {
@@ -120,12 +123,13 @@ export default function EvalTab() {
           <ActionButton
             onClick={() => runEval.run(runId.trim(), suite)}
             pending={runEval.pending}
-            disabled={!runId.trim() || !suite}
+            disabled={!runId.trim() || !suite || !runGate.enabled}
             variant="primary"
           >
             Run eval
           </ActionButton>
         </div>
+        <ActionGateNote availability={runGate} />
         {runEval.result && (
           <div className="mt-2 rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] p-3 text-xs space-y-1">
             <div className="flex items-center gap-2">

@@ -143,3 +143,93 @@ describe("GraphologyModel.collapseCluster (review go-collector-ts-packages-13)",
     expect(model.graph.nodes()).toEqual(["cluster:3"]);
   });
 });
+
+describe("GraphologyModel: where the members of an expanded cluster go", () => {
+  const CENTRES = [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 0, y: 2 }];
+
+  /** Three clusters; cluster 0 has five members, at the positions the server sent. */
+  async function expanded(sent: Array<[number, number]>, worker?: { postMessage: (m: unknown) => void }) {
+    const { Float64, Int64, Table, Utf8, tableToIPC, vectorFromArray } = await import("apache-arrow");
+    const numbers = (v: number[]) => vectorFromArray(v, new Float64());
+    const whole = (v: number[]) => vectorFromArray(v.map(BigInt), new Int64());
+    const model = new GraphologyModel();
+    if (worker) model.setFA2Worker(worker as unknown as Worker);
+    model.applyClusterLayer(tableToIPC(new Table({
+      cluster_id: whole([0, 1, 2]),
+      centroid_x: numbers(CENTRES.map((c) => c.x)),
+      centroid_y: numbers(CENTRES.map((c) => c.y)),
+      agent_count: whole([5, 5, 5]),
+      inter_cluster_edges: whole([0, 0, 0]),
+    }), "stream"));
+    const text = (v: string[]) => vectorFromArray(v, new Utf8());
+    const ids = sent.map((_, i) => `m${i}`);
+    model.expandCluster(0, tableToIPC(new Table({
+      node_id: text(ids), agent_type: text(ids.map(() => "llm")), status: text(ids.map(() => "idle")),
+      pos_x: numbers(sent.map((p) => p[0])), pos_y: numbers(sent.map((p) => p[1])),
+    }), "stream"), tableToIPC(new Table({
+      source_id: text(["m0"]), target_id: text(["m1"]), edge_type: text(["calls"]),
+    }), "stream"));
+    const at = () => ids.map((id) => ({
+      x: model.graph.getNodeAttribute(id, "x") as number,
+      y: model.graph.getNodeAttribute(id, "y") as number,
+    }));
+    return { model, at };
+  }
+
+  function expectWithinCluster(points: Array<{ x: number; y: number }>) {
+    expect(new Set(points.map((p) => `${p.x},${p.y}`)).size).toBe(points.length);
+    // The nearest other cluster is 1 away, and keeps more than half of that.
+    for (const p of points) expect(Math.hypot(p.x, p.y)).toBeLessThan(0.5 + 1e-9);
+  }
+
+  const SENT: Array<[number, number]> = [[0, 0.1], [0.1, 0], [-0.1, 0], [0, -0.1], [0.05, 0.05]];
+
+  it("closing a cluster puts back its label, its size and its links", async () => {
+    const { model } = await expanded(SENT);
+    model.collapseCluster(0);
+    model.applyClusterEdges([{ source_cluster: 0, target_cluster: 1, count: 4 }, { source_cluster: 2, target_cluster: 0, count: 1 }]);
+    const before = { node: model.graph.getNodeAttributes("cluster:0"), links: model.graph.edges().length };
+    expect(before.links).toBe(2);
+    expect(before.node.label).toBe("cluster 0 (5)");
+
+    const { Table, Utf8, tableToIPC, vectorFromArray } = await import("apache-arrow");
+    const none = tableToIPC(new Table({ source_id: vectorFromArray(["m0"], new Utf8()), target_id: vectorFromArray(["m0"], new Utf8()) }), "stream");
+    const members = tableToIPC(new Table({ node_id: vectorFromArray(["m0"], new Utf8()) }), "stream");
+    model.expandCluster(0, members, none);
+    model.collapseCluster(0);
+    expect(model.graph.getNodeAttributes("cluster:0")).toEqual(before.node);
+    expect(model.graph.hasEdge("cluster:0", "cluster:1")).toBe(true);
+    expect(model.graph.hasEdge("cluster:2", "cluster:0")).toBe(true);
+  });
+
+  it("the same answer gives the same places, inside the cluster", async () => {
+    const first = (await expanded(SENT)).at();
+    expectWithinCluster(first);
+    expect((await expanded(SENT)).at()).toEqual(first);
+  });
+
+  it("an answer with every member on one point still gives different places", async () => {
+    expectWithinCluster((await expanded(SENT.map(() => [0, 0]))).at());
+  });
+
+  it("settled positions, however wide, stay inside the cluster", async () => {
+    let asked: { clusterId?: number } = {};
+    const worker = { postMessage: (m: unknown) => { asked = m as typeof asked; }, onmessage: null as null | ((e: unknown) => void) };
+    const { at } = await expanded(SENT, worker);
+    expect(asked.clusterId).toBe(0);
+    const wide = Object.fromEntries(SENT.map((_, i) => [`m${i}`, { x: 900 * i, y: -400 * i * i }]));
+    worker.onmessage?.({ data: { type: "settled", clusterId: 0, positions: wide } });
+    expectWithinCluster(at());
+  });
+
+  it("settled positions that arrive after the clusters were read again move nothing", async () => {
+    const worker = { postMessage: () => {}, onmessage: null as null | ((e: unknown) => void) };
+    const { model } = await expanded(SENT, worker);
+    model.applyDeltaBatch([
+      { type: "topology_reset", seq: 1 },
+      { type: "add_node", seq: 2, node_id: "m0", agent_type: "llm", status: "idle", cluster_id: 0, pos_x: 7, pos_y: 7 },
+    ]);
+    worker.onmessage?.({ data: { type: "settled", clusterId: 0, positions: { m0: { x: 1, y: 1 } } } });
+    expect(model.graph.getNodeAttribute("m0", "x")).toBe(7);
+  });
+});

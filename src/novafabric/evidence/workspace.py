@@ -1,6 +1,6 @@
-"""Where a server export builds a bundle: a private folder in the evidence folder.
+"""Where an export builds a bundle: a private folder in the evidence folder.
 
-The staging copy is capsule content. In the system's temporary folder, a server killed
+The staging copy is capsule content. In the system's temporary folder, an export killed
 half-way left it outside the store for good. Here it is mode ``0700``, beside the bundles it
 was meant for, and the next export or the next ``nova serve`` removes it, unless the process
 that made it is still running (:mod:`novafabric._staging`).
@@ -23,6 +23,8 @@ from novafabric.capture._ulid import new_ulid
 
 log = logging.getLogger(__name__)
 
+_CLAIMS = 3
+
 
 @contextmanager
 def export_workspace(folder: Path) -> Iterator[Path]:
@@ -42,9 +44,12 @@ def export_workspace(folder: Path) -> Iterator[Path]:
     if area.is_symlink():
         raise OSError(errno.ELOOP, "the export staging folder is a link", str(area))
     folder.mkdir(parents=True, exist_ok=True)
-    area.mkdir(mode=0o700, exist_ok=True)
     name = new_ulid()
-    work, lock = _staging.claim(folder, name, area=_staging.EXPORT_STAGING)
+    for _ in range(_CLAIMS):
+        area.mkdir(mode=0o700, exist_ok=True)
+        work, lock = _staging.claim(folder, name, area=_staging.EXPORT_STAGING)
+        if lock is not None:
+            break  # else another export, as it ended, may have removed the empty area
     try:
         work.mkdir(mode=0o700, parents=True)
         yield work

@@ -65,6 +65,12 @@ pg_dump --format=custom --dbname="host=db user=nova dbname=nova" \
 NOVA_DSN="postgresql://nova:…@db/nova" nova backup create --profile pg -o pg-nightly.tar.gz
 ```
 
+**A `pg_dump` alone is not a full backup of a server.** With `--backend postgres` the server
+still keeps API keys, service accounts, SCIM users and groups, organizations, workspaces,
+webhooks and usage in the SQLite `registry.db` of its home (the server's `db_path`), and uploaded
+capsules in its capsule directory. The `pg` profile puts both next to the dump; with the raw tool,
+back them up as in §1.1.
+
 The row counts are taken in the dump's own snapshot: one `REPEATABLE READ`
 transaction exports its snapshot, counts, and stays open while `pg_dump --snapshot`
 reads that snapshot, so restoring a correct dump of a busy server verifies (releases
@@ -593,8 +599,9 @@ own copy); signing keys unless `--include-keys`; and legal holds kept in the leg
 
 **Also not in a set, and named only when present (works today):** `sessions/`,
 `evidence/` (other than the erasure receipts), `replays/`, `dashboards/`,
-`exports/`, `policy/`, `legal_hold/`, `compliance/`, `object_store/`, `otlp-logs/`
-and `jobs.db`. The `home-stores-not-backed-up` coverage row lists the ones that
+`exports/`, `policy/`, `legal_hold/`, `compliance/`, `object_store/`, `otlp-logs/`,
+`otlp-requests/` (without it, an OTLP request sent again after a restore makes a second
+capsule) and `jobs.db`. The `home-stores-not-backed-up` coverage row lists the ones that
 hold files; back them up yourself. A configured capsule store that is not there
 (an unmounted volume) is named by a `capsule-store-missing` row, and a `--tenant`
 with no run chain is named in the `object-store` row. The command still exits 0,

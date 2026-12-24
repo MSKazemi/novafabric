@@ -71,7 +71,7 @@ vi.mock("@react-three/drei", () => ({ OrbitControls: () => null, Text: () => nul
 import App from "../../src/App.js";
 import { TableView } from "../../src/components/topology/TableView.js";
 import { TreemapView } from "../../src/components/topology/TreemapView.js";
-import { TV5Panel } from "../../src/components/topology/TV5Panel.js";
+import { LAYOUT_FAILED, TV5Panel } from "../../src/components/topology/TV5Panel.js";
 import { useTV5Store } from "../../src/components/topology/tv5Store.js";
 
 class FakeSocket {
@@ -93,6 +93,8 @@ class FakeSocket {
 /** HTTP status by the last part of the path; 200 when absent. */
 let status: Record<string, number>;
 let clusters: number;
+/** What the server says it could not do (a response header); null when all is well. */
+let problem: string | null;
 /** When set, the cluster layer waits for it. */
 let gate: Promise<void> | null;
 let container: HTMLDivElement;
@@ -102,6 +104,7 @@ beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   status = {};
   clusters = 1;
+  problem = null;
   gate = null;
   seen.model.length = 0;
   FakeSocket.count = 0;
@@ -113,10 +116,11 @@ beforeEach(() => {
     const name = url.split("/").pop() ?? "";
     if (name === "clusters" && gate) await gate;
     if ((status[name] ?? 200) !== 200) return new Response("x", { status: status[name] });
-    if (name === "clusters") return new Response(new ArrayBuffer(0));
+    const headers: Record<string, string> = problem ? { "X-Nova-Topology-Problem": problem } : {};
+    if (name === "clusters") return new Response(new ArrayBuffer(0), { headers });
     if (name === "cluster-edges") return Response.json([]);
     if (name === "stream-ticket") return Response.json({ ticket: "one-time" });
-    if (name === "windows") return Response.json([{ windowId: "w1", timestamp: 1, tier: "fine" }]);
+    if (name === "windows") return Response.json([{ windowId: "w1", timestamp: 1, tier: "fine" }], { headers });
     if (name === "w1") return Response.json({ positions: { a: [0, 0, 0] }, edges: [] });
     if (name === "cluster-list") {
       return Response.json(
@@ -157,6 +161,26 @@ async function click(label: string): Promise<void> {
 const alert = (): string => container.querySelector('[role="alert"]')?.textContent ?? "";
 
 describe("the cluster graph", () => {
+  it("a layout the server could not compute is said over the graph, not over the lists", async () => {
+    problem = "layout";
+    await show(<App />);
+    expect(alert()).toMatch(/could not compute the layout.*means nothing/);
+    await click("Table");
+    expect(alert()).toBe("");
+  });
+
+  it("an old grouping is said in every view, until a grouping works", async () => {
+    problem = "grouping";
+    await show(<App />);
+    expect(alert()).toMatch(/could not group the graph anew/);
+    await click("Table");
+    expect(alert()).toMatch(/could not group the graph anew/);
+    problem = null;
+    await act(async () => { seen.delta?.({ type: "topology_reset", seq: 9 }); });
+    await settle();
+    expect(alert()).toBe("");
+  });
+
   it("a failed first read keeps the page and can be retried", async () => {
     status.clusters = 500;
     await show(<App />);
@@ -176,6 +200,14 @@ describe("the cluster graph", () => {
     await click("Retry");
     expect(alert()).toBe("");
     expect(seen.model.at(-1)).toBe("links");
+  });
+
+  it("a server without the links route still shows its clusters", async () => {
+    status["cluster-edges"] = 404;
+    await show(<App />);
+    expect(seen.model).toEqual(["clusters"]);
+    expect(container.textContent).not.toContain("not enabled");
+    expect(alert()).toMatch(/links between clusters could not be loaded .*HTTP 404/);
   });
 
   it("a server-side regrouping reads the clusters again instead of leaving an empty graph", async () => {
@@ -270,6 +302,18 @@ describe.each([
 });
 
 describe("the 3D view", () => {
+  it("a layout that failed is said when the view opens, and cleared by a new snapshot", async () => {
+    problem = "layout";
+    await show(<TV5Panel token="t" />);
+    expect(alert()).toBe(LAYOUT_FAILED);
+    const message = FakeSocket.last.onmessage as (e: { data: string }) => void;
+    await act(async () => { message({ data: JSON.stringify({ type: "snapshot", windowId: "w1" }) }); });
+    await settle();
+    expect(alert()).toBe("");
+    await act(async () => { message({ data: JSON.stringify({ type: "layout_failed" }) }); });
+    expect(alert()).toBe(LAYOUT_FAILED);
+  });
+
   it("a failed window list can be retried", async () => {
     status.windows = 500;
     await show(<TV5Panel token="t" />);

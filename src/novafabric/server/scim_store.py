@@ -131,11 +131,11 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _get_conn(db_path: Path | None) -> sqlite3.Connection:
-    from novafabric.registry.store import get_connection, get_db_path
+def _get_conn(db_path: Path | None, *, read: bool = False) -> sqlite3.Connection:
+    from novafabric.registry.store import get_connection, get_db_path, get_read_connection
 
     resolved = db_path or get_db_path()
-    conn = get_connection(resolved)
+    conn = get_read_connection(resolved) if read else get_connection(resolved)
     conn.row_factory = sqlite3.Row
     conn.executescript(_DDL)
     conn.commit()
@@ -239,7 +239,7 @@ def create_user(
 
 def get_user(user_id: str, *, db_path: Path | None = None) -> ScimUser | None:
     """Return the user with *user_id*, or None."""
-    conn = _get_conn(db_path)
+    conn = _get_conn(db_path, read=True)
     try:
         row = conn.execute(
             "SELECT * FROM scim_users WHERE id = ?", (user_id,)
@@ -273,7 +273,7 @@ def list_users(
         where = f" WHERE {column} = ?"
         params.append(int(filter_value) if isinstance(filter_value, bool) else filter_value)
 
-    conn = _get_conn(db_path)
+    conn = _get_conn(db_path, read=True)
     try:
         total = conn.execute(
             f"SELECT COUNT(*) AS c FROM scim_users{where}", params
@@ -517,7 +517,7 @@ def create_group(
 
 
 def get_group(group_id: str, *, db_path: Path | None = None) -> ScimGroup | None:
-    conn = _get_conn(db_path)
+    conn = _get_conn(db_path, read=True)
     try:
         row = conn.execute(
             "SELECT * FROM scim_groups WHERE id = ?", (group_id,)
@@ -552,7 +552,7 @@ def list_groups(
         column = {"displayName": "display_name", "externalId": "external_id"}[where[0]]
         clause = f" WHERE {column} = ?"
         params.append(where[1])
-    conn = _get_conn(db_path)
+    conn = _get_conn(db_path, read=True)
     try:
         total = conn.execute(
             f"SELECT COUNT(*) AS c FROM scim_groups{clause}", params  # noqa: S608
@@ -664,7 +664,7 @@ def delete_group(group_id: str, *, db_path: Path | None = None) -> bool:
 
 def groups_for_user(user_id: str, *, db_path: Path | None = None) -> list[tuple[str, str]]:
     """``(group id, displayName)`` of every group the given SCIM User id belongs to."""
-    conn = _get_conn(db_path)
+    conn = _get_conn(db_path, read=True)
     try:
         rows = conn.execute(
             "SELECT g.id, g.display_name FROM scim_groups g "
@@ -678,7 +678,7 @@ def groups_for_user(user_id: str, *, db_path: Path | None = None) -> list[tuple[
 
 def group_display_names_for_user(user_id: str, *, db_path: Path | None = None) -> list[str]:
     """Return the displayNames of every group the given SCIM User id belongs to."""
-    conn = _get_conn(db_path)
+    conn = _get_conn(db_path, read=True)
     try:
         rows = conn.execute(
             "SELECT g.display_name FROM scim_groups g "
@@ -902,7 +902,7 @@ def list_audit_events(
     db_path: Path | None = None,
 ) -> list[dict[str, Any]]:
     """Return provisioning audit events (oldest first), optionally by subject."""
-    conn = _get_conn(db_path)
+    conn = _get_conn(db_path, read=True)
     try:
         if subject is not None:
             rows = conn.execute(

@@ -27,6 +27,7 @@ from typing import Optional
 import typer
 from rich.console import Console
 
+from novafabric._safe_path import is_safe_path_segment
 from novafabric.cli._markup import safe
 from novafabric.cli._path_arg import require_directory
 
@@ -169,6 +170,9 @@ def export_pccp(
     """
     require_directory(data_dir, "--data-dir", must_exist=True)
     data_dir = data_dir.resolve()
+    for flag, capsule_id in (("--baseline", baseline), ("--proposed", proposed)):
+        if not is_safe_path_segment(capsule_id):  # it is joined to --data-dir
+            raise typer.BadParameter(f"{flag} takes a capsule id, not a path: {capsule_id}")
     try:
         from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
         from novafabric.compliance.export.examiner import PCCPExporter

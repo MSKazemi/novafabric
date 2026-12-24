@@ -161,7 +161,7 @@ view is in the URL, so a pasted link reproduces exactly what you were looking at
 | `scope` | ADR-0233 scope for `f`: `node` · `root` · `tree` | `scope=tree` |
 | `run` | the selected run — opens the inspector even if the run is not in the loaded page | `run=01J…` |
 | `view` | inspector view: `inspect` · `trace` · `events` · `integrity` · `lineage` · `secrets` · `forensics` · `children` · `replay-modes` | `view=integrity` |
-| `event` | the selected recorded event in the Events view (`<stream>:<record id>`) | `event=model_calls:mc-1` |
+| `event` | the selected recorded event in the Events view (`<stream>:<record id>`) | `event=model:mc-1` |
 
 Applying a filter, changing scope, status or dates adds a browser-history entry, so **Back
 undoes it**; typing and keyboard selection do not. Unknown values fall back to the default
@@ -292,9 +292,9 @@ already serves (`GET /api/runs/search`, `GET /api/runs/{id}`); nothing is replay
 or written.
 
 - **Failed runs first.** Above the run list, *Failed runs first* lists the newest runs whose
-  status is `failure` or `error`, asked of the server with the list's own search and date
+  status is `failure`, `error` or `aborted`, asked of the server with the list's own search and date
   window, so they show up whatever page of the list is loaded. The counts are the server's
-  `total_approx` and read "about N". Runs with status `aborted` or `partial` are not counted
+  `total_approx` and read "about N". Runs with status `partial` are not counted
   there. The strip is hidden while a status chip or a filter is applied: the list then already
   is the selection. Pick the **failure** or **error** chip to list them all.
 - **Failure reason first.** A run that did not succeed (status `failure`, `error`, `aborted`,
@@ -318,14 +318,25 @@ or written.
 
   The detail pane marks every field **recorded** (verbatim from the record) or **derived**
   (computed by the view: outcome, provenance, masked values, related calls, time offset).
-  Missing values read "not recorded". *Masked values* lists the rule of every
+  Missing values read "not recorded". *Request* and *Response* (*Arguments* and *Result* for a
+  tool call) say what the record holds, never the content itself: how much is stored; "withheld",
+  by the run's content policy or when the trace was ingested, with the counts the record keeps and
+  whether it keeps a digest; "not stored" where only a digest was kept or the message was over the
+  recording size limit; or "none recorded". A withheld duration, status or error message reads as
+  withheld or unknown, not as 0 ms or a failure. *Masked values* lists the rule of every
   `[REDACTED:<rule>]` marker in the record; no marker does not mean the record holds no
   secret. Related calls are joined on the ids the records carry (`agent_call_id`,
   `tool_choice_call_ids`, the logical call id) and open with one click; a join is not a claim
   that one call caused another. **Show record as stored** shows the raw record (its first
   65,536 characters). The view also lists evidence gaps it can see: capsule files missing on disk, a
-  manifest `tool_call_count` that differs from `tool-calls.jsonl`, untimed records, replay
-  calls that ran live.
+  manifest `tool_call_count` that differs from `tool-calls.jsonl`, untimed records, calls whose
+  content was not all stored, replay calls that ran live.
+- **Damaged or altered evidence is said above every view of the run** *(experimental)*. When the
+  server could not read some record lines (`unparsed_lines` of `GET /api/runs/{id}`), the run says
+  how many and in which file, and wherever a view says that no call failed it adds that a failed
+  call may be missing. When the run's seal does not verify (`findings`), an alert says so and links to
+  **Integrity**; the records are still shown. An older server sends neither field: nothing is shown
+  then, which does not mean the evidence was checked.
 - **Not verified here.** The Events view reads the capsule as stored and does not check the
   seal; its header links to **Integrity**, which runs `nova verify`.
 - **Links and keys.** The selected event is in the URL (`event=<stream>:<record id>`), so a
@@ -362,6 +373,8 @@ or written.
     selection (`event=` empty) the Waterfall highlights nothing, even though the Events view
     opens on the first observed failure. A link to an event this capsule does not hold
     says so in both views.
+  - A duration that was not recorded, or that a content policy withheld, reads "unknown" and
+    is left out of the average; spans that cannot be drawn are counted above the bars.
   - The Waterfall now lists a call without a recorded start time last, with no bar and the
     text *start time not recorded*, and counts them above the chart; before, such a call was
     drawn at offset 0, as if it ran first. A call with no recorded status is drawn grey
@@ -370,8 +383,9 @@ or written.
     selected.*, or why it is not drawn); choosing a call keeps focus on it. **Show in trace**
     moves focus to the selected call's button and **Open in Events** to the event list, with
     the selected event scrolled into view, since the clicked button is gone with the old
-    view. Opening either view from a link or the view switcher takes no focus. No new keys:
-    the call buttons are in the Tab order.
+    view. Opening either view from a link or the view switcher takes no focus. In a trace of
+    up to 200 rows the call buttons are in the Tab order; a longer one is a single Tab stop
+    (see [Long traces](#long-traces)).
 - **Thread and Swimlane follow the selection; Jump to first failure** (third slice). The
   Trace view's **Thread** and **Swimlane** tabs share the same `event=` selection as the
   Waterfall and the Events view, matched by record in the same way.
@@ -574,11 +588,22 @@ URL (`view=replay-modes`), so a link opens on the same report.
   that nothing reached the network), and, for a mocked replay, **one row
   per call** from the replay capsule beside the result: *served from capsule*, *ran live*,
   *refused* or *not served (unmatched)*, with the tool or model name, provider, mutation
-  class and surface — never a prompt, response or tool argument. Mocked and intervention
-  results also show the `nova diff` command that compares the run with its replay. The
+  class and surface — never a prompt, response or tool argument. A result with a replay
+  capsule also shows the `nova diff` command that compares the run with its replay. The
   server reads each result up to 1 MiB and each call stream up to 4 MiB and lists up to
   200 calls; a stream over the bound lists no call and says why. This list is read-only:
   it starts, repeats and deletes nothing. *(Experimental.)*
+- **From a replay to its comparison** — a mocked or intervention result has **Compare this
+  replay with the recorded run**, a link that opens the Diff tab with both runs filled in
+  (`tab=diff&run_a=<run>&run_b=<replay>`, the two IDs and nothing else). It starts no replay,
+  opens in a new tab like any link, and Back returns to the same recorded replay. When there
+  is no comparison to open, the view says why instead: the replay was refused or failed
+  and kept no capsule, it was a dry run or a mode that does not run the command again
+  (forensic, semantic, exact), its capsule is damaged or outside the directories this server
+  reads, or an older server does not say. A replay that is still running is listed when it
+  ends. If the recorded run is deleted later, a saved link says that it is not in the store.
+  In the Diff tab, **Copy command** names the replay by its path, because `nova diff` looks
+  an ID up among captured runs only. *(Experimental.)*
 - **From a served call to its recorded event** — in the per-call table, a call *served
   from capsule* has **Open in Events**, which opens this run's Events view on the recorded
   event it was served from (`view=events&event=<stream>:<record id>`, the shared
@@ -758,12 +783,13 @@ Collect runs while you investigate, then export them as **one** signed Evidence 
   the export answers **503**.
 - **An export that is killed leaves no bundle** *(works today)*. While it runs, the server keeps the
   copy it works on in `.export-staging/` inside the evidence folder, readable only by its own user
-  (`0700`), not in the system's temporary folder. The next server export, or the next start of
+  (`0700`), not in the system's temporary folder. The next export, or the next start of
   `nova serve`, removes what a killed one left; a running export holds a lock and is not touched. A
   copy with no lock is removed once it is a day old, and one made on another host is kept: remove
   it by hand when that host is gone. A finished cart bundle that the audit log already names is
   moved into place instead of removed. Leftovers of earlier releases (`cart-*.zip.partial`,
-  `.cart-*.tmp`) are not removed. The single-run export works the same way.
+  `.cart-*.tmp`) are not removed. The single-run export and
+  `nova export-evidence` work the same way.
 - **Bounds**: at most **50 items** and **256 MiB** of capsule content per export, one export
   or preview at a time per server (**429** otherwise). A cart that resolves to a single run is
   exported like any other; one that resolves to no run is refused.
@@ -891,9 +917,17 @@ cannot be undone, the request the confirm button sends, and the nearest terminal
 report file; no `nova` command closes an incident). Focus starts on **Cancel**, and **Esc**
 cancels. The dialog is not a permission check: the server requires the `operate` scope for the
 change and audits it, and a refusal is shown with the server's words while the list is read
-again. The server also accepts `open → closed` directly, which the dashboard does not offer.
+again. When the server says the credential lacks that scope, the two buttons are disabled and a
+note above the list gives the reason. The server also accepts `open → closed` directly, which the dashboard does not offer.
 Covered by `tests/unit/incident-transition-confirm.test.tsx`,
 `tests/e2e/dashboard-triage.spec.ts` and `tests/live/serve-smoke.spec.ts`.
+
+### What the Incidents list covers *(experimental — issue #276)*
+A line above the list names the read it came from (`GET /api/incidents`), when it was read, and the
+time range the listed incidents span, by when they occurred, in UTC. The request takes no time
+filter, and the line says so. It says "all" only when the server reported that nothing was left out;
+a capped list says how many of the total it shows, and with a server that does not report a cap the
+line says that is unknown. A failed read shows the error and no range.
 
 ### Alert and incident triage panel *(experimental — issue #276)*
 From a row in **Alerts** or **Incidents**, the **Triage** button opens a side panel — read-only
@@ -941,9 +975,9 @@ about a system condition, not one run. An incident links runs only when it is op
 (in **Incidents** → **Open incident**, or **Open incident from this alert**, below).
 **Verification status** is what the record says: a seal alert is shown as a *recorded* failure
 with its time; everything else reads **not checked here** — the panel never runs a check.
-API: `GET /api/alerts/recent` rows carry three additive, nullable fields: `capsule_dir`,
-`claimed_run_id` (unverified, as above) and `first_divergence`
-(`{path, reason, stream, divergent_files}`); see
+API: `GET /api/alerts/recent` rows carry four additive, nullable fields: `capsule_dir`,
+`claimed_run_id` (unverified, as above), `first_divergence`
+(`{path, reason, stream, divergent_files}`) and `failed_run` (`{state, run_id}`); see
 [Monitoring](ops/monitoring.md) (§ “Dashboard read endpoint”).
 **Exact or lower-bound counts** *(experimental)*. The **recent alerts**, **critical** and **delivery failures** tiles show a plain number only when the bounded read is provably complete (`truncated: false` and a `total` below the 100 requested); otherwise they read *at least N* (critical and failures say *of the N shown*) and a note names why — never a truncated count as the total.
 
@@ -964,8 +998,16 @@ The Infra **Backups** card lists the backup sets its count covers, and says when
 **The journey on a real server** *(experimental)*. A jump from an alert's triage panel to a run view is a browser history entry: **Back** returns to Alerts, **Forward** opens the view again, and focus moves to the main region. `tests/live/alert-triage-journey.spec.ts` drives this by keyboard only against a real `nova serve`, at 1280 px and 390 px wide: a changed sealed capsule fails `nova verify`, and from that alert the operator opens the run, its Events view and its Integrity checks, runs the verification, and comes back each time.
 
 **What this alert points to** *(experimental, second slice)*. For an alert, the panel lists
-four references, each either a link to another view of this dashboard or a sentence naming
-the id the alert does not carry:
+these references, each either a link to another view of this dashboard or a sentence naming
+what is missing:
+- **Capsule that failed** (seal alerts that record the failed directory) — *Open the failed
+  capsule* and *Open the failed capsule's Integrity checks*. The server says which of its runs
+  that directory is, by its place in the capsule store and never by its `capsule.yaml`, so the
+  link opens the directory that failed, as it is now. When the manifest names a different run,
+  the panel says so. There is no link, and the reason is given, when the capsule was moved or
+  deleted, is outside this server's store, is or contains a link, or the store cannot be read, or
+  when the server is too old to answer. The panel names no cause: the alert records only that
+  the check failed. Covered by `tests/unit/triage-failed-capsule.test.tsx`.
 - **Run** — *Open in the Run Explorer*, only when the alert carries `claimed_run_id`; badged
   **unverified**, for the reason above.
 - **Recorded event** — the same run's **Events** view with nothing selected. No alert names a
@@ -978,8 +1020,8 @@ the id the alert does not carry:
 - **Alert rule** — never a link: alerts carry no rule id; each `ops.*` type is raised by a
   built-in source.
 
-Without a run id (every quota, rate-limit, policy, drift and backup alert, and seal alerts
-raised before the field existed) no link is built. Each link is checked against the
+With neither a run id nor a failed directory (every quota, rate-limit, policy, drift and backup
+alert, and seal alerts raised before the fields existed) no link is built. Each link is checked against the
 server's `/api/version` capability list (`runs`): when the server does not serve the view,
 the link is replaced by why and how to enable it. While that answer is pending or unknown,
 the link is shown and the server answers.
@@ -997,8 +1039,10 @@ not serve incidents (its `/api/version` capability list lacks `incidents`), the 
 replaced by the shared "not available here" state with `nova incident open` as the CLI
 equivalent. When either answer is unknown (an older server), the button is offered and the
 server's own answer is shown if it refuses.
-**Not provided: acknowledge, silence or assign on an alert.** Alerts here are derived from the
-audit log and `ops.*` events and have no state of their own in NovaFabric; silencing,
+**Not provided: acknowledge, silence, assign or resolve on an alert.** Alerts here are derived from
+the audit log and `ops.*` events and have no state of their own in NovaFabric. In particular there
+is **no resolved state**: a row says that an alert was raised or delivered, never that its condition
+has ended, and an alert missing from the feed is not a resolved one. Silencing,
 acknowledgement, escalation and assignment belong in your alert receiver (Alertmanager,
 PagerDuty, …), which gets the alert through the `NOVA_ALERTS_*` delivery.
 Not in this slice — **future design** (tracked in issue #276, not implemented): tenant-scoped
@@ -1015,7 +1059,7 @@ computable — instead of returning a zero or a partial total.
 |---|---|---|
 | `GET /api/analytics/summary` | no runs index while capsules exist (`source_unavailable`); the index holds fewer runs than the capsules on disk (`truncated_source`); the caller passes a filter-bar text `f`, a status other than `all`, or a search `q` it cannot apply (`unpushable_filter`) | `totals: null`, no buckets |
 | `GET /api/stats` | the runs index is behind the disk, or there is no index and the store is over 2,000 capsules (`truncated_source`) | `run_count`, `failed_run_count`, `passed_run_count`: `null` (asset counts unaffected) |
-| `GET /api/cost/report` | the store did not answer (`source_unavailable`); **every** call in the window is unpriced (`absent_contributor`); a run's `model-calls.jsonl` cannot be read and no other call has a cost (`absent_contributor`; with other costs the total is a stated lower bound with `unreadable_runs`); reading the capsules, more than 2,000 were written in the window (`truncated_source`) | `totals: null`, or `cost_usd: null` with the exact token counts kept |
+| `GET /api/cost/report` | the store did not answer (`source_unavailable`); **every** call in the window is unpriced (`absent_contributor`); a run's `model-calls.jsonl` cannot be read and no other call has a cost (`absent_contributor`; with other costs the total is a stated lower bound with `unreadable_runs`); the only calls are stored under `default` or `(unknown)` and `NOVA_COLLECTOR_TENANT` names another tenant (`absent_contributor`); reading the capsules, more than 2,000 were written in the window (`truncated_source`) | `totals: null`, or `cost_usd: null` with the exact token counts kept |
 | `GET /api/reports/{cost-burn,throughput,executive-summary}` and their `/export` artifacts | the runs index is behind the disk, or there is no index and the store is over 2,000 capsules (`truncated_source`) | JSON: no rows; CSV and HTML/PDF export: **409** with the verdict, so no downloaded file carries the numbers without the refusal |
 | `GET /api/runs/cost-summary` | (unchanged — the first consumer of the rule) | |
 
@@ -1164,7 +1208,8 @@ super-node rather than scattered as visual noise.
 A browser that gives the page no WebGL context does not draw them. This happens when
 WebGL is turned off, the machine has no usable GPU driver, or the driver is
 blocklisted. The page then opens on the **Table** view with a plain notice saying the
-graph views need WebGL. The Table and Treemap views work as usual. The three WebGL
+graph views need WebGL. The Table and Treemap views list the clusters as usual; a cluster
+cannot be opened from them, because there is no graph to open it in. The three WebGL
 views are disabled, and each says why in its title. The page checks this once when
 it opens. If the graph renderer fails to start even though a context was available,
 the page falls back the same way rather than going blank. With WebGL, nothing changes.
@@ -1182,8 +1227,19 @@ does not do this yet)*. The viewer keeps the last good data on screen and says w
 - **3D view:** a failed window list or snapshot can be retried. A closed live connection
   is stated in words, because a newer window then does not show itself.
 
+- **The server could not lay out or group the graph:** the viewer says so. After a failed
+  layout the clusters stand on a plain spiral, and their places mean nothing; after a failed
+  grouping the clusters are those of the last grouping that worked.
+
 The viewer reads the clusters again by itself when the server regroups them and when a
 dropped topology stream reconnects. Such a reload closes clusters that you had expanded.
+
+**Where the clusters stand** *(works today on the server; keeping an expanded cluster's members in
+their own area needs the rebuilt viewer bundle)*. The server lays out the clusters, not every node,
+so a graph of any size needs no extra package. The same graph always gets the same places, and no two
+clusters share one. Up to 400 clusters, linked clusters pull each other closer; above that they
+stand on a spiral, linked clusters one after the other. The members of a cluster that you expand
+stay in its own area.
 
 **On a server without `--topology`** *(works today)*. `nova serve` mounts the topology
 routes only with `--topology`. Started without it, it still serves the `/topology/`
@@ -1462,8 +1518,38 @@ older contract is not judged: the control stays enabled and the server answers.
 | Policy tab: capture level **Set**, **run policy check**, **Run tests**, **Sign & Store** | `policy_actions` | `nova policy capture-level set --level LEVEL`, `nova policy test`, `nova policy sign --key KEY_PEM --cert CERT_PEM`; the check has none |
 | Cost analysis **Compute** | `cost_analysis` | `nova cost attribute DOCUMENT` (or `fairness`, `usage-breakdown`) |
 
-As with every gate here, this is about what the server mounts, not what the connected token may do:
-the server authorizes each request.
+The capability gates above are about what the server mounts, not what the connected token may do.
+
+**Controls that follow the credential's scope** *(experimental — issue #276)*. `GET /api/version`
+also lists the writes the connected credential does not hold the scope for
+([`access`](api-reference.md#the-access-block-of-get-apiversion)). A control whose request is on that
+list is disabled, and a note says which scope it needs and which one the credential holds. This is a
+convenience: the server authorizes each request whatever the dashboard shows. When the server does
+not send the list (an older server) or the last answer is **stale**, the control stays enabled and
+the server answers. Disconnecting forgets the list, so the next credential is asked about afresh.
+
+| Tab | Controls | Scope |
+|---|---|---|
+| Incidents | **Open incident**, **→ reported**, **→ closed** | `operate` |
+| Ops | **Flush JWKS cache** | `admin` |
+| Holds | Place a hold; release a hold | `operate`; `admin` |
+| Infra → Maintenance | **Re-seed topology**, **Rebuild knowledge graph**; **Reindex runs cache** | `operate`; `admin` |
+| Seal | SoD bypass, Sigstore sign, key ratchet init and rotate | `admin` |
+| Evidence | Bind evidence | `operate` |
+| Evidence cart | **Export cart** (and its preview) | `admin` |
+| Dashboards | The editor's **Save**; **Validate** needs only `read` | `operate` |
+| Storage | Metadata database upgrade and rebuild, system-card signing | `admin` |
+| Eval | Run a suite, submit a score | `operate` |
+| Governance, Compliance | Manual classification, AIBOM generation; GDPR erasure (both buttons) | `operate`; `admin` |
+| KG | Ingest, ingest all, alias, entity review; schema init | `operate`; `admin` |
+| Lineage | Import | `operate` |
+| Registry | Register, eval, promote, approve, rollback; delete | `operate`; `admin` |
+| Policy | **Sign & Store** | `admin` |
+
+Not covered: the run explorer's row actions and saved views. They send the request and show the
+server's refusal. The Admin tab cannot be read without `admin`, so its controls have no separate note.
+`tests/serve/test_dashboard_write_gates.py` fails when a control sends a write that is neither gated
+nor listed there with a reason.
 
 **Stale** *(experimental)*. After a readable answer, the dashboard reads `/api/version` again when
 the page is shown again or the browser comes back online, at most once every 30 seconds and never on
@@ -1744,6 +1830,27 @@ Chronological sequence of every model call and tool call, styled as a conversati
 - **Timestamp** — ISO wall-clock time shown above each event (HH:MM:SS.mmm).
 - **Selection** *(experimental, #268)* — in the run inspector, **Select** on a call selects
   the same event as the Events view and the Waterfall (`event=` in the URL).
+
+### Long traces
+
+*Experimental.* With more than 200 rows, the Waterfall and the Thread draw only the rows in
+view, in a scrolling box, so a run with 5,000 calls opens a small page. Shorter traces are
+drawn whole, as before.
+
+- **Keys** — the list is one Tab stop. The arrow keys move one row, `Page Up`/`Page Down` one
+  screen, `Home`/`End` to the first and last row; `Tab` goes through the buttons of the current
+  row, `Enter` presses one.
+- **Find in trace** — the browser's own find sees only the rows on screen, so the box above the
+  list searches all of them: names, agents, and in the Thread also arguments, results and
+  message text (as much of them as an expanded call shows). `Enter` goes to the next match and
+  `Shift+Enter` to the previous one. A match is outlined and becomes the Tab stop; the selected
+  event does not change. Rows inside a collapsed span are not searched, and the box says how many.
+- **Selection** — a link with `event=`, a selection made in another view and **Jump to first
+  failure** scroll to the call wherever it is. The selected and the focused row stay in the page
+  while they are out of view.
+- **Screen readers** — each row says its place in the whole list, not among the drawn rows.
+
+The Swimlane still draws every bar.
 
 ### Swimlane tab
 
@@ -2418,6 +2525,12 @@ field still holds it, so it never passes for an answer about the value typed aft
 
 | Tab → panel | A failed read | A result kept on screen |
 |---|---|---|
+| Home → evidence counts, 7-day cost, system health | *Could not load … (…)* with **Retry**; the figure is called unknown, not zero | — |
+| Home → status bar, recent runs | *Status unknown* with **Retry**; recent runs are called unknown, not "No runs yet." | — |
+| Infra, Seal, Governance, Cost, KG, Policy, Holds, Registry → **Register**, export center: suggestion lists | *Could not load … suggestions (…)* with **Retry**; the field still takes a typed value | — |
+| KG → store status | *Could not load the KG store status (…)* with **Retry**; the badge reads *unknown* | After a good read, the notice says the figures are from the last successful one |
+| Registry → **Trend** | *unknown, retry* in the cell; a blank cell means the asset has no evaluations | After a good read, *not current, retry* beside the earlier trend |
+| Reports → charts | *Could not load the report charts (…)* with **Retry**; a server without the chart list (404) shows none | — |
 | Runs → **Load more** | *Loading runs failed (…)* above the list; cleared by the next successful page | — |
 | Admin → tokens | A failed reload shows *Refresh failed (…)* with a retry button; an open one-time-token dialog stays open | — |
 | Holds | A failed refresh keeps the list and says it is from the last successful load | — |
@@ -2474,6 +2587,7 @@ setup. The limits are documented here so they are visible before they bite.
 | Cursor-based pagination on `/api/runs/search` | `serve/app.py:42–66` | Fetches large run lists in pages without re-scanning from the start. A **cursor** is a bookmark: the server encodes `(created_at, run_id)` of the last returned item into a short base64 token. Send it back as `?cursor=...` to get the next page. Nothing to do with the VS Code text cursor. |
 | `LIMIT`/`OFFSET` on assets and runs | `serve/app.py` | Registry and runs list endpoints cap result sizes. |
 | TanStack Virtual in RunsTab and RegistryTab | `ui/dashboard/src/components/dashboard/tabs/` | Renders only the rows visible on screen — the DOM stays small even with thousands of rows loaded in memory. |
+| Windowed Waterfall and Thread | `ui/dashboard/src/components/capsule/WindowedRows.tsx` | A trace of more than 200 rows draws only those in view; see [Long traces](#long-traces). |
 | SSE live feed for new capsules | `/api/runs/stream` | New capsule directories appear in the RunsTab without a full page reload. |
 | 5 SQL indexes on registry DB | `serve/app.py` (v0.14.6) | Keeps `WHERE status = ?` and `ORDER BY created_at` fast at tens of thousands of assets. |
 | Shared keyset cursor codec + page envelope (ADR-0199, shipped v0.64.0) | `serve/pagination.py` | One `(created_at, id)` row-value cursor implementation reused by runs, run-history reports, and the audit log. |
@@ -2571,9 +2685,8 @@ result on any runner.
     outside its own origin while it boots, opens each of the 30 tabs (one page load per tab), and
     pages a 100,000-run Runs list; `data:` and `blob:` URLs do not count. Any other origin fails
     the test, and a control request to another origin must be counted and is blocked, so the test
-    cannot pass by counting nothing. The number of requests and API calls per scenario is attached
-    to the test but has **no budget** yet (*planned*: it needs a baseline measured on the CI
-    runner). The server is mocked, so this says nothing about a real server's traffic.
+    cannot pass by counting nothing. The number of requests and API calls per scenario has a
+    budget too (`network` in `browser-budget.json`). The server is mocked, so this says nothing about a real server's traffic.
 
   The budgets live in `ui/dashboard/browser-budget.json`. A failure names the
   metric, the measured value and the budget. The budgets are about 25% above one
@@ -2590,10 +2703,12 @@ result on any runner.
   and `npm run build:dashboard` (which also rewrites the tracked bundle under
   `src/novafabric/serve/static/`), then `npm run test:live`.
 
-Not covered yet *(future design)*: interaction latency (INP), long tasks, frame
-rate and the size of network responses (all wall-clock or load dependent, so not stable
-enough for a CI gate yet), request-count budgets, graph rendering at 1,000+ nodes, and measured
-budget numbers for the 768 px and 1024 px widths (the Runs list is checked at those widths against
+Interaction latency (INP), long tasks, frame rate, the size of network responses and graphs of
+1,000+ nodes have no budget and no CI gate: they depend on the machine and its load. A script
+measures them on a real `nova serve` *(experimental; no result recorded yet)*: see
+[Measure interaction delay, frame rate, bytes and memory](ops/dashboard-scale.md#measure-interaction-delay-frame-rate-bytes-and-memory).
+
+Not covered yet *(future design)*: measured budget numbers for the 768 px and 1024 px widths (the Runs list is checked at those widths against
 the 1440 px and 390 px budgets).
 The real `nova serve` smoke checks that views render without errors, not budgets.
 

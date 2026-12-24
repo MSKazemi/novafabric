@@ -17,7 +17,7 @@ from rich.console import Console
 
 from novafabric import _paths as _nf_paths
 from novafabric._oneline import PATH_LIMIT, one_line, visible
-from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
+from novafabric.cli._capsule_ref import CapsuleRefError, capsule_path_field, resolve_capsule_ref
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_local_path
@@ -808,11 +808,8 @@ def _report_unsealed(capsule_dir: Path, *, json_out: bool) -> None:
 
 
 def _which_capsule(capsule_dir: Path) -> dict[str, str]:
-    """The directory a JSON report is about: its name, and its path with links resolved.
-
-    A run id is looked up in the store, so the name alone does not say which copy was read.
-    """
-    return {"capsule": capsule_dir.name, "capsule_path": os.path.realpath(capsule_dir)}
+    """The directory a JSON report is about: its name and its path."""
+    return {"capsule": capsule_dir.name, **capsule_path_field(capsule_dir)}
 
 
 def _emit_json(payload: dict[str, Any]) -> None:

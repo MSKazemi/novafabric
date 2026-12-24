@@ -81,6 +81,8 @@ def test_a_cut_alert_digest_says_so(home: Path, monkeypatch: pytest.MonkeyPatch)
     assert any("Older alerts of this period are missing" in note for note in cut["notes"])
     csv = _report(client, "alert-digest", format="csv")
     assert 'filename="alert-digest-partial.csv"' in csv.headers["content-disposition"]
+    assert csv.headers["x-nova-report-truncated"] == "true"
+    assert csv.headers["x-nova-report-rows"] == str(len(csv.text.splitlines()) - 1)
     exported = client.get("/api/reports/alert-digest/export", headers=AUTH)
     assert "Older alerts of this period are missing" in exported.text
     # What was left out is older than this period, so its list is whole.

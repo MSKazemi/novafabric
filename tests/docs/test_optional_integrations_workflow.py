@@ -13,7 +13,7 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO / ".github" / "workflows" / "optional-integrations.yml"
-LIBRARIES = ("ray", "mlflow", "smolagents")
+LIBRARIES = ("ray", "mlflow", "smolagents", "inspect_ai")
 
 
 def _doc() -> dict[Any, Any]:

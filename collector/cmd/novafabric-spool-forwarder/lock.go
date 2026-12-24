@@ -46,7 +46,7 @@ func lockSpool(dir string) (unlock func(), err error) {
 	}
 	path := filepath.Join(dir, lockFile)
 	// Writable, because NFS refuses an exclusive lock on a read-only file.
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	f, err := spool.OpenRegular(path, os.O_RDWR|os.O_CREATE, 0o600)
 	noRoom := spool.DiskFull(err)
 	if err != nil && !noRoom {
 		return nil, fmt.Errorf("open spool lock: %w", err)

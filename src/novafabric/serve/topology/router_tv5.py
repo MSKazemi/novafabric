@@ -30,6 +30,8 @@ if TYPE_CHECKING:
     from novafabric.serve.topology.snapshot_store_3d import SnapshotStore3D
 
 logger = logging.getLogger(__name__)
+#: Names what the last grouping or layout could not do; absent when all is well.
+TOPOLOGY_PROBLEM_HEADER = "X-Nova-Topology-Problem"
 WINDOW_ID_RE = re.compile(r"^[a-z0-9_-]+\Z")
 
 
@@ -84,8 +86,8 @@ def make_tv5_router(
             # No running event loop yet (e.g. during tests); skip.
             pass
 
-    async def _broadcast_new_snapshot(window_id: str) -> None:
-        msg = json.dumps({"type": "snapshot", "windowId": window_id})
+    async def _broadcast(message: dict[str, str]) -> None:
+        msg = json.dumps(message)
         disconnected: list[WebSocket] = []
         for ws in _ws_clients:
             try:
@@ -95,7 +97,14 @@ def make_tv5_router(
         for ws in disconnected:
             _ws_clients.remove(ws)
 
+    async def _broadcast_new_snapshot(window_id: str) -> None:
+        await _broadcast({"type": "snapshot", "windowId": window_id})
+
+    async def _broadcast_failure() -> None:
+        await _broadcast({"type": "layout_failed"})
+
     layout_pipeline.add_snapshot_callback(_broadcast_new_snapshot)
+    layout_pipeline.add_failure_callback(_broadcast_failure)
 
     @router.get("/live", dependencies=[Depends(verify)])
     async def get_live_info() -> dict[str, Any]:
@@ -110,10 +119,17 @@ def make_tv5_router(
 
     @router.get("/windows", dependencies=[Depends(verify)])
     async def list_windows(
+        response: Response,
         from_ts: int = Query(0, alias="from"),
         to_ts: int = Query(9999999999, alias="to"),
     ) -> list[dict[str, Any]]:
-        """List available snapshot windows in a time range."""
+        """List available snapshot windows in a time range.
+
+        ``X-Nova-Topology-Problem: layout`` says that the last layout failed, so the
+        newest window is older than the graph.
+        """
+        if layout_pipeline.failed:
+            response.headers[TOPOLOGY_PROBLEM_HEADER] = "layout"
         windows = snapshot_store.list_windows()
         return [w for w in windows if from_ts <= w["timestamp"] <= to_ts]
 

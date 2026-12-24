@@ -290,9 +290,11 @@ export default function RunList({
                 {/* Cost row — only rendered when ClickHouse data is available */}
                 {costMap[r.run_id] && (
                   <div className="flex items-center gap-3 mt-0.5 text-2xs text-[var(--color-text-faint)] font-mono">
-                    <span title="Estimated LLM cost (ClickHouse)">
+                    <span title={costMap[r.run_id].unpriced_calls
+                      ? `Lower bound: ${costMap[r.run_id].unpriced_calls} call(s) have no price or incomplete usage`
+                      : 'Estimated LLM cost (ClickHouse)'}>
                       {costMap[r.run_id].cost_usd > 0
-                        ? `$${costMap[r.run_id].cost_usd.toFixed(6)}`
+                        ? `${costMap[r.run_id].unpriced_calls ? '≥ ' : ''}$${costMap[r.run_id].cost_usd.toFixed(6)}`
                         : '—'}
                     </span>
                     <span title="Model API calls tracked in ClickHouse">

@@ -13,7 +13,7 @@
  * breaking change (MAJOR) or an additive one (MINOR).
  */
 import { useEffect, useRef, useState } from 'react';
-import { api, getConnection, type ServerVersionInfo } from './api';
+import { api, getConnection, type ServerAccess, type ServerVersionInfo } from './api';
 
 /**
  * The dashboard API contract this build was written against. Must equal
@@ -159,6 +159,11 @@ export interface ContractDiagnosis {
   notEnabled: string[];
   /** Capabilities the server serves that this dashboard does not know. */
   unknownToDashboard: string[];
+  /**
+   * Writes the server says this credential may not call. Null when it does not say
+   * (an older server, an unreadable block): unknown, never "all allowed".
+   */
+  access: ServerAccess | null;
 }
 
 /** `MAJOR.MINOR` → numbers, or null when it is not that shape. */
@@ -179,6 +184,16 @@ export function contractOlder(a: unknown, b: unknown): boolean | null {
 const strings = (v: unknown): string[] | null =>
   Array.isArray(v) && v.every((x) => typeof x === 'string') ? (v as string[]) : null;
 
+/** The `access` block when every part is readable, else null. */
+function readAccess(v: unknown): ServerAccess | null {
+  const a = v as Partial<ServerAccess> | null | undefined;
+  if (!a || typeof a.held_scope !== 'string') return null;
+  const refused: unknown = a.refused;
+  if (!refused || typeof refused !== 'object' || Array.isArray(refused)) return null;
+  if (!Object.values(refused).every((s) => typeof s === 'string')) return null;
+  return { held_scope: a.held_scope, refused: refused as Record<string, string> };
+}
+
 /** Pure: the diagnosis for one probe. */
 export function diagnoseContract(
   probe: VersionProbe,
@@ -198,6 +213,7 @@ export function diagnoseContract(
     unreported: [],
     notEnabled: [],
     unknownToDashboard: [],
+    access: null,
   };
   if (probe.kind === 'failed') return base;
   if (probe.kind === 'absent') return { ...base, status: 'unreported' };
@@ -227,6 +243,7 @@ export function diagnoseContract(
     unreported: absent.filter(unnamed),
     notEnabled: known.filter((c) => !served.includes(c) && flagDependent.includes(c)),
     unknownToDashboard: served.filter((c) => !known.includes(c)),
+    access: readAccess(info.access),
   };
   if (server.major !== mine.major) return { ...d, status: 'incompatible' };
   if (server.minor < mine.minor || absent.length > 0) return { ...d, status: 'server-older' };

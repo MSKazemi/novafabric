@@ -46,6 +46,7 @@ found in more than one of them is an error naming every match, never a silent pi
 
 from __future__ import annotations
 
+import os
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -56,6 +57,7 @@ from novafabric._safe_path import is_safe_path_segment
 __all__ = [
     "AmbiguousCapsuleRefError",
     "CapsuleRefError",
+    "capsule_path_field",
     "capsule_run_id",
     "resolve_capsule_ref",
 ]
@@ -112,7 +114,7 @@ def _search_dirs(capsule_dir: Path | None) -> list[Path]:
 
 
 def resolve_capsule_ref(
-    ref: str | Path,
+    ref: str,
     *,
     capsule_dir: Path | None = None,
     notify: Callable[[str], None] = _stderr_notice,
@@ -126,6 +128,9 @@ def resolve_capsule_ref(
     adapter/SDK default directories (see the module docstring). ``notify`` receives
     one line when the capsule was found outside the configured store.
 
+    Pass ``ref`` as it was typed. ``./<id>`` and ``<id>/`` are paths, and a ``Path`` has lost
+    the part that says so; one passed in spite of the annotation is never looked up as an id.
+
     Raises:
         AmbiguousCapsuleRefError: the id exists in more than one searched store.
         CapsuleRefError: with a message naming every directory that was searched.
@@ -138,10 +143,7 @@ def resolve_capsule_ref(
 
     # Only a single path segment can be a run id; "a/b" is a path the user got wrong,
     # and reporting it as an unknown id would be actively misleading.
-    # Pass what the user typed: a Path has already lost the "./" or "/" that says so.
-    looks_like_id = (
-        candidate.parent == Path(".") and candidate.name == str(ref) and candidate.name != ".."
-    )
+    looks_like_id = is_safe_path_segment(ref)
 
     searched = _search_dirs(capsule_dir)
     if looks_like_id:
@@ -161,7 +163,15 @@ def resolve_capsule_ref(
     raise CapsuleRefError(_not_found_message(str(ref), searched, looks_like_id=looks_like_id))
 
 
-def capsule_run_id(ref: str | Path, *, capsule_dir: Path | None = None) -> str:
+def capsule_path_field(capsule_dir: Path) -> dict[str, str]:
+    """``capsule_path`` for a JSON report: the directory that was read, links resolved.
+
+    A run id is looked up in the store, so the id alone does not say which copy was read.
+    """
+    return {"capsule_path": os.path.realpath(capsule_dir)}
+
+
+def capsule_run_id(ref: str, *, capsule_dir: Path | None = None) -> str:
     """The run id a store keyed by capsule (the promote bundle store) uses for ``ref``.
 
     A reference that names a capsule directory, by path or by id, gives that

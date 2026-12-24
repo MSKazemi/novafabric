@@ -6,6 +6,8 @@
 import type { AssetSummary } from '../../../../lib/api';
 import type { ApprovalRecord } from './useRegistryActions';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
+import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 
 export default function ApprovalsDialog({
   asset,
@@ -35,6 +37,7 @@ export default function ApprovalsDialog({
   onSubmit: () => void;
   onClose: () => void;
 }) {
+  const gate = useActionAvailability(FEATURE_CAPABILITY.assetApprove);
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
       <div className="w-full max-w-lg rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] shadow-xl p-5 space-y-4">
@@ -121,13 +124,14 @@ export default function ApprovalsDialog({
               className={`${FIELD_EDGE} mt-1 w-full rounded bg-[var(--color-bg)] px-3 py-2 text-xs focus:outline-none`}
             />
           </label>
+          <ActionGateNote availability={gate} />
           <div className="flex gap-2 justify-end">
             <button
               onClick={onClose}
               className="px-3 py-1.5 rounded border border-[var(--color-border)] text-xs text-[var(--color-text-muted)] hover:text-[var(--color-text)]"
             >Close</button>
             <button
-              disabled={busy}
+              disabled={busy || !gate.enabled}
               onClick={onSubmit}
               className="px-3 py-1.5 rounded border border-[var(--color-accent)] bg-[var(--color-accent)] text-[var(--color-accent-fg)] text-xs font-medium hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed"
             >{busy ? 'Recording…' : 'Record approval'}</button>

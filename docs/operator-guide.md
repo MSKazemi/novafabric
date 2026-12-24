@@ -1250,7 +1250,7 @@ receiver), not by `nova server`. Full walkthrough:
 | Variable | Default | Effect |
 |---|---|---|
 | `NOVA_COLLECTOR_TOKEN` | unset (local mode) | Every `POST /capsule` must send `X-Nova-Token: <token>`, from any address. Unset: only loopback callers with a localhost `Host` and no proxy header are served, everyone else gets `403` |
-| `NOVA_COLLECTOR_TENANT` | `default` | The tenant the caller is authenticated as; every event is stored under it |
+| `NOVA_COLLECTOR_TENANT` | `default` | The tenant the caller is authenticated as; every event is stored under it. The NATS consumer and the DuckDB cost report of `nova serve` read it too: [whose event it is](collector-reference.md#what-the-accumulators-store-of-an-event) |
 
 Each event in a batch needs a string `event_type`; a malformed event (no `event_type`,
 a field of the wrong type, a token count out of range) refuses the whole batch with
@@ -1399,6 +1399,9 @@ send_timeout          60s;                 # longest wait between two writes of 
 Keep nginx's default `proxy_request_buffering on`, so that a body reaches `nova server` only once it
 has arrived in full. Clients behind one NAT address share a `limit_conn` count. With several proxies
 or a load balancer in front, limit by the real client address, not the last hop.
+
+Do not let a proxy, ingress or CDN compress `/api` answers: an attacker who can add text to a run could
+read a secret in it from the length of the compressed answer.
 
 Not bounded by these settings: responses that are built and not yet sent.
 

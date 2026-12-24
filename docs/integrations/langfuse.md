@@ -1,7 +1,9 @@
 # Langfuse export (OTLP/HTTP)
 
-**Status: experimental.** Python API only; there is no `nova` command for it. It has been tested
-against a local fake receiver only, **not against a running Langfuse**.
+**Status: experimental.** Python API only; there is no `nova` command for it. It was tested
+on 2026-12-24 against a self-hosted Langfuse 4.104.0 on one Linux machine, with
+[a script](../../integrations/langfuse/README.md) that you can run too. Langfuse Cloud has not
+been tested.
 
 For a walkthrough with no API key, see
 [Use NovaFabric next to Langfuse](../tutorials/use-novafabric-with-langfuse.md).
@@ -70,8 +72,8 @@ same without a queue.
   most 5. The wait is random, under a ceiling that starts at 0.5 s and doubles up to 8 s, and is
   at least `Retry-After` (capped at 30 s). A
   partial success, any other status and an unreadable reply are not retried.
-- **Duplicates are possible.** A resend carries the same trace and span ids; whether Langfuse
-  merges them has not been tested.
+- **Duplicates are possible.** A resend carries the same trace and span ids; in our test
+  Langfuse merged them. Until its ClickHouse has done so, its API can list a call twice.
 - **A receipt** is one JSON file per delivery, mode `0600`, in `receipt_dir`. It records the run
   id, seal status, destination (scheme, host and port only), SHA-256 of the request, span counts,
   each attempt's time and status, the outcome, `possibly_delivered` and `possibly_duplicated`. It

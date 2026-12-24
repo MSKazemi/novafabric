@@ -9,6 +9,7 @@ import {
   describeDivergence,
   describeRow,
   describeTimeline,
+  cliRef,
   diffCliCommand,
   EARLIER_DIVERGENCE_NOTE,
   differenceKeys,
@@ -749,7 +750,7 @@ export default function AlignedDiffView({
         />
       )}
 
-      <CopyCliCommand runA={comparison.runA} runB={comparison.runB} />
+      <CopyCliCommand runA={cliRef(comparison.runA, recordsA)} runB={cliRef(comparison.runB, recordsB)} />
     </section>
   );
 }

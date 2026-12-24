@@ -144,6 +144,16 @@ export interface AlertRow {
   claimed_run_id?: string | null;
   /** Issue #276: first evidence file the seal no longer matches (file granularity, #74). */
   first_divergence?: AlertFirstDivergence | null;
+  /** Issue #276: which run of this server's store `capsule_dir` is now. Null when the alert
+   *  records no directory; absent from servers that do not look it up. */
+  failed_run?: AlertFailedRun | null;
+}
+
+export interface AlertFailedRun {
+  /** `held`: `GET /api/runs/{run_id}` serves exactly the directory that failed. */
+  state: 'held' | 'missing' | 'outside_store' | 'not_linkable' | 'unreadable';
+  /** The directory's name; set only for `held`. */
+  run_id: string | null;
 }
 
 export interface AlertFirstDivergence {
@@ -274,6 +284,8 @@ export interface FullCapsule {
   outputs: CapsuleFileMeta[];
   /** Record lines the server could not read, per file; absent when all were read. */
   unparsed_lines?: Record<string, number>;
+  /** What the server found wrong with the capsule (a seal that does not verify); absent when nothing. */
+  findings?: Array<{ code: string; message: string }>;
   /** #273: true when the capture stopped before its final manifest (as on RunSummary). */
   capture_incomplete?: boolean;
 }
@@ -777,6 +789,14 @@ export interface ServerVersionInfo {
   api_contract: string;
   capabilities: string[];
   flag_dependent: string[];
+  /** Which writes this credential may not call; absent on servers that predate it. */
+  access?: ServerAccess;
+}
+
+/** `refused`: `"METHOD /path/{template}"` of a mounted write → the scope it needs. */
+export interface ServerAccess {
+  held_scope: string;
+  refused: Record<string, string>;
 }
 
 export async function ping(base: string): Promise<{ ok: boolean; version: string }> {
@@ -1816,6 +1836,13 @@ export interface ReplayFidelity {
   reason?: string;
   [extra: string]: unknown;
 }
+/** Whether `GET /api/diff` can compare a recorded replay with its run, and why not. */
+export interface ReplayComparison {
+  /** `no_capsule`: nothing to compare. `not_openable`: `nova diff` with the path still works. */
+  state: 'available' | 'not_openable' | 'no_capsule';
+  reason: string | null;
+}
+
 export interface RecordedReplay {
   replay_id: string;
   replay_dir: string;
@@ -1835,6 +1862,8 @@ export interface RecordedReplay {
   calls_state: 'present' | 'absent' | 'invalid' | 'over_limit';
   calls_not_listed: number;
   calls_error: string | null;
+  /** Absent from an older server, which does not say whether it can open the comparison. */
+  comparison?: ReplayComparison | null;
 }
 
 // Trust surfaces (ADR-0173 radar / ADR-0174 redaction x-ray), read-only.

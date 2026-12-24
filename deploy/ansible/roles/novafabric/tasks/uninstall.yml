@@ -2,6 +2,9 @@
 # Remove the service, its units and the virtualenv. The data directory, the backup
 # directory and the service user are always kept: this role never deletes evidence.
 
+- name: Check the variable names
+  ansible.builtin.import_tasks: check_names.yml
+
 - name: Find the installed units
   ansible.builtin.stat:
     path: "/etc/systemd/system/{{ item }}"

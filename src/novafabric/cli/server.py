@@ -199,6 +199,7 @@ def start_cmd(
     try:
         import pydantic
 
+        from novafabric.server._protections import UnprotectedStartError, check_protections
         from novafabric.server.app import create_app
         from novafabric.server.config import (
             InsecureBindError,
@@ -256,7 +257,8 @@ def start_cmd(
     try:
         check_insecure_bind(cfg)
         check_postgres_dsn(cfg)
-    except (InsecureBindError, MissingPostgresDsnError) as exc:
+        check_protections(cfg)
+    except (InsecureBindError, MissingPostgresDsnError, UnprotectedStartError) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=2)
     try:
@@ -368,6 +370,8 @@ def start_cmd(
             app,
             host=cfg.host,
             port=cfg.port,
+            # The length of a compressed answer can give away a secret in it.
+            ws_per_message_deflate=False,
             ssl_certfile=ssl_certfile,
             ssl_keyfile=ssl_keyfile,
         )
@@ -427,6 +431,7 @@ def _launch_workers(
         host=cfg.host,  # type: ignore[attr-defined]
         port=cfg.port,  # type: ignore[attr-defined]
         workers=workers,
+        ws_per_message_deflate=False,
         ssl_certfile=_ssl_paths(cfg)[0],
         ssl_keyfile=_ssl_paths(cfg)[1],
     )
@@ -1459,6 +1464,7 @@ def api_key_rotate_cmd(
     require_local_path(db_path, "--db-path")
     from novafabric.server.api_keys import (
         RevokedKeyError,
+        RotateOverlapError,
         UnknownKeyError,
         rotate_key,
     )
@@ -1473,6 +1479,9 @@ def api_key_rotate_cmd(
     except UnknownKeyError as exc:
         typer.echo(str(exc.args[0]) if exc.args else str(exc), err=True)
         raise typer.Exit(code=1)
+    except RotateOverlapError as exc:
+        typer.echo(f"Error: {exc}. No key was rotated.", err=True)
+        raise typer.Exit(code=2) from None
     except RevokedKeyError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1)

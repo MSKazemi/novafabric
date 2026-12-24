@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { clsx } from 'clsx';
 import { api, type CostAggregate } from '../../../lib/api';
 import { SuggestInput } from '../../ui/SuggestInput';
+import SuggestionsNotice from '../../ui/SuggestionsNotice';
+import { useRunIdSuggestions } from '../../../lib/useSuggestions';
 import ReportChart from '../ReportChart';
 import CostToolsPanel from '../CostToolsPanel';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
@@ -202,7 +204,7 @@ export default function CostTab() {
   const [pricing, setPricing] = useState<PricingRow[]>([]);
   const [pricingSource, setPricingSource] = useState('');
   const [pricingErr, setPricingErr] = useState<string | null>(null);
-  const [runIds, setRunIds] = useState<string[]>([]);
+  const runs = useRunIdSuggestions(200);
 
   const [runId, setRunId] = useState('');
   const [days, setDays] = useState(7);
@@ -217,9 +219,6 @@ export default function CostTab() {
         setPricingSource(r.source);
       })
       .catch((e) => setPricingErr((e as Error).message));
-    api.listRuns({ limit: 200 })
-      .then((r) => setRunIds(r.runs.map((run) => run.run_id)))
-      .catch(() => {});
     // Default load: empty report (no run_id, last 7 days)
     api.costReport()
       .then(setReport)
@@ -272,7 +271,7 @@ export default function CostTab() {
               aria-label="Run ID (optional, empty means all runs)"
               value={runId}
               onChange={setRunId}
-              suggestions={runIds}
+              suggestions={runs.values}
               placeholder="run_2026_..."
               className={inputClass + ' w-full'}
               onEnter={refresh}
@@ -292,6 +291,7 @@ export default function CostTab() {
           </div>
         </div>
 
+        <SuggestionsNotice what="run suggestions" suggestions={runs} />
         <button
           onClick={refresh}
           disabled={loading}

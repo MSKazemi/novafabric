@@ -178,6 +178,25 @@ The ones you are most likely to set:
 | `novafabric_backup_profile` | `local`; `pg` with the postgres backend | `pg` dumps the database and needs `pg_dump` on the host; used by the timer and the pre-upgrade backup |
 | `novafabric_no_log` | `true` | hides the results of the secrets template and of the `nova` commands (their output) from Ansible output. Secrets never appear in a task's arguments or environment either way: they reach `nova` only through `secrets.env`, read by systemd |
 
+### Misspelt variables
+
+Ansible ignores a variable no role reads, so a misspelt `novafabric_rate_limits_enabled` would
+leave the rate limits off without a word. `site.yml`, `restore.yml` and `uninstall.yml` therefore
+stop first, before anything changes on the host, when a host has a variable that starts with
+`novafabric_` and that the role does not have. The message gives every such name and the closest
+input. Give your own helper variables, and those of your other roles in the same play, another prefix.
+
+Not covered:
+
+- a name without the exact prefix (`novafrabic_port`, `nova_port`, `NOVAFABRIC_PORT`);
+- a value the role computes itself, in `roles/novafabric/vars/main.yml` (`novafabric_server_config`,
+  `novafabric_unit_properties`): the role knows the name, and Ansible drops your inventory's value.
+  Set the inputs in `defaults/main.yml`, such as `novafabric_server_config_extra`. There is no
+  `novafabric_tls_enabled`: native TLS is on when both `novafabric_tls_*_path` are set.
+
+The expressions are tested without Ansible; `ansible-idempotence.yml` runs the check in a real play
+when it is started.
+
 ### Offline installs
 
 Copy the wheels for `novafabric[server]==<version>` and its dependencies to a directory

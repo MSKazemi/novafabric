@@ -1693,7 +1693,7 @@ reachable from two places today: the collector's `novaseal_batch_signer` process
 
 On first use it generates an Ed25519 key at `~/.novafabric/dev-keys/dev-key.pem` (mode 0400)
 and logs a `USING LOCAL DEV KEY — NOT FOR PRODUCTION` warning; it refuses to run when
-`NOVAFABRIC_ENV=production`.
+`NOVAFABRIC_ENV` is `production` or `prod`.
 
 > **Signer wiring in `novafabric-collector`.** The `novaseal_batch_signer` processor builds its
 > signer from its config: `local_wal: true` uses the dev-key keystore; `keystore_endpoint` is
@@ -1938,7 +1938,7 @@ uv run pytest tests/tv5/ -v
 The three TV-5 modules are:
 
 - `snapshot_store_3d.py` — `SnapshotStore3D`: atomic fine/coarse snapshot tiers (msgpack or JSON)
-- `layout_pipeline_3d.py` — `LayoutPipeline3D`: `networkx.spring_layout` 3D layout in `ProcessPoolExecutor`
+- `layout_pipeline_3d.py` — `LayoutPipeline3D`: `networkx.spring_layout` 3D layout in `ProcessPoolExecutor`; from 500 nodes on it lays out the clusters (`cluster_layout.py`, shared with the 2D view)
 - `router_tv5.py` — FastAPI router factory `make_tv5_router()`: `/api/tv5/` REST + WebSocket
 
 To start the server with TV-5 enabled:

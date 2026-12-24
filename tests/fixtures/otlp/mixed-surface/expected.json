@@ -11,12 +11,13 @@
   },
   "capsule": {
     "spans_seen": 12,
-    "spans_ingested": 10,
+    "spans_ingested": 9,
     "spans_skipped": 2,
-    "model_calls": 5,
+    "spans_repeated": 1,
+    "model_calls": 4,
     "tool_calls": 2,
     "agent_names": ["planner"],
-    "traces": 0,
+    "traces": 2,
     "contextual_io": 0,
     "parent_links": 0,
     "run_status": "partial"

@@ -49,6 +49,21 @@ func TestJobEndDrainWithASetAsideSegmentIsIncomplete(t *testing.T) {
 	assert.Equal(t, 1, pub.published, "the readable event is still forwarded")
 }
 
+// The byte limit leaves events in the spool, so the epilog must not take it for drained.
+func TestJobEndDrainAtItsByteLimitIsIncomplete(t *testing.T) {
+	dir := t.TempDir()
+	store, err := hpc.NewSpoolStore(dir, spoolSizeBound, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	for range 3 {
+		require.NoError(t, store.Write([]byte(`{"run_id":"r"}`)))
+	}
+	opts := &options{spoolDir: dir, prefix: "p", maxEvents: 10, maxPasses: 5, drainTimeout: time.Minute, maxDrainBytes: 28}
+	pub := &acceptAll{}
+	assert.Equal(t, exitIncomplete, runJobEndDrain(context.Background(), opts, store, pub))
+	assert.Equal(t, 2, pub.published)
+}
+
 type refuseAll struct{}
 
 func (refuseAll) Publish(string, []byte) error {
@@ -65,4 +80,27 @@ func TestJobEndDrainWithARefusedEventIsIncomplete(t *testing.T) {
 	opts := &options{spoolDir: dir, prefix: "p", maxEvents: 10, maxPasses: 5, drainTimeout: time.Minute}
 
 	assert.Equal(t, exitIncomplete, runJobEndDrain(context.Background(), opts, store, refuseAll{}))
+}
+
+// Refused events count toward the byte limit: a spool full of them must not keep the epilog busy.
+func TestJobEndDrainCountsRefusedEventsTowardItsByteLimit(t *testing.T) {
+	dir := t.TempDir()
+	store, err := hpc.NewSpoolStore(dir, spoolSizeBound, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	for _, run := range []string{"a", "b", "c"} {
+		require.NoError(t, store.Write([]byte(`{"run_id":"`+run+`"}`)))
+	}
+	opts := &options{spoolDir: dir, prefix: "p", maxEvents: 10, maxPasses: 5, drainTimeout: time.Minute, maxDrainBytes: 28}
+
+	assert.Equal(t, exitIncomplete, runJobEndDrain(context.Background(), opts, store, refuseAll{}))
+	refused, err := filepath.Glob(filepath.Join(dir, "refused-*.unreadable"))
+	require.NoError(t, err)
+	assert.Len(t, refused, 2)
+	pub := &acceptAll{}
+	again, err := hpc.NewSpoolStore(dir, spoolSizeBound, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = again.Close() })
+	assert.Equal(t, exitIncomplete, runJobEndDrain(context.Background(), opts, again, pub))
+	assert.Equal(t, 1, pub.published, "the event behind the limit is still there")
 }

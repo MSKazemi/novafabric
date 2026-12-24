@@ -201,7 +201,7 @@ def chargeback_rows(
             return []
         conn = ro_conn
     else:
-        conn = usage.open_usage_db(db_path)
+        conn = usage.open_usage_db(db_path, read=True)
     rows: list[ChargebackRow] = []
 
     def keep(found: Iterable[ChargebackRow]) -> None:

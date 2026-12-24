@@ -11,6 +11,8 @@ import { defineConfig, devices } from '@playwright/test';
 // NOVA_E2E_REQUIRED=1 so it fails instead of skipping.
 export default defineConfig({
   testDir: './tests/live',
+  // A measurement, not a check, and long: it has its own config (playwright.perf.config.ts).
+  testIgnore: '**/dashboard-perf.spec.ts',
   // Its own subdirectory: Playwright empties outputDir at the start of a run,
   // and in CI this runs after the browser gates, whose budget measurements in
   // test-results/ the job summary and artifact still need.

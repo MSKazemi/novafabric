@@ -88,7 +88,7 @@ def test_user_catalog_prices_a_model_the_builtin_table_lacks(
         "    pricing:\n"
         "      input: {amount: 2.0, unit: per_1m}\n"
     )
-    row = _run([_event("house-model", tokens_in=1_000_000)])["house-model"]
+    row = _run([_event("house-model", tokens_in=1_000_000, tokens_out=0)])["house-model"]
     assert row["cost_usd"] == pytest.approx(2.0)
     assert row["priced"] is True
 
@@ -97,7 +97,7 @@ def test_recorded_cost_wins_and_unusable_recorded_cost_is_unpriced() -> None:
     report = _run(
         [
             _event("gpt-4o", tokens_in=1000, **{"nova.cost": {"amount": 7.0}}),
-            _event("gpt-4o", tokens_in=1000),
+            _event("gpt-4o", tokens_in=1000, tokens_out=0),
             _event(
                 "gpt-4o",
                 tokens_in=1000,
@@ -121,7 +121,7 @@ def test_unknown_model_and_call_without_usage_are_unpriced() -> None:
 
 def test_malformed_cached_count_is_ignored() -> None:
     for usage in ("nope", {"cached_tokens": -5}, {"cached_tokens": 2**70}):
-        row = _run([_event(CACHED_MODEL, tokens_in=1000, **{"nova.usage": usage})])
+        row = _run([_event(CACHED_MODEL, tokens_in=1000, tokens_out=0, **{"nova.usage": usage})])
         assert row[CACHED_MODEL]["cost_usd"] == pytest.approx(0.005)
 
 
@@ -147,7 +147,7 @@ def test_a_file_written_before_the_new_columns_still_reads_and_writes(
     conn.close()
 
     with DuckDBAccumulator(path) as acc:
-        acc.ingest_capsule_events([_event("gpt-4o", tokens_in=1000)])
+        acc.ingest_capsule_events([_event("gpt-4o", tokens_in=1000, tokens_out=0)])
         row = _report(acc)["gpt-4o"]
     assert row["calls"] == 2 and row["unpriced_calls"] == 0
     assert row["cost_usd"] == pytest.approx(0.005)

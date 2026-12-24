@@ -1129,6 +1129,10 @@ An `event_id` that two different events carry is listed in the report's
 `conflicting_event_ids` and in a warning line; both events are kept, and the exit code
 stays 0. The same bytes delivered twice are not a conflict.
 
+The command writes files only. It does not touch a DuckDB or ClickHouse database; to fill a new
+one from the files, see
+[Events stored up to v0.123.0](collector-reference.md#events-stored-up-to-v01230).
+
 Events without a parseable `run_id` are routed to the `_unattributed`
 partition, never dropped. A `run_id` comes from whoever published the event, so it
 names a file only when it is one plain file name (`<run_id>.jsonl`); an absolute,
@@ -2041,11 +2045,21 @@ the optional `fidelity.recorded_call_substitution_exercised` key of `replay_resu
 
 ```
 ✓ Replay written: /home/you/.novafabric/replays/01HXBM1Y3K2NGH9V0RD9P0ZDC4  (replay_id=01HXBM1Y3K2NGH9V0RD9P0ZDC4  mode=mocked)
+  capsule seal: verified
   model calls: 2 of 2 served from the capsule, 0 unmatched
   tool calls (MCP call_tool, record.tool, ADK, Agents SDK, LangChain): 2 of 2 served, 0 live, 0 unmatched; 0 recorded on surfaces replay does not intercept
   network: 0 connect attempts from the replayed Python process — observed, not blocked; counted: IPv4/IPv6 connect() on Python sockets and datagrams sent with sendto/sendmsg (also on a direct _socket), not native code (grpcio, uvloop), Unix sockets or DNS lookups
   fidelity: faithful
-    scope: the launched Python process and the Python children that reported in, the intercepted call surfaces, IPv4/IPv6 connect() on Python sockets, and the compared outputs; not proof that nothing else ran or was contacted
+    scope: the launched Python process and the Python children that reported in, the intercepted call surfaces, IPv4/IPv6 connect() on Python sockets, and the compared outputs (files those processes opened for writing, renamed or removed); not proof that nothing else ran, was contacted or changed
+    file effects: none (the complete record lists no file effect)
+```
+
+A `mocked` or `intervention` replay that kept its replay capsule ends with the command that compares
+it with the recorded run. Copy it as printed: the replay is named by its path, because `nova diff`
+looks a run id up among captured runs only.
+
+```
+  compare with the recorded run: nova diff 01HXAY7M5JZ8R7K4P9DPBYK2WX /home/you/.novafabric/replays/01HXBM1Y3K2NGH9V0RD9P0ZDC4
 ```
 
 ---
@@ -2372,9 +2386,13 @@ nova diagnose run-2026-06-11-abc123
 nova diagnose run-xyz --capsule-dir ./capsules --output json
 ```
 
+`<run-id>` is a plain run id. A path (`./<id>`, `<id>/`) is refused with exit 1; use
+`--capsule-dir` for a capsule stored elsewhere.
+
 Options:
 - `--capsule-dir PATH` — capsule storage directory (defaults to `$NOVAFABRIC_CAPSULE_DIR`).
-- `--output {text,json}` — output format (default: `text`).
+- `--output {text,json}` — output format (default: `text`). The JSON names the capsule that was
+  read as `capsule_path`.
 - `--intervene` — **experimental (ADR-0101)**: verify the top hypothesis with a
   counterfactual intervention replay and record an evidence-based verdict (see below).
 - `--reply TEXT` / `--reply-from RUN_ID[:INDEX]` — **experimental**: the reply the implicated
@@ -4689,7 +4707,12 @@ nova export-evidence <capsule> --key key.pem --output e.zip --allow-unsafe-skips
 
 Options:
 - `--key PATH` (required) — PEM-encoded ed25519 private key
-- `--output, -o PATH` (required) — output ZIP path
+- `--output, -o PATH` (required) — output ZIP path. While it works, the command keeps its copy of
+  the capsule in `.export-staging/` (mode `0700`) inside the evidence folder
+  (`$NOVAFABRIC_EVIDENCE_DIR`, else `$NOVAFABRIC_HOME/evidence`), as the server exports do (works
+  today). The next export, or the next start of `nova serve`, removes what a killed one left there.
+  If that folder cannot be used, the copy goes to the system's temporary folder and a note on stderr
+  says so
 - `--allow-unsafe-skips` — permit export when redaction-proof.json contains `unsafe_skips`. The
   export policy still sees the real count and may refuse (exit 1), see
   [Policy and governance](#policy-and-governance-v08). The flag is also required for a
@@ -4792,7 +4815,8 @@ evidence.zip
 ├── attestations/                       # in-toto Statement v1, DSSE-enveloped
 │   ├── run.intoto.json
 │   ├── redaction.intoto.json
-│   └── lineage.intoto.json
+│   ├── lineage.intoto.json
+│   └── bundle.intoto.json
 ├── signatures/                         # raw signature + public key per envelope
 │   ├── *.sig    (raw ed25519 signature bytes)
 │   └── *.cert   (PEM public key)
@@ -4946,8 +4970,13 @@ checks that sealed bytes are unchanged; it does not check completeness.
 No state means "complete", and no percentage is given. `missing` is a lower
 bound. `expected` is the manifest's own count (model and tool calls) and is
 `null` otherwise: there is no denominator. For an OTLP import, `import_spans`
-gives the spans `seen`, `ingested` and `skipped` as the importer recorded them;
-spans that never reached the importer are not in `seen`. The report is not signed
+gives the spans `seen`, `ingested`, `skipped` and `repeated` (sent again unchanged in
+one request, and not counted again) as the importer recorded them;
+spans that never reached the importer are not in `seen`. `not_captured` lists what
+an import cannot show however many spans arrived: calls the agent did not export,
+its process, its machine and environment (`env.lock` describes the importing
+machine), files and network connections. It is empty for every other capture mode,
+which means nothing is stated, not that nothing was missed. The report is not signed
 (`--coverage` with `--key` exits 2), and it does not query MLflow or any other
 platform.
 
@@ -5054,8 +5083,8 @@ nova verify 01HXAY7M5JZ8R7K4P9DPBYK2WX     # the run id, looked up in your capsu
 
 `<capsule>` is a path or a run id, as for `nova validate` and `nova replay`. A path that
 exists always wins. Only a plain name is looked up as a run id: `./<name>`, `<name>/`, `.` and
-`..` are paths, and one that does not exist is an error (`nova validate` and `nova replay` do the
-same). For a run id, a note on stderr names the copy that is verified, and `--json` gives it as
+`..` are paths, and one that does not exist is an error. Every command that takes a run id or a
+path follows this rule. For a run id, a note on stderr names the copy that is verified, and `--json` gives it as
 `capsule_path`, so a pass on your store's copy is not mistaken for a pass on an archive you meant
 to check.
 
@@ -5203,12 +5232,14 @@ NovaSeal verification: 01HXAY7M5JZ8R7K4P9DPBYK2WX
     Intent: authored
   ⊘ Timestamp (RFC 3161): NOT PRESENT (no tsa_url configured, or TSA unavailable) — no trusted time
   ✓ Merkle log inclusion: OK
+    checked against the local (sealer's) Merkle log
   ✓ Manifest binding (capsule.yaml == signed payload): OK
   ✓ Evidence binding (per-file sha256): OK
   Signer identity: SELF-ASSERTED local key (identity_trust=self-asserted)
     proves the holder of this key signed; the key is not bound to any person, organisation or machine by anything you trust
 
-signature_ok=True, timestamp_ok=None, log_integrity_ok=True, log_inclusion=local-log, ca_chain_ok=False, identity_trust=self-asserted, intent=authored
+signature_ok=True, timestamp_ok=None, timestamp_trust=absent, log_integrity_ok=True, log_inclusion=local-log, sealer_log=entry-found, ca_chain_ok=False, identity_trust=self-asserted, intent=authored
+  ⊘ Completeness: UNKNOWN — a seal does not show that every event of the run was recorded
 ```
 
 `timestamp_ok=None` means **absent**, not passed: until ADR-0301 this line printed
@@ -6028,6 +6059,8 @@ ISO-8601, precedes `given_at`, or lies more than 5 minutes in the future. `--jso
 `consent_id`, and prints the `capsule.yaml` digest the receipts bind through (the binding
 to the capsule root is transitive; for a signed binding use `attest`). Exit `0`
 intact, `1` defective, `2` nothing to check. `show` exits `1` on a malformed entry.
+The `--json` of `record`, `withdraw`, `show` and `verify` also names the capsule that was used,
+as `capsule_path`.
 
 `attest` refuses a sealed capsule whose seal does not cover every file (works today), by the
 rule signed evidence attestations follow (see `nova evidence`): a file added after sealing or a
@@ -6884,6 +6917,7 @@ present) is refused with exit `2` unless `--force-unseal` is also passed, which 
 and warns that the existing seal no longer verifies and must be re-issued. `insurability` (NF-390,
 ADR-0170 P4) is **experimental** and read-only — it has no `--write`. The other sub-commands
 ADR-0170 names (`features`, `loss bind`, `subrogation`) are **planned** — not yet implemented.
+The `--json` of each sub-command names the capsule that was read, as `capsule_path`.
 
 #### nova insurance liability show --capsule \<capsule\>
 
@@ -9194,11 +9228,12 @@ The log's dataset name is also recorded as an NF-028 `dataset_provenance` facet 
 logs carry no content hashes).
 
 **Export** produces an Inspect-shaped JSON log from the capsule's `scores.jsonl`, reading a correction in
-place of the score it supersedes (ADR-0119): one sample per span
-subject, per-scorer aggregates under `results.scores` (booleans → `accuracy`, numerics → `mean`), and
+place of the score it supersedes (ADR-0119): one sample for a run NovaFabric captured itself, with its
+outcome, model and token usage ([mapping](inspect-eval-logs.md#a-run-novafabric-captured-itself)), and
+one per span subject, per-scorer aggregates under `results.scores` (booleans → `accuracy`, numerics → `mean`), and
 NovaFabric identities carried in score `metadata` under `dev.novafabric.*` keys. A capsule imported from
-Inspect restores the preserved task/model/run-id header; a capsule without scores exports a valid empty
-log. **Exit codes:** `0` on success, `2` on a usage error (missing/invalid log, unsupported version,
+Inspect restores the preserved task/model/run-id header; a capsule with no scores and no recorded outcome
+exports a valid empty log. **Exit codes:** `0` on success, `2` on a usage error (missing/invalid log, unsupported version,
 not a capsule directory).
 
 ### nova eval offline (experimental)
@@ -9500,7 +9535,7 @@ nova asset diff fraud-model@1.0.0 fraud-model@2.0.0 --output-format json
 Options:
 
 - `--unified, -U INT` — lines of context in unified diff output (default: `3`)
-- `--output-format unified|json` — `unified` (default) renders a coloured unified diff (any value other than `json` does the same); `json` returns a structured payload with `added`, `removed`, `changed` field maps and an `identical` boolean
+- `--output-format unified|json` — `unified` (default) renders a coloured unified diff (any value other than `json` does the same); `json` returns a structured payload with `added`, `removed`, `changed` field maps and the `has_changes` and `identical` booleans
 
 **JSON output shape:**
 
@@ -9508,6 +9543,7 @@ Options:
 {
   "ref_a": "fraud-model@1.0.0",
   "ref_b": "fraud-model@2.0.0",
+  "has_changes": true,
   "identical": false,
   "added":   { "dotted.field": "new-value" },
   "removed": { "dotted.field": "old-value" },
@@ -10345,10 +10381,10 @@ or the environment to have them checked.
 | Check | What it verifies | FAIL when |
 |---|---|---|
 | `server-extra` | `fastapi` and `uvicorn` are installed (looked up, not imported) | either is missing |
-| `config` | the YAML parses and validates with the server's loader, env overrides included | invalid, unreadable, or a `--server-config` file that does not exist (`nova server start --config` refuses the same file) |
+| `config` | the YAML parses and validates with the server's loader, env overrides included | invalid, unreadable, or a `--server-config` file that does not exist (`nova server start --config` refuses the same file), or a setting the server refuses to start with, such as TLS paths without `tls.enabled` (ignored keys and variables are WARN) |
 | `data-dir`, `capsule-dir` | `$NOVAFABRIC_HOME` and the capsule store exist, are writable by you and are not world-writable | world-writable, not writable, or cannot be created (absent but creatable is WARN) |
 | `capsule-store` | no capsules sit in another store of the deployment that the server will not serve: `$NOVAFABRIC_HOME/capsules` and, when `NOVAFABRIC_HOME` is set, `$NOVAFABRIC_HOME/../capsules` (the dashboard mode's `/data/capsules` in the image and the chart). Reads at most 256 entries of each, moves nothing | never (a store holding capsules is WARN, naming both paths and the `NOVAFABRIC_CAPSULE_DIR` value to set; `nova server start` logs the same warning) |
-| `secret-files` | `.server-token`, the evidence signing key and the `NOVAFABRIC_OFFLINE_KEY_PATH` private key have no group/world permission bits | any of them does, or the offline key path names no file |
+| `secret-files` | `.server-token`, the evidence signing key, the `NOVAFABRIC_OFFLINE_KEY_PATH` private key and the `NOVAFABRIC_WEBHOOKS_KEK_PATH` file have no group/world permission bits | any of them does, or a configured path names no file |
 | `database` | sqlite: the registry file's migration stamp; postgres: the DSN is reachable and the registry track is at head | the server would refuse to start (schema behind, ahead/foreign, or an empty Postgres), or Postgres is unreachable within 2 s |
 | `listen-port` | nothing accepts connections on the configured address | something does (a privileged port as non-root is WARN) |
 | `tls` | when `tls.enabled`: both files exist and are readable, the key is owner-only, the certificate is PEM and inside its validity window | any of those fails (expiry within 30 days is WARN; TLS off on a non-loopback host is WARN) |
@@ -10418,7 +10454,9 @@ that another capsule on disk holds is refused (exit 1; `409` from
 and the holder's is not (works today).
 
 **Arguments:**
-- `RUN_ID` — Run ID to ingest (required unless `--all` or `--watch`)
+- `RUN_ID` — Run ID to ingest, or the path to a capsule (required unless `--all` or `--watch`).
+  Only a plain name is looked up in the capsule directory. A path is relative to the working
+  directory; up to v0.122.0 it was relative to the capsule directory.
 
 **Options:**
 
@@ -10828,6 +10866,11 @@ Environment variables consumed:
 - `NOVAFABRIC_METADATA_DSN` — Postgres DSN (metadata track)
 - `NOVAFABRIC_HOME` — registry DB location (registry track, sqlite)
 - `NOVAFABRIC_POSTGRES_DSN` — Postgres DSN (registry track; never printed)
+
+With `--backend sqlite` the command creates the folder of the database when it does not exist
+(before this change `--track registry` failed on a new machine with `alembic upgrade failed
+(OperationalError)`). When it cannot create the folder or write the database, it prints one line
+that names it and exits `2`.
 
 The registry-track migration trees are packaged into the wheel
 (`novafabric/migrations/registry/`), so `--track registry` works from an
@@ -11259,7 +11302,7 @@ Arguments:
 - `KEY_ID` (required) — the public key identifier to rotate
 
 Options:
-- `--overlap-seconds INT` — overlap window in seconds (0 or more) during which BOTH keys
+- `--overlap-seconds INT` — overlap window in seconds (0 to 3153600000, 100 years) during which BOTH keys
   verify (default: `NOVA_API_KEY_ROTATE_OVERLAP_S`, or `86400` = 24h)
 - `--rotated-by TEXT` — actor recorded in the audit log (default: `cli`)
 - `--db-path PATH` — SQLite database path (overrides default)
@@ -11267,6 +11310,8 @@ Options:
 Exit codes:
 - `0` — success (successor printed once)
 - `1` — key_id not found, key already revoked or rotated, or other failure
+- `2` — `--overlap-seconds` or `NOVA_API_KEY_ROTATE_OVERLAP_S` is not a whole number from 0 to
+  3153600000; no key is rotated
 
 > The successor key is shown once and cannot be recovered — store it
 > immediately. `last_used_at` (coarse, at most one write per
@@ -11793,6 +11838,15 @@ failed).
 
 ## Environment variables
 
+**A home that is missing or that you cannot write (works today).** `NOVAFABRIC_HOME` is created by
+the first command that stores something in it. A command that only reads, such as `nova list`,
+`nova report` or `nova incident list`, answers as for an empty home and creates nothing. The
+exceptions are `nova query` and `nova drift collect`: they keep a cache in
+`$NOVAFABRIC_HOME/query-index.db`. When a command cannot open or write its database, or the home
+is a file, it prints one `error:` line that names the path and exits `2`. `nova capture` exits `1`
+before the workload starts, and commands that report their own errors (`nova server api-key
+create`, for example) also exit `1`.
+
 | Variable | Default | Description |
 | --- | --- | --- |
 | `NOVAFABRIC_HOME` | `~/.novafabric` | Root directory for all NovaFabric data. Controls the default locations of the capsule spool, registry DB, audit log, and token file. Set this for Docker (`/data/nova`), multi-user, or non-default-home deployments. |
@@ -11849,8 +11903,8 @@ failed).
 | `NOVAFABRIC_HUB_ADDRESS` | — | NATS hub address (e.g. `tls://hub:7422`, the leaf node listener of the shipped hub config) for HPC hub binary |
 | `NOVASEAL_KMS_ENDPOINT` | — | NovaSeal KMS endpoint URL for collector batch signing |
 | `NOVAFABRIC_KMS_LOCAL_WAL` | `0` | Set to `1` to use local dev key (dev only; never in production) |
-| `NOVAFABRIC_ENV` | — | Set to `production` to block LocalWAL key usage |
-| `NOVAFABRIC_SPOOL_BASE` | `/tmp/novafabric` | Base directory for per-job HPC spool (Slurm Prolog) |
+| `NOVAFABRIC_ENV` | — | Go collector only. `production` or `prod` (any case) blocks the LocalWAL dev key |
+| `NOVAFABRIC_SPOOL_BASE` | `/var/spool/novafabric-jobs` | Base directory for per-job HPC spools (Slurm Prolog and Epilog). Only root may be able to write to it; keep it outside `/tmp`, where it was up to v0.123.0 (`deploy/hpc/README.md`) |
 | `NOVAFABRIC_SPOOL_DIR` | `$NOVAFABRIC_HOME/spool` | Local event spool drained by `novafabric-spool-forwarder`; written by `nova capture --emit-spool` (ADR-0092 slice C, experimental). Inside a sealed capsule it is skipped with a warning and the run goes on |
 | `NOVAFABRIC_SPOOL_MAX_MB` | `256` | Byte bound (MiB, minimum 16) on the spool `nova capture --emit-spool` writes; full of unforwarded events → the new event is dropped, counted and logged, never blocking (experimental, see `--emit-spool`) |
 | `NOVAFABRIC_SPOOL_STREAM` | `NOVA_EVIDENCE` | JetStream stream the spool forwarder publishes to (`novafabric-spool-forwarder --stream`) |
@@ -11870,9 +11924,10 @@ failed).
 | `NOVA_EVENTS_SIGN_KEYID` | `default` | Key identifier recorded in the lifecycle-event `signature.keyid` (ADR-0137) |
 | `NOVA_INTEGRATION` | `0` | Set to `1` to enable integration-gated tests (metadata scale, JanusGraph) (v0.24.0) |
 | `NOVAFABRIC_HPC_STORAGE` | — | Set to `lustre` (with `LUSTRE_SPOOL_PATH`) for the Slurm Prolog/Epilog to put the per-job spool on Lustre; any other value is ignored by them. Neither the Go leaf node nor `deploy/hpc/leaf-node.conf.tmpl` keeps a JetStream store: events wait in the spool until the hub acknowledges them |
-| `NOVAFABRIC_EPILOG_FLUSH_TIMEOUT` | `50` | Wall-clock seconds the Slurm Epilog's stream-info request may take. The whole epilog (this, the spool drain, up to 10 s more for a hung forwarder and 5 s for the leaf stop) must stay below Slurm's `EpilogTimeout` (or `PrologEpilogTimeout`): 105 s with the defaults |
+| `NOVAFABRIC_EPILOG_FLUSH_TIMEOUT` | `50` | Wall-clock seconds the Slurm Epilog's stream-info request may take. The whole epilog (this, the spool drain, and up to 43 s for hung processes, syslog and the leaf stop) must stay below Slurm's `EpilogTimeout` (or `PrologEpilogTimeout`): 133 s with the defaults |
 | `NOVAFABRIC_EPILOG_DRAIN_TIMEOUT` | `40` | Wall-clock seconds the Epilog's spool drain may take, a whole number (anything else is logged and the default is used); checked between passes, with a hard kill 10 s later (experimental) |
 | `NOVAFABRIC_EPILOG_DRAIN_PASSES` | `100` | Most drain passes the Epilog makes (experimental) |
+| `NOVAFABRIC_EPILOG_DRAIN_MAX_BYTES` | `268435456` | Most bytes of events the Epilog's drain sends for one job on one node, unless the job is root's; `0` means no limit. The rest stays in the spool (experimental) |
 | `NOVAFABRIC_SPOOL_FORWARDER` | `novafabric-spool-forwarder` | Forwarder binary the Epilog runs to drain the spool (experimental) |
 | `NOVA_NATS_URL` | — | NATS server URL for `NATSJetStreamConsumer` (Evidence Fabric Tier 2); e.g. `nats://nats:4222`. The bundled Compose stack's NATS asks clients on port 4222 for a password (its monitoring port 8222 does not): `nats://nova:<NOVA_NATS_PASSWORD>@localhost:4222`. Requires `pip install novafabric[nats]` (v0.29.0) |
 | `NOVA_NATS_PASSWORD` | — | Read by the bundled Compose stack, not by `nova`: the password of the `nova` user of its NATS service (`prod` profile). `python3 scripts/compose_bootstrap.py` writes it into `deploy/docker/.env`; `docker compose` stops without it |
@@ -11885,9 +11940,9 @@ failed).
 | `NOVA_CLICKHOUSE_USER` | `default` | ClickHouse username for Evidence Fabric Tier 2 connection. |
 | `NOVA_CLICKHOUSE_PASSWORD` | `` | ClickHouse password for Evidence Fabric Tier 2 connection. |
 | `NOVA_COLLECTOR_TOKEN` | — | Token the Python cluster collector (`collector_app`, `POST /capsule`) requires in the `X-Nova-Token` header from every caller, loopback included; compared in constant time. **Unset = local mode:** only a loopback caller with a `localhost`/`127.0.0.1`/`[::1]` `Host` header and no proxy header (`Forwarded`, `X-Forwarded-For`, `X-Real-IP`) is served, everyone else gets `403`, and a warning is logged at startup. Set it before the collector is reachable from a network. |
-| `NOVA_COLLECTOR_TENANT` | `default` | The tenant the collector's caller is authenticated as (the token, or the local-mode caller). Every ingested event is stored under it; a request `tenant_id` or event `tenant` naming another tenant is refused with `403`. One collector and token per tenant. |
+| `NOVA_COLLECTOR_TENANT` | `default` | The tenant the collector's caller is authenticated as (the token, or the local-mode caller). Every ingested event is stored under it; a request `tenant_id`, or an event `tenant` or `tenant_id`, naming another tenant is refused with `403`. One collector and token per tenant. `NATSJetStreamConsumer` and `EventQueueConsumer` store an event that names no tenant for it, and one that names another tenant under `(unknown)`; the DuckDB cost report of `nova serve` is that of this tenant (experimental, [collector reference](collector-reference.md#what-the-accumulators-store-of-an-event)). |
 | `NOVA_COLLECTOR_HEALTH_FILE` | — (then `$NOVAFABRIC_HOME/collector-health.json`, then `/tmp/novafabric-collector-health.json`) | Collector health-check file that `nova serve` reads for the dashboard's collector status; when set, it is tried first. **Nothing in NovaFabric writes this file** (the shipped collector binary does not): the dashboard shows a collector only when an external writer puts a JSON object with `spool_lag`, `signing_p99_ms`, `events_per_sec`, `last_heartbeat` and `version` there. `NOVA_COLLECTOR_METRICS_URL` is deprecated and ignored (it logs one warning per process; the collector exports no metrics endpoint). |
-| `NOVA_CAP003_ENABLED` | `false` | Set to `true` to activate the dual-object-store erasure path (cap-003 compliance). Requires S3 GOVERNANCE Object Lock. |
+| `NOVA_CAP003_ENABLED` | `false` | Set to `true` (`1` or `yes` leaves it off, with a warning in the log) to activate the dual-object-store erasure path (cap-003 compliance). Requires S3 GOVERNANCE Object Lock. |
 | `NOVA_DLQ_DIR` | — | Directory the Go spool package opens as a dead-letter queue, for an event a spool *write* refuses because the spool is full. `novafabric-spool-forwarder` creates the directory and never writes to it, and no other shipped program reads the variable. An event the destination refuses for its size is kept in the spool directory instead ([collector reference](collector-reference.md)). |
 | `NOVA_LIBSPOOL_PATH` | — | Absolute path to `libspool.so` for the CFFI collector spool. Auto-discovered from `NOVA_LIBSPOOL_PATH`; falls back to the bundled .so. |
 | `NOVAFABRIC_REPLAY_QUEUE_PATH` | — | JSON file holding the capsule's model-call records, read by the replay dispatcher inside the replayed process. Set automatically by `nova replay --mode mocked\|intervention`; not meant to be set by hand. |
@@ -12275,9 +12330,11 @@ delete still answers 200: a capsule that was deleted without its entry reports `
 - **Local spool segments** (experimental). Events captured with `--emit-spool` stay in the spool
   directory until the forwarder or the size limit reclaims them.
 - **DuckDB evidence store** (experimental). Rows in `evidence.duckdb` or
-  `NOVA_EVIDENCE_DUCKDB_PATH` are not deleted, so delete the run's rows there.
+  `NOVA_EVIDENCE_DUCKDB_PATH` are not deleted, so delete the run's rows there, by `run_id`:
+  rows of captured events stored up to v0.123.0 have
+  [the wrong tenant and time](collector-reference.md#events-stored-up-to-v01230).
 - **ClickHouse evidence store** (experimental). Rows in the database at `NOVA_CLICKHOUSE_URL`
-  are not deleted, so delete the run's rows there.
+  are not deleted, so delete the run's rows there, by `run_id` for the same reason.
 - **Replay output** (experimental). Replay capsules, and the output of `nova replay` and of the
   dashboard's replay routes, stay in the capsule store or `$NOVAFABRIC_HOME/replays`. A replay
   capsule has its own run id and may be sealed: delete it as a capsule of its own.
@@ -12311,6 +12368,7 @@ opened over the network, so a named store *may* hold the run's data. It is detec
 | `clickhouse-evidence-store` | `NOVA_CLICKHOUSE_URL` set |
 | `replay-outputs` | a `replay_result.yaml` of the run beside the capsules or in `$NOVAFABRIC_HOME/replays`, or a replay job that was running |
 | `evidence-bundles` | `<run_id>.zip`, or a cart bundle that holds the run or cannot be read, in `NOVAFABRIC_EVIDENCE_DIR` or `$NOVAFABRIC_HOME/evidence` |
+| `evidence-export-staging` | a copy of the run, or one that does not say which run it is, in `.export-staging/` of the same two folders: an export is running, or one was killed. The next export, or the next start of `nova serve`, removes what a killed one left in `NOVAFABRIC_EVIDENCE_DIR` (else `$NOVAFABRIC_HOME/evidence`) |
 | `seal-proposals` | a `promote/<run_id>` directory in the `nova seal` data directory |
 
 **Exit 0 is not proof of complete erasure.** A store that only your own code uses (Apache
@@ -12953,9 +13011,9 @@ nova serve --experimental --tv5 --port 8080
 | Endpoint | Protocol | Description |
 |---|---|---|
 | `GET /api/tv5/live` | HTTP JSON | Current topology state: `windowId`, `nodeCount`, `edgeCount`, `layoutAgeMs`. |
-| `GET /api/tv5/windows` | HTTP JSON | List available snapshot windows. Accepts `from` and `to` Unix timestamp query params. |
+| `GET /api/tv5/windows` | HTTP JSON | List available snapshot windows. Accepts `from` and `to` Unix timestamp query params. The response header `X-Nova-Topology-Problem: layout` says that the last layout failed, so the newest window is older than the graph. |
 | `GET /api/tv5/snapshot/{windowId}` | HTTP JSON or msgpack | Return topology snapshot (positions, node types, edge count). Window IDs validated to `^[a-z0-9_-]+$`; path traversal blocked. Returns msgpack if the optional `msgpack` package is installed, else JSON. |
-| `WS /api/tv5/ws` | WebSocket | Pushes `{type: "snapshot", windowId}` on every new layout. Client sends `{type: "subscribe", topologyId}` to confirm. |
+| `WS /api/tv5/ws` | WebSocket | Pushes `{type: "snapshot", windowId}` on every new layout and `{type: "layout_failed"}` when one fails. Client sends `{type: "subscribe", topologyId}` to confirm. |
 
 **Environment variables:**
 
@@ -12967,7 +13025,7 @@ nova serve --experimental --tv5 --port 8080
 
 **Notes:**
 
-- TV-5 is experimental (ADR-0068). Server-side layout uses `networkx.spring_layout` as an FA2 approximation (OQ-030: Python fa2 is blocked at 100K nodes).
+- TV-5 is experimental (ADR-0068). Server-side layout uses `networkx.spring_layout` as an FA2 approximation (OQ-030: Python fa2 is blocked at 100K nodes): of every node below 500 nodes, of the clusters from 500 on.
 - `msgpack` is an optional runtime dependency; the server falls back to JSON automatically.
 - Authentication: the three HTTP routes are `read`-scope routes. They accept the session token or any active
   issued token whose scope satisfies `read` (`read`, `audit`, `operate`, `admin`), sent as
@@ -13006,7 +13064,7 @@ cd collector
 go build -o bin/novafabric-collector ./cmd/novafabric-collector
 go build -o bin/novafabric-verifier  ./cmd/novafabric-verifier
 go build -o bin/novafabric-hpc-hub   ./cmd/novafabric-hpc-hub
-go build -o bin/novafabric-spool-forwarder ./cmd/novafabric-spool-forwarder
+CGO_ENABLED=0 go build -o bin/novafabric-spool-forwarder ./cmd/novafabric-spool-forwarder
 ```
 
 These binaries complement the Python SDK: agents keep emitting events through
@@ -13076,7 +13134,7 @@ service:
 | `fail_open` | `false` | `false` = fail-closed: with no signer the collector **refuses to start**, and a batch that fails to sign is dropped; `true` = forward without a signature (logged as `forwarding batches UNSIGNED`) |
 | `cache_ttl` | `5m` | Accepted, no effect yet |
 | `key_rotation_interval` | `1h` | Accepted, no effect yet |
-| `local_wal` | `false` | **Dev only.** Use a local Ed25519 key from `~/.novafabric/dev-keys/`. Emits a WARN on every signing call. Refuses when `NOVAFABRIC_ENV=production`. |
+| `local_wal` | `false` | **Dev only.** Use a local Ed25519 key from `~/.novafabric/dev-keys/`. Emits a WARN on every signing call. Refuses to start when `NOVAFABRIC_ENV` is `production` or `prod`. |
 
 Today the only working signer is `local_wal: true`. Releases up to v0.107.0 built **no** signer from
 the config in any build: every batch was forwarded unsigned, also with `fail_open: false`.
@@ -13190,11 +13248,11 @@ PrologFlags=Alloc
 ```
 
 **Per-job lifecycle:**
-1. **Prolog** — creates `/tmp/novafabric/$SLURM_JOB_ID/` and, if a `novafabric-hpc-hub` binary is on `PATH`, starts it. **future design:** that binary is a stub that exits `1` as not implemented, so no leaf NATS instance is started by it today. The spool, and each file the prolog writes in it, is used only when it is owned by the user the prolog runs as and is not a symbolic link. Exits 0.
-2. **Job runs** — agents write events to the spool via SDK hooks. **future design:** a per-job leaf node that buffers them and forwards to the cluster hub; no leaf runs today (step 1).
-3. **Epilog** — first drains the spool with `novafabric-spool-forwarder --drain-until-empty` (experimental; skipped and logged when the binary is not installed; the spool is never deleted, and what was not forwarded stays in it). It then sends one JetStream request for `novafabric-$SLURM_JOB_ID` (`nats request --raw '$JS.API.STREAM.INFO.…'`, capped at `${NOVAFABRIC_EPILOG_FLUSH_TIMEOUT:-50}` s of wall clock) and writes the answer to `epilog.log`, then stops the leaf process (SIGTERM, SIGKILL after 5 s) if the PID in `hpc-hub.pid` still belongs to `novafabric-hpc-hub`. It uses the job's spool directory only when that is a real directory owned by the user the epilog runs as. No NovaFabric component creates that stream yet, so the usual answer is `stream not found`. **Always exits 0** to prevent Slurm from draining the node.
+1. **Prolog** — creates `$NOVAFABRIC_SPOOL_BASE/$SLURM_JOB_ID/` for the job's user (mode `0700`, experimental) and, if a `novafabric-hpc-hub` binary is on `PATH`, starts it. **future design:** that binary is a stub that exits `1` as not implemented, so no leaf NATS instance is started by it today. Its own files (`$SLURM_JOB_ID.conf`, `.hub.log`, `.hub.pid`) are next to that directory, in a base that only root can write to; with any other base the job runs without a spool. Always exits 0.
+2. **Job runs** — with `NOVAFABRIC_SPOOL_DIR` set to that directory, `nova capture --emit-spool` writes events to it. **future design:** a per-job leaf node that buffers them and forwards to the cluster hub; no leaf runs today (step 1).
+3. **Epilog** — first sends one JetStream request for `novafabric-$SLURM_JOB_ID` (`nats request --raw '$JS.API.STREAM.INFO.…'`, capped at `${NOVAFABRIC_EPILOG_FLUSH_TIMEOUT:-50}` s of wall clock) and writes the answer to `$SLURM_JOB_ID.epilog.log`. It then drains the spool with `novafabric-spool-forwarder --drain-until-empty`, which runs as the job's user (`--run-as`; experimental; skipped and logged when the binary is not installed; the spool is never deleted, and what was not forwarded stays in it), and stops the leaf process (SIGTERM, SIGKILL after 5 s) if the PID in `$SLURM_JOB_ID.hub.pid` still belongs to `novafabric-hpc-hub`. It opens nothing in the job's directory, and drains it only when it belongs to the job's user. No NovaFabric component creates that stream yet, so the usual answer is `stream not found`. **Always exits 0** to prevent Slurm from draining the node.
 
-**Lustre/NFS safety:** The spool uses `rename(2)` as its only atomic commit primitive. No `flock`, `mmap`, or `fcntl` calls are used — these are unsafe on shared network filesystems. On nodes without local NVMe, set `NOVAFABRIC_HPC_STORAGE=lustre` and `LUSTRE_SPOOL_PATH` to put the per-job spool on Lustre (`$LUSTRE_SPOOL_PATH/$SLURM_CLUSTER_NAME/$SLURMD_NODENAME/$SLURM_JOB_ID`). Using the spool as the NATS leaf store is **future design** (no leaf runs today).
+**Lustre/NFS safety:** Events are committed to the spool with `rename(2)` and `link(2)` only; writing one takes no `flock` or `fcntl` lock and uses no `mmap`, which are unsafe on shared network filesystems. The forwarder does take a `flock`, to keep a second one off the same spool; it warns and goes on where the filesystem has none, and [how far the lock reaches](collector-reference.md#novafabric-spool-forwarder) depends on the mount. On nodes without local NVMe, set `NOVAFABRIC_HPC_STORAGE=lustre` and `LUSTRE_SPOOL_PATH` to put the per-job spool on Lustre (`$LUSTRE_SPOOL_PATH/$SLURM_CLUSTER_NAME/$SLURMD_NODENAME/$SLURM_JOB_ID`). Using the spool as the NATS leaf store is **future design** (no leaf runs today).
 
 **Reference:** `deploy/hpc/README.md`, `deploy/hpc/ansible/`, ADR-0028, ADR-0043.
 
@@ -13542,6 +13600,7 @@ nova export-examiner pccp --baseline 01HXBASE... --proposed 01HXPROP... \
 **Options (all required):** `--baseline ID` / `-b` (the current, approved version),
 `--proposed ID` / `-p` (the modification to evaluate), `--data-dir DIR` / `-d` (directory of
 capsule sub-directories, or the capsule directory itself), `--output PATH` / `-o` (the PCCP JSON file).
+`--baseline` and `--proposed` take plain run ids; a path is refused with exit 2.
 A capsule directory given as `--data-dir` stands only for its own id (its directory name or its
 manifest's `run_id`); any other id must be a sub-directory of it.
 
@@ -13692,7 +13751,7 @@ amount in another currency, or one that is negative or not finite, is stored as
 unpriced: nothing is converted and no estimate takes its place. A call with no
 recorded amount is priced as `nova cost estimate` prices it, from the merged
 price catalog of the process that ingests it (cache reads included, cache writes
-not priced); one with no token usage or no USD price is stored as unpriced. Rows
+not priced); one with no or incomplete token usage or no USD price is stored as unpriced. Rows
 already in ClickHouse are not rewritten.
 
 **Partial sums (works today).** `--format json` rows carry `unpriced_calls` and
@@ -13744,8 +13803,8 @@ recorded cost are priced from the merged local pricing catalog and labeled
 (cost 0.0, exactly the pre-catalog behavior). Row amounts and totals are summed
 at full precision and rounded to 6 decimal places only when printed.
 A `0`/`0` token pair with no `nova.usage` count means the provider sent no usage, so
-the call is `unpriced`. So is a cut stream, or `input_tokens` with no output count:
-its counts are only part of the call. `unpriced_calls` (JSON) counts the calls in no total; when it
+the call is `unpriced`. So is a cut stream, or a call with only one of the two counts:
+its counts are only part of the call (an embeddings call has no output tokens and is priced). `unpriced_calls` (JSON) counts the calls in no total; when it
 is not zero the totals are lower bounds, and the table adds a `partial:` line.
 
 ```bash
@@ -13764,13 +13823,13 @@ outside `input_tokens`. Cache writes are never priced.
 `nova serve` prices calls the same way when `/api/cost/report` answers from the
 capsules (no ClickHouse): a recorded `nova.cost` wins, else the merged catalog of
 the server process, with `./.novafabric/` read from its working directory. A call
-with a non-USD price, no price or no token usage is counted in `unpriced_calls`.
+with a non-USD price, no price, or no or incomplete token usage is counted in `unpriced_calls`.
 Its rows name the response model, falling back to the request model.
 
 The DuckDB accumulator, when it holds data, applies the same prices and the same
 unpriced rule. It reads cache reads from an event's `nova.usage.cached_tokens` and
 a recorded amount from its `nova.cost`; input and output counts come from
-`tokens_in` / `tokens_out`. Events ingested by an earlier version have no cache
+`tokens_in` / `tokens_out`, and an event with only one of them is unpriced. Events ingested by an earlier version have no cache
 reads or recorded amount.
 
 `GET /api/cost/pricing` lists the same merged catalog: one row per USD-priced

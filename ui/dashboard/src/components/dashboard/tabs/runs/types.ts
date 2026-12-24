@@ -10,6 +10,8 @@ export interface RunCostEntry {
   output_tokens: number;
   cost_usd: number;
   calls: number;
+  /** Calls the cost leaves out: when not 0 it is a lower bound. */
+  unpriced_calls?: number;
 }
 
 export function extractScenario(command: string[]): string | null {

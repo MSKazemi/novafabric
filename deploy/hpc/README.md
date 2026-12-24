@@ -65,6 +65,12 @@ releases still accept such an acknowledgement: upgrade the forwarder on every no
 
 ### 2a. Copy scripts to compute nodes (manual)
 
+**Upgrading.** Install the new `prolog.sh`, `epilog.sh` and `novafabric-spool-forwarder` on a node
+together, while no job runs on it: this epilog starts the forwarder with `--run-as`, which an
+older one refuses (exit `2`; the spool is kept). A spool that an earlier prolog made belongs to
+root. The epilog does not drain it and says so in its log; the prolog moves it aside when a job
+gets the same id. Nothing is deleted: §2d says how to drain what is left.
+
 ```bash
 cp prolog.sh epilog.sh /opt/novafabric/bin/
 chmod 755 /opt/novafabric/bin/prolog.sh /opt/novafabric/bin/epilog.sh
@@ -186,6 +192,14 @@ There is no `--max-age` on purpose: the forwarder has already deleted what the s
 nothing in NovaFabric reads the hub stream yet, so an age limit would delete evidence that has no
 other copy. Do not use `--discard old` or `--storage memory` for the same reason.
 
+**All users share that space.** What a job writes to its spool is up to its user, and events of
+junk count like any others. The epilog sends at most `NOVAFABRIC_EPILOG_DRAIN_MAX_BYTES` of one
+job on one node (§3; 256 MiB by default), so one drain can no longer fill the stream, but about 40
+such drains fill 10 GB. NovaFabric has no limit per user or per day. A full stream loses nothing
+(events wait in the spools), but no node gets anything stored until you make room: watch
+`nats stream info NOVA_EVIDENCE`, make the stream large for the number of jobs you run, and lower
+the limit if your jobs' evidence is small.
+
 Leaf nodes are in a separate NATS account from the stream and the operator. Only the
 evidence subject crosses from that account into the operator's, so a node cannot read the
 stream or call the JetStream API. A node can receive other nodes' acknowledgements (stream
@@ -256,8 +270,9 @@ Give `forwarder.env` to the user the forwarder runs as, and to nobody else (`cho
 user of the node, so the forwarder refuses one in `--nats`.
 
 Build `novafabric-spool-forwarder` from `collector/` (see the
-[collector reference](../../docs/collector-reference.md#novafabric-spool-forwarder)) and run it
-on each node that has a spool, beside the leaf node:
+[collector reference](../../docs/collector-reference.md#novafabric-spool-forwarder)), best with
+`CGO_ENABLED=0`: that binary needs no C library of the node. Run it on each node that has a spool,
+beside the leaf node:
 
 ```bash
 set -a; . /etc/nats/forwarder.env; set +a
@@ -303,22 +318,69 @@ export NOVAFABRIC_SPOOL_FORWARDER
 exec /opt/novafabric/bin/epilog.sh
 ```
 
-**Limit:** the prolog creates the job's spool owned by root, so an unprivileged job cannot write
-events into it, and the epilog does not use a spool that another user owns. As shipped, the
-drain forwards only what a process running as root put there; a spool a job created for itself
-elsewhere is not drained at job end.
+**The job's user owns the spool (experimental).** The prolog makes `<base>/<job id>/` for the
+job's user (`SLURM_JOB_UID`), mode `0700`; a job of another user can neither read nor list it.
+The variables of the prolog do not reach the job, so the job says where to write:
+
+```bash
+export NOVAFABRIC_SPOOL_DIR=/var/spool/novafabric-jobs/$SLURM_JOB_ID   # <base>/<job id>
+nova capture --emit-spool -- python my_agent.py
+```
+
+- **Root stays out of it.** The user can put a link, a FIFO or a forged checkpoint there, so
+  neither script opens, writes or removes anything in it. Their own files are next to it (§5).
+- **The forwarder becomes the job's user** before it touches the spool (`--run-as`, Linux only).
+  The epilog starts it as root because it needs the leaf's password, which is the same for every
+  job of the node: a user who had it could read other jobs' events and forge acknowledgements.
+  The kernel closes a process that changes its user, so the job's other processes cannot read the
+  password from its memory, environment or descriptors. Do not start the forwarder through
+  `setpriv`, `su` or `sudo` instead: started with `setpriv`, it stayed readable in our test.
+  Where `fs.suid_dumpable` is `1` the kernel does not close it, and the forwarder refuses to start.
+- **The user must be able to read `NOVAFABRIC_SPOOL_NATS_CA`** (`local.crt` is mode `0644` above;
+  the directories that lead to it need `x` for others). Otherwise the spool is kept.
+- **An event is the claim of the user who wrote it.** Its `run_id`, and everything else in it, can
+  be invented by that user. The stream does not record which user sent it.
+- A job requeued on the same node finds its spool again and goes on writing to it. Each task of a
+  job array has a job id, and so a spool, of its own. If the user has been removed from the node by
+  the time the job ends, the drain runs with their number and no groups.
+- Keep the base (§3) outside `/tmp`, on a file system that jobs may fill
+  ([Keep spools off Slurm's disk](#keep-spools-off-slurms-disk)). Others need `x` on it and on every directory above it (mode `0711` is enough), or the job cannot reach its
+  spool; the prolog warns when that is missing.
+- A user can mount a file system of their own on the spool (FUSE), which can claim any owner and
+  need not answer. The scripts look at the directory for at most 6 s, and leave it alone when it is
+  on another device than the base. A process that hangs in such a mount cannot be killed; the epilog
+  goes on without it, and logs a forwarder that is still there. It ends with the mount.
+- The forwarder of another user takes at most 192 MiB of memory on top of what it starts with (Linux
+  4.7 or newer), because it is outside the job's memory limit. In a build with cgo (what `go build`
+  makes when a C compiler is there) the stacks of new threads count too: with a stack limit far above
+  8 MB (`ulimit -s`) it can end with exit `2`. The epilog sets 8 MB; by hand, do the same or build
+  with `CGO_ENABLED=0`. It does not drain a spool of more than 500,000 files: it exits `1`
+  and keeps them. Move them, oldest first, into new directories of at most that number, owned by the
+  same user, and drain these one after the other.
+- When the prolog cannot make a safe spool it says why (see [Messages](#messages)), and the job starts without one.
+  Only root can create a directory in the base, so the job then has nowhere there to write events.
+
+To drain what is left in a spool, as root with the settings of `epilog.env`:
+
+```bash
+novafabric-spool-forwarder --drain-until-empty --spool /var/spool/novafabric-jobs/4242 \
+  --run-as "$(id -u alice):$(id -G alice | tr ' ' ',')"
+```
+
+Leave `--run-as` out only for a directory that belongs to root, which an earlier prolog made.
 
 The epilog drains the job's spool before it stops the leaf: it runs the forwarder with
-`--drain-until-empty`, bounded by `NOVAFABRIC_EPILOG_DRAIN_PASSES` and
-`NOVAFABRIC_EPILOG_DRAIN_TIMEOUT`, and never deletes the spool. If the hub is unreachable or a
-limit is reached, the events not yet acknowledged stay in the spool, and `epilog.log` says so. The
+`--drain-until-empty`, bounded by `NOVAFABRIC_EPILOG_DRAIN_PASSES`,
+`NOVAFABRIC_EPILOG_DRAIN_TIMEOUT` and, for a job that is not root's,
+`NOVAFABRIC_EPILOG_DRAIN_MAX_BYTES`, and never deletes the spool. If the hub is unreachable or a
+limit is reached, the events not yet acknowledged stay in the spool, and the epilog's log says so. The
 drain saves its position about once a second, so a drain killed at the limit is not lost work: the
 next one goes on from there and sends at most about the last second again. Run the forwarder on it
-again before the directory is cleared (`/tmp` is cleared on reboot); it is drained when the
+again before you clear the directory; it is drained when the
 forwarder exits `0`. A job killed while it wrote an event can leave a `*.jsonl.staged` file, which a
 drain sends only once the file is 5 minutes old; until then the forwarder exits `3`. A forwarder
 up to v0.123.0 exits `0` and does not send that file, so do not clear a directory that holds a
-`*.jsonl.staged` or `*.jsonl.tmp` file; `epilog.log` names this case. An `.unreadable` file
+`*.jsonl.staged` or `*.jsonl.tmp` file. An `.unreadable` file
 holds events that were **not** sent (see §2e): do not clear it with the directory.
 
 One forwarder drains a spool directory at a time. Keep `NOVAFABRIC_SPOOL_BASE` on a disk local to
@@ -408,22 +470,58 @@ it. A backup taken on nats-server 2.15.3 does not restore on 2.14 or older.
 
 | Variable | Default | Description |
 |---|---|---|
-| `NOVAFABRIC_SPOOL_BASE` | `/tmp/novafabric` | Base directory for per-job spools. Keep it on a local disk: on shared storage the nodes of a job share one spool (§2d). |
+| `NOVAFABRIC_SPOOL_BASE` | `/var/spool/novafabric-jobs` | Base directory for per-job spools. Keep it on a local disk: on shared storage the nodes of a job share one spool (§2d). An absolute path without symbolic links, in which only root can create or rename anything (nor in the directories above it, unless they are sticky like `/tmp`); otherwise it is not used, and jobs run without a spool. The prolog creates it with mode `0711`. The default was `/tmp/novafabric` up to v0.123.0. **Do not set it to a directory in `/tmp`**: any user can take the name first, which leaves the node without spools or, with a file system that never answers mounted there, hangs the prolog; and a job with a private `/tmp` (`job_container/tmpfs`) does not see the spool there. |
 | `NOVAFABRIC_HPC_STORAGE` | _(unset)_ | Set to `lustre` to use a Lustre-based spool path instead of local disk. |
-| `LUSTRE_SPOOL_PATH` | _(unset)_ | Lustre mount point for spool; required when `NOVAFABRIC_HPC_STORAGE=lustre`. |
-| `NOVAFABRIC_EPILOG_FLUSH_TIMEOUT` | `50` | Wall-clock seconds the epilog's stream-info request may take, connect included (capped with `timeout` when the node has it). Stopping the leaf takes up to 5 s more; keep the sum below Slurm's `EpilogTimeout` (or `PrologEpilogTimeout`). The name is historical: nothing is flushed. |
+| `LUSTRE_SPOOL_PATH` | _(unset)_ | Lustre mount point for spool; required when `NOVAFABRIC_HPC_STORAGE=lustre`. The rules for `NOVAFABRIC_SPOOL_BASE` hold for the path below it. Where root is squashed, the prolog cannot give the spool to the job's user, and the job runs without one. |
+| `NOVAFABRIC_EPILOG_FLUSH_TIMEOUT` | `50` | Wall-clock seconds the epilog's stream-info request may take, connect included (capped with `timeout` when the node has it). The whole epilog takes up to this, the drain timeout (40 s) and 43 s: 133 s with the defaults. Keep that below Slurm's `EpilogTimeout` (or `PrologEpilogTimeout`). The name is historical: nothing is flushed. |
+| `NOVAFABRIC_EPILOG_DRAIN_MAX_BYTES` | `268435456` | Most bytes of events the epilog's drain sends for one job on one node (256 MiB), if the job is not root's; `0` means no limit. What is over it stays in the spool, and a drain by hand (§2d) sends it. |
 | `NOVAFABRIC_HUB_ADDRESS` | `localhost:7422` | The hub's leaf node listener (`host:port`); see §2c. |
 | `NOVAFABRIC_CLUSTER_ID` | `local` | Cluster identifier string, embedded in NATS subjects and event envelopes. |
 | `NOVASEAL_KMS_ENDPOINT` | _(required in prod)_ | NovaSeal KMS gRPC endpoint for batch signing. |
 | `NOVAFABRIC_KMS_LOCAL_WAL` | `0` | Set to `1` for local dev mode (file-based WAL instead of KMS). **Dev-only; not for production.** |
-| `NOVAFABRIC_ENV` | `hpc` | Runtime environment label written to `novafabric-job.conf`. |
+| `NOVAFABRIC_ENV` | `hpc` | Runtime environment label written to `<job id>.conf`. |
 | `NOVAFABRIC_ENV_FILE` | `/etc/novafabric/env` | Settings file that `prolog.sh` and `epilog.sh` source when it exists. |
 
 Slurm passes the prolog and epilog none of your variables, so put them in
 `/etc/novafabric/env` (root-owned, shell syntax, no secrets). The Ansible playbook writes
 that file; a value in it overrides one already set in the environment. A file with a syntax
-error is reported on stderr and ignored. **Experimental:** the playbook has not been run
+error is reported ([Messages](#messages)) and ignored. **Experimental:** the playbook has not been run
 against a real cluster.
+
+**Moving an existing install out of `/tmp`.** Up to v0.123.0 the base was `/tmp/novafabric`, both as
+the scripts' default and in the file the playbook writes. Both are now `/var/spool/novafabric-jobs`,
+which the prolog creates. A base you set yourself in `/etc/novafabric/env` stays as it is until you
+run the playbook again. The epilog looks only in the base that is set when the job ends, so drain the node in Slurm
+first (`scontrol update nodename=<node> state=drain reason=novafabric`), run the playbook when no
+job is left, and resume the node. Change `NOVAFABRIC_SPOOL_DIR` in job scripts that name the old
+path. Nothing moves or removes the old spools. The prolog says so once, when it creates the new base, and
+the epilog names what is at `/tmp/novafabric/<job id>` for the job that ends, whoever made it
+([Messages](#messages)). Drain each one by hand (§2d) before you remove `/tmp/novafabric`, which a reboot may clear.
+
+### Messages
+
+The outcome of a drain is in `<base>/<job id>.epilog.log`. What the scripts cannot write there, such
+as a job that runs without a spool, a base that is not used, or a log that cannot be opened, goes to
+syslog with the tag `novafabric`. So does one line for each drain that failed or was killed:
+
+```bash
+journalctl -t novafabric     # or: grep novafabric /var/log/syslog
+```
+
+This needs `logger` and `timeout` on the node; a syslog that does not answer within 2 s is left out.
+The same text goes to stderr, but Slurm logs what a prolog or an epilog prints only at
+`SlurmdDebug=debug2` when it exits `0`, as these always do (checked in the sources of Slurm 22.05,
+24.05 and 25.05).
+
+### Keep spools off Slurm's disk
+
+The default base, `/var/spool/novafabric-jobs`, is usually on the same file system as Slurm's
+`SlurmdSpoolDir` (default `/var/spool/slurmd`). Slurm drains a node when that is full ("SlurmdSpoolDir
+is full"), a job can write as much as it likes into its spool, and NovaFabric never deletes one. So
+either put `NOVAFABRIC_SPOOL_BASE` on a file system of its own, or set a user quota on that file
+system: the files belong to the job's user. Remove spools that were drained. The prolog says once
+when both are on one device; the file `.shares-disk-with-slurmd` in the base marks that it did. It
+does not see a shared pool behind two devices (Btrfs subvolumes, LVM thin volumes).
 
 ---
 
@@ -450,11 +548,17 @@ When `NOVAFABRIC_HPC_STORAGE=lustre`, the per-job spool directory is:
 ${LUSTRE_SPOOL_PATH}/${SLURM_CLUSTER_NAME}/${SLURMD_NODENAME}/${SLURM_JOB_ID}/
 ```
 
-The spool contains:
-- `novafabric-job.conf` — per-job config written by prolog
-- `hpc-hub.pid` — PID of the NATS leaf node process
-- `hpc-hub.log` — leaf node stdout/stderr
-- `epilog.log` — the outcome of one stream-info request for `novafabric-$SLURM_JOB_ID` at job end. The leaf node of this release keeps no JetStream and asks for TLS and a password, which the epilog does not give, so expect the request's error here. The job is not affected, and the forwarder does not depend on it
+That directory belongs to the job's user and holds the events (the files are described in the
+[collector reference](../../docs/collector-reference.md#novafabric-spool-forwarder)). The files of
+the prolog and epilog are next to it and belong to root:
+
+- `<job id>.conf` — per-job config written by the prolog; the job can read it
+- `<job id>.hub.pid` — PID of the NATS leaf node process
+- `<job id>.hub.log` — leaf node stdout/stderr
+- `<job id>.epilog.log` — the outcome of the spool drain, and of one stream-info request for `novafabric-$SLURM_JOB_ID` at job end. The leaf node of this release keeps no JetStream and asks for TLS and a password, which the epilog does not give, so expect the request's error here. The job is not affected, and the forwarder does not depend on it
+- `<job id>.kept.<time>.<pid>` — a directory the prolog found under this job's id that was not this user's: from an earlier prolog, or from an earlier job with the same id. It can hold unsent events (§2d)
+
+Nothing here is deleted by NovaFabric. Remove a spool when a drain of it has exited `0`.
 
 **Note:** The spool forwarder reads a spool directory and sends it to the hub stream. The
 spool holds an event until the hub has acknowledged it (§2e).

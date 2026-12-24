@@ -903,7 +903,8 @@ def build_evidence_cart_router(
     @router.post(
         "/api/evidence/cart/preview",
         operation_id="dashboardPreviewEvidenceCart",
-        response_model=CartPreviewResponse,
+        responses={200: {"model": CartPreviewResponse}},
+        response_model=None,
     )
     async def preview_cart(
         body: CartSelection = Body(...),

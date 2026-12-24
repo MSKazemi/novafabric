@@ -51,7 +51,7 @@ func TestRecoveryKeepsAFreshTempFileAndRemovesAStaleOne(t *testing.T) {
 	old := time.Now().Add(-2 * tmpGrace)
 	require.NoError(t, os.Chtimes(stale, old, old))
 
-	_, err := recoverSegments(dir)
+	_, err := recoverSegments(dir, 0)
 	require.NoError(t, err)
 
 	_, err = os.Stat(fresh)

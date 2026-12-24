@@ -64,7 +64,9 @@ Usage:
   novafabric-spool-forwarder --spool DIR [--nats URL] [--stream NAME] [--subject-prefix P]
                              [--nats-ca FILE] [--hub-domain D] [--create-stream]
                              [--interval D] [--max-events N]
-                             [--drain-until-empty [--max-passes N] [--drain-timeout D]]
+                             [--drain-until-empty [--max-passes N] [--drain-timeout D]
+                             [--max-drain-bytes N]]
+                             [--run-as UID:GID[,GID...]]
 
 Each pass reads up to --max-events committed events, publishes each one to
 <subject-prefix>.<run_id> and waits for --stream to acknowledge it. About once a second
@@ -80,7 +82,9 @@ DIR/refused-<digest>.unreadable with a warning, and the events behind it are sen
 
 The server must be a tls:// URL, verified against --nats-ca or else the system's CA
 certificates. Put a password in NOVA_NATS_URL: every user of the node can read a
-command line, so --nats refuses one.
+command line, so --nats refuses one. To drain a spool that belongs to another user, root
+starts the forwarder with --run-as: it then handles the files as that user, who cannot read
+the password. That user must be able to read the --nats-ca file.
 
 By default the stream is the hub's: the forwarder creates nothing, and accepts an
 acknowledgement only from --stream in the JetStream domain --hub-domain. For a single
@@ -104,9 +108,9 @@ Environment (a flag given on the command line wins):
                             to it here, since only a spool write routes an event there
 
 Exit codes:
-  3  --drain-until-empty only: events are left unsent, because a pass or time limit
-     stopped the drain, or the spool holds *.unreadable files (unreadable segments, events
-     refused for their size) or an event whose writer
+  3  --drain-until-empty only: events are left unsent, because a pass, time or
+     byte limit stopped the drain, or the spool holds *.unreadable files (unreadable segments,
+     events refused for their size) or an event whose writer
      was killed before committing it (*.jsonl.staged); they stay in the spool
   4  another forwarder is draining the spool; nothing was sent
   0  stopped cleanly on SIGINT/SIGTERM (also for -h)
@@ -148,10 +152,12 @@ type options struct {
 	drainUntilEmpty bool
 	maxPasses       int
 	drainTimeout    time.Duration
+	maxDrainBytes   int64
 
 	createStream bool
 	hubDomain    string
 	natsCA       string
+	runAs        string
 }
 
 // defineFlags registers every flag on fs and returns where their values land
@@ -176,6 +182,9 @@ func defineFlags(fs *flag.FlagSet) *options {
 	fs.IntVar(&o.maxPasses, "max-passes", 100, "Job-end mode only: most drain passes")
 	fs.DurationVar(&o.drainTimeout, "drain-timeout", 60*time.Second,
 		"Job-end mode only: wall-clock limit for the whole drain (Go duration, e.g. 45s); checked between passes")
+	fs.Int64Var(&o.maxDrainBytes, "max-drain-bytes", 0,
+		"Job-end mode only: stop before the event that would take what this drain sent over this many bytes; "+
+			"at least one event is sent. 0 means no limit")
 	createStream, _ := strconv.ParseBool(os.Getenv("NOVAFABRIC_SPOOL_CREATE_STREAM"))
 	fs.BoolVar(&o.createStream, "create-stream", createStream,
 		"Create --stream on the --nats server, or add <subject-prefix>.> to an existing one (its limits are kept; change them with `nats stream edit`). Only for a single server "+
@@ -190,6 +199,9 @@ func defineFlags(fs *flag.FlagSet) *options {
 	fs.StringVar(&o.natsCA, "nats-ca", os.Getenv("NOVAFABRIC_SPOOL_NATS_CA"),
 		"PEM file the server's certificate is verified against, instead of the system's CA "+
 			"certificates (env NOVAFABRIC_SPOOL_NATS_CA)")
+	fs.StringVar(&o.runAs, "run-as", "",
+		"Started by root: become this user, as UID:GID[,GID...], before the spool is touched. The user's other "+
+			"processes cannot read the NATS password from the forwarder (Linux only)")
 	return o
 }
 
@@ -274,6 +286,27 @@ func run(args []string, stderr io.Writer) int {
 		return exitUsage
 	}
 
+	if opts.runAs != "" {
+		id, err := parseRunAs(opts.runAs)
+		if err != nil {
+			slog.Error("invalid options", "error", err)
+			return exitUsage
+		}
+		if err := become(id); err != nil {
+			slog.Error("not started; the spool is unchanged", "error", err)
+			return exitFailure
+		}
+		// The failed connection would not say this: its error text is withheld.
+		if opts.natsCA != "" {
+			ca, err := os.Open(opts.natsCA)
+			if err != nil {
+				slog.Error("not started; the user of --run-as cannot read --nats-ca", "error", err)
+				return exitFailure
+			}
+			_ = ca.Close()
+		}
+	}
+
 	unlock, err := lockSpool(opts.spoolDir)
 	if errors.Is(err, errSpoolLocked) {
 		slog.Error("the spool is already being drained; nothing was sent and the spool is unchanged",
@@ -286,7 +319,7 @@ func run(args []string, stderr io.Writer) int {
 	}
 	defer unlock()
 
-	store, err := hpc.NewSpoolStore(opts.spoolDir, spoolSizeBound, nil)
+	store, err := hpc.NewSpoolStore(opts.spoolDir, spoolSizeBound, nil, spool.WithMaxFiles(opts.maxFiles()))
 	if err != nil {
 		slog.Error("open spool", "error", err)
 		return exitFailure
@@ -339,13 +372,14 @@ func run(args []string, stderr io.Writer) int {
 func runJobEndDrain(ctx context.Context, opts *options, store *hpc.SpoolStore, pub forwarder.Publisher) int {
 	dctx, cancel := context.WithTimeout(ctx, opts.drainTimeout)
 	defer cancel()
-	forwarded, drained, err := forwarder.New(store, pub, opts.prefix).
-		DrainUntilEmpty(dctx, opts.maxEvents, opts.maxPasses)
+	fwd := forwarder.New(store, pub, opts.prefix)
+	fwd.MaxDrainBytes = opts.maxDrainBytes
+	forwarded, drained, err := fwd.DrainUntilEmpty(dctx, opts.maxEvents, opts.maxPasses)
 	if err != nil {
 		slog.Error("job-end drain failed; the spool is kept", "error", err, "forwarded", forwarded)
 		return exitCodeForRunError(err)
 	}
-	setAside, err := spool.SetAsideSegments(opts.spoolDir)
+	setAside, err := spool.SetAsideSegments(opts.spoolDir, opts.maxFiles())
 	if err != nil {
 		slog.Error("job-end drain: cannot list the spool; it is kept", "error", err, "forwarded", forwarded)
 		return exitFailure
@@ -355,7 +389,7 @@ func runJobEndDrain(ctx context.Context, opts *options, store *hpc.SpoolStore, p
 			"forwarded", forwarded, "unreadable_segments", setAside)
 		return exitIncomplete
 	}
-	uncommitted, err := spool.UncommittedEvents(opts.spoolDir)
+	uncommitted, err := spool.UncommittedEvents(opts.spoolDir, opts.maxFiles())
 	if err != nil {
 		slog.Error("job-end drain: cannot list the spool; it is kept", "error", err, "forwarded", forwarded)
 		return exitFailure
@@ -368,7 +402,8 @@ func runJobEndDrain(ctx context.Context, opts *options, store *hpc.SpoolStore, p
 	}
 	if !drained {
 		slog.Warn("job-end drain stopped before the spool was empty; the spool is kept",
-			"forwarded", forwarded, "max_passes", opts.maxPasses, "drain_timeout", opts.drainTimeout)
+			"forwarded", forwarded, "max_passes", opts.maxPasses, "drain_timeout", opts.drainTimeout,
+			"max_drain_bytes", opts.maxDrainBytes)
 		return exitIncomplete
 	}
 	slog.Info("novafabric-spool-forwarder: spool drained", "forwarded", forwarded)
@@ -392,8 +427,9 @@ func checkOptions(o *options, fs *flag.FlagSet) error {
 		usage(fs)
 		return err
 	}
-	if o.drainUntilEmpty && (o.maxPasses <= 0 || o.drainTimeout <= 0) {
-		err := fmt.Errorf("%w: --max-passes and --drain-timeout must be positive", forwarder.ErrInvalidOptions)
+	if o.drainUntilEmpty && (o.maxPasses <= 0 || o.drainTimeout <= 0 || o.maxDrainBytes < 0) {
+		err := fmt.Errorf("%w: --max-passes and --drain-timeout must be positive, and --max-drain-bytes not negative",
+			forwarder.ErrInvalidOptions)
 		_, _ = fmt.Fprintf(fs.Output(), "error: %v\n\n", err)
 		usage(fs)
 		return err

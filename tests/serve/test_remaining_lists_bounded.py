@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import hmac
+import io
 import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
@@ -81,8 +83,9 @@ def test_a_report_over_its_row_limit_says_it_is_cut(
     assert whole.status_code == 200, whole.text
     assert set(whole.json()) == {"columns", "rows", "count"}
     assert whole.json()["count"] == LISTED
-    name = client.get(url, params={"format": "csv"}).headers["content-disposition"]
-    assert "partial" not in name
+    file = client.get(url, params={"format": "csv"})
+    assert "partial" not in file.headers["content-disposition"]
+    assert "x-nova-report-truncated" not in file.headers
     assert "more match" not in client.get(f"{url}/export").text
 
     _store(report, db, LISTED, 1)
@@ -91,8 +94,14 @@ def test_a_report_over_its_row_limit_says_it_is_cut(
     listed = [str(row) for row in cut["rows"]]
     assert f"{LISTED:05}" in listed[0] and "00001" in listed[-1]  # the oldest is left out
     assert "more match" in cut["notes"][0]
-    name = client.get(url, params={"format": "csv"}).headers["content-disposition"]
-    assert f"{report}-partial.csv" in name
+    file = client.get(url, params={"format": "csv"})
+    assert f"{report}-partial.csv" in file.headers["content-disposition"]
+    assert file.headers["x-nova-report-truncated"] == "true"
+    assert file.headers["x-nova-report-rows"] == str(LISTED)
+    # The file itself is plain CSV: a header line, then rows only.
+    table = list(csv.reader(io.StringIO(file.text)))
+    assert table[0] == cut["columns"] and len(table) == LISTED + 1
+    assert {len(row) for row in table} == {len(cut["columns"])}
     assert "more match" in client.get(f"{url}/export").text
 
 
