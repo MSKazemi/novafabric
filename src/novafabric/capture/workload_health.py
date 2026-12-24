@@ -35,6 +35,12 @@ each merged total at :data:`MAX_COUNT`, files the counts under the
 ``workload`` source -- labelled unverified in ``capture-health.json`` -- and
 only ever *adds* them: a hand-off can never lower the orchestrator's own counts.
 
+``nova api-proxy`` inside a capture uses the same files (:class:`ProxyAccounts`): it
+writes a count of one *before* it forwards a call and removes it once the call is
+recorded, so a call is missing from neither the stream nor the count, even when the
+proxy is killed in between. An empty hand-off file marks the proxy itself, which is how
+a hook knows that the answer to its request came from a proxy of its own capsule.
+
 Known limits: a process that ends with ``os._exit`` (or is killed) runs no
 ``atexit`` handler, so its drops are still lost; a process forked without
 ``exec`` inherits the parent's handler and counts, so the handler only writes
@@ -45,6 +51,7 @@ twice).
 from __future__ import annotations
 
 import atexit
+import itertools
 import json
 import logging
 import os
@@ -56,12 +63,15 @@ from novafabric._capsule_fs import (
     open_capsule_file_for_write,
     read_capsule_file,
 )
+from novafabric.capture._ulid import new_ulid
 from novafabric.capture.event_recorder import EventRecorder, get_process_recorder
 from novafabric.capture.streams import CAPSULE_STREAMS
 
 __all__ = [
     "WORKLOAD_HEALTH_PREFIX",
     "WORKLOAD_SOURCE",
+    "ProxyAccounts",
+    "answered_by_own_proxy",
     "flush_workload_drops",
     "merge_workload_drops",
     "register_workload_flush",
@@ -121,11 +131,7 @@ def flush_workload_drops(capsule_dir: Path, recorder: EventRecorder | None) -> P
         if not drops:
             return None
         name = _handoff_name(os.getpid())
-        payload = json.dumps({"pid": os.getpid(), "dropped_events": drops}) + "\n"
-        with open_capsule_file_for_write(
-            capsule_dir, name, mode="x", operation="the capture-health hand-off"
-        ) as handle:
-            handle.write(payload.encode("utf-8"))
+        _write_handoff(capsule_dir, name, drops)
         return capsule_dir / name
     except Exception as exc:  # noqa: BLE001 -- fail-open at workload exit
         _log.warning(
@@ -144,6 +150,75 @@ def _flush_at_exit(capsule_dir: Path, registered_pid: int) -> None:
 def register_workload_flush(capsule_dir: Path) -> None:
     """Flush this process's drop counts into *capsule_dir* at interpreter exit."""
     atexit.register(_flush_at_exit, Path(capsule_dir), os.getpid())
+
+
+def _write_handoff(capsule_dir: Path, name: str, drops: dict[str, int]) -> None:
+    payload = json.dumps({"pid": os.getpid(), "dropped_events": drops}) + "\n"
+    with open_capsule_file_for_write(
+        capsule_dir, name, mode="x", operation="the capture-health hand-off"
+    ) as handle:
+        handle.write(payload.encode("utf-8"))
+
+
+def _proxy_marker(token: str) -> str:
+    return f"{WORKLOAD_HEALTH_PREFIX}proxy-{token}{_SUFFIX}"
+
+
+class ProxyAccounts:
+    """The calls ``nova api-proxy`` answers for, in the capsule of the capture it runs in.
+
+    Every method is fail-open. When a file cannot be written, :meth:`hold` returns
+    ``None`` and the proxy does not vouch for the call, so the client's hook counts it.
+    """
+
+    def __init__(self, capsule_dir: Path) -> None:
+        self._capsule_dir = capsule_dir
+        self._numbers = itertools.count(1)
+        #: Sent with each answer the proxy vouches for (:func:`answered_by_own_proxy`).
+        self.token = new_ulid()
+        try:
+            _write_handoff(capsule_dir, _proxy_marker(self.token), {})
+        except Exception as exc:  # noqa: BLE001 -- hold() then finds no marker
+            _log.warning(
+                "capture_proxy_marker_not_written",
+                extra={"capsule": str(capsule_dir), "error_type": type(exc).__name__},
+            )
+
+    def hold(self, stream: str) -> Path | None:
+        """Count one record of *stream* as lost until :meth:`release`."""
+        # Without the marker the capture is finished, and its capsule takes no more files.
+        if not answered_by_own_proxy(self._capsule_dir, self.token):
+            return None
+        name = f"{WORKLOAD_HEALTH_PREFIX}proxy-{self.token}-{next(self._numbers)}{_SUFFIX}"
+        try:
+            _write_handoff(self._capsule_dir, name, {stream: 1})
+        except Exception as exc:  # noqa: BLE001 -- the call is forwarded either way
+            _log.warning(
+                "capture_proxy_call_not_held",
+                extra={"capsule": str(self._capsule_dir), "error_type": type(exc).__name__},
+            )
+            return None
+        return self._capsule_dir / name
+
+    @staticmethod
+    def release(held: Path | None) -> None:
+        """The record was written: forget the count :meth:`hold` returned."""
+        if held is not None:
+            try:
+                held.unlink(missing_ok=True)
+            except OSError:
+                _log.warning("capture_proxy_call_not_released")
+
+
+def answered_by_own_proxy(capsule_dir: Path, token: object) -> bool:
+    """Whether *token* is that of a proxy that accounts for its calls in *capsule_dir*.
+
+    The proof is the marker in the capsule directory itself, which no other server can
+    have made: an address (a loopback one, say) or a name would prove nothing.
+    """
+    if not (isinstance(token, str) and len(token) == 26 and token.isascii() and token.isalnum()):
+        return False  # any server may send this, and it becomes part of a file name
+    return os.path.isfile(capsule_dir / _proxy_marker(token))
 
 
 def _validated_counts(raw: bytes) -> dict[str, int]:

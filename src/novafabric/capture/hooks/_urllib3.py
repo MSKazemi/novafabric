@@ -82,7 +82,11 @@ from novafabric.capture.hooks._sdk_streams import (
     ResponseNotRead,
     _StreamState,
 )
-from novafabric.capture.hooks._unlisted_host import note_unlisted_model_call
+from novafabric.capture.hooks._unlisted_host import (
+    UnlistedCall,
+    answering,
+    note_unlisted_model_call,
+)
 from novafabric.capture.hooks._url_registry import (
     UrlRegistry,
     load_url_registry,
@@ -356,17 +360,18 @@ class Urllib3Hook:
     def _count_unlisted(
         self, pool_self: Any, method: str, url_path: str,
         args: tuple[Any, ...], kwargs: dict[str, Any],
-    ) -> None:
+    ) -> UnlistedCall | None:
         """Count a model call to a host the registry does not list, once: a retry or a
         redirect of it carries the attempts already made. Never raises."""
         with fail_open(_LIBRARY, MODEL_CALLS_STREAM):
             retries = args[2] if len(args) > 2 else kwargs.get("retries")
             if getattr(retries, "history", None):
-                return
-            note_unlisted_model_call(
+                return None
+            return note_unlisted_model_call(
                 _LIBRARY, method, _build_url(pool_self, url_path),
                 lambda: _named_arguments(args, kwargs).get("body"),
             )
+        return None
 
     def _wrapped_urlopen(
         self,
@@ -395,12 +400,17 @@ class Urllib3Hook:
         full_url, counted = self._target_url(pool_self, url_path)
         if full_url is None:
             if original is not None:
-                if not counted:
-                    self._count_unlisted(pool_self, method, url_path, args, kwargs)
-                if chain is not None and chain.asked_url is not None:
-                    return _send_listed_hop(chain.asked_url, pool_self, method,
-                                            url_path, args, kwargs, original)
-                return original(method, url_path, *args, **kwargs)
+                unlisted = (
+                    None if counted
+                    else self._count_unlisted(pool_self, method, url_path, args, kwargs)
+                )
+                with answering(unlisted) as sent:
+                    if chain is not None and chain.asked_url is not None:
+                        sent.answer = _send_listed_hop(chain.asked_url, pool_self, method,
+                                                       url_path, args, kwargs, original)
+                    else:
+                        sent.answer = original(method, url_path, *args, **kwargs)
+                    return sent.answer
             raise RuntimeError("original urlopen function required")
 
         if chain is not None and chain.asked_url is None:

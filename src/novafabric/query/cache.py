@@ -356,8 +356,9 @@ class ScanLimits:
     #: When each run started, by key, with a hash of the manifest stamp it was read at, so
     #: that a manifest is opened once. One dict per server.
     started: dict[str, tuple[int, float]] = field(default_factory=dict)
-    #: ``(done, total)`` while another scan is filling the index. An aggregate is then
-    #: refused before it reads anything, and a list is made of what is indexed.
+    #: ``(done, total)`` while another scan is filling the index. An aggregate that needs a
+    #: run not indexed yet is then refused before it reads rows, and a list is made of what
+    #: is indexed.
     filling: tuple[int, int] | None = None
     #: Set by a scan that left capsules unread because they are not indexed yet.
     unfinished: UnfinishedScan | None = None
@@ -470,12 +471,18 @@ class CapsuleScan:
             return
         every, chosen = self._names()
         limits = self._limits
-        if limits is not None and limits.filling is not None and not self._newest_first:
-            raise _not_ready(*limits.filling)
         # The base is resolved once and child keys are built by name: resolving each
         # child was measured at 16.8 ms per 2,000 capsules, against 0.1 ms for the join.
         base = str(self._base.resolve())
         cached = None if self._rebuild else _open(self._path, write=False)
+        if (
+            limits is not None
+            and limits.filling is not None
+            and not self._newest_first
+            and self._any_unindexed(base, chosen, cached, limits)
+        ):
+            _close(cached)
+            raise _not_ready(*limits.filling)
         refreshed: dict[str, tuple[str, str]] = {}
         dead: set[str] = set()  # damaged: a row from before the damage is pruned
         rows = new_capsules = new_bytes = batch_bytes = unread = 0
@@ -496,6 +503,8 @@ class CapsuleScan:
                         if known is not None:
                             self._skip(child, QueryIndexError(known))
                             dead.add(key)
+                            continue
+                        if not _is_capsule(key):
                             continue
                         if new_capsules >= limits.new_capsules or new_bytes >= limits.new_bytes:
                             if self._newest_first:
@@ -558,6 +567,24 @@ class CapsuleScan:
                 raise not_ready
             self.left_out.append(str(not_ready))
 
+    def _any_unindexed(
+        self, base: str, names: list[str], cached: sqlite3.Connection | None, limits: ScanLimits
+    ) -> bool:
+        """Does a run of *names* still have to be parsed? Reads no rows.
+
+        From the last name: the scan that fills the index gets to it at the end.
+        """
+        for name in reversed(names):
+            key = f"{base}/{name}"
+            signature, size = _signature(key)
+            if size > limits.capsule_bytes or _is_cached(cached, key, signature):
+                continue
+            if _known_damage(limits, key, self._base / name, signature) is None and _is_capsule(
+                key
+            ):
+                return True
+        return False
+
     def _write(
         self,
         refreshed: dict[str, tuple[str, str]],
@@ -592,6 +619,25 @@ def _not_ready(done: int, total: int) -> QueryNotReadyError:
         done=done,
         total=total,
     )
+
+
+def _is_capsule(key: str) -> bool:
+    """Whether the directory *key* has a manifest; one that cannot be looked into may."""
+    try:
+        return manifest_stamp(key) is not None
+    except OSError:
+        return True
+
+
+def _is_cached(conn: sqlite3.Connection | None, key: str, signature: str) -> bool:
+    if conn is None:
+        return False
+    try:
+        return conn.execute(
+            "SELECT 1 FROM capsules WHERE capsule_key = ? AND signature = ?", (key, signature)
+        ).fetchone() is not None
+    except sqlite3.Error:
+        return False
 
 
 def _cached_rows(

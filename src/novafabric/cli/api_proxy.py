@@ -32,8 +32,14 @@ from typing import Annotated
 import typer
 from rich.console import Console
 
+from novafabric.capture.workload_health import ProxyAccounts
 from novafabric.cli._path_arg import require_local_path
-from novafabric.cli._proxy_capsule import parse_span_id, proxy_writer, resolve_proxy_capsule
+from novafabric.cli._proxy_capsule import (
+    is_active_capsule,
+    parse_span_id,
+    proxy_writer,
+    resolve_proxy_capsule,
+)
 from novafabric.proxy._url import redacted_url, upstream_url_error
 from novafabric.proxy.api_proxy import ApiProxy
 from novafabric.serve.allowed_hosts import AllowedHostError, resolve_allowed_hosts
@@ -192,6 +198,8 @@ def api_proxy_cmd(
         parent_span_id=resolved_span,
         upstream_timeout_s=upstream_timeout,
         allowed_hosts=allowed,
+        # Only a capture's own finalisation reads what the proxy accounts for.
+        accounts=ProxyAccounts(cap_dir) if is_active_capsule(cap_dir) else None,
     )
     try:
         code = proxy.run()

@@ -90,6 +90,22 @@ def test_a_cut_alert_digest_says_so(home: Path, monkeypatch: pytest.MonkeyPatch)
     assert recent["count"] == 2 and "truncated" not in recent
 
 
+def test_a_last_alert_without_a_date_does_not_hide_the_cut(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _events(home, range(1, 5))
+    undated = {"type": "ops.quota.breached", "event_id": "undated", "occurred_at": "soon"}
+    with (home / "events.jsonl").open("a", encoding="utf-8") as log:
+        log.write(json.dumps(undated).replace('"soon"', '""') + "\n")
+    _events(home, range(5, 6))
+    limited = reports.report_alert_digest
+    monkeypatch.setattr(
+        reports, "report_alert_digest", lambda *a, **k: limited(*a, limit=1, **k)
+    )
+    cut = _report(_client(home), "alert-digest", **{"from": "2026-12-01"}).json()
+    assert (cut["count"], cut.get("truncated")) == (1, True)
+
+
 def test_an_alert_log_is_read_back_to_the_byte_limit(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -131,12 +147,14 @@ def test_a_cut_dashboard_audit_says_so_and_the_audit_view_pages_on(
     assert [entry["action"] for entry in found] == ["rare"] and pages > 1
 
 
-def test_an_audit_line_longer_than_the_window_does_not_stop_the_paging(
+def test_an_audit_entry_over_the_read_limit_has_a_placeholder(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     log = home / "home" / "dashboard-audit.jsonl"
     log.parent.mkdir(exist_ok=True)
-    log.write_text(json.dumps({"action": "old"}) + "\n" + "x" * 1_000 + "\n", encoding="utf-8")
+    old, huge, new = ({"action": "old"}, {"action": "huge", "x": "x" * 1_000}, {"action": "new"})
+    lines = [json.dumps(entry) + "\n" for entry in (old, huge, new)]
+    log.write_text("".join(lines), encoding="utf-8")
     monkeypatch.setattr(audit, "MAX_AUDIT_SCAN_BYTES", 300)
     client, cursor, found = _client(home), None, []
     for _ in range(10):
@@ -146,7 +164,24 @@ def test_an_audit_line_longer_than_the_window_does_not_stop_the_paging(
         cursor = page["next_cursor"]
         if cursor is None:
             break
-    assert cursor is None and [entry["action"] for entry in found] == ["old"]
+    assert cursor is None and [e["action"] for e in found[::2]] == ["new", "old"], found
+    placeholder = found[1]
+    assert (placeholder["offset"], placeholder["size"]) == (len(lines[0]), len(lines[1]) - 1)
+    assert placeholder["too_large"] is True and "too large to show" in placeholder["action"]
+    # Its action is not known, so a filter does not hide it.
+    end = len(lines[0]) + len(lines[1])
+    page = client.get("/api/audit", params={"cursor": end, "action": "old"}, headers=AUTH).json()
+    assert page["entries"] == [placeholder]
+
+
+def test_a_long_text_of_a_request_is_cut_in_the_audit_record(home: Path) -> None:
+    whole, long = "w" * audit.MAX_FIELD_CHARS, "x" * (audit.MAX_FIELD_CHARS + 1)
+    fields: dict[str, Any] = {"cli_equivalent": long, "actor_token_fp": "fp", "error": long}
+    audit.append(action="a", args={"q": whole, "deep": [{"q": long}]}, **fields)
+    (entry,) = _client(home).get("/api/audit", headers=AUTH).json()["entries"]
+    assert entry["args"]["q"] == whole
+    for text in (entry["args"]["deep"][0]["q"], entry["cli_equivalent"], entry["error"]):
+        assert len(text) < 10_100 and text.endswith("[cut: the first 10,000 of 10,001 characters]")
 
 
 def test_saved_views_are_listed_up_to_the_limit(
@@ -210,14 +245,37 @@ def test_hold_ledgers_over_the_limit_are_refused_and_no_hold_is_lost(
 
     for reason in ("one", "two"):
         place_hold("reg", reason, None, actor="test")
-    ledger = next((home / "home").rglob("holds.jsonl"))
+    size = sum(len(json.dumps(hold.as_dict())) for hold in active_holds("reg"))
     client = _client(home)
-    monkeypatch.setattr(holds, "MAX_LEDGER_BYTES", ledger.stat().st_size)
+    monkeypatch.setattr(holds, "MAX_LEDGER_BYTES", size)
     assert client.get("/api/holds", headers=AUTH).json()["total_active"] == 2
-    monkeypatch.setattr(holds, "MAX_LEDGER_BYTES", ledger.stat().st_size - 1)
+    monkeypatch.setattr(holds, "MAX_LEDGER_BYTES", size - 1)
     over = client.get("/api/holds", headers=AUTH)
     assert over.status_code == 413 and "stays in force" in over.json()["detail"]
     assert len(active_holds("reg")) == 2
+
+
+def test_a_long_reason_is_refused_and_an_old_one_is_listed_cut(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.retention.holds import MAX_REASON_CHARS, active_holds, place_hold
+
+    client = _client(home)
+    longest = "r" * MAX_REASON_CHARS
+    for reason, status in ((longest, 200), (longest + "r", 400)):
+        body = {"registry": "reg", "reason": reason}
+        placed = client.post("/api/holds", json=body, headers=AUTH)
+        assert placed.status_code == status, placed.text[:300]
+    assert "at most 4,000 characters" in placed.json()["detail"]
+    for _ in range(2):  # placed before there was a limit
+        place_hold("reg", "s" * 50_000, None, actor="test")
+    monkeypatch.setattr(holds, "MAX_LEDGER_BYTES", 20_000)
+    listed = client.get("/api/holds", headers=AUTH)
+    assert listed.status_code == 200, listed.text
+    reasons = [hold["reason"] for hold in listed.json()["registries"][0]["holds"]]
+    assert reasons[0] == longest and len(reasons) == 3
+    assert reasons[1].endswith("[cut: the first 4,000 of 50,000 characters]")
+    assert {len(hold.reason) for hold in active_holds("reg")} == {4_000, 50_000}
 
 
 def test_the_background_graph_ingest_takes_a_batch_at_a_time_off_the_event_loop(

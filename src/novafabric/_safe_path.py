@@ -34,6 +34,8 @@ file beside it, ``fsync`` it and rename it into place:
   keys and other secrets. With ``exclusive=True`` it refuses an existing target
   (:class:`FileExistsError`) instead of replacing it, so two concurrent creators
   cannot overwrite each other's key;
+* :func:`replacing_file` is for content a library streams: it yields the open
+  temporary file, whose name is random, and keeps the mode of the file it replaces;
 * :func:`ensure_private_file` creates (or narrows) a ``0o600`` file that another
   library then opens itself — a SQLite database of key material, an append-only
   log — so it is never created at the umask mode.
@@ -59,9 +61,12 @@ from __future__ import annotations
 
 import os
 import stat
+import tempfile
 import unicodedata
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path, PurePath
-from typing import Final
+from typing import BinaryIO, Final
 
 __all__ = [
     "MAX_SEGMENT_BYTES",
@@ -74,6 +79,7 @@ __all__ = [
     "fsync_file",
     "fsync_tree",
     "is_safe_path_segment",
+    "replacing_file",
     "require_path_segment",
     "resolve_inside",
     "safe_child",
@@ -325,6 +331,34 @@ def atomic_write_bytes(path: Path, data: bytes, *, mode: int | None = 0o644) -> 
         raise
     fsync_dir(path.parent)
     return path
+
+
+@contextmanager
+def replacing_file(path: Path) -> Iterator[BinaryIO]:
+    """A new file to write, which replaces *path* when the block ends without an error.
+
+    For content too large to hold in memory, or written by a library. The temporary file
+    is beside *path*, with a random name, created ``O_EXCL | O_NOFOLLOW`` and mode ``0600``;
+    a link already at *path* is replaced, never followed. The result has the mode of the
+    file it replaces, else ``0600``. On an error *path* is unchanged.
+    """
+    path = Path(path)
+    fd, name = tempfile.mkstemp(prefix=".nova-", suffix=".tmp", dir=path.parent)
+    tmp = Path(name)
+    try:
+        with os.fdopen(fd, "w+b") as out:
+            yield out
+            out.flush()
+            with suppress(FileNotFoundError):
+                old = path.lstat()
+                if stat.S_ISREG(old.st_mode):
+                    os.chmod(tmp, stat.S_IMODE(old.st_mode))
+            os.fsync(out.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    fsync_dir(path.parent)
 
 
 def write_private_file(path: Path, data: bytes, *, exclusive: bool = False) -> Path:

@@ -8,6 +8,7 @@ that made it is still running (:mod:`novafabric._staging`).
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import logging
 import os
@@ -19,11 +20,44 @@ from novafabric import _staging
 from novafabric._hashutil import sha256_file_prefixed
 from novafabric._safe_path import fsync_dir
 from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
+from novafabric.capture import _run_lock
 from novafabric.capture._ulid import new_ulid
 
 log = logging.getLogger(__name__)
 
-_CLAIMS = 3
+_CLAIMS = 20
+
+
+class ExportStagingError(OSError):
+    """The export staging folder cannot be used safely; nothing was staged."""
+
+
+def _make_private(area: Path) -> None:
+    """Close the staging folder *area* to other users.
+
+    Raises:
+        ExportStagingError: it is a link, or it is open to others and not ours.
+    """
+    if area.is_symlink():
+        raise ExportStagingError(errno.ELOOP, "the export staging folder is a link", str(area))
+    if not hasattr(os, "geteuid"):
+        return  # no POSIX owner or mode to check
+    fd = os.open(area, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        found = os.fstat(fd)
+        if not found.st_mode & 0o077:
+            return
+        if found.st_uid != os.geteuid():
+            raise ExportStagingError(
+                errno.EPERM, "the export staging folder belongs to another user and is not "
+                "private", str(area),
+            )
+        with contextlib.suppress(OSError):
+            os.fchmod(fd, 0o700)
+        if os.fstat(fd).st_mode & 0o077:  # a file system that keeps no modes
+            log.warning("the export staging folder %s cannot be made private", area)
+    finally:
+        os.close(fd)
 
 
 @contextmanager
@@ -34,22 +68,35 @@ def export_workspace(folder: Path) -> Iterator[Path]:
 
     Raises:
         SealedCapsuleError: *folder* is inside a sealed capsule.
-        OSError: the directory cannot be made, or its parent is a link.
+        ExportStagingError: the staging folder is a link, is another user's and not
+            private, or cannot be locked.
+        OSError: the directory cannot be made.
     """
     from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
 
     check_export_directory(folder)
     sweep_exports(folder)
     area = folder / _staging.EXPORT_STAGING
-    if area.is_symlink():
-        raise OSError(errno.ELOOP, "the export staging folder is a link", str(area))
     folder.mkdir(parents=True, exist_ok=True)
     name = new_ulid()
     for _ in range(_CLAIMS):
-        area.mkdir(mode=0o700, exist_ok=True)
+        if not area.is_symlink():
+            area.mkdir(mode=0o700, exist_ok=True)
+        try:
+            _make_private(area)
+        except FileNotFoundError:
+            continue  # another export removed it, empty, as it ended
         work, lock = _staging.claim(folder, name, area=_staging.EXPORT_STAGING)
         if lock is not None:
             break  # else another export, as it ended, may have removed the empty area
+    else:
+        # Without a lock a later export could remove this one's files as it works.
+        if _run_lock.supported():
+            with contextlib.suppress(OSError):
+                area.rmdir()  # refuses a non-empty directory
+            raise ExportStagingError(
+                errno.ENOLCK, "the export staging folder cannot be locked", str(area)
+            )
     try:
         work.mkdir(mode=0o700, parents=True)
         yield work
@@ -65,6 +112,14 @@ def export_workspace(folder: Path) -> Iterator[Path]:
 
 def sweep_exports(folder: Path) -> None:
     """Remove what killed exports left in the evidence *folder*. Never raises."""
+    area = folder / _staging.EXPORT_STAGING
+    if not os.path.lexists(area):
+        return
+    try:
+        _make_private(area)
+    except OSError as exc:
+        log.warning("the export staging folder is not swept: %s", exc)
+        return
     _staging.sweep(folder, area=_staging.EXPORT_STAGING, rescue=_finish_audited)
 
 

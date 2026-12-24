@@ -276,7 +276,10 @@ restart it; the manifest then says `otlp.content: full`, and each record also li
 digests under `otlp.content_digests`. A request cannot change this. In Python, the level is read
 when `ingest_otlp_json` is called, or pass `content="full"` or `content="digest"` (and
 optionally `digest_key=` with 32 bytes). Span, tool and agent names are kept in both modes, cut
-to 256 characters; one over 4,096 characters is replaced by `[withheld: N characters]`. Capsules
+to 256 characters; one over 4,096 characters is replaced by `[withheld: N characters]`. So is
+each further name once a request's names of over 256 characters, with the names of the producers it
+lists, reach 131,072 characters; a repeated name counts once. `metadata.otlp.names_withheld` and
+`names_withheld` in the response say how many. Capsules
 ingested before this default are not changed.
 
 `nova diff` compares withheld content by digest only when both sides use the same `key_id`;
@@ -676,7 +679,10 @@ metadata is kept: times, severity (mapped to `log_level` exactly as above), ids,
 (`body.content_digest`: HMAC-SHA-256 under this installation's content-digest key, so
 digests are comparable only within one installation, under one `key_id`). Set
 `NOVAFABRIC_OTLP_LOGS_STORE_BODY=1` to also keep body text and attribute values, redacted
-with the capture secret rules and truncated. Bounds: 16 MiB per request, 10 000 records per
+with the capture secret rules and truncated. Attribute keys, severity text, service and event names
+are always redacted; one over 4,096 characters, and each further one once a request's names reach
+131,072 characters, is kept as `[withheld: N characters]` and counted in the answer's
+`names_withheld` (experimental). Bounds: 16 MiB per request, 10 000 records per
 request, 64 MiB per stream file; records over the file cap come back as OTLP
 `partialSuccess.rejectedLogRecords`.
 
@@ -2022,6 +2028,12 @@ forwarded but not recorded, because they are not model calls. Outside `nova capt
 each record is secret-scanned and redacted before it is appended, as for
 `nova mcp-proxy` above. Credentials in `--upstream-url` (`user:password@`) are sent
 upstream as Basic auth and are not printed or recorded.
+
+Inside `nova capture` the proxy records into the active capsule. Its answers then carry one extra
+header, `x-novafabric-proxy-account`, which tells the capture hooks of a Python client that the proxy
+has taken the call over, so that it is not counted as a missing model call too. A call that the proxy
+cannot record, or that is under way when the proxy is killed, is counted as missing. So is one whose
+client gave up before the answer, even when the proxy recorded it.
 
 ```bash
 # Terminal 1: start the proxy

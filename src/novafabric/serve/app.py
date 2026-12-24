@@ -4836,6 +4836,8 @@ def create_app(
                 ),
                 "sealed": all(entry.get("sealed", False) for entry in capsules),
             }
+            if names_withheld := sum(r.names_withheld for r in stored):
+                response["names_withheld"] = names_withheld
             if again and attempt is not None:
                 response["received_again"] = attempt.received_before
             if finalization_errors:

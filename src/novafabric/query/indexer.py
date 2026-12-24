@@ -231,6 +231,9 @@ _UNUSUAL_YAML = re.compile(
     rb"^(?![\w.-]+:(?: |$)|[ #]|- |-$|$)|[\r\t]|\xc2\x85|\xe2\x80[\xa8\xa9]", re.MULTILINE
 )
 
+#: The first key is indented. A ``created_at:`` in the first column is then part of a value.
+_INDENTED_YAML = re.compile(rb"(?: *(?:#.*)?\n)* +[^ #\n]")
+
 
 class ManifestStamp(NamedTuple):
     """The manifest that applies to a capsule, and what changes when it does."""
@@ -274,7 +277,7 @@ def created_at_of(capsule_dir: Path, stamp: ManifestStamp) -> float | None:
             )
             lines = re.findall(rb"^created_at:.*$", raw, re.MULTILINE)
             line = _CREATED_LINE.fullmatch(lines[0]) if len(lines) == 1 else None
-            if line is None or _UNUSUAL_YAML.search(raw):
+            if line is None or _UNUSUAL_YAML.search(raw) or _INDENTED_YAML.match(raw):
                 return None
             value = line[2].decode("ascii")
         return _to_epoch(value, source=capsule_dir)
