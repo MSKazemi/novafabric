@@ -439,7 +439,7 @@ def governing_proposal(
                 trust=trust,
             )
             verified = True
-            signed = _signed_object(payload)
+            signed = signed_object(payload)
             signed_at = None if signed is None else _parse_utc(signed.get("timestamp"))
             damaged = signed_at is None
         except DamagedBundleError as exc:
