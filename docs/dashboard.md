@@ -1584,6 +1584,15 @@ server may have stopped, restarted or changed. While stale, every gated control 
 gated view mounts. A control in that state says it could not re-check the server. The server decides
 each request. A refusal still reads as a refusal.
 
+**Reads you did not ask for** *(experimental)*. The sidebar's Holds and Incidents counts, the asset
+suggestions in Policy and Holds, the asset names in Lineage and the command palette's asset and
+incident results check the capability list first. A server that leaves the capability out is not
+called: the count or the suggestions are absent, and the palette does not say the search failed.
+
+**A request the server has no route for** *(experimental)*. When the server answers a bare *Not Found*
+or *Method Not Allowed*, the dashboard says that the server has no route for the request and that the
+two releases may differ. An answer that names what is missing (a run, an asset) is shown as it is.
+
 The command palette (**Ctrl/Cmd+K**) shows a view's CLI equivalent beside it when the table above
 lists one, and typing that command (for example `nova list`) finds the view. The sidebar does not
 mark unavailable tabs yet.
@@ -2093,7 +2102,7 @@ is checked, and what is still missing.
 | Keys | Where | Does |
 |---|---|---|
 | `Tab` / `Shift+Tab` | everywhere | Move between controls. The first `Tab` on a page reaches **Skip to main content**. |
-| `Ctrl+K` / `⌘K` | everywhere, also inside fields | Open or close the command palette |
+| `Ctrl+K` / `⌘K` | everywhere, also inside fields; not while another dialog is open (the `?` overlay does not count) | Open or close the command palette |
 | `↑` / `↓`, `Enter`, `Esc` | command palette | Move the highlighted entry, run it, close the palette |
 | `?` | outside fields | Open or close the keyboard-shortcut reference |
 | `g` then a key | outside fields | Go to a view (`g h` Home, `g r` Runs, `g c` Compliance, …; the full list is in the `?` overlay) |
@@ -2622,7 +2631,7 @@ field still holds it, so it never passes for an answer about the value typed aft
 | Registry → **Trend** | *unknown, retry* in the cell; a blank cell means the asset has no evaluations | After a good read, *not current, retry* beside the earlier trend |
 | Reports → charts | *Could not load the report charts (…)* with **Retry**; a server without the chart list (404) shows none | — |
 | Runs → **Load more** | *Loading runs failed (…)* above the list; cleared by the next successful page | — |
-| Admin → tokens | A failed reload shows *Refresh failed (…)* with a retry button; an open one-time-token dialog stays open | — |
+| Admin → tokens | A failed reload shows *Refresh failed (…)* with a retry button; an open one-time-token dialog stays open. While the new token is on screen, `Esc`, a click outside and `Ctrl+K` do nothing: only **Done** closes the window | — |
 | Holds | A failed refresh keeps the list and says it is from the last successful load | — |
 | Lineage | A failed reload keeps the graph and says how many edges it shows from the last successful load | — |
 | Risk | A failed vocabulary read says *Could not load the vocabularies (…)*, not that there are none | Each check's card names the run it ran for and shows only while that run is entered |

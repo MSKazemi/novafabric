@@ -24,6 +24,7 @@ import type {
 import type { FilterRunsResponse } from './apiTypes.gen';
 import type { SigstoreTrust } from '../components/dashboard/tabs/seal/sigstoreTrust';
 import { isCookieSession, queryString, withBearer } from './bearer';
+import { bodyMessage } from './bodyMessage';
 import { DIFF_PAGE_ITEMS } from './diffPage';
 import { forgetInputs, forgetWork } from './signOutMemory';
 
@@ -535,23 +536,6 @@ export function followOtherTabs(): () => void {
   return () => window.removeEventListener('storage', onStorage);
 }
 
-/**
- * The message of a failed response's JSON body: `detail` (FastAPI), else `note` / `error`
- * (routes that answer a refusal as `{ok:false, error, note}`, e.g. the PII erase legal-hold
- * 409 — the user saw only "409 Conflict", review frontend-dashboard-13).
- */
-function bodyMessage(body: unknown, fallback: string): string {
-  if (!body || typeof body !== 'object') return fallback;
-  const b = body as Record<string, unknown>;
-  for (const key of ['detail', 'note', 'error']) {
-    const v = b[key];
-    if (typeof v === 'string' && v.trim()) return v;
-    // FastAPI validation errors carry a structured `detail`; keep it legible, not "[object Object]".
-    if (key === 'detail' && v !== null && v !== undefined && typeof v === 'object') return JSON.stringify(v);
-  }
-  return fallback;
-}
-
 /** The route asked whether a credential is still good: authenticated, and cheap. */
 const SESSION_PROBE_PATH = '/api/version';
 /** Probes in flight, one per connection: failures that arrive together share it. */
@@ -755,7 +739,7 @@ async function postCart<T extends { ok: true }>(
     ok: false,
     status: res.status,
     error: typeof payload.error === 'string' ? payload.error : null,
-    message: typeof detail === 'string' ? detail : `${res.status} ${res.statusText}`,
+    message: typeof detail === 'string' ? bodyMessage(payload, detail) : `${res.status} ${res.statusText}`,
     remedy: typeof payload.remedy === 'string' ? payload.remedy : null,
     unresolved: Array.isArray(payload.unresolved)
       ? (payload.unresolved as CartExportFailure['unresolved'])
@@ -773,8 +757,7 @@ async function deleteRequest<T>(path: string, query: Record<string, string> = {}
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
     try {
-      const b = await res.json();
-      if (b && typeof b === 'object' && 'detail' in b) message = String(b.detail);
+      message = bodyMessage(await res.json(), message);
     } catch { /* ignore */ }
     throw new ServeApiError(res.status, message);
   }
@@ -2079,8 +2062,7 @@ export const api = {
     if (!res.ok) {
       let message = `${res.status} ${res.statusText}`;
       try {
-        const b = await res.json();
-        if (b && typeof b === 'object' && 'detail' in b) message = String(b.detail);
+        message = bodyMessage(await res.json(), message);
       } catch { /* ignore */ }
       throw new ServeApiError(res.status, message);
     }
@@ -3140,8 +3122,7 @@ export const api = {
       if (!res.ok) {
         let detail = `report export failed: ${res.status}`;
         try {
-          const body = (await res.json()) as { detail?: string };
-          if (body.detail) detail = body.detail;
+          detail = bodyMessage(await res.json(), detail);
         } catch { /* non-JSON error body */ }
         throw new ServeApiError(res.status, detail);
       }

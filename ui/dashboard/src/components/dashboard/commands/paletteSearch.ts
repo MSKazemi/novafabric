@@ -4,9 +4,11 @@
  * One instance serves one opening of the palette. Runs are searched per query;
  * assets and incidents are filtered here, so they are read once and reused. A failed
  * read is not kept: the next query tries again. A search with a failed read rejects
- * with what the other reads found, so it never reads as "no matches".
+ * with what the other reads found, so it never reads as "no matches". A source this
+ * server does not serve is not a failed read: it is left out.
  */
 import { api } from '../../../lib/api';
+import { mayRead } from '../../../lib/featureGate';
 import type { Command } from '../../ui/CommandPalette';
 
 /** A search in which at least one read failed; `partial` holds what the rest found. */
@@ -33,12 +35,15 @@ export function createPaletteSearch(
   openRun: (runId: string) => void,
   openEntity: (tab: 'registry' | 'incidents', id: string) => void,
 ): (query: string) => Promise<Command[]> {
-  const listAssets = once(() => api.listAssets({ limit: 100 }).then(r => r.assets));
-  const listIncidents = once(() => api.incidentList().then(r => {
+  const listAssets = once(async () => (
+    (await mayRead('registry')) ? (await api.listAssets({ limit: 100 })).assets : []));
+  const listIncidents = once(async () => {
+    if (!(await mayRead('incidents'))) return [];
+    const r = await api.incidentList();
     // A failed store read answers 200 `{ ok: false, incidents: [] }`.
     if (r.ok === false) throw new Error(r.error || 'incidents could not be read');
     return r.incidents;
-  }));
+  });
   return async (q) => {
     const ql = q.toLowerCase();
     let failed = false;

@@ -7,7 +7,7 @@ import { useRunIdSuggestions, useSuggestions } from '../../../lib/useSuggestions
 import CopyButton from '../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../../ui/ActionGateNote';
-import { FEATURE_CAPABILITY } from '../../../lib/featureGate';
+import { FEATURE_CAPABILITY, mayRead } from '../../../lib/featureGate';
 
 // DB-CAP-1 — Capture-level policy panel (v0.18.0, cap-004)
 function CaptureLevelPanel() {
@@ -164,8 +164,10 @@ export default function PolicyTab() {
   const [unsafeSkips, setUnsafeSkips] = useState('');
 
   // Suggestion pools loaded from the server
-  const assetRefs = useSuggestions(async () =>
-    (await api.listAssets({ limit: 500 })).assets.map(a => `${a.name}@${a.version}`));
+  const assetRefs = useSuggestions(async () => {
+    if (!(await mayRead('registry'))) return [];
+    return (await api.listAssets({ limit: 500 })).assets.map(a => `${a.name}@${a.version}`);
+  });
   const runs = useRunIdSuggestions(500);
 
   // Rego source linting
