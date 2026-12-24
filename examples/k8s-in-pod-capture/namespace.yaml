@@ -1,0 +1,28 @@
+# The namespace enforces the "restricted" Pod Security Standard, so the API server refuses a
+# pod that runs as root, is privileged or keeps a capability.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: nova-in-pod
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+---
+# No Role is bound to it: no pod here talks to the Kubernetes API.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: workload
+  namespace: nova-in-pod
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: work
+  namespace: nova-in-pod
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 256Mi

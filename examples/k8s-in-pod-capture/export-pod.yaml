@@ -1,0 +1,36 @@
+# Reads the volume after both Jobs ended. It is mounted read-only.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: export
+  namespace: nova-in-pod
+spec:
+  serviceAccountName: workload
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  restartPolicy: Never
+  activeDeadlineSeconds: 900
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: export
+      image: novafabric-in-pod:local
+      imagePullPolicy: Never
+      command: [sleep, "900"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+      resources:
+        requests: {cpu: 50m, memory: 64Mi}
+        limits: {cpu: 500m, memory: 256Mi}
+      volumeMounts:
+        - {name: work, mountPath: /work, readOnly: true}
+  volumes:
+    - name: work
+      persistentVolumeClaim: {claimName: work, readOnly: true}

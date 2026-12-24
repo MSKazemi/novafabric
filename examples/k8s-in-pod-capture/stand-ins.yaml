@@ -1,0 +1,74 @@
+# The model and the MCP server that the Jobs call. They pretend: see stand_ins.py.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: stand-ins
+  namespace: nova-in-pod
+  labels:
+    app: stand-ins
+spec:
+  serviceAccountName: workload
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  restartPolicy: Never
+  activeDeadlineSeconds: 1800
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: model
+      image: novafabric-in-pod:local
+      imagePullPolicy: Never
+      command: [python, /opt/example/stand_ins.py, model]
+      env:
+        - {name: MODEL_PORT, value: "8000"}
+        - {name: MODEL_KEY_FILE, value: /run/model/key}
+      readinessProbe:
+        tcpSocket: {port: 8000}
+        periodSeconds: 2
+      securityContext: &container
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+      resources: &small
+        requests: {cpu: 50m, memory: 64Mi}
+        limits: {cpu: "1", memory: 512Mi}
+      volumeMounts:
+        - {name: model-key, mountPath: /run/model, readOnly: true}
+    - name: tools
+      image: novafabric-in-pod:local
+      imagePullPolicy: Never
+      command: [python, /opt/example/stand_ins.py, tools]
+      env:
+        - {name: TOOLS_PORT, value: "8001"}
+      readinessProbe:
+        tcpSocket: {port: 8001}
+        periodSeconds: 2
+      securityContext: *container
+      resources: *small
+  volumes:
+    - name: model-key
+      secret: {secretName: model-key, defaultMode: 0440}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: model
+  namespace: nova-in-pod
+spec:
+  selector: {app: stand-ins}
+  ports: [{port: 8000}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tools
+  namespace: nova-in-pod
+spec:
+  selector: {app: stand-ins}
+  ports: [{port: 8001}]

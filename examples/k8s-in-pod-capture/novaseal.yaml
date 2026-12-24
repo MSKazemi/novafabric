@@ -1,0 +1,6 @@
+# Signing key and certificate come from the Secret nova-seal; only the log is on the volume.
+# No tsa_url: sealing makes no network call.
+profile: local
+key_path: /run/nova-seal/signing.key.pem
+cert_path: /run/nova-seal/signing.crt.pem
+merkle_db: /work/novaseal-merkle.db
