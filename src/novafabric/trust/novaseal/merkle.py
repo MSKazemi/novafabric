@@ -172,7 +172,7 @@ def _is_leaf_hash(value: object) -> bool:
 
 
 def _all_readable(leaf_hashes: list[str]) -> bool:
-    """:func:`_is_leaf_hash` of every one, in about half the time: a log can hold millions."""
+    """:func:`_is_leaf_hash` of every one, without a Python call for each (a log can be long)."""
     try:
         return all(map(_LEAF_HASH.fullmatch, leaf_hashes))
     except TypeError:  # not text
