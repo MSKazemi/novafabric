@@ -4,6 +4,7 @@ HTTP capture writes one record, and one network event, for the URL the program a
 for. A redirect to another scheme, host or port reaches a server
 the capsule would otherwise not name, so each such hop gets a network event of its own.
 A hop on the asked origin adds none, and a retry is part of the hop it repeats.
+A hop's URL is recorded without its query and fragment (:func:`url_without_query`).
 """
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 from novafabric.capture.event_recorder import _is_ai_api, get_current_recorder
+from novafabric.capture.events import url_without_query
 from novafabric.capture.hooks._fail_open import fail_open
 
 _NETWORK_EVENTS_STREAM = "network_events.jsonl"
@@ -69,7 +71,7 @@ def record_hop_events(library: str, trail: HopTrail) -> None:
             parts = urlsplit(hop.url)
             recorder.record_network_event(
                 method=hop.method,
-                url=hop.url,
+                url=url_without_query(hop.url),
                 host=parts.hostname or "",
                 port=parts.port,
                 status_code=hop.status_code or None,

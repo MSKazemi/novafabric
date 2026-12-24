@@ -47,6 +47,7 @@ from urllib.parse import urlparse
 
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.event_recorder import _is_ai_api, get_current_recorder, get_current_writer
+from novafabric.capture.events import url_without_query
 from novafabric.capture.hooks._bedrock import (
     BEDROCK_CONVERSE_STREAM_SURFACE,
     BEDROCK_REQUEST_EXT,
@@ -178,6 +179,14 @@ def _own_reentry(
         return None
     retries = args[2] if len(args) > 2 else kwargs.get("retries")
     return recording if getattr(retries, "history", None) else None
+
+
+def _is_redirect_hop(args: tuple[Any, ...], kwargs: dict[str, Any]) -> bool:
+    """Whether the ``urlopen`` being sent follows a redirect: the ``Retry`` passed
+    along (by ``PoolManager``, or by the pool itself) holds one in its history."""
+    retries = args[2] if len(args) > 2 else kwargs.get("retries")
+    history = getattr(retries, "history", None) or ()
+    return any(getattr(attempt, "redirect_location", None) for attempt in history)
 
 
 def _follow_redirect(
@@ -396,7 +405,12 @@ class Urllib3Hook:
             raise
         finally:
             _recording.reset(recording)
-            self._record(method, full_url, _named_arguments(args, kwargs), response, started,
+            # A server chose a redirect target: its query is not recorded (:mod:`._hops`).
+            kept_url = full_url
+            with fail_open(_LIBRARY, NETWORK_EVENTS_STREAM):
+                if _is_redirect_hop(args, kwargs):
+                    kept_url = url_without_query(full_url)
+            self._record(method, kept_url, _named_arguments(args, kwargs), response, started,
                          int((time.monotonic() - t0) * 1000), error_status, raised, t0)
             trail.close(error_status or getattr(response, "status", None),
                         safe_response_size(response))

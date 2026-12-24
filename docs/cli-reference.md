@@ -2782,7 +2782,8 @@ Options:
   re-extraction of already-indexed capsules. A capsule directory that does
   not exist or cannot be listed exits `2` and changes nothing, rather than
   reading as "every capsule was deleted" and emptying the index.
-- `--capsule-dir` / `--db-path` — override the standard locations.
+- `--capsule-dir` / `--db-path` — override the standard locations. Both take a local path:
+  a URL (`postgresql://…`) exits `2` without printing it or creating anything.
 
 Guarantees (ADR-0204): only **post-redaction** capsule bytes are indexed, and
 the corpus is a strict subset of the secret scanner's targets
@@ -7831,6 +7832,11 @@ AI, Official Journal of 24 July 2026) set those dates in place of 2 August 2026 
 The Art. 50 transparency duties are separate and kept 2 August 2026.
 
 **works today** — implemented in v0.33.0.
+
+A run whose capture stopped part way (`metadata.capture_incomplete`) is listed with the status it
+had reached and a `capture_incomplete` field saying that it did not finish; `--pretty` and
+`--output` also print a notice, and the HTTP endpoint counts it in `incomplete_records`. A capsule
+directory with record streams and no `capsule.yaml` is not listed.
 
 ```bash
 nova euaiact export --from 2026-01-01 --to 2026-06-30 --output euaiact-report.json
