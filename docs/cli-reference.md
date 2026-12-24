@@ -9153,7 +9153,8 @@ Options: `--metric` and `--direction higher-better|lower-better` (both required)
 which no seal covers. It gives `UNKNOWN` (`score_unsigned`) unless you pass
 `--accept-unsigned-scores`. The whole record must be in the sealed log: a store record that reuses the
 id of a sealed score, or corrects or withdraws a sealed score for the metric, gives `UNKNOWN` too, also
-when the item does not list that score.
+when the item does not list that score. So does any store record in a chain of corrections that a score
+for the metric is part of, whatever metric the record is for.
 
 **One score, one result.** A score that counts for more than one item, or for both experiments, gives
 `UNKNOWN` (`score_repeated`). This includes a capsule that is listed twice, a copy of a capsule, and
@@ -9162,7 +9163,7 @@ also have one answer, from its own run. Each of these gives `UNKNOWN`:
 
 | Finding | When |
 |---|---|
-| `score_ambiguous` | An item lists more than one effective score for the metric, in any order. A score that a later one for the same metric supersedes or withdraws does not count |
+| `score_ambiguous` | An item lists more than one effective score for the metric, in any order. A score that a later one for the same metric supersedes or withdraws does not count. Also when scores for the metric supersede each other or themselves, listed or not: none of them is the last one. And when the result depends on a correction that goes from one metric to another |
 | `score_unlisted` | The capsule holds another effective score for the metric with a different value, and the item does not list it |
 | `score_of_another_run` | A score names a `run_id` that is not the capsule's |
 | `run_not_identified` | The capsule has no `run_id`, so a repeated run cannot be ruled out |
@@ -9178,7 +9179,8 @@ does not say whether the calibration is good enough, and it does not check the c
 experiment records are not signed; a seal is checked as `nova verify` checks it, so without a
 pinned CA it does not say who signed (from Python, `evaluate_evidence_gate(..., verified=…)` takes your
 own check of each capsule: one it refuses gives `capsule_not_verified`); the score's subject is not checked;
-no MLflow call is made.
+no MLflow call is made. A copy of a capsule that was given another `run_id` and a new seal cannot be told
+from a separate run, so its scores count again.
 
 ### nova eval cost \<document\>
 

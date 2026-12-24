@@ -31,6 +31,7 @@ from novafabric.eval.registry import read_card
 from novafabric.eval.score_store import capsule_scores
 from novafabric.eval.scores import (
     SCORES_FILENAME,
+    Score,
     ScoreSource,
     effective_scores,
     read_scores,
@@ -164,7 +165,8 @@ def _check_side(
             add("run_not_successful", f"the capsule records status {status!r}", ref)
         # Of this metric only, before anything is superseded: a record for another metric
         # neither corrects nor withdraws a score for this one.
-        scores = [s for s in capsule_scores(directory) if s.name == metric]
+        every = capsule_scores(directory)
+        scores = [s for s in every if s.name == metric]
         judged = judged_scores(set(run.score_ids), scores, metric)
         if len(judged) > 1:
             add(
@@ -173,9 +175,18 @@ def _check_side(
                 "result is not known",
                 ref,
             )
-        effective = effective_scores(scores)
+        elif judged != judged_scores(set(run.score_ids), every, metric):
+            # The comparison follows corrections over every metric, so it would count a
+            # score that none of the checks here has seen, or leave out one that they have.
+            add(
+                "score_ambiguous",
+                f"the {metric!r} result of item {run.item_id!r} depends on a correction of or by "
+                "a score for another metric",
+                ref,
+            )
         if judged and any(
-            s not in judged and s.value not in {j.value for j in judged} for s in effective
+            s not in judged and s.value not in {j.value for j in judged}
+            for s in effective_scores(scores)
         ):
             add(
                 "score_unlisted",
@@ -185,23 +196,26 @@ def _check_side(
             )
         if any(s.run_id is not None and s.run_id != run_id for s in judged):
             add("score_of_another_run", "the score names a run that is not the capsule's", ref)
+        # The sealed log on its own first: a record in the store does not settle a circle there.
+        log = every
         if not accept_unsigned_scores:
-            log = [
-                s
-                for s in read_scores(directory / SCORES_FILENAME, capsule_member=True)
-                if s.name == metric
-            ]
-            sealed = judged_scores(set(run.score_ids), log, metric)
-            # Whole records, both ways: a record in the store can reuse a sealed score's id, or
-            # withdraw one that is sealed, also one the item leaves out (score_unlisted).
-            if any(s not in sealed for s in judged) or any(
-                s not in effective for s in effective_scores(log)
-            ):
-                add(
-                    "score_unsigned",
-                    "the score rests on a record in the score store, which no seal covers",
-                    ref,
-                )
+            log = read_scores(directory / SCORES_FILENAME, capsule_member=True)
+        if _go_in_circles([s for s in log if s.name == metric]) or _go_in_circles(scores):
+            add(
+                "score_ambiguous",
+                f"the capsule holds {metric!r} scores that supersede each other, so which of "
+                "them counts is not known",
+                ref,
+            )
+        # Whole records: one in the store can have the id of a sealed score.
+        if not accept_unsigned_scores and any(
+            s not in log for s in [*judged, *_in_chains(every, metric)]
+        ):
+            add(
+                "score_unsigned",
+                "the score rests on a record in the score store, which no seal covers",
+                ref,
+            )
         if judged:
             counted = [("score", score.score_id) for score in judged]
             counted.append(("capsule", str(directory.resolve())))
@@ -214,6 +228,47 @@ def _check_side(
             problem = _judge_card_problem(digest)
             if problem is not None:
                 add("judge_calibration_unknown", problem, ref)
+
+
+def _in_chains(scores: list[Score], metric: str) -> list[Score]:
+    """The records of every chain of corrections and withdrawals that a *metric* score is in.
+
+    Followed both ways and through other metrics. More than what decides the result, on
+    purpose: which link matters is what a made-up record would try to hide.
+    """
+    links: dict[str, set[str]] = {}
+    for score in scores:
+        if score.supersedes is not None:
+            links.setdefault(score.score_id, set()).add(score.supersedes)
+            links.setdefault(score.supersedes, set()).add(score.score_id)
+    pending = [s.score_id for s in scores if s.name == metric and s.score_id in links]
+    reached = set(pending)
+    while pending:
+        new = links[pending.pop()] - reached
+        reached |= new
+        pending.extend(new)
+    return [s for s in scores if s.score_id in reached]
+
+
+def _go_in_circles(scores: list[Score]) -> bool:
+    """Whether some of *scores* supersede each other, or themselves, without an end.
+
+    :func:`~novafabric.eval.scores.effective_scores` keeps none of those, as if they had
+    never been given. A chain of corrections or a withdrawal ends in a record that nothing
+    supersedes; whatever is not reached from such an end is in a circle or leads into one.
+    """
+    replaces: dict[str, set[str]] = {}
+    for score in scores:
+        targets = replaces.setdefault(score.score_id, set())
+        if score.supersedes is not None:
+            targets.add(score.supersedes)
+    pending = list(replaces.keys() - {target for ids in replaces.values() for target in ids})
+    settled = set(pending)
+    while pending:
+        new = replaces.get(pending.pop(), set()) - settled
+        settled |= new
+        pending.extend(new)
+    return not replaces.keys() <= settled
 
 
 def _repeated(
