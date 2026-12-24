@@ -571,6 +571,26 @@ def test_a_chain_that_starts_at_another_metric_is_no_result(tmp_path: Path, in_s
     assert _gate(base, cand, accept_unsigned_scores=True) == ("UNKNOWN", {"score_ambiguous"})
 
 
+@pytest.mark.parametrize("name", ["other", "exact_match"])
+def test_a_listed_score_the_sealed_log_lacks_is_no_evidence(tmp_path: Path, name: str) -> None:
+    """The item lists two scores and the seal covers one. The store must not explain the other
+    away, whatever metric its record names."""
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    sealed = load_experiment(str(_runs(tmp_path, "cand", lambda _: [_score(True)])))
+    lost = [_score(True).model_copy(update={"name": name}) for _ in sealed.runs]
+    cand = _record(tmp_path, "cand", [
+        run.model_copy(update={"score_ids": [*run.score_ids, score.score_id]})
+        for run, score in zip(sealed.runs, lost, strict=True)
+    ])
+    assert _gate(base, cand) == ("UNKNOWN", {"evaluation_error"})  # it is nowhere
+    for run, score in zip(sealed.runs, lost, strict=True):
+        score_store().append(stored_score_keys(Path(run.capsule_ref))[-1], score)
+    two = {"score_ambiguous"} if name == "exact_match" else set()
+    assert _gate(base, cand) == ("UNKNOWN", {"score_unsigned"} | two)
+    trusted = _gate(base, cand, accept_unsigned_scores=True)
+    assert trusted == (("UNKNOWN", two) if two else ("PASS_CANDIDATE", set()))
+
+
 def test_a_store_correction_of_another_metric_alone_changes_nothing(tmp_path: Path) -> None:
     base = _experiment(tmp_path, "base", [True] * _ITEMS)
     cand = _experiment(tmp_path, "cand", [True] * _ITEMS, second="other")
