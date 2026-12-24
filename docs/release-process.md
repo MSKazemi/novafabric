@@ -534,10 +534,14 @@ Evidence is a run that:
   (re-running it does not make it younger);
 - completed with every required job `success`.
 
+One job may be `skipped`: `ci-green / built wheel` in the `oci-candidate-scan` run. A run of
+`release-image.yml` on `main` publishes nothing, so it skips the smoke of the built wheel by
+design; the publishing run on the tag still waits for that smoke.
+
 It fails closed. A missing or stale check, a failed, cancelled or skipped job, an API error or an
-answer that cannot be read all block the release. A run of the same workflow on the tag itself
-never counts as evidence, but a failed one blocks. A run that is still going is waited for, up to
-100 minutes.
+answer that cannot be read all block the release (the one exception is above). A run of the same
+workflow on the tag itself never counts as evidence, but a failed one blocks. A run that is still
+going is waited for, up to 100 minutes.
 
 A passed gate expires. It records a deadline: when its oldest evidence turns 24 hours old, or 3
 hours after the gate decided, whichever is later (the 3 hours let the jobs that follow finish).

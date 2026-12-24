@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -248,3 +249,171 @@ def test_the_gate_workflow_runs_the_script_with_read_only_actions_access() -> No
         assert job["permissions"] == {"actions": "read", "contents": "read"}
         runs = " ".join(str(s.get("run", "")) for s in job["steps"])
         assert "scripts/require_green_ci.py" in runs
+
+
+# ---------------------------------------------------------------------------
+# jobs a workflow skips by design in a run that publishes nothing
+# ---------------------------------------------------------------------------
+
+_SKIPPED_WHEEL = "ci-green / built wheel"
+_SHA = "a" * 40
+_NOW = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
+
+
+def _spec_of(key: str) -> Any:
+    return next(s for s in gate.RELEASE_POLICY_V1 if s.key == key)
+
+
+def _job(
+    name: str, conclusion: str | None = "success", status: str = "completed"
+) -> dict[str, Any]:
+    return {"name": name, "status": status, "conclusion": conclusion}
+
+
+def _judge(key: str, *extra: dict[str, Any], drop: tuple[str, ...] = ()) -> tuple[str, str]:
+    """The gate's answer for *key* on a green run of ``main`` that also lists *extra* jobs."""
+    spec = _spec_of(key)
+    run = {
+        "id": 1,
+        "status": "completed",
+        "conclusion": "success",
+        "created": _NOW - timedelta(hours=1),
+        "event": "push",
+        "head_sha": _SHA,
+        "head_branch": "main",
+        "head_repository": {"full_name": gate.CANONICAL_REPO},
+        "path": spec.workflow_path,
+    }
+    jobs = (*(_job(n) for n in spec.required_jobs if n not in drop), *extra)
+    req = gate.ReleaseRequest(
+        repository=gate.CANONICAL_REPO,
+        event_name="push",
+        ref="refs/tags/v1.2.3",
+        sha=_SHA,
+        tag_target_sha=_SHA,
+        main_vs_sha="identical",
+        package_version="1.2.3",
+        policy_digest="d",
+        trusted_policy_digest="d",
+        authorization=None,
+        promotion="none",
+    )
+    state, reason = gate._evaluate(spec, gate.Evidence((run,), {1: jobs}), req, _NOW)
+    return state, reason
+
+
+def test_the_wheel_smoke_skipped_by_a_scan_only_run_does_not_block() -> None:
+    state, reason = _judge(
+        "oci-candidate-scan", _job("ci-green / ci-green"), _job(_SKIPPED_WHEEL, "skipped")
+    )
+    assert state == "PASS", reason
+
+
+@pytest.mark.parametrize(
+    ("status", "conclusion"),
+    [
+        ("completed", "failure"),
+        ("completed", "cancelled"),
+        ("completed", "timed_out"),
+        ("completed", "neutral"),
+        ("completed", None),
+        ("in_progress", None),
+        ("queued", "skipped"),
+    ],
+)
+def test_a_wheel_smoke_that_is_anything_but_skipped_still_blocks(
+    status: str, conclusion: str | None
+) -> None:
+    state, reason = _judge("oci-candidate-scan", _job(_SKIPPED_WHEEL, conclusion, status))
+    assert state == "BLOCK"
+    assert _SKIPPED_WHEEL in reason
+
+
+def test_a_skipped_wheel_smoke_does_not_hide_a_failed_one_of_the_same_name() -> None:
+    state, _ = _judge(
+        "oci-candidate-scan",
+        _job(_SKIPPED_WHEEL, "skipped"),
+        _job(_SKIPPED_WHEEL, "failure"),
+    )
+    assert state == "BLOCK"
+
+
+@pytest.mark.parametrize("name", ["ci-green / ci-green", "built wheel", "another job"])
+def test_any_other_skipped_job_still_blocks(name: str) -> None:
+    state, reason = _judge("oci-candidate-scan", _job(name, "skipped"))
+    assert state == "BLOCK"
+    assert f"job {name!r} concluded 'skipped'" in reason
+
+
+def test_a_skipped_required_job_still_blocks() -> None:
+    scan = "Build candidate, scan, promote by digest"
+    state, _ = _judge("oci-candidate-scan", _job(scan, "skipped"), drop=(scan,))
+    assert state == "BLOCK"
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        s.key
+        for s in gate.RELEASE_POLICY_V1
+        if s.level == "mandatory" and s.all_jobs_must_pass and s.key != "oci-candidate-scan"
+    ],
+)
+def test_no_other_check_accepts_a_skipped_wheel_smoke(key: str) -> None:
+    state, _ = _judge(key, _job(_SKIPPED_WHEEL, "skipped"))
+    assert state != "PASS"
+
+
+#: Job conditions that are true in any run of the canonical repository on ``main``.
+_ALWAYS_RUNS = {
+    "",
+    "github.repository == 'MSKazemi/novafabric'",
+    "(!cancelled()) && github.repository == 'MSKazemi/novafabric'",
+    "always() && github.repository == 'MSKazemi/novafabric'",
+}
+
+
+def _skippable_jobs(workflow: str) -> set[str]:
+    """Names, as GitHub lists them, of the jobs a run on ``main`` may skip though all is well."""
+    jobs = _jobs(workflow)
+    skippable: set[str] = set()
+
+    def may_skip(job_id: str) -> bool:
+        job = jobs[job_id]
+        condition = str(job.get("if", ""))
+        if condition not in _ALWAYS_RUNS:
+            return True
+        needs = job.get("needs") or []
+        needs = [needs] if isinstance(needs, str) else needs
+        survives = "always()" in condition or "!cancelled()" in condition
+        return not survives and any(may_skip(n) for n in needs)
+
+    for job_id, job in jobs.items():
+        name = str(job.get("name", job_id))
+        called = str(job.get("uses", ""))
+        inner = _skippable_jobs(called.rsplit("/", 1)[-1]) if called else set()
+        if may_skip(job_id):
+            skippable.add(name)
+        skippable |= {f"{name} / {n}" for n in inner}
+    return skippable
+
+
+@pytest.mark.parametrize("key", [s.key for s in gate.RELEASE_POLICY_V1 if s.level == "mandatory"])
+def test_the_gate_knows_every_job_its_evidence_may_skip(key: str) -> None:
+    """A new conditional job would block every release, as the wheel smoke did."""
+    spec = _spec_of(key)
+    skippable = _skippable_jobs(spec.workflow_path.rsplit("/", 1)[-1])
+    assert not skippable & set(spec.required_jobs)
+    if spec.all_jobs_must_pass:
+        assert skippable == set(spec.skipped_by_design)
+
+
+def test_only_a_run_that_publishes_nothing_skips_the_wheel_smoke() -> None:
+    """The exemption rests on this: a tag run of release-image.yml still waits for the smoke."""
+    caller = _jobs("release-image.yml")["ci-green"]
+    assert caller["uses"] == _GATE
+    assert caller["with"] == {"publishes": "${{ startsWith(github.ref, 'refs/tags/v') }}"}
+    condition = _jobs("require-green-ci.yml")["wheel-smoke"]["if"]
+    assert condition == (
+        "github.repository == 'MSKazemi/novafabric' && inputs.publishes && inputs.wheel-smoke"
+    )

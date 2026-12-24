@@ -197,6 +197,9 @@ class CheckSpec:
     # A push of this workflow counts only from the default branch: its push of a v* tag
     # is the publication itself, not a check of the commit.
     push_on_main_only: bool = False
+    # Jobs, by the name GitHub lists, that may conclude ``skipped`` in the deciding run because
+    # its workflow skips them by design there. Any other conclusion of theirs still blocks.
+    skipped_by_design: tuple[str, ...] = ()
 
 
 _WF = ".github/workflows/"
@@ -280,6 +283,9 @@ RELEASE_POLICY_V1: tuple[CheckSpec, ...] = (
         push_on_main_only=True,
         on_failure="BLOCK",
         owner_issue="#218",
+        # Evidence is a run on main, which publishes nothing, so require-green-ci.yml skips
+        # the smoke of the built wheel. The publishing run on the tag still waits for it.
+        skipped_by_design=("ci-green / built wheel",),
     ),
     CheckSpec(
         "helm-candidate-smoke",
@@ -607,7 +613,9 @@ def _evaluate(
             continue
         if j["status"] != "completed":  # conclusion=success beside this contradicts itself
             problems.append(f"job {j['name']!r} is {j['status']!r}")
-        elif j["conclusion"] != "success":
+        elif j["conclusion"] != "success" and not (
+            j["conclusion"] == "skipped" and j["name"] in spec.skipped_by_design
+        ):
             problems.append(f"job {j['name']!r} concluded {j['conclusion']!r}")
     if problems:
         return fail, f"{spec.key}: run {latest['id']}: " + "; ".join(problems)
