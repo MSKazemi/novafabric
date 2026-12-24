@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from ._log import AuditLog
+from ._log import AuditLog, storable
 from ._models import AuditEventType
 from ._paths import resolve_audit_log_path
 from ._room import audit_room
@@ -77,7 +77,7 @@ def _append(log_path: Path, resource_id: str, actor: str, details: dict[str, Any
         AuditLog(log_path).append(
             event_type=event, actor=actor, resource_id=resource_id, details=details
         )
-    except OSError as exc:
+    except Exception as exc:  # noqa: BLE001 - whatever it is, the change stands: keep a record
         record = {
             "event_type": event.value,
             "resource_id": resource_id,
@@ -85,6 +85,8 @@ def _append(log_path: Path, resource_id: str, actor: str, details: dict[str, Any
             "details": details,
         }
         raise RewriteUnrecordedError(
-            f"{resource_id} was changed, but the audit log {log_path} did not take the "
-            f"entry: {exc}. Keep this record of it: {json.dumps(record)}"
+            storable(
+                f"{resource_id} was changed, but the audit log {log_path} did not take the "
+                f"entry: {exc}. Keep this record of it: {json.dumps(record, default=str)}"
+            )
         ) from exc

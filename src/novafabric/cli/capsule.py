@@ -286,7 +286,7 @@ def capsule_delete(
         AuditLog(audit_path).append(
             event_type=event, actor=_ACTOR, resource_id=capsule_id, details=details
         )
-    except OSError as exc:  # the room held for it was taken since: never drop it silently
+    except Exception as exc:  # noqa: BLE001 - the room was taken since, say: never drop it silently
         record = {
             "event_type": event.value,
             "resource_id": capsule_id,
@@ -295,7 +295,7 @@ def capsule_delete(
         }
         typer.echo(
             f"Error: {capsule_id} is deleted, but the audit log {audit_path} did not take "
-            f"the entry: {exc}. Keep this record of it: {json.dumps(record)}",
+            f"the entry: {exc}. Keep this record of it: {json.dumps(record, default=str)}",
             err=True,
         )
         raise typer.Exit(code=1) from None

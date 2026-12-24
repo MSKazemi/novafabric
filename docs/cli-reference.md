@@ -12382,6 +12382,10 @@ all three are API Activity (6003):
 | `seal.ratchet.rotate` | a [signing-key ratchet](#nova-seal-ratchet-experimental-v0500-adr-0089) moves to its next epoch | Update (3) |
 | `run.index_delete_refused` | a delete is refused by a hold, a WORM lock, a seal or the retention window | Other (99) |
 
+Text that UTF-8 cannot hold, such as a file name with other bytes in it, is stored escaped in an entry
+(`outputs/\udcff.txt`). If the entry of a change that is already made cannot be written, the command
+prints it as JSON for you to keep and exits 1.
+
 In `cef` format (for legacy ArcSight-style collectors) each entry becomes one
 `CEF:0` event. The OCSF class selection above is reused, so the two formats
 never disagree about what an event is; the CEF signature id keeps the **native**

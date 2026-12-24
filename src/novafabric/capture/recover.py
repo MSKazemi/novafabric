@@ -204,7 +204,11 @@ def recover_capsules(
                 "its workload's process group is still alive; once it has ended, use --legacy",
             ))
             continue
-        outcomes.append(_recover_one(store, run_id, capsule, lock is not None, locations))
+        try:
+            outcome = _recover_one(store, run_id, capsule, lock is not None, locations)
+        except Exception as exc:  # noqa: BLE001 - the capsules after it still hold raw files
+            outcome = Outcome(run_id, "failed", f"{type(exc).__name__}: {exc}")
+        outcomes.append(outcome)
     return outcomes
 
 
