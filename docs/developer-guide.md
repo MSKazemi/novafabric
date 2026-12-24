@@ -709,6 +709,9 @@ fails for any route that is neither **annotated** — an `operation_id` starting
 exists to shrink it — so annotate a new route; annotated routes get unique ids), and it fails
 when the committed `api/openapi-dashboard.yaml` differs from
 `uv run python scripts/gen_openapi_dashboard.py` (`--check` reports staleness without writing).
+If the route's models are in `SCHEMAS` of `scripts/gen_dashboard_types.py`, run that script next: it writes the
+dashboard's types to `ui/dashboard/src/lib/apiTypes.gen.ts` from the document, and
+`tests/serve/test_dashboard_types_generated.py` fails while they differ.
 
 ```python
 @app.get("/api/example/{run_id}", dependencies=[Depends(verify_token)])
