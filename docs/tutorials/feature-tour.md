@@ -510,7 +510,7 @@ nova export-evidence capsules/01KR9Q2AD… --output bundle.zip --key ~/.novafabr
 
 # Emit a SLSA v1 provenance attestation on a successful promotion (the asset must be registered)
 nova register examples/assets/model-basic.yaml
-nova promote direct fraud-detection-model@1.2.0 --to staging --slsa-provenance --slsa-out my-model.slsa.json
+nova promote direct fraud-detection-model@1.2.0 --to validated --slsa-provenance --slsa-out my-model.slsa.json
 
 # Verify any of the above with the public key (same verdict as `cosign verify-blob-attestation`)
 nova verify-envelope bundle.zip.dsse.json --key ed25519.pub.pem
@@ -956,10 +956,12 @@ the exact gating **eval verdict**:
 
 ```bash
 nova promote direct fraud-detection-model@1.2.0 --to staging \
-    --slsa-provenance --slsa-ml-profile --slsa-out my-model.slsa.json
+    --slsa-provenance --slsa-ml-profile --slsa-out my-model-ml.slsa.json
 ```
 
-(`fraud-detection-model` is the example asset registered in §8.)
+(`fraud-detection-model` is the example asset registered and moved to `validated` in §8; an asset
+cannot be promoted to the stage it is already in. It has no recorded eval result, so the command warns
+that the provenance carries no eval verdict.)
 
 The result is DSSE-signed and verifies with `nova verify-envelope` (or stock `cosign`)
 exactly like the generic attestation.
