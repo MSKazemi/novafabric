@@ -32,7 +32,9 @@ uv run python scripts/bench_mixed_load.py --out /var/tmp/mixed-spaces \
 
 `--out` must be empty or absent. The homes of both servers, the logs, every client's operations
 and `report.json` go there; no other NovaFabric home is read or written. The containers have
-random names, publish on loopback only and are removed at the end.
+random names, publish on loopback only and are removed at the end, also after Ctrl-C, `kill` or
+a closed terminal. `kill -9` leaves them: remove the containers named `nf-mixed-*` yourself, and
+end the two servers.
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -82,7 +84,7 @@ The exit code is 1, and the verdict `FAIL`, when one of these does not hold:
 
 - every accepted run is stored once, under the id the client got, with the planned number of
   records and the digests its manifest names; an upload has the bytes that were sent;
-- refusals have the right status, and nothing refused is stored;
+- nothing that must be refused is accepted, and nothing refused is stored;
 - a request whose outcome the client could not know is stored at most once;
 - no listed run was missing, unfinished or short of records when a reader opened it;
 - every accepted run is in its server's run list within `--index-wait` seconds, and every
@@ -109,7 +111,10 @@ or a wrong token, was answered with a success. A refusal counts only when the se
 binding as its reason.
 
 After the load, every workspace must be metered for exactly the uploads stored for it, and every
-key is refused a stored run of each other workspace.
+key is refused a stored run of each other workspace. Each of the six kinds of `isolation` request
+must also have had its right answer at least once: when all of one kind ended in errors, 429 or
+503, nothing was shown, and the verdict is `FAIL`. The report counts the outcomes of each kind
+under `probes`.
 
 This is not tenant isolation of the stored data. Capsules record no workspace, so a key without a
 binding reads all of them, as the `server-reads` lane does. Metering works only while rate limits

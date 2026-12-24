@@ -29,14 +29,15 @@ the clients. It is not a cause, a capacity claim or a target.
 After the load the stored data is compared with what every client was told:
 
 - every accepted run is stored once, complete, with the digests its manifest names;
-- everything refused was refused with the right status and is not stored;
+- nothing that must be refused was accepted, and nothing refused is stored;
 - a request with an unknown outcome (a time-out, a lost connection) is stored at most once;
 - no reader was shown a listed run that is missing, unfinished or lacks records;
 - every accepted run is in the index (list) of its server, and has its one lineage edge;
 - every spool event that was not counted as dropped is in the stream; two copies of one
   event are a redelivery (the forwarder is at-least-once), counted but not a failure;
 - with ``--workspaces``: each workspace is metered for its own stored uploads and no others,
-  and its key is refused a stored run of another workspace.
+  its key is refused a stored run of another workspace, and every kind of ``isolation``
+  request got the answer it must get at least once.
 
     # On the VM: 1 minute with containers first, then the measurement
     python scripts/bench_mixed_load.py --out /var/tmp/mixed-pre \\
@@ -50,7 +51,8 @@ Standard library plus NovaFabric's own dependencies (``nats`` and ``postgres`` e
 two container arms). Everything is written below ``--out``, which must be empty or absent.
 
 Exit codes: 0 every correctness check passed, 1 one failed, 2 usage error, 3 the run could
-not be completed. A lane that gave is a result, not an error.
+not be completed, 129 or 143 it was ended by SIGHUP or SIGTERM. A lane that gave is a
+result, not an error.
 """
 
 from __future__ import annotations
@@ -100,7 +102,9 @@ ISOLATION_RATE = 5.0
 #: Operations that must never be answered with what was asked for (``own-usage``: with more
 #: than it asked for). A wrong answer to one of them ends the run.
 FOREIGN = ("foreign-usage", "foreign-workspace", "list", "foreign-run", "foreign-upload")
-GUARDED = frozenset({"wrong-token", "own-usage", *FOREIGN})
+#: What an ``isolation`` client asks, in turn.
+PROBES = ("own-usage", *FOREIGN)
+GUARDED = frozenset({"wrong-token", *PROBES})
 #: Records of every run this script writes; a reader that sees another number saw a part.
 SPANS = 5
 TOOLS = 4
@@ -452,7 +456,7 @@ class IsolationClient(UploadClient):
 
     def step(self) -> list[Op]:
         spaces, own = self.spec["workspaces"], self.spec["workspace"]
-        kind = ("own-usage", *FOREIGN)[self.turn % (1 + len(FOREIGN))]
+        kind = PROBES[self.turn % len(PROBES)]
         self.turn += 1
         other = self.random.choice([n for n in range(len(spaces)) if n != own])
         slug, ws_id = spaces[other]
@@ -637,8 +641,9 @@ CLIENTS: dict[str, type[Client]] = {
 }
 
 
-def client_main(spec: dict[str, Any]) -> None:
-    """A client in a process of its own: a phase per line of stdin, an answer per line."""
+def client_main() -> None:
+    """A client in a process of its own: its spec, then a phase, per line of stdin."""
+    spec = json.loads(sys.stdin.readline())
     client = CLIENTS[spec["lane"]](spec)
     print("ready", flush=True)
     for line in sys.stdin:
@@ -712,7 +717,7 @@ class ProcessClients:
 
     def add(self, spec: dict[str, Any], env: dict[str, str]) -> None:
         process = subprocess.Popen(
-            [sys.executable, str(Path(__file__).resolve()), "--client", json.dumps(spec)],
+            [sys.executable, str(Path(__file__).resolve()), "--client"],
             env=env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -721,6 +726,9 @@ class ProcessClients:
         )
         self.clients.append((spec, process))
         self.waiting.append(process)
+        # Not on the command line, where `ps` shows it: the spec has the client's key.
+        assert process.stdin is not None
+        process.stdin.write((json.dumps(spec) + "\n").encode())
 
     def pids(self) -> list[int]:
         return [process.pid for _, process in self.clients]
@@ -756,9 +764,10 @@ class ProcessClients:
         for _, process in self.clients:
             assert process.stdin is not None
             process.stdin.close()
+        deadline = time.monotonic() + 10  # for all of them: a killed run must end soon
         for _, process in self.clients:
             try:
-                process.wait(10)
+                process.wait(max(0.0, deadline - time.monotonic()))
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
@@ -1053,9 +1062,11 @@ class Services:
             process.wait(60)
         self.forwarders.clear()
         for spool in self.spools:
-            code = self._forwarder(
+            last = self._forwarder(
                 spool, "--drain-until-empty", "--max-passes", "10000", "--drain-timeout", "600s"
-            ).wait(660)
+            )
+            self.forwarders.append(last)  # so that ``stop`` ends it when the wait is cut short
+            code = last.wait(660)
             if code:
                 raise BenchError(f"the final drain of {spool.name} ended with {code}")
         return time.monotonic() - begun
@@ -1292,6 +1303,23 @@ def exposures(ops: Iterable[Op]) -> list[Op]:
     """The operations that were given what they must be refused."""
     return [
         op for op in ops if op["kind"] in GUARDED and op["outcome"].startswith("wrong:")
+    ]
+
+
+def probe_outcomes(ops: Iterable[Op]) -> dict[str, dict[str, int]]:
+    """How often each kind of ``isolation`` request had which outcome."""
+    found: dict[str, Counter[str]] = {kind: Counter() for kind in PROBES}
+    for op in ops:
+        found[op["kind"]][op["outcome"]] += 1
+    return {kind: dict(outcomes) for kind, outcomes in found.items()}
+
+
+def unproven(outcomes: dict[str, dict[str, int]]) -> list[str]:
+    """The kinds of *outcomes* that never got the answer they must get: nothing was shown."""
+    return [
+        f"{kind}: " + (", ".join(f"{n} {what}" for what, n in seen.items()) or "not tried")
+        for kind, seen in outcomes.items()
+        if not seen.get("ok")
     ]
 
 
@@ -1858,16 +1886,18 @@ class Correctness:
                     answers.append(bound_refusal(*http_.request("GET", f"/v0/capsules/{run}")))
             http_.close()
             given += [f"{slug}: {outcome}" for outcome in answers if outcome != "ok"]
+        probes = probe_outcomes(op for _, op in self._ops((ISOLATION,)))
         self._add(
             "workspaces",
             {
                 "metered uploads differ from those stored": differ,
                 "a key was not held to its workspace": given,
+                "a probe that never got the answer it must get": unproven(probes),
             },
         )
         self.counts["workspaces"] = {
             "stored_and_metered": expected,
-            "probes": dict(Counter(op["kind"] for _, op in self._ops((ISOLATION,)))),
+            "probes": probes,
             "stored_runs_asked_for_with_another_key": asked,
         }
 
@@ -2037,9 +2067,10 @@ def measure(args: argparse.Namespace) -> dict[str, Any]:
             | (NOT_COVERED_WORKSPACES if args.workspaces else {}),
         }
     finally:
-        services.stop()
-        for name in ("postgres.env", "nats/nats.conf", "nats/hub.key"):  # secrets of the run
+        # The secrets of the run go first: the containers have read them, and ``stop`` can fail.
+        for name in ("postgres.env", "nats/nats.conf", "nats/hub.key"):
             (out / name).unlink(missing_ok=True)
+        services.stop()
     report["artifacts"] = {
         p.relative_to(out).as_posix(): _sha256_file(p)
         for folder in ("ops", "logs", "template")
@@ -2048,6 +2079,30 @@ def measure(args: argparse.Namespace) -> dict[str, Any]:
     }
     report["seconds"] = round(time.time() - began, 1)
     return report
+
+
+@contextlib.contextmanager
+def ended_by_signals() -> Iterator[None]:
+    """Let ``kill`` and a closed terminal end the run as Ctrl-C does: with its clean-up."""
+
+    def end(number: int, _: Any) -> None:
+        for other in before:  # a second one must not cut the clean-up short
+            signal.signal(other, signal.SIG_IGN)
+        raise SystemExit(128 + number)
+
+    # What is ignored stays so: ``nohup`` ignores SIGHUP for a run that outlives its terminal.
+    before = {
+        number: handler
+        for number in (signal.SIGTERM, signal.SIGHUP)
+        if (handler := signal.getsignal(number)) != signal.SIG_IGN
+    }
+    for number in before:
+        signal.signal(number, end)
+    try:
+        yield
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
 
 
 def _levels(text: str) -> list[int]:
@@ -2143,10 +2198,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="stop the steps when the disk use grew by this much (default 100 GiB)",
     )
     parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--client", help=argparse.SUPPRESS)
+    parser.add_argument("--client", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.client:
-        client_main(json.loads(args.client))
+        client_main()
         return 0
     if args.out is None:
         parser.error("--out is required")
@@ -2155,7 +2210,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.backend, args.workers, args.no_drain, args.index_wait = "sqlite", 1, True, 15.0
     args.out = args.out.resolve()
     try:
-        report = measure(args)
+        with ended_by_signals():
+            report = measure(args)
     except (BenchError, OSError, subprocess.SubprocessError) as exc:
         print(f"not completed: {exc}", file=sys.stderr)
         return 3
