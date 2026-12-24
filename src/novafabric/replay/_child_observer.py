@@ -714,11 +714,41 @@ NATIVE_TRANSPORTS: tuple[str, ...] = (
     "tensorzero",
 )
 #: The event naming one native transport a process loaded, once per process and transport.
+#: For a transport in :data:`USE_POINTS` it is written when the process first uses it.
 NATIVE_TRANSPORT_EVENT = "native_transport_loaded"
+
+#: What a process must call to reach a peer through a transport that is often loaded and
+#: never used: ``google.api_core`` and the OTLP gRPC exporter import ``grpc``, and an event
+#: loop from ``uvloop`` may connect to nothing. ``{transport: ((module, class, methods), ...)}``;
+#: no methods means that creating an instance is the use. Every route the package offers to a
+#: peer, a name server or a child process must be here: one that is missing would let a run
+#: read ``complete`` that is not. A transport whose points cannot *all* be watched is reported
+#: as soon as it is loaded, like the ones not listed.
+USE_POINTS: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] = {
+    # Every client channel, sync or asyncio, secure or not, is one of these two objects. A
+    # server is not a use; one with xDS on asks its control plane, and that is not reported.
+    "grpc": (
+        ("grpc._cython.cygrpc", "Channel", ()),
+        ("grpc._cython.cygrpc", "AioChannel", ()),
+    ),
+    "uvloop": (
+        ("uvloop", "Loop", (
+            "create_connection", "create_unix_connection", "create_datagram_endpoint",
+            "sock_connect", "sock_sendto", "getaddrinfo", "getnameinfo",
+            # libuv starts the child itself: no audit event, so it is not counted either
+            "subprocess_exec", "subprocess_shell",
+        )),
+        # The C class ``uvloop.Loop`` derives from: its methods cannot be watched.
+        ("uvloop.loop", "Loop", ()),
+    ),
+}
 
 
 class NativeTransportObserver:
-    """Report -- never block, never import -- that this process loaded a native transport.
+    """Report -- never block, never import -- that this process may have used a native transport.
+
+    A transport with :data:`USE_POINTS` is reported when one of them is called, so loading it
+    is not mistaken for using it; any other one is reported when it is loaded.
 
     Three layers, so a long-lived child killed with SIGTERM is still seen: a transport
     already in ``sys.modules`` when the observer installs; a ``sys.meta_path`` finder that
@@ -737,6 +767,9 @@ class NativeTransportObserver:
         self._guard = threading.local()
         self._finder: Any = None
         self._atexit = False
+        #: Transports loaded and watched: not reported until they are used.
+        self._watched: set[str] = set()
+        self._replaced: list[tuple[Any, str, Any]] = []
 
     def install(self) -> bool:
         try:
@@ -782,19 +815,70 @@ class NativeTransportObserver:
             if self._atexit:
                 atexit.unregister(self.sweep)
                 self._atexit = False
+            while self._replaced:
+                setattr(*self._replaced.pop())
+            self._watched.clear()
         except Exception:  # noqa: BLE001
             pass
 
     def _after_exec(self, spec: Any, name: str) -> None:
-        """Report *name* when *spec*'s loader finishes executing the module."""
+        """Watch or report *name* when *spec*'s loader finishes executing the module."""
         loader = spec.loader
         original = loader.exec_module
 
         def exec_module(module: Any) -> None:
             original(module)
-            self._note(name)
+            if self._watch(name):
+                self._watched.add(name)
+            else:
+                self._watched.discard(name)
+                self._note(name)
 
         loader.exec_module = exec_module
+
+    def _watch(self, name: str) -> bool:
+        """Watch every use point of *name*; ``False`` when any of them cannot be."""
+        points = USE_POINTS.get(name)
+        if not points:
+            return False
+        try:
+            # Look everything up first, so nothing is replaced for a layout not known here.
+            found = []
+            for module_name, class_name, methods in points:
+                module = sys.modules[module_name]
+                cls = getattr(module, class_name)
+                found.append((module, class_name, cls, [(m, getattr(cls, m)) for m in methods]))
+            for module, class_name, cls, methods_found in found:
+                if not methods_found:
+                    self._replace(module, class_name, cls, self._reporting_class(cls, name))
+                for method, original in methods_found:
+                    self._replace(cls, method, original, self._reporting(original, name))
+        except Exception:  # noqa: BLE001 -- reported as loaded instead
+            return False
+        return True
+
+    def _replace(self, owner: Any, attribute: str, original: Any, new: Any) -> None:
+        setattr(owner, attribute, new)
+        self._replaced.append((owner, attribute, original))
+
+    def _reporting(self, original: Any, name: str) -> Any:
+        @functools.wraps(original)
+        def used(*args: Any, **kwargs: Any) -> Any:
+            self._note(name)
+            return original(*args, **kwargs)
+
+        return used
+
+    def _reporting_class(self, cls: Any, name: str) -> Any:
+        """A subclass of the C class *cls* that reports *name* when one is created."""
+
+        def __new__(new_cls: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: N807
+            self._note(name)
+            return cls.__new__(new_cls, *args, **kwargs)
+
+        return type(cls.__name__, (cls,), {
+            "__new__": __new__, "__module__": cls.__module__, "__doc__": cls.__doc__,
+        })
 
     def _note(self, name: str) -> None:
         try:
@@ -808,9 +892,10 @@ class NativeTransportObserver:
             pass
 
     def sweep(self) -> None:
-        """Report every native transport in ``sys.modules`` not reported yet."""
+        """Report every native transport in ``sys.modules`` not reported yet, except the
+        ones watched since they were loaded: those report their own use."""
         for name in NATIVE_TRANSPORTS:
-            if sys.modules.get(name) is not None:
+            if sys.modules.get(name) is not None and name not in self._watched:
                 self._note(name)
 
 

@@ -1251,7 +1251,7 @@ class ReplayContractReport:
     #: ADR-0319: child processes the observed processes started (audit hook);
     #: their file activity is not observed, their network only when they report in.
     child_processes_observed: bool = False
-    #: Native transports (``NATIVE_TRANSPORTS``) an observed process loaded: their
+    #: Native transports (``NATIVE_TRANSPORTS``) an observed process may have used: their
     #: connections are invisible to the socket observer, so the live count is a lower bound.
     network_observation_gaps: set[str] = field(default_factory=set)
     #: Name lookups the observed processes made through Python's ``socket`` module:

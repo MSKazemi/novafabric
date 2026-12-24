@@ -1798,7 +1798,8 @@ Only `connect`/`connect_ex` on IPv4/IPv6 Python sockets is counted.
 `replay_contract.child_processes_spawned` and named in `child_processes_argv0`; those that
 did not report their own connections are counted in `child_processes_unobserved`, and
 `network_observation_coverage: partial` marks the connection count as a lower bound —
-`nova replay` says so in words. A process that loads `grpcio`, `uvloop`, a native HTTP client
+`nova replay` says so in words. A process that opens a `grpcio` channel, that asks a `uvloop`
+loop for a connection, a name lookup or a child process, or that loads a native HTTP client
 (`curl_cffi`, `primp`, `pycurl`, `pyreqwest`, `rnet`, `smithy_http.aio.crt`, `wreq`, `impit`,
 `httpr`, `tls_client`) or a native model runtime (`baml_py`, `tensorzero`) is named in
 `replay_contract.network_observation_gaps` (experimental; importing `grpcio` or `uvloop` without
