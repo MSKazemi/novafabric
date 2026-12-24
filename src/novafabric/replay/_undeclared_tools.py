@@ -9,13 +9,16 @@ function body run, but it sees what the workload does next, and that tells the c
   served none. The workload produced it (by running the tool, or by answering for it);
 * :data:`NOT_KNOWN` -- the tool may have run: no result was sent back, or another recorded
   tool was served before it was, and may be the same function under its own name;
-* :data:`OUTPUT_ONLY` -- no result was sent back and the request allowed only that one tool.
-  This is how structured output is asked for, and then there is no function to run;
-* :data:`HANDOFF` -- an OpenAI Agents SDK hand-off: the SDK answers it by naming the next
-  agent, and runs no tool.
+* :data:`OUTPUT_ONLY` -- no result was sent back, at capture neither, and the request allowed
+  only that one tool. This is how structured output is asked for, and then there is no
+  function to run. A forced function that answers nobody looks the same;
+* :data:`HANDOFF` -- an OpenAI Agents SDK hand-off: the request offered the tool, and the
+  SDK answers it by naming the next agent, and runs no tool.
 
 A call answered by an MCP tool under a prefixed name (``server__tool`` for ``tool``) was
-served or counted on the MCP surface and is not listed. Pure functions; no import-time IO.
+served or counted on the MCP surface and is not listed. ``delete_user`` is a name of its own
+as well as "``user`` of the server ``delete``", so a single ``_`` or ``-`` does not show that
+the call was served: it stays :data:`NOT_KNOWN`. Pure functions; no import-time IO.
 """
 
 from __future__ import annotations
@@ -41,7 +44,9 @@ ANSWERED_EVENT = "undeclared_tool_answered"
 #: Most (tool name, outcome) pairs listed in ``tool_calls_undeclared``.
 MAX_LISTED_UNDECLARED = 50
 
-_SEPARATORS = re.compile(r"[-./:]+")
+#: A run of separators, or one other character.
+_PIECES = re.compile(r"[-./:]+|[^-./:]")
+_AGENT_NAME_CHAR = re.compile(r"[^a-zA-Z0-9_]")
 
 
 def _dict(value: Any) -> dict[str, Any]:
@@ -90,9 +95,21 @@ def only_tool_allowed(request: Any) -> str | None:
     return None
 
 
+def tools_offered(request: Any) -> frozenset[str]:
+    """The names of the tools *request* declares, in the shapes of :func:`only_tool_allowed`."""
+    request = _dict(request)
+    tools = request.get("tools", _dict(request.get("toolConfig")).get("tools"))
+    names: set[str | None] = set()
+    for tool in tools if isinstance(tools, (list, tuple)) else ():
+        functions = _dict(tool).get("functionDeclarations")
+        names.update(map(_tool_name, _list(functions) or [tool]))
+    return frozenset(name for name in names if name is not None)
+
+
 def is_handoff_answer(name: str, value: Any) -> bool:
     """Is *value* what the OpenAI Agents SDK answers a hand-off with? It is exactly
-    ``{"assistant": "<agent name>"}``, for a tool named ``transfer_to_<agent>``."""
+    ``{"assistant": "<agent name>"}``, and the tool is named ``transfer_to_`` and that
+    agent's name, as the SDK writes it."""
     if not name.startswith("transfer_to_") or not isinstance(value, str):
         return False
     try:
@@ -102,13 +119,33 @@ def is_handoff_answer(name: str, value: Any) -> bool:
     return (
         isinstance(answer, dict) and list(answer) == ["assistant"]
         and isinstance(answer["assistant"], str)
+        and name == "transfer_to_" + _AGENT_NAME_CHAR.sub("_", answer["assistant"]).lower()
     )
 
 
+def prefix_separator(name: str, tool: str) -> str | None:
+    """What stands between a prefix and *tool* in *name*; ``None`` when *name* is not *tool*
+    with a prefix. Clients put the server's name there to make tool names unique."""
+    pieces, wanted = _PIECES.findall(name), _PIECES.findall(tool)
+    before = len(pieces) - len(wanted)
+    if not wanted or before < 1:
+        return None
+    if [_plain(p) for p in pieces[before:]] != [_plain(p) for p in wanted]:
+        return None
+    start = before
+    while start and _plain(pieces[start - 1]) == "_":
+        start -= 1
+    return "".join(pieces[start:before]) or None
+
+
+def _plain(piece: str) -> str:
+    return "_" if piece[0] in "-./:" else piece
+
+
 def is_prefixed(name: str, tool: str) -> bool:
-    """Is *name* an MCP tool's name with a server prefix, as clients make them unique?"""
-    name, tool = _SEPARATORS.sub("_", name), _SEPARATORS.sub("_", tool)
-    return bool(tool) and name.endswith("_" + tool)
+    """Is *name* certainly an MCP tool's name with a server prefix? One ``_`` or ``-`` is not
+    enough: it is also what joins the words of a name."""
+    return prefix_separator(name, tool) not in (None, "_", "-")
 
 
 @dataclass
@@ -119,6 +156,8 @@ class _Asked:
     outcome: str
     #: A recorded tool was served after the reply asked for this one.
     served_since: bool = False
+    #: The workload sent its result back.
+    answered: bool = False
 
 
 @dataclass
@@ -126,6 +165,8 @@ class UndeclaredTools:
     """The calls asked for in one replay, folded from its event log in order."""
 
     _calls: list[_Asked] = field(default_factory=list)
+    #: Tool name -> the served MCP tool it may be, by a single separator only.
+    _similar: dict[str, str] = field(default_factory=dict)
 
     def asked(self, event: dict[str, Any]) -> None:
         for call in event.get("calls") or []:
@@ -143,13 +184,22 @@ class UndeclaredTools:
                     call.outcome = HANDOFF
                 else:
                     call.outcome = NOT_KNOWN if call.served_since else RAN_LIVE
+                call.answered = True
 
     def intercepted(self, tool_name: Any, *, mcp: bool) -> None:
         """A recorded tool was called, and is counted on its own surface."""
-        for i, call in enumerate(self._calls):
-            if mcp and is_prefixed(call.name, str(tool_name)):
-                del self._calls[i]
+        name = str(tool_name)
+        # What the workload answered before this call was not answered by it.
+        waiting = [c for c in self._calls if mcp and not c.answered]
+        for call in waiting:
+            if is_prefixed(call.name, name):
+                self._calls = [c for c in self._calls if c is not call]
                 return
+        for call in waiting:
+            if prefix_separator(call.name, name) is not None:
+                call.outcome = NOT_KNOWN
+                self._similar.setdefault(call.name, name)
+                break
         for call in self._calls:
             call.served_since = True
 
@@ -161,15 +211,27 @@ class UndeclaredTools:
         """``(tool name, outcome)`` -> how many calls, in the order first asked."""
         return dict(Counter((c.name, c.outcome) for c in self._calls))
 
+    def similar(self) -> dict[str, str]:
+        """Tool name -> the served MCP tool it may be, for the calls that are not known."""
+        unknown = {c.name for c in self._calls if c.outcome == NOT_KNOWN}
+        return {name: tool for name, tool in self._similar.items() if name in unknown}
+
 
 def _names(names: list[str]) -> str:
-    shown = ", ".join(repr(n) for n in names[:MAX_LISTED_UNDECLARED])
+    return _listed([repr(n) for n in names])
+
+
+def _listed(names: list[str]) -> str:
+    shown = ", ".join(names[:MAX_LISTED_UNDECLARED])
     more = len(names) - MAX_LISTED_UNDECLARED
     return shown + (f" and {more} more" if more > 0 else "")
 
 
-def note_for(counts: dict[tuple[str, str], int]) -> str:
-    """What happened, by tool name, and what to do about it."""
+def note_for(
+    counts: dict[tuple[str, str], int], similar: dict[str, str] | None = None
+) -> str:
+    """What happened, by tool name, and what to do about it. *similar*: see
+    :meth:`UndeclaredTools.similar`."""
     by: dict[str, list[str]] = {}
     for name, outcome in counts:
         by.setdefault(outcome, []).append(name)
@@ -184,10 +246,17 @@ def note_for(counts: dict[tuple[str, str], int]) -> str:
             f"{_names(by[NOT_KNOWN])} may have run live: a served model reply asks for it, "
             "replay served no call of that name, and what the workload did is not known"
         )
+    if similar:
+        pairs = [f"{name!r} ({tool!r} was served)" for name, tool in similar.items()]
+        said.append(
+            f"{_listed(pairs)} may be a served MCP tool with a server name before it, or another "
+            "tool: a single '_' or '-' between the two does not tell which"
+        )
     if OUTPUT_ONLY in by:
         said.append(
             f"{_names(by[OUTPUT_ONLY])} was asked for as structured output (the only tool the "
-            "request allowed, and no result sent back); if it names a function, that ran live"
+            "request allowed, and no result sent back, as at capture); if it names a function, "
+            "that ran live"
         )
     if HANDOFF in by:
         said.append(f"{_names(by[HANDOFF])} handed over to another agent")

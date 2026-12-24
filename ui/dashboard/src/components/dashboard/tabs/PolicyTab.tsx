@@ -239,9 +239,6 @@ export default function PolicyTab() {
       <div className="flex items-center justify-between text-xs">
         <p className="text-[var(--color-text-muted)]">
           Test OPA/Rego policy rules interactively.
-          <span className="font-mono ml-2 text-[10px] text-[var(--color-text-faint)]">
-            · nova policy check
-          </span>
         </p>
       </div>
 

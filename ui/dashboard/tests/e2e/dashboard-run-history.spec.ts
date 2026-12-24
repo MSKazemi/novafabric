@@ -79,6 +79,20 @@ test('keys through the events add one entry, and Back returns to the event chose
   await expect(events(page)).toBeFocused();
 });
 
+test('Back and Forward between the calls of the trace take the focus along', async ({ page }) => {
+  await gotoDashboard(page, 'tab=runs&run=run-001&view=trace');
+  const call = (name: RegExp) => detail(page).getByRole('button', { name });
+  await call(/read_file/).click();
+  await call(/parse_table/).click();
+  await expect.poll(() => urlParam(page, 'event')).toBe('tool:T2');
+
+  await page.goBack();
+  await expect(call(/read_file/)).toHaveAttribute('aria-current', 'true');
+  await expect(call(/read_file/)).toBeFocused();
+  await page.goForward();
+  await expect(call(/parse_table/)).toBeFocused();
+});
+
 test('a reload opens the same run and event, and Back still works after it', async ({ page }) => {
   await gotoDashboard(page, 'tab=runs&run=run-001&view=events');
   await events(page).getByRole('option', { name: /parse_table/ }).click();

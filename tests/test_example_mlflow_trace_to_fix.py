@@ -1,0 +1,110 @@
+"""examples/mlflow-trace-to-fix: from a failing trace to a replayed fix, checked offline.
+
+Runs the real ``nova capture``, ``replay`` and ``verify`` CLI once. MLflow is simulated:
+no MLflow package, server or network is used.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import shutil
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import pytest
+
+EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "mlflow-trace-to-fix"
+
+
+def _load(name: str) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(f"trace_to_fix_{name}", EXAMPLE / f"{name}.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(scope="module")
+def report(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
+    result: dict[str, Any] = _load("run").run(tmp_path_factory.mktemp("trace-to-fix") / "out")
+    return result
+
+
+def _failed(report: dict[str, Any], *, seals: bool = False, **changed: Any) -> set[str]:
+    """Names of the checks that fail when some inputs of ``check.py`` are *changed*."""
+    module = _load("check")
+    if not seals:  # three CLI starts that these cases do not depend on
+        module._seal_ok = lambda capsule: True
+    inputs: dict[str, Any] = {name: Path(path) for name, path in report["capsules"].items()}
+    inputs["before_source"] = EXAMPLE / "agent.py"
+    inputs["after_source"] = EXAMPLE / "agent_fixed.py"
+    inputs["schema"] = json.loads((EXAMPLE / "no-second-refund.schema.json").read_text("utf-8"))
+    result = module.check(**{**inputs, **changed})
+    failed = {name for name, held in result["checks"].items() if not held}
+    assert result["fix_holds_on_the_recording"] is (not failed)
+    return failed
+
+
+def test_the_marked_trace_leads_to_the_linked_capsule(report: dict[str, Any]) -> None:
+    assert report["mlflow"] == "simulated"
+    assert report["trace"] == {
+        "marked": {"refund_is_correct": False},
+        "capsule_matches_link": True,
+        "tag": "matches",
+        "capsule_of_a_run_nobody_captured": None,
+    }
+
+
+def test_the_fix_holds_on_the_recording_and_the_limits_are_named(report: dict[str, Any]) -> None:
+    assert report["fix"]["fix_holds_on_the_recording"] is True
+    assert len(report["fix"]["checks"]) == 8 and all(report["fix"]["checks"].values())
+    assert "production is fixed" in report["fix"]["does_not_show"][0]
+
+
+def test_a_run_known_only_from_its_trace_is_not_replayed(report: dict[str, Any]) -> None:
+    assert report["imported_trace"] == {"replay_exit_code": 1, "not_replayable": True}
+
+
+def test_replaying_the_old_code_again_is_not_a_fix(report: dict[str, Any]) -> None:
+    failed = _failed(
+        report,
+        after=Path(report["capsules"]["before"]),
+        after_source=EXAMPLE / "agent.py",
+    )
+    assert failed == {"after_is_the_new_code", "after_passes"}
+
+
+def test_another_source_than_the_one_that_ran_is_noticed(
+    report: dict[str, Any], tmp_path: Path
+) -> None:
+    edited = tmp_path / "agent.py"
+    edited.write_bytes((EXAMPLE / "agent_fixed.py").read_bytes() + b"# edited later\n")
+    assert _failed(report, after_source=edited) == {"after_is_the_new_code"}
+
+
+def test_a_check_that_never_failed_proves_no_fix(report: dict[str, Any]) -> None:
+    """A trace marked wrong by mistake: the recorded output meets the expectation."""
+    assert _failed(report, schema={"type": "object"}) == {
+        "recorded_run_fails",
+        "before_repeats_the_failure",
+    }
+
+
+def test_a_replay_of_another_run_does_not_count(report: dict[str, Any], tmp_path: Path) -> None:
+    other = tmp_path / "other"
+    shutil.copytree(report["capsules"]["recorded"], other)
+    manifest = other / "capsule.yaml"
+    run_id = Path(report["capsules"]["recorded"]).name
+    manifest.write_text(manifest.read_text("utf-8").replace(run_id, "0" * 26), "utf-8")
+    assert _failed(report, recorded=other) == {"both_replay_the_recorded_run"}
+
+
+def test_an_edited_output_breaks_the_seal(report: dict[str, Any], tmp_path: Path) -> None:
+    """The old code's replay, edited to look like a pass of the new code."""
+    after = Path(report["capsules"]["after"])
+    forged = tmp_path / after.name
+    shutil.copytree(report["capsules"]["before"], forged)
+    shutil.copy(after / "outputs" / "stdout.txt", forged / "outputs" / "stdout.txt")
+    assert _failed(report, after=forged, seals=True) == {"seals_verify"}

@@ -219,7 +219,7 @@ def test_cli_imports_and_help_exits_zero_without_moved_dependencies(
     """`nova --help` must work on a plain `pip install novafabric`.
 
     This is the single most important guarantee in ADR-0222: whatever else
-    degrades, the CLI must start. It exercises the eager import chain
+    degrades, the CLI must start. `--help` loads every command, so it exercises the chain
     cli/main.py -> cli/insights.py -> lineage/analytics -> networkx, which is
     exactly why networkx stayed in core.
     """
@@ -410,7 +410,7 @@ def test_moved_distribution_present_in_its_extras(
 
 
 def test_networkx_stays_in_core(pyproject: dict[str, Any]) -> None:
-    """networkx is deliberately NOT moved: the CLI imports it eagerly."""
+    """networkx is deliberately NOT moved: `nova --help` imports it."""
     core = {_dist_name(req) for req in pyproject["project"]["dependencies"]}
     assert "networkx" in core
 

@@ -274,9 +274,9 @@ class TestStartCli:
             tmp_path, "--host", "0.0.0.0", "--insecure-no-auth", "--i-know-this-is-public"
         )
         assert result.exit_code == 0, result.output
-        assert fake_run.calls == [
-            {"host": "0.0.0.0", "port": 7433, "ssl_certfile": None, "ssl_keyfile": None}
-        ]
+        (call,) = fake_run.calls
+        assert (call["host"], call["port"]) == ("0.0.0.0", 7433)
+        assert call["ssl_certfile"] is None and call["ssl_keyfile"] is None
 
     def test_start_withholds_token_from_non_tty_and_from_the_logger(
         self,

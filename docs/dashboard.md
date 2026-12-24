@@ -732,7 +732,8 @@ successful copy through a status message.
 
 Each row's command comes from one table of checks that `nova verify` re-checks; a check the
 CLI does not re-check would read *No CLI equivalent* rather than borrow a generic command
-(today every listed check has one; capture completeness uses `nova validate`). When the capture stopped part way, the list also offers
+(today every listed check has one; capture completeness uses `nova validate`, and is not
+*Passed* when a line of the record is not valid JSON or the server could not check). When the capture stopped part way, the list also offers
 `nova validate <capsule_dir>`, the command that re-checks completeness, with a copy button;
 the summary and the JSON export carry it too.
 
@@ -2212,7 +2213,9 @@ drawn with), and the p95 line on the Analytics tab is mixed the same way. The sa
 The live topology viewer has its own fixed colours. The selected view button, the pause button and the
 labels of mid-size clusters in the treemap were white on `#3b82f6` (3.68:1) and are now on `#2563eb` (5.17:1);
 the error text, the time under the slider and the *LIVE* button when paused were 3.31–4.04:1 and are now at
-least 6.18:1. No test measures the viewer's colours yet.
+least 6.18:1. A test in the viewer's package
+(`test/topology/hardcoded-colours.test.ts`) counts its hard-coded colours per file so that they cannot
+grow; none measures their contrast yet.
 
 20 % is the strongest status-colour background the test allows under status text on a plain
 background. A badge inside a box that is itself tinted uses less, because the two tints add up: 12 % in an
@@ -2228,7 +2231,8 @@ it is now declared as the pending amber. The Admin confirm dialog's danger butto
 fill, 1.93:1 on the dark theme's red; they and the hovered **place hold** button now use
 `--color-on-status` (dark text in the dark theme, white in the light theme), and the Admin and
 Tokens accent buttons use `--color-accent-fg` instead of white
-(1.28–2.06:1 on the dark accents before).
+(1.28–2.06:1 on the dark accents before). The Admin confirm dialog has since become the
+dashboard's shared one, whose danger button is outlined instead of filled.
 
 Form fields have their own edge token. A field's resting border is the boundary that identifies
 the control, so SC 1.4.11 applies to it; it used `--color-border` (1.15–1.42:1) until it got

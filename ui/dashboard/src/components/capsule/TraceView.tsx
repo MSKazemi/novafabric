@@ -52,7 +52,7 @@ function ToolAnalyticsStrip({ toolCalls }: { toolCalls: unknown[] }) {
       {stats.map(s => (
         <span
           key={s.toolName}
-          className="bg-[var(--color-bg-sunken)] border border-[var(--color-border)] rounded px-2 py-1 text-[10px] font-mono text-[var(--color-text-muted)]"
+          className="bg-[var(--color-bg-sunken)] border border-[var(--color-border)] rounded px-2 py-1 text-[10px] font-mono text-[var(--color-text-muted)] [overflow-wrap:anywhere]"
           title={`${s.toolName}: ${s.count} call${s.count !== 1 ? 's' : ''}, ${average(s)}`}
         >
           {s.toolName} ({s.count}× · {average(s)})

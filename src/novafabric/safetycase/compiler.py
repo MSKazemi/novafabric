@@ -39,7 +39,7 @@ import yaml
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_capsule_file
-from novafabric._capsule_incomplete import CAPTURE_INCOMPLETE_REASON, incomplete_capsule_kind
+from novafabric._capsule_incomplete import record_incomplete_reason
 from novafabric.capsule.ulid_util import is_valid_ulid, new_ulid
 from novafabric.eval.significance import wilson_interval
 from novafabric.evidence.intoto import (
@@ -259,7 +259,7 @@ class SafetyCaseCompiler:
         self._replay_public_keys = tuple(replay_public_keys)
         self._evidence_counter = 0
         self._seal_broken = False
-        self._incomplete = False
+        self._incomplete: str | None = None
         self._uncovered: frozenset[str] = frozenset()
 
     # -- public API ----------------------------------------------------------
@@ -288,7 +288,7 @@ class SafetyCaseCompiler:
         self._evidence_counter = 0
         self._seal_broken = broken_seal(capsule_dir).broken
         self._uncovered = frozenset(uncovered_files(capsule_dir))
-        self._incomplete = incomplete_capsule_kind(capsule_dir) is not None
+        self._incomplete = record_incomplete_reason(capsule_dir)
         root_state = self._compile_claim(
             template.root, capsule_dir, nodes
         )
@@ -392,10 +392,10 @@ class SafetyCaseCompiler:
             # Evidence read from a capsule whose seal does not verify supports nothing.
             resolved.state = BackingState.CONTESTED
             resolved.contest_reason = "The capsule's seal does not verify."
-        if self._incomplete and resolved.state is BackingState.SUPPORTED:
-            # What a stopped capture left out is unknown.
+        if self._incomplete is not None and resolved.state is BackingState.SUPPORTED:
+            # What a stopped capture left out, or a broken line held, is unknown.
             resolved.state = BackingState.CONTESTED
-            resolved.contest_reason = CAPTURE_INCOMPLETE_REASON
+            resolved.contest_reason = self._incomplete
         ev = resolved.evidence
         # A file the seal does not name could have been written by anyone, later. A replay
         # attestation is made after sealing and carries its own trusted signature.
@@ -801,6 +801,16 @@ class SafetyCaseCompiler:
                 BackingState.CONTESTED,
                 contest_reason=(
                     f"The capture plane dropped events ({detail}); the log is incomplete."
+                ),
+            )
+        lost = {k: v for k, v in assertion.unreadable_counts.items() if v > 0}
+        if lost:
+            detail = ", ".join(f"{k}: {v}" for k, v in sorted(lost.items()))
+            return _Resolved(
+                ev,
+                BackingState.CONTESTED,
+                contest_reason=(
+                    f"Lines of the log could not be read ({detail}); the log is incomplete."
                 ),
             )
         if not any(count > 0 for count in assertion.event_counts.values()):

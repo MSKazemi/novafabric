@@ -39,7 +39,7 @@ from novafabric.cli._markup import safe
 from novafabric.compliance.incident.handover import HandoverError
 from novafabric.compliance.incident.handover_check import (
     FileResult,
-    cause_line,
+    cause_lines,
     check_files,
     is_handover,
     render_report,
@@ -102,8 +102,8 @@ def _shape_error(env: object) -> str | None:
 def _print_handover_claims(statement: dict[str, Any]) -> None:
     """Say whose words an incident handover holds, so a pass is not read as covering them."""
     predicate = statement.get("predicate")
-    if isinstance(predicate, dict):
-        console.print(f"  {safe(cause_line(predicate))}", soft_wrap=True)
+    for line in cause_lines(statement):
+        console.print(f"  {safe(line)}", soft_wrap=True)
     links = predicate.get("links") if isinstance(predicate, dict) else None
     if not isinstance(links, list) or not links:
         return

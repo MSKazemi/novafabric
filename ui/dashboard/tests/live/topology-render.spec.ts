@@ -293,7 +293,7 @@ test.describe('topology viewer in a real browser', () => {
     await expect(page.getByRole('status')).toContainText(/WebGL/);
     await expect(page.getByRole('button', { name: 'Table' })).toHaveAttribute('aria-pressed', 'true');
     for (const name of ['Cluster', 'Call-graph', '3D (experimental)']) {
-      await expect(page.getByRole('button', { name })).toBeDisabled();
+      await expect(page.getByRole('button', { name, exact: true })).toBeDisabled();
     }
     await expect(page.getByRole('table')).toBeVisible();
     expect(errors).toEqual([]);

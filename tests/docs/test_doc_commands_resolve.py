@@ -42,6 +42,7 @@ rot or quietly excuse a real instruction.
 
 from __future__ import annotations
 
+import ast
 import enum
 import re
 import shlex
@@ -611,3 +612,63 @@ def test_every_shell_block_command_parses() -> None:
         f"{len(found)} documented command line(s) are refused by their own command:\n"
         + "\n".join(found)
     )
+
+
+#: A whole command in a string or JSX text: one line that starts with ``nova``, or one in backticks.
+_IN_BACKTICKS = re.compile(r"`(nova [^`\n]+)`")
+_IN_JSX = re.compile(r"""(?:["'`>]|\$ )(nova [a-z][^"'`<\n]*)""")
+
+
+def _messages_in(python: str) -> Iterator[str]:
+    """Commands in backticks in the strings a program can print; docstrings are left out."""
+    tree = ast.parse(python)
+    docstrings = {
+        id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)
+    }
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and id(node) not in docstrings
+        ):
+            yield from _IN_BACKTICKS.findall(node.value)
+
+
+def _command_problems(command: str, root: Any) -> list[str]:
+    # A `{…}` is a value; what follows an escaped backtick, a dash or an open `{` is not command.
+    text = re.sub(r"\$?\{[^}]*\}", "VALUE", command)
+    text = re.split(r"\\| —|\{", text)[0]
+    if "*" in text:  # `nova export-*` names a family
+        return []
+    return problems_for(tuple(text.split()[1:]), root)
+
+
+def test_the_message_scan_finds_a_command_that_does_not_exist() -> None:
+    root = root_command()
+    (found,) = _messages_in('"""`nova nothing`"""\nx = "set it and run `nova cost ingest`"')
+    assert _command_problems(found, root)
+    (found,) = _IN_JSX.findall('<Row cmd="nova server flush-jwks-cache --server-url <url>" />')
+    assert _command_problems(found, root)
+    (found,) = _IN_JSX.findall('<Row cmd="nova server flush-jwks-cache --server <url>" />')
+    assert not _command_problems(found, root)
+    (found,) = _IN_JSX.findall("x={`nova promote ${a.name}@${a.version} --to staging`}")
+    assert _command_problems(found, root)
+    (found,) = _IN_JSX.findall("x={`nova promote direct ${a.name}@${a.version} --to staging`}")
+    assert not _command_problems(found, root)
+
+
+def test_messages_and_dashboard_name_real_commands() -> None:
+    root = root_command()
+    repo = Path(__file__).resolve().parents[2]
+    seen, bad = 0, []
+    for path in sorted((repo / "src" / "novafabric").rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        for command in _messages_in(text) if "`nova " in text else ():
+            seen += 1
+            bad += [f"{path.relative_to(repo)}: {p}" for p in _command_problems(command, root)]
+    for path in sorted((repo / "ui" / "dashboard" / "src").rglob("*.tsx")):
+        for command in _IN_JSX.findall(path.read_text(encoding="utf-8")):
+            seen += 1
+            bad += [f"{path.relative_to(repo)}: {p}" for p in _command_problems(command, root)]
+    assert seen > 100, "the scan found too few commands to mean anything"
+    assert not bad, "\n".join(bad)

@@ -26,8 +26,9 @@ export function IssueTokenDialog({
     setConfirming(true);
   };
 
+  // The confirm dialog closes when the request ends: until then the button it gives focus
+  // back to is disabled, and focus would be lost.
   const handleConfirm = async () => {
-    setConfirming(false);
     setSubmitting(true);
     setError(null);
     try {
@@ -38,6 +39,7 @@ export function IssueTokenDialog({
       setError((e as Error).message);
     } finally {
       setSubmitting(false);
+      setConfirming(false);
     }
   };
 
@@ -71,6 +73,7 @@ export function IssueTokenDialog({
                   {result.token}
                 </code>
                 <button
+                  autoFocus
                   onClick={handleCopy}
                   className="shrink-0 text-[10px] font-mono px-2 py-1.5 rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] transition-colors"
                 >
@@ -129,6 +132,7 @@ export function IssueTokenDialog({
           title="Issue new token?"
           message={`This will create a new local session token with label "${label}". The token value will only be shown once.`}
           confirmLabel="Issue"
+          pending={submitting}
           onConfirm={handleConfirm}
           onCancel={() => setConfirming(false)}
         />
@@ -149,7 +153,6 @@ export function TokenRow({
   const [error, setError] = useState<string | null>(null);
 
   const handleRevoke = async () => {
-    setConfirming(false);
     setRevoking(true);
     setError(null);
     try {
@@ -159,6 +162,7 @@ export function TokenRow({
       setError((e as Error).message);
     } finally {
       setRevoking(false);
+      setConfirming(false);
     }
   };
 
@@ -209,6 +213,7 @@ export function TokenRow({
           message={`This will revoke token "${token.label}" (${token.fingerprint}). It can no longer be used to authenticate. This cannot be undone.`}
           confirmLabel="Revoke"
           danger
+          pending={revoking}
           onConfirm={handleRevoke}
           onCancel={() => setConfirming(false)}
         />

@@ -10,6 +10,7 @@ real limits are tested by size, on texts that are cheap to refuse.
 
 from __future__ import annotations
 
+import contextlib
 import itertools
 import json
 import os
@@ -193,7 +194,7 @@ def test_pieces_tile_a_text_with_refused_gaps(small_limits: None, seed: int) -> 
     for start, end, over in secrets._pieces(text):
         assert start == covered and end > start
         covered = end
-        if over and secrets._AWS_LONG_GAP.search(text, max(0, start - 21), end):
+        if over and secrets._aws_long_gap().search(text, max(0, start - 21), end):
             refused += 1
     assert covered == len(text) and refused >= 2
     assert AWS_VALUE not in redact_secrets_in_text(text)
@@ -405,7 +406,7 @@ def test_the_pattern_itself_does_not_reach_over_the_bound() -> None:
         assert pattern.search(NAME + filler * BOUND + AWS_VALUE) is not None
         assert pattern.search(NAME + filler * (BOUND + 1) + AWS_VALUE) is None
     assert pattern.search(NAME + "=" * (BOUND + 1) + AWS_VALUE) is None
-    # The bound is on the whole gap: this one is the refusal's (_AWS_LONG_GAP).
+    # The bound is on the whole gap: this one is the refusal's (_aws_long_gap).
     assert pattern.search(NAME + " " * BOUND + "=" + AWS_VALUE) is None
     assert pattern.search(NAME + "\\n" * BOUND + AWS_VALUE) is not None  # two characters each
     assert pattern.search(NAME + "\\n" * (BOUND + 1) + AWS_VALUE) is None
@@ -609,7 +610,7 @@ _TRIGGER_FAMILIES = {
 @pytest.mark.parametrize("family", sorted(_TRIGGER_FAMILIES))
 def test_the_refusal_trigger_is_linear(family: str) -> None:
     """A name followed by sequences once took time quadratic in the bound; so would two runs in a row."""
-    search = secrets._AWS_LONG_GAP.finditer
+    search = secrets._aws_long_gap().finditer
     times = {
         n: min(_cpu(lambda t: list(search(t)), _TRIGGER_FAMILIES[family](n)) for _ in range(2))
         for n in (20_000, 160_000)
@@ -699,3 +700,45 @@ def test_a_dense_text_cut_into_pieces_keeps_what_it_holds_to_a_piece() -> None:
     assert int(peak_mb) <= 18, done.stdout
     assert left == "False" and marker == "False"  # nothing refused, the secret masked
     assert ids.strip() == "['github-token']"
+
+
+@pytest.mark.parametrize("name", [NAME, "AWS-Secret-Key", "se\x1b[0mcret_access_key", "secret\\u001b[1m_access_key"])
+@pytest.mark.parametrize("gap", [" ", "\\", "\x1b[0m", "\\\n"])
+@pytest.mark.parametrize("count", [0, BOUND, BOUND + 1])
+def test_a_skipped_search_for_long_gaps_would_have_found_none(name: str, gap: str, count: int) -> None:
+    for text in (f"{name}{gap * count}{AWS_VALUE}", f"{'x ' * 3000}{name}{gap * count}{AWS_VALUE}"):
+        found = [m.span() for m in secrets._long_gaps(text)]
+        assert found == [m.span() for m in secrets._aws_long_gap().finditer(text)]
+        assert bool(found) == (count > BOUND)
+
+
+def test_the_long_gap_pattern_is_not_compiled_for_a_text_that_cannot_match() -> None:
+    """Compiling it took 0.1 s and more in every process that imports the scanner."""
+    code = (
+        "from novafabric.capture import secrets\n"
+        "secrets.redact_secrets_in_text('plain text ' * 5000)\n"
+        "assert secrets._aws_long_gap.cache_info().currsize == 0\n"
+        "secrets.redact_secrets_in_text('aws_secret_access_key' + ' ' * 5000 + 'x')\n"
+        "assert secrets._aws_long_gap.cache_info().currsize == 1\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_a_text_met_too_deep_in_the_stack_is_refused_whole() -> None:
+    """With no room left to compile the long-gap pattern nothing passes unsearched."""
+    text = "AWS_SECRET_ACCESS_KEY" + "=" * 5000 + "A" * 40
+    pieces: list[tuple[int, int, bool]] = []
+
+    def descend() -> None:
+        secrets._aws_long_gap.cache_clear()
+        try:
+            descend()
+        finally:
+            if not pieces:
+                with contextlib.suppress(RecursionError):
+                    pieces.extend(secrets._pieces(text))
+
+    with pytest.raises(RecursionError):
+        descend()
+    assert pieces == [(0, len(text), True)]
+    assert [m.span() for m in secrets._long_gaps(text)] == [(0, len(text))]

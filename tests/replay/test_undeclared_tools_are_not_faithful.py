@@ -35,6 +35,8 @@ from novafabric.replay._undeclared_tools import (
     is_prefixed,
     note_for,
     only_tool_allowed,
+    prefix_separator,
+    tools_offered,
 )
 from novafabric.replay._wire_tool_calls import gemini_results, wire_tool_calls
 
@@ -378,6 +380,14 @@ def _served(name: str, surface: str) -> dict[str, Any]:
         ([_asked(), _served("impl", "record.tool"), ANSWERED], {("fetch", NOT_KNOWN): 1}),
         # An MCP tool under a prefixed name was served; an unrelated one was not it.
         ([_asked("srv__fetch"), _served("fetch", "mcp"), ANSWERED], {}),
+        # With one `_` it may be another tool altogether, that ran live: never dropped.
+        ([_asked("delete_user"), _served("user", "mcp"), ANSWERED],
+         {("delete_user", NOT_KNOWN): 1}),
+        ([_asked("delete_user", output_only=True), _served("user", "mcp")],
+         {("delete_user", NOT_KNOWN): 1}),
+        # A tool served after the workload answered the call did not answer it.
+        ([_asked("srv__fetch"), ANSWERED, _served("fetch", "mcp")],
+         {("srv__fetch", RAN_LIVE): 1}),
         ([_asked("fetch"), _served("other", "mcp"), ANSWERED], {("fetch", NOT_KNOWN): 1}),
         # The reply --refuse-undeclared stopped never reached the workload.
         ([_asked(), {"event": "divergence", "kind": "undeclared_tool_refused",
@@ -394,6 +404,89 @@ def test_the_event_log_is_folded_by_name_and_outcome(
     ]
     report = summarize([], [], events, divergence_policy="fail", substitute_tools=True)
     assert report.undeclared_tools == expected
+
+
+def test_the_note_says_why_a_similar_name_is_not_known() -> None:
+    from novafabric.replay._contract import TOOL_SURFACE_MCP
+
+    def note(served: str) -> str:
+        events = [_asked("delete_user"), _served(served, TOOL_SURFACE_MCP), ANSWERED]
+        report = summarize([], [], events, divergence_policy="fail", substitute_tools=True)
+        assert report.undeclared_deciding
+        return note_for(report.undeclared_tools, report.undeclared_similar)
+
+    assert "'delete_user' ('user' was served)" in note("user")
+    assert "was served)" not in note("fetch")
+
+
+def _dispatch(
+    tmp_path: Path, answered_at_capture: bool, tool: str, answer: str | None,
+    offered: tuple[str, ...], **request: Any,
+) -> dict[tuple[str, str], int]:
+    """Serve a reply that asks for *tool*, then one more call, which sends *answer* back."""
+    from novafabric.replay._contract import ReplayEventLog, read_events
+    from novafabric.replay._dispatcher import MockModelDispatcher
+
+    question: list[dict[str, Any]] = [{"role": "user", "content": "q"}]
+
+    def record(rid: str, messages: list[dict[str, Any]], message: dict[str, Any]) -> dict[str, Any]:
+        return {"model_call_id": rid, "gen_ai.system": "openai", "gen_ai.request.model": "m",
+                "gen_ai.request.messages": messages, "status": "success",
+                "gen_ai.response.choices": [{"index": 0, "message": message}]}
+
+    result = {"role": "tool", "tool_call_id": "c1", "content": "x"}
+    records = [
+        record("m1", question, {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "c1", "name": tool, "arguments": "{}"}]}),
+        record("m2", [*question, result] if answered_at_capture else question,
+               {"role": "assistant", "content": "ok"}),
+    ]
+    log = tmp_path / "events.jsonl"
+    dispatcher = MockModelDispatcher(
+        records, events=ReplayEventLog(log), divergence_policy="warn",
+        recorded_tool_names=frozenset(),
+    )
+    tools = [{"type": "function", "function": {"name": name}} for name in offered]
+    dispatcher._take("openai", stream=False, asynchronous=False,
+                     request={"model": "m", "messages": question, "tools": tools, **request})
+    sent = [] if answer is None else [{**result, "content": answer}]
+    dispatcher._take("openai", stream=False, asynchronous=False,
+                     request={"model": "m", "messages": [*question, *sent]})
+    report = summarize(
+        records, [], read_events(log), divergence_policy="warn", substitute_tools=True
+    )
+    return report.undeclared_tools
+
+
+@pytest.mark.parametrize(
+    ("answered_at_capture", "outcome"),
+    [
+        (False, OUTPUT_ONLY),  # ordinary structured output: nobody ever answers it
+        (True, NOT_KNOWN),  # at capture it had a result, so it is a function
+    ],
+)
+def test_a_forced_tool_the_recorded_run_answered_is_no_structured_output(
+    tmp_path: Path, answered_at_capture: bool, outcome: str
+) -> None:
+    found = _dispatch(tmp_path, answered_at_capture, "City", None, ("City",),
+                      tool_choice={"type": "function", "function": {"name": "City"}})
+    assert found == {("City", outcome): 1}
+
+
+@pytest.mark.parametrize(
+    ("offered", "agent", "outcome"),
+    [
+        (("transfer_to_billing_eu",), "Billing EU", HANDOFF),
+        (("other",), "Billing EU", RAN_LIVE),  # the request offered no such hand-off
+        (("transfer_to_billing_eu",), "Refunds", RAN_LIVE),  # another agent than the name says
+    ],
+)
+def test_a_hand_off_is_one_the_request_offered(
+    tmp_path: Path, offered: tuple[str, ...], agent: str, outcome: str
+) -> None:
+    answer = json.dumps({"assistant": agent})
+    found = _dispatch(tmp_path, True, "transfer_to_billing_eu", answer, offered)
+    assert found == {("transfer_to_billing_eu", outcome): 1}
 
 
 def test_a_recorded_tool_replay_does_not_intercept_is_named() -> None:
@@ -430,10 +523,27 @@ def test_a_name_or_an_answer_that_only_looks_alike_is_not_excused() -> None:
     assert is_prefixed("srv__get-weather", "get_weather")
     assert not is_prefixed("get_weather", "get_weather")  # that one is declared
     assert not is_prefixed("forget_weather", "get_weather")
+    assert prefix_separator("forget_weather", "get_weather") is None
+    assert not is_prefixed("delete_user", "user") and not is_prefixed("web-search", "search")
+    assert is_prefixed("srv/search", "search") and is_prefixed("mcp__srv__a-b", "a_b")
+    assert prefix_separator("delete_user", "user") == "_"
     assert is_handoff_answer("transfer_to_b", '{"assistant": "B"}')
     assert not is_handoff_answer("transfer_to_b", '{"assistant": "B", "paid": 1}')
     assert not is_handoff_answer("transfer_money", '{"assistant": "B"}')
     assert not is_handoff_answer("transfer_to_b", "sent")
+
+
+@pytest.mark.parametrize(
+    ("request_", "expected"),
+    [
+        ({"tools": [{"type": "function", "function": {"name": "A"}}, {"name": "B"}]}, {"A", "B"}),
+        ({"toolConfig": {"tools": [{"toolSpec": {"name": "A"}}]}}, {"A"}),
+        ({"tools": [{"functionDeclarations": [{"name": "A"}, {"name": "B"}]}]}, {"A", "B"}),
+        ({"tools": 3}, set()), ({"tools": [None, 3]}, set()), (None, set()),
+    ],
+)
+def test_the_tools_a_request_offers_are_read(request_: Any, expected: set[str]) -> None:
+    assert tools_offered(request_) == expected
 
 
 def test_the_note_only_advises_when_something_may_have_run() -> None:

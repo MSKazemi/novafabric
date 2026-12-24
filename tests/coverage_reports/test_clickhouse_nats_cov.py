@@ -364,12 +364,18 @@ class TestAccumulatorWrites:
 
 class TestAccumulatorAggregate:
     def test_aggregate_cost_report(self) -> None:
-        rows = [["gpt-4o", 12, 3400], ["claude", 5, None]]
+        rows = [["gpt-4o", 12, 3400, 0], ["claude", 5, None, 5]]
         client = _mock_ch_client(query_rows=rows)
         acc = cha.ClickHouseAccumulator(client=client)
         out = acc.aggregate_cost_report("2024-01-01T00:00:00")
-        assert out[0] == {"model_id": "gpt-4o", "call_count": 12, "tokens": 3400}
-        assert out[1]["tokens"] == 0  # None coerced to 0
+        assert out[0] == {
+            "model_id": "gpt-4o",
+            "call_count": 12,
+            "tokens": 3400,
+            "calls_without_tokens": 0,
+        }
+        # No call reported tokens: 0, with the calls that left it unknown.
+        assert (out[1]["tokens"], out[1]["calls_without_tokens"]) == (0, 5)
 
 
 class TestAccumulatorRequireGuard:

@@ -29,12 +29,20 @@ only; **not available** is not built. "Since" is the first release that has it.
 | [Run lookup](#checking-that-a-run-id-exists): does a run ID exist (`lookup_run`) | experimental | 0.124.0 | 3.19.0 |
 | [Score provenance receipts](#score-provenance-receipts) (`score_receipt`) | experimental | 0.124.0 | 3.19.0 |
 | [Regression alarm over saved receipts](#regression-alarm-over-saved-receipts) (`score_window`, `window_alarm`) | experimental | 0.125.0 | Not needed |
-| A `nova` command for MLflow, or an `mlflow` extra of the `novafabric` package | not available | — | — |
+| [Name the registered model version](mlflow-registry.md) a run used, in the capsule or in a signed statement (`record_registered_model`, `attest_model_version`) | experimental | Unreleased | 3.19.0, source tree only |
+| [Compare a run with a capsule](../cli-reference.md#nova-evidence-experimental-v0500-adr-0087) (`nova evidence completeness --coverage --mlflow-run`, `compare_run`) | experimental | Unreleased | 3.19.0, source tree only |
+| A `nova` command to link, publish, import or export, or an `mlflow` extra of the `novafabric` package | not available | — | — |
 
 NovaFabric sends no metrics, parameters, models or artifacts to MLflow and writes no feedback back.
-`import_feedback` imports human feedback only, never expectations or model-judge scores; a score
+`import_feedback` never imports expectations, and feedback of a model judge or code only on request; a score
 receipt records model-judge scores as `imported_unverified`. `novafabric.adapters.validate_run_id` checks
 nothing and always returns `None`.
+
+Limits of the run comparison and of the store address:
+
+- Spans without a type are only counted in `mlflow_untyped_spans`; they do not make a side `not_readable`.
+- Traces in an experiment you may not see are not counted, and nothing says so.
+- A missing SQLite file is refused, but a missing file store (`./mlruns`) is not: MLflow creates the folder.
 
 ## Linking a run
 
@@ -73,7 +81,8 @@ While the server cannot be reached, MLflow's client tries again for some minutes
 here returns. `MLFLOW_HTTP_REQUEST_MAX_RETRIES` and `MLFLOW_HTTP_REQUEST_TIMEOUT` bound that.
 
 To see these calls without an MLflow server, run the
-[offline demo](../../examples/mlflow-demo/README.md). It uses a simulated MLflow.
+[offline demo](../../examples/mlflow-demo/README.md). It uses a simulated MLflow, as does
+[from a failing trace to a replayed fix](../../examples/mlflow-trace-to-fix/README.md).
 
 ### What leaves the machine
 
@@ -129,6 +138,15 @@ and whether the tags `matches`, `differs` or are `missing`.
 A job on an air-gapped node, for example under SLURM, captures as usual and contacts no tracking
 server. After the job, on a host that can reach MLflow, `publish_run` creates one MLflow run for a
 finished capsule in an experiment you name. You start it; nothing publishes on its own.
+[Job scripts for an array and for a requeued job](../../examples/hpc-slurm-job/README.md#a-job-array)
+are in the Slurm example.
+
+The publishing host needs to read the capsules and needs both packages, which the compute nodes do
+not: `pip install novafabric mlflow`. The experiment must exist, and its numeric id is what you pass:
+
+```bash
+MLFLOW_TRACKING_URI=http://127.0.0.1:5000 mlflow experiments create --experiment-name offline-jobs
+```
 
 ```python
 from pathlib import Path
@@ -185,7 +203,7 @@ outcome of the job**: the outcome stays in the capsule.
 | `local_only` | No destination given; `tags` is the preview. |
 | `dry_run` | No run exists for this capsule; one would be created. |
 | `published` | Run created and its tags read back. |
-| `already_published` | The experiment already has a run for this capsule, including one tagged by `link_run`. |
+| `already_published` | The experiment already has a run for this capsule, including one tagged by `link_run`. `matching_runs` (since v0.125.0) says how many; with more than one, `mlflow_run_id` is only one of them. |
 | `conflict` | A run has this capsule run id and a different digest. Nothing is written. |
 | `run_deleted` | The run for this capsule was deleted. It is not created again. |
 | `run_unavailable` | The experiment could not be searched, so nothing was created. |
@@ -234,7 +252,8 @@ only:** on Windows it publishes without a lock, so two publishers can create two
 **Status: experimental.** Python API only; there is no `nova` command for it.
 
 `import_feedback` reads the assessments of one MLflow trace and records each **human feedback** as a
-score on a capsule you name. It only reads from MLflow.
+score on a capsule you name. It only reads from MLflow. Feedback of
+[model judges and code](#model-judges-and-code) is imported only when you ask for it.
 
 ```python
 from novafabric.interop.mlflow_feedback import import_feedback
@@ -250,7 +269,8 @@ for item in receipt.items:
 
 | From MLflow | Default | `NOVA_CAPTURE_LEVEL=forensic` or `air_gapped` |
 |---|---|---|
-| Reviewer (`source_id`) | keyed digest | text, secrets redacted |
+| Human reviewer (`source_id`) | keyed digest | text, secrets redacted |
+| Name of a model judge or of code (`source_id`) | as is, secrets redacted | as is, secrets redacted |
 | Text value | keyed digest | text, secrets redacted |
 | Reviewer role, if the assessment states one | keyed digest | text, secrets redacted |
 | Rationale (in the receipt only) | keyed digest | text, secrets redacted |
@@ -265,29 +285,47 @@ key, which is created on first use. Redaction matches known secret formats, not 
 | `status` | Meaning |
 |---|---|
 | `imported`, `already_imported` | Recorded now, or recorded before. |
-| `conflict` | This assessment was imported with a different content. Nothing is changed. Importing again at another capture level or with another key also reports this for text. |
+| `revised` | The value or the role was changed in MLflow. The new one is recorded and supersedes the earlier one, which stays in the log. |
+| `conflict` | The assessment differs from what was recorded, and no correction can be recorded: it was renamed, somebody corrected the score in NovaFabric, or a text cannot be compared because the capture level or the digest key is another one. Nothing is changed, and the earlier score still counts. |
 | `rejected` | A score config with this name does not allow the value. A digest of a text value counts as a value. |
 | `digest_unavailable` | The content-digest key cannot be used, so nothing was recorded. |
-| `skipped_not_human` | An expectation, or feedback from a model judge or from code. |
-| `skipped_unsupported_value` | An error, an empty value, a list or a mapping. |
-| `skipped_overridden` | Overridden in MLflow by something that is not human feedback. |
+| `skipped_not_human` | An expectation, or feedback from a source you did not ask for. |
+| `skipped_unsupported_value` | An error, an empty value, a list or a mapping. If a score was recorded for it before, that score is withdrawn. |
+| `skipped_overridden` | Overridden in MLflow by feedback from a source you did not ask for, or by one that was imported before this one. |
 | `skipped_no_id` | No usable assessment id. |
 | `withdrawn` | Imported before, now deleted or invalid in MLflow. A withdrawal record was added. |
 | `reinstated` | Withdrawn or replaced before, valid in MLflow again. Recorded anew. |
 
-A human override of an imported feedback is recorded as a correction that supersedes it.
+An override of an imported feedback is recorded as a correction that supersedes it. Feedback of several
+reviewers that differs is kept as several scores: nothing is averaged or chosen.
 
 ### Reviewer role
 
 **Status: experimental.** MLflow has no role field for a reviewer. Put the role in the assessment's
 metadata under `reviewer_role`, or name your own entry with `import_feedback(..., role_key="job")`.
-Without it, no role is recorded. A role added or changed after the first import is a `conflict`.
+Without it, no role is recorded. A role added, changed or removed later is `revised`.
+
+### Model judges and code
+
+**Status: experimental.** To import feedback of a model judge or of code as well, name the sources:
+
+```python
+import_feedback(
+    "path/to/capsule", "<mlflow-trace-id>", tracking_uri="http://127.0.0.1:5000",
+    sources=("human", "judge", "code"),
+)
+```
+
+The score's `source` says `human`, `judge` or `code`, as MLflow states it. An imported judge is not
+calibrated, and its version is not known; a [score receipt](#score-provenance-receipts) can carry
+the version you declare. A human who overrides a judge in MLflow supersedes the judge's score. Changes to a
+source you do not name are not recorded, except that a deleted or invalid feedback is withdrawn.
 
 ### Withdrawals
 
 **Status: experimental.** MLflow is read only when you import, so import the trace again to record a
 withdrawal. A feedback from an earlier import of this trace that is now deleted, or invalid with no
-human override in its place, gets a new line with `"withdrawn": true` that supersedes it. The
+imported override in its place, gets a new line with `"withdrawn": true` that supersedes it. The
 earlier line is not changed. Neither line counts in aggregates, reports or gates; `nova eval score list`
 shows both. `nova experiment` comparisons refuse an item whose recorded score was withdrawn. The
 record's time is the import time: it does not say when, or by whom, it was withdrawn in MLflow.
@@ -300,7 +338,12 @@ Older NovaFabric versions reject a `scores.jsonl` that holds `reviewer_role`, `e
 
 - MLflow does not say that the trace and the capsule describe the same execution; you assert it.
 - A score is not signed by the reviewer, and an imported review is a claim read from MLflow, not
-  proof of who reviewed what. For signed human review use `nova annotate`.
+  proof of who reviewed what: a program that can write to the server can call itself human. For
+  signed human review use `nova annotate`.
+- `revised` and the import of judges and code were tested with a stand-in client, not yet against a
+  real MLflow server.
+- Changes between two imports are not seen; only the state at each import is recorded.
+- The span an assessment is on is not recorded: every score is on the whole capsule.
 - The receipt is returned to you and written nowhere. A rationale edited in MLflow after the first
   import is not detected.
 - Expectations are not imported.
@@ -499,4 +542,5 @@ or the capsule of a run. By hand, for runs that `link_run` or `publish_run` tagg
 
 For captures made by an Airflow task, the experimental
 [Airflow join](../../integrations/airflow/README.md#join-to-mlflow-runs) (first ships in 0.125.0)
-checks offline that saved receipts tie a task try, a capsule and an MLflow run together.
+checks offline that saved receipts tie a task try, a capsule and an MLflow run together, for one
+task or a whole DAG run.

@@ -1,0 +1,203 @@
+"""Release signals a promotion dossier joins to one candidate capsule (experimental).
+
+Each function reads records that already exist and says how far they reach: the signed
+statement about a registry model version, the report-only evaluation gate, and the human
+scores of the capsule. Nothing here writes, contacts a registry or decides anything.
+A signal that is absent, unreadable or about another capsule is never a good result.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from novafabric.eval.evidence_gate import GateVerdict, evaluate_evidence_gate
+from novafabric.eval.experiment import Experiment, load_experiment
+from novafabric.eval.score_store import capsule_scores
+from novafabric.eval.scores import ScoreSource, effective_scores
+from novafabric.interop.mlflow_link import MlflowLinkError
+from novafabric.interop.mlflow_registry_attest import verify_model_version_attestation
+
+
+@dataclass(frozen=True)
+class ModelVersionQuery:
+    """The model version asked about, and the signed statement that should name it."""
+
+    name: str
+    version: str
+    #: From ``attest_model_version``. ``None``: there is no statement.
+    envelope: Mapping[str, Any] | None = None
+    #: The signer's public key, which the caller already trusts.
+    public_pem: bytes | None = None
+
+
+@dataclass(frozen=True)
+class EvaluationQuery:
+    """The two experiments to compare, as ``nova eval evidence-gate`` takes them."""
+
+    baseline: str
+    candidate: str
+    metric: str
+    direction: str
+    experiments_dir: Path | None = None
+    accept_unsigned_scores: bool = False
+
+
+@dataclass(frozen=True)
+class ModelVersionEvidence:
+    #: ``attested`` (the signer's claim, checked against the capsule), ``failed`` or
+    #: ``not_checked``.
+    status: str
+    name: str | None = None
+    version: str | None = None
+    #: When the registry was read. It can have changed since.
+    observed_at: str | None = None
+    message: str = ""
+
+
+@dataclass(frozen=True)
+class EvaluationEvidence:
+    #: The gate's ``PASS_CANDIDATE``, ``FAIL`` or ``UNKNOWN``, or ``not_checked``.
+    status: str
+    metric: str | None = None
+    #: Items of the candidate experiment. The candidate capsule is one of them.
+    items: int = 0
+    #: Codes of the gate's findings: ``nova eval evidence-gate`` shows the detail.
+    findings: tuple[str, ...] = ()
+    message: str = ""
+
+
+@dataclass(frozen=True)
+class HumanReviewEvidence:
+    #: ``recorded``, ``none`` or ``unreadable``. ``recorded`` does not mean favourable.
+    status: str
+    #: Metric, value and reviewer as recorded. A text value is left out (``None``).
+    scores: tuple[dict[str, Any], ...] = field(default_factory=tuple)
+    message: str = ""
+
+
+def model_version_signal(
+    candidate: Path, query: ModelVersionQuery | None, gaps: list[str]
+) -> ModelVersionEvidence:
+    if query is None:
+        return ModelVersionEvidence("not_checked", message="no model version was given")
+
+    def outcome(status: str, message: str) -> ModelVersionEvidence:
+        gaps.append(f"model version: {message}")
+        return ModelVersionEvidence(status, query.name, query.version, message=message)
+
+    if query.envelope is None or query.public_pem is None:
+        return outcome("not_checked", "no signed statement with a trusted public key was given")
+    try:
+        predicate = verify_model_version_attestation(
+            dict(query.envelope), candidate, query.public_pem
+        )
+        named = (predicate["model"]["name"], predicate["model"]["version"])
+        observed_at = predicate.get("observedAt")
+    except MlflowLinkError as exc:
+        return outcome("failed", str(exc))
+    except Exception as exc:  # noqa: BLE001 - unverifiable is a gap, never a pass
+        return outcome("failed", f"the statement could not be checked ({type(exc).__name__})")
+    if named != (query.name, query.version):
+        return outcome("failed", "the signed statement names another model version")
+    gaps.append(
+        "model version: the signer paired it with the capsule; the weights are not identified"
+    )
+    return ModelVersionEvidence(
+        "attested",
+        query.name,
+        query.version,
+        observed_at if isinstance(observed_at, str) else None,
+    )
+
+
+def _holds(experiment: Experiment, capsule: Path) -> bool:
+    wanted = capsule.resolve()
+    return any(Path(run.capsule_ref).resolve() == wanted for run in experiment.runs)
+
+
+def evaluation_signal(
+    candidate: Path,
+    baseline: Path | None,
+    query: EvaluationQuery | None,
+    *,
+    candidate_verified: bool,
+    gaps: list[str],
+) -> EvaluationEvidence:
+    if query is None:
+        return EvaluationEvidence("not_checked", message="no evaluation was given")
+
+    def unchecked(message: str) -> EvaluationEvidence:
+        gaps.append(f"evaluation: not checked: {message}")
+        return EvaluationEvidence("not_checked", query.metric, message=message)
+
+    try:
+        experiment = load_experiment(query.candidate, query.experiments_dir)
+        if not _holds(experiment, candidate):
+            # Good scores of another run say nothing about this one.
+            return unchecked("the candidate experiment does not include the candidate capsule")
+        report = evaluate_evidence_gate(
+            query.baseline,
+            query.candidate,
+            metric=query.metric,
+            direction=query.direction,
+            experiments_dir=query.experiments_dir,
+            accept_unsigned_scores=query.accept_unsigned_scores,
+        )
+    except Exception as exc:  # noqa: BLE001 - cannot evaluate is a gap, never a pass
+        return unchecked(f"the experiment could not be evaluated ({type(exc).__name__})")
+
+    verdict = report.verdict
+    codes = tuple(dict.fromkeys(finding.code for finding in report.findings))
+    message = ""
+    if verdict is GateVerdict.PASS_CANDIDATE and not candidate_verified:
+        # The gate checks seals without the caller's trust anchors, so it can be more lenient.
+        verdict = GateVerdict.UNKNOWN
+        message = "the candidate capsule is not verified, so its scores support nothing"
+        gaps.append(f"evaluation: UNKNOWN: {message}")
+    elif verdict is not GateVerdict.PASS_CANDIDATE:
+        message = "the evidence gate did not support a pass"
+        gaps.append(f"evaluation: {verdict.value}: {', '.join(codes)}")
+    if query.accept_unsigned_scores:
+        gaps.append("evaluation: scores that no seal covers were accepted")
+    if baseline is not None:
+        try:
+            same = _holds(load_experiment(query.baseline, query.experiments_dir), baseline)
+        except Exception:  # noqa: BLE001 - the gate already reported it as unavailable
+            same = False
+        if not same:
+            gaps.append("evaluation: its baseline does not include the baseline capsule")
+    return EvaluationEvidence(verdict.value, query.metric, len(experiment.runs), codes, message)
+
+
+def human_review_signal(
+    candidate: Path, data_dir: Path | None, gaps: list[str]
+) -> HumanReviewEvidence:
+    try:
+        human = [
+            score
+            for score in effective_scores(capsule_scores(candidate, data_dir))
+            if score.source is ScoreSource.HUMAN
+        ]
+    except Exception as exc:  # noqa: BLE001 - an unreadable log is not an empty one
+        message = f"the scores could not be read ({type(exc).__name__})"
+        gaps.append(f"human review: {message}")
+        return HumanReviewEvidence("unreadable", message=message)
+    if not human:
+        return HumanReviewEvidence("none", message="no human score is recorded")
+    gaps.append("human review: the reviewer names are as recorded; no signature was checked")
+    return HumanReviewEvidence(
+        "recorded",
+        tuple(
+            {
+                "metric": score.name,
+                # Free text can hold prompt or customer content.
+                "value": None if isinstance(score.value, str) else score.value,
+                "reviewer": score.evaluator_id,
+                "created_at": score.created_at,
+            }
+            for score in human
+        ),
+    )

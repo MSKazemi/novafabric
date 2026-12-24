@@ -1571,6 +1571,14 @@ def _map_spans(
                 continue
             # kept for the reader, but never presented as measured usage
             _carry(key, event.pop(key), unmapped, gate, result)
+        if kind == "model":
+            # What the source reported, as every writer states it; a missing count is
+            # left out here and above, never filled with a 0.
+            event["nova.usage"] = {
+                key.removeprefix("gen_ai.usage."): event[key]
+                for key in _USAGE_KEYS
+                if key in event
+            }
         for key in sorted(_FIELD_TYPES.keys() & event.keys()):
             if not _FIELD_TYPES[key](event[key]):
                 _carry(key, event.pop(key), unmapped, gate, result)

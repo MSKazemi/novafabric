@@ -158,7 +158,8 @@ line, since v0.124.0 (v0.122.0 and earlier pass it).
   a strict stream that is present but unreadable. A line that is valid JSON but not a
   valid record is not caught by this check. In any
   other capsule-root `*.jsonl` stream it is an advisory warning
-  (`<stream>: N line(s) are not valid JSON (first at line M)`, exit 0).
+  (`<stream>: N line(s) are not valid JSON (first at line M)`, exit 0) that names the lines
+  and says that the record of the run is not complete.
   The capsule's other append-only streams are appended to the same way, and opened
   without following links: `assets.jsonl` (also written by the registry's
   asset-consumption record), `scores.jsonl`, `comments.jsonl`, `attestations.jsonl`,
@@ -351,7 +352,7 @@ Slurm job.
 | `runner.image.unresolved_reason` | instead of all three above | why no digest was recorded: the image could not be inspected, the pod was not found, or the tag pointed at a different image after the run than before it |
 | `slurm.job_id` | `SLURM_JOB_ID` is set, or `--runner slurm` | the job id |
 | `slurm.array_job_id`, `slurm.array_task_id` | array jobs | `SLURM_ARRAY_JOB_ID`, `SLURM_ARRAY_TASK_ID` |
-| `slurm.restart_count` | Slurm restarted the job, for example with `scontrol requeue` (*since v0.124.0*) | `SLURM_RESTART_COUNT`, a whole number. All attempts of a job share `job_id`; this tells them apart. Slurm sets the variable only after a restart, so **absent means not reported, not 0**: the first attempt has none, and neither has a capsule from an earlier version or from `--runner slurm` |
+| `slurm.restart_count` | Slurm restarted the job, for example with `scontrol requeue` (*since v0.125.0*) | `SLURM_RESTART_COUNT`, a whole number. All attempts of a job share `job_id`; this tells them apart. Slurm sets the variable only after a restart, so **absent means not reported, not 0**: the first attempt has none, and neither has a capsule from an earlier version or from `--runner slurm`, which submits with `--no-requeue`. To have a job requeued, [capture inside your own batch script](../../examples/hpc-slurm-job/README.md#a-requeued-job) |
 | `slurm.partition`, `slurm.cluster` | when Slurm set them | `SLURM_JOB_PARTITION`, `SLURM_CLUSTER_NAME`. For `--runner slurm`: the partition only if you requested one, the cluster only on a multi-cluster site |
 | `slurm.node_count` | when Slurm set it | `SLURM_JOB_NUM_NODES` |
 | `slurm.node_list_hash` | when Slurm set it | `sha256:` + 16 hex of `SLURM_JOB_NODELIST`. Node names are hostnames, so they are hashed like `env.lock:host.hostname`. To check a node list, hash the same string |
@@ -450,10 +451,11 @@ a capsule contains no secret: detection is by pattern, so a secret in a format o
 rule knows passes through unchanged and the proof shows zero findings for it. The known
 limits are listed below.
 
-**Detected** by `gitleaks-core-v0` 0.12.5 (31 rules, `capture/secrets.py:_RULES`):
+**Detected** by `gitleaks-core-v0` 0.13.0 (32 rules, `capture/secrets.py:_RULES`):
 API keys with a known prefix for OpenAI, Anthropic, Hugging Face, Replicate,
 LangFuse, LangSmith, Weaviate, Qdrant and Pinecone (`pckey_`/`pcsk_`); from pack 0.11.0
-Groq (`gsk_`) and Perplexity (`pplx-`) keys with 40 or more letters or digits; Cohere,
+Groq (`gsk_`) and Perplexity (`pplx-`) keys with 40 or more letters or digits; from pack 0.13.0
+Together project and organization keys (`tgp_v1_`, `tgo_v1_`); Cohere, older
 Together and Mistral keys by shape alone (a bare 40-character alphanumeric, 64-hex
 or 32-character alphanumeric token), which is also why those three rules never
 cause a binary file to be dropped; AWS access key IDs (`AKIA`, `ASIA`, `ABIA`, `ACCA`, `A3T…`); an AWS secret access
@@ -487,7 +489,7 @@ pack 0.12.3 (works today) more names, such as `passwd`, `password_confirmation`,
 cursor and title sequences next to or inside a token are read through, except in the forms
 listed under "Not detected".
 
-**Not detected** by the default pack (checked against pack 0.12.5):
+**Not detected** by the default pack (checked against pack 0.13.0):
 
 - a bare 40-character AWS secret access key with no key name next to it (one
   made only of letters and digits may still be caught, by accident, by the

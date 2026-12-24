@@ -34,7 +34,7 @@ import errno
 import json
 import os
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, Literal
 
@@ -89,6 +89,9 @@ STRICT_STREAM_FILES: tuple[str, ...] = (
     "attestations.jsonl",
     "lineage.jsonl",
 )
+
+#: Most line numbers named for one stream; the count always covers all of them.
+MAX_LINE_NUMBERS = 10
 
 #: The marker as ``yaml.dump`` writes it: a two-space key under ``metadata:``. A
 #: cheap byte pre-filter so a list of finished capsules is never YAML-parsed for it.
@@ -460,23 +463,68 @@ def scan_whole_lines(capsule_dir: Path, name: str) -> tuple[int, int | None, str
     but could not be opened or read (permissions, a link or special file, an I/O
     error) -- what ``nova validate`` fails for a strict stream. Never raises.
     """
+    count, numbers, unreadable = _scan(capsule_dir, name, torn_too=False)
+    return count, numbers[0] if numbers else None, unreadable
+
+
+def unparseable_line_numbers(capsule_dir: Path, name: str) -> tuple[int, list[int]]:
+    """:func:`unparseable_whole_lines` with the first :data:`MAX_LINE_NUMBERS` line numbers."""
+    count, numbers, _unreadable = _scan(capsule_dir, name, torn_too=False)
+    return count, numbers
+
+
+def _scan(
+    capsule_dir: Path, name: str, *, torn_too: bool
+) -> tuple[int, list[int], str | None]:
     from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file  # noqa: PLC0415
 
-    count = 0
-    first: int | None = None
     try:
         with open_capsule_file(capsule_dir, name, operation="unparseable-line check") as f:
-            for number, raw in enumerate(f, start=1):
-                if not raw.endswith(b"\n") or not raw.strip():
-                    continue
-                try:
-                    json.loads(raw.decode("utf-8"))
-                except (UnicodeDecodeError, ValueError, RecursionError):
-                    count += 1
-                    if first is None:
-                        first = number
+            return (*not_json_lines(f, torn_too=torn_too), None)
     except FileNotFoundError:
-        return 0, None, None
+        return 0, [], None
     except (OSError, CapsuleEntryError, ValueError) as exc:
-        return 0, None, str(exc) or type(exc).__name__
-    return count, first, None
+        return 0, [], str(exc) or type(exc).__name__
+
+
+def not_json_lines(lines: Iterable[bytes], *, torn_too: bool) -> tuple[int, list[int]]:
+    """How many of *lines* are not JSON, and the numbers of the first of them.
+
+    A blank line is not counted. A final line with no newline is judged only with
+    *torn_too*. Raises only what reading *lines* raises.
+    """
+    count = 0
+    numbers: list[int] = []
+    for number, raw in enumerate(lines, start=1):
+        if not raw.strip() or not (torn_too or raw.endswith(b"\n")):
+            continue
+        try:
+            json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            count += 1
+            if len(numbers) < MAX_LINE_NUMBERS:
+                numbers.append(number)
+    return count, numbers
+
+
+def record_incomplete_reason(capsule_dir: Path) -> str | None:
+    """Why no report may call the record of *capsule_dir* complete, or None.
+
+    Either the capture stopped part way, or a capsule-root stream holds a line that is
+    not JSON (a torn final line counts): that record is lost to every reader. The text
+    holds counts only, never a name from the capsule. None does not mean that the
+    record is complete. Reads every stream; never raises.
+    """
+    if incomplete_capsule_kind(capsule_dir) is not None:
+        return CAPTURE_INCOMPLETE_REASON
+    counts = [
+        _scan(capsule_dir, name, torn_too=True)[0]
+        for name in capsule_jsonl_streams(capsule_dir)
+    ]
+    files = sum(1 for n in counts if n)
+    if not files:
+        return None
+    return (
+        f"unreadable_lines: {sum(counts)} line(s) in {files} stream file(s) are not valid "
+        "JSON, so the record of this run is not complete"
+    )

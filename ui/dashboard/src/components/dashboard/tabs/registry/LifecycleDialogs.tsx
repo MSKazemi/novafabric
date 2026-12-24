@@ -113,7 +113,7 @@ export function EvalDialog({
       open={!!target}
       title="Run evaluation suites"
       description={target ? `Run all evaluation suites configured for this asset. Results are written to the registry and used to gate promotion.` : ''}
-      cliEquivalent={target ? `nova eval ${target.name}@${target.version}` : ''}
+      cliEquivalent={target ? `nova eval agent ${target.name}@${target.version}` : ''}
       details={target && (
         <div className="mt-3 space-y-1.5">
           <span className="text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] font-semibold">
@@ -173,7 +173,7 @@ export function PromoteDialog({
       open={!!target}
       title="Promote asset"
       description={target ? `Move ${target.name}@${target.version} from ${target.status} to a new lifecycle stage.${target.asset_type === 'agent' ? ' Agent assets must have a passing eval unless --force is used.' : ''}` : ''}
-      cliEquivalent={target ? `nova promote ${target.name}@${target.version} --to ${promoteTo}${force ? ' --force' : ''}` : ''}
+      cliEquivalent={target ? `nova promote direct ${target.name}@${target.version} --to ${promoteTo}${force ? ' --force' : ''}` : ''}
       details={target && (() => {
         const validTargets = validTargetsFor(target.status);
         return (

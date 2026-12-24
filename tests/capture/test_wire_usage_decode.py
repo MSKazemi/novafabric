@@ -363,7 +363,7 @@ def test_cohere_stream(capsule: Path) -> None:
 def test_cohere_cut_stream_invents_nothing(capsule: Path) -> None:
     _stream(COHERE_URL, COHERE_SSE, read=2)
     record = _record(capsule)
-    assert "nova.usage" not in record
+    assert record["nova.usage"] == {}
     assert record["gen_ai.usage.output_tokens"] == 0
     assert "gen_ai.response.finish_reasons" not in record
 

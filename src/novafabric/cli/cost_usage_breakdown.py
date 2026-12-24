@@ -91,7 +91,8 @@ def cost_usage_breakdown_cmd(
     )
     console.print(
         "Categories can overlap, so this is not a distinct or billable token count; "
-        "each percentage is a share of that sum."
+        "each percentage is a share of that sum. Model calls that did not report a category "
+        "are not in it."
     )
     for usage_type, share in breakdown.composition.items():
         console.print(f"  {safe(usage_type)}: {share * 100:.1f}%")

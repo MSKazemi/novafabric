@@ -85,10 +85,11 @@ Ten more accepted-ADR slices, all **experimental**, none changing `schemas/run-c
 
 ### Landed — not yet released
 
-Both **experimental**.
+All **experimental**.
 
 | Item | Still open |
 |---|---|
+| `nova diff --cycles`: compares two signed assessment cycles, for example two quarters before a yearly renewal, after verifying both and every Evidence Bundle they list | Signing a cycle is Python only; inventories and evaluation outcomes are the signer's declaration, not derived from the bundles |
 | `nova eval evidence-gate`: report-only `PASS_CANDIDATE` / `FAIL` / `UNKNOWN` on whether an experiment comparison has the evidence to count; unsigned evidence is `UNKNOWN` by default | It blocks nothing and exits 0 for every verdict |
 | `nova capsule import-temporal`: an exported Temporal event history becomes a Run Capsule, offline | Restate and DBOS journals; imported tool-call records omit `arguments`, `result` and `mutates`, which the record schema requires |
 

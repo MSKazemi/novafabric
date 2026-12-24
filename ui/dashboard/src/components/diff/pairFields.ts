@@ -13,6 +13,7 @@
  * When the capsule is missing, the id is missing, or the id names zero or
  * several records, the side says so instead of picking a record by position.
  */
+import { measuredTokens } from '@/lib/traceUtils';
 import type { StreamKey } from './alignedComparison';
 
 type Obj = Record<string, unknown>;
@@ -90,8 +91,8 @@ const MODEL_FIELDS: FieldSpec[] = [
   { key: 'gen_ai.response.finish_reasons', label: 'Finish reasons', read: attr('gen_ai.response.finish_reasons') },
   { key: 'status', label: 'Status', read: attr('status') },
   { key: 'error.type', label: 'Error type', read: errorType },
-  { key: 'gen_ai.usage.input_tokens', label: 'Input tokens', read: attr('gen_ai.usage.input_tokens') },
-  { key: 'gen_ai.usage.output_tokens', label: 'Output tokens', read: attr('gen_ai.usage.output_tokens') },
+  { key: 'gen_ai.usage.input_tokens', label: 'Input tokens', read: (r) => measuredTokens(r, 'input_tokens') },
+  { key: 'gen_ai.usage.output_tokens', label: 'Output tokens', read: (r) => measuredTokens(r, 'output_tokens') },
   { key: 'duration_ms', label: 'Duration (ms)', read: attr('duration_ms') },
   { key: 'gen_ai.response.id', label: 'Provider response id', read: attr('gen_ai.response.id') },
   { key: 'request_artifact_ref', label: 'Request artifact', read: attr('request_artifact_ref') },

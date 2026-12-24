@@ -215,6 +215,7 @@ from novafabric.replay._undeclared_tools import (
     ASKED_EVENT,
     is_handoff_answer,
     only_tool_allowed,
+    tools_offered,
 )
 from novafabric.replay._unrecorded_model_call import (
     MODEL_API_SURFACE,
@@ -1341,8 +1342,16 @@ class MockModelDispatcher:
         #: The same names, always: a served reply that asks for another one is
         #: reported, because that function runs live if the workload runs it.
         self._recorded_tool_names = recorded_tool_names
-        #: The calls so reported and not answered yet: tool call id -> tool name.
-        self._undeclared_open: dict[str, str] = {}
+        #: The calls so reported and not answered yet: tool call id -> tool name, and
+        #: whether the request that was answered with the call offered that tool.
+        self._undeclared_open: dict[str, tuple[str, bool]] = {}
+        #: The ids of the tool calls the recorded run sent a result back for.
+        self._answered_at_capture = frozenset(
+            call_id
+            for record in (model_calls if isinstance(model_calls, list) else [])
+            if isinstance(record, dict)
+            for call_id in tool_result_messages(record.get("gen_ai.request.messages")) or ()
+        )
         self._order = recorded_provider_order(model_calls)
         #: A capsule captured before ADR-0304 never recorded its async or
         #: streamed calls; serving one from the queue would hand it another
@@ -2220,14 +2229,19 @@ class MockModelDispatcher:
     ) -> None:
         """Report the calls of a served reply that the capsule holds no result for.
         Which of them ran is decided from what the workload sends next."""
-        only = only_tool_allowed(request)
+        only, offered = only_tool_allowed(request), tools_offered(request)
         for call in calls:
             if isinstance(call["id"], str) and call["id"]:
-                self._undeclared_open[call["id"]] = call["name"]
+                self._undeclared_open[call["id"]] = (call["name"], call["name"] in offered)
         self._events.emit(
             ASKED_EVENT, queue=queue,
             tool_names=list(dict.fromkeys(c["name"] for c in calls)),
-            calls=[{**c, "output_only": c["name"] == only} for c in calls],
+            # Answered at capture: a function, not a way to ask for structured output.
+            calls=[
+                {**c, "output_only": c["name"] == only
+                 and str(c["id"]) not in self._answered_at_capture}
+                for c in calls
+            ],
             model_call_id=record.get("model_call_id"),
         )
 
@@ -2239,11 +2253,12 @@ class MockModelDispatcher:
         try:
             results = tool_result_messages(request_messages(request)) or {}
             for call_id, value in {**results, **gemini_results(request)}.items():
-                name = self._undeclared_open.pop(call_id, None)
-                if name is not None:
+                asked = self._undeclared_open.pop(call_id, None)
+                if asked is not None:
+                    name, offered = asked
                     self._events.emit(
                         ANSWERED_EVENT, tool_call_id=call_id, tool_name=name,
-                        handoff=is_handoff_answer(name, value),
+                        handoff=offered and is_handoff_answer(name, value),
                     )
         except Exception:  # noqa: BLE001 -- a report never breaks a replay
             pass

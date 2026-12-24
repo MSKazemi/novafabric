@@ -278,6 +278,7 @@ A Run Capsule is a directory identified by a [ULID](https://github.com/ulid/spec
   ],
   "gen_ai.usage.input_tokens": 312,
   "gen_ai.usage.output_tokens": 187,
+  "nova.usage": {"input_tokens": 312, "output_tokens": 187, "total_tokens": 499},
   "duration_ms": 4821,
   "finished_at": "2026-05-10T19:50:44.905Z"
 }

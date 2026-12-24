@@ -14,7 +14,8 @@ section: Changed
   model uses, and capture again with `NOVA_CAPTURE_LEVEL=forensic`; or pass `--refuse-undeclared` to stop before it runs.
   A tool call the workload never answers is `[LIVE?]` and `not_compared` too, even if nothing
   ran, because replay cannot tell. Structured output that forces its one tool, OpenAI Agents SDK
-  hand-offs and MCP tools under a prefixed name keep `faithful`. This covers the served SDK
+  hand-offs and MCP tools under a prefixed name (`server__tool`) keep `faithful`. With a single
+  `_` or `-` as in `server_tool` it is not known which tool was meant, so that is `[LIVE?]`. This covers the served SDK
   calls and replies served by the generic wire layer (Gemini REST, Mistral, any raw HTTP call
   in a known reply shape). A function called with no model reply naming it, or named in another
   provider's reply shape, is still not seen.

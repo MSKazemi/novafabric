@@ -11,6 +11,7 @@ from rich.console import Console
 from novafabric._capsule_fs import read_capsule_member_or_none
 from novafabric._oneline import printable
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
+from novafabric.cli._cycle_diff import run_cycle_diff
 from novafabric.cli._markup import safe
 from novafabric.cli._output import emit_json
 from novafabric.eval.regression_diff import (
@@ -404,6 +405,28 @@ def _run_significance(
         raise typer.Exit(code=code)
 
 
+#: The parameters ``--cycles`` reads. Every other one is refused with it, so an option
+#: added for another mode is refused too instead of being ignored.
+_CYCLES_PARAMETERS = frozenset(
+    {
+        "ref_a", "ref_b", "cycles", "previous_bundles", "current_bundles", "public_key",
+        "bundle_key", "output_format", "json_flag", "assert_no_regressions",
+    }
+)
+
+
+def _options_not_for_cycles(ctx: typer.Context) -> list[str]:
+    """The options given on this command line that ``--cycles`` would not read."""
+    given: list[str] = []
+    for parameter in ctx.command.params:
+        if parameter.name is None or parameter.name in _CYCLES_PARAMETERS:
+            continue
+        source = ctx.get_parameter_source(parameter.name)
+        if source is not None and source.name != "DEFAULT":
+            given.append(parameter.opts[0])
+    return given
+
+
 def _resolve_output_format(
     ctx: typer.Context, output_format: DiffOutputFormat, json_flag: bool
 ) -> DiffOutputFormat:
@@ -524,13 +547,55 @@ def diff_cmd(
             ),
         ),
     ] = False,
+    cycles: Annotated[
+        bool,
+        typer.Option(
+            "--cycles",
+            help=(
+                "Experimental: the two arguments are signed assessment cycle files, the "
+                "earlier one first. Both and all their Evidence Bundles must verify, "
+                "otherwise nothing is compared (exit 2)."
+            ),
+        ),
+    ] = False,
+    previous_bundles: Annotated[
+        list[Path] | None,
+        typer.Option(
+            "--previous-bundles",
+            help="Evidence Bundle of the earlier cycle, or a directory of .zip bundles "
+            "(--cycles; repeatable).",
+        ),
+    ] = None,
+    current_bundles: Annotated[
+        list[Path] | None,
+        typer.Option(
+            "--current-bundles",
+            help="Evidence Bundle of the later cycle, or a directory of .zip bundles "
+            "(--cycles; repeatable).",
+        ),
+    ] = None,
+    public_key: Annotated[
+        list[Path] | None,
+        typer.Option(
+            "--public-key",
+            help="PEM public key allowed to sign a cycle file (--cycles; repeatable).",
+        ),
+    ] = None,
+    bundle_key: Annotated[
+        list[Path] | None,
+        typer.Option(
+            "--bundle-key",
+            help="PEM public key allowed to sign a bundle (--cycles; repeatable). "
+            "Default: the --public-key keys.",
+        ),
+    ] = None,
 ) -> None:
-    """Compare two asset versions or two run capsules.
+    """Compare two asset versions, two run capsules or two assessment cycles.
 
     Accepts either asset refs (name@version) or capsule directory paths.
     Both arguments must be the same type — two asset refs or two capsule paths.
 
-    Scope: two assets or two capsules.
+    Scope: two assets, two capsules or (--cycles) two signed assessment cycles.
 
     \b
     Examples:
@@ -567,6 +632,10 @@ def diff_cmd(
       nova diff --media runs/run-01/ runs/run-02/
       nova diff --media --perceptual runs/run-01/ runs/run-02/ --json
 
+      # Compare two signed assessment cycles after verifying both (experimental)
+      nova diff --cycles q1.json q2.json --previous-bundles q1/ \\
+        --current-bundles q2/ --public-key signer.pub.pem
+
     \b
     Exit codes (capsule and asset diffs):
       0  no difference, or a difference with no gate flag (the diff only reports)
@@ -589,8 +658,45 @@ def diff_cmd(
          that cannot be compared, or an approximate alignment
       3  --significance found a significant regression (SPRT accept_h1)
     --media reports and never gates: 0 whatever it finds, 2 if it cannot run.
+    --cycles: 2 if a cycle or a bundle does not verify. --assert-no-regressions
+    then exits 1 on a change or a gap, 2 if only unknown items are listed.
     """
     output_format = _resolve_output_format(ctx, output_format, json_flag)
+    cycle_inputs = (previous_bundles, current_bundles, public_key, bundle_key)
+    if cycles:
+        refused = _options_not_for_cycles(ctx)
+        if output_format == DiffOutputFormat.github_annotation:
+            refused.append("--output-format github-annotation")
+        if refused:
+            raise typer.BadParameter(
+                f"--cycles cannot be combined with {', '.join(refused)}",
+                param_hint="'--cycles'",
+            )
+        if ref_a is None or ref_b is None:
+            raise typer.BadParameter("--cycles needs two signed cycle files")
+        if not (previous_bundles and current_bundles and public_key):
+            raise typer.BadParameter(
+                "--cycles needs --previous-bundles, --current-bundles and --public-key",
+                param_hint="'--cycles'",
+            )
+        raise typer.Exit(
+            code=run_cycle_diff(
+                Path(ref_a),
+                Path(ref_b),
+                previous_bundles=previous_bundles,
+                current_bundles=current_bundles,
+                public_keys=public_key,
+                bundle_keys=bundle_key or [],
+                as_json=output_format == DiffOutputFormat.json,
+                gate=assert_no_regressions,
+            )
+        )
+    if any(cycle_inputs):
+        raise typer.BadParameter(
+            "--previous-bundles, --current-bundles, --public-key and --bundle-key "
+            "apply to --cycles only",
+            param_hint="'--cycles'",
+        )
     if (media or significance) and output_format == DiffOutputFormat.github_annotation:
         raise typer.BadParameter(
             "--output-format github-annotation is not supported with --media or "

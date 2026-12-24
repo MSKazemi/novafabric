@@ -3060,7 +3060,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
     "id": "nova-diff",
     "name": "nova diff",
     "journey": "debug",
-    "description": "Compare two asset versions or two run capsules.",
+    "description": "Compare two asset versions, two run capsules or two assessment cycles.",
     "fields": [
       {
         "key": "ref-a",
@@ -3214,6 +3214,41 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "toggle",
         "hint": "Experimental (ADR-0124): implies --graph-shape; exit 1 if the agent-graph shapes differ, 2 if either graph is unavailable or its reconstruction skipped a malformed source line.",
         "flag": "--assert-same-shape"
+      },
+      {
+        "key": "cycles",
+        "label": "--cycles",
+        "type": "toggle",
+        "hint": "Experimental: the two arguments are signed assessment cycle files, the earlier one first. Both and all their Evidence Bundles must verify, otherwise nothing is compared (exit 2).",
+        "flag": "--cycles"
+      },
+      {
+        "key": "previous-bundles",
+        "label": "--previous-bundles",
+        "type": "text",
+        "hint": "Evidence Bundle of the earlier cycle, or a directory of .zip bundles (--cycles; repeatable). (repeatable — add more in your terminal)",
+        "flag": "--previous-bundles"
+      },
+      {
+        "key": "current-bundles",
+        "label": "--current-bundles",
+        "type": "text",
+        "hint": "Evidence Bundle of the later cycle, or a directory of .zip bundles (--cycles; repeatable). (repeatable — add more in your terminal)",
+        "flag": "--current-bundles"
+      },
+      {
+        "key": "public-key",
+        "label": "--public-key",
+        "type": "text",
+        "hint": "PEM public key allowed to sign a cycle file (--cycles; repeatable). (repeatable — add more in your terminal)",
+        "flag": "--public-key"
+      },
+      {
+        "key": "bundle-key",
+        "label": "--bundle-key",
+        "type": "text",
+        "hint": "PEM public key allowed to sign a bundle (--cycles; repeatable). Default: the --public-key keys. (repeatable — add more in your terminal)",
+        "flag": "--bundle-key"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -7924,6 +7959,33 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "KIND=REF, signed as your claim and not checked (repeatable). KIND: decision, approval, investigation, pull_request or retest (repeatable — add more in your terminal)",
         "flag": "--link"
+      },
+      {
+        "key": "cause",
+        "label": "--cause",
+        "type": "text",
+        "hint": "A cause in your words, one line, signed as your claim and not checked",
+        "flag": "--cause"
+      },
+      {
+        "key": "cause-basis",
+        "label": "--cause-basis",
+        "type": "select",
+        "hint": "With --cause: hypothesis (the default), or supported, which needs --cause-evidence",
+        "flag": "--cause-basis",
+        "defaultValue": "",
+        "options": [
+          "",
+          "hypothesis",
+          "supported"
+        ]
+      },
+      {
+        "key": "cause-evidence",
+        "label": "--cause-evidence",
+        "type": "text",
+        "hint": "With --cause: KIND=REF of evidence this handover names (repeatable). bundle=FILE_NAME, run=RUN_ID (of a run in a bundle) or link=REF (of a --link) (repeatable — add more in your terminal)",
+        "flag": "--cause-evidence"
       },
       {
         "key": "key",

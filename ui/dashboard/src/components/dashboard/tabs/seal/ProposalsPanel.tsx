@@ -294,7 +294,7 @@ export default function ProposalsPanel({ runIds }: { runIds: string[] }) {
         <EmptyState
           variant="inline"
           message={`No proposals found for capsule "${loadedFor}"`}
-          cliCommand={`nova seal propose --capsule-id ${loadedFor} --key proposer.pem --cert proposer.crt --justification "..."`}
+          cliCommand={`nova seal propose ${loadedFor} --key proposer.pem --cert proposer.crt --justification "..."`}
         />
       )}
 

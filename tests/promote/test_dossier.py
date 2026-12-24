@@ -3,16 +3,38 @@
 from __future__ import annotations
 
 import json
+import shutil
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
+import pytest
 import yaml
 
 from novafabric.capture.finalize import evidence_digests
+from novafabric.eval.experiment import (
+    DatasetRef,
+    Experiment,
+    ExperimentTarget,
+    ItemRun,
+    TargetKind,
+    finalize_experiment,
+    save_experiment,
+)
+from novafabric.eval.scores import (
+    SCORES_FILENAME,
+    Score,
+    ScoreSource,
+    ScoreValueType,
+    append_score,
+)
+from novafabric.evidence.signing import LocalSigner, generate_keypair
+from novafabric.interop.mlflow_registry_attest import attest_model_version
 from novafabric.promote.bundle_store import PromoteBundleStore
 from novafabric.promote.capsule_digest import capsule_content_digest
 from novafabric.promote.dossier import NOT_ASSESSED, build_dossier
+from novafabric.promote.dossier_signals import EvaluationQuery, ModelVersionQuery
 from novafabric.promote.policy_store import PolicyStore
 from novafabric.promote.predicates import (
     APPROVAL_PAYLOAD_TYPE,
@@ -26,13 +48,28 @@ from novafabric.promote.predicates import (
 from novafabric.trust.novaseal import KeyConfig, NovaSeal
 
 FIXTURE_KEYS = Path(__file__).parent.parent / "fixtures" / "promote" / "keys"
+DIGEST = "sha256:" + "7" * 64
 TRUST = PromoteTrust((), insecure_self_signed=True)
 
 
-def _sealed(tmp_path: Path, run_id: str, model: str) -> Path:
+def _score(value: bool, source: ScoreSource = ScoreSource.CODE, evaluator: str = "ev") -> Score:
+    return Score(
+        subject=DIGEST,
+        name="exact_match" if source is ScoreSource.CODE else "safe_to_release",
+        value=value,
+        value_type=ScoreValueType.BOOLEAN,
+        source=source,
+        evaluator_id=evaluator,
+        eval_card_digest=DIGEST,
+    )
+
+
+def _sealed(tmp_path: Path, run_id: str, model: str, scores: tuple[Score, ...] = ()) -> Path:
     capsule = tmp_path / run_id
     capsule.mkdir()
     (capsule / "model-calls.jsonl").write_text(json.dumps({"gen_ai.request.model": model}) + "\n")
+    for score in scores:
+        append_score(capsule / SCORES_FILENAME, score)
     manifest: dict[str, Any] = {
         "run_id": run_id,
         "status": "success",
@@ -54,7 +91,9 @@ def _sealed(tmp_path: Path, run_id: str, model: str) -> Path:
     return capsule
 
 
-def _approve(tmp_path: Path, capsule: Path) -> tuple[PolicyStore, PromoteBundleStore]:
+def _approve(
+    tmp_path: Path, capsule: Path, decision: str = "approved"
+) -> tuple[PolicyStore, PromoteBundleStore]:
     policy_store = PolicyStore(tmp_path / "policy.db")
     bundle_store = PromoteBundleStore(tmp_path / "data")
     version = str(policy_store.put(json.dumps(build_policy_predicate(["proposer"], ["approver"]))))
@@ -76,7 +115,7 @@ def _approve(tmp_path: Path, capsule: Path) -> tuple[PolicyStore, PromoteBundleS
     proposal_uuid = bundle_store.put_proposal(capsule.name, proposal)
     time.sleep(0.05)
     approval = sign_promote_envelope(
-        json.dumps(build_approval_predicate(proposal, "approved", "approver")).encode(),
+        json.dumps(build_approval_predicate(proposal, decision, "approver")).encode(),
         APPROVAL_PAYLOAD_TYPE,
         FIXTURE_KEYS / "approver.pem",
         FIXTURE_KEYS / "approver_cert.pem",
@@ -152,3 +191,168 @@ def test_an_unsealed_candidate_without_approval_is_listed(tmp_path: Path) -> Non
     assert dossier.candidate.verification == "unsealed"
     assert dossier.approval.status == "failed"
     assert dossier.approval.approver is None
+
+
+RULES = "risk policy and tool behaviour rules"
+#: Enough all-pass pairs for the gate to decide.
+ITEMS = 12
+
+
+def _experiment(tmp_path: Path, tag: str, *, passes: bool = True) -> tuple[Path, str]:
+    """A finalized experiment of sealed, scored capsules: its first capsule and its record."""
+    runs = []
+    for index in range(ITEMS):
+        score = _score(passes)
+        capsule = _sealed(tmp_path, f"{tag}-{index}", tag, (score,))
+        runs.append(
+            ItemRun(item_id=f"i{index}", capsule_ref=str(capsule), score_ids=[score.score_id])
+        )
+    experiment = Experiment(
+        dataset_ref=DatasetRef(name="ds", version="1", dataset_hash=DIGEST, split_hash=DIGEST),
+        target=ExperimentTarget(kind=TargetKind.AGENT, ref=f"agent@{tag}"),
+        runs=runs,
+        aggregate=[],
+        status="running",
+    )
+    path = save_experiment(finalize_experiment(experiment), tmp_path / "experiments")
+    return tmp_path / f"{tag}-0", str(path)
+
+
+def _evaluation(baseline: str, candidate: str) -> EvaluationQuery:
+    return EvaluationQuery(baseline, candidate, "exact_match", "higher-better")
+
+
+def _statement(tmp_path: Path, capsule: Path, version: str = "3") -> ModelVersionQuery:
+    private, _ = generate_keypair(tmp_path / "keys")
+    signer = LocalSigner(private)
+    entry = SimpleNamespace(
+        name="fraud", version=version, run_id="b" * 32, status="READY",
+        creation_timestamp=1_700_000_000_123,
+    )
+    client = SimpleNamespace(
+        _registry_uri="http://127.0.0.1:5000", get_model_version=lambda name, version: entry
+    )
+    envelope = attest_model_version(capsule, "fraud", version, signer=signer, client=client)
+    return ModelVersionQuery("fraud", "3", envelope, signer.public_pem)
+
+
+def test_joined_signals_leave_the_list_but_tool_rules_stay_unassessed(tmp_path: Path) -> None:
+    baseline, base = _experiment(tmp_path, "base")
+    candidate, cand = _experiment(tmp_path, "cand")
+    policy, bundles = _approve(tmp_path, candidate)
+    version = _statement(tmp_path, candidate)
+    roots = (tmp_path / "data", tmp_path / "experiments", candidate, baseline)
+    before = _files(*roots)
+
+    dossier = build_dossier(
+        candidate, baseline, policy_store=policy, bundle_store=bundles, trust=TRUST,
+        model_version=version, evaluation=_evaluation(base, cand), data_dir=tmp_path / "scores",
+    )
+
+    assert dossier.evaluation.status == "PASS_CANDIDATE", dossier.evaluation
+    assert dossier.evaluation.items == ITEMS
+    assert (dossier.model_version.status, dossier.model_version.version) == ("attested", "3")
+    assert dossier.approval.approver == "approver"
+    assert dossier.human_review.status == "none"
+    # Every other signal is good, and the tool rules are still said to be unassessed.
+    assert dossier.not_assessed == ("human review scores", "prompt and model lineage", RULES)
+    assert any("the weights are not identified" in gap for gap in dossier.gaps)
+    json.dumps(dossier.as_dict())
+    assert _files(*roots) == before
+    assert not (tmp_path / "scores").exists()
+
+
+def test_scores_never_cover_for_another_capsule_an_alteration_or_a_regression(
+    tmp_path: Path,
+) -> None:
+    baseline, base = _experiment(tmp_path, "base")
+    candidate, cand = _experiment(tmp_path, "cand")
+    _, worse = _experiment(tmp_path, "worse", passes=False)
+
+    other = build_dossier(baseline, trust=TRUST, evaluation=_evaluation(base, cand))
+    assert other.evaluation.status == "not_checked"
+    assert "evaluation results" in other.not_assessed
+    assert any("does not include the candidate capsule" in gap for gap in other.gaps)
+
+    regressed = build_dossier(tmp_path / "worse-0", trust=TRUST, evaluation=_evaluation(base, worse))
+    assert regressed.evaluation.status == "FAIL"
+    assert "regression" in regressed.evaluation.findings
+    assert any(gap.startswith("evaluation: FAIL") for gap in regressed.gaps)
+
+    mixed = build_dossier(
+        candidate, candidate, trust=TRUST, evaluation=_evaluation(base, cand)
+    )
+    assert any("does not include the baseline capsule" in gap for gap in mixed.gaps)
+
+    # An anchor the seal does not chain to: the gate alone would still pass the scores.
+    private_ca = FIXTURE_KEYS / "approver_cert.pem"
+    unanchored = build_dossier(
+        candidate, trust=TRUST, ca_bundle=private_ca, evaluation=_evaluation(base, cand)
+    )
+    assert unanchored.candidate.verification == "failed"
+    assert unanchored.evaluation.status == "UNKNOWN"
+    assert "evaluation results" in unanchored.not_assessed
+
+    shutil.rmtree(tmp_path / "cand-5")
+    missing = build_dossier(candidate, trust=TRUST, evaluation=_evaluation(base, cand))
+    assert missing.evaluation.status == "UNKNOWN"
+    assert "evaluation results" in missing.not_assessed
+
+    (candidate / "model-calls.jsonl").write_text('{"model": "swapped"}\n')
+    altered = build_dossier(candidate, trust=TRUST, evaluation=_evaluation(base, cand))
+    assert altered.evaluation.status == "FAIL"
+
+
+@pytest.mark.parametrize("case", ["absent", "other_version", "other_capsule", "other_key", "junk"])
+def test_a_model_version_is_attested_only_by_a_matching_statement(
+    tmp_path: Path, case: str
+) -> None:
+    candidate = _sealed(tmp_path, "run-cand", "m2")
+    signed = _statement(tmp_path, candidate, "4" if case == "other_version" else "3")
+    envelope, key = signed.envelope, signed.public_pem
+    if case == "absent":
+        envelope = None
+    elif case == "other_capsule":
+        candidate = _sealed(tmp_path, "run-other", "m3")
+    elif case == "other_key":
+        key = generate_keypair(tmp_path / "other")[1].read_bytes()
+    elif case == "junk":
+        envelope = {"payloadType": 1}
+
+    dossier = build_dossier(
+        candidate, trust=TRUST, model_version=ModelVersionQuery("fraud", "3", envelope, key)
+    )
+
+    expected = "not_checked" if case == "absent" else "failed"
+    assert dossier.model_version.status == expected, dossier.model_version
+    assert "registry model version" in dossier.not_assessed
+    assert any(gap.startswith("model version: ") for gap in dossier.gaps)
+
+
+def test_a_human_objection_is_shown_and_is_not_an_approval(tmp_path: Path) -> None:
+    objection = _score(False, ScoreSource.HUMAN, "reviewer:a")
+    candidate = _sealed(tmp_path, "run-cand", "m2", (objection, _score(True)))
+
+    dossier = build_dossier(candidate, trust=TRUST, data_dir=tmp_path / "scores")
+
+    (shown,) = dossier.human_review.scores
+    assert (shown["metric"], shown["value"], shown["reviewer"]) == (
+        "safe_to_release", False, "reviewer:a",
+    )
+    assert "human review scores" not in dossier.not_assessed
+    assert dossier.approval.status == "not_checked" and dossier.approval.approver is None
+
+    (candidate / SCORES_FILENAME).write_text("not json\n")
+    unreadable = build_dossier(candidate, trust=TRUST, data_dir=tmp_path / "scores")
+    assert unreadable.human_review.status == "unreadable"
+    assert "human review scores" in unreadable.not_assessed
+
+
+def test_a_signed_rejection_names_no_approver(tmp_path: Path) -> None:
+    candidate = _sealed(tmp_path, "run-cand", "m2")
+    policy, bundles = _approve(tmp_path, candidate, "rejected")
+
+    dossier = build_dossier(candidate, policy_store=policy, bundle_store=bundles, trust=TRUST)
+
+    assert dossier.approval.status == "failed" and dossier.approval.approver is None
+    assert "rejected" in dossier.approval.message

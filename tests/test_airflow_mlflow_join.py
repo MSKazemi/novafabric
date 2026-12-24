@@ -15,7 +15,7 @@ import pytest
 SRC = Path(__file__).resolve().parent.parent / "integrations" / "airflow" / "src"
 sys.path.insert(0, str(SRC))
 
-from novafabric_airflow import evidence, mlflow_join, receipts  # noqa: E402
+from novafabric_airflow import completeness, evidence, mlflow_join, receipts  # noqa: E402
 
 from novafabric.interop.mlflow_link import link_run  # noqa: E402
 
@@ -122,18 +122,45 @@ def test_missing_links_are_unknown(tmp_path: Path) -> None:
     )
 
 
+def _published(capsule: Path, status: str = "published", **fields: Any) -> dict[str, Any]:
+    return {
+        "schema_version": "0.1.0", "status": status, "mlflow_run_id": MLRUN, "experiment_id": "1",
+        "capsule_run_id": capsule.name, "capsule_digest": receipts.capsule_digest(capsule),
+        **fields,
+    }
+
+
 def test_a_publish_receipt_joins_too(tmp_path: Path) -> None:
     capsules, store = _roots(tmp_path)
     capsule = _capsule(capsules)
     _record(store, capsules, capsule)
-    linked = _link(capsule)
-    for status in ("published", "already_published"):
-        published = {
-            "schema_version": "0.1.0", "status": status, "mlflow_run_id": MLRUN,
-            "capsule_run_id": RUN_A, "capsule_digest": linked["capsule_digest"],
-            "experiment_id": "1",
-        }
-        assert _only(_join(store, capsules, [published]))[0] == mlflow_join.JOINED
+    for receipt in (
+        _published(capsule), _published(capsule, "already_published", matching_runs=1),
+    ):
+        assert _only(_join(store, capsules, [receipt])) == (mlflow_join.JOINED, None)
+
+
+def test_one_of_several_mlflow_runs_is_never_picked(tmp_path: Path) -> None:
+    capsules, store = _roots(tmp_path)
+    capsule = _capsule(capsules)
+    _record(store, capsules, capsule)
+    uncounted = _published(capsule, "already_published")
+    assert _only(_join(store, capsules, [uncounted])) == (
+        mlflow_join.UNKNOWN, "mlflow_not_confirmed",
+    )
+    # The run that this capsule was published to is known from the first receipt.
+    assert _only(_join(store, capsules, [_published(capsule), uncounted]))[0] == "JOINED"
+
+    two = _published(capsule, "already_published", matching_runs=2)
+    for supplied in ([two], [_published(capsule), two]):
+        assert _only(_join(store, capsules, supplied)) == (
+            mlflow_join.CONFLICT, "several_mlflow_runs",
+        )
+    for count in (0, True, "2", 1.0):
+        bad = _published(capsule, "already_published", matching_runs=count)
+        assert _only(_join(store, capsules, [_published(capsule), bad])) == (
+            mlflow_join.UNKNOWN, "unreadable_receipt",
+        )
 
 
 def test_conflicting_mlflow_claims_are_never_joined(tmp_path: Path) -> None:
@@ -275,3 +302,95 @@ def test_only_receipts_of_the_named_deployment_are_joined(tmp_path: Path) -> Non
     assert _only(_join(store, capsules, [link], deployment="a")) == ("JOINED", None)
     assert _join(store, capsules, [link], deployment="b").rows == ()
     assert _only(_join(store, capsules, [link])) == ("UNKNOWN", "deployment_unknown")
+
+
+def _run_ids(n: int) -> str:
+    return RUN_A[:-1] + "ABCDEFGH"[n]
+
+
+def _join_run(
+    store: Path, capsules: Path, mlflow: list[Any], **kwargs: Any
+) -> dict[tuple[str, int, int], tuple[str, str | None]]:
+    kwargs = {"dag_id": "d", "dag_run_id": "r", **kwargs}
+    report = mlflow_join.join_run(str(store), str(capsules), mlflow, **kwargs)
+    assert report.missing_tries_checked is (kwargs.get("states") is not None)
+    return {
+        (t.task_id, t.map_index, t.row.try_number): (t.row.state, t.row.reason or
+                                                     t.row.mlflow_run_id)
+        for t in report.rows
+    }
+
+
+def test_a_whole_run_keeps_tries_map_indexes_and_backfills_apart(tmp_path: Path) -> None:
+    capsules, store = _roots(tmp_path)
+    attempts = [
+        ATTEMPT, replace(ATTEMPT, try_number=2),
+        replace(ATTEMPT, task_id="mapped", map_index=0),
+        replace(ATTEMPT, task_id="mapped", map_index=1),
+        replace(ATTEMPT, dag_run_id="backfill"),
+        replace(ATTEMPT, dag_id="other", task_id="failed"),
+    ]
+    linked = []
+    for n, attempt in enumerate(attempts):
+        capsule = _capsule(capsules, _run_ids(n), f"c{n}")
+        _record(store, capsules, capsule, attempt)
+        linked.append(_link(capsule, str(n) * 32))
+
+    assert _join_run(store, capsules, linked) == {
+        ("run", -1, 1): ("JOINED", "0" * 32), ("run", -1, 2): ("JOINED", "1" * 32),
+        ("mapped", 0, 1): ("JOINED", "2" * 32), ("mapped", 1, 1): ("JOINED", "3" * 32),
+    }
+    assert _join_run(store, capsules, linked, dag_run_id="backfill") == {
+        ("run", -1, 1): ("JOINED", "4" * 32),
+    }
+    # Two map indexes with the same MLflow run: neither is preferred.
+    third = capsules / "c3" / _run_ids(3)
+    rows = _join_run(store, capsules, [*linked[:3], _link(third, "2" * 32)])
+    assert {rows["mapped", i, 1] for i in (0, 1)} == {("CONFLICT", "mlflow_run_shared")}
+    assert rows["run", -1, 1] == ("JOINED", "0" * 32)
+
+
+def test_the_schedulers_list_shows_the_tries_that_left_nothing(tmp_path: Path) -> None:
+    capsules, store = _roots(tmp_path)
+    capsule = _capsule(capsules)
+    _record(store, capsules, capsule, replace(ATTEMPT, try_number=2))
+    states = [
+        completeness.TaskState("run", -1, 3, "failed"),
+        completeness.TaskState("never_started", -1, 0, "upstream_failed"),
+    ]
+    joined = {("run", -1, 2): ("JOINED", MLRUN)}
+    missing = ("UNKNOWN", "no_airflow_receipt")
+    assert _join_run(store, capsules, [_link(capsule)]) == joined
+    assert _join_run(store, capsules, [_link(capsule)], states=states) == {
+        ("run", -1, 1): missing, **joined, ("run", -1, 3): missing,
+    }
+
+
+def test_a_whole_run_and_a_single_task_give_the_same_rows(tmp_path: Path) -> None:
+    capsules, store = _roots(tmp_path)
+    first, second, shared = (_capsule(capsules, _run_ids(n), f"c{n}") for n in range(3))
+    _record(store, capsules, first)
+    _record(store, capsules, second)  # two capsules for one try
+    _record(store, capsules, shared, replace(ATTEMPT, try_number=2))
+    _record(store, capsules, shared, replace(ATTEMPT, dag_id="other"))
+    _record(store, capsules, _capsule(capsules, _run_ids(3), "c3"),
+            replace(ATTEMPT, try_number=3, deployment="a"))
+    links = [_link(first), _link(shared, OTHER_MLRUN)]
+
+    run = mlflow_join.join_run(str(store), str(capsules), links, dag_id="d", dag_run_id="r")
+
+    assert tuple(t.row for t in run.rows) == _join(store, capsules, links).rows
+    assert [(t.row.state, t.row.reason) for t in run.rows] == [
+        ("CONFLICT", "several_capsules"), ("CONFLICT", "capsule_claimed_twice"),
+        ("UNKNOWN", "deployment_unknown"),
+    ]
+
+
+def test_one_unreadable_receipt_withholds_every_join_of_the_run(tmp_path: Path) -> None:
+    capsules, store = _roots(tmp_path)
+    capsule = _capsule(capsules)
+    _record(store, capsules, capsule)
+    rows = _join_run(store, capsules, [_link(capsule), {}])
+    assert rows == {("run", -1, 1): ("UNKNOWN", "unreadable_receipt")}
+    with pytest.raises(ValueError, match="deployment is empty"):
+        _join_run(store, capsules, [], deployment="")

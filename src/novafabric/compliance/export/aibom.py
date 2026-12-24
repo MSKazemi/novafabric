@@ -48,7 +48,7 @@ from novafabric._capsule_fs import (
 from novafabric._lines import split_lines
 from novafabric.capture.record_roles import logical_model_calls
 from novafabric.compliance.export._seal_guard import sealed_export
-from novafabric.cost.pricing_catalog import measured_tokens
+from novafabric.cost.pricing_catalog import measured_tokens, tokens_incomplete
 
 # ---------------------------------------------------------------------------
 # Models
@@ -459,7 +459,7 @@ class AIBOMExporter:
                     entry[key] += value
             # Above zero makes both sums lower bounds.
             entry["calls_without_tokens"] = entry.get("calls_without_tokens", 0) + (
-                None in counts
+                tokens_incomplete(call)
             )
         if aggregated:
             return [aggregated[k] for k in sorted(aggregated)]

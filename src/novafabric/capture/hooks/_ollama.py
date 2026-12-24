@@ -43,6 +43,7 @@ from novafabric.capture.hooks._tool_call_refs import (
     note_dropped_tool_calls,
     parse_tool_arguments,
 )
+from novafabric.cost.usage_types import usage_from_ollama
 
 OLLAMA_CHAT_SURFACE = "ollama.chat"
 OLLAMA_GENERATE_SURFACE = "ollama.generate"
@@ -383,6 +384,7 @@ def apply_response(
     if final is not None:
         record["gen_ai.usage.input_tokens"] = _count(final.get("prompt_eval_count"))
         record["gen_ai.usage.output_tokens"] = _count(final.get("eval_count"))
+        record["nova.usage"] = usage_from_ollama(final)
         extensions[OLLAMA_FINAL_EXT] = _final_fields(final)
     thinking = "".join(acc.thinking)
     if thinking:
