@@ -75,6 +75,59 @@ def test_a_url_without_a_password_keeps_its_port(url: str) -> None:
     assert redact_line(url) == url
 
 
+_DELIMITED = [f"{_PW}{c}{_PW}" for c in "/?#@:"] + [f"1234/{_PW}", f"/{_PW}", f"{_PW}/"]
+
+
+@pytest.mark.parametrize("wrapped", [
+    "{}", "connect to {} failed", '{"dsn": "{}"}', "dsn: {}", "DATABASE_URL='{}', retry",
+])
+@pytest.mark.parametrize("user", ["nova", "us@er", ""])
+@pytest.mark.parametrize(("scheme", "passwords"), [
+    ("https", _DELIMITED),
+    *(
+        (scheme, [*_DELIMITED, *(f"{_PW}{c}{_PW}" for c in (" ", "'", '"', "'/", '", "'))])
+        for scheme in ("postgresql+psycopg", "mysql", "redis", "mongodb+srv", "amqps", "nats")
+    ),
+])
+def test_no_part_of_an_unescaped_url_password_is_left(
+    wrapped: str, user: str, scheme: str, passwords: list[str]
+) -> None:
+    for password in passwords:
+        line = wrapped.replace("{}", f"{scheme}://{user}:{password}@db:5432/x?a=b")
+        assert _PW not in redact_line(line), line.replace(_PW, "PW")
+
+
+@pytest.mark.parametrize(("line", "shown"), [
+    # Each rule alone would leave what the other one covers.
+    (f"dsn: redis://nova:a'{_PW}@db/0", f"dsn: {REDACTED}@db/0"),
+    (f"postgresql://db:5432/x?pwd=a@{_PW}", f"postgresql://db:5432/x?pwd={REDACTED}"),
+    (f"redis://db:5432/x?db_pepper=a@{_PW}", f"redis://db:{REDACTED}"),
+    # A long password, and a second line that is read on its own.
+    ("redis://nova:" + f"{_PW}/" * 500 + "@db/0", f"redis://nova:{REDACTED}@db/0"),
+    (f"redis://nova:{_PW}@db/0\nask a@b.example", f"redis://nova:{REDACTED}@db/0\nask a@b.example"),
+])
+def test_a_url_password_and_a_secret_name_are_masked_together(line: str, shown: str) -> None:
+    assert redact_line(line) == shown
+
+
+@pytest.mark.parametrize("line", [
+    "GET http://api.example:8080/v1/runs?limit=5 200, asked by nova@corp.example",
+    '{"url": "https://api.example:8443/v1", "user": "nova@corp.example"}',
+    "GET https://registry.npmjs.org/@types/node 200",
+    "cloning ssh://git@github.com:22/org/repo.git",
+    "redis://cache:6379/0 refused, retry in 5 s",
+    "nova@corp.example opened postgresql://db:5432/nova",
+])
+def test_an_ordinary_line_with_a_url_is_unchanged(line: str) -> None:
+    assert redact_line(line) == line
+
+
+def test_masking_a_long_line_of_urls_takes_linear_time() -> None:
+    """Quadratic time would need hours here; the suite's timeout is the limit."""
+    for unit in ("http://a:", "redis://a:", "redis://a: ", 'http://a:"/'):
+        redact_line(unit * 100_000)
+
+
 def test_a_url_without_a_password_is_unchanged() -> None:
     assert redact_line("https://user@host/path") == "https://user@host/path"
     assert redact_value({"u": "https://host:443/x"}) == {"u": "https://host:443/x"}

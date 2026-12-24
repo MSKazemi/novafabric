@@ -11906,7 +11906,15 @@ From `v15` (works today) the URL query parameters include every name on the
 `code` still counts from 16 characters only. They are also read after `#` and a JSON-escaped `&`
 (`\u0026`), and a nested name with percent-encoded brackets also as the first parameter of a form
 body (`user%5Bpassword%5D=`).
-From `v16` (works today) Together keys with a prefix (`tgp_v1_`, `tgo_v1_`) are replaced too.
+From `v16` (works today) a URL password holding an unescaped `/`, `?` or `#` is replaced
+whatever the scheme (`redis://`, `mongodb://`, `amqp://`, `https://`), and so is one holding a
+space or a quote, except in an `http(s)` or `ws(s)` URL. There, a password with a space, or
+with a quote followed by a space or closing punctuation, is still missed; so is any password
+after a user name holding a space, or a quote with an unescaped `/`, `?` or `#` in the password.
+A host and port look like a user name and password, so an `@` later on the same line, or in the
+same web URL, hides what lies between: `redis://cache:6379/0 down, ask ops@example.com` becomes
+`redis://cache:[REDACTED]@example.com`.
+`v16` (works today) also replaces Together keys with a prefix (`tgp_v1_`, `tgo_v1_`).
 Only regular `*.log` files are read; a symbolic link is skipped. Every
 archive entry carries the bundle's creation time and the gzip header no file name. The **local identity scrub** (`v1`) replaces your home directory with `~`;
 the name after any home prefix (`/home/`, `/Users/`, `C:\Users\`, also JSON-escaped
