@@ -150,7 +150,11 @@ def _populate_home(home: Path, audit_log: Path, receipt_dir: Path) -> dict[str, 
 
     receipt = receipt_dir / "run-s2.receipt.json"
     receipt.write_text(
-        json.dumps({"subject_id": "subject-2", "capsule_ids_affected": ["run-s2"]})
+        json.dumps({
+            "subject_id": "subject-2",
+            "erased_at": datetime.now(timezone.utc).isoformat(),
+            "capsule_ids_affected": ["run-s2"],
+        })
     )
     AuditLog(audit_log).append(
         event_type=AuditEventType.RETENTION_ACTION,

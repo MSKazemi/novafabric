@@ -719,7 +719,9 @@ def apply_cmd(
     the item is skipped; a capsule with no subject records `no_dek`. Unknown
     subjects fail closed: an unusable redaction_manifest.json is skipped
     (`redaction_manifest_unreadable`), and no key is destroyed while any capsule
-    could not be read (`inventory_incomplete`).
+    could not be read (`inventory_incomplete`). Subjects are compared under the
+    current pepper only: after it changed, a key that an earlier capsule still
+    needs may be destroyed.
 
     Scope: one registry's bindings over one capsule directory.
 
