@@ -266,7 +266,7 @@ def test_compliance_posture_builder_populated(tmp_path: Path) -> None:
         base, "01HTESTRUN0000000000000001"
     )
     assert cols == _reports.COMPLIANCE_POSTURE_COLS
-    assert len(rows) == 15  # the 15 mandatory Annex IV elements
+    assert len(rows) == 15  # NovaFabric's own checklist; Annex IV has 9 points
     flags = {r["completeness_flag"] for r in rows}
     assert flags <= {"complete", "partial", "missing"}
     assert all(r["element_id"] for r in rows)

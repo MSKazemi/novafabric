@@ -1443,7 +1443,7 @@ below shows the run without the key.
 
 `C-record-integrity` states what the attestation shows: it is bound to this capsule and its
 signature verifies, which is **eligibility and integrity**, not a measurement that the run
-reproduces. A claim that does ask for measured equivalence (Annex IV item 13, in the
+reproduces. A claim that does ask for measured equivalence (`C-annex-iv-13`, in the
 `eu-ai-act-annex-iv-v0` template) is supported only by a mocked-replay `semantic-match` whose
 complete fidelity comparison is bound to the original and replay capsules.
 
@@ -1473,8 +1473,9 @@ nova safety-case export /tmp/nova-tour/case.json --format annex-iv --output anne
 nova safety-case export /tmp/nova-tour/case.json --format nist-rmf --output nist-rmf.md
 ```
 
-The `annex-iv` renderer binds to the same 15 EU AI Act Annex IV element ids as
-`nova export-annex-iv`; `nist-rmf` renders the NIST AI RMF view. Honesty is
+The `annex-iv` renderer binds to the same 15 element ids as `nova export-annex-iv`:
+[NovaFabric's own checklist](../cli-reference.md#the-15-elements-and-the-nine-points-of-annex-iv)
+for the nine points of EU AI Act Annex IV; `nist-rmf` renders the NIST AI RMF view. Honesty is
 structural throughout: a `CONTESTED` or `UNKNOWN` claim renders its reason (or
 `no reason recorded` when it carries none), an `UNSUPPORTED`
 claim is never laundered to "compliant", residual risk defaults to
