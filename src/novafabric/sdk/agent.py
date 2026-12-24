@@ -113,6 +113,7 @@ def agent(
                         with _entered_step(scope, span):
                             value = await agen.__anext__()
                         while True:
+                            thrown: list[BaseException] = []
                             try:
                                 sent = yield value
                             except GeneratorExit:
@@ -120,11 +121,13 @@ def agent(
                                     await agen.aclose()
                                 raise
                             except BaseException as exc:
-                                with _entered_step(scope, span):
-                                    value = await agen.athrow(exc)
-                            else:
-                                with _entered_step(scope, span):
-                                    value = await agen.asend(sent)
+                                thrown.append(exc)
+                            # Outside the handler: inside it, what the agent raises next
+                            # would get *exc* as its context (see _guard_abandonment).
+                            with _entered_step(scope, span):
+                                value = await (
+                                    agen.athrow(thrown.pop()) if thrown else agen.asend(sent)
+                                )
                     except StopAsyncIteration:
                         return
                     except GeneratorExit:
