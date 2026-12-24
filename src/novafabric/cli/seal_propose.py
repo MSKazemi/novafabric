@@ -19,7 +19,11 @@ from rich.console import Console
 
 from novafabric import _paths as _nf_paths
 from novafabric.cli._markup import safe as escape
-from novafabric.cli._path_arg import policy_db_to_read, require_local_path
+from novafabric.cli._path_arg import (
+    policy_db_to_read,
+    require_local_path,
+    require_sqlite_database,
+)
 from novafabric.promote.bundle_store import PromoteBundleStore
 from novafabric.promote.exceptions import (
     BundleNotFoundError,
@@ -692,7 +696,7 @@ def seal_verify_cmd(
 
     Exit codes:
       0  — all checks passed
-      2  — the --ca-bundle cannot be read
+      2  — the --ca-bundle cannot be read, or the policy database is not one
       3  — proposer not in policy, untrusted signer, or no trust root configured
       4  — approver not in policy
       5  — proposal_digest mismatch
@@ -709,7 +713,9 @@ def seal_verify_cmd(
     require_local_path(db_path, "--db")
     capsule_dir = _capsule_dir_or_absent(capsule_id)
     capsule_id = _run_id_or_exit(capsule_id, code=10)
-    policy_store = PolicyStore(_policy_db(db_path), read_only=True)
+    policy_db = _policy_db(db_path)
+    require_sqlite_database(policy_db, what="policy database")
+    policy_store = PolicyStore(policy_db, read_only=True)
     bundle_store = _bundle_store(data_dir)
 
     trust = _promote_trust(ca_bundle, insecure_self_signed)
@@ -1056,12 +1062,14 @@ def log_verify_cmd(
     Exit codes:
       0 — log is consistent (or empty)
       1 — consistency errors found
-      2 — consistency proof failed (--consistency), or --old-root without --consistency
+      2 — consistency proof failed (--consistency), --old-root without --consistency,
+          or the log cannot be read
       3 — no log exists at that location (nothing was created)
     """
     from novafabric.trust.novaseal.config import resolve_merkle_db_uri
     from novafabric.trust.novaseal.log_location import is_postgres_dsn, redact_location
     from novafabric.trust.novaseal.merkle import (
+        MerkleError,
         PostgresMerkleLog,
         open_existing_merkle_log,
         verify_consistency_proof,
@@ -1072,9 +1080,16 @@ def log_verify_cmd(
         raise typer.Exit(code=2)
     resolved_db = db if db is not None else resolve_merkle_db_uri()
     # Review cli-b-05: verification must never create a log (ADR-0297 S2).
-    merkle_log = open_existing_merkle_log(
-        resolved_db, read_only=not is_postgres_dsn(str(resolved_db))
-    )
+    try:
+        merkle_log = open_existing_merkle_log(
+            resolved_db, read_only=not is_postgres_dsn(str(resolved_db))
+        )
+    except (MerkleError, sqlite3.DatabaseError) as exc:
+        err_console.print(
+            f"[red]Error:[/red] the Merkle log at {escape(redact_location(resolved_db))} "
+            f"cannot be read: {escape(str(exc))}"
+        )
+        raise typer.Exit(code=2) from exc
     if merkle_log is None:
         err_console.print(
             f"[red]Error:[/red] no Merkle log at {escape(redact_location(resolved_db))} "

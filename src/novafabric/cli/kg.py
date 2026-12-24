@@ -24,7 +24,7 @@ from rich.table import Table
 from novafabric.cli._capsule_check import require_readable_capsule
 from novafabric.cli._extras import rich_install_command
 from novafabric.cli._markup import safe as escape
-from novafabric.cli._path_arg import require_local_path
+from novafabric.cli._path_arg import require_local_path, require_sqlite_database
 
 console = Console()
 logger = logging.getLogger(__name__)
@@ -707,7 +707,7 @@ def kg_alias_list_cmd(
       nova kg alias list "gpt-4o-mini-2024-07-18"
       nova kg alias list "my-agent" --output json
     """
-    require_local_path(alias_db, "--alias-db")
+    require_sqlite_database(Path(alias_db), what="alias database (--alias-db)")
     from novafabric.kg.alias_resolver import AliasTableResolver
 
     resolver = AliasTableResolver(db_path=Path(alias_db))
@@ -793,7 +793,7 @@ def kg_alias_register_cmd(
       nova kg alias register "gpt-4o-mini" "gpt-4o-mini-2024-07-18" --type model
       nova kg alias register "my-agent" "my-company/my-agent-v2" --type agent
     """
-    require_local_path(alias_db, "--alias-db")
+    require_sqlite_database(Path(alias_db), what="alias database (--alias-db)")
     if not alias.strip() or not canonical.strip():
         raise typer.BadParameter("the alias and the canonical name must not be empty")
     from datetime import datetime, timezone
@@ -839,7 +839,7 @@ def kg_queue_list_cmd(
       nova kg entity-queue list
       nova kg entity-queue list --output json
     """
-    require_local_path(queue_db, "--queue-db")
+    require_sqlite_database(Path(queue_db), what="review queue database (--queue-db)")
     from novafabric.kg.review_queue import HumanReviewQueueWriter
 
     q = HumanReviewQueueWriter(db_path=Path(queue_db))
@@ -917,7 +917,7 @@ def kg_queue_approve_cmd(
       nova kg entity-queue approve <item-id> --canonical "gpt-4o-mini-2024-07-18"
       nova kg entity-queue approve <item-id> --canonical "my-agent" --by alice
     """
-    require_local_path(queue_db, "--queue-db")
+    require_sqlite_database(Path(queue_db), what="review queue database (--queue-db)")
     from novafabric.kg.review_queue import HumanReviewQueueWriter
 
     q = HumanReviewQueueWriter(db_path=Path(queue_db))
@@ -957,7 +957,7 @@ def kg_queue_reject_cmd(
       nova kg entity-queue reject <item-id>
       nova kg entity-queue reject <item-id> --by alice
     """
-    require_local_path(queue_db, "--queue-db")
+    require_sqlite_database(Path(queue_db), what="review queue database (--queue-db)")
     from novafabric.kg.review_queue import HumanReviewQueueWriter
 
     q = HumanReviewQueueWriter(db_path=Path(queue_db))
@@ -992,7 +992,7 @@ def kg_queue_stats_cmd(
       nova kg entity-queue stats
       nova kg entity-queue stats --output json
     """
-    require_local_path(queue_db, "--queue-db")
+    require_sqlite_database(Path(queue_db), what="review queue database (--queue-db)")
     from novafabric.kg.review_queue import HumanReviewQueueWriter
 
     q = HumanReviewQueueWriter(db_path=Path(queue_db))
