@@ -44,6 +44,10 @@ MAX_REPORT_ROWS = 10_000
 #: Newest rows the evaluation, policy and seal reports list.
 MAX_LISTED_ROWS = 500
 
+#: Answer headers of a CSV that is cut. A note line in the file would read as a row.
+CSV_TRUNCATED_HEADER = "X-Nova-Report-Truncated"
+CSV_ROWS_HEADER = "X-Nova-Report-Rows"
+
 
 def cut_rows(
     rows: list[dict[str, Any]], most: int | None

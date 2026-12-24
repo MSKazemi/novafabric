@@ -9200,14 +9200,17 @@ def create_app(
         # promise that cost data needs no external infrastructure.
         _by_model_raw: dict[str, Any] = {}
         _unreadable: list[str] = []  # runs the capsule scan could not read
-        _unknown_tenant_calls = 0  # DuckDB rows whose event named no tenant
+        # DuckDB calls under a name that is not this deployment's tenant. They can be
+        # another tenant's, so they are said and never added.
+        _set_apart: dict[str, int] = {}
         _backend = "duckdb"
         try:
             from novafabric.evidence_fabric._event_fields import (
                 UNKNOWN_TENANT,  # noqa: PLC0415
             )
-            from novafabric.evidence_fabric._ingest_tenant import (
-                deployment_tenant,  # noqa: PLC0415
+            from novafabric.evidence_fabric._ingest_tenant import (  # noqa: PLC0415
+                DEFAULT_TENANT,
+                deployment_tenant,
             )
             from novafabric.evidence_fabric.duckdb_accumulator import (
                 DuckDBAccumulator,  # noqa: PLC0415
@@ -9222,20 +9225,30 @@ def create_app(
             _end = _dt.datetime.now(_dt.timezone.utc).replace(tzinfo=None)
             _start = _end - _dt.timedelta(days=days)
 
-            def _duckdb_query() -> tuple[dict[str, Any], int]:
+            def _duckdb_query() -> tuple[dict[str, Any], dict[str, int]]:
+                mine = deployment_tenant()
                 with DuckDBAccumulator(_duckdb_path) as _acc:
-                    mine, unknown = (
-                        _acc.query_cost_report(
+                    found = {
+                        tenant: _acc.query_cost_report(
                             tenant=tenant,
                             start=_start,
                             end=_end,
                             run_id=run_id or None,  # "?run_id=" means every run
                         )
-                        for tenant in (deployment_tenant(), UNKNOWN_TENANT)
-                    )
-                    return mine, sum(int(v["calls"]) for v in unknown.values())
+                        for tenant in (mine, DEFAULT_TENANT, UNKNOWN_TENANT)
+                    }
+                    apart = {
+                        note: sum(int(v["calls"]) for v in found[tenant].values())
+                        for note, tenant in (
+                            # Up to v0.123.0 every event without a tenant went here.
+                            ("default_tenant_calls", DEFAULT_TENANT),
+                            ("unknown_tenant_calls", UNKNOWN_TENANT),
+                        )
+                        if tenant != mine
+                    }
+                    return found[mine], {note: calls for note, calls in apart.items() if calls}
 
-            _by_model_raw, _unknown_tenant_calls = (
+            _by_model_raw, _set_apart = (
                 await asyncio.get_event_loop().run_in_executor(None, _duckdb_query)
             )
         except Exception as exc:  # noqa: BLE001 — duckdb is an optional extra
@@ -9359,6 +9372,24 @@ def create_app(
                 unpriced_models=unpriced,
                 backend=_backend,
                 **left_out,
+                **_set_apart,
+            )
+        elif _set_apart and not by_model:
+            cost_total = None
+            verdict = refuse(
+                AggregateCondition.ABSENT_CONTRIBUTOR,
+                reason=(
+                    "no model call in this window is stored for this deployment's tenant, "
+                    f"but the evidence store holds {sum(_set_apart.values())} under "
+                    "`default` or `(unknown)`, so no total can be stated"
+                ),
+                remedy=(
+                    "those calls can belong to another tenant, so they are not added; check "
+                    "NOVA_COLLECTOR_TENANT, and see 'Events stored up to v0.123.0' in the "
+                    "collector reference"
+                ),
+                backend=_backend,
+                **_set_apart,
             )
         elif unpriced_calls and not priced_calls:
             cost_total = None
@@ -9374,13 +9405,11 @@ def create_app(
                 ),
                 unpriced_models=unpriced,
                 backend=_backend,
+                **_set_apart,
             )
         else:
             cost_total = round(total_cost, 6)
-            notes: dict[str, Any] = {"backend": _backend}
-            if _unknown_tenant_calls and _backend == "duckdb":
-                # In no tenant's total, this one included, so it is said here.
-                notes["unknown_tenant_calls"] = _unknown_tenant_calls
+            notes: dict[str, Any] = {"backend": _backend, **_set_apart}
             if unpriced_calls:
                 notes["unpriced_models"] = unpriced
                 notes["unpriced_calls"] = unpriced_calls
@@ -9399,7 +9428,9 @@ def create_app(
                 "cost_usd": cost_total,
                 # Additive: non-zero makes the token totals lower bounds.
                 "calls_without_tokens": no_tokens,
-                "tokens_are_lower_bound": bool(no_tokens) or bool(_unreadable),
+                "tokens_are_lower_bound": (
+                    bool(no_tokens or _unreadable) or bool(_set_apart and not by_model)
+                ),
                 **left_out,
             },
             "by_model": sorted(by_model, key=lambda r: r["cost_usd"], reverse=True),
@@ -13912,14 +13943,16 @@ def create_app(
     # ── Reports ──────────────────────────────────────────────────────────────
 
     def _csv_response(
-        columns: list[str], rows: list[dict[str, Any]], filename: str
+        columns: list[str], rows: list[dict[str, Any]], name: str, *, cut: bool = False
     ) -> StreamingResponse:
+        """``<name>.csv``; when *cut*, ``<name>-partial.csv`` with the headers that say so."""
         content = _reports.rows_to_csv(columns, rows)
-        return StreamingResponse(
-            iter([content]),
-            media_type="text/csv",
-            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-        )
+        filename = f"{name}-partial.csv" if cut else f"{name}.csv"
+        headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
+        if cut:
+            headers[_reports.CSV_TRUNCATED_HEADER] = "true"
+            headers[_reports.CSV_ROWS_HEADER] = str(len(rows))
+        return StreamingResponse(iter([content]), media_type="text/csv", headers=headers)
 
     @app.get("/api/reports/run-history", dependencies=[Depends(verify_token)])
     async def report_run_history(
@@ -13934,17 +13967,24 @@ def create_app(
         cut = await asyncio.to_thread(
             _reports.run_history_truncation, capsule_dir, db_path
         )
+        if format == "csv" and cut:
+            # One bounded read: there is no index to page by.
+            _cols, rows = await asyncio.to_thread(
+                _reports.report_run_history,
+                capsule_dir, from_ts, to_ts, status, agent, seals=_seal_listing,
+            )
+            columns = [*_reports.RUN_HISTORY_COLS, SEAL_INVALID_FIELD]
+            return _csv_response(columns, rows, "run-history", cut=True)
         if format == "csv":
             # Streamed in keyset pages — bounded memory at any store size
-            # (ADR-0199 rule 1). A file holds rows only, so its name says it is cut.
-            name = "run-history-partial.csv" if cut else "run-history.csv"
+            # (ADR-0199 rule 1).
             return StreamingResponse(
                 _reports.iter_run_history_csv(
                     capsule_dir, from_ts, to_ts, status, agent,
                     db_path=db_path, seals=_seal_listing,
                 ),
                 media_type="text/csv",
-                headers={"Content-Disposition": f'attachment; filename="{name}"'},
+                headers={"Content-Disposition": 'attachment; filename="run-history.csv"'},
             )
         after = _decode_cursor(cursor) if cursor else None
         cols, rows, next_after, total = await asyncio.to_thread(
@@ -14015,7 +14055,7 @@ def create_app(
     def _aggregate_report(
         build: Callable[[], tuple[list[str], list[dict[str, Any]]]],
         fmt: str,
-        filename: str,
+        name: str,
     ) -> Any:
         """Run an aggregate report under the honest-degradation rule.
 
@@ -14034,7 +14074,7 @@ def create_app(
                 return JSONResponse(status_code=409, content={"aggregate": verdict.as_dict()})
             return {"columns": [], "rows": [], "count": 0, "aggregate": verdict.as_dict()}
         if fmt == "csv":
-            return _csv_response(cols, rows, filename)
+            return _csv_response(cols, rows, name)
         return {
             "columns": cols,
             "rows": rows,
@@ -14045,14 +14085,14 @@ def create_app(
     async def _summed_report(
         build: Callable[[], tuple[list[str], list[dict[str, Any]]]],
         fmt: str,
-        filename: str,
+        name: str,
     ) -> Any:
         """:func:`_aggregate_report` off the event loop, with the seal counts.
 
         The reports check seals, which hashes evidence files. The counts of the
         rows are summed into ``seal_invalid_count`` and ``seal_unchecked_count``.
         """
-        answer = await asyncio.to_thread(_aggregate_report, build, fmt, filename)
+        answer = await asyncio.to_thread(_aggregate_report, build, fmt, name)
         if isinstance(answer, dict):
             answer.update(
                 SealCounts(
@@ -14073,7 +14113,7 @@ def create_app(
                 capsule_dir, from_ts, to_ts, db_path=db_path, seals=_seal_listing
             ),
             format,
-            "cost-burn.csv",
+            "cost-burn",
         )
 
     @app.get("/api/reports/throughput", dependencies=[Depends(verify_token)])
@@ -14089,7 +14129,7 @@ def create_app(
                 db_path=db_path, seals=_seal_listing,
             ),
             format,
-            "throughput.csv",
+            "throughput",
         )
 
     @app.get("/api/reports/executive-summary", dependencies=[Depends(verify_token)])
@@ -14103,15 +14143,15 @@ def create_app(
                 capsule_dir, from_ts, to_ts, db_path=db_path, seals=_seal_listing
             ),
             format,
-            "executive-summary.csv",
+            "executive-summary",
         )
 
     def _listed_report(
         cols: list[str], rows: list[dict[str, Any]], notes: list[str], fmt: str, name: str
     ) -> Any:
-        """A row list; when *notes* say it is cut, the JSON and the CSV's name say so too."""
+        """A row list; when *notes* say it is cut, the JSON and the CSV answer say so too."""
         if fmt == "csv":
-            return _csv_response(cols, rows, f"{name}-partial.csv" if notes else f"{name}.csv")
+            return _csv_response(cols, rows, name, cut=bool(notes))
         answer: dict[str, Any] = {"columns": cols, "rows": rows, "count": len(rows)}
         return {**answer, "truncated": True, "notes": notes} if notes else answer
 
@@ -14176,7 +14216,7 @@ def create_app(
             _reports.report_capsule_compare, capsule_dir, run_a, run_b, seals=_seal_listing
         )
         if format == "csv":
-            return _csv_response(cols, rows, "capsule-compare.csv")
+            return _csv_response(cols, rows, "capsule-compare")
         invalid = sum(
             1
             for row in rows
@@ -14201,7 +14241,7 @@ def create_app(
             _reports.report_release_comparison, db_path, version_a, version_b
         )
         if format == "csv":
-            return _csv_response(cols, rows, "release-comparison.csv")
+            return _csv_response(cols, rows, "release-comparison")
         return {"columns": cols, "rows": rows, "count": len(rows)}
 
     # ---------- generic compliance-export registry (ADR-0200 §2) ----------

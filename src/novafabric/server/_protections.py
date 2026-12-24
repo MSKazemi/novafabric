@@ -31,6 +31,7 @@ __all__ = [
     "check_protections",
     "duplicate_yaml_keys",
     "exposed_secret_files",
+    "is_service_link",
     "near_miss",
     "protection_problems",
     "protection_warnings",
@@ -111,8 +112,10 @@ _STRICT_PREFIXES = (
     "NOVAFABRIC_SERVER_STEP_UP_",
     "NOVAFABRIC_SERVER_API_KEYS_",
 )
-#: What Kubernetes sets in every pod for a Service called ``novafabric-server``.
+#: What Kubernetes sets in every pod for each Service of the namespace, by name.
 _SERVICE_LINK = re.compile(r"_SERVICE_(HOST|PORT(_\w+)?)$|_PORT_\d+_(TCP|UDP|SCTP)(_\w+)?$")
+#: The value of the plain ``<SERVICE>_PORT`` variable, whose name proves nothing.
+_SERVICE_ADDRESS = re.compile(r"(tcp|udp|sctp)://", re.IGNORECASE)
 
 
 class UnprotectedStartError(ValueError):
@@ -134,6 +137,17 @@ def near_miss(key: str, name: str) -> bool:
     return a == b or a[1:] == b or a == b[1:] or a[1:] == b[1:] or swapped
 
 
+def is_service_link(name: str, value: str) -> bool:
+    """True when Kubernetes set *name* for a Service, and no operator did.
+
+    A Service called ``nova-tls`` sets ``NOVA_TLS_PORT=tcp://10.0.0.1:443``, and one called
+    ``novafabric-server`` sets ``NOVAFABRIC_SERVER_PORT``, which the server reads.
+    """
+    if _SERVICE_LINK.search(name):
+        return True
+    return name.endswith("_PORT") and _SERVICE_ADDRESS.match(value.strip()) is not None
+
+
 def _unknown_env(environ: Mapping[str, str]) -> tuple[list[str], list[str]]:
     """Set variables nothing reads: ``(refused, ignored)``, each with the closest name."""
     refused: list[str] = []
@@ -142,7 +156,7 @@ def _unknown_env(environ: Mapping[str, str]) -> tuple[list[str], list[str]]:
     for name in sorted(environ):
         if not name.startswith(_PREFIXES) or name in KNOWN_ENV or not environ[name].strip():
             continue
-        if _SERVICE_LINK.search(name):
+        if is_service_link(name, environ[name]):
             continue
         twin = name.replace("NOVAFABRIC_SERVER_TLS_", "NOVA_TLS_", 1)
         closest = difflib.get_close_matches(twin, sorted(KNOWN_ENV), 1, 0)[0]
@@ -164,7 +178,9 @@ def protection_problems(
         ("tls", "the listener would serve plain HTTP", "NOVA_TLS_ENABLED"),
         ("step_up", "no fresh sign-in would be asked for", "NOVAFABRIC_SERVER_STEP_UP_ENABLED"),
     ):
-        stated = getattr(config, block).model_fields_set
+        settings = getattr(config, block)
+        # ``key: null`` asks for nothing.
+        stated = {k for k in settings.model_fields_set if getattr(settings, k) is not None}
         if stated and "enabled" not in stated:
             keys = ", ".join(f"{block}.{key}" for key in sorted(stated))
             problems.append(
