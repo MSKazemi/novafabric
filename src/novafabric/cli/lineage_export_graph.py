@@ -82,7 +82,7 @@ def export_graph_cmd(
       # Just the neighbourhood of one asset
       nova lineage export-graph --ref my-model@v1 --kind asset --depth 3
     """
-    store = LineageStore()
+    store = LineageStore(read=True)
     try:
         if ref is not None:
             # Imported here: cli.lineage imports this module to register the command.

@@ -150,11 +150,16 @@ def search_cmd(
     ] = None,
 ) -> None:
     """Search the redacted text of local run capsules (experimental, ADR-0204)."""
-    from novafabric.registry.store import get_connection, init_schema  # noqa: PLC0415
+    from novafabric.registry.store import (  # noqa: PLC0415
+        get_connection,
+        get_read_connection,
+        init_schema,
+    )
 
     require_local_path(capsule_dir, "--capsule-dir")
     require_sqlite_database(db_path)
-    conn = get_connection(db_path or registry_db_path())
+    opener = get_connection if reindex_flag else get_read_connection
+    conn = opener(db_path or registry_db_path())
     try:
         init_schema(conn)
 

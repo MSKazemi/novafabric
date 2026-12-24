@@ -34,6 +34,7 @@ from novafabric.registry.signers import (
 )
 from novafabric.registry.store import (
     get_connection,
+    get_read_connection,
     init_schema,
     record_status_change,
     spec_digest,
@@ -405,7 +406,7 @@ def list_assets(
 
     *asset_type* and *status* have no default; pass ``None`` to leave a filter off.
     """
-    conn = get_connection(db_path)
+    conn = get_read_connection(db_path)
     init_schema(conn)
     try:
         query = "SELECT * FROM assets WHERE 1=1"
@@ -444,13 +445,13 @@ def list_assets_paginated(
         status: Optional lifecycle-status filter.
         limit: Maximum rows to return in the page.
         offset: Row offset for the page.
-        db_path: Registry database path (default: resolved by ``get_connection``).
+        db_path: Registry database path (default: resolved by ``get_read_connection``).
 
     Returns:
         A tuple ``(rows, total)`` where ``rows`` is the requested page of
         list-view dicts and ``total`` is the full filtered row count.
     """
-    conn = get_connection(db_path)
+    conn = get_read_connection(db_path)
     init_schema(conn)
     try:
         where = "WHERE 1=1"
@@ -507,7 +508,7 @@ def list_assets_keyset(
     filters only when ``with_total`` (the first page), else ``None``.
     ``spec_json`` is not selected.
     """
-    conn = get_connection(db_path)
+    conn = get_read_connection(db_path)
     init_schema(conn)
     try:
         where = "WHERE 1=1"
@@ -566,7 +567,7 @@ def get_asset(
     Raises:
         AssetNotFoundError: no such asset.
     """
-    conn = get_connection(db_path)
+    conn = get_read_connection(db_path)
     init_schema(conn)
     try:
         # "latest" and None both mean newest.
@@ -651,7 +652,7 @@ def eval_verdict_sha256(asset_id: str, db_path: Path | None = None) -> str | Non
     score, run time), oldest first. ``None`` when the asset has no recorded eval: there
     is no verdict to bind, and none is invented (review cli-b-13).
     """
-    conn = get_connection(db_path)
+    conn = get_read_connection(db_path)
     try:
         init_schema(conn)
         rows = conn.execute(
@@ -872,7 +873,7 @@ def _recorded_unsafe_skips(
     from novafabric.lineage._store import LineageStore  # noqa: PLC0415
 
     try:
-        with LineageStore(db_path) as store:
+        with LineageStore(db_path, read=True) as store:
             run_ids = [
                 str(r[0])
                 for r in store._conn.execute(
@@ -1443,7 +1444,7 @@ def production_history_versions(
     :func:`rollback_asset` needs to restore a version without the ADR-0312
     ``promote_direct`` gate.
     """
-    conn = get_connection(db_path)
+    conn = get_read_connection(db_path)
     init_schema(conn)
     try:
         return _production_history(conn, name)
@@ -2026,7 +2027,7 @@ def list_stale_assets(
     """
     from datetime import datetime, timedelta, timezone
 
-    conn = get_connection(db_path)
+    conn = get_read_connection(db_path)
     init_schema(conn)
     try:
         query = "SELECT * FROM assets WHERE 1=1"
@@ -2057,7 +2058,7 @@ def list_stale_assets(
     try:
         from novafabric.lineage._store import LineageStore
 
-        lineage_store = LineageStore(db_path)
+        lineage_store = LineageStore(db_path, read=True)
         lconn = lineage_store._conn
         consumed_rows = lconn.execute(
             """
@@ -2178,7 +2179,7 @@ def get_open_proposal(
     The approver needs ``proposal_id``, ``to_status`` and ``proposer_sig`` to build the
     payload it signs (:func:`novafabric.registry.signers.approval_payload`).
     """
-    conn = get_connection(db_path)
+    conn = get_read_connection(db_path)
     init_schema(conn)
     try:
         row = conn.execute(
@@ -2198,7 +2199,7 @@ def get_open_proposal(
 def asset_spec_sha256(name: str, version: str, db_path: Path | None = None) -> str:
     """``spec_digest`` of the registered asset's ``spec_json`` — what a maker-checker
     proposal and approval sign (review replay-lineage-registry-04)."""
-    conn = get_connection(db_path)
+    conn = get_read_connection(db_path)
     init_schema(conn)
     try:
         row = conn.execute(

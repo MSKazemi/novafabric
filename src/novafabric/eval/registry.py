@@ -40,7 +40,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from novafabric.eval.card import EVAL_CARD_ASSET_TYPE, EvalCard, card_digest
-from novafabric.registry.store import get_connection
+from novafabric.registry.store import get_connection, get_read_connection
 
 
 class EvalCardError(Exception):
@@ -144,7 +144,7 @@ def register_card(card: EvalCard, db_path: Path | None = None) -> str:
 
 def card_exists(digest: str, db_path: Path | None = None) -> bool:
     """Return True iff a card with *digest* is registered (Score-validation hook, req 2)."""
-    conn = get_connection(db_path)
+    conn = get_read_connection(db_path)
     try:
         _ensure_table(conn)
         row = conn.execute(
@@ -157,7 +157,7 @@ def card_exists(digest: str, db_path: Path | None = None) -> bool:
 
 def get_card_by_digest(digest: str, db_path: Path | None = None) -> EvalCard:
     """Load a registered card by its content digest."""
-    conn = get_connection(db_path)
+    conn = get_read_connection(db_path)
     try:
         _ensure_table(conn)
         row = conn.execute(
@@ -172,7 +172,7 @@ def get_card_by_digest(digest: str, db_path: Path | None = None) -> EvalCard:
 
 def get_card(card_id: str, version: str, db_path: Path | None = None) -> EvalCard:
     """Load a registered card by ``card_id`` and ``version``."""
-    conn = get_connection(db_path)
+    conn = get_read_connection(db_path)
     try:
         _ensure_table(conn)
         row = conn.execute(
@@ -188,7 +188,7 @@ def get_card(card_id: str, version: str, db_path: Path | None = None) -> EvalCar
 
 def list_cards(source: str | None = None, db_path: Path | None = None) -> list[EvalCard]:
     """List registered cards, newest first, optionally filtered by ``source``."""
-    conn = get_connection(db_path)
+    conn = get_read_connection(db_path)
     try:
         _ensure_table(conn)
         if source is None:

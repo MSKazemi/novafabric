@@ -16,6 +16,8 @@ a non-zero exit.
 
 from __future__ import annotations
 
+import contextlib
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -285,6 +287,47 @@ def test_registry_track_reports_a_failure_without_echoing_the_dsn(
 
     assert result.exit_code == 1
     assert "hunter2" not in result.output
+
+
+@pytest.mark.parametrize("track", ["registry", "metadata"])
+def test_upgrade_creates_a_home_that_does_not_exist_yet(
+    track: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first command of a new user: alembic does not create the folder itself."""
+    home = tmp_path / "new" / "nova"
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(home))
+    monkeypatch.delenv("NOVAFABRIC_DB_PATH", raising=False)
+    monkeypatch.delenv("NOVAFABRIC_METADATA_DB_PATH", raising=False)
+
+    result = runner.invoke(
+        mcli.metadata_db_app, ["upgrade", "--backend", "sqlite", "--track", track]
+    )
+
+    assert result.exit_code == 0, result.output
+    name, stamp = {
+        "registry": ("registry.db", "alembic_version"),
+        "metadata": ("metadata.db", "alembic_version_metadata"),
+    }[track]
+    with contextlib.closing(sqlite3.connect(home / name)) as conn:
+        assert conn.execute(f"SELECT version_num FROM {stamp}").fetchone()  # noqa: S608
+
+
+@pytest.mark.parametrize("track", ["registry", "metadata"])
+def test_upgrade_says_which_home_it_cannot_use(
+    track: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "nova"
+    home.write_text("a file, not a folder")
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(home))
+    monkeypatch.delenv("NOVAFABRIC_DB_PATH", raising=False)
+    monkeypatch.delenv("NOVAFABRIC_METADATA_DB_PATH", raising=False)
+
+    result = runner.invoke(
+        mcli.metadata_db_app, ["upgrade", "--backend", "sqlite", "--track", track]
+    )
+
+    assert result.exit_code == 2, result.output
+    assert f"cannot create {home}" in result.output
 
 
 def test_registry_track_succeeds_for_sqlite(monkeypatch: pytest.MonkeyPatch) -> None:

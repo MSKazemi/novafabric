@@ -8,7 +8,9 @@ from pathlib import Path
 from novafabric._paths import registry_db_path
 from novafabric._sqlite_util import (
     add_column_if_missing,
+    database_is_absent,
     ensure_wal,
+    naming_database,
     refuse_database_in_sealed_capsule,
 )
 
@@ -35,9 +37,26 @@ def get_connection(db_path: Path | None = None) -> sqlite3.Connection:
     path = db_path or get_db_path()
     refuse_database_in_sealed_capsule(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path))
+    with naming_database(path):
+        conn = sqlite3.connect(str(path))
+        conn.row_factory = sqlite3.Row
+        ensure_wal(conn, what="registry database")
+    return conn
+
+
+def get_read_connection(db_path: Path | None = None) -> sqlite3.Connection:
+    """:func:`get_connection` for a function that only reads.
+
+    A registry that does not exist yet reads as an empty one, in memory: listing assets
+    must neither create ``NOVAFABRIC_HOME`` nor need permission to. The caller creates
+    its tables as it does on a file. Never write through it: the rows would be lost.
+    """
+    path = db_path or get_db_path()
+    refuse_database_in_sealed_capsule(path)
+    if not database_is_absent(path):
+        return get_connection(path)
+    conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
-    ensure_wal(conn, what="registry database")
     return conn
 
 

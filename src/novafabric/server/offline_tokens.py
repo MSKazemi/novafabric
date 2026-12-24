@@ -53,7 +53,11 @@ from cryptography.hazmat.primitives.serialization import (
 )
 
 from novafabric._safe_path import atomic_write_bytes, write_private_file
-from novafabric._sqlite_util import refuse_database_in_sealed_capsule
+from novafabric._sqlite_util import (
+    database_is_absent,
+    naming_database,
+    refuse_database_in_sealed_capsule,
+)
 from novafabric.server.auth import AuthContext, numeric_date
 
 logger = logging.getLogger(__name__)
@@ -163,10 +167,11 @@ CREATE TABLE IF NOT EXISTS token_audit (
 
 def _get_conn(db_path: Path) -> sqlite3.Connection:
     refuse_database_in_sealed_capsule(db_path)
-    conn = sqlite3.connect(str(db_path))
-    conn.row_factory = sqlite3.Row
-    conn.execute(_DDL)
-    conn.commit()
+    with naming_database(db_path):
+        conn = sqlite3.connect(str(db_path))
+        conn.row_factory = sqlite3.Row
+        conn.execute(_DDL)
+        conn.commit()
     return conn
 
 
@@ -265,6 +270,8 @@ def revoke_token(
     Raises ``KeyError`` if the token_id is not found.
     """
     _db = db_path or _token_db_path(key_path)
+    if database_is_absent(_db):  # no token was ever issued with this key
+        raise KeyError(f"Token '{token_id}' not found in audit log")
     conn = _get_conn(_db)
     try:
         cur = conn.execute(
