@@ -2023,6 +2023,12 @@ each record is secret-scanned and redacted before it is appended, as for
 `nova mcp-proxy` above. Credentials in `--upstream-url` (`user:password@`) are sent
 upstream as Basic auth and are not printed or recorded.
 
+Inside `nova capture` the proxy records into the active capsule. Its answers then carry one extra
+header, `x-novafabric-proxy-account`, which tells the capture hooks of a Python client that the proxy
+has taken the call over, so that it is not counted as a missing model call too. A call that the proxy
+cannot record, or that is under way when the proxy is killed, is counted as missing. So is one whose
+client gave up before the answer, even when the proxy recorded it.
+
 ```bash
 # Terminal 1: start the proxy
 nova api-proxy \

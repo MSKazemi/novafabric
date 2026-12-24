@@ -810,9 +810,16 @@ class EventRecorder:
         try:
             with self._lock:
                 self._drops[stream] = self._drops.get(stream, 0) + 1
+        except Exception:  # pragma: no cover — last-resort guard
+            pass
+        self.warn_dropped(stream)
+
+    def warn_dropped(self, stream: str) -> None:
+        """Log, once per stream, that events for *stream* are being lost. Never raises."""
+        try:
+            with self._lock:
                 first = stream not in self._warned
-                if first:
-                    self._warned.add(stream)
+                self._warned.add(stream)
             if first:
                 logger.warning(
                     "capture fail-open: dropping event(s) for %s "
@@ -932,6 +939,32 @@ class EventRecorder:
         """
         self._note_drop(stream)
 
+    def hold_drop(self, stream: str) -> EventRecorder | None:
+        """Count one record that is lost unless :meth:`take_back_drop` follows.
+
+        Counted first, so that a call still under way when the process ends is not
+        forgotten. Returns the recorder that counted it, on which the caller takes it
+        back or logs the loss (:meth:`warn_dropped`). Never raises.
+        """
+        try:
+            with self._lock:
+                self._drops[stream] = self._drops.get(stream, 0) + 1
+        except Exception:  # pragma: no cover — last-resort guard
+            return None
+        return self
+
+    def take_back_drop(self, stream: str) -> None:
+        """Undo one :meth:`hold_drop`: the record was written after all. Never raises."""
+        try:
+            with self._lock:
+                left = self._drops.get(stream, 0) - 1
+                if left > 0:
+                    self._drops[stream] = left
+                else:
+                    self._drops.pop(stream, None)
+        except Exception:  # pragma: no cover — last-resort guard
+            pass
+
     def note_disabled_emitter(self, stream: str, error_type: str) -> None:
         """An emitter could not be set up: nothing more is sent to *stream*.
 
@@ -995,6 +1028,11 @@ class EventRecorder:
     def lock(self) -> Any:
         """The lock an append holds (see capture.hooks: finalisers)."""
         return self._lock
+
+    @property
+    def capsule_dir(self) -> Path:
+        """The capsule this recorder writes to."""
+        return self._capsule_dir
 
     @property
     def drop_counts(self) -> dict[str, int]:
