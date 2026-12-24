@@ -143,3 +143,24 @@ def test_pricing_add_with_undecodable_target_refuses_cleanly(tmp_path: Path) -> 
     assert result.exit_code == 1
     assert "refusing to modify malformed catalog" in _all_output(result)
     assert target.read_bytes() == b"\xff\xfe"
+
+
+def test_pricing_add_image_says_the_price_is_not_used(tmp_path: Path) -> None:
+    target = tmp_path / "pricing.yaml"
+    result = runner.invoke(
+        pricing_app, ["add", "local-model", "--image", "0.04", "--catalog", str(target)]
+    )
+    assert result.exit_code == 0, _all_output(result)
+    assert "no call is priced with it" in result.stderr
+    assert "no call is priced with it" not in result.stdout
+    stored = yaml.safe_load(target.read_text(encoding="utf-8"))["models"][0]["pricing"]
+    assert stored == {"image": {"amount": 0.04, "unit": "per_image"}}
+
+
+def test_pricing_add_without_image_prints_no_note(tmp_path: Path) -> None:
+    result = runner.invoke(
+        pricing_app,
+        ["add", "local-model", "--input", "0.1", "--catalog", str(tmp_path / "pricing.yaml")],
+    )
+    assert result.exit_code == 0, _all_output(result)
+    assert result.stderr == ""

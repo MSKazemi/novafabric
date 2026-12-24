@@ -13867,7 +13867,8 @@ Prices are keyed by the ADR-0132 usage types (`--input`, `--output`,
 (default USD, never converted), and an optional `--effective-from` date —
 the resolver picks the entry in force at the capsule's capture time.
 A `per_image` price is stored and shown but not used to price a call: a capsule records image
-**tokens**, not a number of images. `--image` always writes `per_image`; to price image tokens,
+**tokens**, not a number of images. `--image` always writes `per_image`, and the command says on stderr that the
+price is not used; to price image tokens,
 set the `image` price's `unit` to `per_1k` or `per_1m` in the catalog file. Otherwise
 `nova cost estimate` lists image tokens that no rate covers as `not charged`.
 `nova pricing add` writes the project catalog (`./.novafabric/pricing.yaml`) unless `--user`
