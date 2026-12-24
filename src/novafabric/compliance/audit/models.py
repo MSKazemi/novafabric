@@ -127,11 +127,14 @@ class AuditFinding(BaseModel):
 
     * ``integrity_not_established`` (not blocking): a capsule with no ``.seal`` holds
       evidence for the profile. It does not say the capsule was edited.
+    * ``capture_incomplete`` (not blocking): the capsule's capture stopped part way, so
+      none of its evidence was scored. ``control_ids`` names the controls it holds
+      evidence for, including controls another capsule covers.
     """
 
-    code: Literal["seal_invalid", "seal_unbound", "integrity_not_established"] = Field(
-        ..., description="Finding code"
-    )
+    code: Literal[
+        "seal_invalid", "seal_unbound", "integrity_not_established", "capture_incomplete"
+    ] = Field(..., description="Finding code")
     capsule_id: str = Field(..., description="Name of the capsule directory the finding is about")
     message: str = Field(..., description="Human-readable explanation")
     reason: str | None = Field(
@@ -139,6 +142,13 @@ class AuditFinding(BaseModel):
         description=(
             "Why the seal failed or is unbound, a stable code from "
             "novafabric.trust.novaseal.capsule_verify.SEAL_REASONS (additive, optional)"
+        ),
+    )
+    control_ids: list[str] | None = Field(
+        default=None,
+        description=(
+            "On capture_incomplete only: controls whose evidence this capsule holds and "
+            "which was not counted; [] when it holds none (additive, optional)"
         ),
     )
 
