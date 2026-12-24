@@ -31,7 +31,6 @@ from novafabric.promote.predicates import (
     PROPOSAL_PAYLOAD_TYPE,
     EnvelopeError,
     PromoteTrust,
-    TrustBundleError,
     bypass_limit,
     envelope_digest,
     envelope_signer_key,
@@ -64,9 +63,23 @@ class VerifyResult:
     #: On a pass, the ``target_environment`` the proposal (or the bypass) was signed
     #: for. It is reported, not checked: the caller knows where it promotes to.
     target_environment: str | None = None
-    #: Set when ``message`` names a path on this host: what a server answers instead.
+    #: Set when ``message`` names a path on this host, or quotes a library or stored
+    #: content nobody has vouched for yet: what a server answers instead.
     #: ``message`` stays complete, for the operator and the CLI.
     public_message: str | None = None
+
+
+def _refused(exit_code: int, prefix: str, exc: Exception) -> VerifyResult:
+    """Log and return the refusal *prefix*: *exc*, with its public text if it needs one."""
+    message = f"{prefix}: {exc}"
+    log.warning(message)
+    public = exc.public_message if isinstance(exc, EnvelopeError) else None
+    return VerifyResult(
+        passed=False,
+        exit_code=exit_code,
+        message=message,
+        public_message=None if public is None else f"{prefix}: {public}",
+    )
 
 
 def verify_sod(
@@ -118,12 +131,10 @@ def verify_sod(
         if trust is None:
             trust = PromoteTrust.resolve()
         trust.require()
-    except TrustBundleError as exc:
+    except EnvelopeError as exc:
         return VerifyResult(
             passed=False, exit_code=3, message=str(exc), public_message=exc.public_message
         )
-    except EnvelopeError as exc:
-        return VerifyResult(passed=False, exit_code=3, message=str(exc))
 
     # ------------------------------------------------------------------
     # Bypass check — a valid, trusted, authorised, unexpired bypass skips SoD
@@ -180,9 +191,7 @@ def verify_sod(
             proposal_envelope_bytes, PROPOSAL_PAYLOAD_TYPE, trust=trust
         )
     except EnvelopeError as exc:
-        msg = f"proposal signature invalid: {exc}"
-        log.warning(msg)
-        return VerifyResult(passed=False, exit_code=3, message=msg)
+        return _refused(3, "proposal signature invalid", exc)
 
     proposal_predicate = json.loads(proposal_payload)
     if content_digest is not None:
@@ -212,9 +221,7 @@ def verify_sod(
         log.warning(msg)
         return VerifyResult(passed=False, exit_code=3, message=msg)
     except EnvelopeError as exc:
-        msg = f"policy signature invalid (version={policy_version_str!r}): {exc}"
-        log.warning(msg)
-        return VerifyResult(passed=False, exit_code=3, message=msg)
+        return _refused(3, f"policy signature invalid (version={policy_version_str!r})", exc)
 
     # Revocation takes effect at once (review replay-lineage-registry-01): the
     # cited policy decides who was entitled when the proposal was made (ADR-0059
@@ -224,9 +231,7 @@ def verify_sod(
     try:
         current_policy = _load_policy(policy_store.get_latest(), trust)
     except (ValueError, PolicyNotFoundError, EnvelopeError) as exc:
-        msg = f"current policy could not be loaded: {exc}"
-        log.warning(msg)
-        return VerifyResult(passed=False, exit_code=3, message=msg)
+        return _refused(3, "current policy could not be loaded", exc)
 
     proposer_key_ids: list[str] = policy.get("proposer_key_ids", [])
     if proposer_subject not in proposer_key_ids:
@@ -262,9 +267,7 @@ def verify_sod(
             approval_envelope_bytes, APPROVAL_PAYLOAD_TYPE, trust=trust
         )
     except EnvelopeError as exc:
-        msg = f"approval signature invalid: {exc}"
-        log.warning(msg)
-        return VerifyResult(passed=False, exit_code=4, message=msg)
+        return _refused(4, "approval signature invalid", exc)
 
     approval_predicate = json.loads(approval_payload)
     # Review replay-lineage-registry-07: the approver signs a decision; a signed
@@ -297,9 +300,10 @@ def verify_sod(
         # RFC 8785 cannot represent every JSON number (jcs refuses an integer above
         # 2**53). An envelope that cannot be canonicalized cannot match any digest, so
         # it fails the digest check; it must not raise out of the verifier.
-        msg = f"proposal envelope is not canonicalizable (RFC 8785): {exc}"
+        public = "proposal envelope is not canonicalizable (RFC 8785)"
+        msg = f"{public}: {exc}"  # names the number, which no signature covers
         log.warning(msg)
-        return VerifyResult(passed=False, exit_code=5, message=msg)
+        return VerifyResult(passed=False, exit_code=5, message=msg, public_message=public)
     actual_digest = approval_predicate.get("proposal_digest", {}).get("sha256", "")
 
     if actual_digest != expected_digest:

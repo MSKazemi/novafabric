@@ -1,4 +1,5 @@
-"""Seal verification answers name no path or library text of the server.
+"""Seal verification answers name no path or library text of the server, and quote no
+unverified content of a stored envelope.
 
 The approval verifier (``nova serve`` and ``nova server``) and the Sigstore verifier
 (``nova serve``) keep the full reason in the result, for the CLI, and in the server log.
@@ -6,21 +7,41 @@ The approval verifier (``nova serve`` and ``nova server``) and the Sigstore veri
 
 from __future__ import annotations
 
+import json
 import logging
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 
 pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+from novafabric import _paths  # noqa: E402
+from novafabric.promote.bundle_store import PromoteBundleStore  # noqa: E402
+from novafabric.promote.capsule_digest import capsule_content_digest  # noqa: E402
+from novafabric.promote.policy_store import PolicyStore  # noqa: E402
+from novafabric.promote.predicates import (  # noqa: E402
+    APPROVAL_PAYLOAD_TYPE,
+    PROPOSAL_PAYLOAD_TYPE,
+    build_approval_predicate,
+    build_policy_predicate,
+    build_proposal_predicate,
+    sign_promote_envelope,
+)
 from novafabric.promote.verifier import VerifyResult, verify_sod  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
 from novafabric.server import deps  # noqa: E402
 from novafabric.server.app import create_app as create_server_app  # noqa: E402
 from novafabric.server.config import ServerConfig  # noqa: E402
+from novafabric.trust.novaseal.config import resolve_merkle_db_path  # noqa: E402
 
 TOKEN = "seal-verify-path-token"
 HEADERS = {"host": "127.0.0.1:4321", "authorization": f"Bearer {TOKEN}"}
@@ -29,6 +50,10 @@ UNKNOWN = "01EVFL00000000000000000009"
 PRIVATE = "private-place"
 CA_ENV = "NOVAFABRIC_PROMOTE_CA_BUNDLE"
 INSECURE_ENV = "NOVAFABRIC_PROMOTE_INSECURE_SELF_SIGNED"
+
+KEYS = Path(__file__).parent.parent / "fixtures" / "promote" / "keys"
+STORED = "STORED-CONTENT"
+STORED_INT = 12345678901234567890
 
 SURFACES = ["serve", "server"]
 
@@ -114,9 +139,6 @@ def test_a_capsule_that_cannot_be_read_is_refused_without_its_path(
 def test_the_result_keeps_the_full_reason_for_the_cli(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from novafabric.promote.bundle_store import PromoteBundleStore
-    from novafabric.promote.policy_store import PolicyStore
-
     def _result(capsule: Path) -> VerifyResult:
         policies = PolicyStore(tmp_path / "policy.db")
         try:
@@ -176,3 +198,164 @@ def test_sigstore_verify_does_not_repeat_library_text(
     # The CLI prints the library's reason.
     result = sigstore_signer.SigstoreSigner().verify_bundle({"fake": True}, b"x")
     assert result.error == detail
+
+
+# --- what a stored envelope holds before anything vouches for it ---
+
+
+def _same(envelope: dict[str, Any]) -> None:
+    """Leave *envelope* as it was signed."""
+
+
+def _retyped(envelope: dict[str, Any]) -> None:
+    envelope["payloadType"] = STORED
+
+
+def _with_a_big_integer(envelope: dict[str, Any]) -> None:
+    envelope["extra"] = STORED_INT
+
+
+def _unparseable_cert(envelope: dict[str, Any]) -> None:
+    envelope["signatures"][0]["cert"] = "AAAA"
+
+
+def _expired_signer(folder: Path) -> tuple[Path, Path]:
+    """A self-signed certificate that has expired and names :data:`STORED`."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, STORED)])
+    now = datetime.now(UTC)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=2))
+        .not_valid_after(now - timedelta(days=1))
+        .sign(key, hashes.SHA256())
+    )
+    key_path, cert_path = folder / "expired.pem", folder / "expired_cert.pem"
+    key_path.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    return key_path, cert_path
+
+
+def _store_chain(
+    tmp_path: Path,
+    *,
+    proposal: Callable[[dict[str, Any]], None] = _same,
+    approval: Callable[[dict[str, Any]], None] = _same,
+    policy: dict[str, Any] | None = None,
+    proposer: tuple[Path, Path] = (KEYS / "proposer.pem", KEYS / "proposer_cert.pem"),
+) -> None:
+    """Store a policy, a proposal and an approval of RUN, changed after they were signed."""
+    db = resolve_merkle_db_path()
+    db.parent.mkdir(parents=True, exist_ok=True)
+    policies = PolicyStore(db)
+    try:
+        version = policies.put(
+            json.dumps(policy or build_policy_predicate(["proposer"], ["approver"]))
+        )
+    finally:
+        policies.close()
+
+    def _signed(
+        predicate: dict[str, Any],
+        kind: str,
+        signer: tuple[Path, Path],
+        change: Callable[[dict[str, Any]], None],
+    ) -> bytes:
+        envelope = json.loads(
+            sign_promote_envelope(json.dumps(predicate).encode(), kind, *signer)
+        )
+        change(envelope)
+        return json.dumps(envelope).encode()
+
+    proposed = build_proposal_predicate(
+        capsule_id=RUN,
+        capsule_digest_hex=capsule_content_digest(tmp_path / "runs" / RUN),
+        target_env="staging",
+        justification="Ready for production after the full review cycle.",
+        proposer_subject="proposer",
+        policy_version=str(version),
+    )
+    signed = _signed(proposed, PROPOSAL_PAYLOAD_TYPE, proposer, proposal)
+    # An approver signs before the change: some changed proposals have no digest at all.
+    original = _signed(proposed, PROPOSAL_PAYLOAD_TYPE, proposer, _same)
+    approved = build_approval_predicate(original, "approved", "approver")
+    bundles = PromoteBundleStore(_paths.seal_data_dir())
+    uuid = bundles.put_proposal(RUN, signed)
+    approver = (KEYS / "approver.pem", KEYS / "approver_cert.pem")
+    bundles.put_approval(
+        RUN, _signed(approved, APPROVAL_PAYLOAD_TYPE, approver, approval), uuid
+    )
+
+
+@pytest.mark.parametrize("surface", SURFACES)
+@pytest.mark.parametrize(
+    ("chain", "exit_code", "says"),
+    [
+        ({"proposal": _retyped}, 3, "proposal signature invalid: "),
+        ({"approval": _retyped}, 4, "approval signature invalid: "),
+        (
+            {"policy": {"payloadType": STORED, "payload": "", "signatures": [{}]}},
+            3,
+            "policy signature invalid",
+        ),
+        ({"proposal": _with_a_big_integer}, 5, "not canonicalizable"),
+        ({"proposal": _unparseable_cert}, 3, "proposal signature invalid: "),
+    ],
+)
+def test_an_unverified_envelope_is_refused_without_its_content(
+    surface: str,
+    chain: dict[str, Any],
+    exit_code: int,
+    says: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(INSECURE_ENV, "1")
+    _store_chain(tmp_path, **chain)
+
+    body, text = _verify(tmp_path, surface)
+
+    assert body["passed"] is False and body["exit_code"] == exit_code, text
+    for hidden in (STORED, str(STORED_INT), "ParseError"):
+        assert hidden not in text, text
+    assert says in body["message"] and "error ref" in body["message"]
+    assert body["check_results"][-1]["message"] == body["message"]
+
+
+@pytest.mark.parametrize("surface", SURFACES)
+def test_an_untrusted_certificate_is_refused_without_its_subject(
+    surface: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _store_chain(tmp_path, proposer=_expired_signer(tmp_path))
+    monkeypatch.setenv(CA_ENV, str(KEYS / "admin_cert.pem"))
+
+    with caplog.at_level(logging.WARNING):
+        body, text = _verify(tmp_path, surface)
+
+    assert body["exit_code"] == 3 and STORED not in text, text
+    assert "does not chain to the promote trust root" in body["message"]
+    ref = body["message"].rsplit("error ref ", 1)[1].rstrip(")")
+    assert any(ref in m and STORED in m for m in (r.getMessage() for r in caplog.records))
+
+
+@pytest.mark.parametrize("surface", SURFACES)
+def test_a_refusal_in_our_own_words_is_answered_as_it_is(
+    surface: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(INSECURE_ENV, "1")
+    _store_chain(tmp_path, policy=build_policy_predicate(["someone"], ["approver"]))
+    body, _ = _verify(tmp_path, surface)
+    assert body["message"] == "proposer key 'proposer' not in policy proposer_key_ids"
