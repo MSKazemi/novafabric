@@ -1,0 +1,178 @@
+{
+  "valid/approved-and-succeeded": {
+    "seal": "absent",
+    "advice": "recorded",
+    "decision": "approved",
+    "outcome": "succeeded",
+    "reasons": []
+  },
+  "valid/rejected-not-run": {
+    "seal": "absent",
+    "advice": "recorded",
+    "decision": "rejected",
+    "outcome": "unknown",
+    "reasons": [
+      "outcome: the latest observation does not settle it"
+    ]
+  },
+  "valid/approved-and-failed": {
+    "seal": "absent",
+    "advice": "recorded",
+    "decision": "approved",
+    "outcome": "failed",
+    "reasons": []
+  },
+  "valid/rolled-back": {
+    "seal": "absent",
+    "advice": "recorded",
+    "decision": "approved",
+    "outcome": "rolled_back",
+    "reasons": []
+  },
+  "valid/advice-only-without-schema-version": {
+    "seal": "absent",
+    "advice": "recorded",
+    "decision": "unknown",
+    "outcome": "unknown",
+    "reasons": [
+      "decision: not recorded",
+      "outcome: no observation recorded"
+    ]
+  },
+  "invalid/truncated": {
+    "seal": "unknown",
+    "advice": "unknown",
+    "decision": "unknown",
+    "outcome": "unknown",
+    "reasons": [
+      "the capsule manifest is damaged or truncated"
+    ]
+  },
+  "invalid/no-run": {
+    "seal": "unknown",
+    "advice": "unknown",
+    "decision": "unknown",
+    "outcome": "unknown",
+    "reasons": [
+      "the capsule manifest names no run"
+    ]
+  },
+  "invalid/incomplete-capture": {
+    "seal": "unknown",
+    "advice": "unknown",
+    "decision": "unknown",
+    "outcome": "unknown",
+    "reasons": [
+      "the capsule is an incomplete capture"
+    ]
+  },
+  "invalid/broken-seal": {
+    "seal": "unknown",
+    "advice": "unknown",
+    "decision": "unknown",
+    "outcome": "unknown",
+    "reasons": [
+      "the capsule seal is not valid"
+    ]
+  },
+  "invalid/unknown-schema-version": {
+    "seal": "absent",
+    "advice": "unknown",
+    "decision": "unknown",
+    "outcome": "unknown",
+    "reasons": [
+      "unsupported schema_version: only 0.1.0 is read"
+    ]
+  },
+  "invalid/record-not-a-mapping": {
+    "seal": "absent",
+    "advice": "unknown",
+    "decision": "unknown",
+    "outcome": "unknown",
+    "reasons": [
+      "the upgrade pre-check record is not a mapping"
+    ]
+  },
+  "invalid/approval-of-another-plan": {
+    "seal": "absent",
+    "advice": "recorded",
+    "decision": "unknown",
+    "outcome": "succeeded",
+    "reasons": [
+      "decision: made on a different plan than the one recorded"
+    ]
+  },
+  "invalid/approval-proven-by-the-advising-tool": {
+    "seal": "absent",
+    "advice": "recorded",
+    "decision": "unknown",
+    "outcome": "succeeded",
+    "reasons": [
+      "decision: its proof comes from the advising source"
+    ]
+  },
+  "invalid/approval-by-the-advising-tool": {
+    "seal": "absent",
+    "advice": "recorded",
+    "decision": "unknown",
+    "outcome": "succeeded",
+    "reasons": [
+      "decision: made by the advising source itself"
+    ]
+  },
+  "invalid/approval-by-nobody": {
+    "seal": "absent",
+    "advice": "recorded",
+    "decision": "unknown",
+    "outcome": "succeeded",
+    "reasons": [
+      "decision: invalid fields: decided_by"
+    ]
+  },
+  "invalid/undated-assessment": {
+    "seal": "absent",
+    "advice": "recorded",
+    "decision": "unknown",
+    "outcome": "unknown",
+    "reasons": [
+      "decision: the assessment is undated, so the order is not checked",
+      "outcome: no assessed advice, so no target or staleness check"
+    ]
+  },
+  "invalid/conditions-not-recorded": {
+    "seal": "absent",
+    "advice": "recorded",
+    "decision": "approved",
+    "outcome": "succeeded",
+    "reasons": [
+      "advice: conditions not recorded, which is not a clean result"
+    ]
+  },
+  "invalid/stale-observation": {
+    "seal": "absent",
+    "advice": "recorded",
+    "decision": "approved",
+    "outcome": "unknown",
+    "reasons": [
+      "outcome: only stale observations or the advising source's own"
+    ]
+  },
+  "invalid/unreadable-observation": {
+    "seal": "absent",
+    "advice": "recorded",
+    "decision": "approved",
+    "outcome": "unknown",
+    "reasons": [
+      "outcome: invalid fields: state"
+    ]
+  },
+  "invalid/disagreeing-observations": {
+    "seal": "absent",
+    "advice": "recorded",
+    "decision": "approved",
+    "outcome": "unknown",
+    "reasons": [
+      "outcome: observations at the same time disagree"
+    ]
+  }
+}
