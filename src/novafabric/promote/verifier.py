@@ -61,6 +61,9 @@ class VerifyResult:
     #: The approver identity the five checks accepted. None on any failure and on
     #: a bypass, where nobody approved.
     approver_subject: str | None = None
+    #: On a pass, the ``target_environment`` the proposal (or the bypass) was signed
+    #: for. It is reported, not checked: the caller knows where it promotes to.
+    target_environment: str | None = None
 
 
 def verify_sod(
@@ -128,14 +131,15 @@ def verify_sod(
 
     if require_bypass_audit is None:
         require_bypass_audit = os.environ.get(PROMOTE_BYPASS_AUDIT_OPTIONAL_ENV) != "1"
-    bypass_msg = _active_bypass(
+    bypass = _active_bypass(
         capsule_id, policy_store, bundle_store, trust, require_audit=require_bypass_audit,
         content_digest=content_digest,
     )
-    if bypass_msg is not None:
+    if bypass is not None:
+        bypass_msg, bypass_environment = bypass
         return VerifyResult(
             passed=True, exit_code=0, message=bypass_msg, bypass_used=True,
-            content_checked=checked,
+            content_checked=checked, target_environment=bypass_environment,
         )
 
     # ------------------------------------------------------------------
@@ -334,7 +338,13 @@ def verify_sod(
         message="SoD verification passed",
         content_checked=checked,
         approver_subject=approver_subject,
+        target_environment=_signed_environment(proposal_predicate),
     )
+
+
+def _signed_environment(predicate: dict[str, Any]) -> str | None:
+    environment = predicate.get("target_environment")
+    return environment if isinstance(environment, str) else None
 
 
 def governing_proposal(
@@ -538,8 +548,8 @@ def _active_bypass(
     *,
     require_audit: bool = True,
     content_digest: str | None = None,
-) -> str | None:
-    """Return a message for the first bypass that may skip SoD, else ``None``.
+) -> tuple[str, str | None] | None:
+    """Message and signed environment of the first bypass that may skip SoD, else ``None``.
 
     With *content_digest*, a bypass counts only if it signed that capsule digest.
 
@@ -639,5 +649,6 @@ def _active_bypass(
                 bypass_uuid, capsule_id, refused_from,
             )
             note += f"; no signed issued_at, refused from {refused_from}: create a new one"
-        return f"bypass active until {until} (authorized by {subject}{note})"
+        message = f"bypass active until {until} (authorized by {subject}{note})"
+        return message, _signed_environment(predicate)
     return None

@@ -781,6 +781,11 @@ components:
         passed:
           title: Passed
           type: boolean
+        target_environment:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Target Environment
       required:
       - capsule_id
       - passed

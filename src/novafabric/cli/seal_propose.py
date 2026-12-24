@@ -712,6 +712,8 @@ def seal_verify_cmd(
         console.print("[green]SoD verification passed[/green]")
         if result.bypass_used:
             console.print("[yellow]  (bypass active — SoD checks skipped)[/yellow]")
+        if result.target_environment:
+            console.print(f"  signed for environment: {escape(result.target_environment)}")
         raise typer.Exit(code=0)
     else:
         err_console.print(f"[red]SoD verification failed:[/red] {escape(result.message)}")

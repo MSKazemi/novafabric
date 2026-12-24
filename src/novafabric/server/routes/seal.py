@@ -80,6 +80,8 @@ class VerifyResponse(BaseModel):
     # Review cli-b-01: the proposal's signed capsule digest was recomputed from the
     # server's copy of the capsule (exit 10 when it changed or is absent).
     content_checked: bool = False
+    # On a pass, the environment the proposal (or bypass) was signed for; not checked.
+    target_environment: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -335,4 +337,5 @@ def _verify_chain(capsule_id: str, capsule_path: Path, *, held: bool = True) -> 
         message=message,
         check_results=check_results,
         content_checked=result.content_checked,
+        target_environment=result.target_environment,
     )

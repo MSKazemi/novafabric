@@ -953,6 +953,8 @@ export interface SealVerifyResponse {
   message: string;
   /** An active bypass decided `passed`; the checks did not run. */
   bypass_used?: boolean;
+  /** On a pass, the environment that was signed for; the verifier does not check it. */
+  target_environment?: string | null;
   check_results: SealCheckResult[];
 }
 

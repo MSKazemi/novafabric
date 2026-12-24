@@ -8437,6 +8437,10 @@ for content changed since approval and for a capsule the server does not hold. A
 library `verify_sod()` without a `capsule_dir` gets `content_checked: false`: nothing bound the
 approval to the content.
 
+On a pass the command prints `signed for environment: <name>`, the `--target-env` of the proposal or
+bypass, and both routes return it as `target_environment` (`null` otherwise). It is reported, not
+checked: compare it with the environment you deploy to (works today).
+
 When a bypass is active, `/v0` answers `passed: true` with a `message` that starts
 `bypass active until` and an empty `check_results`: the five checks did not run.
 

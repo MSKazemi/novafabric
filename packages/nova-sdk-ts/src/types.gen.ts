@@ -1734,6 +1734,8 @@ export interface components {
             message: string;
             /** Passed */
             passed: boolean;
+            /** Target Environment */
+            target_environment?: string | null;
         };
     };
     responses: never;

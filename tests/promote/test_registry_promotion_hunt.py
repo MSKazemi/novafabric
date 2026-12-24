@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -407,3 +408,43 @@ def test_a_version_promoted_during_a_rollback_is_not_left_in_production(
 
     done = service.rollback_asset("t", target, actor="sre", db_path=db)
     assert done["archived_version"] == "3.0.0"
+
+
+def test_verify_names_the_environment_that_was_approved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+    from typer.testing import CliRunner
+
+    from novafabric.cli.seal_propose import seal_app
+    from novafabric.serve.app import create_app as create_serve_app
+    from novafabric.server.routes import seal
+
+    monkeypatch.setenv("NOVAFABRIC_PROMOTE_INSECURE_SELF_SIGNED", "1")
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path))
+    monkeypatch.setenv("NOVAFABRIC_SEAL_DB_PATH", str(tmp_path / "policy.db"))
+    capsule = tmp_path / "capsules" / CAPSULE
+    capsule.mkdir(parents=True)
+    (capsule / "capsule.yaml").write_text(f"run_id: {CAPSULE}\n")
+    digest = hashlib.sha256((capsule / "capsule.yaml").read_bytes()).hexdigest()
+    store = _signed_pair(tmp_path, same_key=False, digest=digest)
+    policies = _policies(tmp_path)
+
+    result = verify_sod(CAPSULE, policies, store, trust=SELF_SIGNED)
+    policies.close()
+    assert (result.passed, result.target_environment) == (True, "staging")
+
+    answer = asyncio.run(seal.verify_seal_chain(CAPSULE, capsule_dir=capsule.parent))
+    assert (answer.passed, answer.target_environment) == (True, "staging")
+    app = create_serve_app(
+        capsule_dir=capsule.parent, db_path=tmp_path / "reg.db", token="t" * 32
+    )
+    shown = TestClient(app).post(
+        f"/api/seal/{CAPSULE}/verify",
+        headers={"host": "localhost", "Authorization": "Bearer " + "t" * 32},
+    ).json()
+    assert (shown["passed"], shown["target_environment"]) == (True, "staging")
+
+    printed = CliRunner().invoke(seal_app, ["verify", str(capsule)])
+    assert printed.exit_code == 0, printed.output
+    assert "signed for environment: staging" in printed.output

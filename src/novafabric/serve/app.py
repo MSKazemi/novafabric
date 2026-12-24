@@ -7776,6 +7776,8 @@ def create_app(
             "check_results": check_results,
             # cli-b-01: whether the signed capsule digest was recomputed from the capsule.
             "content_checked": result.content_checked,
+            # The environment that was signed for (null unless it passed); not checked.
+            "target_environment": result.target_environment,
         }
 
     def _seal_capsule_dir(capsule_id: str) -> Path:
