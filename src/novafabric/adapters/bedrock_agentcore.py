@@ -28,6 +28,7 @@ from novafabric.adapters._streaming import (
     guard_iterator,
     record_outcome,
 )
+from novafabric.capture._content_policy import allows_unkeyed_digests
 from novafabric.capture._jsonable import json_default
 from novafabric.capture.hooks._fail_open import note_capture_failure
 from novafabric.capture.record import _payloads_enabled
@@ -141,12 +142,13 @@ def _recorded(stream: Iterator[Any], cap: AdapterCapture) -> Iterator[Any]:
     logged, counted, and said in the capsule (``metadata.dropped_traces``, the
     number of events whose trace was not recorded).
     """
-    payloads = _payloads_enabled(cap.writer)
+    # Under a content policy the writer gets the body and stores what the policy allows.
+    payloads = _payloads_enabled(cap.writer) or not allows_unkeyed_digests(cap.writer)
     dropped = 0
     for event in stream:
         try:
             for record in trace_records(event, payloads=payloads):
-                cap.writer.append_jsonl(_TRACES_FILE, record)
+                cap.writer.append_jsonl(_TRACES_FILE, record, content=_TRACE_KINDS)
                 cap.extensions.setdefault("com.amazonaws.bedrock", {"traces_ref": _TRACES_FILE})
         except Exception as exc:  # noqa: BLE001 -- capture must never block the workload
             note_capture_failure(_FRAMEWORK, _TRACES_FILE, exc)

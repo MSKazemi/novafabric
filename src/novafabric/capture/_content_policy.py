@@ -229,3 +229,14 @@ def allows_unkeyed_digests(writer: Any) -> bool:
     policy = getattr(writer, "content_policy", None)
     return policy is None or policy.is_legacy
 
+
+def withholds_content(writer: Any) -> bool:
+    """Whether *writer*'s run has a content policy that keeps content out of the capsule.
+
+    For text that has no record of its own to project, such as the manifest's error
+    message. Only a full policy with a usable key stores content.
+    """
+    policy = getattr(writer, "content_policy", None)
+    if policy is None or policy.is_legacy:
+        return False
+    return not (policy.retention is ContentRetention.FULL and policy.has_key)

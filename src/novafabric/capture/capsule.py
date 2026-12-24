@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from collections.abc import Collection
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -111,7 +112,7 @@ class CapsuleWriter:
         return LEGACY_CONTENT_POLICY
 
     def content_omission_counts(self) -> dict[str, int]:
-        """Model-call and tool-call records whose content was omitted, by fixed reason (a copy).
+        """Records whose content was omitted, by fixed reason (a copy).
 
         Internal accounting, logged at DEBUG; not part of ``capture-health.json``.
         """
@@ -374,13 +375,26 @@ class CapsuleWriter:
             pass
         self._append("tool-calls.jsonl", record)
 
-    def append_jsonl(self, filename: str, record: dict) -> None:  # type: ignore[type-arg]
+    def append_jsonl(
+        self, filename: str, record: dict, *, content: Collection[str] = ()  # type: ignore[type-arg]
+    ) -> None:
         """Append *record* to a capsule-root JSONL stream of the caller's own.
 
         For a vendor stream an adapter points at from manifest ``extensions``
         (e.g. ``bedrock-traces.jsonl``); the standard streams have their own
         methods. Opened like every capsule write: no link, no special file.
+
+        *content* names the fields that hold content: a run with a content policy
+        stores them only as that policy allows.
         """
+        if content and not self.content_policy.is_legacy:
+            if self._appends_sealed:
+                self._note_late(filename)
+                return  # as for a model call: a finished capsule projects nothing
+            from novafabric.capture._content_projection import apply_stream_content_policy
+
+            record, omitted = apply_stream_content_policy(record, content, self.content_policy)
+            self._count_omission(omitted, "adapter-stream")
         self._append(filename, record)
 
     def append_trace_span(self, record: dict) -> None:  # type: ignore[type-arg]
