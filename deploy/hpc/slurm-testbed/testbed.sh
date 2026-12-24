@@ -8,12 +8,14 @@
 #   testbed.sh sync    copy the checkout to /shared/src and sync /shared/venv
 #   testbed.sh test    sync, prove a job lands on a compute node, run the opt-in
 #                      live tests and both live_slurm scripts as `nova`, then the
-#                      epilog's job-end spool drain (epilog-drain.sh)
+#                      epilog's job-end spool drain (epilog-drain.sh) and the `ranks` case
 #   testbed.sh offline-mlflow
 #                      sync, capture a job array on a node with no default route and
 #                      publish it to MLflow afterwards (offline-mlflow.sh)
 #   testbed.sh requeue sync, then capture a job, requeue it while it runs and capture it
 #                      again: the capsules must tell the attempts apart (requeue.sh)
+#   testbed.sh ranks   sync, then capture four ranks, requeue them, stop two captures half way,
+#                      measure what capture costs, and publish to MLflow afterwards (ranks.sh)
 #   testbed.sh down    remove the containers AND the volumes
 #   testbed.sh logs    print every daemon's log
 #   testbed.sh shell   a shell as `nova` on the submit node
@@ -129,7 +131,9 @@ PY
     "$VENV_PYTHON" scripts/live_slurm_capture_e2e.py "$PARTITION" "$out/e2e"
   log "the Slurm epilog's job-end spool drain (epilog-drain.sh)"
   bash "$HERE/epilog-drain.sh"
-  log "PASS: placement check, live tests, both live_slurm scripts and the epilog drain"
+  log "several ranks, a requeue and stopped captures (ranks.sh)"
+  bash "$HERE/ranks.sh"
+  log "PASS: placement check, live tests, both live_slurm scripts, the epilog drain and the ranks"
 }
 
 cmd_down() {
@@ -144,6 +148,10 @@ case "${1:-}" in
     cmd_sync
     bash "$HERE/requeue.sh"
     ;;
+  ranks)
+    cmd_sync
+    bash "$HERE/ranks.sh"
+    ;;
   offline-mlflow)
     cmd_sync
     bash "$HERE/offline-mlflow.sh"
@@ -151,5 +159,5 @@ case "${1:-}" in
   down) cmd_down ;;
   logs) compose logs --no-color ;;
   shell) compose exec -u nova -w /shared/src slurmctld bash ;;
-  *) die "usage: $0 up|sync|test|offline-mlflow|requeue|down|logs|shell" ;;
+  *) die "usage: $0 up|sync|test|offline-mlflow|requeue|ranks|down|logs|shell" ;;
 esac

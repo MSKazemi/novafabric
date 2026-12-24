@@ -746,6 +746,11 @@ unusable. The commands
 are `nova run new-run-id | validate-distributed | show | lineage`
 (`capsule/cli.py`).
 
+Only this writer records `NOVAFABRIC_GLOBAL_RUN_ID`, `NOVAFABRIC_PARENT_RUN_ID`,
+`NOVAFABRIC_RANK` and `NOVAFABRIC_WORLD_SIZE`, and your program has to call it. `nova capture`
+writes none of them to `capsule.yaml`: started once for each rank, it leaves ordinary capsules
+that share the SLURM job id and do not say which rank they are.
+
 > Two classes named `CapsuleWriter` exist: `capture/capsule.py` writes ordinary
 > run capsules, and `capsule/writer.py` writes the distributed parent/child
 > layout.
