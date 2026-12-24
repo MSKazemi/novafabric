@@ -83,6 +83,9 @@ export default defineConfig({
     // Replay views across reload and Back, with the API unreachable: nothing read from a replay is kept
     // in the browser and no request leaves the app's origin.
     'dashboard-replay-reload.spec.ts',
+    // Another run or event in the Runs view is a history entry: Back, Forward and a reload
+    // return to it with the selection and the focus; on a phone the list and the run are two steps.
+    'dashboard-run-history.spec.ts',
   ],
   timeout: 60_000,
   expect: { timeout: 10_000 },
