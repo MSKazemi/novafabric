@@ -322,15 +322,15 @@ nova ingest-capsule --watch
 
 ### Faster indexing with inotify / FSEvents
 
-The default backend (`PollingBackend`) scans the capsule directory every 2 s.
-For environments where `watchdog` is available, the `WatchdogBackend` reacts to
-OS-level filesystem events instead of polling:
+Without the `watchdog` package, `PollingBackend` scans the capsule directory every 2 s.
+When the package is installed, the default (`auto`) picks `WatchdogBackend`, which
+reacts to OS-level filesystem events instead of polling:
 
 ```bash
 # Install the optional extras
 pip install 'novafabric[watch]'
 
-# Use the event-driven backend
+# Ask for the event-driven backend by name
 nova ingest-capsule --watch --backend watchdog
 
 # Or set it globally

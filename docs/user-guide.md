@@ -641,7 +641,9 @@ made: a normal success, with `received_again` saying how often the request came 
   are never told about each other's requests.
 - The manifest holds `metadata.otlp.request_digest`, a keyed digest like the content digests. An
   unsealed capsule also counts the later copies in `metadata.otlp.request_received_again`. A
-  sealed capsule is never changed; the server log names it each time.
+  sealed capsule is never changed; the server log names it each time. The same holds for a capsule
+  that a legal hold or a WORM lock covers, and when the audit log cannot take the
+  `capsule.rewrite` entry that each count leaves. The sender gets the same answer in every case.
 - Copies that arrive together make one capsule: the later ones wait, at most 60 seconds, and then
   get a 503, which exporters retry.
 - If the first attempt failed or the server was killed, the retry writes what is missing. Files a
@@ -1719,6 +1721,9 @@ nova lineage emit-openlineage ~/.novafabric/capsules/ --output events.jsonl
 
 If `--output` is omitted, the target is resolved from `OPENLINEAGE_URL` →
 `OPENLINEAGE_FILE` → stdout.
+
+If lines of a capsule's `lineage.jsonl` cannot be read, the command warns on stderr with their
+number and sends the rest. See [what the events hold](concepts.md#openlineage-integration).
 
 You can also trigger automatic emission at capture time by setting
 `OPENLINEAGE_URL` before running `nova capture` — the orchestrator will post

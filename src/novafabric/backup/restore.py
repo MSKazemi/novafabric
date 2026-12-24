@@ -75,6 +75,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from novafabric.object_capsule_store.worm.base import WormAdapter
 
 from novafabric._dsn import libpq_args
+from novafabric._oneline import printable
 from novafabric._safe_path import fsync_dir
 from novafabric._sqlite_util import read_database, refuse_database_in_sealed_capsule
 from novafabric.backup.coverage import (
@@ -83,6 +84,7 @@ from novafabric.backup.coverage import (
     CAPSULE_DIR_ORIGIN,
     ERASURE_QUEUE_DB,
     HOME_CAPSULE_TREES,
+    LEGACY_HOLDS,
     RECORD_PATHS,
     REGISTRIES_DIR,
     capsule_stores,
@@ -196,11 +198,35 @@ def _uncovered_holds_notice(manifest: BackupManifest, home: Path) -> Optional[st
     ):
         return None
     return (
-        "This backup does not cover legal holds, WORM locks, retention policies or "
-        "sessions, and did not say so when it was made (backups of v0.122.0 and earlier). "
+        "This backup does not cover legal holds, WORM locks, retention policies, sessions, "
+        "replays, Evidence Bundles (evidence/, the signed bundles exported from the "
+        "dashboard) or signed promotion bundles (promote/), and did not say so when it was "
+        "made (backups of v0.122.0 and earlier). "
         "A capsule that was on hold in the old home is not on hold here, unless "
-        f"{home / REGISTRIES_DIR} already has that hold. Copy {REGISTRIES_DIR}/ and "
-        "sessions/ from the old home before you delete anything."
+        f"{home / REGISTRIES_DIR} already has that hold. Copy {REGISTRIES_DIR}/, "
+        "sessions/, replays/, evidence/ and promote/ from the old home before you delete "
+        "anything."
+    )
+
+
+def _left_out_holds_notice(manifest: BackupManifest, home: Path) -> Optional[str]:
+    """Said when the set's own coverage names legal holds it did not take along.
+
+    They lay in a legacy place, or could not be looked for. The backup said so to whoever
+    made it; this says it to whoever restores.
+    """
+    found = [
+        printable(row.detail or "no detail given")
+        for row in manifest.coverage
+        if row.component == LEGACY_HOLDS and row.status == "skipped"
+    ]
+    if not found:
+        return None
+    return (
+        f"This backup left out legal holds, or could not look for them: {'; '.join(found)}. "
+        "A capsule that was on hold only there is not on hold here, unless "
+        f"{home / REGISTRIES_DIR} already has that hold. Put those holds into "
+        f"{home / REGISTRIES_DIR} before you delete anything."
     )
 
 
@@ -305,8 +331,8 @@ def restore_backup(
         )
 
     manifest = read_manifest(set_path)
-    uncovered = _uncovered_holds_notice(manifest, home)
-    notices = [uncovered] if uncovered else []
+    said = (_uncovered_holds_notice(manifest, home), _left_out_holds_notice(manifest, home))
+    notices = [notice for notice in said if notice]
 
     # Pg pre-flight runs BEFORE anything is touched (ADR-0217 D4).
     resolved_dsn: Optional[str] = None
@@ -551,7 +577,7 @@ def restore_backup(
         steps.append(erasure_check)
 
     # --- 6. ratchet epoch-regression handling (ADR-0216 D5) -----------------
-    steps.append(_ratchet_advance(home))
+    steps.append(_ratchet_advance(home, audit_log_path or default_audit_log_path()))
 
     # --- 7. verification chain (restore complete ONLY when this passes) -----
     if is_pg:
@@ -2630,14 +2656,15 @@ def _verify_pg_rls(dsn: str) -> RestoreStepResult:
     )
 
 
-def _ratchet_advance(home: Path) -> RestoreStepResult:
+def _ratchet_advance(home: Path, audit_log: Path) -> RestoreStepResult:
     """Burn regressed ratchet epochs after restore (ADR-0216 D5).
 
     A restored ratchet state whose epoch is behind the restored epoch
     registry's maximum could re-derive already-rotated epoch keys — a
     forward-security violation. Rotate each such node past the registry max.
     Undetectable when the registry itself was lost (residual risk, documented:
-    operators SHOULD rotate once after any restore).
+    operators SHOULD rotate once after any restore). Each rotation is recorded in
+    *audit_log*, the log this restore writes to.
     """
     name = "ratchet-advance"
     state_dir = home / "seal" / "ratchet"
@@ -2681,7 +2708,9 @@ def _ratchet_advance(home: Path) -> RestoreStepResult:
         start = state.epoch
         try:
             while state.epoch <= registered:
-                state = rotate(node_id, state_dir)
+                state = rotate(
+                    node_id, state_dir, actor="nova backup restore", audit_log=audit_log
+                )
         except RatchetError as exc:
             return RestoreStepResult(
                 name=name,

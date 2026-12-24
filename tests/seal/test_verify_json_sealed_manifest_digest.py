@@ -20,6 +20,7 @@ from typer.testing import CliRunner
 from novafabric.cli.main import app
 from novafabric.mcp.evidence_tools import EvidenceScope
 from novafabric.trust.novaseal import capsule_verify
+from novafabric.trust.novaseal.removed_seal import LOG_NOT_CHECKED, LOG_NOT_READ
 
 DIGEST = "sealed_manifest_digest"
 STATUS = "sealed_manifest_digest_status"
@@ -93,7 +94,9 @@ def test_a_log_that_was_not_read_does_not_say_never_sealed(
     _unread_log(how, tmp_path, monkeypatch)
     report = _checked(capsule, None, "removal_not_checked")
     assert "tampered" not in report
-    assert ("removed_seal_not_checked" in report) is (how == "postgres")
+    assert report["removed_seal_not_checked"] == (
+        LOG_NOT_CHECKED if how == "postgres" else LOG_NOT_READ
+    )
 
 
 @pytest.mark.parametrize("how", ["renamed", "deleted"])

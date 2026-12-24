@@ -503,6 +503,12 @@ export function OpenLineageExportPanel({ runIds }: { runIds: string[] }) {
               </button>
             )}
           </div>
+          {!!result.skipped_lines && (
+            <p className="text-xs text-[var(--color-status-pending)]">
+              {result.skipped_lines} line{result.skipped_lines === 1 ? '' : 's'} of lineage.jsonl could not be read and{' '}
+              {result.skipped_lines === 1 ? 'is' : 'are'} not in these events.
+            </p>
+          )}
           {result.ok && result.events.length > 0 && (
             <pre className="text-[10px] font-mono text-[var(--color-text-muted)] bg-[var(--color-bg-sunken)] rounded border border-[var(--color-border)] px-3 py-2 max-h-64 overflow-auto whitespace-pre-wrap">
               {JSON.stringify(result.events.slice(0, 3), null, 2)}

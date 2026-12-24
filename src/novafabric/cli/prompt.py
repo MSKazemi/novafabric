@@ -35,6 +35,7 @@ from rich.table import Table
 
 from novafabric._lines import split_lines
 from novafabric._oneline import hidden_characters, spell_hidden
+from novafabric.cli._key_notice import print_warning
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
 from novafabric.spec.models import AssetStatus
@@ -262,6 +263,7 @@ def prompt_register_cmd(
             config=cfg,
             commit_message=message,
             actor="cli-user",
+            warn=print_warning,
         )
     # pydantic.ValidationError subclasses ValueError, so both a malformed
     # template/slug and an empty chat form land here. CompositionError is

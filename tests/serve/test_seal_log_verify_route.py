@@ -116,6 +116,30 @@ def test_capsule_included_is_an_exact_match(
     assert body["capsule_included"] is included
 
 
+@pytest.mark.parametrize("body", ["CAST(x'ff00ff' AS TEXT)", "'not json'"])
+def test_capsule_included_is_null_when_an_entry_cannot_be_read(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str
+) -> None:
+    db = tmp_path / "merkle.db"
+    _sealed_log(db)
+    raw = sqlite3.connect(db)
+    raw.execute("DROP TRIGGER reject_leaf_update")
+    raw.execute(
+        f"UPDATE leaves SET entry_json = {body}"  # noqa: S608
+        " WHERE json_extract(entry_json, '$.capsule_id') = ?",
+        (CAPSULE_ID,),
+    )
+    raw.commit()
+    raw.close()
+    monkeypatch.setenv("NOVAFABRIC_SEAL_DB_PATH", str(db))
+    r = client.get(
+        "/api/seal/log/verify", params={"capsule_id": CAPSULE_ID}, headers=AUTH_HEADERS
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["consistent"] is False
+    assert r.json()["capsule_included"] is None
+
+
 def test_a_postgres_log_is_refused_clearly_without_leaking_the_password(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

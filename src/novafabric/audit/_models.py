@@ -16,7 +16,7 @@ class AuditEventType(str, enum.Enum):
     HOLD_CREATE = "hold.create"
     HOLD_RELEASE = "hold.release"
     CAPSULE_DELETE = "capsule.delete"
-    CAPSULE_REWRITE = "capsule.rewrite"  # a CLI command changed files of a stored capsule in place
+    CAPSULE_REWRITE = "capsule.rewrite"  # files of a stored capsule were changed in place
     EVIDENCE_EXPORT = "evidence.export"
     ROLLBACK = "rollback"
     UNREGISTER = "unregister"
@@ -36,6 +36,8 @@ class AuditEventType(str, enum.Enum):
     RUN_INDEX_DELETE_REFUSED = "run.index_delete_refused"  # one per refused request
     CAPSULE_IMPORT = "capsule.import"  # ADR-0207: one entry per `nova import` run
     TENANT_KEY_REVOKE = "tenant_key.revoke"  # ADR-0243: a tenant revoked, its KEK file deleted
+    # ADR-0089: a node's signing key advanced one epoch, its previous chain key erased
+    SEAL_RATCHET_ROTATE = "seal.ratchet.rotate"
     ERASURE_REQUEST = "erasure.request"  # ADR-0210: one entry per REST erasure request
     # ADR-0205: webhook subscription registry lifecycle + delivery trail
     WEBHOOK_CREATE = "webhook.create"

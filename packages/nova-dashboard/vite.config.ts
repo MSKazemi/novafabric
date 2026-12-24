@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
+import { DIGEST_FILE, inputDigest } from "./inputDigest";
 
 /**
  * troika-three-text (the 3D view's text renderer) resolves a character its font lacks
@@ -71,8 +72,23 @@ export function shipFontLicence(): Plugin {
   };
 }
 
+/** Write the digest of the build inputs beside the viewer; a Python test compares it. */
+export function shipInputDigest(): Plugin {
+  let root = "";
+  return {
+    name: "nova-ship-input-digest",
+    apply: "build",
+    configResolved(config) {
+      root = config.root;
+    },
+    generateBundle() {
+      this.emitFile({ type: "asset", fileName: DIGEST_FILE, source: `${inputDigest(root)}\n` });
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), noCdnFontFallback(), shipFontLicence()],
+  plugins: [react(), noCdnFontFallback(), shipFontLicence(), shipInputDigest()],
   base: "/topology/",
   build: {
     outDir: "../../src/novafabric/serve/static/topology",

@@ -51,7 +51,7 @@ from novafabric._capsule_incomplete import (
     incomplete_capsule_kind,
     unfinished_call,
 )
-from novafabric._paths import unwritable_home_hint
+from novafabric._paths import nova_home, unwritable_home_hint
 from novafabric.capture import _run_lock
 from novafabric.capture.event_recorder import suppressed_capture
 from novafabric.capture.secrets import (
@@ -207,6 +207,21 @@ def _refuse_log_inside(capsule_dir: Path, merkle_db: Path | str) -> None:
         )
 
 
+def _sealing_may_be_configured() -> bool:
+    """False only when there is certainly no NovaSeal config, found without importing NovaSeal.
+
+    Importing the package, with its cryptography, took longer than the rest of finalize,
+    and most runs are not sealed. ``load_signing_profile`` stays the one that decides:
+    it is asked unless both places it reads are empty, and always where its module is
+    loaded already and asking costs nothing.
+    """
+    return (
+        "novafabric.trust.novaseal.config" in sys.modules
+        or bool(os.environ.get("NOVAFABRIC_SEAL_CONFIG"))
+        or os.path.lexists(nova_home() / "novaseal.yaml")
+    )
+
+
 def seal_capsule(capsule_dir: Path, manifest: dict[str, Any]) -> str | None:
     """Apply NovaSeal signing to *capsule_dir* if NovaSeal is configured.
 
@@ -214,6 +229,8 @@ def seal_capsule(capsule_dir: Path, manifest: dict[str, Any]) -> str | None:
     raising. NovaSeal is skipped entirely if no config is found. Returns ``None``
     when the capsule was sealed or sealing is not configured.
     """
+    if not _sealing_may_be_configured():
+        return None
     try:
         from novafabric.trust.novaseal.config import SealConfigError, load_signing_profile
         profile = load_signing_profile()

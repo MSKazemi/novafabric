@@ -201,9 +201,8 @@ def _check_side(
         if any(s.run_id is not None and s.run_id != run_id for s in judged):
             add("score_of_another_run", "the score names a run that is not the capsule's", ref)
         # The sealed log on its own first: a record in the store does not settle a circle there.
-        log = every
-        if not accept_unsigned_scores:
-            log = read_scores(directory / SCORES_FILENAME, capsule_member=True)
+        sealed = read_scores(directory / SCORES_FILENAME, capsule_member=True)
+        log = every if accept_unsigned_scores else sealed
         if _go_in_circles([s for s in log if s.name == metric]) or _go_in_circles(scores):
             add(
                 "score_ambiguous",
@@ -221,10 +220,16 @@ def _check_side(
                 "the score rests on a record in the score store, which no seal covers",
                 ref,
             )
-        # Also one that takes another score away. One that was itself corrected here counts
-        # for nothing.
+        # Also one that takes another score away, and one that stands for a listed score the seal
+        # lacks: it can name any metric. One that was itself corrected here counts for nothing.
+        corrected = {s.supersedes for s in every if not s.imported}
         foreign = sum(
-            s.imported and (s in judged or (s.supersedes is not None and s in chained))
+            s.imported
+            and (
+                s in judged
+                or (s.supersedes is not None and s in chained)
+                or (s in listed and s not in sealed and s.score_id not in corrected)
+            )
             for s in every
         )
         imported += foreign

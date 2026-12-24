@@ -1381,7 +1381,7 @@ The dashboard exposes the **majority** of the read-side and many of the write-si
 | Cost attribution / fairness / usage-breakdown | `nova cost attribute` / `fairness` / `usage-breakdown` | ✅ Cost tab → tools panel (v0.64.0, P6) | Three pure POST endpoints (`/api/cost/{attribute,fairness,usage-breakdown}`) wrapping the same cores the CLI calls, given a document instead of a file path. Descriptive only — no cost verdict. |
 | Backup-set status | `nova backup verify` *(listing has no direct command)* | ✅ Infra tab → **Backups** card (v0.64.0, P7) | `GET /api/infra/backups` lists `NOVA_BACKUP_DIR` archives from their `manifest.json` (manifest-claimed, **not** hash-verified — that stays `nova backup verify`). Degrades to `{detected:false}` when unconfigured. |
 | Lineage time-travel queries | `nova lineage time-travel <ref> --asof <ts>` | ✅ Lineage tab → query panel, **Time-Travel** mode | `GET /api/lineage/time-travel/{ref}?at=`; the panel reports when the backend does not support it. |
-| Lineage OpenLineage emission | `nova lineage emit-openlineage` | ✅ Lineage tab → **Export OpenLineage Events** | `GET /api/lineage/{run_id}/emit-openlineage` builds the events and returns them as JSON. Sending to an HTTP endpoint stays CLI-only. |
+| Lineage OpenLineage emission | `nova lineage emit-openlineage` | ✅ Lineage tab → **Export OpenLineage Events** | `GET /api/lineage/{run_id}/emit-openlineage` builds the events and returns them as JSON; the panel says how many lineage lines could not be read. Sending to an HTTP endpoint stays CLI-only. |
 
 ### Write operations (Layer B — confirm-gated, audit-logged)
 
@@ -1673,8 +1673,9 @@ flag-dependent capability that is not enabled with the flag that enables it, and
 
 The dashboard line also shows the **frontend build digest** *(experimental)*. It shows the first 12
 hex digits; hovering shows the full value. The digest is a sha256 over the inputs the bundle was built
-from: `src/`, `public/`, `astro.config.mjs`, `package.json`, `package-lock.json` and `tsconfig.json`
-under `ui/dashboard/`. Each file is hashed in path order, framed by its path and length
+from: `src/`, `public/`, `astro.config.mjs`, `scripts/ajv-standalone.mjs`, `package.json`,
+`package-lock.json` and `tsconfig.json` under `ui/dashboard/`. Each file is hashed in path order, framed by
+its path and length, with Windows line endings read as `\n`
 (`ui/dashboard/scripts/frontend-digest.mjs`). The digest tells two builds of the same release apart, for
 example a locally rebuilt bundle or a cached copy. It is a digest of the inputs, not of the emitted
 files, so it cannot prove which bytes the browser loaded. It contains no credential. A build that

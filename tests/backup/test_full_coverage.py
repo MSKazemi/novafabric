@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from novafabric.audit import AuditLog
 from novafabric.backup.create import create_backup
 from novafabric.backup.models import (
     MANIFEST_SCHEMA_VERSION,
@@ -434,6 +435,13 @@ def test_ratchet_regression_advances_past_registry_max(
     step = next(s for s in out.steps if s.name == "ratchet-advance")
     assert "epoch regression" in step.detail
     assert load_state("node-a", home_b / "seal" / "ratchet").epoch == 3
+    # The log this restore wrote, not the one the machine is configured with.
+    recorded = [
+        (e.actor, e.details["replaced_epoch"], e.details["epoch"])
+        for e in AuditLog(tmp_path / "audit-b" / "audit.jsonl").query("node-a")
+        if e.event_type.value == "seal.ratchet.rotate"
+    ]
+    assert recorded == [("nova backup restore", epoch, epoch + 1) for epoch in range(3)]
 
 
 @pytest.mark.usefixtures("_no_signing")

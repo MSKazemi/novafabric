@@ -32,12 +32,14 @@ from novafabric.capsule._unseal import (
     finish_unseal,
     unseal_capsule,
 )
+from novafabric.capture.key_notice import credential_warning
 from novafabric.capture.secrets import (
     _RULES,
     _VALID_STRATEGIES,
     SecretScannerV0,
     recompute_chain_hash,
 )
+from novafabric.cli._key_notice import print_warning
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_local_path
 
@@ -635,6 +637,13 @@ def redact_cmd(
             else:
                 _finish_unseal(capsule_dir)
             _write_proof(proof_path, proof)
+        if mark_unsafe_skip and (
+            notice := credential_warning(
+                {"rationale": rationale},
+                kept_in="redaction-proof.json and every export of the capsule",
+            )
+        ):
+            print_warning(notice)
         console.print(
             f"[green]✓[/green] proof updated: {proof_path.name} "
             f"(unsafe_skips={len(proof.get('unsafe_skips', []))})"

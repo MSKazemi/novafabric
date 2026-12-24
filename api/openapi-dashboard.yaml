@@ -919,8 +919,7 @@ components:
           title: Matched
           type: integer
         scope:
-          title: Scope
-          type: string
+          $ref: '#/components/schemas/Scope'
         since:
           title: Since
           type: string
@@ -930,6 +929,9 @@ components:
         until:
           title: Until
           type: string
+        unusable_capsules:
+          $ref: '#/components/schemas/UnusableCapsules'
+          title: Unusable Capsules
         where:
           title: Where
           type: string
@@ -953,12 +955,10 @@ components:
           title: Dimension
           type: string
         incomplete_reasons:
-          anyOf:
-          - items:
-              type: string
-            type: array
-          - type: 'null'
+          items:
+            type: string
           title: Incomplete Reasons
+          type: array
         since:
           title: Since
           type: string
@@ -968,6 +968,9 @@ components:
         until:
           title: Until
           type: string
+        unusable_capsules:
+          $ref: '#/components/schemas/UnusableCapsules'
+          title: Unusable Capsules
         values:
           items:
             type: string
@@ -1628,6 +1631,33 @@ components:
       - view
       title: SaveViewResponse
       type: object
+    Scope:
+      description: 'Which capsules a match should return (ADR-0233 D1).
+
+
+        Three defensible answers to "a filter matched something inside a hierarchy —
+
+        what should I show you?", and they answer different questions:
+
+
+        * ``node``   — the matching capsules. *"Which capsules failed?"*
+
+        * ``root``   — root capsules whose tree contains a match. *"Which runs were affected?"*
+
+        * ``tree``   — every capsule in any tree containing a match. *"What was happening around it?"*
+
+
+        ``node`` is the default because it is the existing behaviour and the least
+
+        surprising. Naming it is what makes the other two discoverable — the
+
+        dashboard previously picked one of the three silently.'
+      enum:
+      - node
+      - root
+      - tree
+      title: Scope
+      type: string
     SemanticReplayRequest:
       properties:
         confirmed:
@@ -1703,6 +1733,22 @@ components:
       - stream
       - expires_in
       title: StreamTicketResponse
+      type: object
+    UnusableCapsules:
+      description: Capsules that could not be indexed, from :func:`unusable_field`.
+      properties:
+        capsule_ids:
+          items:
+            type: string
+          title: Capsule Ids
+          type: array
+        total:
+          title: Total
+          type: integer
+      required:
+      - total
+      - capsule_ids
+      title: UnusableCapsules
       type: object
     UsageBreakdownRequest:
       description: '``{usage_totals: {...}}`` (or a bare usage-totals map) — ``nova cost usage-breakdown``.'
@@ -11779,7 +11825,9 @@ paths:
 
         ``capsule_included`` (with ``capsule_id``): whether a seal entry''s
 
-        ``capsule_id`` equals the given value exactly — never a pattern match.'
+        ``capsule_id`` equals the given value exactly — never a pattern match. ``null``
+
+        when no entry that can be read does and one cannot be read: it may be that one.'
       parameters:
       - in: query
         name: capsule_id

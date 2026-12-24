@@ -1059,7 +1059,7 @@ The registry is a local SQLite store (`$NOVAFABRIC_HOME/registry.db`, overridabl
 assets addressed as `name@version`. Promotion is **governance metadata only** —
 it updates one DB record and does not deploy, restart, or redeploy anything.
 
-### `register_asset(spec, spec_path, db_path=None, *, actor="") → dict`
+### `register_asset(spec, spec_path, db_path=None, *, actor="", warn=log_warning) → dict`
 
 ```python
 from pathlib import Path
@@ -1073,6 +1073,11 @@ print(asset["id"])   # UUID
 
 `actor` is the identity recorded for the registration in the audit trail. A new
 asset is always registered in `development`.
+
+The spec is stored as written. When a field looks like it holds a credential, `warn` is
+called once with a message that names the field and the kind of key, never the value. By
+default the message is a `WARNING` log record of `novafabric.capture.key_notice`; pass your
+own function to show it elsewhere.
 
 Raises (all importable from `novafabric.registry.service`):
 - `DuplicateAssetError` — `name@version` is already registered.

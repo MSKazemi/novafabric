@@ -19,8 +19,9 @@ from pydantic import BaseModel, Field, field_validator
 
 from novafabric.capture._url_params import (
     CODE_MIN_CHARS,
-    CREDENTIAL_PARAMS,
     NESTED_CREDENTIAL_PARAMS,
+    RECORDED_CREDENTIAL_PARAMS,
+    flat_name,
     innermost_name,
 )
 
@@ -62,16 +63,30 @@ _PATH_PARAMETERS = re.compile(r";[^/]*")
 _URL_CREDENTIAL_MARKER = "[REDACTED:url-credential]"
 
 
+def _names_credential(name: str, value_chars: int) -> bool:
+    name = flat_name(unquote_plus(name).lower())
+    if name == "code":
+        return value_chars >= CODE_MIN_CHARS
+    return name in RECORDED_CREDENTIAL_PARAMS or innermost_name(name) in NESTED_CREDENTIAL_PARAMS
+
+
 def _masked_parameter(parameter: str) -> str:
-    name, separator, value = parameter.partition("=")
-    # A URL copied out of HTML or XML separates with ``&amp;``.
-    lowered = unquote_plus(name).lower().removeprefix("amp;")
-    if not value or not (
-        lowered in CREDENTIAL_PARAMS or innermost_name(lowered) in NESTED_CREDENTIAL_PARAMS
-    ):
-        return parameter
-    if lowered == "code" and len(value) < CODE_MIN_CHARS:
-        return parameter
+    """*parameter* (what stands between two ``&``) with a credential value masked.
+
+    Some servers also separate with ``;``, and a URL copied out of HTML or XML with
+    ``&amp;``, so a name is read after a ``;`` too. The value is all that follows: whether
+    a ``;`` in it ends it is the server's choice.
+    """
+    start = 0
+    while True:
+        end = parameter.find(";", start)
+        equals = parameter.find("=", start, end if end >= 0 else len(parameter))
+        value_chars = len(parameter) - equals - 1
+        if equals >= 0 and value_chars and _names_credential(parameter[start:equals], value_chars):
+            break
+        if end < 0:
+            return parameter
+        start = end + 1
     # Imported here: the scanner is not needed to load the event models.
     from novafabric.capture.secrets import redact_secrets_in_text
 
@@ -79,11 +94,12 @@ def _masked_parameter(parameter: str) -> str:
     # rule and lists the finding in the redaction proof.
     # ``url-credential`` is this same mask as a scanner rule, so it is not a reason
     # to leave the value here.
-    probe = redact_secrets_in_text(f"?{name}={value}")
+    kept = parameter[: equals + 1]
+    probe = redact_secrets_in_text(f"?{parameter}")
     marker = r"\[REDACTED:(?!url-credential\])[a-z0-9\-]+\]"
-    if re.fullmatch(re.escape(f"?{name}=") + marker, probe):
+    if re.fullmatch(re.escape(f"?{kept}") + marker, probe):
         return parameter
-    return f"{name}={_URL_CREDENTIAL_MARKER}"
+    return kept + _URL_CREDENTIAL_MARKER
 
 
 def _url_for_record(url: str) -> str:

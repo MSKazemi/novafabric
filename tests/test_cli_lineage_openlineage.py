@@ -138,3 +138,17 @@ def test_emit_openlineage_success_does_not_print_url_secrets(
     assert sent == [url]
     assert secret not in result.output
     assert "collector.example" in result.output
+
+
+def test_emit_openlineage_reports_unreadable_lineage_lines(tmp_path: Path) -> None:
+    runs = tmp_path / "runs"
+    for name, lineage in (("01RUN001", "{torn\n[1]\n"), ("01RUN002", "null\n"), ("01RUN003", "")):
+        (_make_capsule(runs, name) / "lineage.jsonl").write_text(lineage)
+    result = runner.invoke(app, ["lineage", "emit-openlineage", str(runs), "--output", "-"])
+    assert result.exit_code == 0
+    # stdout is the event stream: every line of it is still an event.
+    assert len([json.loads(line) for line in result.stdout.splitlines()]) == 6
+    warnings = result.stderr.splitlines()
+    assert len(warnings) == 2
+    assert "01RUN001: 2 lines of lineage.jsonl could not be read" in warnings[0]
+    assert "01RUN002: 1 line of lineage.jsonl could not be read" in warnings[1]

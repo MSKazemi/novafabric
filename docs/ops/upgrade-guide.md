@@ -61,12 +61,17 @@ This release has no database migration.
 | Parallel tool calls that a gateway streams without an `index` are recorded as separate calls, by `nova api-proxy` and the OpenAI SDK hook. They were merged into one. Counts of tool calls can go up. | capture one run and compare its tool calls |
 | A delete is refused, with the capsule whole, when the volume of the audit log has no room for the entry. `nova capsule delete` and `nova retention apply` exit 1; the delete routes answer 507 `storage_full`. See [Deleting on a full volume](incident-runbook.md#deleting-on-a-full-volume). | `df -h` on the volume of the audit log |
 | `nova redact`, `POST /api/runs/{run_id}/redact` and `nova migrate-schema` change nothing while a legal hold is active in any registry or a WORM lock is on the run. `nova migrate-schema` exits 1 for such a capsule: run it before you place a hold. | `nova migrate-schema --dry-run` lists what would be left as it is |
+| `nova doctor --recover` follows the same holds and locks (experimental). It leaves a held capsule as the killed run left it, prints `held` and exits 1. It also exits 1 when the audit log cannot take its entry. Run it again once the hold is released. | `nova doctor --recover` prints no `held` line |
+| `nova consent record` and `withdraw`, and the `--write` of `nova insurance`, `nova provenance` and `nova science`, are refused under a hold or a WORM lock, and when the audit log cannot take the entry (experimental): exit 1 for `consent` and `provenance`, 2 for `insurance` and `science`. No flag overrides it. The Python call `record_registered_model` raises `MlflowLinkError`, and `nova serve` no longer counts a repeated OTLP request in such a capsule; its answer stays the same. | scripts that run these commands read the exit code |
+| `nova seal verify` prints a `replaced approval` line for each earlier approval of a proposal (experimental). The exit code is the same. `nova seal approve` keeps the approval it replaces, and exits 1 with nothing approved when it cannot. | scripts that parse the output of `nova seal verify` |
+| A signing-key ratchet rotation, by `nova seal ratchet rotate`, the dashboard or `nova backup restore`, needs an audit log that can take its entry (experimental). Otherwise nothing is rotated, and `nova seal ratchet rotate` exits 1. | the audit log has a `seal.ratchet.rotate` entry after a rotation |
+| The audit log has two new event types, `capsule.rewrite` and `seal.ratchet.rotate`, and `run.index_delete_refused` now also records a delete that the retention window refused. See [the export reference](../cli-reference.md#nova-audit-log-export-experimental-adr-0191). | your SIEM filters and alert rules |
 | A `nova capture` capsule names the active hooks in `metadata.wire_capture_hooks` (experimental), or says `wire_capture: not-reported` or `none-active`. A call count of `0` with one of these two does not mean that no call was made. | `grep -A3 '^metadata:' <capsule>/capsule.yaml` |
 | `nova verify` exits 1, no longer 2, for a `.seal` that cannot be read, and `--json` then prints a result with `valid: false`. | `nova verify <capsule> --json` |
 | Airflow completeness gate (experimental): it answers `UNKNOWN` with `tries_out_of_order`, not `PASS`, when a later try did not start later than an earlier one. A wrong clock can cause this too. | the `findings` of the verdict |
 | `cli_cmd` of `GET /api/admin/new-run-id` now suggests `nova capture --emit-spool` (experimental). | scripts that run or parse this text |
 | Log watchers: `nova server start` logs the missing migration stamp of its own SQLite registry as information, no longer as a warning, and a first `nova serve` in a new home prints a hint instead of a warning. | your alert rules |
-| Support bundles, `nova serve` logs and SIEM exports mask more (ruleset `v17`). Make a support bundle again before you share it. | `nova support-bundle` |
+| Support bundles, `nova serve` logs and SIEM exports mask more (ruleset `v18`). Make a support bundle again before you share it. | `nova support-bundle` |
 
 Then run the general checks in [§8](#8-post-upgrade-verification).
 
@@ -98,7 +103,7 @@ the old release still serves. If you never run `nova server`, `--check-server` s
 | Do this | Check |
 |---|---|
 | Take a backup with the **old** release. | `nova backup create -o pre-upgrade.tar.gz` (server mode: add `--profile pg`; `pg_dump` alone misses the keys, SCIM users and workspaces in `registry.db`) exits 0 |
-| Copy what that backup leaves out **without saying so**: `registries/` (legal holds, retention policies), `sessions/`, `replays/`, `evidence/` (the signed bundles exported from the dashboard) and `novaseal.yaml` in `$NOVAFABRIC_HOME`. Private keys are left out too, unless you pass `--include-keys`. A restore over the same directory keeps them; one on another host has **no legal holds**, and `nova restore` of this release warns about it. | `tar tzf pre-upgrade.tar.gz \| grep -c registries/` prints 0 |
+| Copy what that backup leaves out **without saying so**: `registries/` (legal holds, retention policies), `sessions/`, `replays/`, `evidence/` (the signed bundles exported from the dashboard), `promote/` (signed proposals and approvals; `~/.local/share/novafabric/promote/` when `NOVAFABRIC_HOME` is not set) and `novaseal.yaml` in `$NOVAFABRIC_HOME`. Private keys are left out too, unless you pass `--include-keys`. A restore over the same directory keeps them; one on another host has **no legal holds**, and `nova restore` of this release warns about it. | `tar tzf pre-upgrade.tar.gz \| grep -c registries/` prints 0 |
 | **Look at `NOVA_AI_ACT_RETENTION_MONTHS` before you upgrade.** v0.122.0 read it only for the erasure queue of the server. Now `nova pii erase`, the crypto-shred action of `nova retention apply`, and `POST /api/compliance/pii/erase` of `nova serve` without `retention_months` follow it as well. A value below 6 shortens the wait: with `0` they destroy the key at once, which **cannot be undone**. Remove the variable to keep 6 months. Any value that is not a whole number from 0 to 1200 stops all three. | `env \| grep RETENTION_MONTHS`, also in cron jobs and service files; both commands print the window and its source first, and the route names them in `retention_window` |
 | Correct settings that now stop `nova server start` (exit 2): TLS paths without `tls.enabled`, a step-up age without `step_up.enabled`, an unknown key in a `tls`, `step_up` or `api_keys` block, a second such block, a misspelt TLS, step-up or API-key variable, a switch that is not `1/true/yes/on` or `0/false/no/off`, the `postgres` backend without `NOVAFABRIC_POSTGRES_DSN`. | `new/bin/nova doctor --check-server` prints no FAIL, except `listen-port` while the old server runs |
 | Correct unknown keys in `novaseal.yaml`. Captures still run, but are **not sealed**. | the same command, line `seal-key` |
@@ -155,6 +160,7 @@ you run no server. `nova db upgrade` exits 2 there and changes nothing; the loca
 | `nova server` over TLS on a real host name tells browsers to use HTTPS only, for one year. Do not go back to plain HTTP on that name. | `curl -sI https://<name>/livez \| grep -i strict-transport` |
 | `nova capsule delete` and `nova retention apply` exit 4 when another configured store may still hold the data. The capsule itself is deleted. Set `NOVAFABRIC_METADATA_TENANT_ID` to also clear that tenant's rows in a Postgres metadata store. | the output lists the stores as `not_erased` |
 | `nova retention apply` exits 1 when any action failed, and the longest retention of any registry now applies to every delete. | `nova retention plan -r <registry>` |
+| An active legal hold on **any** registry now stops the purge of `nova retention apply` for every registry. v0.122.0 looked only at the registry it was given and deleted the other runs. | `nova retention plan -r <registry>` shows `legal_hold_active` |
 | Runs ended by a signal or a deadline have `status: aborted`, not `failure`. Change alerts and queries that count failures. | `grep '^status:' <capsule>/capsule.yaml` |
 | Spool forwarder: exit 3 means events are left in the spool, exit 4 means another forwarder holds it. | `echo $?` after a drain |
 | A spool stops accepting events at `NOVAFABRIC_SPOOL_MAX_MB` (default 256, minimum 16). | `du -sm <spool>` |
@@ -247,6 +253,10 @@ v0.122.0 reads the capsules written by this release, with three exceptions; keep
 
 v0.122.0 also verifies an Evidence Bundle from `nova evidence export-selection` without saying that it holds only some of
 the runs. Tell a reviewer who uses it to read the bundle's `README.md`. The extra ClickHouse table and column do no harm.
+
+The extra column `manifest_stamp` in the `runs_cache` table of `registry.db` does no harm either: v0.122.0 lists it as one
+more field of a run in `GET /api/runs` and clears it when it indexes the store. The next start of this release then reads
+every manifest once.
 
 ---
 

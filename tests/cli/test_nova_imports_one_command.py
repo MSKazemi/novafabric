@@ -69,6 +69,11 @@ _NOT_FOR_CAPTURE = (
     "mcp", "networkx", "numpy", "openai", "psycopg", "pyarrow", "requests", "sqlalchemy",
     "uvicorn",
 )
+#: Needed to seal, export, replay or deliver a webhook, which an unsealed capture does not.
+_NOT_FOR_AN_UNSEALED_CAPTURE = (
+    "cryptography", "httpx", "novafabric.compliance", "novafabric.replay._engine",
+    "novafabric.trust",
+)
 
 
 def test_nova_capture_imports_only_what_a_capture_needs(tmp_path: Path) -> None:
@@ -77,6 +82,53 @@ def test_nova_capture_imports_only_what_a_capture_needs(tmp_path: Path) -> None:
     assert "novafabric.capture.orchestrator" in modules
     assert _commands(modules) == {"capture"}
     assert not {m for m in _NOT_FOR_CAPTURE if m in modules}
+    assert not {m for m in _NOT_FOR_AN_UNSEALED_CAPTURE if m in modules}
+
+
+@pytest.mark.parametrize("where", ["home", "environment"])
+def test_a_seal_configuration_is_never_overlooked(tmp_path: Path, where: str) -> None:
+    """NovaSeal is not imported to learn that there is no configuration; any one is read."""
+    probe = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from novafabric.capture.finalize import seal_capsule\n"
+        "print(seal_capsule(Path(sys.argv[1]), {}), 'novafabric.trust' in sys.modules)\n"
+    )
+    home = tmp_path / "nf"
+    home.mkdir()
+    env = {
+        "PATH": os.environ.get("PATH", ""), "PYTHONPATH": str(_SRC), "HOME": str(tmp_path),
+        "NOVAFABRIC_HOME": str(home),
+    }
+
+    def seal() -> str:
+        return subprocess.run(
+            [sys.executable, "-c", probe, str(tmp_path / "capsule")], check=True,
+            capture_output=True, text=True, timeout=300, cwd=tmp_path, env=env,
+        ).stdout
+
+    assert seal() == "None False\n"
+    if where == "home":
+        (home / "novaseal.yaml").write_text("no_such_key: 1\n")
+        reason = "unknown key"
+    else:
+        env["NOVAFABRIC_SEAL_CONFIG"] = str(tmp_path / "missing.yaml")
+        reason = "points to missing file"
+    said = seal()
+    assert said.startswith("NovaSeal config error") and reason in said
+
+
+def test_the_root_command_and_the_guard_share_the_refusal_and_the_notes(tmp_path: Path) -> None:
+    from novafabric import _export_refusal
+    from novafabric.compliance.export import _seal_guard
+
+    assert _seal_guard.CapsuleSealInvalidError is _export_refusal.CapsuleSealInvalidError
+    with _export_refusal.collect_export_notes() as notes:
+        _seal_guard.add_export_note("left out")
+    assert notes == ["left out"]
+    assert issubclass(_seal_guard.CapsuleUnredactedError, _export_refusal.CapsuleSealInvalidError)
+    text = str(_export_refusal.CapsuleSealInvalidError(tmp_path, "seal_removed"))
+    assert "the capsule's .seal was removed and no record explains it" in text
 
 
 def test_the_version_imports_no_command(tmp_path: Path) -> None:
@@ -233,5 +285,23 @@ def test_the_warm_daemon_imports_what_a_capture_uses_before_it_forks(tmp_path: P
     done = subprocess.run(
         [sys.executable, "-c", probe], capture_output=True, text=True, timeout=300, cwd=tmp_path,
         env={"PATH": os.environ.get("PATH", ""), "PYTHONPATH": str(_SRC), "HOME": str(tmp_path)},
+    )
+    assert done.returncode == 0, done.stderr
+
+
+def test_the_packages_a_capture_enters_still_export_their_names() -> None:
+    probe = (
+        "import sys, novafabric.capsule, novafabric.replay\n"
+        "assert not {'novafabric.capsule.schema', 'novafabric.replay._engine'} & set(sys.modules)\n"
+        "from novafabric.capsule import *\n"
+        "from novafabric.replay import *\n"
+        "for package in (novafabric.capsule, novafabric.replay):\n"
+        "    for name in package.__all__:\n"
+        "        assert globals()[name].__name__ == name\n"
+        "    assert not hasattr(package, 'no_such_name')\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", probe], capture_output=True, text=True, timeout=300,
+        env={"PATH": os.environ.get("PATH", ""), "PYTHONPATH": str(_SRC)},
     )
     assert done.returncode == 0, done.stderr

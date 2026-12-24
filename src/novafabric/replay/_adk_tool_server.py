@@ -33,6 +33,7 @@ from novafabric.replay._contract import (
     ToolCallMatcher,
     ToolMatch,
     is_unserved_failure,
+    normalized_arg_hash,
     not_servable_reason,
     record_arguments_digest,
     upgrade_legacy_seam_record,
@@ -206,7 +207,7 @@ class AdkToolServer:
     # ── internals ────────────────────────────────────────────────────────────
 
     def _match(self, call: AdkToolCall) -> ToolMatch:
-        digest = str(call.digest)
+        digest = self._matcher.digest(call.arguments)
         call_id = call.function_call_id
         # The id tier only when the recorded call with that id has the same name
         # and the same arguments: an id never serves an answer to other arguments.
@@ -215,7 +216,10 @@ class AdkToolServer:
             if call_id is not None and self._by_call_id.get(call_id) == (call.tool_name, digest)
             else None
         )
-        return self._matcher.match_digest(use_id, call.tool_name, digest)
+        return self._matcher.match_digest(
+            use_id, call.tool_name, digest,
+            holds_secret=normalized_arg_hash(call.arguments) != digest,
+        )
 
     def _diverge(
         self, call: AdkToolCall, error_cls: type[ReplayDivergenceError], digest: str | None,

@@ -380,8 +380,9 @@ honestly observe stays façade-only rather than being guessed at.
 
 ## The four capture modes
 
-All four modes below produce the same capsule format and share the same URL
-registry. Pick by how you launch and control the agent:
+All four modes below write the same record files and share the same URL registry. A
+proxy running on its own writes no `capsule.yaml`, so `nova validate` calls its
+directory an incomplete capsule; inside a `nova capture` run the capture writes it. Pick by how you launch and control the agent:
 
 | Mode | How it works | When to use |
 |---|---|---|

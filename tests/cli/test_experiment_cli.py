@@ -82,6 +82,8 @@ def test_run_list_show_compare_roundtrip(tmp_path: Path) -> None:
     )
     assert table.exit_code == 0
     assert "finalized" in table.output
+    # The id is what show and compare take, so the table must print all of it.
+    assert base_id in table.output
 
     shown = runner.invoke(
         app,

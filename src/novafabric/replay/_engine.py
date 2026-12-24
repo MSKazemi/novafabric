@@ -107,6 +107,7 @@ from novafabric.replay._policy import (
     PolicyEvaluator,
 )
 from novafabric.replay._reach import Reach
+from novafabric.replay._recorded_pack import mark_recorded_pack, recorded_pack
 from novafabric.replay._replay_capsule import (
     REPLAY_CAPSULE_FILE,
     write_mocked_replay_capsule,
@@ -753,7 +754,13 @@ class ReplayEngine:
         if self._flags.mode == "mocked":
             # ADR-0306 r3: a payloads-off tool result the next recorded model
             # request echoes under exactly the recorded digest is servable.
-            tool_calls = recover_tool_results_from_echo(tool_calls, recorded_model_records)
+            # Digests are compared under the secret rules they were taken with.
+            self._recorded_pack = recorded_pack(
+                load_proof(self._capsule_dir), recorded_model_records, tool_records
+            )
+            tool_calls = recover_tool_results_from_echo(
+                tool_calls, recorded_model_records, pack=self._recorded_pack
+            )
 
         env_warnings = EnvironmentResolver().check(recorded_env_lock)
         run_id = manifest.get("run_id", "unknown")
@@ -1667,8 +1674,11 @@ class ReplayEngine:
         )
         try:
             exit_code, run_error, events, outputs = self._run_replay_subprocess(
-                plan.command, _mark_rewritten_calls(self._capsule_dir, model_calls),
-                tool_calls,
+                plan.command,
+                mark_recorded_pack(
+                    _mark_rewritten_calls(self._capsule_dir, model_calls), self._recorded_pack
+                ),
+                mark_recorded_pack(tool_calls, self._recorded_pack),
                 divergence_policy=policy,
                 tool_policy=evaluator.tool_policy_table(),
                 install_required=evaluator.has_deny_override(),

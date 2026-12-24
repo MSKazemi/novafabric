@@ -4,6 +4,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from novafabric.cli._key_notice import print_warning
 from novafabric.cli._markup import safe as escape
 from novafabric.retention.holds import (
     HoldNotFoundError,
@@ -50,7 +51,7 @@ def hold_create(
       nova hold create my-registry --reason "Audit" --duration-days 90
     """
     try:
-        record = place_hold(registry, reason, duration_days, actor="cli-user")
+        record = place_hold(registry, reason, duration_days, actor="cli-user", warn=print_warning)
     except (InvalidRegistryNameError, ValueError) as exc:
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from None

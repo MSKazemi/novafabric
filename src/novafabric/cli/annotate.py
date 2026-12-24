@@ -42,6 +42,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from novafabric.cli._key_notice import print_warning
 from novafabric.cli._markup import safe
 from novafabric.cli._path_arg import require_directory
 from novafabric.eval.annotation_queue import (
@@ -199,6 +200,7 @@ def queue_create(
             require_checker=require_checker,
             seal=seal,
             description=description,
+            warn=print_warning,
         )
     except (AnnotationError, ValueError) as exc:
         _fail(exc)
@@ -449,6 +451,7 @@ def annotate_submit(
             reviewer=reviewer,
             note=note,
             skip_criteria=skip_criterion or [],
+            warn=print_warning,
         )
     except (AnnotationError, ScoreConfigViolation) as exc:
         _fail(exc)
@@ -505,7 +508,7 @@ def annotate_confirm(
 
     identity = checker or _default_identity()
     try:
-        item = confirm_item(item_id, identity, note=note)
+        item = confirm_item(item_id, identity, note=note, warn=print_warning)
     except AnnotationError as exc:
         _fail(exc)
     if json_output:
@@ -528,7 +531,7 @@ def annotate_skip(
     from novafabric.eval.annotation_store import skip_item
 
     try:
-        item = skip_item(item_id, note=note)
+        item = skip_item(item_id, note=note, warn=print_warning)
     except AnnotationError as exc:
         _fail(exc)
     console.print(f"[yellow]Skipped[/yellow] item {safe(item.item_id)} (no score written).")

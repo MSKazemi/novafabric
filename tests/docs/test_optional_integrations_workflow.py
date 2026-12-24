@@ -14,6 +14,8 @@ import yaml
 REPO = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO / ".github" / "workflows" / "optional-integrations.yml"
 LIBRARIES = ("ray", "mlflow", "smolagents", "inspect_ai", "pydantic_ai")
+#: Skips nowhere: the lock has the library, in an older major version.
+OTHER_MAJOR = {"tests/replay/test_mcp_sdk_versions_e2e.py"}
 
 
 def _doc() -> dict[Any, Any]:
@@ -43,7 +45,7 @@ def test_every_file_that_needs_one_of_the_libraries_is_run() -> None:
             f'importorskip("{lib}' in path.read_text(encoding="utf-8") for lib in LIBRARIES
         )
     }
-    assert needing == {path for row in _matrix() for path in row["path"].split()}
+    assert needing | OTHER_MAJOR == {path for row in _matrix() for path in row["path"].split()}
 
 
 def test_exactly_the_by_design_real_agent_skips_are_deselected() -> None:
