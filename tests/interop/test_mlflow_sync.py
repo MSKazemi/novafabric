@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -355,6 +357,76 @@ def test_a_capsule_with_a_broken_seal_is_refused(capsule: Path) -> None:
     with pytest.raises(MlflowLinkError):
         _publish(capsule, client)
     assert client.creates == []
+
+
+QUIET = ("MLFLOW_SUPPRESS_PRINTING_URL_TO_STDOUT", "MLFLOW_DISABLE_TELEMETRY")
+
+
+class SettingsClient(FakeClient):
+    """Records what MLflow would read from the environment in each writing call."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.held: dict[str, list[str | None]] = {}
+
+    def _check(self, method: str) -> None:
+        self.held[method] = [os.environ.get(key) for key in QUIET]
+        super()._check(method)
+
+
+@pytest.mark.parametrize("before", [None, "false"])
+@pytest.mark.parametrize("fails", [None, "create_run", "set_terminated"])
+def test_mlflow_neither_prints_its_address_nor_reports_usage(
+    capsule: Path, monkeypatch: pytest.MonkeyPatch, before: str | None, fails: str | None
+) -> None:
+    # MLflow prints the tracking URI, with its login, when a run ends, and creating one
+    # sends usage data to the MLflow project. The caller's own settings come back.
+    for key in QUIET:
+        monkeypatch.delenv(key, raising=False)
+        if before is not None:
+            monkeypatch.setenv(key, before)
+    client = SettingsClient()
+    client.fail |= {fails} if fails else set()
+
+    _publish(capsule, client)
+
+    writes = {"create_run"} if fails == "create_run" else {"create_run", "set_terminated"}
+    assert {m for m, held in client.held.items() if held == ["true", "true"]} == writes
+    assert [os.environ.get(key) for key in QUIET] == [before, before]
+
+
+def test_the_settings_come_back_after_publishers_in_two_threads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for key in QUIET:
+        monkeypatch.delenv(key, raising=False)
+    both_inside = threading.Barrier(2)
+    first_done = threading.Event()
+
+    class Overlapping(SettingsClient):
+        def create_run(self, *args: Any, **kwargs: Any) -> SimpleNamespace:
+            both_inside.wait(timeout=30)
+            if self is second:
+                first_done.wait(timeout=30)
+            return super().create_run(*args, **kwargs)
+
+    first, second = Overlapping(), Overlapping()
+    capsules = []
+    for name in ("one", "two"):
+        (tmp_path / name).mkdir()
+        capsules.append(_capsule(tmp_path / name))
+
+    def publish_first() -> None:
+        _publish(capsules[0], first)
+        first_done.set()
+
+    thread = threading.Thread(target=publish_first)
+    thread.start()
+    _publish(capsules[1], second)
+    thread.join(timeout=30)
+
+    assert second.held["create_run"] == ["true", "true"]
+    assert [os.environ.get(key) for key in QUIET] == [None, None]
 
 
 def test_bad_inputs_are_refused(capsule: Path) -> None:

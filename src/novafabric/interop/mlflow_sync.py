@@ -35,11 +35,13 @@ consulted and ``mlflow`` is an optional import.
 from __future__ import annotations
 
 import logging
+import os
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Any, Final, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict
 
@@ -69,6 +71,15 @@ _SLURM_ID_KEYS = ("job_id", "array_job_id", "array_task_id")
 _VIEW_ALL = 3
 #: MLflow's status for the record itself; the job outcome stays in the capsule.
 _RECORD_STATUS = "FINISHED"
+#: MLflow settings, read by MLflow at each call, that hold while a run is written.
+_QUIET: Final = {
+    # Ending a run prints its address, with the login when the tracking URI holds one.
+    "MLFLOW_SUPPRESS_PRINTING_URL_TO_STDOUT": "true",
+    # Creating a run reports usage to the MLflow project's own server.
+    "MLFLOW_DISABLE_TELEMETRY": "true",
+}
+_quiet_lock = threading.Lock()
+_quiet_before: list[dict[str, str | None]] = []
 
 PublishStatus = Literal[
     "local_only",
@@ -158,9 +169,34 @@ def _log_failure(event: str, exc: Exception) -> None:
     _log.warning(event, extra={"error_type": type(exc).__name__})
 
 
+@contextmanager
+def _quiet_mlflow() -> Iterator[None]:
+    """Hold :data:`_QUIET` for one call and put the caller's settings back.
+
+    MLflow takes these from the environment only, so the whole process has them
+    meanwhile. Of calls that overlap in threads, the first saves and the last restores.
+    """
+    with _quiet_lock:
+        _quiet_before.append({key: os.environ.get(key) for key in _QUIET})
+        os.environ.update(_QUIET)
+    try:
+        yield
+    finally:
+        with _quiet_lock:
+            if len(_quiet_before) > 1:
+                _quiet_before.pop()
+            else:
+                for key, value in _quiet_before.pop().items():
+                    if value is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = value
+
+
 def _end_record(client: SyncClient, run_id: str) -> bool:
     try:
-        client.set_terminated(run_id, _RECORD_STATUS)
+        with _quiet_mlflow():
+            client.set_terminated(run_id, _RECORD_STATUS)
     except Exception as exc:  # noqa: BLE001 — third-party client
         _log_failure("mlflow_set_terminated_failed", exc)
         return False
@@ -279,9 +315,9 @@ def _publish_to(
 
     try:
         # Tags go in the create call, so a run is never left behind without them.
-        run_id = str(
-            client.create_run(experiment_id, tags=dict(tags), run_name=capsule_run_id).info.run_id
-        )
+        with _quiet_mlflow():
+            run = client.create_run(experiment_id, tags=dict(tags), run_name=capsule_run_id)
+        run_id = str(run.info.run_id)
     except Exception as exc:  # noqa: BLE001 — may have succeeded; the next publish finds it
         _log_failure("mlflow_create_run_failed", exc)
         return receipt("write_failed")

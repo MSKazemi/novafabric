@@ -56,6 +56,7 @@ recorded in the dashboard audit log.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
@@ -64,6 +65,7 @@ from typing import Any, Final, Literal
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from novafabric.serve.reports import MAX_LISTED_ROWS
 from novafabric.serve.shown_paths import full_paths, shown_path, shown_text
 
 #: Tag every dashboard-saved view carries, so `nova view list` shows its origin.
@@ -101,6 +103,8 @@ class ViewsListResponse(BaseModel):
     views_dir: str
     views: list[dict[str, Any]]
     warnings: list[str]
+    #: True when there are more view files than one answer lists; a warning says so too.
+    truncated: bool
 
 
 class SaveViewResponse(BaseModel):
@@ -194,16 +198,17 @@ def build_saved_views_router(
         dependencies=[Depends(verify_token)],
     )
     async def list_saved_views(request: Request) -> dict[str, Any]:
-        from novafabric.views import list_views
+        from novafabric.views import count_view_files, list_views
 
         base = resolve_dir()
-        views, warnings = list_views(base)
+        views, warnings = await asyncio.to_thread(list_views, base, most=MAX_LISTED_ROWS)
         full = full_paths(request)
         warnings = [shown_text(w, base, full=full) for w in warnings]
         return {
             "views_dir": shown_path(base, full=full),
             "views": [_view_payload(v) for v in views],
             "warnings": warnings,
+            "truncated": count_view_files(base) > MAX_LISTED_ROWS,
         }
 
     @router.post(

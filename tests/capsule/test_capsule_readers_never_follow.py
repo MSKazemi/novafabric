@@ -413,6 +413,10 @@ def test_iter_capsule_dirs_lists_only_real_directories(tmp_path: Path, secret: P
     (base / "fifo").mkdir()
     os.mkfifo(base / "fifo" / "capsule.yaml")
     assert iter_capsule_dirs(base) == [real]
+    first = _write_capsule(base / "0-first")
+    assert iter_capsule_dirs(base) == [first, real]  # by name, in any directory order
+    assert iter_capsule_dirs(base / "absent") == []
+    assert iter_capsule_dirs(first / "capsule.yaml") == []
 
 
 def test_read_capsule_file_max_bytes_refuses_instead_of_truncating(tmp_path: Path) -> None:

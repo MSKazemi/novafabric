@@ -9,6 +9,7 @@ Client, proxy and upstream run in one process here, with every wire hook install
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import http.client
 import json
 import threading
@@ -22,6 +23,7 @@ from typing import Any
 import httpx
 import pytest
 
+from novafabric.capture import workload_health
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.capsule import CapsuleWriter
 from novafabric.capture.event_recorder import EventRecorder, set_current_recorder
@@ -35,6 +37,7 @@ from novafabric.capture.hooks._urllib3 import Urllib3Hook
 from novafabric.capture.record_roles import read_logical_model_calls
 from novafabric.capture.workload_health import (
     WORKLOAD_HEALTH_PREFIX,
+    HeldCall,
     ProxyAccounts,
     merge_workload_drops,
 )
@@ -118,17 +121,57 @@ def upstream(writer: CapsuleWriter) -> Iterator[_Upstream]:
     upstream.server.server_close()
 
 
+Answer = tuple[int, dict[str, str]]
+Serve = Callable[[Callable[[], Answer]], str]
+
+
+@pytest.fixture
+def serve() -> Iterator[Serve]:
+    """Start a server that nothing records and return its base URL. *answer* gives the
+    status and headers of each reply."""
+    started: list[ThreadingHTTPServer] = []
+
+    def start(answer: Callable[[], Answer]) -> str:
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802
+                self.rfile.read(int(self.headers.get("content-length", 0)))
+                status, headers = answer()
+                self.send_response(status)
+                for name, value in headers.items():
+                    self.send_header(name, value)
+                self.send_header("content-length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            do_GET = do_POST  # noqa: N815
+
+            def log_message(self, format: str, *args: Any) -> None:
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        started.append(server)
+        return f"http://127.0.0.1:{server.server_address[1]}"
+
+    yield start
+    for server in started:
+        server.shutdown()
+        server.server_close()
+
+
 Start = Callable[..., str]
 
 
 @pytest.fixture
 def start_proxy(upstream: _Upstream) -> Iterator[Start]:
-    """Start a proxy to *upstream* and return its base URL."""
+    """Start a proxy to *upstream*, or to the URL *to*, and return its base URL."""
     started: list[ApiProxy] = []
 
-    def start(writer: CapsuleWriter, accounts: ProxyAccounts | None) -> str:
+    def start(
+        writer: CapsuleWriter, accounts: ProxyAccounts | None, to: str = upstream.base
+    ) -> str:
         proxy = ApiProxy(
-            listen_host="127.0.0.1", listen_port=0, upstream_url=upstream.base,
+            listen_host="127.0.0.1", listen_port=0, upstream_url=to,
             writer=writer, parent_span_id="0" * 16, accounts=accounts,
         )
         threading.Thread(target=proxy.run, daemon=True).start()
@@ -145,12 +188,12 @@ def start_proxy(upstream: _Upstream) -> Iterator[Start]:
 
 
 def _httpx(url: str, body: dict[str, Any]) -> None:
-    httpx.post(url, json=body)
+    httpx.post(url, json=body, follow_redirects=True)
 
 
 def _httpx_async(url: str, body: dict[str, Any]) -> None:
     async def go() -> None:
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(follow_redirects=True) as client:
             await client.post(url, json=body)
 
     asyncio.run(go())
@@ -180,16 +223,48 @@ def _urllib(url: str, body: dict[str, Any]) -> None:
     urllib.request.urlopen(request, timeout=30).close()
 
 
-def _not_hooked(url: str, body: dict[str, Any]) -> None:
-    """A client no hook sees, as one that is not a Python program."""
+def _not_hooked(url: str, body: dict[str, Any]) -> str:
+    """A client no hook sees, as one that is not a Python program. Returns the token
+    that came with the answer."""
     host = url.removeprefix("http://").split("/", 1)[0]
     connection = http.client.HTTPConnection(host, timeout=30)
     connection.request("POST", PATH, json.dumps(body), {"content-type": "application/json"})
-    connection.getresponse().read()
+    answer = connection.getresponse()
+    answer.read()
     connection.close()
+    return answer.headers.get(PROXY_ACCOUNT_HEADER, "")
+
+
+def _under_way(capsule: Path) -> int:
+    """The calls the proxy has not finished with: a file of its own counts each."""
+    names = [f.name.removeprefix(WORKLOAD_HEALTH_PREFIX) for f in capsule.iterdir()]
+    return sum(
+        name.startswith("proxy-") and not name.startswith(("proxy-running-", "proxy-answer-"))
+        for name in names
+    )
+
+
+#: Notified when the proxy has recorded a call.
+_recorded = threading.Condition()
+
+
+@pytest.fixture(autouse=True)
+def _notify_when_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
+    release = HeldCall.release
+
+    def notifying(held: HeldCall) -> None:
+        release(held)
+        with _recorded:
+            _recorded.notify_all()
+
+    monkeypatch.setattr(HeldCall, "release", notifying)
 
 
 def _records(writer: CapsuleWriter) -> int:
+    """The records, once the proxy has finished with every call: it writes the one of a
+    stream after the last byte, or after the client left."""
+    with _recorded:
+        assert _recorded.wait_for(lambda: not _under_way(writer.capsule_dir), timeout=60)
     return len((writer.capsule_dir / STREAM).read_text().splitlines())
 
 
@@ -225,7 +300,9 @@ def test_a_call_our_proxy_cannot_record_is_missing_once(
 
     monkeypatch.setattr(writer, "append_model_call", refuse)
     _httpx(start_proxy(writer, ProxyAccounts(writer.capsule_dir)) + PATH, BODY)
-    assert (_records(writer), _missing(writer, recorder)) == (0, 1)
+    assert _under_way(writer.capsule_dir) == 1  # and it stays so
+    assert not (writer.capsule_dir / STREAM).read_text()
+    assert _missing(writer, recorder) == 1
 
 
 def test_a_proxy_that_records_elsewhere_leaves_the_call_missing(
@@ -242,7 +319,11 @@ def test_any_other_loopback_server_leaves_the_call_missing(
     writer: CapsuleWriter, recorder: EventRecorder, upstream: _Upstream,
 ) -> None:
     """It may even send the header: only the marker in the capsule proves a proxy."""
-    ours = ProxyAccounts(writer.capsule_dir).token
+    held = ProxyAccounts(writer.capsule_dir).hold()
+    assert held is not None
+    ours = held.vouch()
+    assert ours is not None
+    held.release()
     claims = ["", new_ulid(), ours[:-1], f"../{ours}", "x" * 5000]
     for claim in claims:
         upstream.headers = {PROXY_ACCOUNT_HEADER: claim}
@@ -288,6 +369,173 @@ def test_a_finished_capsule_takes_no_more_files(
     writer: CapsuleWriter, recorder: EventRecorder
 ) -> None:
     accounts = ProxyAccounts(writer.capsule_dir)
+    held = accounts.hold()
+    assert held is not None
     merge_workload_drops(writer.capsule_dir, recorder)
-    assert accounts.hold(STREAM) is None
+    assert accounts.hold() is None
+    assert held.vouch() is None
     assert not list(writer.capsule_dir.glob(f"{WORKLOAD_HEALTH_PREFIX}*"))
+
+
+HOOKED = [_httpx, _httpx_async, _requests, _aiohttp, _urllib3, _urllib]
+
+
+@pytest.mark.parametrize("client", HOOKED)
+def test_an_answer_sent_again_proves_nothing(
+    client: Callable[[str, dict[str, Any]], None], writer: CapsuleWriter,
+    recorder: EventRecorder, start_proxy: Start, serve: Serve,
+) -> None:
+    """A gateway in front asks the proxy once and repeats its answer, headers and all."""
+    proxy = start_proxy(writer, ProxyAccounts(writer.capsule_dir))
+    kept: list[str] = []
+
+    def gateway() -> Answer:
+        if not kept:
+            kept.append(_not_hooked(proxy + PATH, BODY))
+        return 200, {PROXY_ACCOUNT_HEADER: kept[0]}
+
+    base = serve(gateway)
+    for _ in range(3):
+        client(base + PATH, BODY)
+    assert (_records(writer), _missing(writer, recorder)) == (1, 2)
+
+
+def test_an_older_answer_proves_nothing(
+    writer: CapsuleWriter, recorder: EventRecorder, start_proxy: Start, serve: Serve
+) -> None:
+    """The client it was for has no hook, so nobody used its token."""
+    token = _not_hooked(start_proxy(writer, ProxyAccounts(writer.capsule_dir)) + PATH, BODY)
+    time.sleep(0.01)
+    _httpx(serve(lambda: (200, {PROXY_ACCOUNT_HEADER: token})) + PATH, BODY)
+    assert (_records(writer), _missing(writer, recorder)) == (1, 1)
+
+
+@pytest.mark.parametrize(
+    ("client", "status"),
+    [*((client, 307) for client in HOOKED if client is not _urllib),
+     *((client, 302) for client in HOOKED)],
+)
+def test_a_redirect_away_from_our_proxy_leaves_the_call_missing(
+    client: Callable[[str, dict[str, Any]], None], status: int, writer: CapsuleWriter,
+    recorder: EventRecorder, start_proxy: Start, serve: Serve,
+) -> None:
+    other = serve(lambda: (200, {}))
+    redirecting = serve(lambda: (status, {"location": other + PATH}))
+    client(start_proxy(writer, ProxyAccounts(writer.capsule_dir), redirecting) + PATH, BODY)
+    # The record is of the redirect. What answered in the end is recorded nowhere.
+    assert (_records(writer), _missing(writer, recorder)) == (1, 1)
+
+
+@pytest.mark.parametrize("client", [client for client in HOOKED if client is not _urllib])
+def test_a_redirect_to_our_proxy_is_not_missing(
+    client: Callable[[str, dict[str, Any]], None], writer: CapsuleWriter,
+    recorder: EventRecorder, start_proxy: Start, serve: Serve,
+) -> None:
+    proxy = start_proxy(writer, ProxyAccounts(writer.capsule_dir))
+    client(serve(lambda: (307, {"location": proxy + PATH})) + PATH, BODY)
+    assert (_records(writer), _missing(writer, recorder)) == (1, 0)
+
+
+@pytest.mark.parametrize(("sent", "missing"), [(0, 0), (1, 1), (2, 2)])
+def test_a_redirect_the_workload_follows_itself(
+    sent: int, missing: int, writer: CapsuleWriter, recorder: EventRecorder,
+    start_proxy: Start, serve: Serve,
+) -> None:
+    """``response.next`` of ``requests``: each time it is sent it is an unrecorded call."""
+    requests = pytest.importorskip("requests")
+    other = serve(lambda: (200, {}))
+    redirecting = serve(lambda: (307, {"location": other + PATH}))
+    proxy = start_proxy(writer, ProxyAccounts(writer.capsule_dir), redirecting)
+    with requests.Session() as session:
+        answer = session.post(proxy + PATH, json=BODY, allow_redirects=False)
+        for _ in range(sent):
+            session.send(answer.next)
+    assert (_records(writer), _missing(writer, recorder)) == (1, missing)
+
+
+def _requests_retrying(url: str) -> None:
+    requests = pytest.importorskip("requests")
+    with requests.Session() as session:
+        session.mount("http://", requests.adapters.HTTPAdapter(max_retries=_retry()))
+        with contextlib.suppress(requests.RequestException):
+            session.post(url, json=BODY)
+
+
+def _urllib3_retrying(url: str) -> None:
+    urllib3 = pytest.importorskip("urllib3")
+    with contextlib.suppress(urllib3.exceptions.HTTPError):
+        urllib3.PoolManager().request("POST", url, body=json.dumps(BODY), retries=_retry())
+
+
+def _retry() -> Any:
+    return pytest.importorskip("urllib3").Retry(
+        total=2, status_forcelist=[503], allowed_methods=None, backoff_factor=0
+    )
+
+
+@pytest.mark.parametrize("client", [_requests_retrying, _urllib3_retrying])
+@pytest.mark.parametrize(
+    ("attempts", "missing"),
+    [
+        # (the attempt went through the proxy, its status)
+        ([(False, 503), (True, 200)], 1),
+        ([(True, 503), (False, 200)], 1),
+        ([(True, 503), (True, 503), (True, 200)], 0),
+        ([(True, 503), (True, 503), (True, 503)], 0),  # the client gives up
+        ([(False, 503), (False, 503), (False, 200)], 1),  # one call
+    ],
+)
+def test_every_answer_of_a_retried_call_must_be_accounted_for(
+    client: Callable[[str], None], attempts: list[tuple[bool, int]], missing: int,
+    writer: CapsuleWriter, recorder: EventRecorder, start_proxy: Start, serve: Serve,
+) -> None:
+    proxy = start_proxy(writer, ProxyAccounts(writer.capsule_dir))
+    left = iter(attempts)
+
+    def gateway() -> Answer:
+        proxied, status = next(left)
+        token = _not_hooked(proxy + PATH, BODY) if proxied else ""
+        return status, {PROXY_ACCOUNT_HEADER: token} if token else {}
+
+    client(serve(gateway) + PATH)
+    assert next(left, None) is None  # every attempt was made
+    recorded = sum(proxied for proxied, _ in attempts)
+    assert (_records(writer), _missing(writer, recorder)) == (recorded, missing)
+
+
+def test_a_request_made_while_a_call_is_sent_is_not_an_attempt_of_it(
+    writer: CapsuleWriter, recorder: EventRecorder, start_proxy: Start, serve: Serve
+) -> None:
+    requests = pytest.importorskip("requests")
+    tokens = serve(lambda: (200, {}))
+
+    def auth(request: Any) -> Any:
+        requests.post(f"{tokens}/oauth", json={"grant": "x"})
+        return request
+
+    proxy = start_proxy(writer, ProxyAccounts(writer.capsule_dir))
+    requests.post(proxy + PATH, json=BODY, auth=auth)
+    assert (_records(writer), _missing(writer, recorder)) == (1, 0)
+
+
+def test_hand_off_files_past_the_limit_still_count(
+    writer: CapsuleWriter, recorder: EventRecorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(workload_health, "MAX_HANDOFF_FILES", 3)
+    accounts = ProxyAccounts(writer.capsule_dir)
+    calls = [accounts.hold() for _ in range(10)]
+    for call in calls[:2]:  # recorded, and the client has no hook to use the token
+        assert call is not None and call.vouch()
+        call.release()
+    assert _missing(writer, recorder) == 8
+
+
+def test_answers_nobody_used_do_not_pile_up(
+    writer: CapsuleWriter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(workload_health, "_MAX_UNUSED_ANSWERS", 3)
+    held = ProxyAccounts(writer.capsule_dir).hold()
+    assert held is not None
+    tokens = [held.vouch() for _ in range(5)]
+    left = {f.name for f in writer.capsule_dir.glob(f"{WORKLOAD_HEALTH_PREFIX}proxy-answer-*")}
+    assert left == {f"{WORKLOAD_HEALTH_PREFIX}proxy-answer-{token}.json" for token in tokens[2:]}

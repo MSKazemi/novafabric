@@ -82,6 +82,9 @@ ERROR_URN = "urn:ietf:params:scim:api:messages:2.0:Error"
 MAX_PAGE_SIZE = 200
 #: The most group members of one page: it ends early, after at least one group.
 MAX_PAGE_MEMBERS = 100_000
+#: The most members of one group. Every answer about a group holds all of them. One made
+#: larger by an earlier version is still served, and can be made smaller or deleted.
+MAX_GROUP_MEMBERS = MAX_PAGE_MEMBERS
 #: SQLite takes no larger offset than a signed 64-bit integer.
 _MAX_START_INDEX = 2**62
 
@@ -139,6 +142,8 @@ _ERROR_DESCRIPTIONS: dict[int, str] = {
     404: "No such user or group.",
     409: "The `userName` is taken (`uniqueness`), or the change would remove the last admin "
     "(`mutability`).",
+    413: "The request body is too large, or the group would have more members than one "
+    "group holds.",
 }
 
 
@@ -153,10 +158,10 @@ def _answers(status: int, model: type[BaseModel] | None, *errors: int) -> dict[i
     return declared
 
 
-def _creates(model: type[BaseModel]) -> dict[int | str, Any]:
+def _creates(model: type[BaseModel], *errors: int) -> dict[int | str, Any]:
     return {
         200: {"description": "Never answered: a created resource is the 201."},
-        **_answers(201, model, 400, 409),
+        **_answers(201, model, 400, 409, *errors),
     }
 
 
@@ -762,6 +767,16 @@ def _parse_group_payload(payload: Any) -> dict[str, Any]:
     return {"display_name": display_name, "external_id": external_id, "member_ids": member_ids}
 
 
+def _hold_group_size(members: int) -> None:
+    if members > MAX_GROUP_MEMBERS:
+        raise _ScimError(
+            413,
+            f"a group has at most {MAX_GROUP_MEMBERS:,} members and this change would make it "
+            f"{members:,}; nothing was changed. Split the group: several groups can be mapped "
+            "to one role",
+        )
+
+
 def _group_resource(group: scim_store.ScimGroup) -> dict[str, Any]:
     resource: dict[str, Any] = {
         "schemas": [GROUP_URN],
@@ -845,11 +860,12 @@ def _refuse_stranding_the_last_admin(
 
 
 @router.post(
-    "/Groups", responses=_creates(ScimGroupResource), openapi_extra=_takes(ScimGroupRequest)
+    "/Groups", responses=_creates(ScimGroupResource, 413), openapi_extra=_takes(ScimGroupRequest)
 )
 async def create_group(request: Request, actor: _Actor, db_path: DbPath) -> JSONResponse:
     payload = await _json_body(request)
     fields = _parse_group_payload(payload)
+    _hold_group_size(len(set(fields["member_ids"])))
     group = scim_store.create_group(
         fields["display_name"],
         external_id=fields["external_id"],
@@ -894,7 +910,7 @@ async def get_group(group_id: str, _actor: _Actor, db_path: DbPath) -> JSONRespo
 
 @router.patch(
     "/Groups/{group_id}",
-    responses=_answers(200, ScimGroupResource, 400, 404, 409),
+    responses=_answers(200, ScimGroupResource, 400, 404, 409, 413),
     openapi_extra=_takes(ScimPatchRequest),
 )
 async def patch_group(
@@ -937,6 +953,8 @@ async def patch_group(
     final = set(group.members)
     for verb, uid in changes:
         (final.add if verb == "add" else final.discard)(uid)
+    if len(final) > len(group.members):
+        _hold_group_size(len(final))
     affected = list(dict.fromkeys(uid for _, uid in changes))
     _refuse_stranding_the_last_admin(
         request,
@@ -963,7 +981,7 @@ async def patch_group(
 
 @router.put(
     "/Groups/{group_id}",
-    responses=_answers(200, ScimGroupResource, 400, 404, 409),
+    responses=_answers(200, ScimGroupResource, 400, 404, 409, 413),
     openapi_extra=_takes(ScimGroupRequest),
 )
 async def put_group(
@@ -985,6 +1003,8 @@ async def put_group(
 
     old_members = set(group.members)
     new_members = set(fields["member_ids"])
+    if len(new_members) > len(old_members):
+        _hold_group_size(len(new_members))
     _refuse_stranding_the_last_admin(
         request,
         {
