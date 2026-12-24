@@ -635,9 +635,21 @@ def _list_response(
 async def create_user(request: Request, actor: _Actor, db_path: DbPath) -> JSONResponse:
     payload = await _json_body(request)
     fields = _parse_user_payload(payload)
+    name = fields["user_name"]
+    roles_before = roles_after = sorted(rbac_store.get_roles(name, db_path=db_path))
+    taken, _ = scim_store.list_users(
+        filter_attr="userName", filter_value=name, count=0, db_path=db_path
+    )
+    if not fields["active"] and not taken:
+        # The new row refuses the credentials of this subject, who can have roles already:
+        # a de-provisioning like any other, so the last-admin guard comes first.
+        roles_before, roles_after = _revoke_all_roles(
+            name, oidc_configured=_oidc_configured(request), db_path=db_path
+        )
+        _remove_memberships(name, actor, db_path=db_path)
     try:
         user = scim_store.create_user(
-            fields["user_name"],
+            name,
             active=fields["active"],
             external_id=fields["external_id"],
             display_name=fields["display_name"],
@@ -646,14 +658,13 @@ async def create_user(request: Request, actor: _Actor, db_path: DbPath) -> JSONR
         )
     except DuplicateUserNameError as exc:
         raise _ScimError(409, str(exc), "uniqueness") from exc
-    roles = sorted(rbac_store.get_roles(user.user_name, db_path=db_path))
     scim_store.append_audit_event(
         actor=actor,
         operation="user.create",
         resource_type="User",
         subject=user.user_name,
-        roles_before=roles,
-        roles_after=roles,
+        roles_before=roles_before,
+        roles_after=roles_after,
         db_path=db_path,
     )
     return _scim_response(_user_resource(user), status_code=201)
@@ -1080,10 +1091,11 @@ async def get_group(group_id: str, _actor: _Actor, db_path: DbPath) -> JSONRespo
 async def patch_group(
     group_id: str, request: Request, actor: _Actor, db_path: DbPath
 ) -> JSONResponse:
+    payload = await _json_body(request)
+    # Read after the body: while it arrives, another request can change the group.
     group = scim_store.get_group(group_id, db_path=db_path)
     if group is None:
         raise _ScimError(404, f"Group {group_id} not found", "invalidValue")
-    payload = await _json_body(request)
     named = payload.get("schemas") if isinstance(payload, dict) else None
     if not isinstance(named, list) or PATCH_OP_URN not in named:
         raise _ScimError(400, f"schemas must contain {PATCH_OP_URN!r}", "invalidValue")
@@ -1173,10 +1185,11 @@ async def put_group(
     members lose only SCIM-owned grants (ADR-0190), and a revoke that would
     remove the last admin surfaces as a SCIM 409 (ADR-0060).
     """
+    payload = await _json_body(request)
+    # Read after the body: while it arrives, another request can change the group.
     group = scim_store.get_group(group_id, db_path=db_path)
     if group is None:
         raise _ScimError(404, f"Group {group_id} not found", "invalidValue")
-    payload = await _json_body(request)
     fields = _parse_group_payload(payload)
 
     old_members = set(group.members)
