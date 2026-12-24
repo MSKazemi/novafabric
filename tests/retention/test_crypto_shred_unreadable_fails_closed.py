@@ -131,8 +131,15 @@ def _audit_reasons(tmp_path: Path) -> list[tuple[str, str | None]]:
         b"[]",  # JSON, but not an object
         b'{"entries": "sha256:abc"}',  # entries not a list
         b"\xff\xfe\x00garbage",  # not UTF-8
+        b"{}",  # no entries at all: the capture writes the file only with some
+        b'{"entries": null}',
+        b'{"entries": ["sha256:abc"]}',  # an entry that is not an object
+        b'{"entries": [{"protection": "envelope"}]}',  # a key was used; whose?
+        b'{"entries": [{"protection": "envelope", "subject_id_hmac": ""}]}',
+        b'{"entries": [{"protection": "envelope", "subject_id_hmac": 7}]}',
     ],
-    ids=["torn", "not-json", "not-object", "entries-not-list", "not-utf8"],
+    ids=["torn", "not-json", "not-object", "entries-not-list", "not-utf8", "no-entries",
+         "null-entries", "entry-not-object", "no-hmac", "empty-hmac", "hmac-not-text"],
 )
 def test_a_corrupt_redaction_manifest_is_skipped_and_the_dek_survives(
     tmp_path: Path, content: bytes
@@ -346,6 +353,39 @@ def test_a_store_that_cannot_be_listed_is_reported(tmp_path: Path) -> None:
 
     assert inventory.items == []
     assert [u.path for u in inventory.unreadable] == [capsules]
+
+
+def test_an_entry_that_used_no_key_needs_no_subject(tmp_path: Path) -> None:
+    """A masked span, or an entry from before envelopes, has no key to share."""
+    d = capture_shaped(tmp_path / "capsules", "run-dev", [])
+    (d / "redaction_manifest.json").write_text('{"entries": [{"protection": "mask"}, {}]}')
+
+    [item] = enumerate_capsules(tmp_path / "capsules")
+    assert (item.pii_subject_refs, item.redaction_manifest_error) == ([], None)
+
+
+def test_an_unfinished_capture_blocks_the_shred(tmp_path: Path) -> None:
+    """A capture writes ``redaction_manifest.json`` before its capsule manifest."""
+    store = _store(tmp_path)
+    ref = subject_ref(PEPPER, SUBJECT)
+    capture_shaped(tmp_path / "capsules", "run-dev", [ref])
+    stopped = capture_shaped(tmp_path / "capsules", "run-stopped", [ref])
+    (stopped / "capsule.yaml").unlink()
+
+    outcome, reason = _sweep(tmp_path, store)["run-dev"]
+
+    assert (outcome, reason) == (SweepOutcome.SKIPPED, "inventory_incomplete: run-stopped")
+    assert store.get_dek(SUBJECT) is not None
+
+
+def test_a_directory_that_holds_no_capsule_blocks_nothing(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    capture_shaped(tmp_path / "capsules", "run-dev", [subject_ref(PEPPER, SUBJECT)])
+    (tmp_path / "capsules" / "notes").mkdir()
+    (tmp_path / "capsules" / "notes" / "stdout.txt").write_text("started")
+
+    assert scan_capsules(tmp_path / "capsules").unreadable == []
+    assert _sweep(tmp_path, store)["run-dev"][0] is SweepOutcome.APPLIED
 
 
 def test_a_retained_sibling_with_unreadable_bookkeeping_blocks_the_shred(tmp_path: Path) -> None:

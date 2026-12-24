@@ -31,6 +31,7 @@ import json
 import logging
 import os
 import stat
+from collections.abc import Collection
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -232,7 +233,8 @@ def _envelope_subject_refs(capsule_dir: Path) -> list[str]:
     Raises:
         RedactionManifestUnreadableError: the file is present but is a link, a
             special file, over-size, not UTF-8, not JSON, or not shaped as
-            ``{"entries": [...]}``. "Unknown subjects" is never read as "none".
+            ``{"entries": [{...}, ...]}``, or an envelope entry names no subject.
+            "Unknown subjects" is never read as "none".
     """
     path = capsule_dir / REDACTION_MANIFEST
     if not _redaction_manifest_present(path):
@@ -251,14 +253,19 @@ def _envelope_subject_refs(capsule_dir: Path) -> list[str]:
         raise RedactionManifestUnreadableError(path, str(exc)) from exc
     if not isinstance(data, dict):
         raise RedactionManifestUnreadableError(path, "not a JSON object")
-    entries = data.get("entries") or []
+    entries = data.get("entries")
     if not isinstance(entries, list):
         raise RedactionManifestUnreadableError(path, "'entries' is not a list")
-    refs = {
-        str(e["subject_id_hmac"])
-        for e in entries
-        if isinstance(e, dict) and e.get("protection") == "envelope" and e.get("subject_id_hmac")
-    }
+    refs: set[str] = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise RedactionManifestUnreadableError(path, "an entry is not an object")
+        if entry.get("protection") != "envelope":
+            continue  # masked: no key was used
+        ref = entry.get("subject_id_hmac")
+        if not isinstance(ref, str) or not ref:
+            raise RedactionManifestUnreadableError(path, "an envelope entry names no subject")
+        refs.add(ref)
     return sorted(refs)
 
 
@@ -343,11 +350,13 @@ def read_seal_root_digest(item_dir: Path) -> str | None:
     return f"sha256:{digest}" if digest else None
 
 
-def _hidden_capsules(capsule_dir: Path) -> list[UnreadableCapsule]:
-    """The run directories that may hold a manifest, but do not let it be looked for.
+def _hidden_capsules(capsule_dir: Path, listed: Collection[Path]) -> list[UnreadableCapsule]:
+    """The run directories not in *listed* that may still hold a capsule.
 
     ``Path.glob`` leaves these out without a word: a directory the sweep may not
     enter, and a link to one that is not there now (storage that is not mounted).
+    So is a capture that stopped before it wrote its manifest: its text may already be
+    encrypted, which only ``redaction_manifest.json`` shows.
     A capsule directory that cannot be listed is reported itself.
     """
     hidden = []
@@ -359,14 +368,20 @@ def _hidden_capsules(capsule_dir: Path) -> list[UnreadableCapsule]:
     for run_dir in run_dirs:
         if run_dir.name == "lost+found":  # the file system's own, closed to all but root
             continue
+        if run_dir in listed:
+            continue
+        reason = None
         try:
             if stat.S_ISDIR(run_dir.stat().st_mode):
-                for name in (MANIFEST_YAML, MANIFEST_JSON):
+                for name in (MANIFEST_YAML, MANIFEST_JSON, REDACTION_MANIFEST):
                     with suppress(FileNotFoundError):
                         (run_dir / name).lstat()
+                        reason = f"holds {name}, but no capsule manifest was found"
         except OSError as exc:
-            log.warning("retention: cannot look into %s: %s", run_dir, exc)
-            hidden.append(UnreadableCapsule(path=run_dir, reason=str(exc)[:200]))
+            reason = str(exc)[:200]
+        if reason is not None:
+            log.warning("retention: cannot look into %s: %s", run_dir, reason)
+            hidden.append(UnreadableCapsule(path=run_dir, reason=reason))
     return hidden
 
 
@@ -420,8 +435,10 @@ def scan_capsules(capsule_dir: Path) -> CapsuleInventory:
     A capsule whose manifest or directory cannot be read is never an item — a
     broken capsule is never deleted by accident — but it is listed in ``unreadable``, so a
     crypto-shred can tell "no other capsule carries this subject" from "some
-    capsule could not be read". An item whose ``redaction_manifest.json`` is
-    present but unusable carries ``redaction_manifest_error``. A linked run
+    capsule could not be read". So is a directory with a ``redaction_manifest.json``
+    and no capsule manifest (a capture that did not finish). An item whose
+    ``redaction_manifest.json`` is present but unusable carries
+    ``redaction_manifest_error``. A linked run
     directory holding a manifest is never followed: it is listed in
     ``unreadable`` too.
     """
@@ -436,7 +453,7 @@ def scan_capsules(capsule_dir: Path) -> CapsuleInventory:
         for d in linked
     )
     listed = {*linked, *(path.parent for path in manifest_paths)}
-    inventory.unreadable.extend(u for u in _hidden_capsules(capsule_dir) if u.path not in listed)
+    inventory.unreadable.extend(_hidden_capsules(capsule_dir, listed))
     for manifest_path in manifest_paths:
         try:
             data = _read_manifest(manifest_path)

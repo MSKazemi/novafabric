@@ -1388,6 +1388,9 @@ def _replay_crypto_shreds(
       link) named ``<item_id>.receipt.json`` — the name every receipt writer uses
       (the retention executor and the erasure queue) — so a record cannot borrow
       another erasure's receipt. Otherwise the record is unresolvable.
+    * **The key must be one the shred destroyed**: the receipt carries its fingerprint, or
+      it was made before the shred. A subject captured again has a new key, which is
+      kept. When neither can be shown, the key is kept and the step fails.
     * **Erasures outside the sweep** (``nova pii erase``, the REST routes, the
       erasure queue) are logged as ``erasure.request``; a ``COMPLETED`` one carries
       ``dek_fingerprint``, a fingerprint of the destroyed key that never names the
@@ -1484,6 +1487,9 @@ def _replay_crypto_shreds(
     absent = 0
     re_shredded = 0
     noop = 0
+    #: Subjects whose key was kept, until another record shows that it was destroyed.
+    newer: set[str] = set()
+    unclear: dict[str, str] = {}
     unresolved: list[str] = []
     held: list[str] = []
     destroy_errors: list[str] = []
@@ -1492,15 +1498,24 @@ def _replay_crypto_shreds(
         if record.get("reason") == "no_dek":
             noop += 1  # nothing was ever shredded for this record
             continue
-        subject_id = _resolve_subject(record, home)
-        if subject_id is None:
+        receipt = _shred_receipt(record, home)
+        if receipt is None:
             unresolved.append(str(record.get("record_id") or record.get("item_id")))
             continue
-        exists = _dek_exists(dek_db, subject_id)
-        if exists is None:
+        subject_id = str(receipt["subject_id"])
+        try:
+            key = _dek_row(dek_db, subject_id)
+        except sqlite3.Error:  # must not count as "already absent"
             destroy_errors.append(f"{record.get('item_id')}: DEK store unreadable")
             continue
-        if exists:
+        if key is not None:
+            shredded = _was_shredded(key, receipt)
+            if shredded is None:
+                unclear[subject_id] = str(record.get("item_id"))
+                continue
+            if not shredded:
+                newer.add(subject_id)
+                continue
             if hold_ids is None:
                 hold_ids = _holds_binding_replay(home, capsule_dir, held_before)
             if hold_ids:
@@ -1511,6 +1526,8 @@ def _replay_crypto_shreds(
                 destroy_errors.append(f"{record.get('item_id')}: {error}")
                 continue
             re_shredded += 1
+            newer.discard(subject_id)
+            unclear.pop(subject_id, None)
         else:
             absent += 1
 
@@ -1538,11 +1555,15 @@ def _replay_crypto_shreds(
                 destroy_errors.append(f"erasure {fingerprint[:19]}: {error}")
                 continue
             erased_again += 1
+            newer.discard(subject_id)
+            unclear.pop(subject_id, None)
 
     detail = (
         f"{len(records)} applied crypto-shred record(s): {absent} already absent, "
         f"{re_shredded} resurrected DEK(s) re-destroyed, {noop} no-DEK no-op(s)"
     )
+    if newer:
+        detail += f"; {len(newer)} newer key(s) kept, made after the shred"
     if fingerprints or unfingerprinted:
         detail += erasure_note.replace(
             " erasure fingerprint(s)",
@@ -1571,6 +1592,17 @@ def _replay_crypto_shreds(
                 "exists again, "
                 "restore failed. Release the hold (or establish that it does not cover "
                 "these subjects) and restore again."
+            ),
+        )
+    if unclear:
+        return RestoreStepResult(
+            name=name,
+            ok=False,
+            detail=(
+                f"{detail}; the key found for item(s) {', '.join(unclear.values())} cannot be told "
+                "from one made after the shred (the erasure receipt or the key has no "
+                "usable time) and was kept — it may be the destroyed key, restore failed. "
+                "If it is, destroy it with nova pii erase."
             ),
         )
     if unresolved:
@@ -3093,8 +3125,8 @@ def _active_hold_ids(home: Path, capsule_dir: Optional[Path] = None) -> list[str
         return [f"__unreadable__:{exc.__class__.__name__}"]
 
 
-def _resolve_subject(record: dict[str, object], home: Path) -> Optional[str]:
-    """Data-subject id for a shred record, via its erasure receipt.
+def _shred_receipt(record: dict[str, object], home: Path) -> Optional[dict[str, object]]:
+    """The erasure receipt of a shred record; its ``subject_id`` is a non-empty string.
 
     The receipt path comes from the log, so the receipt must belong to the record:
     a regular file (a symbolic link is refused) named ``<item_id>.receipt.json``,
@@ -3123,24 +3155,38 @@ def _resolve_subject(record: dict[str, object], home: Path) -> Optional[str]:
     if not isinstance(receipt, dict):
         return None
     subject = receipt.get("subject_id")
-    return subject if isinstance(subject, str) and subject else None
+    return receipt if isinstance(subject, str) and subject else None
 
 
-def _dek_exists(dek_db: Path, subject_id: str) -> Optional[bool]:
-    """Whether *subject_id* has a DEK row; None when the store cannot be read.
+def _dek_row(dek_db: Path, subject_id: str) -> Optional[tuple[object, object]]:
+    """``(dek_hex, created_at)`` of the subject's key, or None when it has none."""
+    row = read_database(
+        dek_db,
+        lambda conn: conn.execute(
+            "SELECT dek_hex, created_at FROM data_subject_deks WHERE subject_id = ?",
+            (subject_id,),
+        ).fetchone(),
+    )
+    return None if row is None else (row[0], row[1])
 
-    None, not False: an unreadable store must not count as "already absent".
+
+def _was_shredded(key: tuple[object, object], receipt: dict[str, object]) -> Optional[bool]:
+    """Whether the shred of *receipt*, or one before it, destroyed *key*; None: unknown.
+
+    A subject has one key at a time, so every key made before the shred is gone by then.
+    The fingerprint alone does not show the opposite: a second shred of the same item
+    replaces the receipt of the first.
     """
-    try:
-        row = read_database(
-            dek_db,
-            lambda conn: conn.execute(
-                "SELECT 1 FROM data_subject_deks WHERE subject_id = ?", (subject_id,)
-            ).fetchone(),
-        )
-    except sqlite3.Error:
-        return None
-    return row is not None
+    from novafabric.pii.dek.store import dek_fingerprint  # noqa: PLC0415
+
+    dek_hex, created_at = key
+    with contextlib.suppress(UnicodeEncodeError):
+        if isinstance(dek_hex, str) and dek_fingerprint(dek_hex) == receipt.get("dek_fingerprint"):
+            return True
+    created, erased = str(created_at), str(receipt.get("erased_at"))
+    if not _not_before(created, erased):
+        return True
+    return None if _not_before(erased, created) else False
 
 
 def _try_force_shred(dek_db: Path, subject_id: str) -> Optional[str]:

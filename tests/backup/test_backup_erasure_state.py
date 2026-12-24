@@ -34,7 +34,9 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def _seed(home: Path) -> None:
     receipts = home / "evidence" / "erasure"
     receipts.mkdir(parents=True)
-    (receipts / "run-1.receipt.json").write_text('{"subject_id": "subject-1"}')
+    (receipts / "run-1.receipt.json").write_text(
+        '{"subject_id": "subject-1", "erased_at": "2026-07-25T00:00:00+00:00"}'
+    )
     imports = home / "import-receipts"
     imports.mkdir()
     (imports / "i1.json").write_text('{"import_id": "i1"}')
@@ -56,8 +58,14 @@ def _queue(home: Path) -> list[str]:
 
 def _deks(db: Path, *subjects: str) -> None:
     conn = sqlite3.connect(db)
-    conn.execute("CREATE TABLE data_subject_deks (subject_id TEXT PRIMARY KEY, dek_hex TEXT)")
-    conn.executemany("INSERT INTO data_subject_deks VALUES (?, '00')", [(s,) for s in subjects])
+    conn.execute(
+        "CREATE TABLE data_subject_deks "
+        "(subject_id TEXT PRIMARY KEY, dek_hex TEXT, created_at TEXT)"
+    )
+    conn.executemany(
+        "INSERT INTO data_subject_deks VALUES (?, '00', '2026-07-24T00:00:00+00:00')",
+        [(s,) for s in subjects],
+    )
     conn.commit()
     conn.close()
 

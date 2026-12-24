@@ -378,7 +378,11 @@ def test_shred_in_live_log_survives_restore_of_older_backup(
 
     receipt = tmp_path / "run-s2.receipt.json"
     receipt.write_text(
-        json.dumps({"subject_id": "subject-2", "capsule_ids_affected": ["run-s2"]})
+        json.dumps({
+            "subject_id": "subject-2",
+            "erased_at": "2026-07-25T00:00:00+00:00",
+            "capsule_ids_affected": ["run-s2"],
+        })
     )
     live_audit = tmp_path / "live" / "audit.jsonl"
     AuditLog(live_audit).append(

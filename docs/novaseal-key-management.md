@@ -464,8 +464,27 @@ but must be treated with equivalent care.
 - Generate with: `python -c "import secrets; print(secrets.token_hex(32))"`
 - Store in your secrets manager (Vault, AWS Secrets Manager, GCP Secret Manager).
 - **NEVER** commit to version control, config files, or capsule data.
-- Rotate on the same schedule as signing keys.
+- **Do not rotate it on a schedule.** Keep one value for as long as you keep capsules captured
+  with `--pii-subject` (see below).
 - All environments (dev, staging, production) must use different pepper values.
+
+**What a new pepper breaks (works this way today).** A capsule names its data subject only by an
+HMAC under the pepper of its capture. NovaFabric does not record which pepper that was, and cannot
+match earlier captures under a new one:
+
+- The `crypto-shred` action of `nova retention apply` (experimental) does not see that an earlier
+  capture belongs to the same subject. The key is shared by all of a subject's captures, so the
+  sweep **may destroy a key that an earlier capsule still needs**, also one under a WORM lock.
+  Nothing warns about it, and a destroyed key cannot be brought back.
+- An earlier capsule that is itself due is `skipped` (`pii_subject_unresolved`).
+- `nova pii erase` still erases the subject in every capsule, but its receipt does not list the
+  earlier ones. `nova subject-proof` does not find them, and `nova pii status` cannot tell whether
+  their key exists.
+
+If the pepper leaked and must be replaced, first remove the `crypto-shred` bindings from every
+`retention-policy.yaml`, and leave them out while capsules from before the change are kept.
+Record the date of the change, and keep the old value in your secrets manager: the commands above
+find the earlier capsules only when it is set.
 
 ---
 

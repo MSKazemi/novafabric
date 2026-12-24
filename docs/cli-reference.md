@@ -13507,13 +13507,19 @@ dashboard show the stored token, which can no longer be opened. Know before you 
   live DEK matches — a different pepper or `dek.db`, or a subject already erased with
   `nova pii erase` — it is `skipped` (`pii_subject_unresolved`); a capsule this sweep already
   shredded records `applied` (`already_shredded`).
+- **Keep one `NOVA_PII_PEPPER` for as long as the capsules are kept.** `apply` compares subjects by
+  their HMAC under the current pepper. After a change it does not see that a capsule captured
+  before belongs to the same subject, and may destroy a key that capsule still needs. See
+  [PII pepper management](novaseal-key-management.md#6-pii-pepper-management-nova_pii_pepper).
 - **Unknown subjects fail closed.** "Cannot read which subjects" is never treated as "no
   subject" (subjects, and their keys, exist only in capsules captured with `--pii-subject`). A capsule whose `redaction_manifest.json` is present but unusable (a symbolic
-  link, a FIFO or device, over 32 MiB, not UTF-8, not JSON, or not `{"entries": [...]}`) is
+  link, a FIFO or device, over 32 MiB, not UTF-8, not JSON, not `{"entries": [...]}`, or with an
+  `envelope` entry that names no subject) is
   recorded `skipped` with reason `redaction_manifest_unreadable`. No key is destroyed and
   no erasure is claimed, even when the manifest also names `metadata.pii_subject_id`.
   When the capsule directory holds a capsule whose `capsule.json`/`capsule.yaml` cannot be
-  read, a directory the command may not enter (the file system's own `lost+found` aside),
+  read, a directory the command may not enter (the file system's own `lost+found` aside), a
+  directory with a `redaction_manifest.json` but no capsule manifest (a capture that stopped),
   or a sibling that is not due for crypto-shred and has an unusable
   `redaction_manifest.json`, every crypto-shred that would destroy a key in that sweep is
   `skipped` with reason `inventory_incomplete: <capsules>`. Those capsules could carry the
