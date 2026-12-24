@@ -34,7 +34,7 @@ def test_the_spool_belongs_to_the_jobs_user_and_root_stays_out(shell: str) -> No
     result = run_docker(
         "run", "--rm", "--network", "none",
         "-v", f"{HPC}:/hpc:ro", "-v", f"{CASES}:/cases.sh:ro",
-        "--tmpfs", "/mnt/spool/9:uid=2001,mode=0700",
+        "--tmpfs", "/mnt/spool/9:uid=2001,mode=0700", "--tmpfs", "/mnt/full:nr_inodes=8,mode=0755",
         image, "sh", "/cases.sh", shell,
         timeout=180, check=False, image=image,
     )

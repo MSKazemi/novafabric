@@ -12,15 +12,21 @@ import subprocess
 import time
 from pathlib import Path
 
+import _fake_logger
+import pytest
+
 PROLOG = Path(__file__).resolve().parents[2] / "deploy" / "hpc" / "prolog.sh"
 
 
 def _run(
     spool_base: Path, *, bin_dir: Path | None = None, **extra: str
 ) -> subprocess.CompletedProcess[str]:
-    path = "/usr/bin:/bin" if bin_dir is None else f"{bin_dir}:/usr/bin:/bin"
+    bin_dir = bin_dir or spool_base.parent / "bin"
+    if not (bin_dir / "logger").exists():
+        _fake_logger.install(bin_dir)
     env = {
-        "PATH": path,
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "SLURM_CONF": "/none",
         **extra,
         "HOME": os.fspath(spool_base.parent),
         "SLURM_JOB_ID": "4242",
@@ -55,6 +61,53 @@ def test_unusable_spool_does_not_drain_the_node(tmp_path: Path) -> None:
     result = _run(not_a_dir)
     assert result.returncode == 0, result.stderr
     assert "without a NovaFabric spool" in result.stderr
+    # Slurm shows the stderr of a prolog that exits 0 only at debug2.
+    (told,) = (tmp_path / "bin" / "syslog").read_text(encoding="utf-8").splitlines()
+    assert told.startswith("-t novafabric -p daemon.warning -- [prolog] no spool at ")
+    assert "without a NovaFabric spool" in told
+
+
+@pytest.mark.parametrize("then", ["exit 1", "exec sleep 60"], ids=["refuses", "hangs"])
+def test_a_syslog_that_does_not_work_holds_nothing_up(tmp_path: Path, then: str) -> None:
+    log = _fake_logger.install(tmp_path / "bin", then=then)
+    not_a_dir = tmp_path / "spool"
+    not_a_dir.write_text("", encoding="utf-8")
+    start = time.monotonic()
+    result = _run(not_a_dir)
+    assert result.returncode == 0, result.stderr
+    assert "without a NovaFabric spool" in result.stderr
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 1
+    assert time.monotonic() - start < 20
+
+
+def _base(tmp_path: Path) -> Path:
+    """A base that is there already: with a new one the prolog also names /tmp/novafabric, if any."""
+    base = tmp_path / "spool"
+    base.mkdir()
+    base.chmod(0o711)
+    return base
+
+
+@pytest.mark.parametrize("line", ["SlurmdSpoolDir={d}/slurmd", "  slurmdspooldir = {d}/slurmd # x",
+                                  "SlurmdSpoolDir={d}/slurmd.%n"])
+def test_a_spool_on_slurms_disk_is_named_once(tmp_path: Path, line: str) -> None:
+    (tmp_path / "slurmd").mkdir()
+    conf = tmp_path / "slurm.conf"
+    conf.write_text(f"ClusterName=c\n#SlurmdSpoolDir=/proc\n{line.format(d=tmp_path)}\n", encoding="utf-8")
+    base = _base(tmp_path)
+    said = [_run(base, SLURM_CONF=str(conf)) for _ in range(2)]
+    assert [r.returncode for r in said] == [0, 0]
+    assert "is on the same disk as Slurm's SlurmdSpoolDir" in said[0].stderr
+    assert said[1].stderr == ""
+    assert len((tmp_path / "bin" / "syslog").read_text(encoding="utf-8").splitlines()) == 1
+    assert (tmp_path / "spool" / "4242").is_dir()
+
+
+@pytest.mark.parametrize("elsewhere", ["/proc", "/no/such/directory"])
+def test_a_spool_on_another_disk_is_not_named(tmp_path: Path, elsewhere: str) -> None:
+    conf = tmp_path / "slurm.conf"
+    conf.write_text(f"SlurmdSpoolDir={elsewhere}\n", encoding="utf-8")
+    assert _run(_base(tmp_path), SLURM_CONF=str(conf)).stderr == ""
 
 
 HUB_SOURCE = (

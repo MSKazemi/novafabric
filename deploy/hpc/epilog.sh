@@ -57,23 +57,35 @@
 # Exit codes: ALWAYS 0. A non-zero epilog exit causes Slurm to mark the node
 # as failed (slurmctld drain), which is never the right response to a missing or
 # slow evidence stream. The epilog can take up to NOVAFABRIC_EPILOG_FLUSH_TIMEOUT +
-# NOVAFABRIC_EPILOG_DRAIN_TIMEOUT + 31 s (121 s with the defaults), so keep that sum
+# NOVAFABRIC_EPILOG_DRAIN_TIMEOUT + 40 s (130 s with the defaults), so keep that sum
 # below Slurm's EpilogTimeout (or PrologEpilogTimeout): an epilog that times out
 # drains the node too.
 
-# The settings file, as in prolog.sh: both must compute the same spool directory.
+TAG=epilog
+# --- same in prolog.sh and epilog.sh ---
+# Tell the operator, on stderr and in syslog (tag "novafabric"). Slurm logs what a prolog or an
+# epilog that exits 0 prints only at debug2. A syslog that does not take the message within
+# 2 s, or a node without `logger` or `timeout`, is left out for the rest of this run.
+SYSLOG=""
+if command -v logger > /dev/null 2>&1 && command -v timeout > /dev/null 2>&1; then
+    SYSLOG="timeout -k 1 2 logger -t novafabric -p daemon.warning --"
+fi
+say() {
+    echo "[${TAG}] $*" >&2
+    [ -z "${SYSLOG}" ] || ${SYSLOG} "[${TAG}] $*" < /dev/null > /dev/null 2>&1 || SYSLOG=""
+}
+
+# The settings file; both scripts must compute the same spool directory from it. A syntax
+# error in a sourced file ends the shell with a non-zero status, so it is parsed first.
 ENV_FILE="${NOVAFABRIC_ENV_FILE:-/etc/novafabric/env}"
 if [ -f "${ENV_FILE}" ] && [ -r "${ENV_FILE}" ]; then
     if /bin/sh -n "${ENV_FILE}" 2>/dev/null; then
         . "${ENV_FILE}"
     else
-        echo "[epilog] ${ENV_FILE} has a syntax error; not reading it" >&2
+        say "${ENV_FILE} has a syntax error; not reading it"
     fi
 fi
 
-FLUSH_TIMEOUT="${NOVAFABRIC_EPILOG_FLUSH_TIMEOUT:-50}"
-
-# --- same in prolog.sh and epilog.sh ---
 SELF=$(id -u)
 if [ "${NOVAFABRIC_HPC_STORAGE}" = "lustre" ] && [ -n "${LUSTRE_SPOOL_PATH}" ]; then
     BASE="${LUSTRE_SPOOL_PATH%/}/${SLURM_CLUSTER_NAME:-cluster}/${SLURMD_NODENAME:-node}"
@@ -150,43 +162,40 @@ look() {
                 *) FOUND="file" ;;
             esac ;;
         *" rc 0") FOUND="another filesystem is mounted on it" ;;
-        *"No such file or directory rc 1") FOUND="nothing" ;;
+        *"No such file or directory rc 1"|*"Not a directory rc 1") FOUND="nothing" ;;
         *" rc 1") FOUND="it cannot be read" ;;
         *) FOUND="it did not answer within 5 s" ;;
     esac
 }
-
-# True when root's /tmp/novafabric, the default base up to v0.123.0, is still there and is no
-# longer the base. Anything else of that name may be a user's. A subshell: it changes nothing.
-old_base() (
-    [ "${BASE}" != /tmp/novafabric ] && cd /tmp 2>/dev/null || exit 1
-    look ./novafabric
-    [ "${FOUND} ${OWNER}" = "directory ${SELF}" ]
-)
 # --- end of the common part ---
+
+FLUSH_TIMEOUT="${NOVAFABRIC_EPILOG_FLUSH_TIMEOUT:-50}"
 
 JOB_UID="${SLURM_JOB_UID}"
 SPOOL_DIR="${BASE}/${SLURM_JOB_ID}"
 umask 077
 
 if ! is_number "${SLURM_JOB_ID}" || ! is_number "${JOB_UID}"; then
-    echo "[epilog] SLURM_JOB_ID or SLURM_JOB_UID is not a number; nothing done" >&2
+    say "SLURM_JOB_ID or SLURM_JOB_UID is not a number; nothing done"
     exit 0
 fi
-# The job may have started before the base was moved out of /tmp.
-name_old_spool() {
-    if old_base && (cd /tmp/novafabric && look "./${SLURM_JOB_ID}" && [ "${FOUND}" != nothing ]) 2>/dev/null; then
-        echo "[epilog] job ${SLURM_JOB_ID} has a spool in the old base, /tmp/novafabric/${SLURM_JOB_ID};" \
-            "it was not drained, and is kept (deploy/hpc/README.md, \"Moving an existing install out of /tmp\")" >&2
-    fi
-}
 
-if [ ! -d "${BASE}" ]; then  # the prolog made no spool on this node
-    name_old_spool
-    exit 0
-fi
+# The job may have started before the base was moved out of /tmp, or its script still names the
+# old path, which any user can make again. A subshell: it changes nothing.
+(
+    [ "${BASE}" != /tmp/novafabric ] && cd /tmp 2>/dev/null || exit 0
+    look "./novafabric/${SLURM_JOB_ID}"
+    case "${FOUND}" in
+        nothing) exit 0 ;;
+        directory) FOUND="of user ${OWNER}" ;;
+    esac
+    say "job ${SLURM_JOB_ID} has a spool in the old base, /tmp/novafabric/${SLURM_JOB_ID} (${FOUND});" \
+        "it was not drained, and is kept (deploy/hpc/README.md, \"Moving an existing install out of /tmp\")"
+)
+
+[ -d "${BASE}" ] || exit 0  # the prolog made no spool on this node
 if ! enter "${BASE}"; then
-    echo "[epilog] ${BASE} is not used: ${WHY}; the spool of job ${SLURM_JOB_ID} was not drained" >&2
+    say "${BASE} is not used: ${WHY}; the spool of job ${SLURM_JOB_ID} was not drained"
     exit 0
 fi
 
@@ -199,15 +208,24 @@ case "${FOUND}" in
     nothing|file) LOG_OK="" ;;  # no spool, no log
 esac
 
+# A disk without a free inode takes no new log. A command whose output goes to a file that cannot
+# be opened does not run, so the drain gets another place for it.
+if [ -n "${LOG_OK}" ] && ! (: >> "${LOG_FILE}") 2>/dev/null; then
+    say "${BASE}/${LOG_FILE#./} cannot be written; the drain goes on without it"
+    LOG_FILE=/dev/null
+fi
+
 log() {
     [ -n "${LOG_OK}" ] || return 0
-    { echo "$(date -u +%FT%TZ) [epilog] $*" >> "${LOG_FILE}"; } 2>/dev/null || true
+    [ "${LOG_FILE}" != /dev/null ] &&
+        { echo "$(date -u +%FT%TZ) [epilog] $*" >> "${LOG_FILE}"; } 2>/dev/null ||
+        say "job ${SLURM_JOB_ID}: $*"
 }
 
 # Record the per-job stream's state — log the result but never fail. The answer
 # only goes to epilog.log, so without a usable log there is no request.
 STREAM_NAME="novafabric-${SLURM_JOB_ID}"
-if [ -z "${LOG_OK}" ]; then
+if [ -z "${LOG_OK}" ] || [ "${LOG_FILE}" = /dev/null ]; then
     :
 elif command -v nats > /dev/null 2>&1; then
     log "info of ${STREAM_NAME} at job end (no drain: the nats CLI has no flush command)"
@@ -268,8 +286,8 @@ if [ "${JOB_UID}" != "${SELF}" ]; then
     AS_USER="--run-as ${JOB_UID}:${IDS:-65534} --max-drain-bytes ${DRAIN_MAX_BYTES}"
 fi
 
-if [ -z "${LOG_OK}" ]; then  # no spool
-    name_old_spool
+if [ -z "${LOG_OK}" ]; then
+    :  # no spool
 elif [ "${FOUND}" != directory ]; then
     log "spool ${SPOOL_DIR} is not used: ${FOUND}; not drained, kept"
 elif [ "${OWNER}" != "${JOB_UID}" ]; then
@@ -281,8 +299,9 @@ elif [ -n "${AS_USER}" ] && [ -z "${CAP}" ]; then
     log "timeout (coreutils) not found; the spool at ${SPOOL_DIR} was not drained (kept)"
 else
     # Its own stderr (slog) goes to the log; the forwarder never deletes the spool. The shell
-    # writes its PID there and then becomes the forwarder.
-    { ${CAP} /bin/sh -c 'echo "forwarder pid $$"; exec "$@"' sh "${FWD}" --spool "${SPOOL_DIR}" ${AS_USER} --drain-until-empty \
+    # writes its PID there and then becomes the forwarder. A large stack limit would give each of
+    # its threads a stack of that size, which counts toward the memory limit of --run-as.
+    { ${CAP} /bin/sh -c 'echo "forwarder pid $$"; ulimit -S -s 8192; exec "$@"' sh "${FWD}" --spool "${SPOOL_DIR}" ${AS_USER} --drain-until-empty \
         --max-passes "${DRAIN_PASSES}" --drain-timeout "${DRAIN_TIMEOUT}s" \
         >> "${LOG_FILE}" 2>&1; } 2>/dev/null
     rc=$?

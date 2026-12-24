@@ -203,35 +203,40 @@ func partlyAcked(path string, cp *Checkpoint) (resume int64, ok bool) {
 	return 0, true
 }
 
-// recoverSegments scans dir and returns the paths of all fully committed
+// recoverSegments scans dir and returns the names of all fully committed
 // .jsonl segment files, sorted by sequence number. A complete event that a killed
 // writer staged is committed first; a half-written one is deleted (both with a warning).
-func recoverSegments(dir string) ([]string, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, fmt.Errorf("spool: read spool dir %s: %w", dir, err)
-	}
-
-	warnings := warnLimit{}
-	defer warnings.summarize("spool: more files that crashed writers left; see the warnings above")
-	var segments []string
-	for _, e := range entries {
+// With more than maxFiles entries (0: no limit) nothing is changed.
+func recoverSegments(dir string, maxFiles int) ([]string, error) {
+	// What crashed writers left is dealt with after the listing, which could otherwise
+	// also return the segment that a staged file was renamed to.
+	var segments, left []string
+	err := eachEntry(dir, maxFiles, func(e fs.DirEntry) {
 		name := e.Name()
 		if isStaged(name) {
 			// Review go-collector-ts-packages-04: a writer in another process holds
 			// its temp file for milliseconds between write and rename; deleting it
 			// on every forwarder restart lost that event silently. Only a temp file
 			// older than tmpGrace is a crashed writer's.
-			if info, statErr := e.Info(); statErr != nil || time.Since(info.ModTime()) < tmpGrace {
-				continue
+			if info, statErr := e.Info(); statErr == nil && time.Since(info.ModTime()) >= tmpGrace {
+				left = append(left, name)
 			}
-			if promoted := recoverStaged(dir, filepath.Join(dir, name), &warnings); promoted != "" {
-				segments = append(segments, promoted)
-			}
-			continue
+			return
 		}
 		if strings.HasSuffix(name, ".jsonl") {
-			segments = append(segments, filepath.Join(dir, name))
+			segments = append(segments, name)
+		}
+	})
+	if err != nil {
+		return nil, fmt.Errorf("spool: read spool dir %s: %w", dir, err)
+	}
+
+	warnings := warnLimit{}
+	defer warnings.summarize("spool: more files that crashed writers left; see the warnings above")
+	sort.Strings(left)
+	for _, name := range left {
+		if promoted := recoverStaged(dir, filepath.Join(dir, name), &warnings); promoted != "" {
+			segments = append(segments, filepath.Base(promoted))
 		}
 	}
 
@@ -312,21 +317,20 @@ func stagedHeader(path string) (hdr segmentHeader, complete bool, err error) {
 // UncommittedEvents counts the staged files in dir that hold a complete event, or that
 // cannot be read and so may hold one. The writer is about to commit it, or was killed first;
 // recovery commits it once it is older than tmpGrace. Until then a drain does not send it, so
-// a spool that holds one is not drained.
-func UncommittedEvents(dir string) (int, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return 0, fmt.Errorf("spool: list %s: %w", dir, err)
-	}
+// a spool that holds one is not drained. More than maxFiles entries (0: no limit) are an error.
+func UncommittedEvents(dir string, maxFiles int) (int, error) {
 	n := 0
-	for _, e := range entries {
+	err := eachEntry(dir, maxFiles, func(e fs.DirEntry) {
 		if !isStaged(e.Name()) {
-			continue
+			return
 		}
 		_, complete, err := stagedHeader(filepath.Join(dir, e.Name()))
 		if complete || (err != nil && !errors.Is(err, fs.ErrNotExist)) {
 			n++
 		}
+	})
+	if err != nil {
+		return 0, fmt.Errorf("spool: list %s: %w", dir, err)
 	}
 	return n, nil
 }

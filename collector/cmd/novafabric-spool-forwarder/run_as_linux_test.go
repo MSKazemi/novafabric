@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -54,6 +55,17 @@ func TestRunAsHelper(t *testing.T) {
 			fmt.Println("failed:", err)
 			os.Exit(1)
 		}
+		if arg == "hoard" { // take memory until the limit ends the process
+			for kept := [][]byte{}; ; kept = append(kept, bytes.Repeat([]byte{1}, 1<<20)) {
+				switch len(kept) {
+				case 64:
+					fmt.Println("took 64 MiB")
+				case 1024:
+					fmt.Println("took 1 GiB")
+					os.Exit(0)
+				}
+			}
+		}
 		groups, _ := os.Getgroups()
 		fmt.Println("ready", os.Getuid(), os.Geteuid(), os.Getgid(), groups)
 		_, _ = os.Stdin.Read(make([]byte, 1))
@@ -97,4 +109,52 @@ func TestTheUserCannotLookIntoTheForwarder(t *testing.T) {
 	out, err := look.CombinedOutput()
 	require.NoError(t, err, "%s", out)
 	assert.Equal(t, "environ true\nmem true\nmaps true\nfd/0 true\n", string(out))
+}
+
+// The limits hold in the process that touches the user's files, and cannot be raised again.
+func TestTheForwarderOfAnotherUserHasNoCoreFileAndLittleMemory(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root")
+	}
+	start := func(mode string) *exec.Cmd {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestRunAsHelper$")
+		cmd.Env = []string{runAsHelperEnv + "=" + mode}
+		return cmd
+	}
+	hoard := start("become hoard")
+	hoard.Env = append(hoard.Env, "GOMAXPROCS=256") // a large node: more threads
+	out, err := hoard.CombinedOutput()
+	// Which message the Go runtime ends with depends on the allocation that is refused: mostly
+	// "out of memory", but its collector does not check all of its own and then crashes. The
+	// status is 2 for both.
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit)
+	assert.Equal(t, 2, exit.ExitCode())
+	assert.Contains(t, string(out), "took 64 MiB")
+	assert.NotContains(t, string(out), "took 1 GiB")
+
+	cmd := start("become")
+	stdin, err := cmd.StdinPipe()
+	require.NoError(t, err)
+	stdout, err := cmd.StdoutPipe()
+	require.NoError(t, err)
+	require.NoError(t, cmd.Start())
+	defer func() { _ = stdin.Close(); _ = cmd.Wait() }()
+	_, err = bufio.NewReader(stdout).ReadString('\n')
+	require.NoError(t, err)
+	limits, err := os.ReadFile(fmt.Sprintf("/proc/%d/limits", cmd.Process.Pid))
+	require.NoError(t, err)
+	fields := map[string]string{}
+	for _, line := range strings.Split(string(limits), "\n") {
+		if len(line) > 26 {
+			fields[strings.TrimSpace(line[:26])] = strings.Join(strings.Fields(line[26:]), " ")
+		}
+	}
+	// 1, not 0: the kernel ignores 0 when core_pattern is a pipe.
+	assert.Equal(t, "1 1 bytes", fields["Max core file size"])
+	limit, _, _ := strings.Cut(fields["Max data size"], " ")
+	assert.Equal(t, limit+" "+limit+" bytes", fields["Max data size"])
+	bytes, err := strconv.ParseUint(limit, 10, 64) // fails for "unlimited"
+	require.NoError(t, err)
+	assert.Greater(t, bytes, uint64(maxDataRunAs))
 }

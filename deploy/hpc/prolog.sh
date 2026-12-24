@@ -26,24 +26,33 @@
 #
 # Exit codes: ALWAYS 0. A non-zero prolog exit makes Slurm drain the node and
 # requeue the job held, so a spool that cannot be created is reported on stderr
-# and the job runs without one. (No `set -e`, for the same reason.)
+# and in syslog, and the job runs without one. (No `set -e`, for the same reason.)
 
-# A syntax error in a sourced file ends the shell with a non-zero status, so the
-# file is parsed first.
+TAG=prolog
+# --- same in prolog.sh and epilog.sh ---
+# Tell the operator, on stderr and in syslog (tag "novafabric"). Slurm logs what a prolog or an
+# epilog that exits 0 prints only at debug2. A syslog that does not take the message within
+# 2 s, or a node without `logger` or `timeout`, is left out for the rest of this run.
+SYSLOG=""
+if command -v logger > /dev/null 2>&1 && command -v timeout > /dev/null 2>&1; then
+    SYSLOG="timeout -k 1 2 logger -t novafabric -p daemon.warning --"
+fi
+say() {
+    echo "[${TAG}] $*" >&2
+    [ -z "${SYSLOG}" ] || ${SYSLOG} "[${TAG}] $*" < /dev/null > /dev/null 2>&1 || SYSLOG=""
+}
+
+# The settings file; both scripts must compute the same spool directory from it. A syntax
+# error in a sourced file ends the shell with a non-zero status, so it is parsed first.
 ENV_FILE="${NOVAFABRIC_ENV_FILE:-/etc/novafabric/env}"
 if [ -f "${ENV_FILE}" ] && [ -r "${ENV_FILE}" ]; then
     if /bin/sh -n "${ENV_FILE}" 2>/dev/null; then
         . "${ENV_FILE}"
     else
-        echo "[prolog] ${ENV_FILE} has a syntax error; not reading it" >&2
+        say "${ENV_FILE} has a syntax error; not reading it"
     fi
 fi
 
-NOVAFABRIC_HUB_ADDRESS="${NOVAFABRIC_HUB_ADDRESS:-localhost:7422}"
-NOVAFABRIC_CLUSTER_ID="${NOVAFABRIC_CLUSTER_ID:-local}"
-NOVAFABRIC_ENV="${NOVAFABRIC_ENV:-hpc}"
-
-# --- same in prolog.sh and epilog.sh ---
 SELF=$(id -u)
 if [ "${NOVAFABRIC_HPC_STORAGE}" = "lustre" ] && [ -n "${LUSTRE_SPOOL_PATH}" ]; then
     BASE="${LUSTRE_SPOOL_PATH%/}/${SLURM_CLUSTER_NAME:-cluster}/${SLURMD_NODENAME:-node}"
@@ -120,26 +129,22 @@ look() {
                 *) FOUND="file" ;;
             esac ;;
         *" rc 0") FOUND="another filesystem is mounted on it" ;;
-        *"No such file or directory rc 1") FOUND="nothing" ;;
+        *"No such file or directory rc 1"|*"Not a directory rc 1") FOUND="nothing" ;;
         *" rc 1") FOUND="it cannot be read" ;;
         *) FOUND="it did not answer within 5 s" ;;
     esac
 }
-
-# True when root's /tmp/novafabric, the default base up to v0.123.0, is still there and is no
-# longer the base. Anything else of that name may be a user's. A subshell: it changes nothing.
-old_base() (
-    [ "${BASE}" != /tmp/novafabric ] && cd /tmp 2>/dev/null || exit 1
-    look ./novafabric
-    [ "${FOUND} ${OWNER}" = "directory ${SELF}" ]
-)
 # --- end of the common part ---
+
+NOVAFABRIC_HUB_ADDRESS="${NOVAFABRIC_HUB_ADDRESS:-localhost:7422}"
+NOVAFABRIC_CLUSTER_ID="${NOVAFABRIC_CLUSTER_ID:-local}"
+NOVAFABRIC_ENV="${NOVAFABRIC_ENV:-hpc}"
 
 JOB_UID="${SLURM_JOB_UID}"
 SPOOL_DIR="${BASE}/${SLURM_JOB_ID}"
 
 no_spool() {
-    echo "[prolog] no spool at ${SPOOL_DIR}: $1; job ${SLURM_JOB_ID} runs without a NovaFabric spool" >&2
+    say "no spool at ${SPOOL_DIR}: $1; job ${SLURM_JOB_ID} runs without a NovaFabric spool"
     exit 0
 }
 
@@ -161,20 +166,46 @@ make_dir() {
     mkdir -m "$2" "./${1##*/}" 2>/dev/null || [ -d "$1" ] || { WHY="$1 cannot be created"; return 1; }
 }
 
+# True when root's /tmp/novafabric, the default base up to v0.123.0, is still there and is no
+# longer the base. Anything else of that name may be a user's. A subshell: it changes nothing.
+old_base() (
+    [ "${BASE}" != /tmp/novafabric ] && cd /tmp 2>/dev/null || exit 1
+    look ./novafabric
+    [ "${FOUND} ${OWNER}" = "directory ${SELF}" ]
+)
+
 if [ ! -d "${BASE}" ]; then
     # Users pass through the base to their own directory; they cannot list it.
     make_dir "${BASE}" 0711 || no_spool "${BASE} is not used: ${WHY}"
     if old_base; then  # said once, when the new base is made
-        echo "[prolog] spools are now in ${BASE}; those of earlier jobs stay in /tmp/novafabric, and" \
-            "no epilog drains them (deploy/hpc/README.md, \"Moving an existing install out of /tmp\")" >&2
+        say "spools are now in ${BASE}; those of earlier jobs stay in /tmp/novafabric, and" \
+            "no epilog drains them (deploy/hpc/README.md, \"Moving an existing install out of /tmp\")"
     fi
 fi
 enter "${BASE}" || no_spool "${BASE} is not used: ${WHY}"
 if [ -n "${CLOSED}" ] && [ "${JOB_UID}" != "${SELF}" ]; then
-    echo "[prolog] ${CLOSED} is closed to other users (chmod o+x opens it); unless a group or an ACL" \
-        "lets user ${JOB_UID} through, job ${SLURM_JOB_ID} cannot write to its spool" >&2
+    say "${CLOSED} is closed to other users (chmod o+x opens it); unless a group or an ACL" \
+        "lets user ${JOB_UID} through, job ${SLURM_JOB_ID} cannot write to its spool"
 fi
 umask 077
+
+# Slurm drains a node whose SlurmdSpoolDir is full, and NovaFabric never deletes a spool. Said
+# once: the file marks it. For a name with %h or %n the directory above it is checked.
+MARK=./.shares-disk-with-slurmd
+if [ ! -e "${MARK}" ]; then
+    SLURMD_DIR=$(sed -n 's/^[[:space:]]*SlurmdSpoolDir[[:space:]]*=[[:space:]]*\([^[:space:]#]*\).*/\1/Ip' \
+        "${SLURM_CONF:-/etc/slurm/slurm.conf}" 2>/dev/null | tail -n 1)
+    SLURMD_DIR="${SLURMD_DIR:-/var/spool/slurmd}"
+    case "${SLURMD_DIR}" in
+        *%*) SLURMD_DIR="${SLURMD_DIR%%\%*}"; SLURMD_DIR="${SLURMD_DIR%/*}/" ;;
+    esac
+    if [ "$(stat -c %d . 2>/dev/null)" = "$(stat -c %d "${SLURMD_DIR}" 2>/dev/null)" ]; then
+        say "${BASE} is on the same disk as Slurm's SlurmdSpoolDir, ${SLURMD_DIR}: Slurm drains the" \
+            "node when that is full, and spools are never deleted. Use a separate file system or a" \
+            "quota (deploy/hpc/README.md, \"Keep spools off Slurm's disk\")"
+        (: > "${MARK}") 2>/dev/null
+    fi
+fi
 
 # From here on every path is relative to the base, in which only root can change an entry.
 JOB="./${SLURM_JOB_ID}"
@@ -198,7 +229,7 @@ if ! ours; then
             elif ! ours; then
                 KEPT="${JOB}.kept.$(date +%s).$$"
                 ${LIMIT} mv "${JOB}" "${KEPT}" || no_spool "cannot move aside what is there"
-                echo "[prolog] ${SPOOL_DIR} was not this job's; kept as ${BASE}/${KEPT#./}" >&2
+                say "${SPOOL_DIR} was not this job's; kept as ${BASE}/${KEPT#./}"
             fi ;;
         *) no_spool "${FOUND}" ;;
     esac

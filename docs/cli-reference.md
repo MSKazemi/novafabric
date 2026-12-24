@@ -11837,7 +11837,7 @@ failed).
 | `NOVA_EVENTS_SIGN_KEYID` | `default` | Key identifier recorded in the lifecycle-event `signature.keyid` (ADR-0137) |
 | `NOVA_INTEGRATION` | `0` | Set to `1` to enable integration-gated tests (metadata scale, JanusGraph) (v0.24.0) |
 | `NOVAFABRIC_HPC_STORAGE` | — | Set to `lustre` (with `LUSTRE_SPOOL_PATH`) for the Slurm Prolog/Epilog to put the per-job spool on Lustre; any other value is ignored by them. Neither the Go leaf node nor `deploy/hpc/leaf-node.conf.tmpl` keeps a JetStream store: events wait in the spool until the hub acknowledges them |
-| `NOVAFABRIC_EPILOG_FLUSH_TIMEOUT` | `50` | Wall-clock seconds the Slurm Epilog's stream-info request may take. The whole epilog (this, the spool drain, and up to 31 s for hung processes and the leaf stop) must stay below Slurm's `EpilogTimeout` (or `PrologEpilogTimeout`): 121 s with the defaults |
+| `NOVAFABRIC_EPILOG_FLUSH_TIMEOUT` | `50` | Wall-clock seconds the Slurm Epilog's stream-info request may take. The whole epilog (this, the spool drain, and up to 40 s for hung processes, syslog and the leaf stop) must stay below Slurm's `EpilogTimeout` (or `PrologEpilogTimeout`): 130 s with the defaults |
 | `NOVAFABRIC_EPILOG_DRAIN_TIMEOUT` | `40` | Wall-clock seconds the Epilog's spool drain may take, a whole number (anything else is logged and the default is used); checked between passes, with a hard kill 10 s later (experimental) |
 | `NOVAFABRIC_EPILOG_DRAIN_PASSES` | `100` | Most drain passes the Epilog makes (experimental) |
 | `NOVAFABRIC_EPILOG_DRAIN_MAX_BYTES` | `268435456` | Most bytes of events the Epilog's drain sends for one job on one node, unless the job is root's; `0` means no limit. The rest stays in the spool (experimental) |
@@ -12974,7 +12974,7 @@ cd collector
 go build -o bin/novafabric-collector ./cmd/novafabric-collector
 go build -o bin/novafabric-verifier  ./cmd/novafabric-verifier
 go build -o bin/novafabric-hpc-hub   ./cmd/novafabric-hpc-hub
-go build -o bin/novafabric-spool-forwarder ./cmd/novafabric-spool-forwarder
+CGO_ENABLED=0 go build -o bin/novafabric-spool-forwarder ./cmd/novafabric-spool-forwarder
 ```
 
 These binaries complement the Python SDK: agents keep emitting events through

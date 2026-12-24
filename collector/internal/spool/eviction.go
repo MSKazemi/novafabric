@@ -52,7 +52,9 @@ func evictOldest(dir string, cp *Checkpoint, m SpoolMetrics) error {
 	if err := os.Remove(candidates[0]); err != nil {
 		return fmt.Errorf("spool eviction: remove %s: %w", candidates[0], err)
 	}
-	m.IncDroppedSegments()
+	if m != nil {
+		m.IncDroppedSegments()
+	}
 	return nil
 }
 

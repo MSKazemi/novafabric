@@ -115,7 +115,7 @@ func TestASpoolFileThatIsALinkOrAFIFOIsNotOpened(t *testing.T) {
 				_, _, err := stagedHeader(path)
 				assert.Error(t, err)
 				assert.Error(t, setHeaderSeq(path, 3))
-				n, err := UncommittedEvents(dir)
+				n, err := UncommittedEvents(dir, 0)
 				assert.NoError(t, err)
 				assert.Equal(t, 1, n, "it may hold an event, so the spool is not drained")
 			})

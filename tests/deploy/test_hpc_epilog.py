@@ -21,6 +21,7 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 
+import _fake_logger
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
@@ -76,6 +77,7 @@ def node(tmp_path: Path) -> dict[str, Path]:
     nats = bin_dir / "nats"
     nats.write_text(FAKE_NATS)
     nats.chmod(0o755)
+    _fake_logger.install(bin_dir)
     spool = tmp_path / "spool"
     (spool / "4242").mkdir(parents=True)
     spool.chmod(0o755)
@@ -94,8 +96,15 @@ def _run(
         "SLURM_JOB_UID": str(os.getuid()),
         "NOVAFABRIC_SPOOL_BASE": str(node["spool"]),
         "NATS_ARGV_LOG": str(node["argv"]),
+        "NOVAFABRIC_ENV_FILE": "/none",
         **env,
     }
+    if shell[0] == "busybox":  # runs its own logger, whatever PATH says
+        settings = node["bin"] / "env"
+        settings.write_text(
+            f'SYSLOG="timeout -k 1 2 {node["bin"]}/logger -t novafabric -p daemon.warning --"\n'
+        )
+        full_env["NOVAFABRIC_ENV_FILE"] = str(settings)
     return subprocess.run([*shell, str(EPILOG)], env=full_env, capture_output=True,
                           text=True, timeout=60, check=False)
 
@@ -258,7 +267,8 @@ def test_a_base_that_others_can_write_to_is_not_used(
     fwd_log = _forwarder(node)
     result = _run(node, shell, FWD_ARGV_LOG=str(fwd_log))
     assert result.returncode == 0
-    assert "other users can write to it; the spool of job 4242 was not drained" in result.stderr
+    for told in (result.stderr, (node["bin"] / "syslog").read_text()):
+        assert "other users can write to it; the spool of job 4242 was not drained" in told
     assert leaf.poll() is None
     assert not fwd_log.exists()
     assert not (node["spool"] / "4242.epilog.log").exists()
@@ -316,6 +326,15 @@ def test_the_drain_runs_the_forwarder_on_the_job_spool_with_its_limits(
     assert (node["spool"] / "4242").is_dir()  # the epilog never deletes the spool
 
 
+def test_the_forwarder_gets_the_usual_stack_limit(node: dict[str, Path], shell: list[str]) -> None:
+    fwd = node["bin"] / "novafabric-spool-forwarder"
+    fwd.write_text('#!/bin/sh\necho "stack $(ulimit -s)"\n')
+    fwd.chmod(0o755)
+    larger = ["sh", "-c", 'ulimit -S -s 65536 && exec "$@"', "sh", *shell]
+    assert _run(node, larger).returncode == 0
+    assert "stack 8192\n" in _log(node)
+
+
 @pytest.mark.parametrize("name", ["1.7.ab.jsonl.staged", "1.7.jsonl.tmp", "checkpoint.json.tmp"])
 def test_an_uncommitted_event_is_named_though_the_forwarder_reports_success(
     node: dict[str, Path], shell: list[str], name: str
@@ -325,6 +344,29 @@ def test_an_uncommitted_event_is_named_though_the_forwarder_reports_success(
     assert _run(node, shell, FWD_ARGV_LOG=str(fwd_log)).returncode == 0
     assert ("can be unsent events" in _log(node)) == (".jsonl." in name)
     assert (node["spool"] / "4242" / name).read_text() == "event"
+
+
+def test_a_log_that_cannot_be_opened_does_not_stop_the_drain(
+    node: dict[str, Path], shell: list[str],
+) -> None:
+    # As on a disk without a free inode, where every job's log fails.
+    (node["spool"] / "4242.epilog.log").mkdir()
+    fwd_log = _forwarder(node)
+    result = _run(node, shell, FWD_ARGV_LOG=str(fwd_log), FAKE_FWD_RC="3")
+    assert result.returncode == 0
+    assert "--drain-until-empty" in fwd_log.read_text()
+    for told in (result.stderr, (node["bin"] / "syslog").read_text()):
+        assert f"{node['spool']}/4242.epilog.log cannot be written" in told
+        assert f"job 4242: spool {node['spool']}/4242 not empty after the drain limits" in told
+
+
+def test_the_outcome_of_a_drain_is_in_the_log_and_not_in_syslog(
+    node: dict[str, Path], shell: list[str],
+) -> None:
+    result = _run(node, shell, FWD_ARGV_LOG=str(_forwarder(node)))
+    assert "drained" in _log(node)
+    assert not any("4242.epilog.log" in line or "drained" in line and "old base" not in line
+                   for line in result.stderr.splitlines())
 
 
 def test_a_drain_stopped_at_its_limit_keeps_the_spool(node: dict[str, Path], shell: list[str]) -> None:

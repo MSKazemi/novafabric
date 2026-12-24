@@ -36,6 +36,8 @@ id alice >/dev/null 2>&1 || { useradd -u $ALICE -m alice; useradd -u $BOB -m bob
     groupadd -g 2100 project; usermod -aG project alice; }
 install -m 0755 "$FORWARDER" /opt/nf/novafabric-spool-forwarder
 echo untouched > /etc/victim; chmod 600 /etc/victim
+# The container has no syslog: what the scripts tell it is kept here.
+printf '#!/bin/sh\necho "$*" >> /tmp/syslog\n' > /opt/nf/logger; chmod 755 /opt/nf/logger
 
 # A new job: the directory is its user's, everything around it is root's.
 ok "prolog says nothing" "$(hook prolog 1 $ALICE)" ""
@@ -219,21 +221,44 @@ rm /opt/nf/timeout
 # touched; the prolog says so when it makes the new base, the epilog about its own job.
 NEW=/var/spool/novafabric-jobs OLD=/tmp/novafabric BASE=
 mkdir -m 0755 $OLD $OLD/21; echo e > $OLD/21/00000000000000000000.jsonl
-has "old base, epilog, no new base" "$(hook epilog 21 $ALICE)" "$OLD/21; it was not drained, and is kept"
+has "old base, epilog, no new base" "$(hook epilog 21 $ALICE)" "$OLD/21 (of user 0); it was not drained, and is kept"
 has "old base, first prolog" "$(hook prolog 22 $ALICE)" "earlier jobs stay in $OLD"
+has "old base, syslog" "$(tail -n 1 /tmp/syslog)" "-t novafabric -p daemon.warning -- [prolog] spools are now in $NEW"
 ok "default base" "$(meta $NEW) $(meta $NEW/22)" "0 711 $ALICE 700"
 ok "old base, later prolog" "$(hook prolog 23 $ALICE)" ""
-has "old base, epilog" "$(hook epilog 21 $ALICE)" "$OLD/21; it was not drained, and is kept"
+has "old base, epilog" "$(hook epilog 21 $ALICE)" "$OLD/21 (of user 0); it was not drained, and is kept"
 ok "old base, job with a new spool" "$(hook epilog 23 $ALICE)" ""
 ok "old base, job without any" "$(hook epilog 24 $ALICE)" ""
+mkdir $OLD/23
+has "a spool in both bases" "$(hook epilog 23 $ALICE)" "$OLD/23 (of user 0); it was not drained, and is kept"
+has "a spool in both bases" "$(log_of ../../var/spool/novafabric-jobs/23)" "spool $NEW/23 "
 ok "the old spool" "$(cat $OLD/21/*) $(meta $OLD/21)" "e 0 755"
 BASE=$OLD
 hook prolog 25 $ALICE
 ok "a base that is set is kept" "$(meta $OLD/25)" "$ALICE 700"
 rm -r $OLD $NEW; as $BOB mkdir -p $OLD/21; BASE=
-ok "a user's directory of that name, epilog" "$(hook epilog 21 $ALICE)" ""
+has "a user's directory of that name, epilog" "$(hook epilog 21 $ALICE)" "$OLD/21 (of user $BOB); it was not drained"
+ok "a user's directory of that name, another job" "$(hook epilog 22 $ALICE)" ""
 ok "a user's directory of that name, prolog" "$(hook prolog 22 $ALICE)" ""
 rm -r $OLD $NEW
+as $BOB touch $OLD
+ok "a user's file of that name" "$(hook epilog 21 $ALICE)" ""
+rm $OLD
+
+# The default base is on the disk of Slurm's own spool directory: said once.
+mkdir /var/spool/slurmd
+has "Slurm's disk" "$(hook prolog 22 $ALICE)" "$NEW is on the same disk as Slurm's SlurmdSpoolDir, /var/spool/slurmd"
+ok "Slurm's disk, later prolog" "$(hook prolog 23 $ALICE)" ""
+rm -r $NEW /var/spool/slurmd
+
+# No inode is left for the epilog's log: the forwarder runs all the same.
+BASE=/mnt/full
+mkdir -m 0700 $BASE/31; chown $ALICE $BASE/31
+i=0; while touch $BASE/f$i 2>/dev/null; do i=$((i+1)); done
+out=$(hook epilog 31 $ALICE NOVAFABRIC_SPOOL_FORWARDER=old)
+has "no inode" "$out" "$BASE/31.epilog.log cannot be written"
+has "no inode, the forwarder ran" "$out" "job 31: spool drain failed: exit 2; spool $BASE/31 kept"
+ok "no inode, log" "$(meta $BASE/31.epilog.log)" none
 
 BASE=/tmp/nf-base
 hook prolog 8 $ALICE

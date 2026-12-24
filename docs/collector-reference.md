@@ -90,7 +90,7 @@ You need Go 1.27.0 or newer (see `collector/go.mod`).
 
 ```bash
 cd collector
-go build -o bin/novafabric-spool-forwarder ./cmd/novafabric-spool-forwarder
+CGO_ENABLED=0 go build -o bin/novafabric-spool-forwarder ./cmd/novafabric-spool-forwarder
 go build -o bin/novafabric-collector       ./cmd/novafabric-collector
 go build -o bin/novafabric-verifier        ./cmd/novafabric-verifier
 
@@ -136,7 +136,7 @@ Flags use Go's `flag` package, so `-spool` and `--spool` are the same flag.
 | `--max-passes N` | `100` | — | Job-end mode only: most drain passes. Must be positive |
 | `--drain-timeout D` | `60s` | — | Job-end mode only: wall-clock limit for the whole drain (Go duration: `45s`). Checked between passes, so a pass already running finishes first; if something kills it instead, what it committed is kept. Must be positive |
 | `--max-drain-bytes N` | `0` (no limit) | — | Job-end mode only (experimental): stop before the event that would take what this drain sent over `N` bytes of events. At least one event is sent, so repeated drains always empty the spool. Must not be negative. The Slurm epilog sets it to 256 MiB for a job that is not root's |
-| `--run-as UID:GID[,GID...]` | off | — | Linux only, and only when root starts the forwarder (experimental): become this user, with these groups (the primary one first; `id -G` prints them), for good, before the spool is touched. For a spool that belongs to another user. The user's other processes cannot read the NATS password from the forwarder. The user must be able to read the `--nats-ca` file. User `0` is refused |
+| `--run-as UID:GID[,GID...]` | off | — | Linux only, and only when root starts the forwarder (experimental): become this user, with these groups (the primary one first; `id -G` prints them), for good, before the spool is touched. For a spool that belongs to another user. The user's other processes cannot read the NATS password from the forwarder. The user must be able to read the `--nats-ca` file. User `0` is refused. This process writes no core file and takes at most 4 processors and 192 MiB of memory on top of what it starts with (it ends with exit `2` there; Linux 4.7 or newer; in a build with cgo the stacks of new threads count, so keep `ulimit -s` at 8 MB or build with `CGO_ENABLED=0`), and a spool of more than 500,000 files is an error (exit `1`, spool kept) |
 
 The job-end mode is what the Slurm epilog runs before it stops the leaf, as the job's user (see
 [`deploy/hpc/README.md`](../deploy/hpc/README.md)); the epilog bounds it again with `timeout` and
@@ -237,7 +237,7 @@ never calls that code, so the variable has no effect on it. The same is true of
 |---|---|
 | `0` | Stopped cleanly on SIGINT/SIGTERM; also `-h` / `--help` |
 | `1` | The spool could not be opened, NATS was unreachable, the stream could not be created or was refused (`--create-stream`), a spool read failed, an event was not acknowledged, or the forwarder could not become the user of `--run-as` (the spool is then unchanged) |
-| `2` | Usage error: no spool directory (neither `--spool` nor `NOVAFABRIC_SPOOL_DIR`), a zero or negative `--interval` or `--max-events`, a server URL that is not `tls://`, a credential in `--nats`, a malformed `--run-as`, or an unknown flag |
+| `2` | Usage error: no spool directory (neither `--spool` nor `NOVAFABRIC_SPOOL_DIR`), a zero or negative `--interval` or `--max-events`, a server URL that is not `tls://`, a credential in `--nats`, a malformed `--run-as`, or an unknown flag. Also what the Go runtime exits with when a forwarder with `--run-as` reaches its memory limit |
 | `3` | Job-end mode only (`--drain-until-empty`): events are left unsent, because a pass, time or byte limit stopped the drain, or the spool holds `*.unreadable` segments or a complete event its writer never committed (`*.jsonl.staged`). They stay in the spool |
 | `4` | Another forwarder is draining the spool directory. Nothing was sent, and the spool is unchanged |
 

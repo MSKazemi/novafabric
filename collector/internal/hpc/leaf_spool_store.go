@@ -41,7 +41,8 @@ type SpoolStore struct {
 
 // NewSpoolStore creates a SpoolStore backed by the spool at dir.
 // maxBytes is the backpressure threshold in bytes.
-// metrics may be nil (a no-op implementation is used).
+// metrics may be nil: nothing is counted, which also saves two listings of the directory for
+// every commit.
 //
 // If the environment variable NOVA_DLQ_DIR is set to a non-empty path, a
 // dead-letter queue is created at that path and attached to the spool so that
@@ -49,11 +50,8 @@ type SpoolStore struct {
 // (G-A3).  A DLQ initialisation failure is logged as a warning but does NOT
 // prevent the SpoolStore from opening — the store operates without a DLQ in
 // that case (fail-open).
-func NewSpoolStore(dir string, maxBytes int64, metrics spool.SpoolMetrics) (*SpoolStore, error) {
-	if metrics == nil {
-		metrics = &noopSpoolMetrics{}
-	}
-	sp, err := spool.NewSpool(dir, maxBytes, metrics)
+func NewSpoolStore(dir string, maxBytes int64, metrics spool.SpoolMetrics, opts ...spool.Option) (*SpoolStore, error) {
+	sp, err := spool.NewSpool(dir, maxBytes, metrics, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("hpc spool store: %w", err)
 	}
@@ -155,13 +153,3 @@ func (ss *SpoolStore) Close() error {
 func (ss *SpoolStore) DLQDir() string {
 	return ss.dlqDir
 }
-
-// noopSpoolMetrics is a do-nothing SpoolMetrics implementation used when no
-// metrics backend is configured.
-type noopSpoolMetrics struct{}
-
-func (n *noopSpoolMetrics) IncDroppedSegments()             {}
-func (n *noopSpoolMetrics) SetSegmentCount(int)             {}
-func (n *noopSpoolMetrics) SetTotalBytes(int64)             {}
-func (n *noopSpoolMetrics) SetOldestEventAge(time.Duration) {}
-func (n *noopSpoolMetrics) IncDLQEvents()                   {}

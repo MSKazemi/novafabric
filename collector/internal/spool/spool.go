@@ -155,8 +155,8 @@ type Spool struct {
 	// would otherwise be silently dropped under backpressure are routed here.
 	dlq *DLQ
 
-	// readSegments is the sorted list of committed segments eligible for
-	// reading.  It is extended by Write and trimmed by Commit.
+	// readSegments is the sorted list of committed segments (file names in dir)
+	// eligible for reading.  It is extended by Write and trimmed by Commit.
 	readSegments []string
 
 	// readIdx is the index of the segment currently being drained.
@@ -171,6 +171,19 @@ type Spool struct {
 
 	// stoppedForSize: see StoppedForSize.
 	stoppedForSize bool
+
+	// maxFiles: see WithMaxFiles.
+	maxFiles int
+}
+
+// Option changes how NewSpool opens a spool.
+type Option func(*Spool)
+
+// WithMaxFiles makes the reader refuse a directory of more than n entries (ErrTooManyFiles)
+// instead of listing it to the end. It is for a directory that belongs to somebody else. The
+// default, 0, is no limit.
+func WithMaxFiles(n int) Option {
+	return func(s *Spool) { s.maxFiles = n }
 }
 
 // position is a place in the spool just after an event.
@@ -182,8 +195,12 @@ type position struct {
 }
 
 // NewSpool opens or creates a spool rooted at dir.  maxBytes is the soft
-// upper bound on total spool size.
-func NewSpool(dir string, maxBytes int64, metrics SpoolMetrics) (*Spool, error) {
+// upper bound on total spool size. metrics may be nil: nothing is then counted.
+func NewSpool(dir string, maxBytes int64, metrics SpoolMetrics, opts ...Option) (*Spool, error) {
+	s := &Spool{dir: dir, maxBytes: maxBytes, metrics: metrics}
+	for _, opt := range opts {
+		opt(s)
+	}
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, fmt.Errorf("spool: create dir %s: %w", dir, err)
 	}
@@ -194,7 +211,7 @@ func NewSpool(dir string, maxBytes int64, metrics SpoolMetrics) (*Spool, error) 
 	}
 
 	// Recover committed segments; discard incomplete .tmp files.
-	segments, err := recoverSegments(dir)
+	segments, err := recoverSegments(dir, s.maxFiles)
 	if err != nil {
 		return nil, err
 	}
@@ -219,7 +236,7 @@ func NewSpool(dir string, maxBytes int64, metrics SpoolMetrics) (*Spool, error) 
 	var readOffset int64
 	if cp.HasAcked() {
 		for i, seg := range segments {
-			if offset, ok := partlyAcked(seg, cp); ok {
+			if offset, ok := partlyAcked(filepath.Join(dir, seg), cp); ok {
 				readIdx, readOffset = i, offset
 				break
 			}
@@ -234,16 +251,8 @@ func NewSpool(dir string, maxBytes int64, metrics SpoolMetrics) (*Spool, error) 
 		}
 	}
 
-	s := &Spool{
-		dir:          dir,
-		maxBytes:     maxBytes,
-		seqNum:       seqNum,
-		checkpoint:   cp,
-		metrics:      metrics,
-		readSegments: segments,
-		readIdx:      readIdx,
-		readOffset:   readOffset,
-	}
+	s.seqNum, s.checkpoint = seqNum, cp
+	s.readSegments, s.readIdx, s.readOffset = segments, readIdx, readOffset
 	// A process killed between saving the checkpoint and removing what it covers left those
 	// segments. Commit removes them only after the next event, which a full disk cannot take.
 	if cp.HasAcked() {
@@ -333,7 +342,7 @@ func (s *Spool) Write(eventJSON []byte) error {
 
 	committedPath := filepath.Join(s.dir, fmt.Sprintf("%020d.jsonl", s.seqNum))
 	s.seqNum++
-	s.readSegments = append(s.readSegments, committedPath)
+	s.readSegments = append(s.readSegments, filepath.Base(committedPath))
 	s.updateMetrics()
 	return nil
 }
@@ -366,7 +375,7 @@ func (s *Spool) ReadBatch(maxEvents int) ([][]byte, error) {
 			s.stoppedForSize = true
 			break
 		}
-		segPath := s.readSegments[s.readIdx]
+		segPath := filepath.Join(s.dir, s.readSegments[s.readIdx])
 
 		events, newOffset, end, err := readSegmentEvents(segPath, s.readOffset, maxEvents-len(results), budget)
 		if err != nil {
@@ -438,17 +447,17 @@ func (w *warnLimit) summarize(msg string) {
 const unreadableSuffix = ".unreadable"
 
 // SetAsideSegments counts the segments in dir that a reader set aside. Their
-// events were never forwarded, so a spool that holds one is not drained.
-func SetAsideSegments(dir string) (int, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return 0, fmt.Errorf("spool: list %s: %w", dir, err)
-	}
+// events were never forwarded, so a spool that holds one is not drained. More than maxFiles
+// entries (0: no limit) are an error.
+func SetAsideSegments(dir string, maxFiles int) (int, error) {
 	n := 0
-	for _, e := range entries {
+	err := eachEntry(dir, maxFiles, func(e fs.DirEntry) {
 		if strings.HasSuffix(e.Name(), unreadableSuffix) {
 			n++
 		}
+	})
+	if err != nil {
+		return 0, fmt.Errorf("spool: list %s: %w", dir, err)
 	}
 	return n, nil
 }
@@ -513,27 +522,24 @@ func (s *Spool) rescanLocked() {
 	if s.checkpoint.HasAcked() && (!known || s.checkpoint.LastAckSeq() > floor) {
 		floor, known = s.checkpoint.LastAckSeq(), true
 	}
-	entries, err := os.ReadDir(s.dir)
+	var fresh []string
+	err := eachEntry(s.dir, s.maxFiles, func(e fs.DirEntry) {
+		name := e.Name()
+		if !strings.HasSuffix(name, ".jsonl") {
+			return
+		}
+		if seq := seqFromPath(name); !known || seq > floor {
+			fresh = append(fresh, name)
+		}
+	})
 	if err != nil {
 		slog.Warn("spool: rescan failed", "dir", s.dir, "error", err)
 		return
 	}
-	var fresh []string
-	for _, e := range entries {
-		name := e.Name()
-		if !strings.HasSuffix(name, ".jsonl") {
-			continue
-		}
-		seq := seqFromPath(name)
-		if known && seq <= floor {
-			continue
-		}
-		fresh = append(fresh, filepath.Join(s.dir, name))
-		if seq >= s.seqNum {
-			s.seqNum = seq + 1
-		}
-	}
 	sort.Strings(fresh)
+	for _, name := range fresh {
+		s.seqNum = max(s.seqNum, seqFromPath(name)+1)
+	}
 	s.readSegments = append(s.readSegments, fresh...)
 }
 
@@ -592,12 +598,16 @@ func (s *Spool) reclaimAcknowledgedLocked(pos position) {
 	}
 	warnings := warnLimit{}
 	defer warnings.summarize("spool: more acknowledged segments could not be removed")
-	for _, path := range s.readSegments[:n] {
+	for _, name := range s.readSegments[:n] {
+		path := filepath.Join(s.dir, name)
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			warnings.warn("spool: could not remove acknowledged segment", "path", path, "error", err)
 		}
 	}
-	s.readSegments = append([]string(nil), s.readSegments[n:]...)
+	// Not a copy: that would take the memory of the whole list again for every commit. An
+	// append that needs more room copies only what is left.
+	clear(s.readSegments[:n])
+	s.readSegments = s.readSegments[n:]
 	s.readIdx -= n
 }
 
@@ -618,7 +628,7 @@ func (s *Spool) Stats() SpoolStats {
 	var oldest time.Duration
 	for _, seg := range s.readSegments[s.readIdx:] {
 		if seqFromPath(seg) > s.checkpoint.LastAckSeq() {
-			if info, err := os.Lstat(seg); err == nil {
+			if info, err := os.Lstat(filepath.Join(s.dir, seg)); err == nil {
 				oldest = time.Since(info.ModTime())
 			}
 			break

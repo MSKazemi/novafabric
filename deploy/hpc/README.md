@@ -270,8 +270,9 @@ Give `forwarder.env` to the user the forwarder runs as, and to nobody else (`cho
 user of the node, so the forwarder refuses one in `--nats`.
 
 Build `novafabric-spool-forwarder` from `collector/` (see the
-[collector reference](../../docs/collector-reference.md#novafabric-spool-forwarder)) and run it
-on each node that has a spool, beside the leaf node:
+[collector reference](../../docs/collector-reference.md#novafabric-spool-forwarder)), best with
+`CGO_ENABLED=0`: that binary needs no C library of the node. Run it on each node that has a spool,
+beside the leaf node:
 
 ```bash
 set -a; . /etc/nats/forwarder.env; set +a
@@ -342,15 +343,21 @@ nova capture --emit-spool -- python my_agent.py
 - A job requeued on the same node finds its spool again and goes on writing to it. Each task of a
   job array has a job id, and so a spool, of its own. If the user has been removed from the node by
   the time the job ends, the drain runs with their number and no groups.
-- Keep the base (§3) outside `/tmp`, on a file system that jobs may fill (the default is on that of
-  `/var/spool`). Others need
-  `x` on it and on every directory above it (mode `0711` is enough), or the job cannot reach its
+- Keep the base (§3) outside `/tmp`, on a file system that jobs may fill
+  ([Keep spools off Slurm's disk](#keep-spools-off-slurms-disk)). Others need `x` on it and on every directory above it (mode `0711` is enough), or the job cannot reach its
   spool; the prolog warns when that is missing.
 - A user can mount a file system of their own on the spool (FUSE), which can claim any owner and
   need not answer. The scripts look at the directory for at most 6 s, and leave it alone when it is
   on another device than the base. A process that hangs in such a mount cannot be killed; the epilog
   goes on without it, and logs a forwarder that is still there. It ends with the mount.
-- When the prolog cannot make a safe spool it says why on stderr, and the job starts without one.
+- The forwarder of another user takes at most 192 MiB of memory on top of what it starts with (Linux
+  4.7 or newer), because it is outside the job's memory limit. In a build with cgo (what `go build`
+  makes when a C compiler is there) the stacks of new threads count too: with a stack limit far above
+  8 MB (`ulimit -s`) it can end with exit `2`. The epilog sets 8 MB; by hand, do the same or build
+  with `CGO_ENABLED=0`. It does not drain a spool of more than 500,000 files: it exits `1`
+  and keeps them. Move them, oldest first, into new directories of at most that number, owned by the
+  same user, and drain these one after the other.
+- When the prolog cannot make a safe spool it says why (see [Messages](#messages)), and the job starts without one.
   Only root can create a directory in the base, so the job then has nowhere there to write events.
 
 To drain what is left in a spool, as root with the settings of `epilog.env`:
@@ -466,7 +473,7 @@ it. A backup taken on nats-server 2.15.3 does not restore on 2.14 or older.
 | `NOVAFABRIC_SPOOL_BASE` | `/var/spool/novafabric-jobs` | Base directory for per-job spools. Keep it on a local disk: on shared storage the nodes of a job share one spool (§2d). An absolute path without symbolic links, in which only root can create or rename anything (nor in the directories above it, unless they are sticky like `/tmp`); otherwise it is not used, and jobs run without a spool. The prolog creates it with mode `0711`. The default was `/tmp/novafabric` up to v0.123.0. **Do not set it to a directory in `/tmp`**: any user can take the name first, which leaves the node without spools or, with a file system that never answers mounted there, hangs the prolog; and a job with a private `/tmp` (`job_container/tmpfs`) does not see the spool there. |
 | `NOVAFABRIC_HPC_STORAGE` | _(unset)_ | Set to `lustre` to use a Lustre-based spool path instead of local disk. |
 | `LUSTRE_SPOOL_PATH` | _(unset)_ | Lustre mount point for spool; required when `NOVAFABRIC_HPC_STORAGE=lustre`. The rules for `NOVAFABRIC_SPOOL_BASE` hold for the path below it. Where root is squashed, the prolog cannot give the spool to the job's user, and the job runs without one. |
-| `NOVAFABRIC_EPILOG_FLUSH_TIMEOUT` | `50` | Wall-clock seconds the epilog's stream-info request may take, connect included (capped with `timeout` when the node has it). The whole epilog takes up to this, the drain timeout (40 s) and 31 s: 121 s with the defaults. Keep that below Slurm's `EpilogTimeout` (or `PrologEpilogTimeout`). The name is historical: nothing is flushed. |
+| `NOVAFABRIC_EPILOG_FLUSH_TIMEOUT` | `50` | Wall-clock seconds the epilog's stream-info request may take, connect included (capped with `timeout` when the node has it). The whole epilog takes up to this, the drain timeout (40 s) and 40 s: 130 s with the defaults. Keep that below Slurm's `EpilogTimeout` (or `PrologEpilogTimeout`). The name is historical: nothing is flushed. |
 | `NOVAFABRIC_EPILOG_DRAIN_MAX_BYTES` | `268435456` | Most bytes of events the epilog's drain sends for one job on one node (256 MiB), if the job is not root's; `0` means no limit. What is over it stays in the spool, and a drain by hand (§2d) sends it. |
 | `NOVAFABRIC_HUB_ADDRESS` | `localhost:7422` | The hub's leaf node listener (`host:port`); see §2c. |
 | `NOVAFABRIC_CLUSTER_ID` | `local` | Cluster identifier string, embedded in NATS subjects and event envelopes. |
@@ -478,7 +485,7 @@ it. A backup taken on nats-server 2.15.3 does not restore on 2.14 or older.
 Slurm passes the prolog and epilog none of your variables, so put them in
 `/etc/novafabric/env` (root-owned, shell syntax, no secrets). The Ansible playbook writes
 that file; a value in it overrides one already set in the environment. A file with a syntax
-error is reported on stderr and ignored. **Experimental:** the playbook has not been run
+error is reported ([Messages](#messages)) and ignored. **Experimental:** the playbook has not been run
 against a real cluster.
 
 **Moving an existing install out of `/tmp`.** Up to v0.123.0 the base was `/tmp/novafabric`, both as
@@ -488,8 +495,33 @@ run the playbook again. The epilog looks only in the base that is set when the j
 first (`scontrol update nodename=<node> state=drain reason=novafabric`), run the playbook when no
 job is left, and resume the node. Change `NOVAFABRIC_SPOOL_DIR` in job scripts that name the old
 path. Nothing moves or removes the old spools. The prolog says so once, when it creates the new base, and
-the epilog names the spool of a job that started before the change (both on stderr, so in slurmd's
-log). Drain each one by hand (§2d) before you remove `/tmp/novafabric`, which a reboot may clear.
+the epilog names what is at `/tmp/novafabric/<job id>` for the job that ends, whoever made it
+([Messages](#messages)). Drain each one by hand (§2d) before you remove `/tmp/novafabric`, which a reboot may clear.
+
+### Messages
+
+The outcome of a drain is in `<base>/<job id>.epilog.log`. What the scripts cannot write there, such
+as a job that runs without a spool, a base that is not used, or a log that cannot be opened, goes to
+syslog with the tag `novafabric`:
+
+```bash
+journalctl -t novafabric     # or: grep novafabric /var/log/syslog
+```
+
+This needs `logger` and `timeout` on the node; a syslog that does not answer within 2 s is left out.
+The same text goes to stderr, but Slurm logs what a prolog or an epilog prints only at
+`SlurmdDebug=debug2` when it exits `0`, as these always do (checked in the sources of Slurm 22.05,
+24.05 and 25.05).
+
+### Keep spools off Slurm's disk
+
+The default base, `/var/spool/novafabric-jobs`, is usually on the same file system as Slurm's
+`SlurmdSpoolDir` (default `/var/spool/slurmd`). Slurm drains a node when that is full ("SlurmdSpoolDir
+is full"), a job can write as much as it likes into its spool, and NovaFabric never deletes one. So
+either put `NOVAFABRIC_SPOOL_BASE` on a file system of its own, or set a user quota on that file
+system: the files belong to the job's user. Remove spools that were drained. The prolog says once
+when both are on one device; the file `.shares-disk-with-slurmd` in the base marks that it did. It
+does not see a shared pool behind two devices (Btrfs subvolumes, LVM thin volumes).
 
 ---
 

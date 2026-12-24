@@ -70,11 +70,11 @@ func TestRecoveryPromotesACompletedTempSegment(t *testing.T) {
 	dir := t.TempDir()
 	tmp := completeTmp(t, dir, 7, `{"survivor":1}`)
 
-	segments, err := recoverSegments(dir)
+	segments, err := recoverSegments(dir, 0)
 	require.NoError(t, err)
 
 	require.Len(t, segments, 1, "a segment that finished writing must not be deleted")
-	assert.Equal(t, filepath.Join(dir, "00000000000000000007.jsonl"), segments[0])
+	assert.Equal(t, "00000000000000000007.jsonl", segments[0])
 	_, statErr := os.Stat(tmp)
 	assert.True(t, os.IsNotExist(statErr))
 
@@ -94,7 +94,7 @@ func TestRecoveryStillDiscardsAnIncompleteTempSegment(t *testing.T) {
 	old := time.Now().Add(-2 * tmpGrace)
 	require.NoError(t, os.Chtimes(sw.tmpPath, old, old))
 
-	segments, err := recoverSegments(dir)
+	segments, err := recoverSegments(dir, 0)
 	require.NoError(t, err)
 
 	assert.Empty(t, segments)
@@ -109,14 +109,14 @@ func TestRecoveryDoesNotPromoteOverAnExistingSegment(t *testing.T) {
 	require.NoError(t, s.Write([]byte(`{"real":1}`)))
 	tmp := completeTmp(t, dir, 0, `{"stale":1}`) // same sequence as the committed one
 
-	segments, err := recoverSegments(dir)
+	segments, err := recoverSegments(dir, 0)
 	require.NoError(t, err)
 
 	require.Len(t, segments, 2)
-	raw, err := os.ReadFile(segments[0])
+	raw, err := os.ReadFile(filepath.Join(dir, segments[0]))
 	require.NoError(t, err)
 	assert.Contains(t, string(raw), `"real":1`, "the committed segment must not be replaced")
-	raw, err = os.ReadFile(segments[1])
+	raw, err = os.ReadFile(filepath.Join(dir, segments[1]))
 	require.NoError(t, err)
 	assert.Contains(t, string(raw), `"stale":1`, "the leftover event gets the next number")
 	_, statErr := os.Stat(tmp)

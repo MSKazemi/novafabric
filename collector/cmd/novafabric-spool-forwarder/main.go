@@ -315,7 +315,7 @@ func run(args []string, stderr io.Writer) int {
 	}
 	defer unlock()
 
-	store, err := hpc.NewSpoolStore(opts.spoolDir, spoolSizeBound, nil)
+	store, err := hpc.NewSpoolStore(opts.spoolDir, spoolSizeBound, nil, spool.WithMaxFiles(opts.maxFiles()))
 	if err != nil {
 		slog.Error("open spool", "error", err)
 		return exitFailure
@@ -375,7 +375,7 @@ func runJobEndDrain(ctx context.Context, opts *options, store *hpc.SpoolStore, p
 		slog.Error("job-end drain failed; the spool is kept", "error", err, "forwarded", forwarded)
 		return exitCodeForRunError(err)
 	}
-	setAside, err := spool.SetAsideSegments(opts.spoolDir)
+	setAside, err := spool.SetAsideSegments(opts.spoolDir, opts.maxFiles())
 	if err != nil {
 		slog.Error("job-end drain: cannot list the spool; it is kept", "error", err, "forwarded", forwarded)
 		return exitFailure
@@ -385,7 +385,7 @@ func runJobEndDrain(ctx context.Context, opts *options, store *hpc.SpoolStore, p
 			"forwarded", forwarded, "unreadable_segments", setAside)
 		return exitIncomplete
 	}
-	uncommitted, err := spool.UncommittedEvents(opts.spoolDir)
+	uncommitted, err := spool.UncommittedEvents(opts.spoolDir, opts.maxFiles())
 	if err != nil {
 		slog.Error("job-end drain: cannot list the spool; it is kept", "error", err, "forwarded", forwarded)
 		return exitFailure

@@ -11,6 +11,7 @@ import re
 import subprocess
 from pathlib import Path
 
+import _fake_logger
 import pytest
 import yaml
 
@@ -18,8 +19,9 @@ HPC = Path(__file__).resolve().parents[2] / "deploy" / "hpc"
 
 
 def _run(script: str, tmp_path: Path, env_file: Path) -> subprocess.CompletedProcess[str]:
+    _fake_logger.install(tmp_path / "bin")
     env = {
-        "PATH": "/usr/bin:/bin",
+        "PATH": f"{tmp_path}/bin:/usr/bin:/bin",
         "HOME": os.fspath(tmp_path),
         "SLURM_JOB_ID": "4242",
         "SLURM_JOB_UID": str(os.getuid()),
@@ -68,6 +70,7 @@ def test_a_broken_env_file_does_not_fail_the_job(tmp_path: Path, script: str) ->
     result = _run(script, tmp_path, env_file)
     assert result.returncode == 0, result.stderr
     assert "not reading it" in result.stderr
+    assert "not reading it" in (tmp_path / "bin" / "syslog").read_text(encoding="utf-8")
 
 
 def test_playbook_writes_the_env_file_without_a_missing_template() -> None:

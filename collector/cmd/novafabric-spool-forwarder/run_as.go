@@ -7,6 +7,19 @@ import (
 	"strings"
 )
 
+// maxFilesRunAs is how many entries a spool directory of another user may hold. That user can
+// put any number there, or mount a filesystem whose listing never ends. The drain of such a
+// spool fails, and the spool is kept. At this limit a drain took 160 of the 256 MiB of maxDataRunAs.
+const maxFilesRunAs = 500_000
+
+// maxFiles is the limit for the spool of these options; 0 is none.
+func (o *options) maxFiles() int {
+	if o.runAs == "" {
+		return 0
+	}
+	return maxFilesRunAs
+}
+
 // identity is the user --run-as names: numbers, because the user may have been removed, and
 // because this binary, built without cgo, does not see the users of a directory service.
 type identity struct {
