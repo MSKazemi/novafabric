@@ -8804,7 +8804,14 @@ If the operator types anything other than `y` at the prompt → exits 0 with "Pr
 
 **`proposal_digest` computation:** `SHA-256(JCS(proposal_envelope_bytes))` — RFC 8785 JSON Canonicalization Scheme, not `json.dumps`. This makes the approval cryptographically bound to the exact bytes the proposer signed.
 
-Exit codes: `0` (approval recorded or cancelled), `1` (proposal not found or damaged, or signing error).
+**A second approval of the same proposal (experimental).** The latest approval is the one that
+counts. The one it replaces is kept unchanged as
+`<data-dir>/promote/<capsule-id>/approval-replaced/<proposal-uuid>.<approval-uuid>.json`, and
+`nova seal verify` names it. When it cannot be kept, for example because the disk is full, nothing
+is approved. Up to v0.124.0 a second approval overwrote the first; those are not recoverable.
+
+Exit codes: `0` (approval recorded or cancelled), `1` (proposal not found or damaged, signing error,
+or the approval could not be stored).
 
 ---
 
@@ -8824,6 +8831,13 @@ nova seal verify capsule-abc123 --ca-bundle /etc/novaseal/promote-ca.pem
 nova seal verify capsule-abc123 --insecure-self-signed   # development only
 # SoD verification passed   (exit 0; signer identity NOT checked)
 ```
+
+**Replaced approvals (experimental).** After the result, pass or fail, the command prints one
+`replaced approval` line for each approval that a later one replaced, for every proposal of the
+capsule: its id, the decision, who signed it and when, and the proposal. They are history and never
+change the result or the exit code. The signature and the proposal digest of each are checked;
+whether the approver is in the policy is not. A file that proves no decision is named as
+`not established`. The HTTP routes below do not list them.
 
 **Promote trust root (ADR-0315, experimental).** Every proposal, approval, signed policy and
 bypass carries the certificate that signed it, so the name the policy matches on is only as
@@ -9012,8 +9026,8 @@ Exit codes: `0` bypass stored; `1` invalid input, a window over the policy limit
 
 ### nova seal migrate-bundles
 
-Copy proposals, approvals and bypasses that earlier releases left in older locations into the
-directory `nova seal` writes.
+Copy proposals, approvals (replaced ones too) and bypasses that earlier releases left in older
+locations into the directory `nova seal` writes.
 
 ```bash
 nova seal migrate-bundles            # list what would be copied
