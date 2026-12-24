@@ -9041,7 +9041,7 @@ nova eval evidence-gate <baseline_id> <candidate_id> \
 | Verdict | When |
 |---|---|
 | `FAIL` | A capsule was altered (for example `evidence_modified`, `signature_invalid`, `seal_removed`), or the ADR-0080 gate finds a significant regression |
-| `UNKNOWN` | Anything is missing or cannot be checked: an experiment or capsule, a seal, a finished capture, a scored item, the same items on both sides, a comparable score config, the metric on every item on both sides, or enough items to decide |
+| `UNKNOWN` | Anything is missing or cannot be checked: an experiment or capsule, a seal, a finished capture, a scored item, the same items on both sides, a comparable score config, the calibration of a judge that made a score, the metric on every item on both sides, or enough items to decide |
 | `PASS_CANDIDATE` | None of the above, the gate answers `accept_h0`, and the observed pass rate is at least `--p0` |
 
 `PASS_CANDIDATE` is not an approval: a person decides whether to promote.
@@ -9054,9 +9054,15 @@ Options: `--metric` and `--direction higher-better|lower-better` (both required)
 `nova experiment run` writes for a sealed capsule, is in the [score store](#score-store-experimental),
 which no seal covers. It gives `UNKNOWN` unless you pass `--accept-unsigned-scores`.
 
+**Scores from a judge** (experimental). A score whose source is `judge` gives `UNKNOWN`
+(`judge_calibration_unknown`) unless the [evaluator card](#nova-eval-card--nova-eval-score-experimental) it
+names is in the local registry; a judge card cannot be registered without a calibration. The gate
+does not say whether the calibration is good enough, and it does not check the card's signature
+(`nova eval card verify` does).
+
 **Not covered:** only boolean, higher-is-better metrics are judged (anything else is `UNKNOWN`);
 experiment records are not signed; a seal is checked as `nova verify` checks it, so without a
-pinned CA it does not say who signed; judge calibration and the score's subject are not checked;
+pinned CA it does not say who signed; the score's subject is not checked;
 no MLflow call is made.
 
 ### nova eval cost \<document\>
