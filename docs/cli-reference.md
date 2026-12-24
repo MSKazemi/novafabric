@@ -373,7 +373,8 @@ To know this the command reads every sealed file, so it takes longer on a large 
 
 `lineage emit-openlineage` and `energy attest` put out statements about the run, so they refuse a seal that
 does not verify, was removed or could not be checked, as the exports do: exit `2`, nothing written or sent.
-`lineage emit-openlineage` exits `1` when the signed manifest cannot be read.
+`lineage emit-openlineage` exits `1` when the signed manifest cannot be read. A file added after sealing is
+not read, and a `note:` on stderr names it (works today).
 
 `lineage emit-openlineage` also refuses a manifest with no `run_id`, and checks every capsule of a
 `runs/` directory before it emits any. `lineage import` indexes the other capsules of a `runs/`
@@ -4086,7 +4087,8 @@ nova lineage emit-openlineage <path> [--output TARGET] [--with-facets] [--otel-c
 Emit capsule runs as OpenLineage 2.0.2 events. If any capsule has a
 [damaged `capsule.yaml`](#empty-or-damaged-capsules-works-today), nothing is emitted and the
 command exits `1`. If the seal of any capsule does not verify or was removed, nothing is emitted
-either: the command names each such capsule and exits `2` (works today).
+either: the command names each such capsule and exits `2` (works today). A file added after sealing,
+such as a later `lineage.jsonl` or `eval_result.json`, is not in the events; a `note:` on stderr names it.
 
 - `<path>` — a single capsule directory or a parent `runs/` directory (all capsules inside are emitted)
 - `--output, -o TARGET` — destination: `-` for stdout, an `http://...` URL, or a file path. A redirect from the URL is not followed: it is reported as a failed delivery, so give the final URL
@@ -4884,7 +4886,7 @@ is written.
 
 **Every export that carries capsule files or signs a statement applies the same seal rule** (works
 today): `export-evidence`, `export-blob`, `export-rocrate`, `export-c2pa`, the finance
-packs, `export` (HTML), `lineage export-prov`, `eval export-inspect`, `session export`,
+packs, `export` (HTML), `lineage export-prov`, `lineage emit-openlineage`, `energy attest`, `eval export-inspect`, `session export`,
 `audit bundle`, the signed `evidence` statements and their HTTP routes (`409`). The regulatory
 reports (`export-annex-iv`, `export-nis2`, `export-hipaa-proof`, `euaiact export`) are written and
 carry a `seal_status` instead: see
@@ -16489,7 +16491,8 @@ written.
 
 A sealed capsule takes no new file, and a sealed receipts file is never written again: without
 `--output` the command exits 2 and writes nothing (works today). `--output` writes the receipts,
-with the job-level ones already in the capsule, to a file outside it. `nova energy verify` and
+with the job-level ones already in the capsule, to a file outside it. A file added after sealing is not
+read, receipts and samples included, and a `note:` on stderr names it. `nova energy verify` and
 `nova energy report` read only the file inside the capsule, so they do not check that copy.
 
 When `energy-samples.jsonl` gives a node total, each action gets an `apportioned` share of it by

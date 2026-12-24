@@ -97,7 +97,8 @@ the capsule's files stay readable in its directory.
 
 - `nova export-evidence` and capsule sets, `export-blob`, `export-rocrate`,
   `export-rocrate-science`, `export-adverse-action`, `export-cat`, `export --html`,
-  `lineage export-prov`, `eval export-inspect`, `session export`, `audit bundle`,
+  `lineage export-prov`, `lineage emit-openlineage`, `energy attest`, `eval export-inspect`,
+  `session export`, `audit bundle`,
   `evidence bind --key`, `evidence bind-custody`, `evidence completeness --key`,
   `evidence attest-replay`.
 - `nova export-c2pa`, `export-system-card`, `export-aibom` and `aibom generate`.

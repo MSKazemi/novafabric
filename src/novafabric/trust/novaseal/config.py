@@ -97,6 +97,7 @@ from __future__ import annotations
 import difflib
 import functools
 import os
+import re
 import sys
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -390,7 +391,12 @@ def unknown_seal_keys(raw: dict[str, Any]) -> list[str]:
 
 
 def _may_name_a_log(key: str) -> bool:
-    """False when the unknown *key* is close to a known key that names no log."""
+    """False when the unknown *key* is close to a known key that names no log.
+
+    ``merkle_path`` and ``db_path`` are close to ``key_path``: the words decide first.
+    """
+    if {"merkle", "db", "dbs", "log", "logs"} & set(re.split(r"[^a-z]+", key.lower())):
+        return True
     close = difflib.get_close_matches(key, CONFIG_KEYS, 1)
     return not close or close[0] in ("merkle_db", "previous_merkle_dbs")
 

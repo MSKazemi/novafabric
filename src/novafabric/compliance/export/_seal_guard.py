@@ -355,8 +355,8 @@ def sealed_view(capsule_dir: Path) -> Iterator[Path]:
     """The capsule as its seal covers it: refuse a broken seal, hide what it omits.
 
     Yields *capsule_dir* itself when the seal omits nothing, else a temporary copy
-    without the omitted files. A path that is no directory, or is a link, is yielded
-    unchanged for the exporter to refuse in its own words.
+    without the omitted files, also when *capsule_dir* is a link to a capsule. A path that
+    is no directory is yielded unchanged for the exporter to refuse in its own words.
     """
     if not capsule_dir.is_dir():
         yield capsule_dir
@@ -371,7 +371,7 @@ def sealed_view(capsule_dir: Path) -> Iterator[Path]:
 @contextmanager
 def _without(capsule_dir: Path, names: Sequence[str]) -> Iterator[Path]:
     """*capsule_dir*, or a temporary copy of it without the files *names*."""
-    if not names or capsule_dir.is_symlink():
+    if not names:
         yield capsule_dir
         return
     with tempfile.TemporaryDirectory(prefix="nova-sealed-") as raw:
