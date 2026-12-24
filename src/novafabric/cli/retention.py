@@ -678,9 +678,11 @@ def apply_cmd(
     Exit code 1: a purge failed (outcome `error`), or an earlier delete left
     capsule data behind (warned with its path); the data is still on disk.
 
-    Exit code 4: something was purged while a PostgreSQL metadata store is
-    configured (NOVAFABRIC_METADATA_BACKEND=postgres). That store is not cleared,
-    so the erasure is incomplete; the records name it under `not_erased`.
+    Exit code 4: something was purged while a store that is not cleared is
+    configured: a PostgreSQL metadata store or registry, or a KuzuDB, JanusGraph
+    or other non-SQLite lineage backend. The erasure is incomplete; the records
+    name each store under `not_erased`. Exit code 0 does not prove that no other
+    host or library code kept rows.
 
     A purge is also refused by what refuses `DELETE /v0/capsules/{run_id}` in any
     registry: a WORM lock, deletion_mode=prohibited, an unexpired retention_days

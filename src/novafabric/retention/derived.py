@@ -10,9 +10,10 @@ anything also scrubs those files (:func:`scrub`).
 Not covered: a PostgreSQL metadata store, non-SQLite lineage backends, free
 pages and the write-ahead log of the knowledge graph (KuzuDB), a knowledge graph
 kept at a path this process is not configured with, and
-blocks the filesystem has already released. A configured PostgreSQL store is
-reported by :func:`not_erased`; a lineage backend is chosen in library code, so
-it cannot be detected here.
+blocks the filesystem has already released. :func:`not_erased` reports the
+stores this process can tell are configured. None of them is cleared: no lineage
+backend has a delete, and the PostgreSQL metadata store deletes only inside a
+tenant.
 """
 
 from __future__ import annotations
@@ -37,12 +38,34 @@ log = logging.getLogger(__name__)
 def not_erased() -> list[str]:
     """Stores this environment is configured to use that a local purge leaves as they are.
 
-    No connection is made: a local purge has no tenant, and the PostgreSQL store
-    deletes only inside one.
+    Read from the settings and the files on this host; no connection is made, so
+    a named store *may* hold rows of the run. An empty list is not proof of
+    erasure: a store used only by library code, through ``--kuzu-path`` or by
+    another host's settings cannot be seen from here.
     """
-    if os.environ.get("NOVAFABRIC_METADATA_BACKEND", "").lower() == "postgres":
-        return ["postgresql-metadata-store"]
-    return []
+    env = os.environ
+    left: list[str] = []
+    if env.get("NOVAFABRIC_METADATA_BACKEND", "").lower() == "postgres":
+        left.append("postgresql-metadata-store")
+    # The Postgres registry (a server's, or a `nova migrate-to-postgres` copy)
+    # holds the lineage tables. A DSN alone counts: the copy outlives the setting.
+    backends = ("NOVAFABRIC_BACKEND", "NOVAFABRIC_SERVER_BACKEND")
+    if any(env.get(name, "").lower() == "postgres" for name in backends) or any(
+        env.get(name, "").strip() for name in ("NOVAFABRIC_POSTGRES_DSN", "NOVA_DSN")
+    ):
+        left.append("postgresql-lineage")
+    # `nova lineage consume` writes here; its default is relative to its directory.
+    kuzu = env.get("NOVA_KUZU_PATH") or ".nova/kg/lineage.kuzu"
+    # The NOVA_LINEAGE_* settings are not read by NovaFabric, but the deployment
+    # profiles set them: a deployment that has them may have filled that backend.
+    lineage = env.get("NOVA_LINEAGE_BACKEND", "").strip().lower()
+    if Path(kuzu).exists() or lineage == "kuzudb" or env.get("NOVA_KUZU_DB_PATH"):
+        left.append("kuzudb-lineage")
+    if lineage == "janusgraph" or env.get("NOVA_JANUSGRAPH_URL"):
+        left.append("janusgraph-lineage")
+    if lineage not in ("", "sqlite", "kuzudb", "janusgraph"):
+        left.append("non-sqlite-lineage")
+    return left
 
 
 def _forget_in_knowledge_graph(run_id: str, capsule_path: Path) -> None:
