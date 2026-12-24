@@ -81,7 +81,7 @@ def test_the_calls_of_the_cases_are_valid_records() -> None:
             assert [error.message for error in validator.iter_errors(call)] == [], name
 
 
-def test_only_the_control_a_later_tool_error_and_the_known_limit_are_allowed() -> None:
+def test_only_calls_with_nothing_missing_are_allowed() -> None:
     allowed = {
         name
         for name, case in CASES.items()
@@ -90,11 +90,8 @@ def test_only_the_control_a_later_tool_error_and_the_known_limit_are_allowed() -
     assert allowed == {
         "read-allowed",
         "tool-error-after-an-allowed-request",
-        "request-span-without-an-audit-id",
+        "http-span-of-something-else",
     }
-    assert [name for name, case in CASES.items() if case.get("limit")] == [
-        "request-span-without-an-audit-id"
-    ]
 
 
 # -- records that do not hold the trace context ---------------------------------------

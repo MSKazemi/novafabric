@@ -48,19 +48,26 @@ the trace context is missing or used by two calls, no span below it has an audit
 falls under two calls, an audit ID is also carried by a span outside every recorded call, or an
 audit ID has no record in the authorized namespaces.
 
-A linked call is not `allowed` when the user is missing or differs between requests, differs
-from `expected_user`, a request has no final stage, a request's namespace differs from a
-`namespace` argument of the call (as recorded or as sent), the call states no namespace and the
-envelope covers more than one, the audit log had unusable lines or a truncated end, a span had
-no usable audit ID or two that differ, or `tool-calls.jsonl` has unreadable lines. Tool results are never read
-for IDs or approvals.
+A linked call is not `allowed` when the user is missing or differs between requests, differs from
+`expected_user`, a request has no final stage, a request's namespace differs from a `namespace`
+argument of the call (as recorded or as sent), the call states no namespace and the envelope covers
+more than one, a span below the call has an `http.` attribute but no audit ID, the audit log had
+unusable lines or a truncated end, a span had no usable audit ID or two that differ, or
+`tool-calls.jsonl` has unreadable lines. Tool results are never read for IDs or approvals.
 
 `tool_status` is what the MCP server answered and `authorization` what the API server decided, so
 they can differ: a refused read that the tool reports as a success is `denied`, and an allowed read
 after which the tool failed is `allowed` with `tool_status: error`. A tool that asks another backend,
 such as a tracing store, makes no API request and is `unknown`.
 
-[`cases.json`](../../tests/fixtures/mcp_k8s_correlation/cases.json) holds 17 made-up cases with the
+**An HTTP request without an audit ID makes the call `unknown`** (reason
+`request_without_audit_id`), because it may be an API request that the report cannot show. This is
+on purpose also so when the call asks a backend that is not Kubernetes besides the API server, and
+when the HTTP request between the MCP client and server has a span of its own. A refused call stays
+`denied`. To get `allowed`, use an MCP server that asks only the API server and records the
+`Audit-ID` answer header on every request span, and do not trace the HTTP transport of MCP itself.
+
+[`cases.json`](../../tests/fixtures/mcp_k8s_correlation/cases.json) holds 20 made-up cases with the
 calls, audit events, spans and expected result of each.
 
 ## What `allowed` does not mean
@@ -109,7 +116,8 @@ To keep tenants apart:
 | A client forges its trace context inside its own tenant | Not detected | no |
 | The ingester's signing key is misused, or one key signs for both tenants | Not detected: use one key per tenant | no |
 | Audit lines removed before the export | Not detected | no |
-| The server makes a request whose span has no audit ID, or no span | Not detected: the call can be `allowed` on its other requests | yes, for the span |
+| The server makes a request whose HTTP span has no audit ID | `unknown` | yes |
+| The server makes a request without a span, or with one that has no audit ID and no `http.` attribute | Not detected: the call can be `allowed` on its other requests | no |
 | A gateway between client and server changes the request | Not detected: only the request the proxy saw is recorded | no |
 
 Outside this check: whether the namespaces, their network and their egress are isolated in the cluster,

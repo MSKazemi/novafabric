@@ -13,7 +13,8 @@ A tool call is linked to an API request only through IDs the sources carry:
 
 Time, order, tool names, arguments and tool results never create a link, so a
 result that claims an audit ID or an approval changes nothing. Whatever cannot
-be established is ``unknown``.
+be established is ``unknown``. That includes a call with an HTTP span that has no audit
+ID: it may be an API request that nothing here shows, or a request to something else.
 
 ``allowed`` means only that the API server recorded ``allow`` for the user it
 authenticated. It does not show that this user is the person or agent behind
@@ -177,9 +178,9 @@ def _run_id(capsule_dir: Path) -> str | None:
 
 def _attribute_spans(
     otlp: bytes, call_keys: set[SpanKey]
-) -> tuple[dict[SpanKey, set[str]], set[str], int]:
-    """``{call span: audit IDs below it}``, the audit IDs also seen elsewhere, and
-    the count of unusable audit-ID spans.
+) -> tuple[dict[SpanKey, set[str]], set[str], int, set[SpanKey]]:
+    """``{call span: audit IDs below it}``, the audit IDs also seen elsewhere, the
+    count of unusable audit-ID spans, and the calls with an HTTP span without one.
 
     Each audit-ID span goes to its nearest ancestor (or itself) that is a
     recorded tool call. An audit ID is one API request, so a span that carries it
@@ -187,36 +188,43 @@ def _attribute_spans(
     """
     parents: dict[SpanKey, set[str | None]] = {}
     conflicting = 0
+    http_only: list[SpanKey] = []
     for span in parse_otlp_json(json.loads(otlp)):
         trace_id = span["trace_id"].lower()
         parent = span["parent_span_id"]
-        parents.setdefault((trace_id, span["span_id"].lower()), set()).add(
-            parent.lower() if parent else None
-        )
+        span_key = (trace_id, span["span_id"].lower())
+        parents.setdefault(span_key, set()).add(parent.lower() if parent else None)
         # ``_span_links`` takes the first attribute; two that disagree name two requests.
         ids = [span["attributes"].get(name) for name in k8s_audit.LINK_ATTRIBUTES]
         ids = [i[0] if isinstance(i, list) and len(i) == 1 else i for i in ids if i is not None]
         conflicting += any(i != ids[0] for i in ids)
+        if not ids and any(name.startswith("http.") for name in span["attributes"]):
+            http_only.append(span_key)
+
+    def call_of(key: SpanKey | None) -> SpanKey | None:
+        seen: set[SpanKey] = set()
+        while key is not None and key not in seen and len(seen) < MAX_ANCESTOR_DEPTH:
+            if key in call_keys:
+                return key
+            seen.add(key)
+            # A span ID reused with two parents has no known ancestry.
+            found = parents.get(key, set())
+            above = next(iter(found)) if len(found) == 1 else None
+            key = (key[0], above) if above else None
+        return None
+
     links, ambiguous = k8s_audit._span_links(otlp)
     below: dict[SpanKey, set[str]] = {}
     outside: set[str] = set()
     for audit_id, spans in links.items():
         for link in spans:
-            trace_id = link.trace_id.lower()
-            key: SpanKey | None = (trace_id, link.span_id.lower())
-            seen: set[SpanKey] = set()
-            while key is not None and key not in seen and len(seen) < MAX_ANCESTOR_DEPTH:
-                if key in call_keys:
-                    below.setdefault(key, set()).add(audit_id)
-                    break
-                seen.add(key)
-                # A span ID reused with two parents has no known ancestry.
-                found = parents.get(key, set())
-                above = next(iter(found)) if len(found) == 1 else None
-                key = (trace_id, above) if above else None
-            else:
+            call = call_of((link.trace_id.lower(), link.span_id.lower()))
+            if call is None:
                 outside.add(audit_id)
-    return below, outside, ambiguous + conflicting
+            else:
+                below.setdefault(call, set()).add(audit_id)
+    without_id = {call for call in map(call_of, http_only) if call is not None}
+    return below, outside, ambiguous + conflicting, without_id
 
 
 def _judge(
@@ -279,6 +287,7 @@ def bind_tool_calls_to_k8s_audit(
     audit_records: dict[str, k8s_audit.AuditRecord] = {}
     below: dict[SpanKey, set[str]] = {}
     outside: set[str] = set()
+    without_id: set[SpanKey] = set()
     blockers: list[str] = []
     unusable: str | None = None
     if (
@@ -299,7 +308,9 @@ def bind_tool_calls_to_k8s_audit(
             if k8s_audit._digest(otlp) != derivation.otlp_source:
                 unusable = "audit_evidence_not_verified"
             else:
-                below, outside, ambiguous = _attribute_spans(otlp, {k for k in keys if k})
+                below, outside, ambiguous, without_id = _attribute_spans(
+                    otlp, {k for k in keys if k}
+                )
                 if ambiguous or any(getattr(derivation.coverage, name) for name in _GAPS):
                     blockers.append("audit_evidence_has_gaps")
     if unreadable:
@@ -342,6 +353,8 @@ def bind_tool_calls_to_k8s_audit(
                 for a in sorted(audit_ids)
             ]
             call_blockers = list(blockers)
+            if key in without_id:
+                call_blockers.append("request_without_audit_id")
             stated = _stated_namespaces(record)
             if any(r.namespace != name for r in requests for name in stated):
                 call_blockers.append("namespace_mismatch")
