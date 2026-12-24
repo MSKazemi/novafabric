@@ -44,6 +44,25 @@ def test_question_text(value: object, shown: str) -> None:
     assert question_text(value) == shown
 
 
+#: Characters that print as a blank and are no white space to Python, each with a visible one
+#: of its script. ``spell_hidden`` keeps some of them beside it.
+BLANK_LOOKING = [
+    ("\u2800", "\u2801"), ("\u3164", "\u3131"), ("\uffa0", "\uffa1"), ("\u115f", "\u1161"),
+    ("\u1160", "\u1100"), ("\U0001d159", "\U0001d15a"), ("\U00013441", "\U00013000"),
+    ("\U00013442", "\U00013000"), ("\U00016fe4", "\U00018b00"),
+]
+
+
+@pytest.mark.parametrize(("blank", "visible_one"), BLANK_LOOKING)
+def test_a_blank_looking_character_is_spelled_beside_its_own_script(
+    blank: str, visible_one: str
+) -> None:
+    spelled = blank.encode("unicode_escape").decode("ascii")
+    for count in (1, 2, 60):
+        shown = question_text(f"tool{visible_one}{blank * count}{FORGED}")
+        assert shown == f"tool{visible_one}{spelled * count}{FORGED}"
+
+
 # --------------------------------------------------------------------------- suggest-register
 
 
@@ -79,6 +98,15 @@ def test_suggest_register_shows_a_captured_name_literally(
     assert [ch for ch in RAW if ch in table] == []
     _assert_literal(questions)
     assert "(2 calls, confidence 80%)" in questions
+
+
+def test_suggest_register_shows_the_padding_of_a_braille_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    name = "tool\u2801" + "\u2800" * 60 + FORGED
+    output = _suggest(tmp_path, monkeypatch, "n\n", name=name)
+    assert "\u2800" not in output
+    assert "tool\u2801" + "\\u2800" * 60 + FORGED in output.partition("[1/1]")[2]
 
 
 def test_suggest_register_shows_warnings_literally(

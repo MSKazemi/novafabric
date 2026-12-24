@@ -8590,7 +8590,7 @@ A `--runs-dir` that is not an existing directory exits `2` (works today).
 
 **Names come from the run** (works today). In the table, in each question and in the lines above it, a
 name, version, warning or draft path is shown as written and on one line. Line breaks, other control
-characters, invisible characters and runs of spaces appear as escapes (`\n`, `\x1b`, `\x20`). The draft
+characters, invisible or blank-looking characters and runs of spaces appear as escapes (`\n`, `\x1b`, `\x20`). The draft
 file holds the real value. `nova unregister`, `nova jobs cancel`, `nova support-bundle --confirm` and the
 `--force` question of `nova promote direct` and `nova prompt promote` show their values the same way.
 

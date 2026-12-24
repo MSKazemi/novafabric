@@ -199,8 +199,13 @@ def spell_hidden(text: str, *, as_json: bool = False) -> str:
 
 
 #: A blank that a reader may miss or that moves the text after it: one beside another, one
-#: at an end, and any other than the ordinary space.
-_UNCLEAR_BLANK = re.compile(r"(?<!\S)\s|\s(?!\S)|[^\S ]")
+#: at an end, and any other than the ordinary space. Last, the letters and symbols that print
+#: as a blank: ``spell_hidden`` keeps some of them in text of their own script, but there one
+#: visible character would let a long run of them through.
+_UNCLEAR_BLANK = re.compile(
+    r"(?<!\S)\s|\s(?!\S)|[^\S ]"
+    "|[\u115f\u1160\u2800\u3164\uffa0\U00013441\U00013442\U00016fe4\U0001d159]"
+)
 
 
 def question_text(value: Any) -> str:
@@ -211,6 +216,6 @@ def question_text(value: Any) -> str:
     of the value at the start of a line, where they read like the command's own.
     """
     return _UNCLEAR_BLANK.sub(
-        lambda m: f"\\x{ord(m[0]):02x}" if m[0] < "\u0100" else f"\\u{ord(m[0]):04x}",
+        lambda m: "\\x20" if m[0] == " " else m[0].encode("unicode_escape").decode("ascii"),
         visible(spell_hidden(str(value))),
     )
