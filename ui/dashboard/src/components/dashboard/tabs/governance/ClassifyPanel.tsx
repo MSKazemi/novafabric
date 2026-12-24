@@ -90,8 +90,8 @@ function ClassifyResultPanel({
       {/* CLI equivalent */}
       <div className="space-y-1">
         <p className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-faint)]">CLI equivalent</p>
-        <div className="relative rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-3 py-2">
-          <pre className="text-[10px] font-mono text-[var(--color-text-muted)]">{cliCmd}</pre>
+        <div className="relative rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] pl-3 pr-24 py-2">
+          <pre className="text-[10px] font-mono text-[var(--color-text-muted)] whitespace-pre-wrap break-words">{cliCmd}</pre>
           <div className="absolute top-1.5 right-1.5">
             <CopyButton text={cliCmd} label="CLI" />
           </div>

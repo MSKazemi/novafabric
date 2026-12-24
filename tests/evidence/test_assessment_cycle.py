@@ -7,7 +7,11 @@ remediation. Every ID and standard name here is made up. No network.
 from __future__ import annotations
 
 import hashlib
+import io
+import random
+import struct
 import sys
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -25,6 +29,11 @@ from novafabric.evidence.assessment_cycle import (
     sign_cycle,
 )
 from novafabric.evidence.bundle import EvidenceBundleBuilder
+from novafabric.evidence.bundle_verify import (
+    ARCHIVE_OPEN_ERRORS,
+    BundleArchiveError,
+    verify_bundle_archive,
+)
 from novafabric.evidence.signing import LocalSigner, generate_keypair
 
 
@@ -239,6 +248,88 @@ def test_untrusted_signers_are_refused(world: _World, tmp_path: Path) -> None:
             world.diff(world.q1(), world.q2(), **{name: [other]})
         with pytest.raises(AssessmentCycleError):
             world.diff(world.q1(), world.q2(), **{name: []})
+        # A generator is read once, and an empty one is not a trust list.
+        for keys in ([], [other]):
+            with pytest.raises(AssessmentCycleError):
+                world.diff(world.q1(), world.q2(), **{name: (k for k in keys)})
+
+
+@pytest.mark.parametrize("trust", ["cycle", "bundle"])
+@pytest.mark.parametrize("bad", [b"not a key", b"", "a str"])
+def test_a_trust_list_with_one_unusable_key_is_refused(
+    world: _World, trust: str, bad: Any
+) -> None:
+    keys = [world.signer.public_pem, bad]  # the first one would verify everything
+    with pytest.raises(AssessmentCycleError, match=f"trusted {trust} signer 2 is not"):
+        world.diff(world.q1(), world.q2(), **{f"trusted_{trust}_signers": keys})
+
+
+def test_one_cycle_id_for_both_cycles_is_an_uncertainty(world: _World) -> None:
+    found = ("cycle", "2026-Q1", "same_cycle_id_in_both")
+    diff = world.diff(world.q1(), world.q2(cycle_id="2026-Q1"))
+    assert found in _kinds(diff.uncertainties)
+    assert not world.diff(world.q1(), world.q2()).uncertainties
+
+
+def _bytes_without_content(raw: bytes) -> tuple[set[int], list[int]]:
+    """Offsets no signature covers and that hold no content, and those of one entry.
+
+    In a central directory record: version made by, disk number, internal and external
+    attributes. In a deflated member: the last byte, whose unused high bits are padding.
+    """
+    free: set[int] = set()
+    one_entry: list[int] = []
+    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+        at = zf.start_dir
+        for info in zf.infolist():
+            name, extra, comment = struct.unpack_from("<HHH", raw, at + 28)
+            free.update((at + 4, at + 5), range(at + 34, at + 42))
+            local = info.header_offset
+            data = local + 30 + sum(struct.unpack_from("<HH", raw, local + 26))
+            if info.compress_type == zipfile.ZIP_DEFLATED:
+                free.add(data + info.compress_size - 1)
+            one_entry = [*range(at, at + 46 + name), *range(local, data)]
+            one_entry += [data + info.compress_size - 1] * 8
+            at += 46 + name + extra + comment
+    return free, one_entry
+
+
+def _contents(raw: bytes) -> list[tuple[str, bytes]]:
+    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+        return [(info.filename, zf.read(info)) for info in zf.infolist()]
+
+
+def test_a_changed_bundle_verifies_only_if_no_content_changed(tmp_path: Path) -> None:
+    key, _ = generate_keypair(tmp_path / "key")
+    signer = LocalSigner(key)
+    raw = _bundle(tmp_path, "one", signer)[0].read_bytes()
+    free, one_entry = _bytes_without_content(raw)
+    pick = random.Random(110)
+    offsets = one_entry + [pick.randrange(len(raw)) for _ in range(60)]
+    refused = 0
+    for number, offset in enumerate(offsets):
+        changed = bytearray(raw)
+        changed[offset] ^= 1 << number % 8
+        try:
+            with zipfile.ZipFile(io.BytesIO(changed)) as zf:
+                accepted = verify_bundle_archive(
+                    zf, trusted_public_pems=[signer.public_pem]
+                ).fully_verified
+        except (*ARCHIVE_OPEN_ERRORS, BundleArchiveError):
+            accepted = False
+        if accepted:
+            assert offset in free, offset
+            assert _contents(bytes(changed)) == _contents(raw), offset
+        refused += not accepted
+    assert refused > len(offsets) // 2
+
+
+def test_a_bundle_changed_where_nothing_is_signed_is_still_refused(world: _World) -> None:
+    raw = bytearray(world.q1_path.read_bytes())
+    raw[min(_bytes_without_content(bytes(raw))[0])] ^= 0x80
+    world.q1_path.write_bytes(raw)
+    with pytest.raises(AssessmentCycleError, match="altered"):
+        world.diff(world.q1(), world.q2())
 
 
 def test_other_system_and_reversed_order_are_refused(world: _World) -> None:

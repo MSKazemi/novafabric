@@ -11,15 +11,17 @@ import DataTable, { type Column } from '../../ui/DataTable';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import SealCountNotice from '../../ui/SealCountNotice';
 import UnusableCapsulesNotice from '../../ui/UnusableCapsulesNotice';
+import { useChartWidth } from '../../../lib/useChartWidth';
 
 // Analytics tab — time-bucketed run metrics from /api/analytics/summary.
 // Charts are plain SVG on the dashboard tokens; series colors are
 // palette-validated (dataviz six-checks, dark surface #0a0a0c):
 //   bars  completed #3987e5 / failed #d94f4f   (CVD ΔE 22.7)
-//   lines p50 #3987e5 / p95 #c98500            (CVD ΔE 27.4)
+//   lines p50 #3987e5 / p95 #c98500            (CVD ΔE 27.4, before the mix below)
 const C_PRIMARY = '#3987e5';
 const C_FAILED = '#d94f4f';
-const C_P95 = '#c98500';
+// Mixed toward the text colour: the plain amber is 2.77:1 on the light page, a line needs 3:1.
+const C_P95 = 'color-mix(in srgb, #c98500 80%, var(--color-text))';
 
 const RANGE_DAYS = [7, 30, 90] as const;
 type RangeDays = (typeof RANGE_DAYS)[number];
@@ -78,7 +80,6 @@ function ChartTooltip({ tip }: { tip: TooltipState | null }) {
   );
 }
 
-const W = 640;
 const H = 180;
 const PAD_L = 44;
 const PAD_B = 22;
@@ -88,6 +89,7 @@ const PAD_T = 8;
 function RunVolumeBars({ buckets }: { buckets: AnalyticsBucket[] }) {
   const [tip, setTip] = useState<TooltipState | null>(null);
   const maxRuns = Math.max(1, ...buckets.map((b) => b.run_count));
+  const { ref, W } = useChartWidth();
   const innerW = W - PAD_L - 8;
   const innerH = H - PAD_T - PAD_B;
   const slot = innerW / Math.max(1, buckets.length);
@@ -95,7 +97,7 @@ function RunVolumeBars({ buckets }: { buckets: AnalyticsBucket[] }) {
   const yTicks = [0, Math.ceil(maxRuns / 2), maxRuns];
 
   return (
-    <div className="relative">
+    <div ref={ref} className="relative">
       <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img" aria-label="Runs per day">
         {yTicks.map((t) => {
           const y = PAD_T + innerH * (1 - t / maxRuns);
@@ -169,6 +171,7 @@ function DurationLines({ buckets }: { buckets: AnalyticsBucket[] }) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const withDur = buckets.filter((b) => b.duration_ms_p50 != null);
   const maxDur = Math.max(1, ...withDur.map((b) => b.duration_ms_p95 ?? b.duration_ms_p50 ?? 0));
+  const { ref, W } = useChartWidth();
   const innerW = W - PAD_L - 8;
   const innerH = H - PAD_T - PAD_B;
   const xOf = (i: number) => PAD_L + (buckets.length <= 1 ? innerW / 2 : (i / (buckets.length - 1)) * innerW);
@@ -182,7 +185,7 @@ function DurationLines({ buckets }: { buckets: AnalyticsBucket[] }) {
       .join(' ');
 
   return (
-    <div className="relative">
+    <div ref={ref} className="relative">
       <svg
         viewBox={`0 0 ${W} ${H}`}
         className="w-full"
@@ -223,6 +226,13 @@ function DurationLines({ buckets }: { buckets: AnalyticsBucket[] }) {
         )}
         <path d={path('duration_ms_p95')} fill="none" stroke={C_P95} strokeWidth={2} strokeLinejoin="round" />
         <path d={path('duration_ms_p50')} fill="none" stroke={C_PRIMARY} strokeWidth={2} strokeLinejoin="round" />
+        {/* One point draws no line: without these the chart of a single day looks empty. */}
+        {withDur.length === 1 && buckets.map((b, i) => (b.duration_ms_p50 == null ? null : (
+          <g key={b.bucket} data-testid="duration-single-point">
+            {b.duration_ms_p95 != null && <circle cx={xOf(i)} cy={yOf(b.duration_ms_p95)} r={4} fill={C_P95} />}
+            <circle cx={xOf(i)} cy={yOf(b.duration_ms_p50)} r={4} fill={C_PRIMARY} />
+          </g>
+        )))}
         {hoverIdx != null &&
           (['duration_ms_p50', 'duration_ms_p95'] as const).map((k) => {
             const b = buckets[hoverIdx];
@@ -410,6 +420,7 @@ function QueryPanelBody() {
             rows={result.rows}
             rowKey={(_row, i) => String(i)}
             maxHeight={320}
+            minWidth={columns.length * 110}
           />
         </>
       )}

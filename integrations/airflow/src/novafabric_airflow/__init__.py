@@ -9,6 +9,8 @@ from __future__ import annotations
 import importlib
 from typing import Any
 
+from novafabric_airflow.versions import SUPPORTED_AIRFLOW
+
 __version__ = "0.1.0"
 __all__ = ["NovaCaptureOperator", "NovaVerifyOperator", "get_provider_info"]
 
@@ -30,6 +32,7 @@ def __getattr__(name: str) -> Any:
         operators = importlib.import_module(f"{__name__}.operators")
     except ImportError as exc:
         raise ImportError(
-            f"{name} needs Airflow 3 (apache-airflow-task-sdk) in this environment: {exc}"
+            f"{name} needs Airflow {SUPPORTED_AIRFLOW} (apache-airflow-task-sdk) "
+            f"in this environment: {exc}"
         ) from exc
     return getattr(operators, name)

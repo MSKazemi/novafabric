@@ -24,8 +24,9 @@ without the capture orchestrator.
 
 Honesty rules (ADR-0021 §4, ADR-0009):
 
-- Only spans carrying at least one ``gen_ai.*`` attribute become capsule events;
-  every other span is counted as skipped — never guessed at.
+- Only spans carrying at least one ``gen_ai.*`` attribute, or one that a translation
+  (:mod:`~novafabric.otel.openinference`, :mod:`~novafabric.otel.langfuse_spans`) maps to
+  one, become capsule events; every other span is counted as skipped — never guessed at.
 - OTLP content defaults (:mod:`novafabric.otel.content_gate`): by default,
   ingest keeps span structure and keyed digests and withholds message content.
   Message/choice content, tool arguments and results, unknown non-numeric
@@ -35,9 +36,11 @@ Honesty rules (ADR-0021 §4, ADR-0009):
   ``NOVA_CAPTURE_LEVEL=forensic`` (or ``air_gapped``) stores the values and
   lists their digests under ``otlp.content_digests``. Content is carried over
   only when present in the span; nothing is fabricated.
+- A model span's Langfuse prompt name and version (``content_gate.SOURCE_PROMPT_KEYS``)
+  are carried under ``otlp.unmapped`` as the sender stated them. Nothing checks them.
 - Unknown ``gen_ai.*`` / ``novafabric.*`` attributes that are kept are carried
   under the event's ``otlp.unmapped`` key and enumerated in the result;
-  other-namespace span attributes are dropped but their keys are enumerated, and
+  attributes of any other namespace are dropped but their keys are enumerated, and
   so are content keys on a tool or agent span, which no record carries.
 - A NeMo Guardrails rail span or an OpenInference ``GUARDRAIL`` span that
   blocked, failed, or does not say it passed becomes a ``GuardrailEvaluated``
@@ -127,6 +130,7 @@ from novafabric.capture.log_level import (
 from novafabric.otel.content_gate import (
     DIGESTS_RECORD_KEY,
     MAX_NAME_CHARS,
+    SOURCE_PROMPT_KEYS,
     STATUS_MESSAGE_FIELD,
     WITHHELD_ERROR_MESSAGE,
     WITHHELD_RECORD_KEY,
@@ -141,11 +145,14 @@ from novafabric.otel.content_gate import (
     summarize,
 )
 from novafabric.otel.genai_emitter import (
+    CAPTURE_MODE_ATTR,
     MAPPING_VERSION,
     OUTCOME_ATTR,
     SEVERITY_NUMBER_ATTR,
     SEVERITY_TEXT_ATTR,
 )
+from novafabric.otel.langfuse_spans import says_it_failed
+from novafabric.otel.langfuse_spans import translate_attributes as translate_langfuse
 from novafabric.otel.openinference import (
     AGENT_TOOLKIT_KIND_KEY,
     SPAN_KIND_KEY,
@@ -199,6 +206,7 @@ MAX_VALUE_DEPTH = 32
 #: version is the one the scope reports, so what else was installed is not covered.
 TESTED_PRODUCERS = frozenset({
     "@mastra/otel-exporter@1.6.5",
+    "langfuse-sdk@5.3.0",
     "nemo-guardrails@0.25.0",
     "nemo_guardrails@0.25.0",
 })
@@ -216,6 +224,17 @@ _HEX_ID = re.compile(r"[0-9a-fA-F]+")
 
 #: Attributes that are measurements: recorded as usage only if they are counts.
 _USAGE_KEYS = ("gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens")
+#: The names the conventions used before v1.27.0 (their CHANGELOG).
+#: OpenLLMetry's OpenAI instrumentation wrote them up to 0.47.5 and the current ones
+#: from 0.48.0 (``openai/shared/__init__.py``); the Vercel AI SDK wrote them in 3.3.0
+#: and no longer in 3.4.0 (``generate-text.ts``).
+_OLD_USAGE_KEYS = {
+    "gen_ai.usage.input_tokens": "gen_ai.usage.prompt_tokens",
+    "gen_ai.usage.output_tokens": "gen_ai.usage.completion_tokens",
+}
+#: A total is not in the conventions. OpenLLMetry writes one, under the second name
+#: up to at least 0.52.0. It goes to ``nova.usage`` only, as the sender stated it.
+_TOTAL_USAGE_KEYS = ("gen_ai.usage.total_tokens", "llm.usage.total_tokens")
 
 
 def _is_text(value: Any) -> bool:
@@ -320,6 +339,7 @@ _MARKER_KEYS = frozenset({
     "novafabric.mapping_version",
     "novafabric.semconv_maturity",
     "novafabric.content.truncated",
+    CAPTURE_MODE_ATTR,
     OUTCOME_ATTR,
 })
 
@@ -348,6 +368,10 @@ _KNOWN_KEYS = _MODEL_KEYS | _CONTENT_KEYS | _TOOL_KEYS | _AGENT_KEYS | _MARKER_K
 
 _MODEL_OPERATIONS = frozenset({"chat", "text_completion", "generate_content", "embeddings"})
 _AGENT_OPERATIONS = frozenset({"invoke_agent", "create_agent"})
+#: ``invoke_workflow`` and ``invoke_{framework_entrypoint}`` (GenAI conventions, agent
+#: spans) wrap calls that have spans of their own. Never a model call, whatever model
+#: such a span names: its token counts repeat those of the calls inside it.
+_WRAPPER_OPERATION_PREFIX = "invoke_"
 #: A guardrail check is not a model call. One that passed is only counted.
 GUARDRAIL_OPERATION = "guardrail"
 
@@ -714,7 +738,10 @@ def _parse_export(payload: Any) -> list[dict[str, Any]]:
                     "start_malformed": start_malformed,
                     "flags": _to_nanos(raw.get("flags")),
                     # OTel sets error.type on an operation that ended in an error.
-                    "error": status_error or bool(attributes.get("error.type")),
+                    # Langfuse says so with a level, which its SDK repeats as the status.
+                    "error": status_error
+                    or bool(attributes.get("error.type"))
+                    or says_it_failed(attributes),
                     "status_error": status_error,
                     "unknown": _unknown_outcome(
                         status, start, end, attributes.get(OUTCOME_ATTR),
@@ -764,7 +791,8 @@ class GenAIIngestResult:
     guardrail_call_spans: int = 0
     #: spans with no ``gen_ai.*`` attribute at all — never guessed at.
     skipped_spans: int = 0
-    #: GenAI spans that fit no known operation shape — skipped honestly.
+    #: GenAI spans that fit no known operation shape, workflow spans among them —
+    #: skipped honestly.
     unclassified_spans: int = 0
     #: unknown ``gen_ai.*``/``novafabric.*`` keys carried under ``otlp.unmapped``.
     unmapped_keys: list[str] = field(default_factory=list)
@@ -1048,7 +1076,11 @@ def _base_event(
         event["status"] = "error"
         event["error"] = {
             "type": "OTLPErrorType",
-            "message": "span carries error.type",
+            "message": (
+                "span carries error.type"
+                if span["attributes"].get("error.type")
+                else "span carries the Langfuse level ERROR"
+            ),
             "traceback_ref": None,
         }
     elif span["unknown"]:
@@ -1126,9 +1158,10 @@ def _split_unknown(
     result: GenAIIngestResult,
     *,
     preserved: bool = True,
+    also: frozenset[str] = frozenset(),
     content: _EventContent | None = None,
 ) -> dict[str, Any]:
-    """Partition unknown attributes: gen_ai./novafabric. carried, rest enumerated.
+    """Partition unknown attributes: gen_ai./novafabric. and *also* carried, rest enumerated.
 
     ``preserved=False`` is for a span kind whose attributes are not written anywhere
     (an agent span contributes only its name and provider): its unknown keys are
@@ -1141,7 +1174,7 @@ def _split_unknown(
     for key, value in attrs.items():
         if key in _KNOWN_KEYS:
             continue
-        if preserved and key.startswith(("gen_ai.", "novafabric.")):
+        if preserved and (key in also or key.startswith(("gen_ai.", "novafabric."))):
             _carry(key, value, unmapped, content, result)
         else:
             result.dropped_keys.append(key)
@@ -1183,6 +1216,8 @@ def _classify(attrs: dict[str, Any]) -> str:
         return "model"
     if op in _AGENT_OPERATIONS or attrs.keys() & _AGENT_KEYS:
         return "agent"
+    if op is not None and op.startswith(_WRAPPER_OPERATION_PREFIX):
+        return "unclassified"
     if "gen_ai.request.model" in attrs or "gen_ai.response.model" in attrs:
         return "model"
     return "unclassified"
@@ -1244,6 +1279,21 @@ def _fill_provider(attrs: dict[str, Any]) -> dict[str, Any]:
     if "gen_ai.system" in attrs or not isinstance(provider, str) or not provider:
         return attrs
     return {**attrs, "gen_ai.system": provider}
+
+
+def _fill_usage(attrs: dict[str, Any]) -> dict[str, Any]:
+    """Read a token count sent under its old name when the current one is absent.
+
+    As with OpenInference and the provider, the current name wins, also when the two
+    differ, and the old key is left in place: ``otlp.unmapped`` shows what it said. An
+    old value that is not a count stays there only, under the name it was sent with.
+    """
+    counts = {
+        key: count
+        for key, old in _OLD_USAGE_KEYS.items()
+        if key not in attrs and (count := _as_count(attrs.get(old))) is not None
+    }
+    return {**attrs, **counts} if counts else attrs
 
 
 def ingest_otlp_json(
@@ -1471,7 +1521,8 @@ def _map_spans(
         # path as natively-emitted ones. Non-OpenInference spans pass through
         # untouched.
         attrs = translate_openinference(attrs)
-        attrs = _fill_provider(attrs)
+        attrs = translate_langfuse(attrs)
+        attrs = _fill_usage(_fill_provider(attrs))
         check.span(span, attrs)
         genai = any(k.startswith("gen_ai.") for k in attrs)
         outcome = _guardrail_outcome(span, attrs)
@@ -1490,6 +1541,7 @@ def _map_spans(
         kind = _classify(attrs)
         if kind == "unclassified":
             result.unclassified_spans += 1
+            result.dropped_keys += span["attributes"]  # the capsule has only the count
             continue
 
         if outcome is not None:
@@ -1543,7 +1595,9 @@ def _map_spans(
         for key in sorted(passthrough & attrs.keys()):
             # Content keys land here only when the span carried them (ADR-0021).
             event[key] = attrs[key]
-        unmapped = _split_unknown(attrs, result, content=gate)
+        # Langfuse links a prompt to a generation only.
+        also = SOURCE_PROMPT_KEYS if kind == "model" else frozenset()
+        unmapped = _split_unknown(attrs, result, also=also, content=gate)
         for key in _USAGE_KEYS:
             if key not in event:
                 continue
@@ -1553,6 +1607,18 @@ def _map_spans(
                 continue
             # kept for the reader, but never presented as measured usage
             _carry(key, event.pop(key), unmapped, gate, result)
+        if kind == "model":
+            # What the source reported, as every writer states it; a missing count is
+            # left out here and above, never filled with a 0.
+            event["nova.usage"] = {
+                key.removeprefix("gen_ai.usage."): event[key]
+                for key in _USAGE_KEYS
+                if key in event
+            }
+            totals = (_as_count(attrs.get(key)) for key in _TOTAL_USAGE_KEYS)
+            total = next((count for count in totals if count is not None), None)
+            if total is not None:
+                event["nova.usage"]["total_tokens"] = total
         for key in sorted(_FIELD_TYPES.keys() & event.keys()):
             if not _FIELD_TYPES[key](event[key]):
                 _carry(key, event.pop(key), unmapped, gate, result)
@@ -1757,10 +1823,7 @@ def write_ingest_capsule_finalized(
     ingested record — unsealed, and ``metadata.finalization_error`` says why.
     Returns the capsule directory and what finalization did.
     """
-    from importlib.metadata import version as _pkg_version
-
-    import yaml
-
+    from novafabric import __version__, _fast_yaml
     from novafabric.capture._ulid import new_span_id, new_ulid
     from novafabric.capture.capsule import CapsuleWriter
     from novafabric.capture.env import capture_environment, dump_env_lock, host_info
@@ -1845,7 +1908,7 @@ def write_ingest_capsule_finalized(
     # The schema defines this one as the run's start, equal to the capsule's created_at.
     env_lock["runtime"]["wallclock_at_start"] = created_at
     writer.write_text("env.lock", dump_env_lock(env_lock))
-    writer.write_text("replay.yaml", yaml.dump(minimal_replay_policy(), allow_unicode=True))
+    writer.write_text("replay.yaml", _fast_yaml.dump(minimal_replay_policy()))
 
     metadata = {
         "capture_level": CAPTURE_LEVEL,
@@ -1893,7 +1956,7 @@ def write_ingest_capsule_finalized(
         "status": "partial" if reasons else "success",
         "command": [],  # SDK/ingest-driven run — no argv (schema-sanctioned).
         "capture_mode": "otel-import",
-        "novafabric_version": _pkg_version("novafabric"),
+        "novafabric_version": __version__,
         "working_directory": working_dir,
         # ADR-0307: the spans ran elsewhere, so the importer's own Slurm job
         # (if any) is not this run's job.

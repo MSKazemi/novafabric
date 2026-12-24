@@ -175,6 +175,8 @@ class RestoreResult(BaseModel):
     steps: list[RestoreStepResult]
     #: Where pre-existing data was moved when ``--force`` displaced it, if any.
     moved_aside: Optional[str] = None
+    #: What the operator must know that is not a failure (``ok`` does not depend on it).
+    notices: list[str] = []
 
 
 class MemberCheck(BaseModel):

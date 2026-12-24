@@ -9,7 +9,7 @@
  * two action rows), so the tab keeps its own `useVirtualizer` rather than
  * adopting the plain-table `DataTable`.
  */
-import { useState, useRef } from 'react';
+import { useEffect, useState, useRef, type RefObject } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { clsx } from 'clsx';
 import type { RunSummary } from '../../../../lib/api';
@@ -26,6 +26,7 @@ import { CaptureIncompleteBadge, isCaptureIncomplete } from './CaptureIncomplete
 import { SEALED_REDACT_REASON, UNSEALED_REDACT_NOTE } from './SealedRedact';
 import SealInvalidBadge from './SealInvalidBadge';
 import UnsealedBadge from './UnsealedBadge';
+import { shortId } from '../../../../lib/shortId';
 
 export interface RunListProps {
   visibleRuns: RunSummary[];
@@ -50,6 +51,8 @@ export interface RunListProps {
   /** ADR-0239: add a run reference to the session evidence cart. */
   onAddToCart?: (runIds: string[]) => void;
   inCart?: (runId: string) => boolean;
+  /** Set to a function that scrolls the list to a run; false when the run is not listed. */
+  revealRef?: RefObject<((runId: string) => boolean) | null>;
 }
 
 function ValidationErrorBadge({ errors }: { errors: string[] }) {
@@ -103,6 +106,7 @@ export default function RunList({
   loadMore,
   onAddToCart,
   inCart,
+  revealRef,
 }: RunListProps) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -126,6 +130,15 @@ export default function RunList({
     estimateSize: () => 40,
     overscan: 10,
   });
+  useEffect(() => {
+    if (!revealRef) return;
+    revealRef.current = runId => {
+      const index = visibleRuns.findIndex(r => r.run_id === runId);
+      if (index >= 0) rowVirtualizer.scrollToIndex(index);
+      return index >= 0;
+    };
+    return () => { revealRef.current = null; };
+  }, [revealRef, visibleRuns, rowVirtualizer]);
 
   return (
     <>
@@ -171,7 +184,7 @@ export default function RunList({
       {compareA && (
         <div className="px-3 py-2 flex items-center gap-2 border-b border-[var(--color-border)] bg-[color-mix(in_oklab,var(--color-accent)_8%,var(--color-bg-raised))] text-[10px] font-mono text-[var(--color-text-muted)] shrink-0">
           <span className="flex-1 truncate">
-            Run <code className="text-[var(--color-accent)]">{compareA.slice(0, 10)}…</code> selected as A — click another run&apos;s Cmp to compare
+            Run <code className="text-[var(--color-accent)]">{shortId(compareA, 10)}</code> selected as A — click another run&apos;s Cmp to compare
           </span>
           <button
             type="button"
@@ -261,7 +274,7 @@ export default function RunList({
                   {/* #273: an incomplete capture never shows its recorded status as a green dot. */}
                   {!incomplete && <StatusDot status={r.status} />}
                   <div className="relative group flex-1 min-w-0 flex items-center">
-                    <code className="font-mono text-xs text-[var(--color-text)] truncate">{r.run_id.slice(0, 16)}…</code>
+                    <code className="font-mono text-xs text-[var(--color-text)] truncate" title={r.run_id}>{shortId(r.run_id, 16)}</code>
                   </div>
                   {incomplete && <CaptureIncompleteBadge recordedStatus={r.status} />}
                   {r.seal_invalid && <SealInvalidBadge />}

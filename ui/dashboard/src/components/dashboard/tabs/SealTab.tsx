@@ -39,7 +39,7 @@ export default function SealTab() {
       {/* Header */}
       <div className="flex items-center justify-between text-xs">
         <div>
-          <p className="text-sm font-semibold text-[var(--color-text)]">NovaSeal Maker-Checker</p>
+          <h2 className="text-sm font-semibold text-[var(--color-text)]">NovaSeal Maker-Checker</h2>
           <p className="text-[var(--color-text-faint)] text-[10px] font-mono mt-0.5">ADR-0059 · nova seal propose / approve / verify</p>
         </div>
       </div>

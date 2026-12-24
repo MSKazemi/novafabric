@@ -16,7 +16,8 @@ A checkpoint digest is ``verified`` only when this process read the bytes itself
 size and count limits and without following a link. A digest the caller passes and we did not
 compute is ``self_reported``. No checkpoint content is copied into the capsule.
 
-A capture failure never fails training: the loop runs uncaptured and the failure is logged.
+A capture failure never fails training: the loop runs uncaptured and the failure is logged. The
+refusal of ``NOVAFABRIC_CAPTURE_STRICT`` and a replay divergence are no failures and are raised.
 """
 from __future__ import annotations
 
@@ -43,6 +44,8 @@ from novafabric.adapters._capsule import (
     leave,
 )
 from novafabric.adapters._streaming import record_outcome
+from novafabric.capture.hooks import ConcurrentCaptureRefused
+from novafabric.replay._errors import ReplayDivergenceError
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +94,8 @@ def capture_train_worker(
         spec = _Spec(name or func.__qualname__, data_dir)
 
         # functools.wraps keeps the signature Ray inspects to decide whether to pass a config.
+        # The wrapper uses only module-level functions: Ray pickles it by value, together with
+        # every global it names, and a ContextVar cannot be pickled.
         @functools.wraps(func)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             cap, token = _begin(spec)
@@ -100,8 +105,7 @@ def capture_train_worker(
                 _record_failure(cap, exc)
                 raise
             finally:
-                leave(_CURRENT, token)
-                cap.finish()
+                _end(cap, token)
 
         return wrapper  # type: ignore[return-value]
 
@@ -121,9 +125,18 @@ def _begin(
             cap.invocation = None
             facet = {"worker": _worker_facts(), "checkpoints": []}
             cap.extensions[EXTENSION_KEY] = facet
+    except (ConcurrentCaptureRefused, ReplayDivergenceError):
+        raise  # both are refusals the user asked for, not capture failures
     except Exception as exc:  # noqa: BLE001 -- capture never fails training
         logger.warning("novafabric: Ray Train capture not started: %s", type(exc).__name__)
     return cap, _CURRENT.set(facet)
+
+
+def _end(
+    cap: AdapterCapture | UncapturedRun, token: contextvars.Token[dict[str, Any] | None]
+) -> None:
+    leave(_CURRENT, token)
+    cap.finish()
 
 
 def _record_failure(cap: AdapterCapture | UncapturedRun, exc: BaseException) -> None:

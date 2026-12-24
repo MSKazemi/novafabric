@@ -24,6 +24,8 @@ import type {
 import type { FilterRunsResponse } from './apiTypes.gen';
 import type { SigstoreTrust } from '../components/dashboard/tabs/seal/sigstoreTrust';
 import { isCookieSession, queryString, withBearer } from './bearer';
+import { bodyMessage } from './bodyMessage';
+import { DIFF_PAGE_ITEMS } from './diffPage';
 import { forgetInputs, forgetWork } from './signOutMemory';
 
 /** The stored connection. The topology viewer reads the same keys (packages/nova-dashboard/src/auth/serveToken.ts). */
@@ -288,6 +290,9 @@ export interface FullCapsule {
   findings?: Array<{ code: string; message: string }>;
   /** #273: true when the capture stopped before its final manifest (as on RunSummary). */
   capture_incomplete?: boolean;
+  /** Sent for a read with `limit`/`offset` (ADR-0339): how many records each list has in
+   *  all. Absent from a whole read, and from a server that does not page: all is here. */
+  page?: { offset: number; limit: number | null; totals: Record<string, number> };
 }
 
 export interface AssetSummary {
@@ -531,23 +536,6 @@ export function followOtherTabs(): () => void {
   return () => window.removeEventListener('storage', onStorage);
 }
 
-/**
- * The message of a failed response's JSON body: `detail` (FastAPI), else `note` / `error`
- * (routes that answer a refusal as `{ok:false, error, note}`, e.g. the PII erase legal-hold
- * 409 — the user saw only "409 Conflict", review frontend-dashboard-13).
- */
-function bodyMessage(body: unknown, fallback: string): string {
-  if (!body || typeof body !== 'object') return fallback;
-  const b = body as Record<string, unknown>;
-  for (const key of ['detail', 'note', 'error']) {
-    const v = b[key];
-    if (typeof v === 'string' && v.trim()) return v;
-    // FastAPI validation errors carry a structured `detail`; keep it legible, not "[object Object]".
-    if (key === 'detail' && v !== null && v !== undefined && typeof v === 'object') return JSON.stringify(v);
-  }
-  return fallback;
-}
-
 /** The route asked whether a credential is still good: authenticated, and cheap. */
 const SESSION_PROBE_PATH = '/api/version';
 /** Probes in flight, one per connection: failures that arrive together share it. */
@@ -751,7 +739,7 @@ async function postCart<T extends { ok: true }>(
     ok: false,
     status: res.status,
     error: typeof payload.error === 'string' ? payload.error : null,
-    message: typeof detail === 'string' ? detail : `${res.status} ${res.statusText}`,
+    message: typeof detail === 'string' ? bodyMessage(payload, detail) : `${res.status} ${res.statusText}`,
     remedy: typeof payload.remedy === 'string' ? payload.remedy : null,
     unresolved: Array.isArray(payload.unresolved)
       ? (payload.unresolved as CartExportFailure['unresolved'])
@@ -769,8 +757,7 @@ async function deleteRequest<T>(path: string, query: Record<string, string> = {}
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
     try {
-      const b = await res.json();
-      if (b && typeof b === 'object' && 'detail' in b) message = String(b.detail);
+      message = bodyMessage(await res.json(), message);
     } catch { /* ignore */ }
     throw new ServeApiError(res.status, message);
   }
@@ -872,6 +859,8 @@ export interface VerifyResult {
   run_ids?: string[];
   // What a signed run statement says its capsule's seal did not cover.
   seal_notes?: string[];
+  // Set when the bundle says it is a selection. Absent is not "holds every run".
+  scope_note?: string | null;
 }
 
 export interface EvalHistoryResponse {
@@ -1229,6 +1218,8 @@ export interface CapsuleVerifyResult {
   recorded_inputs?: { input_files: number; asset_records: number | null };
   /** Why the capture did not finish; null when it did. */
   capture_incomplete?: string | null;
+  /** Stream lines that are not JSON objects; null when a stream could not be checked. */
+  unreadable_lines?: number | null;
 }
 
 // ---------- OpenLineage export result (v0.26.5) ----------
@@ -1992,7 +1983,9 @@ export const api = {
     return request<RunSearchPage>('/api/runs/search', params);
   },
 
-  getRun: (run_id: string) => request<FullCapsule>(`/api/runs/${encodeURIComponent(run_id)}`),
+  /** A run and its records, or one page of each record list. */
+  getRun: (run_id: string, page?: { limit: number; offset?: number }) =>
+    request<FullCapsule>(`/api/runs/${encodeURIComponent(run_id)}`, { ...page }),
   /** The run record with a one-line record page: the manifest is whole, however long the run. */
   getRunManifest: (run_id: string) =>
     request<FullCapsule & { findings?: Array<{ code: string; message: string }> }>(
@@ -2069,8 +2062,7 @@ export const api = {
     if (!res.ok) {
       let message = `${res.status} ${res.statusText}`;
       try {
-        const b = await res.json();
-        if (b && typeof b === 'object' && 'detail' in b) message = String(b.detail);
+        message = bodyMessage(await res.json(), message);
       } catch { /* ignore */ }
       throw new ServeApiError(res.status, message);
     }
@@ -2125,8 +2117,9 @@ export const api = {
   replayChain: (run_id: string) =>
     request<{ run_id: string; chain: LineageRecord[] }>(`/api/lineage/replay-chain/${encodeURIComponent(run_id)}`),
   edges: (limit = 100) => request<LineageEdgesPage>('/api/lineage/edges', { limit: String(limit) }),
-  diff: (run_a: string, run_b: string) =>
-    request<unknown>('/api/diff', { run_a, run_b }),
+  /** One page of the comparison's pairs; its counts and verdict are of the whole comparison. */
+  diff: (run_a: string, run_b: string, offset = 0) =>
+    request<unknown>('/api/diff', { run_a, run_b, limit: DIFF_PAGE_ITEMS, offset: offset || undefined }),
 
   // ---------- Layer B mutations (per ADR-0027 §1) ----------
   registerAsset: (spec_yaml: string, confirmed = true) =>
@@ -2873,10 +2866,12 @@ export const api = {
     }>('/api/aibom/status'),
 
   // ---------- PII DEK crypto-shredding (nova pii erase — ADR-0069) ----------
-  piiErase: (subject_id: string, capsule_ids: string[] = [], retention_months = 6) =>
+  // Without `retention_months` the server applies its own window (JSON drops the key).
+  piiErase: (subject_id: string, capsule_ids: string[] = [], retention_months?: number) =>
     postJson<{
       ok: boolean; subject_id: string; erased: boolean;
       receipt: object; note: string; error?: string; not_erased?: string[];
+      retention_window?: { months: number; source: string };
     }>('/api/compliance/pii/erase', { subject_id, capsule_ids, retention_months }),
 
   // ---------- HIPAA Safe Harbor proof (nova export-hipaa-proof) ----------
@@ -3129,8 +3124,7 @@ export const api = {
       if (!res.ok) {
         let detail = `report export failed: ${res.status}`;
         try {
-          const body = (await res.json()) as { detail?: string };
-          if (body.detail) detail = body.detail;
+          detail = bodyMessage(await res.json(), detail);
         } catch { /* non-JSON error body */ }
         throw new ServeApiError(res.status, detail);
       }

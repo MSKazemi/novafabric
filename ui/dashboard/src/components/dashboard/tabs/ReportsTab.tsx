@@ -127,7 +127,7 @@ const CATALOG: ReportDef[] = [
   },
   {
     id: 'compliance-posture', label: 'Compliance Posture', audience: 'Management',
-    description: 'EU AI Act Annex IV element completeness for one run capsule.',
+    description: 'Which elements of NovaFabric\'s own checklist for EU AI Act Annex IV one run capsule fills.',
     endpoint: 'compliance-posture',
     filters: [
       { key: 'run_id', label: 'Run ID', type: 'text' },
@@ -263,10 +263,10 @@ export default function ReportsTab() {
   }, [selected, filterValues]);
 
   return (
-    <div className="flex h-full gap-0 rounded-lg border border-[var(--color-border)] overflow-hidden bg-[var(--color-bg-raised)]" style={{ minHeight: 520 }}>
+    <div className="flex max-sm:flex-col sm:h-full gap-0 rounded-lg border border-[var(--color-border)] overflow-hidden bg-[var(--color-bg-raised)]" style={{ minHeight: 520 }}>
 
       {/* Left — catalog */}
-      <aside className="w-44 shrink-0 border-r border-[var(--color-border)] bg-[var(--color-bg-sunken)] overflow-y-auto no-print">
+      <aside className="w-full max-sm:max-h-44 border-b sm:w-44 sm:border-b-0 shrink-0 sm:border-r border-[var(--color-border)] bg-[var(--color-bg-sunken)] overflow-y-auto no-print">
         {AUDIENCES.map(audience => (
           <div key={audience}>
             <div className="px-3 pt-3 pb-0.5 text-[9px] font-semibold uppercase tracking-widest text-[var(--color-text-faint)] select-none">
@@ -295,15 +295,15 @@ export default function ReportsTab() {
       </aside>
 
       {/* Right — config + preview */}
-      <section className="flex-1 flex flex-col overflow-hidden nova-report-print">
+      <section className="flex-1 min-w-0 flex flex-col overflow-hidden nova-report-print">
 
         {/* Header */}
-        <header className="flex items-center justify-between px-4 py-3 border-b border-[var(--color-border)] bg-[var(--color-bg-raised)] shrink-0 no-print">
-          <div>
+        <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3 border-b border-[var(--color-border)] bg-[var(--color-bg-raised)] shrink-0 no-print">
+          <div className="min-w-0 grow basis-48">
             <h2 className="text-sm font-semibold text-[var(--color-text)]">{selected.label}</h2>
             <p className="text-xs text-[var(--color-text-faint)] mt-0.5">{selected.description}</p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={downloadCsv}
@@ -335,7 +335,7 @@ export default function ReportsTab() {
               type="button"
               onClick={() => void runReport(selected, filterValues)}
               disabled={loading}
-              className="px-3 py-1 rounded bg-[var(--color-accent)] text-[var(--color-accent-fg)] text-xs font-medium hover:bg-[var(--color-accent-hover)] transition-colors disabled:opacity-50"
+              className="px-3 py-1 rounded bg-[var(--color-accent)] text-[var(--color-accent-fg)] text-xs font-medium whitespace-nowrap hover:bg-[var(--color-accent-hover)] transition-colors disabled:opacity-50"
             >
               {loading ? 'Loading…' : 'Run report'}
             </button>

@@ -34,15 +34,26 @@ status, run id, reviewer, data license, rubric and group.
 
 An excluded case is returned with its reasons and nothing is written: `not_reviewed`,
 `replay_unsupported`, `no_expected`, `answer_in_input`, `secret_detected`, `email_detected`,
-`holdout_overlap`, `seal_invalid`, `capsule_incomplete`, `capsule_unreadable`.
+`holdout_overlap`, `unchanged_captured_text`, `capture_not_checked`, `seal_invalid`,
+`capsule_incomplete`, `capsule_unreadable`.
+
+`unchanged_captured_text` means that the input is text the capsule holds, so it was neither
+written nor redacted by the reviewer. If the captured text itself is fit to share, set
+`captured_text_approved=True`: the comparison is skipped and the item's provenance records the
+approval. `capture_not_checked` means that the comparison could not be made, for example because a
+capsule file is larger than 64 MiB or holds JSON text nested inside JSON text more than 4 levels deep.
 
 ## Limits
 
 - No text is copied from the capsule. The reviewer writes the case.
-- The secret and e-mail checks are pattern matches. They do not find names, addresses or other
+- The secret and e-mail checks are pattern matches. Only `reviewer` may be an address. They do not find names, addresses or other
   personal data, so the reviewer's review is what makes a case safe.
-- Holdout overlap means the same input (ignoring case and spacing) or the same `group`.
-  Paraphrases are not detected.
+- The comparison with the capsule ignores case and spacing. An input shorter than 40 characters
+  must equal a whole captured string; a longer one is also found inside a longer text. An input
+  that adds to or changes the captured text is not detected, nor is text that the capsule holds
+  only as a digest. `expected` is not compared.
+- Holdout overlap means the same input (ignoring case and spacing), or the same `group`,
+  `trace_id`, run id or capsule digest. Paraphrases from another run are not detected.
 - `answer_in_input` is a whole-word match, so a short expected value such as `4` or `yes` is
   excluded whenever the input uses that word.
 - A command that uses the `{expected}` placeholder gives the target the answer; a score from such

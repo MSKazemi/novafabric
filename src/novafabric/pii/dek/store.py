@@ -492,7 +492,8 @@ class DEKStore:
                 reason = (
                     f"Capsule created at {created_at.isoformat()} is within the "
                     f"{retention_months}-month Art.17(3)(b) retention window "
-                    f"(EU AI Act Art.12). Earliest erasure: {retention_cutoff.isoformat()}."
+                    "(EU AI Act log retention: Art.19(1) for providers, Art.26(6) for "
+                    f"deployers). Earliest erasure: {retention_cutoff.isoformat()}."
                 )
                 logger.info(
                     "dek_erasure_deferred",

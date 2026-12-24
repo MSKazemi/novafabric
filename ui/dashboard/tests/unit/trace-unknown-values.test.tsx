@@ -9,7 +9,7 @@ import AgentSwimlane from '@/components/capsule/AgentSwimlane';
 import ConversationThread from '@/components/capsule/ConversationThread';
 import TraceView from '@/components/capsule/TraceView';
 import TraceWaterfall from '@/components/capsule/TraceWaterfall';
-import { callOutcome, cutLabel, durationText } from '@/components/capsule/callFacts';
+import { callOutcome, cutLabel, durationText, statedPrompt } from '@/components/capsule/callFacts';
 import { normalizeModelCall, normalizeToolCall } from '@/lib/traceUtils';
 
 const START = '2026-12-02T10:00:00.000Z';
@@ -41,6 +41,32 @@ describe('call facts', () => {
   it('says how much of a text is shown', () => {
     expect(cutLabel('result', 20, 20)).toBe('result');
     expect(cutLabel('result', 500, 3000, 2)).toBe('result (first 500 of 3,000 characters, part 1 of 2)');
+  });
+});
+
+describe('a Langfuse prompt an imported call carries', () => {
+  const call = (stated: Record<string, unknown>) => ({ 'otlp.unmapped': stated });
+
+  it('is shown as a statement of the source', () => {
+    const record = call({ 'langfuse.observation.prompt.name': 'movie-critic', 'langfuse.observation.prompt.version': 3 });
+    const text = 'Langfuse prompt movie-critic, version 3 (stated by the source, not checked)';
+    expect(statedPrompt(record)).toBe(text);
+    render(<ConversationThread modelCalls={[{ model_call_id: 'M1', 'gen_ai.request.model': 'm', started_at: START, ...record }]} toolCalls={[]} />);
+    expect(screen.getByText(text)).toBeTruthy();
+  });
+
+  it('says that a name was withheld, not that there is none', () => {
+    expect(statedPrompt({
+      'otlp.content_withheld': { 'langfuse.prompt.name': { chars: 900 } }, ...call({ 'langfuse.prompt.version': 2 }),
+    })).toBe('Langfuse prompt (name withheld when the trace was ingested), version 2 (stated by the source, not checked)');
+  });
+
+  it('does not invent a version or a name', () => {
+    expect(statedPrompt(call({ 'langfuse.observation.prompt.name': 'a', 'langfuse.prompt.version': 2 })))
+      .toBe('Langfuse prompt a, version not stated (stated by the source, not checked)');
+    expect(statedPrompt(call({ 'langfuse.prompt.version': 2 }))).toBeNull();
+    expect(statedPrompt({})).toBeNull();
+    expect(statedPrompt({ 'otlp.unmapped': null })).toBeNull();
   });
 });
 

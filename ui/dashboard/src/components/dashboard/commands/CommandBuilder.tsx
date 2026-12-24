@@ -41,10 +41,10 @@ export default function CommandBuilder({ cmd }: { cmd: CommandDef }) {
   }, []);
 
   return (
-    <div className="flex-1 overflow-y-auto p-6 space-y-5">
+    <div className="sm:flex-1 min-w-0 overflow-y-auto p-6 space-y-5">
       {/* Header */}
       <div>
-        <div className="flex items-center gap-2 mb-1">
+        <div className="flex flex-wrap items-center gap-2 mb-1">
           <h2 className="text-base font-semibold text-[var(--color-text)] font-mono">{cmd.name}</h2>
           <span className={clsx(
             'text-[9px] uppercase tracking-wider px-2 py-px rounded font-medium',

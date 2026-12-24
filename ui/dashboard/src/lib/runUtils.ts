@@ -9,8 +9,11 @@ export function runLabel(r: RunSummary): string {
   return shortExtra ? `${dir}  ${shortExtra}` : (dir || r.run_id.slice(0, 10));
 }
 
-export function shortTs(ts: string | null): string {
-  if (!ts) return '';
+/** Start of a run with its day: a list of runs can span more than one. */
+export function startedText(ts: string | null): string {
+  if (!ts) return 'start time not recorded';
   const d = new Date(ts);
-  return isNaN(d.getTime()) ? ts.slice(11, 16) : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return isNaN(d.getTime())
+    ? ts
+    : d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }

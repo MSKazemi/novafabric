@@ -17,8 +17,10 @@ name: compose-services
 # or permission error reaches the logs. It removes its project and volumes at the
 # end, also after a failure or a cancelled run.
 #
-# The `nova` service is not started here: release-toolchain.yml and helm-kind.yml
-# build its image, and verify-release.yml deploys the release bundle.
+# The `nova` job does the same for the `nova` service: scripts/compose_nova_smoke.py
+# builds the image from the tree with `make dev-up`, in dashboard and in server mode,
+# waits for an answer, checks the token of the running mode, and backs the stack up and
+# restores it into a second PostgreSQL. (verify-release.yml deploys the release bundle.)
 #
 # Weekly as well as on changes: several images float on a minor tag
 # (clickhouse 24.12-alpine; nats is pinned to 2.14.10-alpine), so a new patch image can break a
@@ -30,7 +32,11 @@ on:
     paths:
       - "deploy/docker/docker-compose.yml"
       - "deploy/docker/nats.conf"
+      - "deploy/docker/Dockerfile"
+      - "deploy/docker/entrypoint.sh"
+      - "Makefile"
       - "scripts/compose_services_smoke.py"
+      - "scripts/compose_nova_smoke.py"
       - "scripts/compose_bootstrap.py"
       - ".github/workflows/compose-services.yml"
   pull_request:
@@ -38,7 +44,11 @@ on:
     paths:
       - "deploy/docker/docker-compose.yml"
       - "deploy/docker/nats.conf"
+      - "deploy/docker/Dockerfile"
+      - "deploy/docker/entrypoint.sh"
+      - "Makefile"
       - "scripts/compose_services_smoke.py"
+      - "scripts/compose_nova_smoke.py"
       - "scripts/compose_bootstrap.py"
       - ".github/workflows/compose-services.yml"
   schedule:
@@ -76,3 +86,22 @@ jobs:
 
       - name: Start the optional services and check them
         run: python3 -I scripts/compose_services_smoke.py --workdir "$RUNNER_TEMP/compose-services"
+
+  nova:
+    name: compose nova service (dashboard + server mode)
+    runs-on: ubuntu-24.04
+    if: github.repository == 'MSKazemi/novafabric' # as above
+    # One image build, two starts, a backup and a restore. The script stops a build after
+    # 20 min and still tears down.
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Build and start the stack with make dev-up, back it up and restore it
+        # The runner's user is not uid 1000, which the container runs as.
+        run: python3 -I scripts/compose_nova_smoke.py --workdir "$RUNNER_TEMP/compose-nova" --sudo-chown

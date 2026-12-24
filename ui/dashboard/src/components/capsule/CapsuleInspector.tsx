@@ -2,7 +2,7 @@ import { Component, useCallback, useEffect, useMemo, useRef, useState } from 're
 import type { ReactNode } from 'react';
 import { clsx } from 'clsx';
 import { capsules } from '../../lib/fixtures';
-import { durationText, recordedDuration } from './callFacts';
+import { durationText, recordedDuration, statedPrompt } from './callFacts';
 import { api } from '../../lib/api';
 import type { RunSummary } from '../../lib/api';
 import { validateCapsule } from '../../lib/validate';
@@ -10,7 +10,8 @@ import {
   normalizeModelCall,
   normalizeToolCall,
 } from '../../lib/traceUtils';
-import { runLabel, shortTs } from '../../lib/runUtils';
+import { runLabel } from '../../lib/runUtils';
+import RunName from '../ui/RunName';
 import { isFailedRunStatus } from '../dashboard/tabs/runs/eventModel';
 import { FIELD_EDGE } from '../../lib/fieldClass';
 
@@ -232,8 +233,8 @@ export default function CapsuleInspector({ capsuleData, onCompareTo }: CapsuleIn
     <div className="grid grid-cols-1 lg:grid-cols-[260px_1fr] gap-4">
       {/* Left — file tree */}
       <aside className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-3">
-        <div className="px-2 py-1.5 mb-2 text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] font-mono">
-          .novafabric/runs/{(data.capsule as { run_id: string }).run_id.slice(0, 8)}…/
+        <div className="px-2 py-1.5 mb-2 text-[10px] text-[var(--color-text-faint)] font-mono break-all">
+          Files of {(data.capsule as { run_id: string }).run_id}
         </div>
         <ul className="space-y-0.5">
           {FILES.map((f) => (
@@ -319,7 +320,8 @@ export default function CapsuleInspector({ capsuleData, onCompareTo }: CapsuleIn
 
       {/* Right — file viewer */}
       <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-sunken)] overflow-hidden flex flex-col min-h-[520px]">
-        <header className="flex items-center justify-between px-4 py-3 border-b border-[var(--color-border)] bg-[var(--color-bg-raised)]">
+        {/* `relative`: the run list opens inside the header's width wherever its button wraps to. */}
+        <header className="relative flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-[var(--color-border)] bg-[var(--color-bg-raised)]">
           <div className="flex items-center gap-3">
             <code className="font-mono text-sm text-[var(--color-text)]">{ioFile ?? active}</code>
             {ioFile === null && (
@@ -329,9 +331,9 @@ export default function CapsuleInspector({ capsuleData, onCompareTo }: CapsuleIn
             )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {onCompareTo && runId && (
-              <div className="relative" ref={pickerRef}>
+              <div ref={pickerRef}>
                 <button
                   type="button"
                   onClick={handleOpenPicker}
@@ -345,7 +347,7 @@ export default function CapsuleInspector({ capsuleData, onCompareTo }: CapsuleIn
                   Compare against…
                 </button>
                 {pickerOpen && (
-                  <div className="absolute right-0 top-full mt-1 z-50 w-72 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] shadow-lg overflow-hidden">
+                  <div className="absolute inset-x-4 sm:left-auto sm:w-72 top-full mt-1 z-50 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] shadow-lg overflow-hidden">
                     <div className="p-2 border-b border-[var(--color-border)]">
                       <input
                         aria-label="Filter runs to compare against"
@@ -371,11 +373,10 @@ export default function CapsuleInspector({ capsuleData, onCompareTo }: CapsuleIn
                           <button
                             type="button"
                             onClick={() => { setPickerOpen(false); onCompareTo(runId, r.run_id); }}
-                            className="w-full flex items-center gap-2 px-3 py-2 text-xs hover:bg-[var(--color-bg-sunken)] transition-colors text-left"
+                            className="relative w-full flex items-center gap-2 px-3 py-2 text-xs hover:bg-[var(--color-bg-sunken)] transition-colors text-left"
                           >
                             <span role="img" aria-label={`Run outcome: ${pickerOutcome(r)}`} className={clsx('inline-block w-2 h-2 rounded-full shrink-0', OUTCOME_DOT[pickerOutcome(r)])} />
-                            <span className="flex-1 truncate font-mono text-[var(--color-text)]">{runLabel(r)}</span>
-                            <span className="shrink-0 text-[10px] text-[var(--color-text-faint)]">{shortTs(r.created_at)}</span>
+                            <RunName run={r} />
                           </button>
                         </li>
                       ))}
@@ -415,7 +416,7 @@ export default function CapsuleInspector({ capsuleData, onCompareTo }: CapsuleIn
           </div>
         </header>
 
-        <div className="flex-1 overflow-auto p-4 font-mono text-sm leading-relaxed">
+        <div className="flex-1 overflow-auto p-4 font-mono text-sm leading-relaxed" tabIndex={0} role="region" aria-label="File contents">
           <RenderErrorBoundary>
           {active === 'capsule.yaml' && (
             <pre className="whitespace-pre text-[var(--color-text)]">{data.capsuleYaml}</pre>
@@ -637,6 +638,7 @@ function ModelCallsView({ calls, hoveredSpan }: { calls: unknown[]; hoveredSpan:
     <ul className="space-y-3">
       {calls.map((call, i) => {
         const c = normalizeModelCall(call as Record<string, unknown>);
+        const prompt = statedPrompt(c.raw);
         const matched = hoveredSpan?.startsWith('model_') && hoveredSpan.endsWith(String(i + 1).padStart(3, '0'));
         const ok = c.status === 'success' || c.status === 'ok';
         return (
@@ -666,6 +668,7 @@ function ModelCallsView({ calls, hoveredSpan }: { calls: unknown[]; hoveredSpan:
               </div>
               <code className="text-xs text-[var(--color-text-faint)]">{c.id}</code>
             </header>
+            {prompt && <p className="mb-2 text-xs text-[var(--color-text-muted)] break-words">{prompt}</p>}
             <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs text-[var(--color-text-muted)]">
               {c.temperature != null && (
                 <div className="flex justify-between">

@@ -334,12 +334,24 @@ timestamp the ingest time is only the importing machine's clock.
 |---|---|---|
 | model | `gen_ai.request.model`, `gen_ai.response.model` | `llm.model_name` |
 | provider | `gen_ai.system`, else `gen_ai.provider.name` (the current OTel name, also kept under `otlp.unmapped`) | `llm.provider`, `llm.system` |
-| token usage | `gen_ai.usage.input_tokens`, `.output_tokens` | `llm.token_count.prompt`, `.completion` |
+| token usage | `gen_ai.usage.input_tokens`, `.output_tokens`, else the older `.prompt_tokens`, `.completion_tokens` (also kept under `otlp.unmapped`) | `llm.token_count.prompt`, `.completion` |
+| token total, in `nova.usage` only | `gen_ai.usage.total_tokens`, else `llm.usage.total_tokens` | not mapped |
 | request parameters | `gen_ai.request.*` (temperature, top_p, top_k, max_tokens, seed, penalties, stop_sequences, choice.count) | `llm.invocation_parameters` (JSON; no choice count) |
 | response id, finish reasons | `gen_ai.response.id`, `.finish_reasons` | not mapped |
 | content (stored only at `forensic`/`air_gapped`; otherwise its shape and keyed digest under `otlp.content_withheld`) | `gen_ai.input.messages`, `.output.messages`, `.request.messages`, `.response.choices`, `.system_instructions` | `input.value`, `output.value`, `llm.input_messages`, `llm.output_messages`, `llm.prompts` |
 | tool | `gen_ai.tool.name`, `.call.id`, `.description`, `.type` | `tool.name`, `tool.description`, `tool_call.id` |
 | agent name | `gen_ai.agent.name` | `graph.node.name` |
+| Langfuse prompt name and version (on a model call, under `otlp.unmapped`; see [the Langfuse guide](integrations/langfuse.md#which-langfuse-prompt-a-run-used)) | `langfuse.observation.prompt.name`, `.version`, or `langfuse.prompt.name`, `.version` | same keys |
+
+The older token names are those of the GenAI conventions before 1.27.0. OpenLLMetry's OpenAI
+instrumentation sent them up to 0.47.5, and the Vercel AI SDK in 3.3.0; this comes from their
+source, no export of either was tried. If a span carries both names, the current one is the count,
+even when they differ, and the other value stays under `otlp.unmapped`. A total is stored as sent
+and is not checked against the other two.
+
+A `generation`, `embedding` or `tool` span of the Langfuse SDK, which has only `langfuse.*`
+attributes, is imported too *(experimental)*; see
+[what is taken from it](integrations/langfuse.md#which-langfuse-prompt-a-run-used).
 
 An OpenInference `CHAIN` span is an agent span: it names the agent if it is the first one, and
 records no call.
@@ -418,7 +430,8 @@ the checked target's name are recorded.
   file it came from.
 - Trace ids, span ids, parent links, resource and scope attributes.
 - OpenInference's flattened messages (`llm.input_messages.0.message.content` and the like).
-- Values of other attributes outside `gen_ai.*`/`novafabric.*`. Their keys appear in
+- Values of other attributes outside `gen_ai.*`/`novafabric.*`, except the Langfuse prompt
+  name and version of a model span. Their keys appear in
   `result.dropped_keys` in Python (which also lists some keys whose values were mapped,
   such as `llm.model_name`); the HTTP response and the capsule do not list them.
 - Some `gen_ai.*`/`novafabric.*` attributes, with no entry in any list: on tool spans the
@@ -434,6 +447,13 @@ the checked target's name are recorded.
 - Any check of record schemas: `nova validate` does not check call records (see "The
   record schemas" below). Calls stay in the order sent.
 - Span events, except for their severity.
+- Workflow spans (`invoke_workflow`, and any other `invoke_…` operation than `invoke_agent`). Such a
+  span wraps calls that have spans of their own, so it is never a model call, and token counts on
+  it are not added to theirs. It is counted in `metadata.otlp.spans_skipped`. The capsule does not
+  say that one of the skipped spans was a workflow: its name, times and usage are not kept, and only
+  `result.dropped_keys` in Python lists its attribute keys. If it failed, the run still says
+  `span_error`. Two exceptions: with a `gen_ai.agent.*` attribute it is read as an agent span, which
+  names the agent, and an export with nothing but workflow spans makes no capsule.
 - Spans with nothing mappable (only counted), and agent or chain spans beyond the first
   one's name.
 
@@ -526,6 +546,9 @@ lists the codes, comma separated; the codes hold no value from the export.
 | More than one trace id, or more than one `gen_ai.conversation.id` or `session.id` | **One** capsule holding all of them (by default; see "One capsule per trace" below). Run: `multiple_traces`, `multiple_sessions`. With several trace ids, `metadata.otlp.trace_count` says how many, and `trace.jsonl` has one `novafabric.otlp_ingest.trace` span per trace that has a call, with that trace's own times; each call's `parent_span_id` names its trace's span. The manifest's `duration_ms`, the token totals and `otlp.agent_name` do not separate them, and a guardrail record does not say which trace it is from. A collector that batches unrelated traces gives this |
 | A span with an end time and no status | `success`: OpenTelemetry leaves the status unset on a normal end. It does **not** show the operation did what it was meant to |
 | A span that is left out and that nothing else points at | Its call is absent. Nothing reports the gap |
+| One trace sent in several requests | One capsule per request, never joined. A part whose parent span is in another request says `parent_span_missing`; a part that names no absent parent, such as the first one, can read `success`, and nothing in it says that more of the trace exists |
+| A span link (`links`) | Not followed, not kept and not reported, whether it names a span of this export, of another capsule or of nothing |
+| An attribute that names a run or a capsule (`novafabric.run_id`, …) | Not used: the capsule gets its own new `run_id` and no parent run. The attribute is kept like any other unknown one, as something the sender said |
 | A NeMo Guardrails rail span with `rail.stop` true: the rail blocked the request | A `GuardrailEvaluated` record in `guardrail_events.jsonl`, outcome `blocked`. Run: `guardrail_blocked` |
 | A NeMo Guardrails rail span that failed, has no usable end time, or whose `rail.stop` is not `true` or `false` | The same record, outcome `error`. Run: `guardrail_outcome_unknown` |
 | An OpenInference `GUARDRAIL` span whose producer reports that it stopped the request | The same record, outcome `blocked`. Run: `guardrail_blocked` |
@@ -546,7 +569,7 @@ say so; neither changes the run's `status`:
 
 | Value | Meaning |
 |---|---|
-| `tested` | Every scope is one whose real output is a fixture in this repository: `@mastra/otel-exporter` 1.6.5, `nemo-guardrails` and `nemo_guardrails` 0.25.0, or NovaFabric's own exporter at the current mapping version |
+| `tested` | Every scope is one whose real output is a fixture in this repository: `@mastra/otel-exporter` 1.6.5, `langfuse-sdk` 5.3.0 (Python), `nemo-guardrails` and `nemo_guardrails` 0.25.0, or NovaFabric's own exporter at the current mapping version |
 | `untested` | At least one scope has another name or version. **The mapping is a guess for its spans**: a call may be missing or a field misread |
 | `unidentified` | At least one span does not say which version produced it (no scope, no version, or a version that is not the producer's), so nothing can be said. NeMo Relay, NeMo Agent Toolkit and the Vercel AI SDK give this, although releases of them were tested |
 
@@ -851,8 +874,8 @@ host:
 
 When no digest can be resolved, `image` carries `unresolved_reason` instead; a digest is
 never inferred from the tag. When `nova capture` runs inside a Slurm job, or you use
-`--runner slurm`, `host.slurm` records the job id (plus array ids, partition, cluster and node
-count when Slurm sets them). Node names are recorded only as a hash, the same way the hostname
+`--runner slurm`, `host.slurm` records the job id (plus array ids, partition, cluster, node
+count and restart count when Slurm sets them). Node names are recorded only as a hash, the same way the hostname
 is. The environment lock still describes the machine that ran `nova`, not the container.
 Every field, and what is not recorded:
 [run-capsule.md](architecture/run-capsule.md#hostrunner-and-hostslurm-experimental-adr-0307).
@@ -1552,7 +1575,8 @@ The edges are also indexed into a local SQLite graph at
 is a derived index** — if you lose it, run `nova lineage import <runs-dir>`; the
 `lineage.jsonl` files inside the capsules are the source of truth. The asset registry
 in that file, and the dependency edges declared at asset registration, are not in any
-capsule: back up `registry.db`.
+capsule: back them up with `nova backup create`. To copy or replace `registry.db` by hand,
+[stop the server first](ops/backup-restore.md#copy-or-replace-the-registry-file).
 
 ---
 

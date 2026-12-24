@@ -94,8 +94,8 @@ test('an N-run comparison with one refused run marks only that run as refused, w
   await mockDiffPerPair(page, 'run-003');
   await gotoDashboard(page, 'run_ids=run-001,run-002,run-003');
 
-  const refused = page.getByRole('button', { name: /vs\s*run-003…/ });
-  const allowed = page.getByRole('button', { name: /vs\s*run-002…/ });
+  const refused = page.getByRole('button', { name: /vs\s*run-003/ });
+  const allowed = page.getByRole('button', { name: /vs\s*run-002/ });
   await expect(refused).toContainText('error');
   await expect(refused.locator('[data-verdict]')).toHaveCount(0);
   // The other run's comparison still completes and carries the server's verdict.
@@ -136,6 +136,8 @@ test('Back and Forward restore the pair and never leave the other pair\'s report
 test('swapping writes the run ids to the URL query', async ({ page }) => {
   await mockApi(page, { '/api/diff': { body: diffBody('run-001', 'run-002') } });
   await gotoDashboard(page, 'tab=diff&run_a=run-001&run_b=run-002');
+  // The pair in the link is compared at once, and Swap is off meanwhile: a click just then is lost.
+  await expect(cliFor(page, 'run-001', 'run-002')).toBeVisible();
   await page.getByRole('button', { name: 'Swap run A and run B' }).click();
 
   // The query is written after the click, not during it: wait for it instead of reading it at once.

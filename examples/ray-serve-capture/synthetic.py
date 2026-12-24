@@ -17,6 +17,8 @@ from typing import Any
 MODEL_OK = "synthetic-ok"
 MODEL_ERROR = "synthetic-error"
 MODEL_SLOW = "synthetic-slow"
+#: Only for ``demo.py``: the replica that gets it exits without an answer.
+MODEL_CRASH = "synthetic-crash"
 SLOW_SECONDS = 2.0
 #: Pause between stream chunks, so a client can close a stream while it is still open.
 CHUNK_SECONDS = 0.05

@@ -87,6 +87,7 @@ class NovaCapsuleTracingProcessor(_TracingProcessor):
         writer = open_capsule_writer(self._data_dir, run_id, hook="adapter-openai_agents")
         if writer is None:  # an unusable capsule store: this trace runs uncaptured
             return
+        writer.record_identity({"framework": "openai_agents"})
         self._invocations[run_id] = adapter_run.facet
         self._cwds[run_id] = current_dir()
         self._outer_errors[run_id] = sys.exception()

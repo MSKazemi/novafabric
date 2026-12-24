@@ -262,7 +262,7 @@
     },
     "git": {
       "$ref": "#/$defs/GitContext",
-      "description": "Git repository context at capture time. Populated when run inside a git repo."
+      "description": "What git said about the working directory just before the workload started. Off by default: `nova capture` writes it only with NOVAFABRIC_CAPTURE_GIT=on, and leaves the whole object out when one of the three facts is not certain. Its absence says nothing about where the run happened. It does not prove which code ran: uncommitted and ignored files are not identified, and installed packages are not covered."
     },
     "exit_code": {
       "type": "integer",
@@ -801,6 +801,11 @@
               "pattern": "^[0-9]+$",
               "description": "SLURM_ARRAY_TASK_ID."
             },
+            "restart_count": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "SLURM_RESTART_COUNT: how many times Slurm had restarted this job when the run began. Every attempt of a requeued job has the same job_id. Slurm sets the variable only after a restart, so absent means not reported (a first attempt, or a capsule that does not record it), never zero."
+            },
             "node_count": {
               "type": "integer",
               "minimum": 1,
@@ -976,7 +981,7 @@
         },
         "dirty": {
           "type": "boolean",
-          "description": "True if the working tree had uncommitted changes at capture."
+          "description": "True if git reported uncommitted changes just before the workload started, untracked files included. Ignored files do not count, and what changed is not recorded."
         },
         "remote_url": {
           "type": "string",

@@ -13,7 +13,8 @@
 # limitations under the License.
 """EU AI Act Annex IV technical documentation exporter (cap-002).
 
-Regulation (EU) 2024/1689, Annex IV — 15 mandatory elements.
+The document has 15 elements. They are NovaFabric's own checklist, not a list in
+Regulation (EU) 2024/1689: see ``annex_iv_mapping.yaml``.
 """
 
 from __future__ import annotations
@@ -25,9 +26,14 @@ from pathlib import Path
 from typing import Any
 
 from novafabric import _bounded_yaml
-from novafabric._capsule_fs import is_capsule_regular_file, read_capsule_text
+from novafabric._capsule_fs import (
+    is_capsule_regular_file,
+    read_capsule_text,
+    sha256_required_capsule_file,
+)
+from novafabric._capsule_incomplete import record_incomplete_reason
 
-from ._seal_guard import ReportSeal, capture_incomplete_reason, report_view
+from ._seal_guard import ReportSeal, report_view
 from .models import (
     COMPLETENESS_COMPLETE,
     COMPLETENESS_MISSING,
@@ -37,14 +43,20 @@ from .models import (
     AnnexIVDocument,
     AnnexIVElement,
 )
-from .provenance import EvidenceSource, EvidenceSourceRef, build_capsule_ref, mark
+from .provenance import (
+    CAPSULE_REF_FILES,
+    EvidenceSource,
+    EvidenceSourceRef,
+    build_capsule_ref,
+    mark,
+)
 
 logger = logging.getLogger(__name__)
 
 _MAPPING_PATH = Path(__file__).parent / "annex_iv_mapping.yaml"
 
-# Annex IV re-performable references anchor on the manifest (the exporter reads
-# no event streams), so a third party re-hashing capsule.yaml reproduces it.
+# Annex IV re-performable references anchor on the manifest (no element states what an
+# event stream holds), so a third party re-hashing capsule.yaml reproduces it.
 _ANNEX_REF_FILES = ("capsule.yaml",)
 
 
@@ -59,7 +71,7 @@ def _mark_element(
     operator_overridden: bool,
     capsule_ref: EvidenceSourceRef | None,
 ) -> tuple[EvidenceSource, EvidenceSourceRef | None]:
-    """Map an Annex IV element's origin to an ADR-0197 provenance marker.
+    """Map a checklist element's origin to an ADR-0197 provenance marker.
 
     * operator override or ``operator_declared`` → ``operator_asserted`` — the
       operator supplied the text; NovaFabric did not derive it;
@@ -175,7 +187,7 @@ class AnnexIVExporter:
     """Builds an :class:`AnnexIVDocument` from a capsule store.
 
     Reads the capsule manifest and associated JSONL files to populate
-    the 15 mandatory EU AI Act Annex IV elements.
+    the 15 elements of NovaFabric's checklist for EU AI Act Annex IV.
 
     Elements marked ``operator_declared`` are populated with a template
     instructing the operator to fill in the missing information.
@@ -205,6 +217,11 @@ class AnnexIVExporter:
             A complete :class:`AnnexIVDocument` with all 15 elements. A capsule
             whose seal is broken or does not cover it still yields one, with
             ``seal_status`` set and nothing ``capsule_verified`` on a broken seal.
+
+        Raises:
+            CapsuleRequiredFileError: a record stream is present but unusable (no
+                permission, a link, FIFO or directory), as in the Article 12 and
+                NIS2 reports.
         """
         with report_view(capsule_dir) as (view, seal):
             return self._build(deployment_id, view, operator_overrides, seal)
@@ -221,7 +238,11 @@ class AnnexIVExporter:
         elements: list[AnnexIVElement] = []
         generated_at = datetime.now(timezone.utc).isoformat()
         capsule_ref = _capsule_ref(capsule_dir, generated_at)
-        incomplete = capture_incomplete_reason(capsule_dir)
+        # The reference digests the manifest only. The streams are read all the same,
+        # so that a file the Article 12 report refuses is refused here too.
+        for name in CAPSULE_REF_FILES:
+            sha256_required_capsule_file(capsule_dir, name, operation="compliance export")
+        incomplete = record_incomplete_reason(capsule_dir)
 
         for spec in self._mapping:
             elem_id = spec["element_id"]

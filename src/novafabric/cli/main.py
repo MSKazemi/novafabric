@@ -18,171 +18,193 @@ from novafabric._sqlite_util import DatabaseUnusableError, is_unusable_database
 from novafabric._token_env import UnusableTokenError
 from novafabric.buildinfo import detect_build
 from novafabric.capsule._manifest_write import SealedCapsuleError
-from novafabric.capsule.cli import capsule_phase3_app
 from novafabric.cli._community import VERSION_INVITE, hint_enabled
 from novafabric.cli._finite import guard_decimal_options
+from novafabric.cli._lazy import LazyTyper, lazy
 from novafabric.cli._missing_extra import missing_extra_message
 from novafabric.cli._sealed_output import guard_output_options
-from novafabric.cli.a2a_card import app as a2a_card_app
-from novafabric.cli.a2a_objects import app as a2a_objects_app
-from novafabric.cli.aibom import aibom_app
-from novafabric.cli.annotate import annotate_app
-from novafabric.cli.api_proxy import api_proxy_cmd
-from novafabric.cli.approve import approve_cmd
-from novafabric.cli.asset import asset_app
-from novafabric.cli.assure import assure_cmd
-from novafabric.cli.assure_alarm import app as assure_alarm_app
-from novafabric.cli.assure_baseline import app as assure_baseline_app
-from novafabric.cli.assure_canary import app as assure_canary_app
-from novafabric.cli.assure_case import assure_case_cmd
-from novafabric.cli.assure_coverage import assure_coverage_cmd
-from novafabric.cli.assure_impact import app as assure_impact_app
-from novafabric.cli.assure_run import app as assure_run_app
-from novafabric.cli.audit import app as audit_app
-from novafabric.cli.audit_log import app as audit_log_app
-from novafabric.cli.background_jobs import app as jobs_app
-from novafabric.cli.backup import app as backup_app
-from novafabric.cli.backup import restore_cmd
-from novafabric.cli.capsule import app as capsule_app
-from novafabric.cli.capture import capture_cmd
-from novafabric.cli.capture_level import app as capture_level_app
-from novafabric.cli.capture_ui import app as capture_ui_app
-from novafabric.cli.classify import app as classify_app
-from novafabric.cli.collector import collector_app
-from novafabric.cli.comment import app as comment_app
-from novafabric.cli.consent import app as consent_app
-from novafabric.cli.cost import app as cost_app
-from novafabric.cli.cost_attribute import cost_attribute_cmd
-from novafabric.cli.cost_fairness import cost_fairness_cmd
-from novafabric.cli.cost_rollup import cost_rollup_cmd
-from novafabric.cli.cost_usage_breakdown import cost_usage_breakdown_cmd
-from novafabric.cli.daemon import app as daemon_app
-from novafabric.cli.dashboard import dashboard_app
-from novafabric.cli.dataset import dataset_app
-from novafabric.cli.diagnose import diagnose_cmd
-from novafabric.cli.diff import diff_cmd
-from novafabric.cli.doctor import doctor_cmd
-from novafabric.cli.drift import app as drift_app
-from novafabric.cli.dsar import dsar_app
-from novafabric.cli.embodied import embodied_app
-from novafabric.cli.energy import app as energy_app
-from novafabric.cli.erasure import app as erasure_app
-from novafabric.cli.euaiact import euaiact_app
-from novafabric.cli.eval_run import eval_app
-from novafabric.cli.eval_suite_chain import suite_chain_app
-from novafabric.cli.events import events_app
-from novafabric.cli.evidence import evidence_app
-from novafabric.cli.experiment import experiment_app
-from novafabric.cli.export_accessibility import export_accessibility_claim_cmd
-from novafabric.cli.export_adverse_action import export_adverse_action_cmd
-from novafabric.cli.export_blob import export_blob_cmd
-from novafabric.cli.export_c2pa import export_c2pa_cmd
-from novafabric.cli.export_cat import export_cat_cmd
-from novafabric.cli.export_citizen import export_citizen_explanation_cmd
-from novafabric.cli.export_compliance import export_compliance_app
-from novafabric.cli.export_control_attestation import export_control_attestation_cmd
-from novafabric.cli.export_election import export_election_disclosure_cmd
-from novafabric.cli.export_evidence import (
-    export_aibom_cmd,
-    export_annex_iv_cmd,
-    export_evidence_cmd,
-    export_hipaa_proof_cmd,
-    export_nis2_cmd,
-    export_nist_rmf_cmd,
-    export_ropa_cmd,
-)
-from novafabric.cli.export_examiner import app as export_examiner_app
-from novafabric.cli.export_finance import export_model_risk_cmd
-from novafabric.cli.export_foia import export_foia_cmd
-from novafabric.cli.export_html import export_cmd
-from novafabric.cli.export_model_independence import export_model_independence_cmd
-from novafabric.cli.export_part11 import export_part11_cmd
-from novafabric.cli.export_public import export_public_annex_viii_cmd
-from novafabric.cli.export_public_disclosure import export_public_disclosure_cmd
-from novafabric.cli.export_public_incident import export_public_incident_cmd
-from novafabric.cli.export_rai import export_rai_scorecard_cmd
-from novafabric.cli.export_retention import export_retention_cmd
-from novafabric.cli.export_rocrate import export_rocrate_cmd
-from novafabric.cli.export_rocrate_science import export_rocrate_science_cmd
-from novafabric.cli.export_system_card import export_system_card_cmd
-from novafabric.cli.export_transparency_register import export_transparency_register_cmd
-from novafabric.cli.export_whistleblower import export_whistleblower_cmd
-from novafabric.cli.forensics import forensics_app
-from novafabric.cli.frontier_safety import safety_app as frontier_safety_app
-from novafabric.cli.graph import graph_app
 from novafabric.cli.help_panels import apply_help_panels, order_by_panel
-from novafabric.cli.hitl import app as hitl_app
-from novafabric.cli.hold import app as hold_app
-from novafabric.cli.import_blob import import_cmd
-from novafabric.cli.incident import incident_app
-from novafabric.cli.ingest_capsule import ingest_capsule_cmd
-from novafabric.cli.init_ import init_cmd
-from novafabric.cli.insights import insights_cmd
-from novafabric.cli.inspect_ import inspect_cmd
-from novafabric.cli.insurance import app as insurance_app
-from novafabric.cli.insurance_insurability import insurability_cmd
-from novafabric.cli.kg import kg_app
-from novafabric.cli.label import label_app
-from novafabric.cli.ledger import ledger_app
-from novafabric.cli.lineage import lineage_app
-from novafabric.cli.lineage_migrate import lineage_store_app
-from novafabric.cli.list_ import list_cmd
-from novafabric.cli.login import login_cmd, logout_cmd
-from novafabric.cli.mcp_ import app as mcp_app
-from novafabric.cli.mcp_proxy import mcp_proxy_cmd
-from novafabric.cli.media import media_app
-from novafabric.cli.memory import memory_app
-from novafabric.cli.memstore import memstore_app
-from novafabric.cli.merkle_tree import merkle_tree_cmd
-from novafabric.cli.migrate import migrate_to_postgres_cmd
-from novafabric.cli.migrate_capsule import migrate_capsule_cmd
-from novafabric.cli.migrate_format import migrate_format_cmd
-from novafabric.cli.migrate_schema import migrate_schema_cmd
-from novafabric.cli.model import model_app
-from novafabric.cli.passport import passport_app
-from novafabric.cli.pii_erase import app as pii_app
-from novafabric.cli.policy import app as policy_app
-from novafabric.cli.preservation import preservation_app
-from novafabric.cli.pricing import app as pricing_app
-from novafabric.cli.promote import promote_app
-from novafabric.cli.prompt import prompt_app
-from novafabric.cli.provenance import app as provenance_app
-from novafabric.cli.query import query_cmd
-from novafabric.cli.rebuild import app as rebuild_app
-from novafabric.cli.redact import redact_cmd, subject_proof_cmd
-from novafabric.cli.redaction_xray import redaction_xray_cmd
-from novafabric.cli.register import register_cmd
-from novafabric.cli.replay import replay_cmd
-from novafabric.cli.replay_equivalence import app as replay_equivalence_app
-from novafabric.cli.report import report_cmd
-from novafabric.cli.retention import app as retention_app
-from novafabric.cli.rollback import rollback_cmd
-from novafabric.cli.safety_case import safety_case_app
-from novafabric.cli.scan_secrets import scan_secrets_cmd
-from novafabric.cli.schema import app as schema_app
-from novafabric.cli.science import app as science_app
-from novafabric.cli.score import score_app
-from novafabric.cli.seal_init import seal_init_cmd
-from novafabric.cli.seal_propose import seal_app
-from novafabric.cli.search import search_cmd
-from novafabric.cli.serve import serve_cmd
-from novafabric.cli.server import server_app
-from novafabric.cli.session import session_app
-from novafabric.cli.settlement import settlement_app
-from novafabric.cli.storage_scale import app as storage_scale_app
-from novafabric.cli.suggest_register import suggest_register_cmd
-from novafabric.cli.support_bundle import support_bundle_cmd
-from novafabric.cli.toolschema import app as toolschema_app
-from novafabric.cli.trend import trend_cmd
-from novafabric.cli.trust_path import trust_path_app
-from novafabric.cli.trust_radar import trust_radar_cmd
-from novafabric.cli.unregister import unregister_cmd
-from novafabric.cli.validate import validate_cmd
-from novafabric.cli.verify import verify_cmd
-from novafabric.cli.verify_envelope import verify_envelope_cmd
-from novafabric.cli.view import view_app
-from novafabric.metadata_store.cli import metadata_db_app
 from novafabric.policy import PolicyEngineWarning
+
+# Each is imported when its command runs, or when the whole table is shown
+# (cli/_lazy.py). A plain import here is paid at every start of `nova`.
+capsule_phase3_app = lazy("novafabric.capsule.cli:capsule_phase3_app")
+a2a_card_app = lazy("novafabric.cli.a2a_card:app")
+a2a_objects_app = lazy("novafabric.cli.a2a_objects:app")
+aibom_app = lazy("novafabric.cli.aibom:aibom_app")
+annotate_app = lazy("novafabric.cli.annotate:annotate_app")
+api_proxy_cmd = lazy("novafabric.cli.api_proxy:api_proxy_cmd")
+approve_cmd = lazy("novafabric.cli.approve:approve_cmd")
+asset_app = lazy("novafabric.cli.asset:asset_app")
+assure_cmd = lazy("novafabric.cli.assure:assure_cmd")
+assure_alarm_app = lazy("novafabric.cli.assure_alarm:app")
+assure_baseline_app = lazy("novafabric.cli.assure_baseline:app")
+assure_canary_app = lazy("novafabric.cli.assure_canary:app")
+assure_case_cmd = lazy("novafabric.cli.assure_case:assure_case_cmd")
+assure_coverage_cmd = lazy("novafabric.cli.assure_coverage:assure_coverage_cmd")
+assure_impact_app = lazy("novafabric.cli.assure_impact:app")
+assure_run_app = lazy("novafabric.cli.assure_run:app")
+audit_app = lazy("novafabric.cli.audit:app")
+audit_log_app = lazy("novafabric.cli.audit_log:app")
+jobs_app = lazy("novafabric.cli.background_jobs:app")
+backup_app = lazy("novafabric.cli.backup:app")
+restore_cmd = lazy("novafabric.cli.backup:restore_cmd")
+capsule_app = lazy("novafabric.cli.capsule:app")
+capture_cmd = lazy("novafabric.cli.capture:capture_cmd")
+capture_level_app = lazy("novafabric.cli.capture_level:app")
+capture_ui_app = lazy("novafabric.cli.capture_ui:app")
+classify_app = lazy("novafabric.cli.classify:app")
+collector_app = lazy("novafabric.cli.collector:collector_app")
+comment_app = lazy("novafabric.cli.comment:app")
+consent_app = lazy("novafabric.cli.consent:app")
+cost_app = lazy("novafabric.cli.cost:app")
+cost_attribute_cmd = lazy("novafabric.cli.cost_attribute:cost_attribute_cmd")
+cost_fairness_cmd = lazy("novafabric.cli.cost_fairness:cost_fairness_cmd")
+cost_rollup_cmd = lazy("novafabric.cli.cost_rollup:cost_rollup_cmd")
+cost_usage_breakdown_cmd = lazy("novafabric.cli.cost_usage_breakdown:cost_usage_breakdown_cmd")
+daemon_app = lazy("novafabric.cli.daemon:app")
+dashboard_app = lazy("novafabric.cli.dashboard:dashboard_app")
+dataset_app = lazy("novafabric.cli.dataset:dataset_app")
+diagnose_cmd = lazy("novafabric.cli.diagnose:diagnose_cmd")
+diff_cmd = lazy("novafabric.cli.diff:diff_cmd")
+doctor_cmd = lazy("novafabric.cli.doctor:doctor_cmd")
+drift_app = lazy("novafabric.cli.drift:app")
+dsar_app = lazy("novafabric.cli.dsar:dsar_app")
+embodied_app = lazy("novafabric.cli.embodied:embodied_app")
+energy_app = lazy("novafabric.cli.energy:app")
+erasure_app = lazy("novafabric.cli.erasure:app")
+euaiact_app = lazy("novafabric.cli.euaiact:euaiact_app")
+eval_app = lazy("novafabric.cli.eval_run:eval_app")
+suite_chain_app = lazy("novafabric.cli.eval_suite_chain:suite_chain_app")
+events_app = lazy("novafabric.cli.events:events_app")
+evidence_app = lazy("novafabric.cli.evidence:evidence_app")
+experiment_app = lazy("novafabric.cli.experiment:experiment_app")
+export_accessibility_claim_cmd = lazy(
+    "novafabric.cli.export_accessibility:export_accessibility_claim_cmd"
+)
+export_adverse_action_cmd = lazy("novafabric.cli.export_adverse_action:export_adverse_action_cmd")
+export_blob_cmd = lazy("novafabric.cli.export_blob:export_blob_cmd")
+export_c2pa_cmd = lazy("novafabric.cli.export_c2pa:export_c2pa_cmd")
+export_cat_cmd = lazy("novafabric.cli.export_cat:export_cat_cmd")
+export_citizen_explanation_cmd = lazy(
+    "novafabric.cli.export_citizen:export_citizen_explanation_cmd"
+)
+export_compliance_app = lazy("novafabric.cli.export_compliance:export_compliance_app")
+export_control_attestation_cmd = lazy(
+    "novafabric.cli.export_control_attestation:export_control_attestation_cmd"
+)
+export_election_disclosure_cmd = lazy(
+    "novafabric.cli.export_election:export_election_disclosure_cmd"
+)
+export_aibom_cmd = lazy("novafabric.cli.export_evidence:export_aibom_cmd")
+export_annex_iv_cmd = lazy("novafabric.cli.export_evidence:export_annex_iv_cmd")
+export_evidence_cmd = lazy("novafabric.cli.export_evidence:export_evidence_cmd")
+export_hipaa_proof_cmd = lazy("novafabric.cli.export_evidence:export_hipaa_proof_cmd")
+export_nis2_cmd = lazy("novafabric.cli.export_evidence:export_nis2_cmd")
+export_nist_rmf_cmd = lazy("novafabric.cli.export_evidence:export_nist_rmf_cmd")
+export_ropa_cmd = lazy("novafabric.cli.export_evidence:export_ropa_cmd")
+export_examiner_app = lazy("novafabric.cli.export_examiner:app")
+export_model_risk_cmd = lazy("novafabric.cli.export_finance:export_model_risk_cmd")
+export_foia_cmd = lazy("novafabric.cli.export_foia:export_foia_cmd")
+export_cmd = lazy("novafabric.cli.export_html:export_cmd")
+export_model_independence_cmd = lazy(
+    "novafabric.cli.export_model_independence:export_model_independence_cmd"
+)
+export_part11_cmd = lazy("novafabric.cli.export_part11:export_part11_cmd")
+export_public_annex_viii_cmd = lazy("novafabric.cli.export_public:export_public_annex_viii_cmd")
+export_public_disclosure_cmd = lazy(
+    "novafabric.cli.export_public_disclosure:export_public_disclosure_cmd"
+)
+export_public_incident_cmd = lazy(
+    "novafabric.cli.export_public_incident:export_public_incident_cmd"
+)
+export_rai_scorecard_cmd = lazy("novafabric.cli.export_rai:export_rai_scorecard_cmd")
+export_retention_cmd = lazy("novafabric.cli.export_retention:export_retention_cmd")
+export_rocrate_cmd = lazy("novafabric.cli.export_rocrate:export_rocrate_cmd")
+export_rocrate_science_cmd = lazy(
+    "novafabric.cli.export_rocrate_science:export_rocrate_science_cmd"
+)
+export_system_card_cmd = lazy("novafabric.cli.export_system_card:export_system_card_cmd")
+export_transparency_register_cmd = lazy(
+    "novafabric.cli.export_transparency_register:export_transparency_register_cmd"
+)
+export_whistleblower_cmd = lazy("novafabric.cli.export_whistleblower:export_whistleblower_cmd")
+forensics_app = lazy("novafabric.cli.forensics:forensics_app")
+frontier_safety_app = lazy("novafabric.cli.frontier_safety:safety_app")
+graph_app = lazy("novafabric.cli.graph:graph_app")
+hitl_app = lazy("novafabric.cli.hitl:app")
+hold_app = lazy("novafabric.cli.hold:app")
+import_cmd = lazy("novafabric.cli.import_blob:import_cmd")
+incident_app = lazy("novafabric.cli.incident:incident_app")
+ingest_capsule_cmd = lazy("novafabric.cli.ingest_capsule:ingest_capsule_cmd")
+init_cmd = lazy("novafabric.cli.init_:init_cmd")
+insights_cmd = lazy("novafabric.cli.insights:insights_cmd")
+inspect_cmd = lazy("novafabric.cli.inspect_:inspect_cmd")
+insurance_app = lazy("novafabric.cli.insurance:app")
+insurability_cmd = lazy("novafabric.cli.insurance_insurability:insurability_cmd")
+kg_app = lazy("novafabric.cli.kg:kg_app")
+label_app = lazy("novafabric.cli.label:label_app")
+ledger_app = lazy("novafabric.cli.ledger:ledger_app")
+lineage_app = lazy("novafabric.cli.lineage:lineage_app")
+lineage_store_app = lazy("novafabric.cli.lineage_migrate:lineage_store_app")
+list_cmd = lazy("novafabric.cli.list_:list_cmd")
+login_cmd = lazy("novafabric.cli.login:login_cmd")
+logout_cmd = lazy("novafabric.cli.login:logout_cmd")
+mcp_app = lazy("novafabric.cli.mcp_:app")
+mcp_proxy_cmd = lazy("novafabric.cli.mcp_proxy:mcp_proxy_cmd")
+media_app = lazy("novafabric.cli.media:media_app")
+memory_app = lazy("novafabric.cli.memory:memory_app")
+memstore_app = lazy("novafabric.cli.memstore:memstore_app")
+merkle_tree_cmd = lazy("novafabric.cli.merkle_tree:merkle_tree_cmd")
+migrate_to_postgres_cmd = lazy("novafabric.cli.migrate:migrate_to_postgres_cmd")
+migrate_capsule_cmd = lazy("novafabric.cli.migrate_capsule:migrate_capsule_cmd")
+migrate_format_cmd = lazy("novafabric.cli.migrate_format:migrate_format_cmd")
+migrate_schema_cmd = lazy("novafabric.cli.migrate_schema:migrate_schema_cmd")
+model_app = lazy("novafabric.cli.model:model_app")
+passport_app = lazy("novafabric.cli.passport:passport_app")
+pii_app = lazy("novafabric.cli.pii_erase:app")
+policy_app = lazy("novafabric.cli.policy:app")
+preservation_app = lazy("novafabric.cli.preservation:preservation_app")
+pricing_app = lazy("novafabric.cli.pricing:app")
+promote_app = lazy("novafabric.cli.promote:promote_app")
+prompt_app = lazy("novafabric.cli.prompt:prompt_app")
+provenance_app = lazy("novafabric.cli.provenance:app")
+query_cmd = lazy("novafabric.cli.query:query_cmd")
+rebuild_app = lazy("novafabric.cli.rebuild:app")
+redact_cmd = lazy("novafabric.cli.redact:redact_cmd")
+subject_proof_cmd = lazy("novafabric.cli.redact:subject_proof_cmd")
+redaction_xray_cmd = lazy("novafabric.cli.redaction_xray:redaction_xray_cmd")
+register_cmd = lazy("novafabric.cli.register:register_cmd")
+replay_cmd = lazy("novafabric.cli.replay:replay_cmd")
+replay_equivalence_app = lazy("novafabric.cli.replay_equivalence:app")
+report_cmd = lazy("novafabric.cli.report:report_cmd")
+retention_app = lazy("novafabric.cli.retention:app")
+rollback_cmd = lazy("novafabric.cli.rollback:rollback_cmd")
+safety_case_app = lazy("novafabric.cli.safety_case:safety_case_app")
+scan_secrets_cmd = lazy("novafabric.cli.scan_secrets:scan_secrets_cmd")
+schema_app = lazy("novafabric.cli.schema:app")
+science_app = lazy("novafabric.cli.science:app")
+score_app = lazy("novafabric.cli.score:score_app")
+seal_init_cmd = lazy("novafabric.cli.seal_init:seal_init_cmd")
+seal_app = lazy("novafabric.cli.seal_propose:seal_app")
+search_cmd = lazy("novafabric.cli.search:search_cmd")
+serve_cmd = lazy("novafabric.cli.serve:serve_cmd")
+server_app = lazy("novafabric.cli.server:server_app")
+session_app = lazy("novafabric.cli.session:session_app")
+settlement_app = lazy("novafabric.cli.settlement:settlement_app")
+storage_scale_app = lazy("novafabric.cli.storage_scale:app")
+suggest_register_cmd = lazy("novafabric.cli.suggest_register:suggest_register_cmd")
+support_bundle_cmd = lazy("novafabric.cli.support_bundle:support_bundle_cmd")
+toolschema_app = lazy("novafabric.cli.toolschema:app")
+trend_cmd = lazy("novafabric.cli.trend:trend_cmd")
+trust_path_app = lazy("novafabric.cli.trust_path:trust_path_app")
+trust_radar_cmd = lazy("novafabric.cli.trust_radar:trust_radar_cmd")
+unregister_cmd = lazy("novafabric.cli.unregister:unregister_cmd")
+validate_cmd = lazy("novafabric.cli.validate:validate_cmd")
+verify_cmd = lazy("novafabric.cli.verify:verify_cmd")
+verify_envelope_cmd = lazy("novafabric.cli.verify_envelope:verify_envelope_cmd")
+view_app = lazy("novafabric.cli.view:view_app")
+metadata_db_app = lazy("novafabric.metadata_store.cli:metadata_db_app")
 
 
 def _get_version() -> str:
@@ -362,7 +384,7 @@ def _format_warning(
     return _python_format_warning(message, category, filename, lineno, line)
 
 
-app = typer.Typer(
+app = LazyTyper(
     name="novafabric",
     help="Capture, replay, audit, and govern AI agent runs.",
     no_args_is_help=True,
@@ -830,12 +852,10 @@ app.add_typer(
 )
 
 # Top-level `nova new-run-id` shortcut (FR-27)
-_new_run_id_cb = capsule_phase3_app.registered_commands[0].callback
-assert _new_run_id_cb is not None
 app.command(
     "new-run-id",
     help="Print a fresh run ID for use as NOVAFABRIC_GLOBAL_RUN_ID.",
-)(_new_run_id_cb)
+)(lazy("novafabric.capsule.cli:capsule_phase3_app.registered_commands.0.callback"))
 
 
 app.add_typer(
@@ -902,8 +922,8 @@ policy_app.add_typer(
     ),
 )
 
-# Last, after every top-level registration: group `nova --help` into panels.
-apply_help_panels(app)
+# Group `nova --help` into panels, once the commands are there.
+app.when_loaded(apply_help_panels)
 
 if __name__ == "__main__":
     app()

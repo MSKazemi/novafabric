@@ -3,10 +3,8 @@ section: Added
 ---
 
 - **MLflow human feedback can be imported into a capsule's scores (experimental, Python API only).**
-  `novafabric.interop.mlflow_feedback.import_feedback` reads one trace and records each human feedback
-  in `scores.jsonl`, keeping keyed digests of the reviewer, text values and rationale unless the
-  capture level stores payloads. A reviewer role in the assessment metadata is recorded the same way,
-  and importing again records a feedback deleted or invalidated in MLflow as a withdrawal, without
-  changing earlier lines. See [MLflow](docs/integrations/mlflow.md#importing-human-feedback).
-  A capsule whose `scores.jsonl` carries `reviewer_role`, `external_ref` or `withdrawn` needs this
-  version or newer to read its scores: earlier releases reject the new fields.
+  `novafabric.interop.mlflow_feedback.import_feedback` reads one trace and records each human
+  feedback in `scores.jsonl`, with keyed digests of the reviewer, text values and rationale unless
+  the capture level stores payloads. Importing again records changes and withdrawals without
+  altering earlier lines. Earlier releases cannot read the scores of such a capsule. See
+  [MLflow](docs/integrations/mlflow.md#importing-human-feedback).

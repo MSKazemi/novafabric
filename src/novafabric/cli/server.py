@@ -33,6 +33,7 @@ from novafabric.cli._path_arg import (
     require_sqlite_database,
     sqlite_file_problem,
 )
+from novafabric.cli._port import EXIT_PORT_IN_USE, address_in_use
 
 if TYPE_CHECKING:
     from novafabric.server.config import ServerConfig
@@ -267,6 +268,14 @@ def start_cmd(
         # Before the token file is written.
         typer.echo(f"Refusing to start: {exc}", err=True)
         raise typer.Exit(code=2) from None
+    if address_in_use(cfg.host, cfg.port):
+        typer.echo(
+            f"Refusing to start: port {cfg.port} on {cfg.host} is already in use. Stop the "
+            f"process that holds it (ss -ltnp 'sport = :{cfg.port}' shows it) or choose "
+            "another port with --port.",
+            err=True,
+        )
+        raise typer.Exit(code=EXIT_PORT_IN_USE)
 
     # Structured startup logging (uvicorn configures its own loggers later).
     # configure_logging honours --log-format / NOVAFABRIC_SERVER_LOG_FORMAT and

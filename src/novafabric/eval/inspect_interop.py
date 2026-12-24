@@ -62,6 +62,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from novafabric._decode_error import without_document
 from novafabric._json_depth import NestingTooDeepError, check_nesting
 from novafabric.capture.secrets import (
     redact_identifiers,
@@ -72,6 +73,7 @@ from novafabric.compliance.export._seal_guard import sealed_export
 from novafabric.eval._inspect_run import CapturedRun, read_captured_run
 from novafabric.eval.score_store import capsule_scores as scores_of_capsule
 from novafabric.eval.scores import (
+    INSPECT_EVALUATOR_PREFIX,
     Score,
     ScoreSource,
     ScoreValueType,
@@ -289,7 +291,7 @@ def import_inspect_log(path: str | Path) -> InspectImportResult:
     except NestingTooDeepError as exc:
         raise InspectLogError(f"{p}: {exc}") from exc
     except (ValueError, RecursionError) as exc:
-        raise InspectLogError(f"{p}: not valid JSON: {exc}") from exc
+        raise InspectLogError(f"{p}: not valid JSON: {exc}") from without_document(exc)
     return import_inspect_data(data, str(p))
 
 
@@ -416,7 +418,7 @@ def import_inspect_data(data: Any, label: str) -> InspectImportResult:
                             value=value,
                             value_type=value_type,
                             source=_scorer_source(scorer),
-                            evaluator_id=f"inspect-ai:{scorer}",
+                            evaluator_id=f"{INSPECT_EVALUATOR_PREFIX}{scorer}",
                             eval_card_digest=_scorer_card_digest(scorer),
                         )
                     )
@@ -481,7 +483,7 @@ def import_inspect_data(data: Any, label: str) -> InspectImportResult:
                         value=mapped[0],
                         value_type=ScoreValueType.NUMERIC,
                         source=_scorer_source(scorer),
-                        evaluator_id=f"inspect-ai:{scorer}",
+                        evaluator_id=f"{INSPECT_EVALUATOR_PREFIX}{scorer}",
                         eval_card_digest=_scorer_card_digest(scorer),
                     )
                 )

@@ -1,6 +1,7 @@
 import { useMemo, type ReactElement } from 'react';
 import ChartCard from '../ui/ChartCard';
 import { formatSI } from '../../lib/chartFormat';
+import { labelChars, useChartWidth } from '../../lib/useChartWidth';
 
 /** Chart spec served by GET /api/reports/catalog (ADR-0200/0201). */
 export interface ReportChartSpec {
@@ -12,7 +13,6 @@ export interface ReportChartSpec {
   requires_filters: string[];
 }
 
-const W = 640;
 const HEIGHT = 200;
 const ML = 44;
 const MR = 8;
@@ -40,6 +40,7 @@ export default function ReportChart({
   rows: Record<string, unknown>[];
   filters: Record<string, string>;
 }) {
+  const { ref, W } = useChartWidth();
   const chart = useMemo(() => {
     if (spec.requires_filters.some(f => !filters[f])) return null;
     if (rows.length === 0) return null;
@@ -133,7 +134,7 @@ export default function ReportChart({
         fill="currentColor"
         opacity={0.6}
       >
-        {labels[order[i]].slice(0, 16)}
+        {labels[order[i]].slice(0, labelChars(plotW, labelIdx.length, 16))}
       </text>
     ));
     const yTicks = [lo, (lo + hi) / 2, hi].map((v, ti) => (
@@ -160,7 +161,7 @@ export default function ReportChart({
     ));
 
     return { elements: [...yTicks, ...xLabels, ...marks] };
-  }, [spec, rows, filters]);
+  }, [spec, rows, filters, W]);
 
   if (!chart) return null;
 
@@ -185,14 +186,16 @@ export default function ReportChart({
           ) : undefined
         }
       >
-        <svg
-          viewBox={`0 0 ${W} ${HEIGHT}`}
-          className="w-full text-[var(--color-text)]"
-          role="img"
-          aria-label={spec.title}
-        >
-          {chart.elements}
-        </svg>
+        <div ref={ref}>
+          <svg
+            viewBox={`0 0 ${W} ${HEIGHT}`}
+            className="w-full text-[var(--color-text)]"
+            role="img"
+            aria-label={spec.title}
+          >
+            {chart.elements}
+          </svg>
+        </div>
       </ChartCard>
     </div>
   );

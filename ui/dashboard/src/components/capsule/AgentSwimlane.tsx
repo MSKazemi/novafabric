@@ -24,6 +24,7 @@ import {
   normalizeModelCall,
   normalizeToolCall,
   propagateAgents,
+  agentTextColor,
   buildAgentColors,
   agentInitial,
   minOf,
@@ -33,6 +34,7 @@ import {
 import type { TraceRowEvent, TraceSync } from './TraceWaterfall';
 import { callOutcome, durationText } from './callFacts';
 import { CallSelectionNotes, callRowId, outcomeWords, useCallSelection } from './callSelection';
+import { loadedCount, type TracePart } from './tracePart';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -72,8 +74,8 @@ function callLabel(bar: CallBar): string {
 function barTitle(bar: CallBar): string {
   if (bar.kind === 'model') {
     const m = bar.data;
-    const tokens = m.inputTokens != null
-      ? ` | ${m.inputTokens}↑ ${m.outputTokens ?? '?'}↓ tok`
+    const tokens = m.inputTokens != null || m.outputTokens != null
+      ? ` | ${m.inputTokens ?? '?'}↑ ${m.outputTokens ?? '?'}↓ tok`
       : '';
     return `[${m.agent ?? 'root'}] ${m.model} — ${durationText(m.raw)}${tokens} — ${m.status}`;
   }
@@ -239,13 +241,13 @@ function SwimlaneRow({
       >
         <div
           className="w-5 h-5 rounded-full flex items-center justify-center text-[9px] font-bold shrink-0"
-          style={{ background: `${lane.color}25`, color: lane.color }}
+          style={{ background: `${lane.color}25`, color: agentTextColor(lane.color) }}
         >
           {agentInitial(lane.agent)}
         </div>
         <span
           className="text-[10px] font-mono truncate"
-          style={{ color: lane.color }}
+          style={{ color: agentTextColor(lane.color) }}
           title={lane.agent}
         >
           {lane.agent}
@@ -307,6 +309,8 @@ function Ruler({ totalMs, labelWidth }: { totalMs: number; labelWidth: number })
 interface AgentSwimlaneProps {
   modelCalls: unknown[];
   toolCalls: unknown[];
+  /** Set when only the first records of the run are loaded. */
+  part?: TracePart;
   /**
    * Selection shared with the Events view and the Waterfall (#268, third
    * slice); omitted = read-only swimlane, as before.
@@ -314,7 +318,7 @@ interface AgentSwimlaneProps {
   sync?: TraceSync;
 }
 
-export default function AgentSwimlane({ modelCalls, toolCalls, sync }: AgentSwimlaneProps) {
+export default function AgentSwimlane({ modelCalls, toolCalls, part, sync }: AgentSwimlaneProps) {
   const { lanes, totalMs, t0 } = useMemo(
     () => buildLanes(
       modelCalls as Record<string, unknown>[],
@@ -401,9 +405,9 @@ export default function AgentSwimlane({ modelCalls, toolCalls, sync }: AgentSwim
       {/* Stats */}
       <div className="flex items-center gap-4 px-2 py-2 mb-2 text-[10px] font-mono text-[var(--color-text-faint)]">
         <span>agents: <strong className="text-[var(--color-text)]">{lanes.length}</strong></span>
-        <span>models: {modelCalls.length}</span>
-        <span>tools: {toolCalls.length}</span>
-        <span>wall-clock: <strong className="text-[var(--color-text)]">
+        <span>models: {loadedCount(modelCalls.length, part?.totals.modelCalls)}</span>
+        <span>tools: {loadedCount(toolCalls.length, part?.totals.toolCalls)}</span>
+        <span>wall-clock{part && ' of the calls loaded'}: <strong className="text-[var(--color-text)]">
           {totalMs >= 1000 ? `${(totalMs / 1000).toFixed(2)}s` : `${totalMs}ms`}
         </strong></span>
       </div>

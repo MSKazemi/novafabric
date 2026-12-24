@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef, type RefObject } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../lib/api';
 import { askWhenFree } from '../../../lib/askWhenFree';
@@ -7,6 +7,8 @@ import type { DiffReport } from '../../../lib/fixtures';
 import { DiffSection } from '../../replay/ReplayViewer';
 import TraceDiffGraph from '../../diff/TraceDiffGraph';
 import AlignedDiffView from '../../diff/AlignedDiffView';
+import PartNotice from '../../ui/PartNotice';
+import { DIFF_PAGE_ITEMS, MAX_PAGE_ITEMS, joinDiffPages, joinRunPages, nextOffset, pageOf } from '../../../lib/diffPage';
 import { focusEventsViewWhenShown } from '../../replay/ReplayProvenance';
 import type { OpenInvestigation } from '../../diff/RecordLink';
 import {
@@ -14,12 +16,14 @@ import {
   buildAlignedComparison,
   comparisonVerdict,
   describeDivergence,
+  describePart,
   EARLIER_DIVERGENCE_NOTE,
   mayHaveDivergedEarlier,
   type ComparisonVerdictKind,
 } from '../../diff/alignedComparison';
 import { ErrorBox } from '../helpers';
-import { runLabel, shortTs } from '../../../lib/runUtils';
+import { runLabel } from '../../../lib/runUtils';
+import RunName from '../../ui/RunName';
 import { SuggestInput } from '../../ui/SuggestInput';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import { forgetDiffPair, recallDiffPair, rememberDiffPair, useDiffPairUrl, type DiffPair } from '../../../lib/diffUrlState';
@@ -29,6 +33,7 @@ import MultiAlignedTable from '../../diff/MultiAlignedTable';
 import TimelineView from '../../diff/TimelineView';
 import { refusalText } from '../../../lib/freshness';
 import { classifyRunLookupError } from '../../../lib/investigationContext';
+import { shortId } from '../../../lib/shortId';
 
 /**
  * What a failed `/api/diff` request is shown as (issue #270). Only the
@@ -45,9 +50,46 @@ export function diffFailureMessage(e: unknown, what: string): string {
   return detail;
 }
 
+const CALL_LISTS = ['model_calls', 'tool_calls'] as const;
+const CHANGED_BETWEEN_PAGES = 'A run changed since this comparison was read, so its next part does not belong to what is shown. Compare the runs again.';
+
+/** The next page of a comparison, added to the pages already held. */
+async function nextDiffPage(raw: unknown, runA: string, runB: string, wanted: () => boolean): Promise<unknown> {
+  const offset = nextOffset(raw, CALL_LISTS);
+  if (offset === null) return raw;
+  const joined = joinDiffPages(raw, await askWhenFree(() => api.diff(runA, runB, offset), wanted));
+  if (!joined) throw new Error(CHANGED_BETWEEN_PAGES);
+  return joined;
+}
+
+/** The next page of a run's records, when one of `lists` goes on; else the run as held. */
+async function nextRunPage(capsule: FullCapsule, id: string, lists: readonly string[]): Promise<FullCapsule> {
+  const offset = nextOffset(capsule, lists);
+  if (offset === null) return capsule;
+  const joined = joinRunPages(capsule, await api.getRun(id, { limit: DIFF_PAGE_ITEMS, offset }));
+  if (!joined) throw new Error(`Run ${id} changed since its records were read. Compare the runs again.`);
+  return joined;
+}
+
 /** Lines of a run's `trace.jsonl` the server left out of its records. */
 function unreadTraceLines(capsule: FullCapsule): number {
   return capsule.unparsed_lines?.['trace.jsonl'] ?? 0;
+}
+
+/** Moves the focus to `target` when a notice leaves with the button that had it. */
+function useFocusAfter(shown: boolean, target: RefObject<HTMLElement | null>) {
+  const before = useRef(shown);
+  useEffect(() => {
+    const left = before.current && !shown;
+    before.current = shown;
+    if (left && document.activeElement === document.body) target.current?.focus({ preventScroll: true });
+  }, [shown, target]);
+}
+
+function spansLoaded(side: 'A' | 'B', capsule: FullCapsule): string {
+  const loaded = capsule.trace.length;
+  const total = Math.max(loaded, capsule.page?.totals.trace ?? 0);
+  return `run ${side} has ${loaded.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} spans loaded`;
 }
 
 function ExitDot({ exitCode }: { exitCode: number | null }) {
@@ -129,6 +171,7 @@ export function adaptDiffReport(raw: unknown): DiffReport {
   const modelChanged = modelPairs.filter(p => p.changed).length;
   const modelAdded = modelPairs.filter(p => p.added).length;
   const modelRemoved = modelPairs.filter(p => p.removed).length;
+  // The pairs may be one page of a long comparison: then only the server can count.
   const toolChanged = toolPairs.filter(p => p.changed).length;
   const toolAdded = toolPairs.filter(p => p.added).length;
   const toolRemoved = toolPairs.filter(p => p.removed).length;
@@ -142,7 +185,9 @@ export function adaptDiffReport(raw: unknown): DiffReport {
     ? { changed: canonical.changed, added: canonical.added ?? 0, removed: canonical.removed ?? 0 }
     : derived;
   const approximate = approximateStreamsOf(wrapper.approximate_alignment ?? r.approximate_alignment);
-  const sectionCounts = ((wrapper.sections as Record<string, Record<string, number>> | undefined) ?? {}).model_calls;
+  const sections = (wrapper.sections as Record<string, Record<string, number>> | undefined) ?? {};
+  const sectionCounts = sections.model_calls;
+  const totals = pageOf(wrapper)?.totals;
 
   return {
     schema_version: '0.1.0',
@@ -150,6 +195,8 @@ export function adaptDiffReport(raw: unknown): DiffReport {
     run_b_id: String(r.run_b_id ?? wrapper.run_b_id ?? ''),
     summary,
     ...(approximate.length > 0 ? { approximate_alignment: approximate } : {}),
+    ...(totals && nextOffset(wrapper, CALL_LISTS) !== null && typeof wrapper.content_not_comparable === 'number'
+      ? { not_compared_total: wrapper.content_not_comparable } : {}),
     sections: {
       environment: { changes: envChanges.map(c => ({ field: c.field, before: c.before, after: c.after, severity: c.severity ?? 'minor' })) },
       model_calls: {
@@ -164,13 +211,15 @@ export function adaptDiffReport(raw: unknown): DiffReport {
           changes: modelPairChanges(p),
           ...(p.content_not_comparable ? { not_compared: p.content_not_comparable } : {}),
         })),
+        ...(totals ? { pairs_total: totals.model_calls } : {}),
       },
       tool_calls: {
-        aligned: toolPairs.filter(p => !p.added && !p.removed).length,
-        changed: toolChanged,
-        added: toolAdded,
-        removed: toolRemoved,
+        aligned: sections.tool_calls?.aligned ?? toolPairs.filter(p => !p.added && !p.removed).length,
+        changed: sections.tool_calls?.changed ?? toolChanged,
+        added: sections.tool_calls?.added ?? toolAdded,
+        removed: sections.tool_calls?.removed ?? toolRemoved,
         pairs: toolPairs,
+        ...(totals ? { pairs_total: totals.tool_calls } : {}),
       },
       outputs: { changes: outChanges },
     },
@@ -244,6 +293,17 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
   // The raw `/api/diff` response, for the aligned A/B view (issue #270). It is shown
   // only beside `report`, so every place that clears `report` hides it too.
   const [rawDiff, setRawDiff] = useState<unknown>(null);
+  // The first answer of the comparison shown: it stays while further pages are added.
+  const [firstAnswer, setFirstAnswer] = useState<unknown>(null);
+  // A further page is being read, and why the last one could not be.
+  const [loadingPart, setLoadingPart] = useState<'calls' | 'trace' | null>(null);
+  const [partError, setPartError] = useState<{ of: 'calls' | 'trace'; text: string } | null>(null);
+  const traceToggle = useRef<HTMLButtonElement>(null);
+  // What is on screen now, so that a page nobody waits for any more is dropped.
+  const reportRef = useRef(report);
+  reportRef.current = report;
+  const partRun = useRef(0);
+  useEffect(() => () => { partRun.current += 1; }, []);
   const runDiffers = useMemo(() => rawDiff != null && buildAlignedComparison(rawDiff).hasChanges, [rawDiff]);
 
   // Back on this tab: run the last comparison again. Only its two ids were kept,
@@ -266,6 +326,7 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
     setError(null); setBusy(true); setReport(null);
     setCapsuleA(null); setCapsuleB(null); setTraceExpanded(false);
     setRawDiff(null); setRecordsNotice(null);
+    partRun.current += 1; setLoadingPart(null); setPartError(null);
     const askedIn = currentSignIn();
     try {
       const r = await api.diff(runA, runB);
@@ -273,7 +334,7 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
       // the comparison is answered (a refused one needs none), one run at a
       // time, once per run.
       const refused: string[] = [];
-      const records = async (id: string) => held[id] ?? await api.getRun(id).catch((e: unknown) => {
+      const records = async (id: string) => held[id] ?? await api.getRun(id, { limit: DIFF_PAGE_ITEMS }).catch((e: unknown) => {
         const { status, detail } = classifyRunLookupError(e);
         // Too large for the server, or changed while it was read: both say so.
         if (status === 413 || status === 409) refused.push(`Run ${id}: ${detail}`);
@@ -287,6 +348,7 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
       setReport(adapted);
       setShownPair({ a: runA, b: runB });
       setRawDiff(r);
+      setFirstAnswer(r);
       if (ca) setCapsuleA(ca);
       if (cb) setCapsuleB(cb);
       if (askedIn === currentSignIn()) rememberDiffPair({ a: runA, b: runB });
@@ -298,11 +360,65 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
     } finally { setBusy(false); }
   }, []);
 
+  // Reads further pages of what is shown, one request at a time. `calls` reads one
+  // page of the comparison and of each run's records; `trace` reads both runs to
+  // the end of their traces, since part of a trace cannot be compared.
+  const loadPart = useCallback(async (what: 'calls' | 'trace') => {
+    const asked = report;
+    if (!asked || !shownPair) return;
+    const mine = ++partRun.current;
+    const wanted = () => partRun.current === mine && reportRef.current === asked;
+    setLoadingPart(what); setPartError(null);
+    try {
+      let raw = rawDiff;
+      if (what === 'calls') {
+        raw = await nextDiffPage(rawDiff, shownPair.a, shownPair.b, wanted);
+        if (!wanted()) return;
+      }
+      let failure: string | null = null;
+      const lists = what === 'calls' ? CALL_LISTS : ['trace'];
+      const read = async (held: FullCapsule | null, id: string) => {
+        let capsule = held;
+        try {
+          while (capsule && wanted()) {
+            const next = await nextRunPage(capsule, id, lists);
+            if (next === capsule) break;
+            capsule = next;
+            if (what === 'calls') break;
+          }
+        } catch (e) {
+          failure = `Run ${id}: ${classifyRunLookupError(e).detail}`;
+        }
+        return capsule;
+      };
+      const nextA = await read(capsuleA, shownPair.a);
+      const nextB = shownPair.a === shownPair.b ? nextA : await read(capsuleB, shownPair.b);
+      if (!wanted()) return;
+      setCapsuleA(nextA);
+      setCapsuleB(nextB);
+      setPartError(failure === null ? null : { of: what, text: failure });
+      // The button that asked for the spans leaves once they are all here.
+      if (what === 'trace' && failure === null && document.activeElement?.closest('[data-testid="trace-part"]')) {
+        traceToggle.current?.focus({ preventScroll: true });
+      }
+      if (raw !== rawDiff) {
+        setRawDiff(raw);
+        setReport(adaptDiffReport(raw));
+      }
+    } catch (e) {
+      if (wanted()) setPartError({ of: what, text: diffFailureMessage(e, 'both runs') });
+    } finally {
+      if (partRun.current === mine) setLoadingPart(null);
+    }
+  }, [report, shownPair, rawDiff, capsuleA, capsuleB]);
+
   // Counts the N-run comparisons started or dismissed, so that a superseded one
   // sends no further request and writes no result.
   const multiRunRef = useRef(0);
+  const [multiPart, setMultiPart] = useState<{ loading: boolean; error: string | null }>({ loading: false, error: null });
   const dropMultiRun = useCallback(() => {
     multiRunRef.current += 1;
+    setMultiPart({ loading: false, error: null });
     setMultiResults(null);
   }, []);
   useEffect(() => () => { multiRunRef.current += 1; }, []);
@@ -311,6 +427,7 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
   const runMultiDiff = useCallback(async (baseline: string, comparisons: string[]) => {
     const mine = ++multiRunRef.current;
     const wanted = () => multiRunRef.current === mine;
+    setMultiPart({ loading: false, error: null });
     setMultiBaseline(baseline);
     setMultiResults(comparisons.map(id => ({
       runId: id, report: null, raw: null, error: null, busy: true, expanded: true,
@@ -329,6 +446,26 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
       setMultiResults(prev => prev?.map((item, i) => (i === index ? { ...item, ...done, busy: false } : item)) ?? null);
     }
   }, []);
+
+  // The next page of every several-run comparison that is shown in part.
+  const loadMultiPart = useCallback(async () => {
+    const mine = multiRunRef.current;
+    const wanted = () => multiRunRef.current === mine;
+    setMultiPart({ loading: true, error: null });
+    const failed: string[] = [];
+    for (const [index, m] of (multiResults ?? []).entries()) {
+      if (!wanted()) break;
+      if (nextOffset(m.raw, CALL_LISTS) === null) continue;
+      try {
+        const raw = await nextDiffPage(m.raw, multiBaseline, m.runId, wanted);
+        if (!wanted()) break;
+        setMultiResults(prev => prev?.map((item, i) => (i === index ? { ...item, raw, report: adaptDiffReport(raw) } : item)) ?? null);
+      } catch (e) {
+        failed.push(`Run ${index + 2}: ${diffFailureMessage(e, 'both runs')}`);
+      }
+    }
+    if (wanted()) setMultiPart({ loading: false, error: failed.length > 0 ? failed.join(' ') : null });
+  }, [multiResults, multiBaseline]);
 
   useEffect(() => {
     dropMultiRun();
@@ -403,6 +540,21 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
     comparison: m.raw != null ? buildAlignedComparison(m.raw, { runA: multiBaseline, runB: m.runId }) : null,
   })), [multiResults, multiBaseline]);
 
+  const multiParts = multiRuns.flatMap((run, i) => (run.comparison?.part ? [`run ${i + 2}: ${describePart(run.comparison.part)}`] : []));
+  // As many records of the baseline as pairs are loaded, within what one page may hold.
+  const multiLoaded = Math.min(MAX_PAGE_ITEMS, Math.max(DIFF_PAGE_ITEMS, ...(multiResults ?? []).map(m => {
+    const page = pageOf(m.raw);
+    return page ? page.offset + page.limit : 0;
+  })));
+  const multiView = useRef<HTMLParagraphElement>(null);
+  useFocusAfter(multiParts.length > 0, multiView);
+  // Every pair is loaded, but reading a run's records failed on the way.
+  const recordsPart = report !== null && nextOffset(rawDiff, CALL_LISTS) === null
+    && [capsuleA, capsuleB].some(c => nextOffset(c, CALL_LISTS) !== null);
+  const pairView = useRef<HTMLDivElement>(null);
+  useFocusAfter(recordsPart, pairView);
+  const busyMulti = multiResults?.some(m => m.busy) ?? false;
+
   // Swap A and B. With a comparison on screen it is re-run the other way round,
   // so the view never shows A→B results under B→A labels.
   const swapRuns = useCallback(() => {
@@ -446,11 +598,11 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
         <div className="space-y-3">
           <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 flex items-center justify-between gap-4 flex-wrap">
             <div>
-              <p className="text-xs font-semibold text-[var(--color-text-muted)] uppercase tracking-wider mb-0.5">
+              <p ref={multiView} tabIndex={-1} className="text-xs font-semibold text-[var(--color-text-muted)] uppercase tracking-wider mb-0.5">
                 N-run comparison — {multiResults.length + 1} runs
               </p>
               <p className="text-[10px] font-mono text-[var(--color-text-faint)]">
-                Baseline: <code className="text-[var(--color-accent)]">{multiBaseline.slice(0, 16)}…</code>
+                Baseline: <code className="text-[var(--color-accent)]">{shortId(multiBaseline, 16)}</code>
                 {' · '}{multiResults.length} run{multiResults.length !== 1 ? 's' : ''} compared against it
               </p>
             </div>
@@ -469,16 +621,26 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
           <p role="status" className="sr-only">
             {`${multiResults.filter(m => m.report).length} of ${multiResults.length} runs compared with the baseline.`}
             {multiResults.some(m => m.error) && ` ${multiResults.filter(m => m.error).length} could not be compared.`}
+            {multiParts.length > 0 ? ` Only part of the calls is shown: ${multiParts.join('; ')}.` : multiLoaded > DIFF_PAGE_ITEMS && ' All calls shown.'}
           </p>
+          {multiParts.length > 0 && (
+            <PartNotice
+              shown={`Only part of the calls is shown (${multiParts.join('; ')}).`}
+              more={busyMulti ? undefined : { ...multiPart, load: () => void loadMultiPart() }}
+            >
+              Each run&apos;s verdict, counts and first divergence are of its whole comparison.
+            </PartNotice>
+          )}
           {multiResults.length >= 2 && multiResults.length <= MAX_TABLE_RUNS - 1 ? (
             <>
               <MultiAlignedTable key={multiBaseline} baseline={multiBaseline} runs={multiRuns} onOpenPair={openPair} onOpenInvestigation={openFromDiff} />
               <TimelineView
-                key={`time ${multiBaseline}`}
+                // More pairs need more of the baseline's records: they are read when it is opened again.
+                key={`time ${multiBaseline} ${multiLoaded}`}
                 baseline={multiBaseline}
                 runs={multiRuns}
                 names={multiRuns.map((_, i) => `Run ${i + 2}`)}
-                records={() => api.getRun(multiBaseline)}
+                records={() => api.getRun(multiBaseline, { limit: multiLoaded })}
               />
             </>
           ) : multiResults.length >= MAX_TABLE_RUNS && (
@@ -548,17 +710,16 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
                 aria-pressed={selected}
                 onClick={() => { setBoth(ra.run_id, rb.run_id); setReport(null); setError(null); forgetDiffPair(); }}
                 className={clsx(
-                  'w-full text-left flex items-center gap-2 px-3 py-2 rounded border text-xs font-mono transition-colors',
+                  'relative w-full text-left flex items-center gap-2 px-3 py-2 rounded border text-xs font-mono transition-colors',
                   selected
                     ? 'border-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)]'
                     : 'border-[var(--color-border)] hover:bg-[var(--color-bg-sunken)]',
                 )}>
                 <ExitDot exitCode={ra.exit_code} />
-                <span className="flex-1 truncate text-[var(--color-text)]">{runLabel(ra)}</span>
+                <RunName run={ra} quiet={quiet} />
                 <span className={clsx(quiet, 'shrink-0')}>vs</span>
                 <ExitDot exitCode={rb.exit_code} />
-                <span className="flex-1 truncate text-[var(--color-text)]">{runLabel(rb)}</span>
-                <span className={clsx(quiet, 'shrink-0 text-[10px]')}>{shortTs(ra.created_at)}</span>
+                <RunName run={rb} quiet={quiet} />
               </button>
               );
             })}
@@ -581,10 +742,9 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
           </div>
           <div className="max-h-52 overflow-y-auto space-y-0.5 pr-1">
             {recent.map(r => (
-              <div key={r.run_id} className="flex items-center gap-2 px-2 py-1.5 rounded text-xs font-mono hover:bg-[var(--color-bg-sunken)]">
+              <div key={r.run_id} className="relative flex items-center gap-2 px-2 py-1.5 rounded text-xs font-mono hover:bg-[var(--color-bg-sunken)]">
                 <ExitDot exitCode={r.exit_code} />
-                <span className="flex-1 truncate text-[var(--color-text-muted)]" title={r.run_id}>{runLabel(r)}</span>
-                <span className="text-[var(--color-text-faint)] text-[10px] shrink-0">{shortTs(r.created_at)}</span>
+                <RunName run={r} />
                 <button type="button" aria-label={`A: use ${runLabel(r)} ${r.run_id} as run A`} aria-pressed={a === r.run_id} onClick={() => { setA(r.run_id); setReport(null); forgetDiffPair(); }}
                   className={clsx('px-1.5 py-0.5 rounded text-[10px] border transition-colors shrink-0', a === r.run_id ? 'border-[var(--color-accent)] bg-[var(--color-accent)] text-[var(--color-accent-fg)]' : 'border-[var(--color-border)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)]')}>A</button>
                 <button type="button" aria-label={`B: use ${runLabel(r)} ${r.run_id} as run B`} aria-pressed={b === r.run_id} onClick={() => { setB(r.run_id); setReport(null); forgetDiffPair(); }}
@@ -597,10 +757,25 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
 
       {error && <ErrorBox message={error} />}
       {report && recordsNotice && <ErrorBox message={recordsNotice} />}
+      {recordsPart && (
+        <PartNotice
+          shown="Some records of the two runs are not loaded."
+          more={{ load: () => void loadPart('calls'), loading: loadingPart !== null, error: partError?.of === 'calls' ? partError.text : null }}
+        >
+          All pairs are shown; the fields of a pair need its records.
+        </PartNotice>
+      )}
       {report && rawDiff != null && (
-        <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-5">
+        <div ref={pairView} tabIndex={-1} className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-5">
           {/* The capsules feed the selected pair's field detail (#270, third slice). */}
-          <AlignedDiffView raw={rawDiff} recordsA={capsuleA} recordsB={capsuleB} onOpenInvestigation={openFromDiff} />
+          <AlignedDiffView
+            raw={rawDiff}
+            comparisonKey={firstAnswer}
+            recordsA={capsuleA}
+            recordsB={capsuleB}
+            onOpenInvestigation={openFromDiff}
+            more={{ load: () => void loadPart('calls'), loading: loadingPart !== null, error: partError?.of === 'calls' ? partError.text : null }}
+          />
         </div>
       )}
       {report && (
@@ -614,6 +789,7 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
         <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] overflow-hidden">
           <button
             type="button"
+            ref={traceToggle}
             aria-expanded={traceExpanded}
             onClick={() => setTraceExpanded(e => !e)}
             className="w-full flex items-center justify-between px-5 py-3 text-sm hover:bg-[var(--color-bg-sunken)] transition-colors"
@@ -624,14 +800,32 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
           {traceExpanded && (
             <div className="px-5 pb-5 border-t border-[var(--color-border)]">
               <div className="pt-4">
-                <TraceDiffGraph
-                  runAId={shownPair.a}
-                  runBId={shownPair.b}
-                  traceA={capsuleA.trace}
-                  traceB={capsuleB.trace}
-                  runDiffers={runDiffers}
-                  unreadLines={unreadTraceLines(capsuleA) + unreadTraceLines(capsuleB)}
-                />
+                {nextOffset(capsuleA, ['trace']) !== null || nextOffset(capsuleB, ['trace']) !== null ? (
+                  // A tree with spans missing would show them as added or removed.
+                  <div className="space-y-2 text-xs text-[var(--color-text)]" data-testid="trace-part">
+                    <p>
+                      {`Not compared yet: ${spansLoaded('A', capsuleA)}, ${spansLoaded('B', capsuleB)}. Spans are compared as whole trees, so all of them are needed.`}
+                    </p>
+                    <button
+                      type="button"
+                      aria-disabled={loadingPart !== null}
+                      onClick={() => { if (loadingPart === null) void loadPart('trace'); }}
+                      className="rounded border border-[var(--color-border-strong)] px-2.5 py-1 text-xs font-medium hover:bg-[var(--color-bg-sunken)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-accent)]"
+                    >
+                      {loadingPart !== null ? 'Loading…' : 'Load all spans and compare'}
+                    </button>
+                    {partError?.of === 'trace' && <p role="alert" className="text-[var(--color-status-failure)]">{partError.text}</p>}
+                  </div>
+                ) : (
+                  <TraceDiffGraph
+                    runAId={shownPair.a}
+                    runBId={shownPair.b}
+                    traceA={capsuleA.trace}
+                    traceB={capsuleB.trace}
+                    runDiffers={runDiffers}
+                    unreadLines={unreadTraceLines(capsuleA) + unreadTraceLines(capsuleB)}
+                  />
+                )}
               </div>
             </div>
           )}
@@ -679,7 +873,7 @@ function MultiDiffCard({
       >
         <div className="flex items-center gap-2 min-w-0">
           <span className="text-[10px] font-mono text-[var(--color-text-faint)] uppercase tracking-wider shrink-0">vs</span>
-          <code className="font-mono text-xs text-[var(--color-text)] truncate">{result.runId.slice(0, 16)}…</code>
+          <code className="font-mono text-xs text-[var(--color-text)] truncate">{shortId(result.runId, 16)}</code>
           {result.busy && (
             <span className="text-[10px] font-mono text-[var(--color-text-faint)]">diffing…</span>
           )}
@@ -700,7 +894,7 @@ function MultiDiffCard({
         <div className="border-t border-[var(--color-border)] p-4 space-y-1">
           {result.busy && (
             <p className="text-xs font-mono text-[var(--color-text-faint)]">
-              Comparing {baseline.slice(0, 8)}… → {result.runId.slice(0, 8)}…
+              Comparing {shortId(baseline, 8)} → {shortId(result.runId, 8)}
             </p>
           )}
           {result.error && (

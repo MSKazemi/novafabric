@@ -79,7 +79,8 @@ routes read and write the same local files with either backend:
 With `--backend postgres` the server checks the registry schema in Postgres when it starts and
 on `/readyz`, reports not ready when Postgres is down, and accepts `--workers` above 1. All
 workers then share the one `registry.db`, so they must run on the same host. **Keep and back up
-the server's data directory: Postgres does not hold a copy of it.** Whether uploads should fill
+the server's data directory: Postgres does not hold a copy of it.** Use `nova backup create
+--profile pg`, or [stop the server before you copy or replace `registry.db`](backup-restore.md#copy-or-replace-the-registry-file). Whether uploads should fill
 the metadata tables, and under which tenant, is not decided
 ([ADR-0271](../decisions.md), proposed).
 
@@ -1283,6 +1284,9 @@ Env overrides: `NOVAFABRIC_SERVER_INGEST_MAX_UPLOAD_BYTES`,
   `limit_bytes`/`received_bytes`) and HTTP **422** `zip_guard_violation`
   (`details.reason` is one of `entry_count`, `total_uncompressed`,
   `compression_ratio`, `unsafe_member_name`, `no_capsule_root`).
+- When the server cannot store the upload, the answer is HTTP **507** `storage_full` (no
+  space, no inode or a quota) or HTTP **503** `storage_not_writable` (a read-only volume, or
+  its permissions), with `Retry-After`. Nothing is stored and nothing is left behind.
 - The manifest the upload checks (`run_id`, parent, duplicate) is the one it
   stores: the member that lands at the capsule root, either `capsule.yaml` or
   `<dir>/capsule.yaml` when every member shares that one top-level directory.

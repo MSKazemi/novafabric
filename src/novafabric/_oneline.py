@@ -8,7 +8,10 @@ nested value floods the output. JSON output is unaffected: it carries the raw va
 
 from __future__ import annotations
 
+import json
+import re
 import unicodedata
+from collections.abc import Iterator
 from typing import Any
 
 DEFAULT_LIMIT = 80
@@ -61,3 +64,135 @@ def printable(value: Any) -> str:
         else ch
         for ch in str(value).replace("\r\n", "\n")
     )
+
+
+#: Scripts whose ordinary spelling uses U+200C and U+200D: the first word of the Unicode
+#: names of their letters and vowel signs.
+_JOINING_SCRIPTS = frozenset(
+    "ARABIC SYRIAC MANDAIC NKO MONGOLIAN DEVANAGARI BENGALI GURMUKHI GUJARATI ORIYA TAMIL "
+    "TELUGU KANNADA MALAYALAM SINHALA TIBETAN MYANMAR KHMER BALINESE JAVANESE".split()
+)
+#: Scripts written without spaces, where U+200B marks where a line may break.
+_UNSPACED_SCRIPTS = frozenset(("THAI", "LAO", "KHMER", "MYANMAR", "TIBETAN", "JAVANESE"))
+_JOINERS = "\u200c\u200d"
+#: The LRM, RLM and ALM marks: ordinary beside right-to-left text, pointless without any.
+_DIRECTION_MARKS = "\u200e\u200f\u061c"
+#: The blocks of the right-to-left scripts, without the ALM mark that is in one of them.
+_RIGHT_TO_LEFT = re.compile(
+    "[\u0590-\u061b\u061d-\u08ff\ufb1d-\ufdff\ufe70-\ufefc\U00010800-\U00010fff"
+    "\U0001e800-\U0001efff]"
+)
+#: Characters that show nothing or a blank, each group with the visible characters it
+#: belongs to and how near one must be. Fillers stand for a missing letter of a syllable,
+#: and drawings in Braille are full of blanks.
+_BLANKS = (
+    ("\u115f\u1160", re.compile("[\u1100-\u115e\u1161-\u11ff\ua960-\ua97c\ud7b0-\ud7fb]"), 2),
+    ("\u3164\uffa0", re.compile("[\u3131-\u3163\u3165-\u318e\uac00-\ud7a3\uffa1-\uffdc]"), 2),
+    ("\u2800", re.compile("[\u2801-\u28ff]"), 200),
+    (
+        "".join(map(chr, range(0x1D173, 0x1D17B))),
+        re.compile("[\U0001d100-\U0001d172\U0001d17b-\U0001d1ff]"),
+        2,
+    ),
+    ("".join(map(chr, range(0x1BCA0, 0x1BCA4))), re.compile("[\U0001bc00-\U0001bc9f]"), 2),
+)
+#: Mongolian variation selectors, which pick the shape of the letter before them.
+_MONGOLIAN_SELECTORS = "\u180b\u180c\u180d\u180f"
+#: The three flags that Unicode recommends spelling with tag characters: England, Scotland
+#: and Wales. Any other run of tags is text that nobody sees.
+_TAG_FLAGS = "|".join(
+    "\U0001f3f4" + "".join(chr(0xE0000 + ord(c)) for c in region) + "\U000e007f"
+    for region in ("gbeng", "gbsct", "gbwls")
+)
+_CANDIDATE = re.compile(
+    f"(?P<flag>{_TAG_FLAGS})"
+    "|[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e"
+    "\u2060-\u206f\u2800\u3164\ufeff\uffa0\ufff0-\ufffb\U0001bca0-\U0001bca3"
+    "\U0001d173-\U0001d17a\U000e0000-\U000e00ff\U000e01f0-\U000e0fff]"
+    # One variation selector picks a glyph; a second one in a row can only carry data.
+    "|(?<=[\ufe00-\ufe0f\U000e0100-\U000e01ef])[\ufe00-\ufe0f\U000e0100-\U000e01ef]"
+)
+
+
+def _script(ch: str) -> str:
+    return unicodedata.name(ch, "").partition(" ")[0] if ch else ""
+
+
+def _is_emoji(ch: str) -> bool:
+    # By block as well: this Python may not know the newest emoji yet.
+    return bool(ch) and (unicodedata.category(ch) == "So" or 0x1F000 <= ord(ch) <= 0x1FAFF)
+
+
+def _is_ordinary(text: str, at: int) -> bool:
+    """Is the invisible character at *at* one that its script or emoji needs?"""
+    ch = text[at]
+    before, after = text[at - 1 : at], text[at + 1 : at + 2]
+    if ch in _JOINERS:
+        if {_script(before), _script(after)} & _JOINING_SCRIPTS:
+            return True
+        base = text[at - 2 : at - 1] if before == "\ufe0f" else before
+        return ch == "\u200d" and _is_emoji(base) and _is_emoji(after)
+    if ch == "\u200b":
+        return _script(before) in _UNSPACED_SCRIPTS and _script(after) in _UNSPACED_SCRIPTS
+    if ch in _DIRECTION_MARKS:
+        # Two in a row can be a stray copy; more, or one inside a left-to-right word, say
+        # nothing about direction.
+        if at >= 2 and not text[at - 2 : at].strip(_DIRECTION_MARKS):
+            return False
+        if _is_left_to_right(before) and _is_left_to_right(after):
+            return False
+        return _is_near(text, at, _RIGHT_TO_LEFT, 200)
+    if ch in _MONGOLIAN_SELECTORS:
+        return _is_letter(before, "MONGOLIAN")
+    if ch == "\u180e":  # sets a final vowel apart from the word
+        stem = text[at - 2 : at - 1] if before and before in _MONGOLIAN_SELECTORS else before
+        return _is_letter(stem, "MONGOLIAN") and _is_letter(after, "MONGOLIAN")
+    if ch in "\u17b4\u17b5":
+        return _is_letter(before, "KHMER")
+    if ch == "\u034f":  # keeps two marks of one letter in the order they were typed
+        return any(c and unicodedata.combining(c) for c in (before, after))
+    for blanks, visible_ones, reach in _BLANKS:
+        if ch in blanks:
+            return _is_near(text, at, visible_ones, reach)
+    return False
+
+
+def _is_left_to_right(ch: str) -> bool:
+    return bool(ch) and ch not in _DIRECTION_MARKS and unicodedata.bidirectional(ch) == "L"
+
+
+def _is_letter(ch: str, script: str) -> bool:
+    return _script(ch) == script and unicodedata.category(ch) == "Lo"
+
+
+def _is_near(text: str, at: int, wanted: re.Pattern[str], reach: int) -> bool:
+    # A window: looking through the whole text for each of many characters takes n² time.
+    return wanted.search(text, max(0, at - reach), at + reach + 1) is not None
+
+
+def hidden_characters(text: str) -> Iterator[int]:
+    """Where *text* holds a character that a reader cannot see but a model reads.
+
+    Zero-width and other invisible format characters, bidi controls, tag characters, letters
+    and symbols that show a blank, and runs of variation selectors or direction marks. Those
+    that Persian, Arabic, Hindi, Thai, Korean, Mongolian and similar text or an emoji
+    sequence needs are left out. Look-alike letters and comments are visible in
+    the source, so they are not looked for.
+    """
+    for match in _CANDIDATE.finditer(text):
+        if match["flag"] is None and not _is_ordinary(text, match.start()):
+            yield match.start()
+
+
+def spell_hidden(text: str, *, as_json: bool = False) -> str:
+    """*text* with each of its :func:`hidden_characters` spelled as an escape.
+
+    *as_json* spells them as JSON does, so that JSON text still parses to the same value.
+    """
+    out, end = [], 0
+    for at in hidden_characters(text):
+        ch = text[at]
+        spelled = json.dumps(ch)[1:-1] if as_json else ch.encode("unicode_escape").decode()
+        out += [text[end:at], spelled]
+        end = at + 1
+    return "".join(out) + text[end:]

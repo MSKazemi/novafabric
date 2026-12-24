@@ -1,12 +1,13 @@
 # Ray Core tasks and actors (experimental)
 
-An opt-in decorator that writes one Run Capsule for each execution of a Ray task or actor method.
-Ray is not a NovaFabric dependency; install it yourself (`pip install "ray>=2.61"`).
+An opt-in decorator that writes one Run Capsule for each observed execution of a Ray task or
+actor method. Ray is not a NovaFabric dependency; install it yourself (`pip install "ray>=2.61"`).
 
 **Tested with Ray 2.61.0** on Python 3.12, one local node: tasks, nested tasks, retries, a worker
-crash, actor restarts, reused workers, and plain, `async def` and inherited actor methods. No other Ray version was tested. In
-NovaFabric 0.122.0 and earlier, passing `nova_context` to an **actor method** fails with a
-`TypeError`; tasks are not affected.
+crash, actor restarts, reused workers, and plain, `async def` and inherited actor methods. No other
+Ray version was tested. A model call inside a task was only checked by calling a decorated function
+without Ray, not inside a real Ray worker. In NovaFabric 0.122.0 and earlier, passing `nova_context`
+to an **actor method** fails with a `TypeError`; tasks are not affected.
 
 ```python
 import ray
@@ -56,7 +57,8 @@ argument name is still refused by Ray with its usual `TypeError`.
 
 On the node that ran the task, in `data_dir` if you pass one, else the usual adapter store of that
 worker process. Nothing is sent anywhere. On a multi-node cluster, collect the directories
-yourself or point `data_dir` at shared storage.
+yourself or point `data_dir` at shared storage. [Ray Core on KubeRay](kuberay-rayjob.md) shows this
+with a RayJob and a volume.
 
 ## What a capsule says
 
@@ -99,7 +101,7 @@ after another:
 ## Grouping attempts (experimental)
 
 `aggregate_ray_attempts` reads capsule directories you collected and groups them by `logical_id`.
-It writes nothing and does not need Ray.
+It writes nothing and does not need Ray. It first ships in 0.124.0.
 
 ```python
 from pathlib import Path
@@ -109,7 +111,7 @@ from novafabric.evidence.ray_attempts import aggregate_ray_attempts
 context = new_invocation()  # keep the ids you send: they are the expected set
 ray.get(score.remote("a", nova_context=context))
 
-# Directories only: a process that died also leaves a hidden lock file next to its capsule.
+# Pass directories only. Keep the hidden lock file beside the directory of a process that died.
 capsules = [d for d in Path("capsules").iterdir() if d.is_dir()]
 report = aggregate_ray_attempts(capsules, expected_logical_ids=[context.logical_id])
 print(report.completeness)
@@ -123,17 +125,53 @@ print(report.completeness)
   set. `complete`: nothing is known to be absent and every expected operation has a usable capsule.
 - `missing_parent_run_ids` lists each parent that a capsule names and that has no usable capsule in
   the set. A parent can be another kind of capsule, such as the driver's: pass its directory too.
-- An attempt that did not finish is listed in `rejected` next to the attempt that succeeded. Its
-  directory does not say which operation it belonged to. If it was never collected and no child
-  names it, nothing shows that it existed.
+- An attempt that did not finish is listed in `rejected` next to the attempt that succeeded, with
+  the `logical_id` and `parent_run_id` it recorded when it started. They are in the hidden
+  `.<run_id>.capture.lock` file beside its directory: **collect that file too**. Without it, or
+  for an attempt of an older version, `logical_id` is `None`: not known. If the attempt was never
+  collected and no child names it, nothing shows that it existed.
 - A retried task that makes nested calls with `child_invocation()` makes new ones on each attempt,
   so each attempt's children are separate operations.
+- A copy that does not hold what its own manifest lists, such as one whose transfer stopped half
+  way, is rejected as `damaged_copy`. Collect it again in the same place. If you keep it beside the
+  whole copy, the two are a conflict, and `rejected` names the damaged directory.
 - A capsule whose capture records `metadata.finalization_error` is rejected as
-  `incomplete_capture`, so it cannot make a report `complete`. This first ships in 0.125.0.
+  `incomplete_capture`, so it cannot make a report `complete`. This first ships in 0.124.0.
 - `complete` does **not** mean that every attempt was observed or that any attempt succeeded.
 - The digest tells two different copies of one capsule apart. It does not by itself show that a
-  single copy is unaltered. A sealed capsule with an invalid seal is rejected.
+  single copy is unaltered. For that, look at `seal` on each attempt: `valid`, with the `signer`
+  its certificate names, or `absent`, which means not sealed. A capsule with a broken or removed
+  seal is rejected as `invalid_seal`, and its `seal` says why. This includes a capsule you unsealed
+  on purpose, for example with `nova redact`.
 - There is no CLI command and no store search: you pass the directories.
+
+## When the capsule store is not reachable
+
+- A call that starts while `data_dir` cannot be written runs without a capsule. The worker's log has
+  a warning; no counter keeps the loss. The capsule is not written later: the work goes on, the
+  record of that call is lost.
+- The report then names the call in `missing_logical_ids`, but only when you pass the ids you sent as
+  `expected_logical_ids`. Without them the answer is at best `unknown`.
+- A late capsule needs no repair step: run `aggregate_ray_attempts` again over what you have now.
+
+## What can be claimed falsely
+
+`logical_id`, `parent_run_id` and the `ray` identifiers are what the worker process wrote. They are
+not proof that a call ran.
+
+- The worker checks the form of the `nova_context` it receives. One that is malformed is ignored with
+  a warning, and the call gets a generated `logical_id`.
+- The report refuses identifiers of another form and a capsule that names itself as its parent
+  (`not_a_ray_attempt`). It does not check that parents form a tree without loops.
+- **Without a seal, whoever can write to the store can claim any operation**, and the report believes
+  it. With a [seal](../novaseal-configuration.md), a later change is rejected as `invalid_seal`. A seal does not
+  make true what the worker claimed before it.
+- **A deleted seal is noticed only where something still shows it**: the seal log of the host that
+  makes the report, a kept `.seal.unsealed-…` directory or an `unseal-record.json`. Otherwise the
+  capsule reads `absent`, so if you seal your capsules, treat `absent` as a loss. A seal log in
+  Postgres is not read.
+- A capsule that was changed and sealed again with another key reads `valid`, unless you pin your
+  signing CA with [`ca_bundle`](../novaseal-configuration.md#ca_bundle--signer-certificate-chain-validation-adr-0055).
 
 ## Limits
 

@@ -174,7 +174,7 @@ treat them as evidence the design meets its gates, not as an SLA:
 |---|---|---|
 | Collector NovaSeal batch signer | **295 K events/sec, p99 4.7 ms** (gate: ≥100 K events/sec, p99 < 200 ms), measured once on 2026-05-10; the SLO catalog now labels it **target**, not measured, because it was not re-measured before its 2026-11-01 revalidation date | `docs/releases/v0.14.3.md`, `docs/slo.md` (`collector.seal-batch.throughput`) |
 | `NovaSeal.seal()` per-capsule latency | CI gate **median < 50 ms** over 100 rounds (p99 ≥ 200 ms raises a non-blocking alarm); per-run medians of 0.53–9.2 ms over 55 shared-runner CI runs | `docs/slo.md` (`seal.seal-call.median`), `docs/release-process.md` §1a |
-| `nova seal log verify` | **O(N) by design** — recomputes the Merkle root from every leaf hash. Measured ~1.9 s at 1 M entries end to end (CI runner + Postgres 16); ~1.2 µs per leaf of in-process hashing. The former p99 < 200 ms target was never met and is withdrawn (ADR-0268) | `docs/releases/v0.38.0.md` (correction), `docs/cli-reference.md` |
+| `nova seal log verify` | **O(N log N) by design** — recomputes the Merkle root of every size from the leaf hashes, about 10 hashes per leaf at 1 M entries (19 for a v1 log). The ~1.9 s at 1 M entries published earlier covered only the newest root; the whole check took 6.2 s (9.6 s for a v1 log) on a 32-CPU VM with Postgres 16, 2026-12-24. The former p99 < 200 ms target was never met and is withdrawn (ADR-0268) | `docs/releases/v0.38.0.md` (correction), `docs/cli-reference.md` |
 | KuzuDB lineage tier (BQ-015 gate) | **blast_radius p99 = 45.5 ms @ 10 M edges** (gate < 500 ms, cleared 2026-05-16 on a workstation); the SLO catalog now labels it **target**, because it was not re-measured before its 2026-11-01 revalidation date | `docs/lineage/migration-guide.md`, `docs/slo.md` (`lineage.kuzu-blast-radius.p99`) |
 
 The documented trigger for an at-scale lineage tier is graph size — beyond
@@ -187,8 +187,8 @@ ships with NovaFabric, so time your own `nova lineage` queries.
 
 ## 6. Memory and CPU expectations
 
-**Status: estimates — no published memory/CPU benchmarks exist for either
-server process.** What *is* contractual:
+**Status: estimates, except where a line says *measured* — no published memory benchmarks
+exist for either server process.** What *is* contractual:
 
 - **`nova serve` (local dashboard, experimental).** A single FastAPI/uvicorn
   process. The file-serving endpoint has a **bounded-memory contract**: it
@@ -198,6 +198,15 @@ server process.** What *is* contractual:
   capsule files on startup and kept current by a background stats-refresh
   thread. Expect a few hundred MB RSS and one busy core during index build
   on large capsule dirs (*estimate — measure yours*).
+- **One `nova serve` process uses about one core, however many the machine has.** Its requests run
+  in threads of one Python process, which take turns, so OTLP ingest, lineage queries and dashboard
+  reads slow each other down while the machine is mostly idle. *Measured* on 2026-12-24 (32-CPU VM,
+  Xeon 8488C, all of these at once with captures and a spool, before the speed-up below): 0.95 of one
+  core in use, the host 12 % busy, and 2.5 to 2.8 OTLP trace requests of 5 spans per second with 1 to
+  4 clients. More clients did not raise it. Since then the CPU time to write one such trace fell from
+  136 to 90 ms (*measured* by direct call on a busy laptop); the rate on the VM has not been measured
+  again. For more, put several traces into one request (a request is one capsule by default), or run separate
+  `nova serve` processes, each with its own `NOVAFABRIC_HOME` and capsule directory.
 - **`nova server` (multi-user API, experimental).** A single-writer
   FastAPI/uvicorn process in front of Postgres; the DB does the heavy
   lifting. Rate limiting and quotas

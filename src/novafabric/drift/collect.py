@@ -54,6 +54,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_text
+from novafabric._decode_error import without_document
 from novafabric._lines import split_lines
 from novafabric.query.cache import scan_capsule_dir_cached
 from novafabric.query.errors import QueryError
@@ -89,7 +90,8 @@ class RunRecord(BaseModel):
 
     Every numeric field is ``None`` when the capsule recorded nothing for it — never ``0.0``.
     ``cost_calls`` travels with ``cost`` so a *partial* sum is visible as one: a run whose 10
-    calls include 2 with cost data has a cost, and it is not the run's cost.
+    calls include 2 with cost data has a cost, and it is not the run's cost. ``token_calls``
+    does the same for ``total_tokens``.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -103,6 +105,8 @@ class RunRecord(BaseModel):
     cost_currency: str | None = None
     #: How many of this run's model calls carried cost data.
     cost_calls: int = 0
+    #: How many of them reported both token counts.
+    token_calls: int = 0
     prompt_tokens: float | None = None
     completion_tokens: float | None = None
     total_tokens: float | None = None
@@ -203,7 +207,7 @@ def _record_for(run_id: str, calls: Sequence[CallRow], scores: Sequence[ScoreRow
     cost, cost_calls = _sum_optional([c.cost for c in calls])
     prompt, _ = _sum_optional([c.prompt_tokens for c in calls])
     completion, _ = _sum_optional([c.completion_tokens for c in calls])
-    total, _ = _sum_optional([c.total_tokens for c in calls])
+    total, token_calls = _sum_optional([c.total_tokens for c in calls])
     latency, _ = _sum_optional([c.latency for c in calls])
 
     # The indexer emits one synthetic placeholder row for a capsule with no model calls, so a
@@ -230,6 +234,7 @@ def _record_for(run_id: str, calls: Sequence[CallRow], scores: Sequence[ScoreRow
         cost=cost,
         cost_currency=next(iter(currencies), None) if cost is not None else None,
         cost_calls=cost_calls,
+        token_calls=token_calls,
         prompt_tokens=prompt,
         completion_tokens=completion,
         total_tokens=total,
@@ -394,7 +399,7 @@ def read_trajectory(capsule: Path) -> list[dict[str, Any]]:
             "capsule"
         ) from exc
     except UnicodeDecodeError as exc:
-        raise CollectError(f"{path}: not UTF-8 text ({exc})") from exc
+        raise CollectError(f"{path}: not UTF-8 text ({exc})") from without_document(exc)
     except OSError as exc:
         raise CollectError(f"{path}: unreadable ({type(exc).__name__}: {exc})") from exc
     calls: list[dict[str, Any]] = []

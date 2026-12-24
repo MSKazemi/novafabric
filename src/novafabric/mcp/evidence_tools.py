@@ -95,6 +95,7 @@ from novafabric._capsule_manifest import (
     read_capsule_manifest,
     signed_payload,
 )
+from novafabric._decode_error import decode_utf8
 from novafabric._lines import split_lines
 from novafabric._safe_path import (
     PathEscapeError,
@@ -717,6 +718,37 @@ def _tampered_flag(directory: Path) -> dict[str, Any]:
     return flags
 
 
+@dataclass(frozen=True)
+class _SignedManifest(CapsuleManifest):
+    """A sealed manifest, with the SHA-256 of the signed payload it was parsed from."""
+
+    payload_sha256: str = ""
+
+
+def _digest_fields(
+    directory: Path, payload_sha256: str | None, *, removed: bool = False
+) -> dict[str, Any]:
+    """The seal's digest of the signed manifest, or why there is none.
+
+    *payload_sha256* must come from the read whose signature verified. The algorithm
+    prefix is needed: the redaction rules read a bare 64-character hex string as a key.
+    """
+    digest: str | None = None
+    if payload_sha256:
+        digest, status = f"sha256:{payload_sha256}", "signed"
+    elif os.path.lexists(directory / ".seal"):
+        status = "seal_invalid"
+    elif removed:
+        status = "seal_removed"
+    else:
+        from novafabric.trust.novaseal.removed_seal import (  # noqa: PLC0415
+            removed_seal_log_not_read,
+        )
+
+        status = "removal_not_checked" if removed_seal_log_not_read(directory) else "not_sealed"
+    return {"sealed_manifest_digest": digest, "sealed_manifest_digest_status": status}
+
+
 def _capture_flags(manifest: dict[str, Any]) -> dict[str, bool]:
     """Whether capture stopped part way, or recorded tampering by the workload.
 
@@ -770,7 +802,7 @@ def _replay_file(directory: Path, name: str) -> str | None:
         data = read_capsule_file(
             directory, name, max_bytes=MAX_REPLAY_FILE_BYTES, operation=_OPERATION
         )
-        return data.decode("utf-8")
+        return decode_utf8(data)
     except FileNotFoundError:
         return None
     except CapsuleFileTooLargeError:
@@ -798,16 +830,20 @@ def _replay_mapping(directory: Path, name: str) -> dict[str, Any] | None:
     return value
 
 
-def _replay_records(directory: Path, name: str) -> list[dict[str, Any]]:
-    """The records of one call stream. An unparseable line is passed over, as
-    ``nova replay`` does; a line that is JSON but no object is unusable."""
+def _replay_records(directory: Path, name: str) -> tuple[list[dict[str, Any]], int]:
+    """The records of one call stream, and how many lines are not JSON.
+
+    Such a line is passed over, as ``nova replay`` does, and counted so that the
+    answer can say so; a line that is JSON but no object is unusable."""
     records: list[dict[str, Any]] = []
+    skipped = 0
     for line in split_lines(_replay_file(directory, name) or ""):
         if not line.strip():
             continue
         try:
             record = json.loads(line)
         except json.JSONDecodeError:
+            skipped += 1
             continue
         except (ValueError, RecursionError):
             raise _ReplayInput("required_file_unusable", name) from None
@@ -816,7 +852,7 @@ def _replay_records(directory: Path, name: str) -> list[dict[str, Any]]:
         if len(records) == MAX_REPLAY_RECORDS:
             raise _ReplayInput("input_too_large", name)
         records.append(record)
-    return records
+    return records, skipped
 
 
 def _response_texts(model_calls: list[dict[str, Any]]) -> int:
@@ -830,8 +866,10 @@ def _response_texts(model_calls: list[dict[str, Any]]) -> int:
     return count
 
 
-def _replay_modes(directory: Path, seal_invalid: bool) -> dict[str, Any]:
+def _replay_modes(directory: Path, seal_invalid: bool) -> tuple[dict[str, Any], dict[str, int]]:
     """Per mode, what stops ``nova replay`` up front. Codes and counts only.
+
+    Also returns the call lines that are not JSON, per file: replay leaves them out.
 
     Calls the checks the engine calls, in the engine's order, and writes nothing.
     No message of theirs is returned: they quote the command line and tool names.
@@ -865,12 +903,18 @@ def _replay_modes(directory: Path, seal_invalid: bool) -> dict[str, Any]:
     policy = _replay_mapping(directory, "replay.yaml") or {}
     lock_text = _replay_file(directory, "env.lock")
     env_lock = None if lock_text is None else _replay_yaml("env.lock", lock_text)
-    recorded = _replay_records(directory, "model-calls.jsonl")
+    recorded, lost_models = _replay_records(directory, "model-calls.jsonl")
     model_calls = logical_model_calls(recorded)
-    tool_calls = _replay_records(directory, "tool-calls.jsonl")
+    tool_calls, lost_tools = _replay_records(directory, "tool-calls.jsonl")
+    skipped = {
+        name: count
+        for name, count in (("model-calls.jsonl", lost_models), ("tool-calls.jsonl", lost_tools))
+        if count
+    }
 
     modes: dict[str, dict[str, Any]] = {
-        name: {"blockers": [], "notes": []} for name in _REPLAY_MODES
+        name: {"blockers": [], "notes": ["call_lines_not_read"] if skipped else []}
+        for name in _REPLAY_MODES
     }
 
     def block(mode: str, code: str, **detail: Any) -> None:
@@ -963,7 +1007,7 @@ def _replay_modes(directory: Path, seal_invalid: bool) -> dict[str, Any]:
         mode["reexecutes_workload"] = name == "mocked" or (
             name == "intervention" and reexecutes
         )
-    return modes
+    return modes, skipped
 
 
 def _scope_directories(root: Path, index: int) -> list[Path]:
@@ -1237,6 +1281,8 @@ class EvidenceScope:
         index, directory = self.resolve(capsule, root)
         manifest = self._read_manifest(directory)
         data = manifest.data
+        marks = _tampered_flag(directory)
+        signed = manifest.payload_sha256 if isinstance(manifest, _SignedManifest) else None
         fields = {key: _bounded(data[key]) for key in SUMMARY_FIELDS if key in data}
         withheld = sorted(
             _text(key) for key in data if key not in SUMMARY_FIELDS and key != "evidence_digests"
@@ -1257,8 +1303,9 @@ class EvidenceScope:
                 "manifest_source": manifest.source,
                 "sealed": manifest.sealed,
                 "signature_checked": False,
+                **_digest_fields(directory, signed, removed="tampered" in marks),
                 **_capture_flags(data),
-                **_tampered_flag(directory),
+                **marks,
                 "fields": fields,
                 "withheld_fields": _bounded(withheld),
                 "evidence_files": _bounded(evidence_files),
@@ -1291,6 +1338,9 @@ class EvidenceScope:
     @staticmethod
     def _signed_manifest(directory: Path) -> CapsuleManifest:
         """The payload of one read of the envelope, after its signature verified."""
+        from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
+            derive_capsule_id,
+        )
         from novafabric.trust.novaseal.envelope import (  # noqa: PLC0415
             verify_envelope_encoding,
         )
@@ -1308,7 +1358,11 @@ class EvidenceScope:
                 CAPSULE_UNREADABLE,
                 "the sealed manifest's signature does not verify; run verify_capsule",
             ) from None
-        return CapsuleManifest(manifest_view(signed_payload(raw)), SEALED_ENVELOPE)
+        return _SignedManifest(
+            manifest_view(signed_payload(raw)),
+            SEALED_ENVELOPE,
+            payload_sha256=derive_capsule_id(raw),
+        )
 
     def diff_capsules(
         self,
@@ -1509,12 +1563,13 @@ class EvidenceScope:
         else:
             seal = read_capsule_seal(directory).as_dict()
         flags: dict[str, bool] = {}
+        skipped: dict[str, int] = {}
         try:
             # Read first: another file being unusable must not drop these flags.
             manifest = _replay_mapping(directory, "capsule.yaml")
             if manifest is not None:
                 flags = _capture_flags(manifest)
-            modes = _replay_modes(directory, seal["state"] == "invalid")
+            modes, skipped = _replay_modes(directory, seal["state"] == "invalid")
         except _ReplayInput as exc:
             status = "unknown" if exc.code == "input_too_large" else "blocked"
             modes = {
@@ -1530,6 +1585,7 @@ class EvidenceScope:
                 "seal": seal,
                 **flags,
                 **_tampered_flag(directory),
+                **({"skipped_lines": skipped} if skipped else {}),
                 "modes": modes,
             }
         )
@@ -1563,7 +1619,7 @@ class EvidenceScope:
         elif kind is None and manifest_marks_incomplete(directory):
             kind = "marker"
         flags["capture_incomplete"] = kind is not None
-        incomplete = [] if kind is None else [incomplete_capsule_message(kind)]
+        incomplete = [] if kind is None else [incomplete_capsule_message(kind, directory)]
 
         if seal_mode is None:
             removed = _removed_seal(directory)
@@ -1574,6 +1630,7 @@ class EvidenceScope:
                     **flags,
                     **_tampered_flag(directory),
                     "sealed": False,
+                    **_digest_fields(directory, None, removed=removed is not None),
                     "valid": False,
                     # First line only, as below: a finding can quote a record's parser error.
                     "errors": [why.split("\n", 1)[0], *incomplete],
@@ -1588,17 +1645,28 @@ class EvidenceScope:
                     **flags,
                     **_tampered_flag(directory),
                     "sealed": True,
+                    **_digest_fields(directory, None),
                     "valid": False,
                     "errors": [".seal is a link or not a directory; it is not followed"],
                 }
             )
-        from novafabric.trust.novaseal.capsule_verify import verify_capsule  # noqa: PLC0415
+        from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
+            SEAL_CHANGED_ERROR,
+            verify_capsule,
+        )
 
         report = verify_capsule(directory, None)
         result = report.result
         errors = list(report.all_errors())
         errors.extend(line for line in incomplete if line not in errors)
         flags["capture_tampered"] = report.capture_tampered is not None
+        # Taken from the report, not read again: the payload whose signature was checked.
+        digest = _digest_fields(directory, result.signed_payload_sha256)
+        if SEAL_CHANGED_ERROR in report.errors:
+            digest = {
+                "sealed_manifest_digest": None,
+                "sealed_manifest_digest_status": "changed_during_check",
+            }
         uncovered = (
             _name_list(list(report.binding.unlisted)) if report.binding.digests_present else None
         )
@@ -1609,6 +1677,7 @@ class EvidenceScope:
                 **_tampered_flag(directory),
                 "not_covered_by_seal": uncovered,
                 "sealed": True,
+                **digest,
                 "valid": bool(report.valid) and not incomplete,
                 "signature_ok": bool(result.signature_ok),
                 "capsule_binding_ok": bool(report.binding.ok),

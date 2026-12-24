@@ -755,6 +755,11 @@ class Scenario:
         return tuple(dict.fromkeys(k for k in kinds if k))
 
 
+#: The verdict of a run whose model asks for a tool the capsule holds no result for.
+#: S16 to S20 were registered as ``faithful``: ``PREREGISTRATION-undeclared-tools.md``.
+_UNDECLARED_TOOL = frozenset({"not-compared"})
+
+
 @dataclass
 class PhaseObservation:
     """What the oracles saw in one phase -- no field comes from NovaFabric."""
@@ -1339,6 +1344,7 @@ SCENARIOS: dict[str, Scenario] = {
             "S16",
             "Anthropic Messages, text + tool_use then text (stand-in SDK)",
             ("anthropic",),
+            expected=_UNDECLARED_TOOL,
             surface="anthropic.messages.create (sync, stand-in SDK)",
         ),
         # S17: two calls through the real SDK's chat.completions.stream() helper against a
@@ -1347,6 +1353,7 @@ SCENARIOS: dict[str, Scenario] = {
             "S17",
             "OpenAI stream() helper, text + tool call then text",
             ("stream_helper",),
+            expected=_UNDECLARED_TOOL,
             surface="openai.chat.completions.stream() helper (sync)",
         ),
         # S18: two Bedrock Converse calls through real boto3 against a loopback server.
@@ -1355,6 +1362,7 @@ SCENARIOS: dict[str, Scenario] = {
             "S18",
             "Bedrock Converse, text + toolUse then text",
             ("bedrock_converse",),
+            expected=_UNDECLARED_TOOL,
             surface="bedrock-runtime Converse (boto3)",
         ),
         # S19: two ConverseStream calls, every event written out. Registered 2026-12-18,
@@ -1363,6 +1371,7 @@ SCENARIOS: dict[str, Scenario] = {
             "S19",
             "Bedrock ConverseStream, text + toolUse deltas then text",
             ("bedrock_converse_stream",),
+            expected=_UNDECLARED_TOOL,
             surface="bedrock-runtime ConverseStream (boto3)",
         ),
         # S20: the real Ollama SDK, one non-streamed and one streamed chat. Registered
@@ -1371,6 +1380,7 @@ SCENARIOS: dict[str, Scenario] = {
             "S20",
             "Ollama SDK chat, tool call then streamed text",
             ("ollama_sdk",),
+            expected=_UNDECLARED_TOOL,
             surface="ollama.Client.chat (SDK, loopback server)",
         ),
         # S21: one Agents SDK run over the Responses API with a function tool passed through

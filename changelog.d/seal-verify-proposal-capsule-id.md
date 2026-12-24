@@ -2,7 +2,7 @@
 section: Security
 ---
 
-- **The maker-checker verifier refuses a proposal that was signed for another capsule.** Called
-  without the capsule directory, `verify_sod()` never compared the signed `capsule_id`, so an approved
-  proposal copied under another run id verified there. It now fails with exit code 10.
-  `nova seal verify` and the server routes already compared the capsule's content.
+- **The maker-checker verifier always checks which capsule a proposal was signed for**
+  (experimental). `verify_sod()` called without the capsule directory now compares the signed
+  `capsule_id` too, and fails with exit code 10. `nova seal verify` and the server routes already
+  did.

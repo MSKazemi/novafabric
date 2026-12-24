@@ -177,7 +177,13 @@ def _with_context_parameter(signature: inspect.Signature) -> inspect.Signature:
 def _begin(spec: _Spec, context: object) -> tuple[Any, contextvars.Token[str | None]]:
     invocation, source = _resolve_invocation(context)
     try:
-        cap = begin_capture(framework="ray", run_name=spec.name, data_dir=spec.data_dir)
+        # Recorded at once, so that a worker killed in the call still says which call it was.
+        identity = {"logical_id": invocation.logical_id}
+        if invocation.parent_run_id is not None:
+            identity["parent_run_id"] = invocation.parent_run_id
+        cap = begin_capture(
+            framework="ray", run_name=spec.name, data_dir=spec.data_dir, identity=identity
+        )
     except (ConcurrentCaptureRefused, ReplayDivergenceError):
         raise  # both are refusals the user asked for, not capture failures
     except Exception as exc:  # noqa: BLE001 -- e.g. the working directory was removed
@@ -207,14 +213,29 @@ def _end(cap: Any, token: contextvars.Token[str | None]) -> None:
 
 
 def _resolve_invocation(context: object) -> tuple[RayInvocation, str]:
-    if isinstance(context, RayInvocation):
-        return context, "caller"
     if context is not None:
-        logger.warning("novafabric: ignoring %s: not a RayInvocation", CONTEXT_KWARG)
+        sent = _received(context)
+        if sent is not None:
+            return sent, "caller"
+        logger.warning("novafabric: ignoring %s: not a valid RayInvocation", CONTEXT_KWARG)
     if _CURRENT.get() is not None:
         return child_invocation(), "nested_local_call"
     # A retry gets a different value here: only a caller-supplied id links attempts.
     return new_invocation(), "generated_in_worker"
+
+
+def _received(context: object) -> RayInvocation | None:
+    """*context* with its identifiers checked again, or None when it is not usable.
+
+    Ray rebuilds the argument in the worker without running ``__post_init__``, so what arrives
+    was never checked there, and the parent becomes part of a path.
+    """
+    try:
+        if isinstance(context, RayInvocation):
+            return RayInvocation(context.logical_id, context.parent_run_id)
+    except Exception as exc:  # noqa: BLE001 -- capture never blocks the task
+        logger.debug("novafabric: unusable %s: %s", CONTEXT_KWARG, type(exc).__name__)
+    return None
 
 
 def _resolve_parent(spec: _Spec, parent_run_id: str) -> str:

@@ -33,6 +33,17 @@ def _damage_the_key(key: Path) -> None:
     key.with_suffix(".pub").write_text(f"not a key, from {key}")
 
 
+def _use_a_key_of_another_type(key: Path) -> None:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    key.with_suffix(".pub").write_bytes(
+        ec.generate_private_key(ec.SECP256R1())
+        .public_key()
+        .public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+    )
+
+
 def _seal_the_folder(key: Path) -> None:
     (key.parent / "capsule.yaml").write_text("run_id: x\n")
     (key.parent / ".seal").mkdir()
@@ -60,7 +71,9 @@ def key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return path
 
 
-@pytest.mark.parametrize("fault", [_remove_the_key, _damage_the_key, _seal_the_folder])
+@pytest.mark.parametrize(
+    "fault", [_remove_the_key, _damage_the_key, _use_a_key_of_another_type, _seal_the_folder]
+)
 def test_the_refusal_names_no_server_path(
     fault: Callable[[Path], None],
     key: Path,
@@ -75,6 +88,7 @@ def test_the_refusal_names_no_server_path(
     assert str(tmp_path) not in text
     assert "the server could not check it" in text
     assert "Offline token not checked" in caplog.text  # the operator is told
+    assert str(key) in caplog.text  # and which file to look at
 
 
 def test_a_refused_token_still_says_why(key: Path, tmp_path: Path) -> None:

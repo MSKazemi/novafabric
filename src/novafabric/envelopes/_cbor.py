@@ -12,6 +12,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from novafabric._decode_error import without_document
+
 #: Deepest nesting the decoder follows.
 MAX_DEPTH = 16
 
@@ -95,7 +97,7 @@ def _decode_item(data: bytes, pos: int, depth: int) -> tuple[Any, int]:
         try:
             return raw.decode("utf-8"), pos + argument
         except UnicodeDecodeError as exc:
-            raise CborError("CBOR text string is not UTF-8") from exc
+            raise CborError("CBOR text string is not UTF-8") from without_document(exc)
     if major == 6:
         inner, pos = _decode_item(data, pos, depth + 1)
         return Tag(argument, inner), pos

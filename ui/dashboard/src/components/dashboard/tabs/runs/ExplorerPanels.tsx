@@ -26,6 +26,7 @@ import TrustChecks from '../../trust/TrustChecks';
 import { CAPTURE_INCOMPLETE_VERDICT, buildTrustChecks, logInclusionOk, trustVerdict } from '../../trust/checks';
 import { CaptureIncompleteBadge, isCaptureIncomplete } from './CaptureIncomplete';
 import SkippedLineageNote from './SkippedLineageNote';
+import { totalOf } from './runPages';
 import SealInvalidBadge from './SealInvalidBadge';
 import SealStatusNotice from '../../../ui/SealStatusNotice';
 
@@ -40,7 +41,7 @@ function Fact({ label, value, mono = true }: { label: string; value: React.React
   return (
     <div className="min-w-0">
       <dt className="text-2xs uppercase tracking-wider text-[var(--color-text-faint)]">{label}</dt>
-      <dd className={clsx('text-xs text-[var(--color-text)] truncate', mono && 'font-mono tabular-nums')}>{value}</dd>
+      <dd className={clsx('text-xs text-[var(--color-text)] [overflow-wrap:anywhere]', mono && 'font-mono tabular-nums')}>{value}</dd>
     </div>
   );
 }
@@ -61,8 +62,8 @@ export function CapsuleSummary({
   const created = pick<string>('created_at');
   const duration = pick<number>('duration_ms');
   const exit = pick<number>('exit_code');
-  const modelCalls = capsule.model_calls?.length ?? pick<number>('model_call_count') ?? 0;
-  const toolCalls = capsule.tool_calls?.length ?? pick<number>('tool_call_count') ?? 0;
+  const modelCalls = (capsule.model_calls ? totalOf(capsule, 'model_calls') : pick<number>('model_call_count')) ?? 0;
+  const toolCalls = (capsule.tool_calls ? totalOf(capsule, 'tool_calls') : pick<number>('tool_call_count')) ?? 0;
   const mutating = pick<number>('mutating_tool_count') ?? 0;
   const command = (run.command?.length ? run.command : (m.command as string[] | undefined)) ?? [];
   // Never a token-bearing link, even if start-up left ?token= in the address bar (#278).

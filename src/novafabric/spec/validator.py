@@ -10,6 +10,7 @@ import yaml
 from pydantic import TypeAdapter, ValidationError
 
 from novafabric._bounded_yaml import BoundedSafeLoader
+from novafabric._decode_error import without_document
 from novafabric.cli._markup import safe as escape
 from novafabric.spec.models import AssetSpec, AssetStatus, AssetType, BaseAssetSpec
 
@@ -86,6 +87,10 @@ def _hint_for_error(error: Any) -> str | None:
     return None
 
 
+class _RepeatedKeyError(yaml.constructor.ConstructorError):
+    """Our own, so that the loader leaves the key in it: a user needs to know which one."""
+
+
 class _UniqueKeyLoader(BoundedSafeLoader):
     """The bounded loader, also refusing a repeated key instead of keeping the last one."""
 
@@ -98,7 +103,7 @@ class _UniqueKeyLoader(BoundedSafeLoader):
             if not isinstance(key, yaml.ScalarNode):
                 continue
             if (key.tag, key.value) in seen:
-                raise yaml.constructor.ConstructorError(
+                raise _RepeatedKeyError(
                     None, None, f"found duplicate key {key.value!r}", key.start_mark
                 )
             seen.add((key.tag, key.value))
@@ -138,7 +143,7 @@ def validate_spec(yaml_path: Path) -> BaseAssetSpec:
             + str(exc).replace(str(yaml_path), yaml_path.name),
             hint="Check for repeated keys, unbalanced quotes, bad indentation, or invalid "
             "characters.",
-        ) from exc
+        ) from without_document(exc)
 
     if not isinstance(data, dict):
         raise SpecValidationError(

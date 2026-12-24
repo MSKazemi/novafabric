@@ -1,17 +1,22 @@
 """Offline mapping of an exported Langfuse score file onto :class:`Score`.
 
 Reads a file the user already has. There is no client, credential or network
-call here, and nothing is written.
+call here. Only :func:`import_langfuse_scores` writes: it appends mapped records
+to the scores of one capsule, through :mod:`novafabric.eval.score_submission`.
 
 A Langfuse score names no subject digest, evaluator identity or eval card, all of
 which :class:`Score` requires. They come only from the caller's bindings: a
 record without one is reported as unmapped, never filled in. Comments, metadata,
 author ids and text scores are not kept; a categorical label is kept only when
 the caller declared it, because Langfuse accepts any string there.
+
+The ``score_id`` depends only on the subject and the Langfuse id, so the same
+score imported again is the same record.
 """
 
 from __future__ import annotations
 
+import functools
 import json
 import math
 import os
@@ -20,9 +25,19 @@ import stat
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Literal, Mapping
 
+from novafabric._decode_error import without_document
+from novafabric.eval.score_config import ScoreConfigViolation
+from novafabric.eval.score_submission import (
+    IdempotencyConflictError,
+    SeenScores,
+    SubjectNotFoundError,
+    submit_request,
+)
 from novafabric.eval.scores import Score, ScoreSource, ScoreValueType
+from novafabric.interop.mlflow_feedback import _ImportedScore, _stable_id
+from novafabric.otel.content_bridge import redact_text
 
 MAX_BYTES = 8 * 1024 * 1024
 MAX_RECORDS = 10_000
@@ -83,6 +98,25 @@ class LangfuseScoreResult:
     unmapped: tuple[UnmappedScore, ...]
     #: The file is one page of an API listing that says more pages exist.
     more_pages: bool
+    #: The one Langfuse project the mapped records may come from: the caller's, else
+    #: the one the file names. None when neither names one.
+    project_id: str | None = None
+
+
+ImportStatus = Literal[
+    "imported", "already_imported", "conflict", "rejected", "subject_not_in_capsule"
+]
+
+
+@dataclass(frozen=True)
+class ImportedScore:
+    """What happened to one mapped record. ``score_id`` is None when it was not written."""
+
+    langfuse_id: str
+    status: ImportStatus
+    score_id: str | None
+    #: Importing does not check that the evaluation ran or was right.
+    grade: Literal["imported_unverified"] = "imported_unverified"
 
 
 class _Unmappable(Exception):
@@ -94,6 +128,7 @@ def read_langfuse_scores(
     *,
     subjects: Mapping[tuple[str, str], str],
     evaluators: Mapping[tuple[str, str], EvaluatorBinding],
+    project_id: str | None = None,
     max_bytes: int = MAX_BYTES,
 ) -> LangfuseScoreResult:
     """:func:`map_langfuse_scores` over a regular file of at most *max_bytes*."""
@@ -108,7 +143,9 @@ def read_langfuse_scores(
         raise LangfuseScoreImportError(f"cannot read score file: {exc.strerror}") from exc
     if len(data) > max_bytes:
         raise LangfuseScoreImportError(f"score file is larger than {max_bytes} bytes")
-    return map_langfuse_scores(data, subjects=subjects, evaluators=evaluators)
+    return map_langfuse_scores(
+        data, subjects=subjects, evaluators=evaluators, project_id=project_id
+    )
 
 
 def map_langfuse_scores(
@@ -116,6 +153,7 @@ def map_langfuse_scores(
     *,
     subjects: Mapping[tuple[str, str], str],
     evaluators: Mapping[tuple[str, str], EvaluatorBinding],
+    project_id: str | None = None,
 ) -> LangfuseScoreResult:
     """Map the score records in *data*: a JSON array, an API page, or JSON Lines.
 
@@ -123,14 +161,26 @@ def map_langfuse_scores(
     digest of the span or capsule the caller says it is. *evaluators* maps
     ``(score name, Langfuse source)`` to an :class:`EvaluatorBinding`.
 
+    Trace and score ids are unique within one Langfuse project only: a run exported
+    to two projects has the same trace id in both. With *project_id*, a record of
+    another project, or one that names none, is not mapped. Without it, a file that
+    names more than one project is refused.
+
     Raises :class:`LangfuseScoreImportError` when the whole input is unusable.
     """
     _check_bindings(subjects, evaluators)
     records, more_pages = _parse(data)
+    stated = _stated_projects(records)
+    if project_id is None and len(stated) > 1:
+        raise LangfuseScoreImportError(
+            "the scores are of more than one Langfuse project; name yours with project_id"
+        )
 
     first: dict[str, dict[str, Any]] = {}
     conflicting: set[str] = set()
     for record in records:
+        if project_id is not None and record.get("projectId") != project_id:
+            continue  # its score ids are another project's
         key = record.get("id")
         if isinstance(key, str) and first.setdefault(key, record) != record:
             conflicting.add(key)
@@ -140,10 +190,16 @@ def map_langfuse_scores(
     seen: set[str] = set()
     for index, record in enumerate(records):
         raw_id = record.get("id")
-        safe_id = raw_id if _is_token(raw_id) else None
+        safe_id = raw_id if _is_token(raw_id) and _is_no_secret(raw_id) else None
         try:
+            if project_id is not None and record.get("projectId") != project_id:
+                raise _Unmappable(
+                    "project_not_stated" if record.get("projectId") is None else "other_project"
+                )
             if safe_id is None:
-                raise _Unmappable("invalid_id")
+                raise _Unmappable(
+                    "id_looks_like_a_secret" if _is_token(raw_id) else "invalid_id"
+                )
             if safe_id in conflicting:
                 raise _Unmappable("conflicting_duplicate_id")
             if safe_id in seen:
@@ -152,7 +208,48 @@ def map_langfuse_scores(
             mapped.append(_map_one(record, safe_id, subjects, evaluators))
         except _Unmappable as exc:
             unmapped.append(UnmappedScore(index, safe_id, str(exc)))
-    return LangfuseScoreResult(tuple(mapped), tuple(unmapped), more_pages)
+    # A project id is only compared and hashed above; the file's own is quoted if it is safe to.
+    named = project_id or next((p for p in stated if _is_token(p) and _is_no_secret(p)), None)
+    return LangfuseScoreResult(tuple(mapped), tuple(unmapped), more_pages, named)
+
+
+def import_langfuse_scores(
+    capsule_dir: str | Path,
+    result: LangfuseScoreResult,
+    *,
+    db_path: Path | None = None,
+) -> tuple[ImportedScore, ...]:
+    """Append the mapped records to the scores of the capsule; again adds nothing.
+
+    A Langfuse id already imported with another value or evaluator is a
+    ``conflict`` and is not written: a file does not say which one is newer. One
+    whose subject is not in this capsule is skipped, because a file can hold the
+    scores of many. *db_path* is the registry with the score configs; a value they
+    do not allow is ``rejected``. A score missing from the file changes nothing.
+
+    Raises ``novafabric.scores.ScoreSubmissionError`` when the capsule cannot take
+    a score. Records before it are kept, and importing again skips them.
+    """
+    items: list[ImportedScore] = []
+    seen = SeenScores(capsule_dir)
+    for item in result.mapped:
+        request = _ImportedScore(**item.score.model_dump())
+        status: ImportStatus
+        try:
+            submitted = submit_request(capsule_dir, request, db_path=db_path, seen=seen)
+        except IdempotencyConflictError:
+            status = "conflict"
+        except ScoreConfigViolation:
+            status = "rejected"
+        except SubjectNotFoundError:
+            status = "subject_not_in_capsule"
+        else:
+            status = "already_imported" if submitted.idempotent_replay else "imported"
+        written = status in ("imported", "already_imported")
+        items.append(
+            ImportedScore(item.langfuse_id, status, item.score.score_id if written else None)
+        )
+    return tuple(items)
 
 
 def _check_bindings(
@@ -205,7 +302,9 @@ def _parse(data: bytes) -> tuple[list[dict[str, Any]], bool]:
             document = [document]
     except (ValueError, RecursionError) as exc:
         # Not the decoder's message: it can quote the file.
-        raise LangfuseScoreImportError("score input is not usable JSON or JSON Lines") from exc
+        raise LangfuseScoreImportError(
+            "score input is not usable JSON or JSON Lines"
+        ) from without_document(exc)
     if not isinstance(document, list) or not all(isinstance(r, dict) for r in document):
         raise LangfuseScoreImportError("score input is not a list of score objects")
     if len(document) > MAX_RECORDS:
@@ -224,6 +323,24 @@ def _says_more(meta: Any) -> bool:
 
 def _is_token(value: Any) -> bool:
     return isinstance(value, str) and _TOKEN_RE.fullmatch(value) is not None
+
+
+@functools.lru_cache(maxsize=256)  # the field names are the same in every record
+def _is_no_secret(token: str) -> bool:
+    """A key is identifier-shaped too, and whoever creates a score chooses its id."""
+    return redact_text(token) == token
+
+
+def _stated_projects(records: list[dict[str, Any]]) -> list[Any]:
+    """The distinct ``projectId`` values; not a set, since a value may be any JSON."""
+    stated: list[Any] = []
+    for record in records:
+        value = record.get("projectId")
+        if value is not None and value not in stated:
+            stated.append(value)
+            if len(stated) > 1:
+                break
+    return stated
 
 
 def _target(record: dict[str, Any]) -> tuple[str, str]:
@@ -324,6 +441,11 @@ def _map_one(
 
     value, value_type = _value(record, binding)
     score = Score(
+        # Hashed, never quoted: score ids are unique within one project only.
+        score_id=_stable_id(
+            "langfuse", json.dumps(record.get("projectId")), subject, langfuse_id
+        ),
+        external_ref=f"langfuse:{langfuse_id}",
         subject=subject,
         subject_kind="span" if kind == "observation" else "capsule",
         name=name,
@@ -336,7 +458,7 @@ def _map_one(
     )
     carried = _CARRIED | ({"traceId"} if kind == "trace" else set())
     not_carried = {
-        key if _is_token(key) else "<unreportable>"
+        key if _is_token(key) and _is_no_secret(key) else "<unreportable>"
         for key, item in record.items()
         if key not in carried and item is not None
     }

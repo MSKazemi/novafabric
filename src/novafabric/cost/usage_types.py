@@ -76,6 +76,27 @@ _ANTHROPIC_TOP: dict[str, str] = {
     "thinking_tokens": "reasoning_tokens",
     "reasoning_tokens": "reasoning_tokens",
 }
+# OpenAI Responses API: the Chat Completions counts under other names.
+_RESPONSES_TO_CHAT: dict[str, str] = {
+    "input_tokens": "prompt_tokens",
+    "output_tokens": "completion_tokens",
+    "input_tokens_details": "prompt_tokens_details",
+    "output_tokens_details": "completion_tokens_details",
+}
+# Bedrock Converse ``usage``: like Anthropic's, cache counts are beside the input.
+_BEDROCK_TOP: dict[str, str] = {
+    "inputTokens": "input_tokens",
+    "outputTokens": "output_tokens",
+    "cacheReadInputTokens": "cached_tokens",
+    "cacheWriteInputTokens": "cache_write_tokens",
+    "totalTokens": "total_tokens",
+}
+# The last object of an Ollama reply. It has no ``prompt_eval_count`` when the prompt
+# was served from the cache.
+_OLLAMA_TOP: dict[str, str] = {
+    "prompt_eval_count": "input_tokens",
+    "eval_count": "output_tokens",
+}
 # Gemini / Vertex ``usageMetadata``. ``candidatesTokenCount`` does not include
 # ``thoughtsTokenCount``; both are copied as sent, never added together.
 _GEMINI_TOP: dict[str, str] = {
@@ -210,6 +231,28 @@ def usage_from_openai(usage: object) -> dict[str, Any] | None:
     except Exception as exc:  # noqa: BLE001 — capture must never fail the workload
         log.debug("nova.usage: OpenAI usage extraction skipped: %s", exc)
         return None
+
+
+def usage_from_openai_responses(usage: object) -> dict[str, Any] | None:
+    """:func:`usage_from_openai` for the ``usage`` of a Responses API reply."""
+    mapping = _to_mapping(usage)
+    if mapping is None:
+        mapping = {name: _get(usage, name) for name in (*_RESPONSES_TO_CHAT, "total_tokens")}
+    return usage_from_openai({_RESPONSES_TO_CHAT.get(k, k): v for k, v in mapping.items()})
+
+
+def usage_from_bedrock(usage: Mapping[str, Any]) -> dict[str, Any]:
+    """The ``nova.usage`` block of a Bedrock Converse ``usage``; ``{}`` when it has no count."""
+    block: dict[str, Any] = {}
+    _collect(usage, _BEDROCK_TOP, block, {})
+    return block
+
+
+def usage_from_ollama(final: Mapping[str, Any]) -> dict[str, Any]:
+    """The ``nova.usage`` block of an Ollama reply's last object; ``{}`` when it has no count."""
+    block: dict[str, Any] = {}
+    _collect(final, _OLLAMA_TOP, block, {})
+    return block
 
 
 def usage_from_anthropic(usage: object) -> dict[str, Any] | None:

@@ -110,7 +110,9 @@ def test_an_attempt_whose_capture_failed_is_never_complete(
     report = aggregate_ray_attempts(
         capsules.iterdir(), expected_logical_ids=[context.logical_id]
     )
-    assert [r.reason for r in report.rejected] == ["incomplete_capture"]
+    assert [(r.reason, r.logical_id) for r in report.rejected] == [
+        ("incomplete_capture", context.logical_id)
+    ]
     assert report.completeness == "partial"
     assert ray_attempts.FINALIZATION_ERROR_KEY == finalize.FINALIZATION_ERROR_KEY
     assert report.missing_logical_ids == [context.logical_id]

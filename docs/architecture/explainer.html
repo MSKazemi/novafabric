@@ -579,7 +579,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
    "lines": [
     "SecretScannerV0",
     "redact in place",
-    "rule pack 0.12.4",
+    "rule pack 0.13.1",
     "+ maskers (opt-in)"
    ],
    "mono": false,
@@ -838,7 +838,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
    "lines": [
     "team REST API",
     "API keys · quotas",
-    "SQLite or Postgres"
+    "SQLite registry"
    ],
    "mono": false,
    "style": "card",
@@ -952,7 +952,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
    ],
    "caption": "Or capture in-process: a framework adapter, or the sdk agent decorator, writes its own capsule with capture_mode sdk-decorator.",
    "color": "cap",
-   "detail": "<p>Eleven adapters ship: LangGraph, CrewAI, AutoGen, DSPy, Google ADK, OpenAI Agents, A2A, Bedrock AgentCore, LlamaIndex, Pydantic AI and Haystack, plus <code>novafabric.sdk.agent</code>. Each records the measured host block and finalizes through the same path as <code>nova capture</code>: secret scan, manifest redaction, <code>lineage.jsonl</code>, residual pass, <code>evidence_digests</code>, and a seal when a signing profile exists. A finalization failure leaves the capsule unsealed with <code>metadata.finalization_error</code>, never failing the wrapped call. Its <code>command</code> is a label such as <code>@langgraph:demo</code>, so mocked replay refuses it up front.</p>",
+   "detail": "<p>Twelve framework adapters ship: LangGraph, CrewAI, AutoGen, DSPy, Google ADK, OpenAI Agents, A2A, Bedrock AgentCore, LlamaIndex, Pydantic AI, Haystack and smolagents, plus <code>novafabric.sdk.agent</code>. Each records the measured host block and finalizes through the same path as <code>nova capture</code>: secret scan, manifest redaction, <code>lineage.jsonl</code>, residual pass, <code>evidence_digests</code>, and a seal when a signing profile exists. A finalization failure leaves the capsule unsealed with <code>metadata.finalization_error</code>, never failing the wrapped call. Its <code>command</code> is a label such as <code>@langgraph:demo</code>, so mocked replay refuses it up front.</p>",
    "edges": [
     "wl_adapt",
     "adapt_cap"
@@ -1437,9 +1437,9 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     600,
     562
    ],
-   "caption": "nova server is the team REST API (/v0): API keys with workspace binding, budgets and keyset pages, on SQLite or Postgres.",
+   "caption": "nova server is the team REST API (/v0): API keys with workspace binding, budgets and keyset pages, with its data in SQLite.",
    "color": "seal",
-   "detail": "<p>SQLite is the default backend; Postgres (<code>--backend postgres</code>, the <code>server</code> extra) applies row-level security per transaction. Local mode never needs Postgres. Zoom in: <a href=\"#flow-server-data-plane-1\">the data plane flow</a>.</p>",
+   "detail": "<p>Runs, assets and access data are in the SQLite <code>registry.db</code>, also with the opt-in <code>--backend postgres</code>, which allows more than one worker on one host but does not hold that data today. Local mode never needs Postgres. Zoom in: <a href=\"#flow-server-data-plane-1\">the data plane flow</a>.</p>",
    "edges": [],
    "mat": "experimental",
    "nodes": [

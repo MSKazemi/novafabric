@@ -22,6 +22,7 @@ from typing import Any, Literal
 from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 
+from novafabric._decode_error import without_document
 from novafabric._safe_path import atomic_write_bytes
 from novafabric.evidence.intoto import dsse_sign_payload, dsse_verify
 
@@ -163,7 +164,7 @@ def verify_bundle_pq(bundle_path: Path, public_key_path: Path) -> PqCheck:
             raise PqSignatureError(
                 f"{sidecar.name}: signature does not verify under this key, or the file "
                 "is malformed"
-            ) from exc
+            ) from without_document(exc)
         if algorithm != ALGORITHM:
             raise PqSignatureError(f"{sidecar.name}: signed for another algorithm")
         if digest != _sha256_of(bundle_path):

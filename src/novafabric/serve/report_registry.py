@@ -180,7 +180,9 @@ REPORTS: dict[str, ReportSpec] = {
                 _f(f, "status"),
                 _f(f, "agent"),
                 db_path=db,
+                limit=_reports.MAX_REPORT_ROWS + 1,
             ),
+            max_rows=_reports.MAX_REPORT_ROWS,
         ),
         ReportSpec(
             report_id="cost-burn",

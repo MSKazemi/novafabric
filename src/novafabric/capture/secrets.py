@@ -13,15 +13,17 @@ import os
 import re
 import shlex
 import stat
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, BinaryIO
 
 from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file, replace_capsule_file
+from novafabric._json_depth import check_nesting
 from novafabric.capture._control_sequences import (
     SEQUENCE_PATTERN,
     View,
+    has_sequence,
     sequence_limit,
     strip_sequences,
 )
@@ -64,7 +66,14 @@ PACK_NAME = "gitleaks-core-v0"
 # 0.12.4: no new rule; `aws-secret-access-key` reads any mix of the characters that can
 #        stand between the key name and the value (`${NAME:-value}`, `name,value`), and a
 #        line break or tab between them in a JSON line.
-PACK_VERSION = "0.12.4"
+# 0.12.5: no new rule; `aws-secret-access-key` also reads `>`, `|`, a backtick and `*` there
+#        (XML, `=>`, Markdown), and `\u003e`, `\u003d` and the like in a JSON line.
+#        In a binary file it and `private-key` also read several lines. `private-key`
+#        reads a body with an escaped `/` in its first 16 characters.
+# 0.13.0: `together-prefixed-key` (`tgp_v1_`, `tgo_v1_`), the keys Together issues now.
+# 0.13.1: no new rule; `url-password` takes an unescaped `/`, `?` or `#` in the password
+#        of any URL but a web or ssh one (`redis://`, `mongodb://`, `amqp://`, `nats://`).
+PACK_VERSION = "0.13.1"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
 # A rule that must not start inside a longer token is bounded on the left. In a
@@ -111,24 +120,31 @@ def _guarded(start: str, token_class: str, body: str) -> re.Pattern[str]:
 # token, or ``body``, the pattern without the boundary.
 _AWS_KEY_ID = r"(?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16}"
 # The gap between the key name and the value is bounded and possessive: a longer one
-# is not matched here but refused (``_AWS_LONG_GAP``), and a quantifier that cannot
+# is not matched here but refused (``_aws_long_gap``), and a quantifier that cannot
 # give characters back is linear however many whitespace characters follow a name.
 _GAP_MAX = 4096
+#: One character that can stand between a key name and its value: `name=value`,
+#: `name => value`, `<name>value`, and a Markdown table, code span or bold name.
+_GAP_CHAR = r"[\s\\\"'`:=,\-|>*]"
+#: The same written as an escape. JSON encoders of some languages write `>`, `=` and the
+#: quotes this way.
+_GAP_UNICODE = r"\\u00(?:0[9aAdD]|2[27]|3[dDeE])"
 _AWS_NAME = r"(?i:(?:aws[_-]?)?secret[_-]?access[_-]?key|aws[_-]?secret[_-]?key)"
 # A look-ahead first, as in :func:`_guarded`: every name starts with one of the two.
 _AWS_SECRET = (
     r"(?=(?i:[as]))" + _AWS_NAME
-    # Any mix of the characters below, so that no order of them hides the value:
-    # `name=value`, `name value`, `name,value`, `${NAME:-value}`, `"name", "value"` (JSON)
-    # and `- name` / `- value` (YAML). Hyphens alone are no gap: they join the words of
-    # one identifier (`aws-secret-access-key-<commit>`). In a JSON line a line break is
-    # written `\n`; its letter is the value's own when just 39 characters follow it.
+    # Any mix of them, so that no order hides the value: also `${NAME:-value}`,
+    # `"name", "value"` (JSON) and `- name` / `- value` (YAML). Hyphens alone are no
+    # gap: they join the words of one identifier (`aws-secret-access-key-<commit>`). In a
+    # JSON line a line break is written `\n`; its letter is the value's own when just 39
+    # characters follow it.
     + r"(?!-++[A-Za-z0-9/+])"
-    + rf"(?:\\[nrtf](?![A-Za-z0-9/+]{{39}}(?![A-Za-z0-9/+=]))|[\s\\\"':=,\-]){{1,{_GAP_MAX}}}+"
+    + r"(?:\\[nrtf](?![A-Za-z0-9/+]{39}(?![A-Za-z0-9/+=]))"
+    + rf"|{_GAP_UNICODE}|{_GAP_CHAR}){{1,{_GAP_MAX}}}+"
     r"([A-Za-z0-9/+]{40})"
 )
 # A name followed by more than ``_GAP_MAX`` characters that could only be the gap
-# (whitespace, also escaped, quotes, ``: = , -``, control sequences): the value after it is not
+# (``_GAP_CHAR``, also escaped, and control sequences): the value after it is not
 # looked for, it is refused with the gap and the word after it. The two patterns
 # together leave no gap of these characters that keeps a value in clear, other than up
 # to ``_GAP_MAX`` hyphens and nothing else. It reads the name and the word
@@ -148,13 +164,34 @@ _AWS_NAME_RAW = (
     rf"(?:(?:{_word('aws')}{_SEP})?{_word('secret')}{_SEP}{_word('access')}{_SEP}{_word('key')}"
     rf"|{_word('aws')}{_SEP}{_word('secret')}{_SEP}{_word('key')})"
 )
-_AWS_LONG_GAP = re.compile(
-    r"(?=[aAsS])" + _AWS_NAME_RAW
-    + rf"((?:{SEQUENCE_PATTERN}|\\[nrtf]|[\s\\\"':=,\-]){{{_GAP_MAX + 1},}}+)"
-    # The word after the gap, up to the next key name: that name, with its own gap
-    # and value, is what the next match (or the pattern) reads.
-    + rf"(?:(?!{_AWS_NAME_RAW})(?:{SEQUENCE_PATTERN}|\S))*"
-)
+# The look-ahead makes it four times faster: this search reads every long text.
+_AWS_NAME_PLAIN = re.compile(r"(?=[aAsS][wWeE])" + _AWS_NAME)
+
+
+@functools.cache
+def _aws_long_gap() -> re.Pattern[str]:
+    """The pattern above. Compiling its 80,000 characters takes longer than importing
+    the rest of the package's capture code, and few processes meet a text that needs it."""
+    return re.compile(
+        r"(?=[aAsS])" + _AWS_NAME_RAW
+        + rf"((?:{SEQUENCE_PATTERN}|\\[nrtf]|{_GAP_UNICODE}|{_GAP_CHAR}){{{_GAP_MAX + 1},}}+)"
+        # The word after the gap, up to the next key name: that name, with its own gap
+        # and value, is what the next match (or the pattern) reads.
+        + rf"(?:(?!{_AWS_NAME_RAW})(?:{SEQUENCE_PATTERN}|\S))*"
+    )
+
+
+def _long_gaps(text: str) -> Iterator[re.Match[str]]:
+    """Every match of :func:`_aws_long_gap` in *text*.
+
+    None is possible in a text no longer than the gap alone, nor in one that has
+    neither the key name as it is written nor a sequence that could split it.
+    """
+    if len(text) <= _GAP_MAX or not (has_sequence(text) or _AWS_NAME_PLAIN.search(text)):
+        return iter(())
+    return _aws_long_gap().finditer(text)
+
+
 _AWS_SECRET_END = r"(?![A-Za-z0-9/+=])"
 _GITHUB_TOKEN = r"gh[pousr]_[A-Za-z0-9]{36,}"
 _GITHUB_PAT = r"github_pat_[A-Za-z0-9_]{22,}"
@@ -191,7 +228,7 @@ _PEM_GAP = r"(?:" + _PEM_BREAK + r"|" + _PEM_PREFIX + r")*+"
 _PRIVATE_KEY = (
     r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----" + _PEM_GAP +
     r"((?:[A-Za-z][A-Za-z\-]{0,30}:[^\\\r\n\"]{0,200}+" + _PEM_BREAK + _PEM_GAP + r"){0,8}+"
-    r"[A-Za-z0-9+/]{16}+" + _PEM_CHAR + r"*+"
+    r"(?:[A-Za-z0-9+/]|\\++/){16}+" + _PEM_CHAR + r"*+"  # some JSON writers escape a `/`
     # A further line of the body; or, for a key joined onto one line, a long run or the
     # last one before the END line -- so words after a cut-off key are not taken.
     r"(?:(?:[ \t]|\\++t)*+(?:\r?\n|\\++[rn])" + _PEM_GAP + _PEM_CHAR + r"++"
@@ -199,6 +236,26 @@ _PRIVATE_KEY = (
     r"(?:" + _PEM_CHAR + r"{16,}+|" + _PEM_CHAR + r"++(?=(?:[ \t]|\\++t)*+-----END ))"
     r")*+)"
 )
+# Programs that read keys (libcrypto, ssh-keygen) hold the BEGIN and END lines as plain
+# strings, and a match drops a binary file. So a key on several lines of one counts only
+# with a real body: one line of 40 base64 characters, and either the END line after 60 of
+# them (an Ed25519 key, the shortest, has 64) or, for a key that was cut off, 300.
+_PEM_END = re.compile(_PEM_GAP + r"-----END [A-Z0-9 ]{0,40}PRIVATE KEY")
+_PEM_RUN = re.compile(r"[A-Za-z0-9+/]{16,}")
+_PEM_LINE_MIN = 40
+_PEM_MIN = 60
+_PEM_MIN_WITHOUT_END = 300
+
+
+def _is_key_body(body: str, text: str, end: int) -> bool:
+    """Whether *body*, which ends at *end* of *text*, is long enough to be a private key."""
+    runs = [len(run) for run in _PEM_RUN.findall(re.sub(r"\\+/", "/", body))]
+    if max(runs, default=0) < _PEM_LINE_MIN:
+        return False
+    need = _PEM_MIN if _PEM_END.match(text, end) else _PEM_MIN_WITHOUT_END
+    return sum(runs) >= need
+
+
 _JWT = r"eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"
 _SLACK = r"(?:xox[abeoprs]|xapp)-(?=[A-Za-z\-]{0,64}+[0-9])[A-Za-z0-9\-]{10,}"
 _GOOGLE = r"AIza[A-Za-z0-9_\-]{35}(?![A-Za-z0-9_\-])"
@@ -251,14 +308,13 @@ _URL_CREDENTIAL = (
 )
 
 
-# The `url-password` rule reads a database URL further than any other: its password may
-# hold `/`, `?` or `#` unescaped (base64 does), where elsewhere these end the authority.
-# True right after the `://` of one; a look-behind has a fixed width, hence one per
-# scheme and driver length.
-_AT_DB_SCHEME = "|".join(
-    rf"(?<=(?i:{scheme}){driver}://)"
-    for scheme in ("postgres", "postgresql", "mysql", "mariadb")
-    for driver in ["", *(rf"\+[A-Za-z0-9_]{{{n}}}" for n in range(1, 17))]
+# The `url-password` rule reads most URLs further than web ones: the password in a
+# database, cache or broker URL may hold `/`, `?` or `#` unescaped (base64 does). In a web
+# URL these end the authority, and an `@` further on is common in a path (`/@scope/pkg`);
+# in an ssh one a path may follow the colon (`git+ssh://git@host:org/repo@v1`).
+# True right after the `://` of one; a look-behind has a fixed width, hence one per scheme.
+_AT_WEB_OR_SSH_SCHEME = "|".join(
+    rf"(?<=(?i:{scheme})://)" for scheme in ("http", "https", "ws", "wss", "ssh")
 )
 _ESCAPED_CHAR = r"\\u[0-9a-fA-F]{4}"
 # A "?" that opens a query string (`?name=`) is not part of a password, so an "@" in a
@@ -269,7 +325,7 @@ _NOT_A_QUERY = r"\?(?![A-Za-z_][A-Za-z0-9_.\-]{0,63}+=)"
 # authority; and, for a password holding both "@" and "/", a later "@" reached without
 # passing a list separator or a quote. No part runs past a "://", so the scan of a long
 # string of URLs stays linear.
-_DB_PASSWORD = (
+_LONG_PASSWORD = (
     r"(?!\d{1,5}[/?#,])"
     rf"(?:[^\s\"'<>\\@?:]++|:(?!//)|'(?![,.;+)\]}}])|{_NOT_A_QUERY}|{_ESCAPED_CHAR})++"
     rf"(?:@(?:[^\s/?#\"<>\\@]++|{_ESCAPED_CHAR})*+)*"
@@ -311,6 +367,9 @@ _RULES: list[dict[str, Any]] = [
      "pattern": re.compile(r"gsk_[A-Za-z0-9]{40,}")},
     {"id": "perplexity-api-key", "severity": "high",
      "pattern": re.compile(r"pplx-[A-Za-z0-9]{40,}")},
+    # Project and organization keys. The vendor documents these prefixes and no length.
+    {"id": "together-prefixed-key", "severity": "high",
+     "pattern": re.compile(r"tg[po]_v1_[A-Za-z0-9_\-]{40,}")},
     {"id": "langfuse-key", "severity": "medium",
      "pattern": re.compile(r"[ps]k-lf-[A-Za-z0-9\-]{30,50}")},
     {"id": "langsmith-key", "severity": "medium",
@@ -379,6 +438,10 @@ _RULES: list[dict[str, Any]] = [
     # a capsule content address — prefixed "sha256:" (Artifact/MediaPart
     # content_hash) or "outputs/" (content-addressed blob ref) — is NOT a
     # Together API key. Real keys never carry those prefixes.
+    # Kept for a bare value although current Together keys have a prefix (their own rule
+    # above): `openssl rand -hex 32`, which our deployment guides use for passwords, prints
+    # exactly this shape with no name beside it, and no other rule reads that. The cost is
+    # that a bare SHA-256 is masked; write it as `sha256:<hex>`.
     {"id": "together-api-key", "severity": "high",
      "token": ("[0-9a-f]", 64), "body": re.compile(_TOGETHER), "shape_only": True,
      "pattern": _guarded("[0-9a-f]{64}", "[0-9a-f]", _TOGETHER + r"(?![0-9a-f])")},
@@ -408,21 +471,21 @@ _RULES: list[dict[str, Any]] = [
     # password cannot contain `/ ? #`, whitespace or a quote that ends the string around
     # it, which also keeps a match inside one URL and the scan linear: it starts at `://`
     # and cannot run past the next one. The greedy run ends at the last `@`. Group 1 is
-    # set, and empty, for a database URL; group 2 is the password. `\uXXXX` is a non-ASCII character
-    # in a serialized stream. A value that is already masked is not a password, and
-    # the colon inside a marker is not the one that ends a user name: the user part
-    # takes a whole marker or none of it.
+    # set, and empty, for a URL that is not a web or ssh one; group 2 is the password.
+    # `\uXXXX` is a non-ASCII character in a serialized stream. A value that is already
+    # masked is not a password, and the colon inside a marker is not the one that ends a
+    # user name: the user part takes a whole marker or none of it.
     {"id": "url-password", "severity": "high",
      "secret_group": 2,
      "pattern": re.compile(
          r"://(?<=[A-Za-z0-9+.\-]://)"
          # Not an IPv6 host, whose colons are not the one that ends a user name.
-         rf"(?:(?:{_AT_DB_SCHEME})(?!\[(?!REDACTED:))())?"
+         rf"(?:(?!{_AT_WEB_OR_SSH_SCHEME})(?!\[(?!REDACTED:))())?"
          r"(?:[^\s:/?#\"<>\\\[]++"
          r"|\[REDACTED:[a-z0-9\-]{1,64}+(?::sha256:[0-9a-f]{8})?\]"
          r"|\[(?!REDACTED:[a-z0-9\-]{1,64}+(?::sha256:[0-9a-f]{8})?\]))*+:"
          r"(?!(?:\[REDACTED(?::[A-Za-z0-9:\-]+)?\]|\*+)@)"
-         rf"((?(1){_DB_PASSWORD}|(?!))"
+         rf"((?(1){_LONG_PASSWORD}|(?!))"
          r"|(?:[^\s/?#\"<>\\]|\\u[0-9a-fA-F]{4})"
          r"[^\s/?#\"<>\\]*(?:\\u[0-9a-fA-F]{4}[^\s/?#\"<>\\]*)*)"
          r"(?=@)"
@@ -497,6 +560,10 @@ MAX_ARTIFACT_SCAN_BYTES = 64 * 1024 * 1024
 # ADR-0009: binaries are scanned via string extraction (ASCII runs >= 8 chars).
 # ESC, BEL and the two shift bytes do not end a run, so a sequence stays in it.
 _BINARY_STRING_RE = re.compile(rb"[\x07\x0e\x0f\x1b\x20-\x7e]{8,}")
+# The same with line breaks and tabs in it, for the two rules that read several lines: a
+# key name with its value, and a private key (see ``_is_key_body``).
+_BINARY_BLOCK_RE = re.compile(rb"[\x07\x09-\x0f\x1b\x20-\x7e]{8,}")
+_BINARY_BLOCK_RULES = [r for r in _RULES if r["id"] in ("aws-secret-access-key", "private-key")]
 _EMPTY_HASH = "sha256:" + hashlib.sha256(b"").hexdigest()
 # A binary with a match is DROPPED, so only rules with a distinctive key prefix may
 # decide it. These three match any 40/32-char alphanumeric or 64-hex run -- e.g. a
@@ -898,7 +965,7 @@ _SCAN_SMALL_CHARS = _SCAN_SEQUENCE_HARD
 _SCAN_RUN_CHARS = 4 << 20
 #: How far from a cut a match can reach: a match that crosses a cut holds whitespace,
 #: and only a key name and its value are apart by more than a few characters.
-_SCAN_OVERLAP_CHARS = 16 * 1024
+_SCAN_OVERLAP_CHARS = 32 * 1024
 _SCAN_LIMIT_ID = "scan-limit"
 #: What a replaced piece is reported as. Not a pack rule: it has no pattern.
 _SCAN_LIMIT_RULE: dict[str, Any] = {"id": _SCAN_LIMIT_ID, "severity": "high"}
@@ -924,7 +991,12 @@ def _pieces(text: str) -> Iterator[tuple[int, int, bool]]:
     follows a key name after a gap too long to match is a piece of its own, refused.
     """
     pos = 0
-    for gap in _AWS_LONG_GAP.finditer(text):
+    try:
+        gaps = _long_gaps(text)
+    except RecursionError:  # too deep in the caller's stack to compile the pattern
+        yield 0, len(text), True  # not searched, so refused whole; the next call may compile it
+        return
+    for gap in gaps:
         yield from _cut(text, pos, gap.start(1))
         yield gap.start(1), gap.end(), True
         pos = gap.end()
@@ -1102,16 +1174,28 @@ _SECRET_FLAG_RE = re.compile(
     r"|(?:api|access)[_-]?key)",
     re.IGNORECASE,
 )
-#: Names that end like a secret's and are not one: switches, counts, tokenizer markers.
+#: Names that end like a secret's and are not one: counts and tokenizer markers, such as
+#: ``--eos-token``, ``--forced_bos_token`` and ``--image-start-token``. Every word of the
+#: name has to be known: in ``--front-end-token`` or ``--launch-pad-token`` the marker's
+#: word means something else, and a missed secret is worse than a masked option.
+_MARKER_WORD = r"(?:max|min|num|eos|bos|pad|unk|sep|cls|mask|stop|start|end)"
+#: What model libraries write around such a word. No word that can say whose a secret is
+#: (``user``, ``chat``, ``session``, ``model``, ``tool``).
+_BESIDE_A_MARKER = (
+    r"(?:add|added|use|skip|drop|with|without|forced|force|override|custom|default"
+    r"|decoder|encoder|tokenizer|text|label|image|img|vision|video|audio|codec|speech"
+    r"|semantic|coarse|fim|think|thinking|reasoning|of|turn|utterance|slice|patch|grid"
+    r"|entity|per|experts)"
+)
 _PLAIN_FLAG_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?:no|max|min|num|eos|bos|pad|unk|sep|cls|mask|stop|start|end)"
-    r"(?:[_.\-]|(?=token))",
+    rf"--?(?:{_BESIDE_A_MARKER}[_.\-])*{_MARKER_WORD}"
+    rf"(?:[_.\-](?:{_BESIDE_A_MARKER}|{_MARKER_WORD}))*[_.\-]?token",
     re.IGNORECASE,
 )
-#: ``--show-token``, ``--ask-password``: switches, so the next argument is not
+#: ``--show-token``, ``--ask-password``, ``--no-password``: switches, so the next argument is not
 #: their value. Only names that are clearly switches: a missed secret is worse
 #: than a masked file name.
-_SWITCH_FLAG_RE = re.compile(r"--?(?:show|print|ask|prompt)[_-].*", re.IGNORECASE)
+_SWITCH_FLAG_RE = re.compile(r"--?(?:show|print|ask|prompt|no)[_.\-].*", re.IGNORECASE)
 _NEXT_FLAG_RE = re.compile(r"--.*|-[A-Za-z]?", re.DOTALL)
 #: ``sh -c``, ``bash -lc``: the next argument is a command line of its own.
 _SHELL_C_RE = re.compile(r"-[A-Za-z]{0,4}c")
@@ -1165,7 +1249,7 @@ _ARGV_KEYS = frozenset({"command", "argv"})
 
 
 def _is_secret_flag(name: str) -> bool:
-    return bool(_SECRET_FLAG_RE.fullmatch(name)) and not _PLAIN_FLAG_RE.search(name)
+    return bool(_SECRET_FLAG_RE.fullmatch(name)) and not _PLAIN_FLAG_RE.fullmatch(name)
 
 
 def _takes_the_next_word(name: str) -> bool:
@@ -1241,6 +1325,99 @@ def _mask_shell_flags(line: str, replace: Callable[[str], str]) -> str:
     return "".join(pieces) + line[done:]
 
 
+#: The tokens of a text that is known to be JSON. Possessive, so it cannot backtrack.
+_JSON_TOKEN_RE = re.compile(
+    r"\"(?:[^\"\\]|\\.)*+\"|[{}\[\]:,]|[^\s{}\[\]:,\"]++", re.DOTALL
+)
+#: What may stand before a JSON value: white space, a byte order mark, or what a page or
+#: a chat leaves in a copied text (no-break and zero-width spaces).
+_JSON_LEAD = " \t\r\n\v\f\ufeff\u00a0\u200b"
+#: ``"name":``, ``'name':``, ``\"name\":``, ``{name:`` and the same with ``=>``, in a text
+#: that is almost JSON. Not ``{name=``: that is a shell group.
+_ALMOST_JSON_KEY_RE = re.compile(
+    r"""(?:["'](?P<quoted>[\w.\-]++)\\*+["']|[{,]\s*+(?P<bare>[\w.\-]++))\s*+(?::|=>)"""
+)
+_CHARACTER_ESCAPE_RE = re.compile(r"\\(?:u00|x)([0-9A-Fa-f]{2})")
+
+
+def _json_part(arg: str) -> tuple[str, str]:
+    """``("", arg)``, or ``("--name=", value)``: the second part is what may be JSON."""
+    name, separator, inline = arg.partition("=")
+    return (name + separator, inline) if separator and arg.startswith("-") else ("", arg)
+
+
+def _looks_like_json(text: str) -> bool:
+    return text.lstrip(_JSON_LEAD).startswith(("{", "["))
+
+
+def _loads_lenient(text: str, **options: Any) -> Any:
+    """The JSON *text*, which may hold a raw line break in a string, as a pasted key has."""
+    value = json.loads(text.lstrip(_JSON_LEAD), strict=False, **options)
+    check_nesting(value)
+    return value
+
+
+def _names_a_secret(text: str) -> bool:
+    """Whether *text*, which is almost JSON, seems to have a key with a secret's name."""
+    text = _CHARACTER_ESCAPE_RE.sub(lambda m: chr(int(m[1], 16)), text)
+    return any(
+        _is_secret_flag("--" + (m["quoted"] or m["bare"]))
+        for m in _ALMOST_JSON_KEY_RE.finditer(text)
+    )
+
+
+def _mask_json_values(arg: str, replace: Callable[[str], str]) -> str:
+    """*arg* with the values of secret keys masked, if it is a JSON object or list.
+
+    A key is secret if a flag of that name is. Whatever is not masked stays as it was
+    typed, which writing the parsed document back would not give: a repeated key would
+    be lost. An argument too large or too deep to be checked is masked whole, and so is
+    one that no JSON reader takes but that seems to name a secret: a trailing comma, a
+    Python dictionary, two documents.
+    """
+    if not _looks_like_json(arg):
+        return arg
+    if len(arg) > _SCAN_PIECE_CHARS:
+        return replace(arg)
+    try:
+        _loads_lenient(arg)
+    except json.JSONDecodeError:
+        return replace(arg) if _names_a_secret(arg) else arg
+    except (ValueError, RecursionError):  # a number of too many digits, or too deep
+        return replace(arg)
+    pieces: list[str] = []
+    done = level = 0
+    start = -1  # of a secret key's value, once its first token is seen
+    pending = False
+    previous = ""
+    for token in _JSON_TOKEN_RE.finditer(arg):
+        mark = token.group()
+        if pending:
+            pending, start = False, token.start()
+        elif start < 0:
+            pending = mark == ":" and _is_secret_flag(
+                "--" + json.loads(previous, strict=False))
+            previous = mark
+            continue
+        level += (mark in ("{", "[")) - (mark in ("}", "]"))
+        if level == 0:
+            masked = _mask_json_value(arg[start : token.end()], replace)
+            pieces += (arg[done:start], masked)
+            done, start = token.end(), -1
+    return "".join(pieces) + arg[done:]
+
+
+def _mask_json_value(raw: str, replace: Callable[[str], str]) -> str:
+    """The JSON value *raw* of a secret key, masked whole; an empty one holds no secret."""
+    value = json.loads(raw, strict=False)
+    if value is None or isinstance(value, bool) or value in ("", [], {}):
+        return raw
+    # As in _left_to_the_pack: masked already, or the pack masks it whole and names it.
+    if _WHOLE_MARKER_RE.fullmatch(redact_secrets_in_text(raw).strip('"')):
+        return raw
+    return json.dumps(replace(value if isinstance(value, str) else raw))
+
+
 def _mask_flag_values(
     argv: Sequence[str], strategy: str
 ) -> tuple[list[str], list[tuple[str, str]]]:
@@ -1256,6 +1433,7 @@ def _mask_flag_values(
     previous = ""
     for arg in argv:
         name, separator, inline = arg.partition("=")
+        head, body = _json_part(arg)
         if (
             _takes_the_next_word(previous)
             and arg
@@ -1266,6 +1444,8 @@ def _mask_flag_values(
         elif separator and inline and _is_secret_flag(name):
             keep = _left_to_the_pack(name, inline)
             out.append(arg if keep else f"{name}={replace(inline)}")
+        elif (masked := _mask_json_values(body, replace)) != body:
+            out.append(head + masked)
         elif _SHELL_C_RE.fullmatch(previous):
             out.append(_mask_shell_flags(arg, replace))
         else:
@@ -1277,6 +1457,8 @@ def _mask_flag_values(
 def mask_secret_flag_values(argv: Sequence[str]) -> list[str]:
     """*argv* with the value of every ``--password``/``--token``/``--api-key`` style
     flag masked, for a copy that is recorded -- never for the command that is run.
+    So is the value of a key of such a name in a JSON object or list that is an argument
+    or the value of any ``--name=``.
 
     A value the pack masks whole is left as it is, for the pack to mask and name.
     """
@@ -1288,41 +1470,212 @@ def mask_flag_values_in_text(text: str, argv: Sequence[str], values: Sequence[st
 
     For text that may quote the command, such as a submit client's error: without
     the flag beside it nothing says a value is a password. A value is matched as
-    is, shell-quoted, JSON-escaped and with Kubernetes' ``$$``. A value under
-    :data:`_MIN_EVERYWHERE` characters is masked only where it follows a secret
-    flag: replaced everywhere, ``1`` would garble the whole text.
+    is, in each of its :func:`_spellings` and with Kubernetes' ``$$``; each string and number
+    inside a secret JSON object counts as one. What would garble the text everywhere is
+    masked only where it reads as a value: see :class:`_Remembered`. With more than
+    :data:`_MAX_REMEMBERED` values the text is not searched but masked whole.
     """
-    found = _mask_flag_values(argv, "mask")[1]
-    found += [(v, _replacement(str(_FLAG_RULE["id"]), "mask", v)) for v in values if v]
-    forms: dict[str, tuple[str, bool]] = {}
-    for value, marker in found:
-        short = len(value) < _MIN_EVERYWHERE and value not in values
-        for plain in (value, value.replace("$", "$$")):
-            for form in (plain, shlex.quote(plain), json.dumps(plain)[1:-1]):
-                forms[form] = (marker, short)
-    for form in sorted(forms, key=len, reverse=True):
-        marker, short = forms[form]
-        text = _mask_after_flag(text, form, marker) if short else text.replace(form, marker)
-    return text
+    masked, found = _mask_flag_values(argv, "mask")
+    marker = _replacement(str(_FLAG_RULE["id"]), "mask", "")
+    given = [value for value, _ in found]
+    # A value from a shell line still has its quotes.
+    given += [_SHELL_QUOTING_CHARS_RE.sub("", value) for value in given]
+    leaves: list[str] = []
+    wholes: dict[str, str] = {}
+    # A JSON argument also as a whole: nothing is beside a short value in it. The quotes
+    # may start after ``--name=``, and a message may have trimmed the text.
+    for arg, kept in zip(argv, masked, strict=True):
+        head, body = _json_part(arg)
+        safe = kept[len(head) :] if kept.startswith(head) else kept
+        if arg == kept or not _looks_like_json(body):
+            continue
+        leaves += _json_leaves(body, whole=safe == marker)
+        for whole, shown in ((arg, kept), (body, safe), (body.strip(), safe.strip())):
+            for double in ("$", "$$"):
+                wholes.update(zip(
+                    _spellings(whole.replace("$", double)),
+                    _spellings(shown.replace("$", double)), strict=True))
+    if len({*given, *leaves}) > _MAX_REMEMBERED:
+        return marker
+    remembered = _Remembered(given, leaves, values, marker)
+    return remembered.mask(text, wholes)
 
 
-#: A secret-flag value shorter than this is masked at the flag position only.
+#: A value shorter than this, or one of the words, is masked only where it reads as a
+#: value: replaced everywhere, ``1`` or ``true`` would garble the whole text.
 _MIN_EVERYWHERE = 4
+_ORDINARY_WORDS = frozenset({"true", "false", "null", "none"})
+#: Shorter than this, a value of only digits or only letters is not masked inside a longer
+#: number or word: ``123456`` is not in ``job 1234567``.
+_MIN_INSIDE_A_WORD = 8
+#: How many values are looked for in one text. The work grows with this times the text.
+_MAX_REMEMBERED = 1000
+#: An escape sequence just before a value is not a part of the word: ``\\nabcdef``.
+_ESCAPE_END_RE = re.compile(
+    r"(?:\\[A-Za-z]|\\x[0-9A-Fa-f]{2}|\\u[0-9A-Fa-f]{4}|%[0-9A-Fa-f]{2}|\[[0-9;]*[A-Za-z])\Z"
+)
+#: A marker this module writes. Not any ``[REDACTED:...]``: that could hold a value.
+_OWN_MARKER_RE = re.compile(
+    r"\[REDACTED:(?:%s)\]" % "|".join(
+        re.escape(str(rule["id"])) for rule in (*_RULES, _SCAN_LIMIT_RULE, _FLAG_RULE))
+)
+#: A string, or a word outside of one, in a text that is almost JSON; and the colon that
+#: makes it a key. An open string takes the rest, so nothing is read twice.
+_ALMOST_JSON_LEAF_RE = re.compile(
+    r"""(?:"(?P<double>(?:[^"\\]|\\.?)*+)"?|'(?P<single>(?:[^'\\]|\\.?)*+)'?"""
+    r"""|(?P<bare>[^\s"'{}\[\],:]++))(?P<key>\s*+(?::|=>))?""",
+    re.DOTALL,
+)
 
 
-def _mask_after_flag(text: str, value: str, marker: str) -> str:
-    """*value* masked where a secret flag precedes it, however the command is quoted:
-    ``--token 1``, ``--token=1``, ``"--token", "1"`` or a YAML list.
+def _json_leaves(body: str, *, whole: bool) -> list[str]:
+    """The strings and numbers in *body* that are secret: under a secret key, or, for a
+    body that is masked *whole*, all but its keys.
     """
-    pattern = (
-        r"(?<![\w-])(?P<flag>--?[A-Za-z][\w-]*)"
-        r"""(?P<gap>(?:=|\\?["']|,|\s|\\n|-\s)+)""" + re.escape(value) + r"(?![A-Za-z0-9_])"
+    try:
+        # Numbers as they are typed.
+        document = _loads_lenient(body, parse_int=str, parse_float=str)
+    except (ValueError, RecursionError):
+        out = []
+        for text in {body, body.replace('\\"', '"')}:
+            for m in _ALMOST_JSON_LEAF_RE.finditer(text):
+                if m["key"] is None and (leaf := m["double"] or m["single"] or m["bare"]):
+                    out.append(leaf)
+                    if "\\" in leaf:
+                        out.append(re.sub(r"\\(.)", r"\1", leaf, flags=re.DOTALL))
+        return out
+    out = []
+    pending = [(document, whole)]
+    while pending:
+        value, secret = pending.pop()
+        if isinstance(value, dict):
+            pending += [(v, secret or _is_secret_flag("--" + k)) for k, v in value.items()]
+        elif isinstance(value, list):
+            pending += [(v, secret) for v in value]
+        elif secret and value and isinstance(value, str):
+            out.append(value)
+    return out
+
+
+def _escaped_for_html(text: str) -> str:
+    """The JSON string *text* as Go writes it, and so ``kubectl``: safe inside HTML."""
+    return text.replace("&", r"\u0026").replace("<", r"\u003c").replace(">", r"\u003e")
+
+
+def _spellings(text: str) -> list[str]:
+    """*text*, and the ways a client may print it: quoted for a shell, in YAML or Python,
+    as JSON, and as JSON inside JSON (a manifest in an annotation). The same ways in the
+    same order for every text.
+    """
+    escaped = [json.dumps(text)[1:-1], json.dumps(text, ensure_ascii=False)[1:-1]]
+    escaped += [_escaped_for_html(form) for form in escaped]
+    # Go and ``jq`` keep a character that is not ASCII as it is, in the inner JSON too.
+    inner = [
+        json.dumps(form, ensure_ascii=ascii_only)[1:-1]
+        for ascii_only in (True, False) for form in escaped
+    ]
+    escaped += [*inner, *map(_escaped_for_html, inner)]
+    escaped += [
+        re.sub(r"\\u[0-9a-f]{4}", lambda m: r"\u" + m[0][2:].upper(), form) for form in escaped
+    ]
+    return [text, shlex.quote(text), text.replace("'", "''"), repr(text)[1:-1], *escaped]
+
+
+class _Remembered:
+    """The secret values of one command, to find in a text.
+
+    A long value is masked wherever it occurs. One that is short or an ordinary word is
+    masked after a secret name (``--token 1``, ``"token": "1"``); if it is a *leaf* of a
+    JSON argument, also where it is a whole JSON string or number. All values are found in
+    the text as it was, so nothing is masked inside a marker, and what overlaps is masked
+    together.
+    """
+
+    def __init__(
+        self, given: Sequence[str], leaves: Sequence[str], values: Sequence[str], marker: str
+    ) -> None:
+        self._marker = marker
+        self._everywhere: set[str] = set()
+        named: set[str] = set()
+        quoted: set[str] = set()
+        for group, short in ((given, (named,)), (leaves, (named, quoted)), (values, ())):
+            for value in filter(None, group):
+                ordinary = len(value) < _MIN_EVERYWHERE or value.lower() in _ORDINARY_WORDS
+                for forms in short if short and ordinary else (self._everywhere,):
+                    for plain in (value, value.replace("$", "$$")):
+                        forms.update(_spellings(plain))
+        self._named = named and re.compile(
+            r"(?<![\w-])(?P<name>--?[A-Za-z][\w-]*|[A-Za-z][\w-]*(?=\\*[\"']?\s*[:=]))"
+            r"(?:[=:,\[\s]|\\*[\"']|\\n|-\s)+" + self._any(named) + r"(?![A-Za-z0-9_])"
+        )
+        self._quoted = quoted and re.compile(
+            r"(?:[\"']|[:\[,]\s*+)" + self._any(quoted) + r"(?=\\*[\"']|\s*[,}\]])"
+        )
+
+    @staticmethod
+    def _any(forms: set[str]) -> str:
+        return "(?P<value>%s)" % "|".join(map(re.escape, sorted(forms, key=len, reverse=True)))
+
+    def mask(self, text: str, wholes: Mapping[str, str]) -> str:
+        """*text* masked. *wholes* are the JSON arguments, each with what is shown for it."""
+        spans: list[tuple[int, int, str]] = []
+        for form, shown in wholes.items():
+            if form in text:
+                clean = self.mask(shown, {})
+                spans += [(*span, clean) for span in _occurrences(text, form)]
+        for form in self._everywhere:
+            spans += [
+                (*span, self._marker) for span in _occurrences(text, form)
+                if _stands_alone(text, *span)
+            ]
+        if self._named:
+            spans += [
+                (*m.span("value"), self._marker) for m in self._named.finditer(text)
+                if _is_secret_flag("--" + m["name"].lstrip("-"))
+            ]
+        if self._quoted:
+            spans += [(*m.span("value"), self._marker) for m in self._quoted.finditer(text)]
+        return _replace_spans(text, spans)
+
+
+def _occurrences(text: str, form: str) -> Iterator[tuple[int, int]]:
+    at = text.find(form)
+    while at >= 0:
+        yield at, at + len(form)
+        at = text.find(form, at + len(form))
+
+
+def _stands_alone(text: str, start: int, end: int) -> bool:
+    """False for a short number inside a longer number, or a short word inside a longer one."""
+    form = text[start:end]
+    if len(form) >= _MIN_INSIDE_A_WORD or not (form.isdigit() or form.isalpha()):
+        return True
+    alike = str.isdigit if form.isdigit() else str.isalpha
+    before = text[max(0, start - 16) : start]
+    return not (
+        alike(text[end : end + 1])
+        or (alike(before[-1:]) and not _ESCAPE_END_RE.search(before))
     )
-    return re.sub(
-        pattern,
-        lambda m: m["flag"] + m["gap"] + marker if _is_secret_flag(m["flag"]) else m[0],
-        text,
-    )
+
+
+def _replace_spans(text: str, spans: list[tuple[int, int, str]]) -> str:
+    """*text* with each span replaced; spans that overlap are replaced by the first, the
+    longest at its start. A span inside a marker is left out.
+    """
+    markers = [m.span() for m in _OWN_MARKER_RE.finditer(text)]
+    pieces: list[str] = []
+    done = 0
+    last = -1  # where the span before this one ended
+    for start, end, shown in sorted(spans, key=lambda span: (span[0], -span[1])):
+        at = bisect.bisect_right(markers, (start, len(text))) - 1
+        if at >= 0 and end <= markers[at][1]:
+            continue
+        if start < last:
+            last = done = max(last, end)
+            continue
+        pieces += (text[done:start], shown)
+        last = done = end
+    return "".join(pieces) + text[done:]
 
 
 def redact_record_line(line: str) -> str:
@@ -1672,6 +2025,8 @@ class SecretScannerV0:
                     f"expected one of {sorted(_VALID_STRATEGIES)}"
                 )
             self._overrides[rule_id] = strategy
+        #: ``(ref, sha256)`` of each text this scanner read in full and found clean.
+        self._clean: set[tuple[str, str]] = set()
 
     def _strategy_for(self, rule_id: str) -> str:
         return self._overrides.get(rule_id, "mask")
@@ -1714,13 +2069,26 @@ class SecretScannerV0:
         base: int = 0,
         strategy: str | None = None,
     ) -> list[dict[str, Any]]:
+        return self._match_findings(
+            content, _matches(content, rules), kind, ref, base, strategy
+        )
+
+    def _match_findings(
+        self,
+        content: str,
+        matches: Iterable[_Match],
+        kind: str,
+        ref: str,
+        base: int,
+        strategy: str | None,
+    ) -> list[dict[str, Any]]:
         return [
             self._finding(
                 rule, kind, ref, base + start, secret,
                 strategy or self._strategy_for(str(rule["id"])),
                 _utf8_length(content, start, end),
             )
-            for start, end, rule, secret in _matches(content, rules)
+            for start, end, rule, secret in matches
         ]
 
     def _text_findings(self, content: str, kind: str, ref: str) -> list[dict[str, Any]]:
@@ -1883,6 +2251,18 @@ class SecretScannerV0:
     def _scan_text_bytes(
         self, ref: str, kind: str, original: bytes, file_mode: int
     ) -> tuple[dict[str, Any], list[dict[str, Any]], int]:
+        hash_before = _sha256(original)
+        if (ref, hash_before) in self._clean:
+            # The residual pass over bytes the main pass read: the same rules would
+            # read the same text again and find nothing again. Any other byte is read.
+            return (
+                self._target(
+                    kind, ref, bytes_scanned=len(original), findings_count=0,
+                    hash_before=hash_before, hash_after=hash_before,
+                ),
+                [],
+                0,
+            )
         content = original.decode("utf-8", errors="replace")
         signatures: dict[str, str] = {}
         if ref == "model-calls.jsonl":
@@ -1903,13 +2283,15 @@ class SecretScannerV0:
                 self._dir, ref, redacted, operation=_SCAN_OPERATION, file_mode=file_mode
             )
             removed = max(0, len(original) - len(redacted))
+        elif not findings:
+            self._clean.add((ref, hash_before))
         return (
             self._target(
                 kind, ref,
                 bytes_scanned=len(original),
                 findings_count=len(findings),
-                hash_before=_sha256(original),
-                hash_after=_sha256(redacted),
+                hash_before=hash_before,
+                hash_after=hash_before if redacted == original else _sha256(redacted),
             ),
             findings,
             removed,
@@ -1944,12 +2326,7 @@ class SecretScannerV0:
 
         # Binary: scan extracted strings; a binary cannot be redacted in place,
         # so one that carries a secret is dropped from the capsule (ADR-0009).
-        findings: list[dict[str, Any]] = []
-        for run in _BINARY_STRING_RE.finditer(original):
-            text = run.group().decode("ascii")
-            findings.extend(
-                self._span_findings(text, _DROP_RULES, kind, ref, run.start(), "drop")
-            )
+        findings = self._binary_findings(original, len(original), kind, ref, 0)
         hash_before = _sha256(original)
         if not findings:
             return (
@@ -2041,6 +2418,40 @@ class SecretScannerV0:
             max(0, size - written),
         )
 
+    def _binary_findings(
+        self, data: bytes, safe: int, kind: str, ref: str, base: int
+    ) -> list[dict[str, Any]]:
+        """Findings in the printable runs of *data* that start before *safe*.
+
+        A run that starts later is seen whole in the next window.
+        """
+        findings: list[dict[str, Any]] = []
+        for run in _BINARY_STRING_RE.finditer(data):
+            if run.start() >= safe:
+                break
+            text = run.group().decode("ascii")
+            findings += self._span_findings(
+                text, _DROP_RULES, kind, ref, base + run.start(), "drop"
+            )
+        seen = {(f["rule_id"], f["byte_offset"]) for f in findings}
+        for run in _BINARY_BLOCK_RE.finditer(data):
+            if run.start() >= safe:
+                break
+            text = run.group().decode("ascii")
+            matches = (
+                m
+                for m in _matches(text, _BINARY_BLOCK_RULES)
+                if m[2]["id"] != "private-key" or _is_key_body(m[3], text, m[1])
+            )
+            findings += (
+                f
+                for f in self._match_findings(
+                    text, matches, kind, ref, base + run.start(), "drop"
+                )
+                if (f["rule_id"], f["byte_offset"]) not in seen
+            )
+        return findings
+
     def _scan_large_binary(
         self, path: Path, fh: BinaryIO, ref: str, kind: str, size: int
     ) -> tuple[dict[str, Any], list[dict[str, Any]], int]:
@@ -2049,13 +2460,7 @@ class SecretScannerV0:
         findings: list[dict[str, Any]] = []
         for base, window, final in _byte_windows(fh, before):
             safe = len(window) if final else max(0, len(window) - _STREAM_OVERLAP_BYTES)
-            for run in _BINARY_STRING_RE.finditer(window):
-                if run.start() >= safe:
-                    continue  # seen whole in the next window
-                text = run.group().decode("ascii")
-                findings.extend(self._span_findings(
-                    text, _DROP_RULES, kind, ref, base + run.start(), "drop"
-                ))
+            findings.extend(self._binary_findings(window, safe, kind, ref, base))
         hash_before = "sha256:" + before.hexdigest()
         if not findings:
             return (
@@ -2112,7 +2517,7 @@ class SecretScannerV0:
         never happened.
         Returns ``(redacted_manifest, target, findings)``; the input is not mutated.
         """
-        import yaml
+        from novafabric import _fast_yaml  # noqa: PLC0415
 
         flagged: list[tuple[str, str]] = []
         strategy = self._strategy_for(str(_FLAG_RULE["id"]))
@@ -2131,7 +2536,7 @@ class SecretScannerV0:
         # Before anything is hashed: a password is guessable, so a digest of the
         # manifest that still held it would let a reader test candidates.
         manifest = _mask_argv(manifest)
-        before = yaml.dump(manifest, allow_unicode=True)
+        before = _fast_yaml.dump(manifest)
         findings = self._text_findings(before, "capsule-yaml", "capsule.yaml")
         at = 0
         for secret, marker in flagged:
@@ -2153,7 +2558,7 @@ class SecretScannerV0:
             return value
 
         redacted = _walk(manifest)
-        after = yaml.dump(redacted, allow_unicode=True)
+        after = _fast_yaml.dump(redacted)
         target = self._target(
             "capsule-yaml", "capsule.yaml",
             bytes_scanned=len(before.encode()),
@@ -2175,7 +2580,7 @@ class SecretScannerV0:
         the caller must not seal. Returns the checked text so the bytes written
         are the bytes checked.
         """
-        import yaml
+        from novafabric import _fast_yaml  # noqa: PLC0415
 
         hits: list[str] = []
 
@@ -2191,7 +2596,7 @@ class SecretScannerV0:
                     _walk(v)
 
         _walk(manifest)
-        text = yaml.dump(manifest, allow_unicode=True)
+        text = _fast_yaml.dump(manifest)
         hits.extend(scan_text_rule_ids(text))
         if hits:
             raise ResidualSecretError("capsule.yaml", hits)

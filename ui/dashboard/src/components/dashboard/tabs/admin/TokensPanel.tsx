@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { clsx } from 'clsx';
 import { api, type TokenRecord } from '../../../../lib/api';
 import { ConfirmDialog } from './helpers';
+import Modal from '../../../ui/primitives/Modal';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 export function IssueTokenDialog({
@@ -18,7 +19,7 @@ export function IssueTokenDialog({
   const [result, setResult] = useState<{ token: string; fingerprint: string; warning: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copy, setCopy] = useState<'idle' | 'copied' | 'failed'>('idle');
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -26,8 +27,9 @@ export function IssueTokenDialog({
     setConfirming(true);
   };
 
+  // The confirm dialog closes when the request ends: until then the button it gives focus
+  // back to is disabled, and focus would be lost.
   const handleConfirm = async () => {
-    setConfirming(false);
     setSubmitting(true);
     setError(null);
     try {
@@ -38,6 +40,7 @@ export function IssueTokenDialog({
       setError((e as Error).message);
     } finally {
       setSubmitting(false);
+      setConfirming(false);
     }
   };
 
@@ -45,18 +48,17 @@ export function IssueTokenDialog({
     if (!result) return;
     try {
       await navigator.clipboard.writeText(result.token);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      setCopy('copied');
     } catch {
-      /* ignore */
+      setCopy('failed');
     }
   };
 
+  // The server shows the token value once. While it is on screen, or on its way, Escape and
+  // a click outside do nothing: only Done closes the window.
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
-      <div className="w-full max-w-md rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-5 shadow-xl">
-        <h3 className="text-sm font-semibold text-[var(--color-text)] mb-4">Issue new token</h3>
-
+    <>
+      <Modal title="Issue new token" onClose={onClose} locked={submitting || result !== null}>
         {result ? (
           <div className="space-y-3">
             <div className="rounded border border-[color-mix(in_oklab,var(--color-status-pending)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-pending)_8%,transparent)] p-3 text-xs text-[var(--color-status-pending)]">
@@ -66,22 +68,31 @@ export function IssueTokenDialog({
               <p className="text-[10px] font-mono text-[var(--color-text-faint)] mb-1">
                 Fingerprint: <span className="text-[var(--color-text-muted)]">{result.fingerprint}</span>
               </p>
-              <div className="flex items-center gap-2">
-                <code className="flex-1 min-w-0 truncate font-mono text-xs bg-[var(--color-bg-sunken)] border border-[var(--color-border)] rounded px-2 py-1.5 text-[var(--color-text)]">
+              <div className="flex items-start gap-2">
+                {/* Never truncated: without a clipboard it is copied by hand. */}
+                <code className="flex-1 min-w-0 break-all select-all font-mono text-xs bg-[var(--color-bg-sunken)] border border-[var(--color-border)] rounded px-2 py-1.5 text-[var(--color-text)]">
                   {result.token}
                 </code>
                 <button
+                  type="button"
+                  autoFocus
                   onClick={handleCopy}
                   className="shrink-0 text-[10px] font-mono px-2 py-1.5 rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] transition-colors"
                 >
-                  {copied ? 'copied!' : 'copy'}
+                  copy
                 </button>
               </div>
+              <p role="status" className="mt-1 text-xs text-[var(--color-text-muted)]">
+                {copy === 'copied' && 'Copied to the clipboard.'}
+                {copy === 'failed' && 'Clipboard unavailable. Select the token and copy it manually.'}
+              </p>
             </div>
-            <div className="flex justify-end">
+            <div className="flex items-center justify-between gap-3">
+              <p className="text-xs text-[var(--color-text-muted)]">This window stays open until you choose Done.</p>
               <button
+                type="button"
                 onClick={onClose}
-                className="px-3 py-1.5 rounded text-xs font-medium bg-[var(--color-accent)] text-[var(--color-accent-fg)] hover:opacity-90 transition-colors"
+                className="shrink-0 px-3 py-1.5 rounded text-xs font-medium bg-[var(--color-accent)] text-[var(--color-accent-fg)] hover:opacity-90 transition-colors"
               >
                 Done
               </button>
@@ -122,18 +133,19 @@ export function IssueTokenDialog({
             </div>
           </form>
         )}
-      </div>
+      </Modal>
 
       {confirming && (
         <ConfirmDialog
           title="Issue new token?"
           message={`This will create a new local session token with label "${label}". The token value will only be shown once.`}
           confirmLabel="Issue"
+          pending={submitting}
           onConfirm={handleConfirm}
           onCancel={() => setConfirming(false)}
         />
       )}
-    </div>
+    </>
   );
 }
 
@@ -149,7 +161,6 @@ export function TokenRow({
   const [error, setError] = useState<string | null>(null);
 
   const handleRevoke = async () => {
-    setConfirming(false);
     setRevoking(true);
     setError(null);
     try {
@@ -159,6 +170,7 @@ export function TokenRow({
       setError((e as Error).message);
     } finally {
       setRevoking(false);
+      setConfirming(false);
     }
   };
 
@@ -209,6 +221,7 @@ export function TokenRow({
           message={`This will revoke token "${token.label}" (${token.fingerprint}). It can no longer be used to authenticate. This cannot be undone.`}
           confirmLabel="Revoke"
           danger
+          pending={revoking}
           onConfirm={handleRevoke}
           onCancel={() => setConfirming(false)}
         />

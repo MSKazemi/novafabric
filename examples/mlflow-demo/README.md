@@ -7,9 +7,31 @@ MLflow is down or a record is altered, without installing or running MLflow.
 ([`simulated_mlflow.py`](simulated_mlflow.py), in memory). The demo has not been run against an
 MLflow server. All data is invented; there is no model, API key or network call.
 
+## Run it
+
+You need Linux, Python 3.12 or later with `venv`, and a checkout of this repository. From
+its top folder:
+
 ```bash
-uv run python examples/mlflow-demo/run.py /tmp/nova-mlflow-demo   # a directory that does not exist
+python3 -m venv ~/nova-mlflow-demo/venv
+~/nova-mlflow-demo/venv/bin/pip install .
+~/nova-mlflow-demo/venv/bin/python examples/mlflow-demo/run.py ~/nova-mlflow-demo/out
 ```
+
+The installation downloads NovaFabric's own dependencies; the demo itself uses no network. It
+prints the report, writes it to `~/nova-mlflow-demo/out/report.json` and ends with *Every step was
+as expected.* If a step shows something else than the table below, it says which one and exits 1.
+To run it again, name another output directory.
+
+Then look at the capsules yourself:
+
+```bash
+~/nova-mlflow-demo/venv/bin/nova verify ~/nova-mlflow-demo/out/capsules/baseline/*/
+~/nova-mlflow-demo/venv/bin/nova diff ~/nova-mlflow-demo/out/capsules/baseline/*/ ~/nova-mlflow-demo/out/capsules/regressed/*/
+~/nova-mlflow-demo/venv/bin/nova verify ~/nova-mlflow-demo/out/tampered   # exits 1: outputs/stdout.txt was modified
+```
+
+Everything is in `~/nova-mlflow-demo`; delete that folder when you are done.
 
 ## What it does, and where to look in `report.json`
 
@@ -23,8 +45,15 @@ uv run python examples/mlflow-demo/run.py /tmp/nova-mlflow-demo   # a directory 
 | `mlflow_tags` | Everything that reached the simulated MLflow | Identifiers and capsule digests |
 | `tampered_capsule` | The recorded output is edited in a copy | `nova verify` exits 1 and `link_run` refuses it |
 | `altered_tag` | The digest tag is overwritten on the run | The capsule still matches its receipt, the tag `differs`, linking again is a `conflict` |
+| `novafabric` | | The version that ran, and whether it was installed or read from a source tree |
+| `seconds` | | How long each step took in this run |
 
 The API behind each step is described in the [MLflow guide](../../docs/integrations/mlflow.md).
+
+## How long it takes
+
+`seconds` is one run on your machine. Most of it is starting the `nova` command eight times,
+so it says nothing about what capture adds to a workload.
 
 ## What this does not show
 
@@ -34,11 +63,9 @@ The API behind each step is described in the [MLflow guide](../../docs/integrati
   files did not change after sealing, not who made them.
 - **MLflow tags are mutable pointers**, not evidence.
 
-## Remaining (not done)
+## Not in this demo
 
-- Run against a real, locally secured MLflow server with its SQL store, including MLflow
-  evaluation and tracing.
-- Optional `nova serve` in the same composition.
-- Installation from a built wheel into a clean environment.
+- **A real MLflow server**, with its evaluation, its tracing and `nova serve`:
+  [`integrations/mlflow/`](../../integrations/mlflow/README.md) checks the same functions against one.
 - **Performance study**: CPU, memory, p50/p95 latency and bytes, capture disabled against enabled,
-  with pinned fixtures. Nothing has been measured, so there are no figures here.
+  with pinned fixtures. Not done.

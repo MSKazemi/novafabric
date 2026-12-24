@@ -299,3 +299,17 @@ def test_reseal_refuses_a_bundle_whose_run_statement_does_not_verify(
             zout.writestr(name, data)
     with pytest.raises(bundle_mod.BundleResealError):
         bundle_mod.reseal_bundle_members(path, built["signer"])
+
+
+def test_a_trust_list_from_a_generator_is_read_before_it_is_believed(
+    built: dict[str, Any],
+) -> None:
+    def verify(pems: Any) -> BundleVerification:
+        with zipfile.ZipFile(built["single"]) as zf:
+            return verify_bundle_archive(zf, trusted_public_pems=pems)
+
+    # An empty generator or map is true, but names no trusted key.
+    for none in ((k for k in ()), map(bytes, [])):
+        assert verify(none).signer_trust == "unanchored"
+    anchored = verify(k for k in built["trusted"])
+    assert anchored.ok and anchored.signer_trust == "anchored"

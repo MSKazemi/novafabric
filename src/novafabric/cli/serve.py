@@ -6,7 +6,6 @@ fastapi + uvicorn) and gated behind --experimental (mandatory flag).
 
 from __future__ import annotations
 
-import errno
 import os
 import socket
 import sys
@@ -26,6 +25,7 @@ from novafabric.cli._extras import rich_install_command
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_local_path, require_sqlite_database
+from novafabric.cli._port import EXIT_PORT_IN_USE, address_in_use
 
 console = Console()
 
@@ -368,7 +368,7 @@ def serve_cmd(
     # Gate: --experimental is mandatory until graduation per ADR-0027.
     if not experimental:
         console.print(Panel(
-            _EXPERIMENTAL_BANNER + "\n\n"
+            _EXPERIMENTAL_BANNER.format(reach=_reach(host)) + "\n\n"
             "[bold]To start the dashboard:[/bold] "
             "`nova serve --experimental`",
             title="nova serve",
@@ -457,6 +457,10 @@ def serve_cmd(
     except TlsConfigError as exc:
         console.print(f"[bold red]TLS configuration error:[/bold red] {safe(exc)}")
         raise typer.Exit(code=2) from None
+    # Before a token is written and before the panel says "Listening".
+    if address_in_use(host, port):
+        _print_port_in_use(host, port)
+        raise typer.Exit(code=EXIT_PORT_IN_USE)
     # The scheme the listener speaks, and an IPv6 literal in brackets.
     base_url = f"{'https' if tls.enabled else 'http'}://{_url_host(host)}:{port}"
 
@@ -648,13 +652,9 @@ def serve_cmd(
         pass
     except SystemExit:
         # uvicorn logs the bind error and exits; it does not say what to do about it.
-        if _address_in_use(host, port):
-            console.print(
-                f"\n[red]error:[/red] port {safe(port)} on {safe(host)} is already in use. If that "
-                f"is your dashboard, run `nova serve --new-link{safe(_port_option(port))}` for "
-                "a link to it; otherwise choose another port with --port.",
-                soft_wrap=True,
-            )
+        if address_in_use(host, port):  # taken since the check above
+            console.print()
+            _print_port_in_use(host, port)
         raise
     finally:
         # Token file intentionally NOT cleared here: generate_token() reuses it on
@@ -668,27 +668,13 @@ def _port_option(port: int) -> str:
     return "" if port == DEFAULT_PORT else f" --port {port}"
 
 
-def _address_in_use(host: str, port: int) -> bool:
-    """True when another process holds *host*:*port*.
-
-    Any other problem with the address is left for uvicorn to report.
-    """
-    try:
-        infos = socket.getaddrinfo(
-            host, port, type=socket.SOCK_STREAM, flags=socket.AI_PASSIVE
-        )
-    except OSError:
-        return False
-    for family, kind, proto, _name, address in infos:
-        try:
-            with socket.socket(family, kind, proto) as probe:
-                if os.name == "posix":  # as asyncio binds: a port in TIME_WAIT is free
-                    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                probe.bind(address)
-        except OSError as exc:
-            if exc.errno == errno.EADDRINUSE:
-                return True
-    return False
+def _print_port_in_use(host: str, port: int) -> None:
+    console.print(
+        f"[red]error:[/red] port {safe(port)} on {safe(host)} is already in use. If that "
+        f"is your dashboard, run `nova serve --new-link{safe(_port_option(port))}` for "
+        "a link to it; otherwise choose another port with --port.",
+        soft_wrap=True,
+    )
 
 
 def _used_link_dir() -> Path:

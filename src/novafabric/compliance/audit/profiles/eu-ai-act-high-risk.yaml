@@ -8,25 +8,27 @@ controls:
     description: >
       Providers of high-risk AI systems must draw up technical documentation
       before the system is placed on the market or put into service, covering
-      all mandatory elements per Annex IV.
+      what Annex IV asks for.
     evidence_requirements:
       - evidence_type: model_calls
         required: true
         description: Model call records providing AI system usage documentation
       - evidence_type: lineage
         required: false
-        description: Lineage records showing model and data provenance (Annex IV elements 3-5)
+        description: Lineage records showing model and data provenance (Annex IV(2)(a) and (2)(d))
 
   - id: AIA-ART12-RECORD-KEEPING
     title: Record-keeping (Art. 12)
     description: >
-      High-risk AI systems must be designed and developed to automatically
-      generate logs and retain records sufficient to allow ex-post review
-      of system performance.
+      The system must be technically able to record events automatically during its
+      whole lifetime, in enough detail to trace how it worked. Keeping the
+      logs is a separate duty: Art. 19(1) for providers, Art. 26(6) for deployers.
     evidence_requirements:
+      # Not from Art. 12, which says nothing about sealing or tampering. Required by
+      # this profile so that an edited record does not count as a kept one.
       - evidence_type: seal_signature
         required: true
-        description: A capsule seal that verifies
+        description: A capsule seal that verifies (asked for by this profile, not by Art. 12)
       - evidence_type: model_calls
         required: true
         description: Automatically generated model call records in run capsules
@@ -66,8 +68,9 @@ controls:
         required: true
         description: Model call records (not necessarily from evaluation runs)
 
+  # The duty is in Art. 15(5). The id keeps its "4": reports and gates refer to it.
   - id: AIA-ART15-4-CYBERSECURITY
-    title: Cybersecurity resilience (Art. 15(4))
+    title: Cybersecurity resilience (Art. 15(5))
     description: >
       High-risk AI systems must be resilient to attempts by unauthorised
       third parties to alter their use or performance by exploiting

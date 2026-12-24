@@ -155,8 +155,8 @@ def test_a_binary_output_holding_such_a_url_is_dropped(tmp_path: Path) -> None:
     assert [f["rule_id"] for f in proof["findings"]] == ["url-password"]
 
 
-# A database URL (PostgreSQL, MySQL, MariaDB; pack 0.12.1): an unescaped "/", "?" or
-# "#" in the password is part of it.
+# A URL that is not a web or ssh one (databases since pack 0.12.1, any scheme since 0.13.1):
+# an unescaped "/", "?" or "#" in the password is part of it.
 @pytest.mark.parametrize(
     ("before", "password", "after"),
     [
@@ -176,6 +176,13 @@ def test_a_binary_output_holding_such_a_url_is_dropped(tmp_path: Path) -> None:
         ("postgres://nova:", f"ab/{_PW}", "@db/nova,admin@example.com"),
         ('{"dsn": "postgres://nova:', f"ab/{_PW}", '@db/nova"}'),
         ("DSN=\\npostgres://nova:", f"ab/pässwörd{_PW}", "@db/nova\\n"),
+        ("redis://:", f"ab/{_PW}", "@cache:6379/0"),
+        ("rediss://nova:", f"ab#{_PW}", "@cache:6379/0"),
+        ("mongodb+srv://nova:", f"ab?{_PW}", "@cluster.example/db"),
+        ("amqps://nova:", f"/{_PW}", "@mq/vhost"),
+        ("nats://nova:", f"ab/{_PW}", "@mq:4222,nats://b:4222"),
+        ("mssql+pyodbc://nova:", f"ab/{_PW}", "@db/nova?driver=x"),
+        ('{"broker": "amqp://nova:', f"ab/{_PW}", '@mq/vhost", "mail": "a@b.example"}'),
     ],
 )
 def test_a_database_password_with_a_delimiter_is_redacted_whole(
@@ -230,6 +237,14 @@ def test_a_database_url_keeps_what_follows_its_password(text: str, expected: str
         "https://gw.example:8443/a/b@c",
         "redis://cache:6379/0?client=a@b",
         "git+https://github.com:443/org/repo@v1.0",
+        "http://localhost:x/users/a@b.example",
+        "WSS://gw.example:port/feed?user=a@b",
+        "mongodb://h1:27017,h2:27017/db?authSource=a@b",
+        "amqp://mq:5672/vhost@x",
+        "docker://registry.example:5000/org/app@sha256:0f",
+        "s3://bucket/key:v1/a@b",
+        "nats://mq:4222 then write to a@b.example",
+        '{"url":"redis://cache:6379/0","mail":"a@b.example"}',
         "git+ssh://git@git.example:org/repo.git@v1",
         "'postgres://db:{port}/nova'.split('@')",
         "['postgres://db:{port}/nova','a@b.example']",
@@ -256,9 +271,17 @@ def test_an_ordinary_url_or_code_sample_is_untouched(text: str) -> None:
         "postgres://u:" + ":/" * 300_000,
         "postgres://u:x/" + "\\u00e4" * 100_000,
         "mariadb+" + "a" * 600_000 + "://u:x/y",
+        "redis://u:" * 60_000,
+        "redis://u:a/" * 50_000,
+        "redis://u:" + "a/" * 300_000,
+        "redis://u:" + "a?b#" * 150_000,
+        "redis://u:x/" + "p" * 600_000,
+        "nats://u:a/b," * 40_000,
     ],
     ids=["many-urls", "many-slashed", "many-at", "slash-run", "at-run", "x-at-run", "segments",
-         "tail-segments", "slash-at", "queries", "long-name", "colon-slash", "escapes", "driver"],
+         "tail-segments", "slash-at", "queries", "long-name", "colon-slash", "escapes", "driver",
+         "other-urls", "other-slashed", "other-slash-run", "other-mixed-run", "other-no-at",
+         "url-list"],
 )
 def test_a_hostile_database_url_is_scanned_in_linear_time(text: str) -> None:
     (pattern,) = [rule["pattern"] for rule in _RULES if rule["id"] == "url-password"]

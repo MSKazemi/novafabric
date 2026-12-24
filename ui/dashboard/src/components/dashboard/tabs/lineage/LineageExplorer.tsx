@@ -110,7 +110,7 @@ function CliBlock({ commands, note }: { commands: string[]; note?: string }) {
     <div className="space-y-1">
       <p className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-faint)]">CLI equivalent</p>
       {commands.map((c) => (
-        <div key={c} className="relative rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-3 py-2 pr-20">
+        <div key={c} className="relative rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] pl-3 py-2 pr-24">
           <pre className="text-[11px] font-mono text-[var(--color-text-muted)] whitespace-pre-wrap break-all">$ {c}</pre>
           <div className="absolute top-1.5 right-1.5"><CopyButton text={c} label="CLI" /></div>
         </div>

@@ -35,7 +35,7 @@ const ANCHORED: CapsuleVerifyResult = {
   signer_subject: 'CN=sealer', local_seal_identity: false,
   ca_chain_checked: true, ca_chain_ok: true, ca_chain_reason: 'chain ok',
   capture_tampered: null, special_entries: [],
-  not_covered_by_seal: [], capture_incomplete: null,
+  not_covered_by_seal: [], capture_incomplete: null, unreadable_lines: 0,
   redaction_proof: { present: true, usable: true, sha256: `sha256:${'a'.repeat(64)}`, findings_total: 0, unsafe_skips: 0 },
   recorded_inputs: { input_files: 1, asset_records: 2 },
 };
@@ -107,6 +107,17 @@ describe('redaction, recorded inputs and completeness rows', () => {
     const { row, verdict } = run({ capture_incomplete: 'capture stopped before its last write' });
     expect(row('capture-completeness').status).toBe('not_established');
     expect(verdict.headline).toMatch(/^Capture incomplete/);
+  });
+
+  it.each([
+    [2, '2 line(s) of the record are not valid JSON objects'],
+    [null, 'was not checked'],
+    [undefined, 'was not checked'],
+  ])('never passes completeness when unreadable_lines is %s', (unreadable_lines, reason) => {
+    const { row, verdict } = run({ unreadable_lines });
+    expect(row('capture-completeness').status).toBe('not_established');
+    expect(row('capture-completeness').reason).toContain(reason);
+    expect(verdict.tone).toBe('partial');
   });
 
   it('a file the seal does not cover is not "every check passed"', () => {

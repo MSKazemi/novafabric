@@ -39,15 +39,15 @@ export default function ApprovalsDialog({
 }) {
   const gate = useActionAvailability(FEATURE_CAPABILITY.assetApprove);
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
-      <div className="w-full max-w-lg rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] shadow-xl p-5 space-y-4">
+    <div className="fixed inset-0 z-50 flex overflow-y-auto bg-black/50">
+      <div className="m-auto w-full max-w-lg rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] shadow-xl p-5 space-y-4">
         <div className="flex items-start justify-between">
           <div>
             <h2 className="text-sm font-semibold text-[var(--color-text)]">
               Approvals — {asset.name}@{asset.version}
             </h2>
             <p className="text-[10px] text-[var(--color-text-faint)] mt-0.5">
-              CLI equivalent: <code className="font-mono">nova approve {asset.name}@{asset.version} --role &lt;role&gt;</code>
+              CLI equivalent: <code className="font-mono">nova approve {asset.name}@{asset.version}</code>
             </p>
           </div>
           <button

@@ -79,10 +79,12 @@ readers days.
   deterministic and NovaFabric does not pretend otherwise; that is what `mocked`
   replay and the `semantic` and `forensic` capsule checks exist for.
 - **Not an offline sandbox for tools.** `mocked` replay serves the recorded model
-  responses and, since v0.105.0, recorded MCP tool results; HTTP, shell, file, and
-  framework-native tools still run live.
+  responses on supported surfaces, recorded MCP tool results and, experimental, declared
+  `record.tool` functions and some framework tools
+  ([support matrix](architecture/replay-modes.md#support-matrix)). Every other tool, such as
+  HTTP, shell and file tools, still runs live.
 - **Not signed by default.** A Run Capsule is *sealable*: it is signed once you
-  configure a key. Evidence Bundles are always signed. Please do not write "signed
+  configure a key (experimental). Evidence Bundles are always signed. Please do not write "signed
   capsules" or "every run is signed".
 - **Not proof that no secret remains.** Capsules are *secret-scanned* against known
   key formats; write "secret-scanned", not "secret-redacted" or "secret-free".

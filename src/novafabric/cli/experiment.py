@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, Annotated, NoReturn, Optional
 
 import typer
 from rich.console import Console
-from rich.table import Table
+from rich.table import Column, Table
 
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
@@ -430,7 +430,15 @@ def experiment_list_cmd(
     if not experiments:
         console.print("No experiments recorded.")
         return
-    table = Table("experiment_id", "dataset", "target", "items", "status", "created_at")
+    # compare and show take the id, so a narrow terminal must not cut it.
+    table = Table(
+        Column("experiment_id", no_wrap=True),
+        "dataset",
+        "target",
+        "items",
+        Column("status", no_wrap=True),
+        "created_at",
+    )
     for e in experiments:
         table.add_row(
             e.experiment_id,

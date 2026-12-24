@@ -289,8 +289,12 @@ is reported the same way, because nothing tells whether it was sealed.
 **A log in Postgres is not read by this check.** `nova verify` (also in `--json`, as
 `removed_seal_not_checked`), `nova assure`, `nova forensics timeline` and
 `POST /api/runs/{run_id}/verify` then say that the log was not checked and that a removed seal
-cannot be ruled out. Exports, regulatory reports and the trust radar do not say it: there such a
-capsule reads as not sealed.
+cannot be ruled out. They say so too when the log cannot be opened, when it holds an entry that
+cannot be read and none for this run (the damaged entry may be this run's), and when `capsule.yaml`
+is missing or has no `run_id` while the log names any run. The
+[MCP evidence server](../integrations/mcp-evidence-server.md#the-digest-to-quote) answers with the
+status `removal_not_checked` in the same cases. Exports, regulatory reports and the trust radar do
+not say it: there such a capsule reads as not sealed.
 
 A seal **renamed** away (a `.seal.unsealed-*` directory that no unseal record names, or a record
 that cannot be used) needs no log. `nova verify` reports `UNSEALED` and exits `1`; `nova assure`,
@@ -497,6 +501,12 @@ manifest hash, the member list and the capsule root (`nova verify` runs all of i
    the manifest's fields hash to its `manifest_core_sha256`.
 6. For a bundle with `derived/`: each file there has the `sha256` the run statement lists for
    that `bundle_path`, and `derived/` holds no other file.
+7. For a bundle with `selection.json` (experimental): it is covered by step 5, `held_run_ids`
+   are exactly the `run_id`s of the verified run statements, no run is listed twice, and the
+   counts match the lists. When `left_out_run_ids` is not empty the bundle is a **partial
+   hand-over**. Without the file, the bundle says nothing about what was left out.
+   `export_statement` is the exporter's own words: the signature shows that they were not
+   changed, not that the export was authorized.
 
 These steps verify the bundle's signatures and members. They do **not** verify the
 capsule's own seal. For that, run `nova verify` on the unzipped `run-capsule/`
@@ -528,6 +538,9 @@ holding a bundle whose README said "Verified by the EU AI Office" and whose
   verification (`--public-key`, or the operator trust list) behaves the same way: the
   anchor pins who signed the run, lineage and redaction statements, not the files no
   statement covers.
+
+What the signatures do not prove: the file permissions that `unzip` sets. They come from ZIP
+fields that no signature covers; the names and contents of the members are covered.
 
 A run statement also records what the capsule's seal did not cover, and verifiers report it
 without failing the bundle: `redaction_check` (LLM02 `skipped (unsafe)`: the operator waived a

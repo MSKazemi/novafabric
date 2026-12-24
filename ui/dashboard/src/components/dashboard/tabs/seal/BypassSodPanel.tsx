@@ -205,7 +205,7 @@ export default function BypassSodPanel({ runIds }: { runIds: string[] }) {
       {/* CLI reference */}
       <div className="space-y-1">
         <p className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-faint)]">CLI equivalent</p>
-        <div className="relative rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-3 py-2">
+        <div className="relative rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] pl-3 pr-24 py-2">
           <pre className="text-[11px] font-mono text-[var(--color-text-muted)] whitespace-pre-wrap break-all">
             {cliCmd}
           </pre>

@@ -144,11 +144,11 @@ All seven tools are declared `readOnlyHint: true`, `destructiveHint: false`,
 | Tool | Arguments | Returns |
 |---|---|---|
 | `list_capsules` | `root` (scope index, optional), `cursor` (optional), `limit` (1–200, default 50) | `capsules`: `{root, capsule, sealed}` per capsule, `count`, `next_cursor` (`null` on the last page) and `skipped_unaddressable`, the number of capsule directories skipped because their name could not be passed back as a `capsule` argument (not valid UTF-8, a control or invisible character, or a name the secret-redaction rules would mask, such as a 64-character hex digest; the other tools still accept that name). `skipped_unreadable` counts the directories whose contents could not be examined (permissions, an I/O error), so whether they are capsules is unknown; it is in v0.124.0 and later. `sealed` means a seal is present, not that it verifies. |
-| `get_capsule_summary` | `capsule`, `root` (optional) | Allowlisted manifest fields (`fields`), the names of the fields it withheld (`withheld_fields`), the evidence file names the seal covers (`evidence_files`), `manifest_source`, `sealed`, `capture_incomplete`, `capture_tampered` and, for a removed seal, `tampered`. `signature_checked` is always `false`. |
+| `get_capsule_summary` | `capsule`, `root` (optional) | Allowlisted manifest fields (`fields`), the names of the fields it withheld (`withheld_fields`), the evidence file names the seal covers (`evidence_files`), `manifest_source`, `sealed`, [`sealed_manifest_digest`](#the-digest-to-quote) and its status, `capture_incomplete`, `capture_tampered` and, for a removed seal, `tampered`. `signature_checked` is always `false`. |
 | `diff_capsules` | `capsule_a`, `capsule_b`, `root_a` and `root_b` (both optional) | What the two manifests claim, compared. `fields` holds `same` (field names), `different` (both values and `display_identical`), `only_a`, `only_b` and `not_compared` (field names), for the same allowlist the summary uses. `evidence_files` holds `only_a`, `only_b` and `digest_differs` (each `{names, count, truncated}`), `same_count`, and `recorded`: `present`, `absent` or `unusable` for each side. Also `a` and `b` (`root`, `capsule`, `manifest_source`, `sealed`, `capture_incomplete`, `capture_tampered` and, for a removed seal, `tampered`), `basis`, and `signature_checked`, always `false`. |
 | `get_capsule_lineage` | `capsule`, `root` (optional), `cursor` (optional), `limit` (1–200, default 50) | One page of the edges in the capsule's own `lineage.jsonl` (`edges`, and `count`, the number on this page), with only structural fields: `edge_id`, `edge_type`, `direction`, `created_at`, `confidence`, `schema_version`, `capsule_run_id`, `emitter` (`name`, `version`), `source` and `target` (`kind`, `run_id`, `asset_ref`) and `evidence_refs`. Also `withheld_edge_fields` (`{names, count, truncated}`), `skipped_lines`, `next_cursor`, `run_links` (`parent_run_id`, `replay_of_run_id`, `replay_mode`, `session_id` from the manifest), `withheld_run_links`, `lineage_file` (`present`, `absent` or `unusable`), `basis`, `manifest_source`, `sealed`, `seal_check`, `capture_incomplete`, `capture_tampered`, `tampered` for a removed seal, and `signature_checked`, always `false`. |
-| `verify_capsule` | `capsule`, `root` (optional) | `valid`, `sealed`, `signature_ok`, `capsule_binding_ok`, `capsule_id_ok`, `timestamp_ok`, `timestamp_trust`, `log_inclusion`, `identity_trust`, `unanchored_claims`, `errors`, `verification_level`, which says what was checked, `not_covered_by_seal`, `completeness`, `capture_incomplete`, `capture_tampered` and, for a removed seal, `tampered`. |
-| `verify_bundle` | `bundle`, `root` (optional) | `valid`, `signer_trust` (`anchored`, `untrusted`, `unanchored` or `none`), `signer_fingerprints`, `run_ids` (runs a verified statement signs), `signature_ok`, `manifest_hash_ok`, `artifacts_ok`, `complete` (no listed artifact is missing), `no_extras`, `subjects_ok`, `attestations_verified`, `members_signed`, `unsigned_members` (`{names, count, truncated}`), `seal_notes`, `timestamp_ok`, `errors`, `errors_truncated`, `verification_level`, and `completeness`, always `not_checked`. |
+| `verify_capsule` | `capsule`, `root` (optional) | `valid`, `sealed`, [`sealed_manifest_digest`](#the-digest-to-quote) and its status, `signature_ok`, `capsule_binding_ok`, `capsule_id_ok`, `timestamp_ok`, `timestamp_trust`, `log_inclusion`, `identity_trust`, `unanchored_claims`, `errors`, `verification_level`, which says what was checked, `not_covered_by_seal`, `completeness`, `capture_incomplete`, `capture_tampered` and, for a removed seal, `tampered`. |
+| `verify_bundle` | `bundle`, `root` (optional) | `valid`, `signer_trust` (`anchored`, `untrusted`, `unanchored` or `none`), `signer_fingerprints`, `run_ids` (runs a verified statement signs), `signature_ok`, `manifest_hash_ok`, `artifacts_ok`, `complete` (no listed artifact is missing), `no_extras`, `subjects_ok`, `attestations_verified`, `members_signed`, `unsigned_members` (`{names, count, truncated}`), `seal_notes`, `scope_note` (set when the bundle says it is a selection; `null` does not mean it holds every run), `timestamp_ok`, `errors`, `errors_truncated`, `verification_level`, and `completeness`, always `not_checked`. |
 | `replay_support` | `capsule`, `root` (optional) | **Experimental.** `modes`: for each of `forensic`, `semantic`, `exact`, `mocked` and `intervention`, a `status` (`blocked`, `unknown` or `no_known_blocker`), `blockers` (a `code`, and where it applies `count`, `guard`, `file` or `lifted_by`), `notes` and `reexecutes_workload`. Also `seal` (`state`, `reason`), `executed`, always `false`, `basis`, and `tampered` for a removed seal. |
 
 `capsule` is the capsule's directory name exactly as `list_capsules` returns it. `root` is the
@@ -175,7 +175,10 @@ whose entry file would have to be compared with its recorded digest, `mocked` an
 checked**: a schema inside a capsule can hold a regular expression that runs for hours, past any
 call timeout, so the server evaluates none. When a tool call declares `arguments_schema_ref` or
 `result_schema_ref`, `exact` carries the note `schema_drift_not_checked` and is `unknown` unless
-something else blocks it; `nova replay --mode exact` does the check. Its seal check is `nova replay`'s own,
+something else blocks it; `nova replay --mode exact` does the check. A line of a call stream that is not
+valid JSON is left out, as `nova replay` leaves it out: the answer then counts such lines per file
+in `skipped_lines`, and every mode carries the note `call_lines_not_read`, because a blocker that
+the lost call would have caused cannot be seen. Its seal check is `nova replay`'s own,
 so it reads this host's NovaSeal configuration and log. When a file it needs cannot be read,
 `modes` holds only `status` and `blockers`.
 
@@ -251,12 +254,40 @@ yourself.
 This is a real result for a freshly sealed capsule (the `structuredContent` of the call):
 
 ```json
-{"root": 0, "capsule": "b", "verification_level": "offline, from the capsule alone: DSSE signature, seal-to-directory binding and evidence digests, a carried Merkle inclusion proof and RFC 3161 token if present; no CA bundle, TSA anchor or sealer Merkle log is consulted, so signer identity and timestamp are at most self-asserted (see unanchored_claims); only for a capsule with no .seal is this host's NovaSeal log read, to tell a removed seal from one never made", "completeness": "not_checked", "not_covered_by_seal": {"names": [], "count": 0, "truncated": false}, "capture_incomplete": false, "capture_tampered": false, "sealed": true, "valid": true, "signature_ok": true, "capsule_binding_ok": true, "capsule_id_ok": true, "timestamp_ok": null, "timestamp_trust": "absent", "log_inclusion": "carried-proof", "identity_trust": "self-asserted", "unanchored_claims": ["identity-self-asserted", "log-head-unanchored"], "errors": [], "errors_truncated": false}
+{"root": 0, "capsule": "b", "verification_level": "offline, from the capsule alone: DSSE signature, seal-to-directory binding and evidence digests, a carried Merkle inclusion proof and RFC 3161 token if present; no CA bundle, TSA anchor or sealer Merkle log is consulted, so signer identity and timestamp are at most self-asserted (see unanchored_claims); only for a capsule with no .seal is this host's NovaSeal log read, to tell a removed seal from one never made", "completeness": "not_checked", "not_covered_by_seal": {"names": [], "count": 0, "truncated": false}, "capture_incomplete": false, "capture_tampered": false, "sealed": true, "sealed_manifest_digest": "sha256:06501ff6ba1692acfbb99c8e926ed27aa2d25ed98356a4d35a8e3f7586e503e3", "sealed_manifest_digest_status": "signed", "valid": true, "signature_ok": true, "capsule_binding_ok": true, "capsule_id_ok": true, "timestamp_ok": null, "timestamp_trust": "absent", "log_inclusion": "carried-proof", "identity_trust": "self-asserted", "unanchored_claims": ["identity-self-asserted", "log-head-unanchored"], "errors": [], "errors_truncated": false}
 ```
 
 An unsealed capsule, a capsule edited after sealing, a corrupted envelope, a `.seal` that is a
 symbolic link and a link planted anywhere in the capsule all return `"valid": false`, with the
 reasons in `errors`.
+
+### The digest to quote
+
+**Status: experimental** (new in v0.124.0). `verify_capsule` and `get_capsule_summary` return
+`sealed_manifest_digest`, so a client can say exactly which capsule an answer is about. It is the
+SHA-256 of the signed manifest, the value the seal itself records: `sha256:` followed by
+`entry.capsule_id` in the capsule's `.seal/log-entry.json`. It is computed from the signed payload,
+not copied from that file, and from the same read whose signature was checked.
+
+`sealed_manifest_digest_status` says why the digest is `null`:
+
+| Status | Meaning | Digest |
+|---|---|---|
+| `signed` | the signature over this manifest verifies | given |
+| `not_sealed` | the capsule has no seal | `null` |
+| `seal_removed` | no seal, and no record explains its absence | `null` |
+| `removal_not_checked` | no seal, and the NovaSeal log configured on this host, which could show that one was removed, was not read: it is in Postgres, or it cannot be opened or read, or one of its entries cannot be, or `capsule.yaml` names no run to look for | `null` |
+| `seal_invalid` | there is a `.seal`, but no signed manifest whose signature verifies | `null` |
+| `changed_during_check` | the seal was replaced while `verify_capsule` was checking it; `valid` is `false`, so call it again | `null` |
+
+- **Quote it together with `valid`.** The digest names what was signed. With `"valid": false` the files
+  in the directory may be different ones. The summary checks no evidence file at all.
+- **`removal_not_checked` is not a finding.** It says only what was not checked. `not_sealed` can also
+  hide a removed seal: where there is no log file, or the log does not name the run, nothing shows it.
+- It says nothing about who signed, and a capsule changed after the answer still has the old digest in
+  that answer.
+- It is **not** the `capsule_digest` of an [MLflow link](mlflow.md) or a proof card, which covers the
+  capsule's files. Do not compare the two.
 
 ## Access scope and what is never returned
 

@@ -114,7 +114,7 @@ Two rules bind new code:
    and `tests/packaging_metadata/test_optional_dependency_degradation.py` for how each
    clause is tested.
 
-`networkx` stays in core: the CLI imports it eagerly at start-up and `nova
+`networkx` stays in core: `nova --help` loads every command, so it imports it, and `nova
 insights` / `nova lineage` depend on it. Note `nova insights` uses networkx's
 own `nx.community.louvain_communities`, *not* the `python-louvain`
 distribution (`import community`) that moved to `[serve]`.
@@ -483,7 +483,11 @@ evaluation, deployment). To add an eighth:
 ## Adding a new CLI command
 
 1. Create `src/novafabric/cli/<command>.py` with a `<command>_cmd` function.
-2. Register it in `src/novafabric/cli/main.py` with `app.command(...)`.
+2. Register it in `src/novafabric/cli/main.py`: name the function with
+   `<command>_cmd = lazy("novafabric.cli.<command>:<command>_cmd")` next to the others, then
+   `app.command("<command>")(<command>_cmd)`. `nova` imports the module only when the command
+   runs or the whole table is shown (`cli/_lazy.py`). Do not import a command module in
+   `main.py` itself: every start of `nova` would pay for it.
    A **top-level** command also needs a help panel: add its name to exactly one panel in
    `HELP_PANELS` (`src/novafabric/cli/help_panels.py`) and to the same row of the table in
    `docs/cli-reference.md` ("How `nova --help` groups the commands"). Without one it shows
@@ -1189,7 +1193,7 @@ panel renders its form, so steps 4–6 below are not needed. 13 kinds are regist
 
 1. Create `src/novafabric/compliance/export/my_format.py` with the exporter class.
 2. Add a CLI command in `src/novafabric/cli/export_evidence.py` (see `export_ropa_cmd` as a template).
-3. Register the CLI command in `src/novafabric/cli/main.py`.
+3. Register the CLI command in `src/novafabric/cli/main.py` with `lazy(...)`, as above.
 4. Add a `nova serve` endpoint in `src/novafabric/serve/app.py` following the `compliance_export_ropa_endpoint` pattern — import the exporter inside the function to avoid unconditional heavy imports.
 5. Add an `api.ts` method in `ui/dashboard/src/lib/api.ts` (see `exportRopa` as a template).
 6. Add a `<MyFormatExportPanel>` component as its **own file** under `ui/dashboard/src/components/dashboard/tabs/compliance/` (built on `PanelScaffold`), then register it in the manifest at `tabs/compliance/index.ts` with its `group` — the hub renders whatever the manifest declares. (Before v0.97.0 these panels lived inline in `ComplianceTab.tsx`; that file is now just the sub-navigation shell.)
@@ -1270,10 +1274,9 @@ Point `NOVAFABRIC_SEAL_DB_PATH` at a Postgres DSN (or set `merkle_db` in `novase
 
 ```bash
 export NOVAFABRIC_SEAL_DB_PATH=postgresql://user:pass@host:5432/nova
-nova seal log verify          # samples the entry re-hash; the root pass is
-                              # always O(N) by design (ADR-0268) — ~1.9 s
-                              # at 1M entries, measured on a CI runner
-nova seal log verify --full   # full O(N) re-hash audit
+nova seal log verify          # samples the entry re-hash; the root pass always
+                              # covers every size by design (ADR-0268): O(N log N)
+nova seal log verify --full   # also re-hashes every entry
 ```
 
 `NovaSeal.__init__` calls `open_merkle_log(db_path)` which dispatches by URI prefix:

@@ -65,12 +65,13 @@ from novafabric.query.indexer import (
     UNUSABLE_CAPSULE_ERRORS,
     CallRow,
     IndexRows,
+    RunDates,
     ScoreRow,
     UnusableCapsule,
-    created_at_of,
     each_capsule,
     manifest_stamp,
     note_unusable,
+    run_dates_of,
     scan_capsule,
     warn_unusable,
 )
@@ -112,7 +113,11 @@ CACHE_SCHEMA_VERSION = 1
 #:
 #: ``5``: a number that is not finite (``.nan``, ``.inf``) or does not fit a float is
 #: indexed as missing. A version-4 cache would keep serving it.
-INDEXER_SCHEMA_VERSION = 6
+#:
+#: ``7``: ``total_tokens`` is missing when a call did not report both counts, and a 0
+#: that ``nova.usage`` does not state is missing too. A version-6 cache would keep
+#: serving part of a call's tokens as its total.
+INDEXER_SCHEMA_VERSION = 7
 
 #: Files whose content the indexer reads. Any change to one of these changes the
 #: rows a capsule contributes, so each is part of the signature.
@@ -141,6 +146,12 @@ CREATE TABLE IF NOT EXISTS capsules (
     signature   TEXT NOT NULL,
     payload     TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS run_dates (
+    capsule_key TEXT PRIMARY KEY,
+    stamp       TEXT NOT NULL,
+    created     REAL NOT NULL,
+    finished    REAL
+) WITHOUT ROWID;
 """
 
 
@@ -151,9 +162,10 @@ def cache_db_path() -> Path:
 
 def forget_capsule(conn: sqlite3.Connection, capsule_dir: Path) -> None:
     """Drop one capsule's cached rows (a purge). No commit."""
-    if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'capsules'").fetchone():
-        key = f"{capsule_dir.parent.resolve()}/{capsule_dir.name}"
-        conn.execute("DELETE FROM capsules WHERE capsule_key = ?", (key,))
+    key = f"{capsule_dir.parent.resolve()}/{capsule_dir.name}"
+    for table in ("capsules", "run_dates"):
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (table,)).fetchone():
+            conn.execute(f"DELETE FROM {table} WHERE capsule_key = ?", (key,))  # noqa: S608
 
 
 def capsule_signature(capsule_dir: Path) -> str:
@@ -301,7 +313,7 @@ def _prepare_versions(conn: sqlite3.Connection, *, write: bool) -> bool:
         return True
     if not write:
         return False
-    for table in ("capsules", "meta"):
+    for table in ("capsules", "run_dates", "meta"):
         conn.execute(f"DELETE FROM {table}")  # noqa: S608 — fixed literals
     conn.executemany(
         "INSERT INTO meta (key, value) VALUES (?, ?)", sorted(expected.items())
@@ -353,9 +365,8 @@ class ScanLimits:
     #: Damaged capsules by key, so that they do not use up ``new_capsules`` every time:
     #: the signature and store stamps they had, and the reason. One dict per server.
     damaged: dict[str, tuple[str, list[list[str]], str]] = field(default_factory=dict)
-    #: When each run started, by key, with a hash of the manifest stamp it was read at, so
-    #: that a manifest is opened once. One dict per server.
-    started: dict[str, tuple[int, float]] = field(default_factory=dict)
+    #: When each run started, so that a manifest is opened once. One per server.
+    dates: RunDateStore = field(default_factory=lambda: RunDateStore())
     #: ``(done, total)`` while another scan is filling the index. An aggregate that needs a
     #: run not indexed yet is then refused before it reads rows, and a list is made of what
     #: is indexed.
@@ -364,6 +375,103 @@ class ScanLimits:
     unfinished: UnfinishedScan | None = None
     #: ``(done, total)`` runs at that point.
     reached: tuple[int, int] = (0, 0)
+
+
+class RunDateStore:
+    """The start and end of runs by their own manifest, each manifest read once.
+
+    The time of a file or directory says nothing: a copy or a restore can give it any
+    date. The dates are held for one server and kept in the cache file, by the stamp of
+    the manifest they were read from; without that file they are read again.
+    """
+
+    def __init__(self, path: Path | None = None) -> None:
+        self._path = path
+        self._known: dict[str, tuple[str, RunDates]] = {}
+        self._loaded: set[str] = set()
+
+    def of(
+        self, base_dir: Path, names: list[str], *, every: bool = False
+    ) -> dict[str, RunDates | None]:
+        """The dates of the runs *names* of *base_dir*; ``None`` when they are not certain.
+
+        A directory that is not a capsule is left out. With *every*, *names* are all the
+        directories there are, and what is kept of others is dropped.
+        """
+        base = str(base_dir.resolve())
+        path = self._path if self._path is not None else cache_db_path()
+        if base not in self._loaded:
+            self._loaded.add(base)
+            for key, known in _load_dates(path, base).items():
+                self._known.setdefault(key, known)
+        found: dict[str, RunDates | None] = {}
+        fresh: dict[str, tuple[str, RunDates]] = {}
+        for name in names:
+            key = f"{base}/{name}"
+            try:
+                stamp = manifest_stamp(key)
+            except OSError:
+                found[name] = None
+                continue
+            if stamp is None:
+                continue
+            text = ":".join(map(str, stamp))
+            known_run = self._known.get(key)
+            if known_run is not None and known_run[0] == text:
+                found[name] = known_run[1]
+                continue
+            dates = found[name] = run_dates_of(base_dir / name, stamp)
+            if dates is not None:
+                fresh[key] = self._known[key] = (text, dates)
+        gone: list[str] = []
+        if every:
+            here = {f"{base}/{name}" for name in found}
+            gone = [key for key in list(self._known) if _parent(key) == base and key not in here]
+            for key in gone:
+                self._known.pop(key, None)
+        if fresh or gone:
+            _save_dates(path, fresh, gone)
+        return found
+
+
+def _load_dates(path: Path, base: str) -> dict[str, tuple[str, RunDates]]:
+    conn = _open(path, write=False)
+    if conn is None:
+        return {}
+    try:
+        return {
+            key: (stamp, RunDates(created, finished))
+            for key, stamp, created, finished in conn.execute(
+                "SELECT capsule_key, stamp, created, finished FROM run_dates"
+                " WHERE capsule_key > ? AND capsule_key < ?",
+                (f"{base}/", f"{base}0"),  # "0" comes after "/"
+            )
+            if _parent(key) == base
+        }
+    except sqlite3.Error as exc:
+        logger.debug("run dates unreadable (%s): reading the manifests", exc)
+        return {}
+    finally:
+        _close(conn)
+
+
+def _save_dates(path: Path, fresh: dict[str, tuple[str, RunDates]], gone: list[str]) -> None:
+    """Best effort, as :func:`_write_back`: what is not saved is read again later."""
+    conn = _open(path, write=True)
+    if conn is None:
+        return
+    try:
+        conn.executemany("DELETE FROM run_dates WHERE capsule_key = ?", [(k,) for k in gone])
+        conn.executemany(
+            "INSERT OR REPLACE INTO run_dates VALUES (?, ?, ?, ?)",
+            # Under the write lock: a run purged meanwhile must not come back.
+            [(k, stamp, *dates) for k, (stamp, dates) in fresh.items() if os.path.isdir(k)],
+        )
+        conn.commit()
+    except sqlite3.Error as exc:
+        logger.debug("run dates not saved: %s", exc)
+    finally:
+        _close(conn)
 
 
 class CapsuleScan:
@@ -422,7 +530,7 @@ class CapsuleScan:
             return every, every
         chosen = every
         if self._since is not None:
-            chosen = self._from_the_window(every, self._since, self._limits.started)
+            chosen = self._from_the_window(every, self._since, self._limits.dates)
         most = self._limits.capsules
         if len(chosen) > most:
             what = f"{len(chosen):,} runs to read, and one request reads at most {most:,}"
@@ -432,36 +540,16 @@ class CapsuleScan:
             chosen = chosen[-most:]
         return every, chosen
 
-    def _from_the_window(
-        self, every: list[str], since: float, started: dict[str, tuple[int, float]]
-    ) -> list[str]:
+    def _from_the_window(self, every: list[str], since: float, dates: RunDateStore) -> list[str]:
         """*every* without the runs that started before *since*, by their own manifest.
 
-        The time of a directory says nothing: a copy or a restore can give it any date. A
-        run whose date is not certain stays in, so none is left out unseen.
+        A run whose date is not certain stays in, so none is left out unseen.
         """
-        chosen: list[str] = []
-        base = str(self._base.resolve())
-        for name in every:
-            key = f"{base}/{name}"
-            try:
-                stamp = manifest_stamp(key)
-            except OSError:
-                chosen.append(name)
-                continue
-            if stamp is None:
-                continue  # not a capsule
-            known = started.get(key)
-            if known is None or known[0] != hash(stamp):
-                created = created_at_of(self._base / name, stamp)
-                if created is None:
-                    started.pop(key, None)
-                    chosen.append(name)
-                    continue
-                known = started[key] = (hash(stamp), created)
-            if known[1] >= since:
-                chosen.append(name)
-        return chosen
+        return [
+            name
+            for name, found in dates.of(self._base, every, every=True).items()
+            if found is None or found.created >= since
+        ]
 
     def __iter__(self) -> Iterator[tuple[list[CallRow], list[ScoreRow]]]:
         if not self._use_cache:
@@ -554,10 +642,9 @@ class CapsuleScan:
                 ))
             if limits is not None:
                 here = {f"{base}/{n}" for n in every}
-                for remembered in (limits.damaged, limits.started):
-                    for key in list(remembered):  # shared with the scan that fills the index
-                        if key not in here:
-                            remembered.pop(key, None)
+                for key in list(limits.damaged):  # shared with the scan that fills the index
+                    if key not in here:
+                        limits.damaged.pop(key, None)
             warn_unusable(self.unusable)
         if unread and limits is not None:
             limits.unfinished = UnfinishedScan(self._base, self._since, self._newest_first)
@@ -792,6 +879,7 @@ __all__ = [
     "CapsuleScan",
     "INDEXER_SCHEMA_VERSION",
     "Progress",
+    "RunDateStore",
     "ScanLimits",
     "UnfinishedScan",
     "cache_db_path",

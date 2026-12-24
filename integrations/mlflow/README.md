@@ -1,29 +1,39 @@
 # Check the MLflow functions on a real MLflow
 
 **Status: experimental.** Run on 2026-12-24 against MLflow 3.19.0 on one Linux machine, with
-NovaFabric installed from a built wheel: all 17 checks passed.
+NovaFabric installed from a built wheel: all 21 checks passed.
 
 This folder holds a test, not an integration: installing NovaFabric does not install any of it.
 To use the functions, read the [MLflow guide](../../docs/integrations/mlflow.md).
 
-`live/check.py` captures five synthetic runs while no server exists (no key, no paid model), starts
+`live/check.py` captures six synthetic runs while no server exists (no key, no paid model), starts
 an MLflow tracking server, calls NovaFabric's functions and reads the results back through MLflow's
 REST API. It prints `PASS` or `FAIL` per check and exits 0 only if every check passes:
 
 - run lookup and linking: the two tags, a dry run, the same link again, another capsule, a changed tag
 - publishing later: one finished run with only the documented tags; the same capsule again, two
   publishers at once and a lost answer all leave one run
+- registered models: a version and an alias, a moved alias, a deleted version and a model made again,
+  also from the same run; a reference recorded in an unsealed capsule, and a signed statement about a
+  sealed one
+- run comparison: outcome, tool calls and model calls, with one trace in another experiment, and a
+  trace whose spans are gone
 - trace export: experiment, nesting, times, names, tokens and errors; the same trace sent again,
   also after a lost answer, is stored once; an experiment that does not exist
-- human feedback import: once, a correction, a withdrawal, no review text in the scores
+- feedback import: once, a correction, a withdrawal, no review text in the scores, a
+  value edited in MLflow and a model judge's score, which is not imported
+- the regression alarm fed from an MLflow evaluation: failures fire it, a run without a score stops a
+  pass, and a scored run that was left out is counted
 - score receipts of an MLflow evaluation with a deterministic scorer, and a score changed later
 - trace import: MLflow's own OTLP exporter to `nova serve`, with and without the GenAI attributes,
   with a wrong token, and the same request twice
+- a proof card logged on a run: read back, then its command run with the server stopped, on a copy of
+  the capsule and without the signing key; an edited copy is refused
 - a wrong password and a user without permission, on a second server with MLflow's basic login
 - the server down, then back
 - no prompt, completion, tool data, token, path or host name in any request to MLflow or in its
   store; no request to another host by NovaFabric's processes; no password in their output
-- every capsule unchanged, and verified with the server stopped
+- every sealed capsule unchanged, and verified with the server stopped
 
 ## Run it
 
@@ -47,6 +57,20 @@ server does ask for one, a price list on GitHub, and works without it.
 
 At the end, also after a failure, Ctrl-C or `kill`, it stops the servers. It leaves the work
 folder; delete it when you are done.
+
+## Run the offline demo from a wheel
+
+`live/demo_from_wheel.py` needs no MLflow and starts no server. It installs only NovaFabric's wheel in
+a new environment, copies the [offline demo](../../examples/mlflow-demo/README.md) out of the checkout
+and runs it there, then runs every command of the demo's page as written. It prints how long each
+step took and the machine, and exits 1 on any failure:
+
+```bash
+python3 integrations/mlflow/live/demo_from_wheel.py --work ~/nova-mlflow-demo-check
+```
+
+Last run on 2026-12-24 on an AWS c7i.8xlarge (32 CPUs, 62 GiB) with Python 3.12.3: the demo and the
+six commands passed.
 
 ## Licences of what it downloads
 

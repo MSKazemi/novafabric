@@ -22,6 +22,7 @@ Payloads and failure text follow the OTLP content rule
 (:mod:`novafabric.otel.content_gate`): a keyed digest by default, the value only
 at ``NOVA_CAPTURE_LEVEL=forensic``/``air_gapped``. Even then, only ``json/*``
 payloads are decoded and stored: an opaque blob would pass the secret scan unread.
+The file itself is named by a keyed digest of its bytes.
 
 ``capture_mode`` is ``manual`` with ``metadata.capture_level:
 imported-temporal-history``. A seal proves the capsule did not change after
@@ -32,6 +33,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import json
 import os
 import re
@@ -44,6 +46,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
+from novafabric._decode_error import without_document
 from novafabric._json_depth import loads_bounded
 from novafabric.otel.content_gate import (
     ContentDigester,
@@ -124,6 +127,8 @@ class TemporalHistory:
     new_execution_run_id: str | None = None
     started_at: str = ""
     finished_at: str = ""
+    #: SHA-256 of the file's bytes; written only under the digest key.
+    source_sha256: str | None = None
 
 
 def _refuse_constant(name: str) -> Any:
@@ -161,8 +166,12 @@ def read_history(path: Path) -> TemporalHistory:
     except JournalImportError:
         raise
     except (ValueError, RecursionError) as exc:
-        raise JournalImportError(f"not a readable JSON document: {type(exc).__name__}") from exc
-    return parse_history(document)
+        raise JournalImportError(
+            f"not a readable JSON document: {type(exc).__name__}"
+        ) from without_document(exc)
+    history = parse_history(document)
+    history.source_sha256 = hashlib.sha256(data).hexdigest()
+    return history
 
 
 def _event_type(raw: Any) -> str:
@@ -488,6 +497,8 @@ def write_temporal_capsule(
         if value:
             metadata[key] = value
     for key, payload in (
+        # Keyed too: a plain hash would confirm a guess of the withheld content.
+        ("temporal.input_file_digest", history.source_sha256),
         ("temporal.workflow_input_digest", history.workflow_input),
         ("temporal.workflow_result_digest", history.workflow_result),
     ):

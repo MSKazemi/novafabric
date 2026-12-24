@@ -107,8 +107,9 @@ def _read_installed_packages() -> list[dict[str, Any]]:
     pkgs: list[dict[str, Any]] = []
     try:
         for dist in importlib.metadata.distributions():
-            name = dist.metadata.get("Name", "")
-            version = dist.metadata.get("Version", "")
+            metadata = dist.metadata  # each read of it parses the whole file
+            name = metadata.get("Name", "")
+            version = metadata.get("Version", "")
             if name:
                 pkgs.append({
                     "name": name, "version": version or "unknown", "source": "pypi",
@@ -135,19 +136,19 @@ def dump_env_lock(env_lock: Mapping[str, Any]) -> str:
     :func:`capture_environment`). The text is reused only for a section whose ``repr``
     is unchanged.
     """
-    import yaml
+    from novafabric import _fast_yaml  # noqa: PLC0415
 
     global _PYTHON_SECTION_CACHE
     parts: list[str] = []
     for key in sorted(env_lock):
         section = {key: env_lock[key]}
         if key != "python":
-            parts.append(yaml.dump(section, allow_unicode=True))
+            parts.append(_fast_yaml.dump(section))
             continue
         seen = repr(section)
         cached = _PYTHON_SECTION_CACHE
         if cached is None or cached[0] != seen:
-            cached = (seen, yaml.dump(section, allow_unicode=True))
+            cached = (seen, _fast_yaml.dump(section))
             _PYTHON_SECTION_CACHE = cached
         parts.append(cached[1])
     return "".join(parts)
@@ -315,6 +316,7 @@ _SLURM_NAME_FIELDS: tuple[tuple[str, str], ...] = (
 )
 _SLURM_NODE_LIST_VARS = ("SLURM_JOB_NODELIST", "SLURM_NODELIST")
 _SLURM_NODE_COUNT_VARS = ("SLURM_JOB_NUM_NODES", "SLURM_NNODES")
+_SLURM_RESTART_COUNT_VAR = "SLURM_RESTART_COUNT"
 
 #: Every variable :func:`slurm_context_from_env` reads — the whole allow-list.
 SLURM_ENV_ALLOWLIST: frozenset[str] = frozenset(
@@ -322,6 +324,7 @@ SLURM_ENV_ALLOWLIST: frozenset[str] = frozenset(
     | {var for _, var in _SLURM_NAME_FIELDS}
     | set(_SLURM_NODE_LIST_VARS)
     | set(_SLURM_NODE_COUNT_VARS)
+    | {_SLURM_RESTART_COUNT_VAR}
 )
 
 _SLURM_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
@@ -370,6 +373,11 @@ def slurm_context_from_env(environ: Any = None) -> dict[str, Any] | None:
     node_count = _first(env, _SLURM_NODE_COUNT_VARS)
     if node_count.isdigit() and int(node_count) >= 1:
         block["node_count"] = int(node_count)
+    # Slurm sets this only once a job was restarted. Without it the block says nothing:
+    # a first attempt cannot be told from a value that did not reach this process.
+    restarts = _first(env, (_SLURM_RESTART_COUNT_VAR,))
+    if re.fullmatch(r"[0-9]{1,9}", restarts):
+        block["restart_count"] = int(restarts)
     block["source"] = "environment"
     return block
 

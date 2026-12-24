@@ -13,6 +13,7 @@
  * When the capsule is missing, the id is missing, or the id names zero or
  * several records, the side says so instead of picking a record by position.
  */
+import { measuredTokens } from '@/lib/traceUtils';
 import type { StreamKey } from './alignedComparison';
 
 type Obj = Record<string, unknown>;
@@ -40,6 +41,8 @@ export function findRecord(
   stream: StreamKey,
   id: string | null,
   hasCall: boolean,
+  /** How many records the run has, when `records` is only the first part of them. */
+  total: number = records?.length ?? 0,
 ): RecordLookup {
   if (!hasCall) return { kind: 'no_call' };
   if (records == null) return { kind: 'unavailable', why: 'The run could not be loaded, so its record is not shown.' };
@@ -47,6 +50,10 @@ export function findRecord(
   const field = ID_FIELD[stream];
   const hits = records.filter((r): r is Obj => isObj(r) && r[field] === id);
   if (hits.length === 1) return { kind: 'found', record: hits[0] };
+  if (hits.length === 0 && total > records.length) {
+    const name = stream === 'model_calls' ? 'model calls' : 'tool calls';
+    return { kind: 'unavailable', why: `Record ${id} is not in the part of the run that is loaded (first ${records.length.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} ${name}).` };
+  }
   if (hits.length === 0) return { kind: 'unavailable', why: `Record ${id} is not in the loaded capsule.` };
   return { kind: 'unavailable', why: `${hits.length} records share the id ${id}, so the record cannot be identified.` };
 }
@@ -84,8 +91,8 @@ const MODEL_FIELDS: FieldSpec[] = [
   { key: 'gen_ai.response.finish_reasons', label: 'Finish reasons', read: attr('gen_ai.response.finish_reasons') },
   { key: 'status', label: 'Status', read: attr('status') },
   { key: 'error.type', label: 'Error type', read: errorType },
-  { key: 'gen_ai.usage.input_tokens', label: 'Input tokens', read: attr('gen_ai.usage.input_tokens') },
-  { key: 'gen_ai.usage.output_tokens', label: 'Output tokens', read: attr('gen_ai.usage.output_tokens') },
+  { key: 'gen_ai.usage.input_tokens', label: 'Input tokens', read: (r) => measuredTokens(r, 'input_tokens') },
+  { key: 'gen_ai.usage.output_tokens', label: 'Output tokens', read: (r) => measuredTokens(r, 'output_tokens') },
   { key: 'duration_ms', label: 'Duration (ms)', read: attr('duration_ms') },
   { key: 'gen_ai.response.id', label: 'Provider response id', read: attr('gen_ai.response.id') },
   { key: 'request_artifact_ref', label: 'Request artifact', read: attr('request_artifact_ref') },

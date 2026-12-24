@@ -12,6 +12,7 @@
 
 import { ServeApiError } from '../../../lib/api';
 import { authedFetch } from '../../../lib/authedFetch';
+import { bodyMessage } from '../../../lib/bodyMessage';
 
 export interface ExportFieldSpec {
   key: string;
@@ -45,8 +46,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
     try {
-      const body = await res.json();
-      if (body && typeof body === 'object' && 'detail' in body) message = String(body.detail);
+      message = bodyMessage(await res.json(), message);
     } catch {
       /* ignore */
     }

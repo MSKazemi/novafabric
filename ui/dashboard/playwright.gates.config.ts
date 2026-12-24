@@ -24,6 +24,9 @@ export default defineConfig({
     'browser-budget.spec.ts',
     'proof-status.spec.ts',
     'keyboard-journeys.spec.ts',
+    // The connect screen's failures, a failing doctor report and a server that stops answering:
+    // keyboard, announcements and axe at 390, 768 and 1440 px in both themes.
+    'connection-journeys.spec.ts',
     // #400, first batch: accessibility (axe), Runs list, shell.
     'a11y.spec.ts',
     'dashboard-a11y.spec.ts',
@@ -62,6 +65,8 @@ export default defineConfig({
     'tenant-isolation.spec.ts',
     // #283: capability states (not served, stale) and the frontend build digest.
     'dashboard-capability-states.spec.ts',
+    // The Issue token window keeps a token that is shown once until Done is chosen.
+    'dashboard-issue-token.spec.ts',
     // #270: the Diff tab's run A and run B live in the URL; Back and Forward restore them.
     'dashboard-diff-url-state.spec.ts',
     // #280: axe and keyboard checks of the Diff tab's results, two runs and several.
@@ -83,6 +88,9 @@ export default defineConfig({
     // Replay views across reload and Back, with the API unreachable: nothing read from a replay is kept
     // in the browser and no request leaves the app's origin.
     'dashboard-replay-reload.spec.ts',
+    // Another run or event in the Runs view is a history entry: Back, Forward and a reload
+    // return to it with the selection and the focus; on a phone the list and the run are two steps.
+    'dashboard-run-history.spec.ts',
   ],
   timeout: 60_000,
   expect: { timeout: 10_000 },

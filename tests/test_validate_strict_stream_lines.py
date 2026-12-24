@@ -75,7 +75,7 @@ def test_a_garbled_line_in_a_strict_stream_fails(tmp_path: Path, name: str) -> N
     (capsule / name).write_bytes(_GLUED)
     code, out = _validate(capsule)
     assert code == 1, out
-    assert f"✗ {name}: 1 line(s) are not valid JSON (first at line 2)" in out
+    assert f"✗ {name}: 1 line(s) are not valid JSON objects (first at line 2)" in out
     assert "Valid capsule" not in out
 
 
@@ -84,7 +84,7 @@ def test_the_error_counts_every_bad_line_and_names_the_first(tmp_path: Path) -> 
     (capsule / "scores.jsonl").write_bytes(b'{"a":1}\n\n{oops\n{"b":2}\n\xff\xfe\n')
     code, out = _validate(capsule)
     assert code == 1, out
-    assert "scores.jsonl: 2 line(s) are not valid JSON (first at line 3)" in out
+    assert "scores.jsonl: 2 line(s) are not valid JSON objects (first at line 3)" in out
 
 
 def test_a_garbled_lineage_line_still_fails_once(tmp_path: Path) -> None:
@@ -101,7 +101,7 @@ def test_a_garbled_line_elsewhere_stays_a_warning(tmp_path: Path, name: str) -> 
     (capsule / name).write_bytes(_GLUED)
     code, out = _validate(capsule)
     assert code == 0, out
-    assert f"⚠ {name}: 1 line(s) are not valid JSON (first at line 2)" in out
+    assert f"⚠ {name}: 1 line(s) are not valid JSON objects (first at line 2)" in out
     assert f"✗ {name}" not in out
     assert "Valid capsule" in out
 
@@ -115,7 +115,7 @@ def test_a_torn_final_line_in_a_strict_stream_is_not_counted_as_garbled(
     code, out = _validate(capsule)
     assert code == 1, out
     assert "scores.jsonl: the last line is a partial record" in out
-    assert "not valid JSON (first at line" not in out
+    assert "not valid JSON objects (first at line" not in out
     assert out.count("scores.jsonl") == 1, out
 
 
@@ -131,7 +131,7 @@ def test_a_flood_of_other_streams_cannot_hide_a_garbled_strict_stream(tmp_path: 
     (capsule / "scores.jsonl").write_bytes(b'{"a":1}\n{oops\n')
     code, out = _validate(capsule)
     assert code == 1, out
-    assert "✗ scores.jsonl: 1 line(s) are not valid JSON (first at line 2)" in out
+    assert "✗ scores.jsonl: 1 line(s) are not valid JSON objects (first at line 2)" in out
 
 
 def test_a_flood_of_other_streams_cannot_hide_a_torn_strict_stream(tmp_path: Path) -> None:
@@ -192,7 +192,7 @@ def test_validate_survives_a_too_deeply_nested_line(tmp_path: Path, name: str) -
     code, out = _validate(capsule)
     marker = "✗" if name in STRICT_STREAM_FILES else "⚠"
     assert code == (1 if name in STRICT_STREAM_FILES else 0), out
-    assert f"{marker} {name}: 1 line(s) are not valid JSON (first at line 1)" in out
+    assert f"{marker} {name}: 1 line(s) are not valid JSON objects (first at line 1)" in out
 
 
 def test_validate_survives_a_too_deeply_nested_torn_final_line(tmp_path: Path) -> None:

@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
+import { clsx } from 'clsx';
 
 interface SuggestInputProps extends Omit<React.InputHTMLAttributes<HTMLInputElement>, 'onChange' | 'onKeyDown'> {
   value: string;
@@ -41,7 +42,7 @@ export function SuggestInput({ value, onChange, suggestions, onEnter, className,
   return (
     <div
       ref={wrapRef}
-      className="relative"
+      className="relative min-w-0"
       // Focus left the field and its list: an open list would cover what comes next.
       onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOpen(false); }}
     >
@@ -56,7 +57,8 @@ export function SuggestInput({ value, onChange, suggestions, onEnter, className,
           if (e.key === 'Escape') { setOpen(false); e.preventDefault(); return; }
           if (e.key === 'Enter') { setOpen(false); onEnter?.(); }
         }}
-        className={className}
+        // An input is 20 characters wide by default, whatever room its column has.
+        className={clsx('max-w-full', className)}
       />
       {open && filtered.length > 0 && (
         <ul

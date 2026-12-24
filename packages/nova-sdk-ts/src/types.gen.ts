@@ -514,7 +514,8 @@ export interface paths {
          *     guarded against zip bombs and ``..``-traversal members (422
          *     ``zip_guard_violation``), extracted member-by-member into a temp
          *     directory, and published atomically via rename — a failed request never
-         *     leaves a partial ``capsule_dir/<run_id>``.
+         *     leaves a partial ``capsule_dir/<run_id>``. A full store answers 507
+         *     ``storage_full``, a read-only one 503 ``storage_not_writable``.
          */
         post: operations["uploadCapsule"];
         delete?: never;
@@ -574,8 +575,10 @@ export interface paths {
          *     ``sealed_capsule`` (unless ``NOVAFABRIC_ALLOW_SEALED_DELETE=1``). Capsule
          *     and index rows are removed in a recoverable order (see
          *     ``capsule_delete.execute_delete``); a failure midway restores the capsule
-         *     (500). A delete whose process was killed is finished by calling this again,
-         *     after the same checks and under the same lock as ``nova capsule delete``.
+         *     (500, or 507 when the volume is full: even a delete needs a little space for its
+         *     marker and its audit entry). A delete whose process was killed is finished by
+         *     calling this again, after the same checks and under the same lock as ``nova
+         *     capsule delete``.
          *     Deleting an already-deleted id is a 404 (delete is evidenced, not
          *     idempotent-silent).
          */
@@ -2931,7 +2934,7 @@ export interface components {
                 "application/json": components["schemas"]["ErrorEnvelope"] | components["schemas"]["StepUpError"];
             };
         };
-        /** @description The server cannot answer now: it is busy, or the registry or the capsule store did not answer. `Retry-After` is present when the server knows how long to wait. */
+        /** @description The server cannot answer now: it is busy, or the registry or the capsule store did not answer or cannot be written. `Retry-After` is present when the server knows how long to wait. */
         Unavailable: {
             headers: {
                 /** @description Seconds to wait before a retry. */
@@ -4902,6 +4905,15 @@ export interface operations {
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["CapsuleIntegrity"];
             503: components["responses"]["Unavailable"];
+            /** @description The server's storage is full; the request changed nothing. */
+            507: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
         };
     };
     bulk_delete_capsules_v0_capsules_bulk_delete_post: {
@@ -5121,6 +5133,15 @@ export interface operations {
             };
             501: components["responses"]["NotWithObjectStore"];
             503: components["responses"]["Unavailable"];
+            /** @description The server's storage is full; the request changed nothing. */
+            507: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
         };
     };
     submitCapsuleScore: {

@@ -114,6 +114,6 @@ describe('cost over part of the store', () => {
     render(<CostTab />);
     const notice = await screen.findByTestId('cost-refusal');
     expect(notice).toHaveTextContent('2500 capsules');
-    expect(notice).toHaveTextContent('choose a shorter window');
+    expect(notice).toHaveTextContent('Choose a shorter window.');
   });
 });

@@ -1,5 +1,6 @@
 /** What the tables of several runs share: a run's column and its cell. */
-import { describeRow, type AlignedComparison, type AlignedRow } from './alignedComparison';
+import { describeRow, type AlignedComparison, type AlignedRow, type StreamKey } from './alignedComparison';
+import { mayBeUnloaded } from './multiAlignment';
 import { VerdictBadge } from './VerdictBadge';
 
 export interface MultiRun {
@@ -23,9 +24,9 @@ export function FirstMark() {
   return <span className="ml-1 text-[10px] font-semibold text-[var(--color-status-pending)]">First divergence</span>;
 }
 
-export function Cell({ run, row }: { run: MultiRun; row: AlignedRow | null }) {
+export function Cell({ run, row, stream }: { run: MultiRun; row: AlignedRow | null; stream: StreamKey }) {
   if (!run.comparison) return <span className={MUTED}>{unanswered(run)}</span>;
-  if (!row) return <span className={MUTED}>Not listed</span>;
+  if (!row) return <span className={MUTED}>{mayBeUnloaded(run.comparison, stream) ? 'Not loaded' : 'Not listed'}</span>;
   return (
     <>
       <VerdictBadge verdict={row.verdict} label={row.verdict === 'removed' ? 'Not in this run' : undefined} />

@@ -6,18 +6,27 @@ on 2026-12-24 against a self-hosted Langfuse 4.104.0 on one Linux machine, with
 been tested.
 
 For a walkthrough with no API key, see
-[Use NovaFabric next to Langfuse](../tutorials/use-novafabric-with-langfuse.md).
+[Use NovaFabric next to Langfuse](../tutorials/use-novafabric-with-langfuse.md). To see the export,
+its failure cases, the prompt link and the score import checked in one command, offline and from an
+installed package, run the [offline demo](../../examples/langfuse-demo/README.md); its receiver is a
+stand-in, not Langfuse.
 
 Send the call metadata of one Run Capsule to an OTLP/HTTP JSON traces endpoint, so a run captured
 by NovaFabric can also be seen in Langfuse. Nothing is sent unless you call it: there is no
 setting or environment variable that turns it on.
 
 ```python
+import base64
 import os
 
 from novafabric.interop.otlp_export import build_trace_request, export_capsule
 
 capsule = "path/to/capsule"
+sign_in = f"{os.environ['LANGFUSE_PROJECT_ID']}:{os.environ['LANGFUSE_SECRET_KEY']}"
+headers = {
+    "Authorization": "Basic " + base64.b64encode(sign_in.encode()).decode(),
+    "x-langfuse-ingestion-version": "4",
+}
 
 # Look at exactly what would be sent. No network.
 request = build_trace_request(capsule)
@@ -25,19 +34,24 @@ request = build_trace_request(capsule)
 result = export_capsule(
     capsule,
     "https://cloud.langfuse.com/api/public/otel/v1/traces",  # the full URL; nothing is appended
-    headers={
-        "Authorization": f"Bearer {os.environ['LANGFUSE_SECRET_KEY']}",
-        "langfuse-project-id": os.environ["LANGFUSE_PROJECT_ID"],
-        "x-langfuse-ingestion-version": "4",
-    },
+    headers=headers,
 )
 print(result.status, result.spans_sent)
 ```
 
-The endpoint and headers above follow Langfuse's
+The endpoint and the version header follow Langfuse's
 [OpenTelemetry guide](https://langfuse.com/integrations/native/opentelemetry) as read on
 2026-12-22. Check it for your region and version. The exporter adds no authentication of its own;
 it sends the headers you pass.
+
+**The key decides the project.** With the project id as the user name, as above, Langfuse answers 403
+to a key of another project; the exporter reports `rejected` and does not retry. Do not send the key as
+`Bearer` with a `langfuse-project-id` header instead: Langfuse 4.104.0 ignores that header beside a
+project's key, so with the wrong key it accepts the export into the other project. The
+[live check](../../integrations/langfuse/README.md) tested both on 2026-12-24.
+
+The HTTP library writes the full endpoint URL to its log at level `INFO`. The receipt leaves the path
+out; if yours holds something private, raise the level of the `httpx` logger.
 
 Do not point it at a project that already receives the same run from Langfuse's own
 instrumentation, or each call appears twice.
@@ -95,6 +109,12 @@ Sent: provider, operation, model names, agent name, run id, tool names, token co
 reasons, severity, recorded outcome, start and end times, span ids, and the NovaFabric version,
 mapping version and convention maturity labels.
 
+A capsule that NovaFabric did not capture itself says so on every span, in
+`novafabric.capture_mode`: `otel-import` for one made from imported spans, `manual` for one put
+together by hand or from a report. Those spans repeat what another tool claimed; NovaFabric did not see the
+calls. A span without the attribute is from a capsule NovaFabric captured, from one that names no
+mode, or from an older NovaFabric version that did not mark imports. This was checked on the request, not on a running Langfuse.
+
 Not sent, at every capture level: prompts, responses, tool arguments, tool results, error text,
 files, environment or seal material. Names are passed through the secret rules and cut to 256
 characters. **They are still your data:** a tool or agent name that describes a customer or a
@@ -119,36 +139,116 @@ Each `export_capsule` call sends one request. It retries, queues and writes noth
 | `partial` | It rejected some spans; see `rejected_spans`. Do not resend the request. |
 | `retryable` | HTTP 429, 502, 503 or 504. You may send it again later. |
 | `rejected` | Any other HTTP status, including 401, 500 and redirects. |
-| `unreachable` | No connection was made. |
+| `unreachable` | Nothing was sent: no connection was made, or this computer had no thread or file handle left to limit its time. |
 | `unconfirmed` | Sent, or partly sent, with no usable answer. It may or may not have arrived. |
 
 An unusable capsule, endpoint or header, or a request over 10,000 spans or 4 MiB, raises
 `OtlpExportError` before anything is sent. The timeout (`timeout_s`, 10 s by default) applies to
-each network step, not to the whole call; reading the reply body is also limited to about that long
-after its headers arrive. A receiver that sends the headers themselves very slowly can still hold a
-call open longer.
+each network step. An attempt that has connected is cut after four times that, also when the receiver
+answers a byte at a time, and its status is `unconfirmed`. With the defaults, a delivery with retries
+therefore ends within about three minutes: three attempts of at most 40 s and two waits of at most
+30 s.
 
 A header value with leading or trailing spaces or tabs is refused, so strip a key you read from a
 file.
 
+## How a capsule and a Langfuse trace relate
+
+**Status: experimental.** Nothing joins the two automatically, in either direction.
+
+- **Exported to Langfuse:** the trace and span ids are computed from the run id, so sending the same
+  capsule again gives the same ids. To find the capsule of a trace, read `gen_ai.agent.id` in the
+  metadata of its root observation: it is the run id.
+- **Imported from Langfuse's SDK:** the capsule does not keep the Langfuse trace, span or session
+  id. Exported again, it is a new trace with ids of its own.
+- **One trace in several requests** is one capsule per request. A later one never changes an earlier
+  capsule, sealed or not, so its seal stays valid. A request that holds only spans that group calls
+  makes no capsule.
+- **The same trace id from two senders** proves nothing about them. In separate requests they are
+  separate capsules. In one request they are one capsule that names both senders in
+  `metadata.otlp.producers`.
+- **Several traces of one Langfuse session** are not linked to each other.
+
+The [user guide](../user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental) lists what the
+import does with repeated spans, missing parents and mixed traces.
+
+## Which Langfuse prompt a run used
+
+**Status: experimental; first ships in v0.124.0.** Tested with spans recorded from Langfuse's
+Python SDK 5.3.0. [The live check](../../integrations/langfuse/README.md) passed for it on
+2026-12-24, with that SDK and a self-hosted Langfuse 4.104.0. Langfuse Cloud was not tried.
+
+When a model span sent to the [OTLP import](../user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental)
+carries Langfuse's
+[prompt attributes](https://langfuse.com/integrations/native/opentelemetry#observation-level-attributes)
+(`langfuse.observation.prompt.name` and `.version`, or `langfuse.prompt.name` and `.version`),
+the capsule keeps them on that model call, under `otlp.unmapped`. The dashboard shows them on the
+call in the trace's Thread tab and in the capsule inspector:
+
+```text
+Langfuse prompt movie-critic, version 3 (stated by the source, not checked)
+```
+
+- It is what the sender wrote. NovaFabric does not ask Langfuse whether the version exists, what
+  its text is, or which label pointed at it, so there is no content hash.
+- It is not a recorded asset: `assets.jsonl` and `lineage.jsonl` do not get it, and `nova diff`
+  does not compare it. To pin a version with its hash, register the prompt and call
+  [`record.asset`](../python-api.md#recordassetref).
+- Only a span that is imported as a model call can carry it: one with `gen_ai.*` or OpenInference
+  attributes, or a `generation` or `embedding` of the Langfuse SDK. On any other span the prompt is
+  not kept.
+- From the SDK's own spans the import takes the type (`generation`, `embedding` or `tool`), the
+  model, the input and output token counts (numbers only) and the outcome. Input and output are
+  withheld like any message content. Model parameters, cost and other usage counts are not
+  imported, and spans that only group calls are skipped.
+- A run captured with `nova capture` does not get it: capture does not read Langfuse's objects.
+- A name over 256 characters is withheld like message content. A credential in the name is
+  redacted by the [usual scan](../user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental).
+
 ## Read an exported score file
 
-**Status: experimental.** Python API only. It is written against the score shapes in Langfuse's
-published OpenAPI document and has **not** been tried on a file from a running Langfuse.
+**Status: experimental.** Python API only. Tested on 2026-12-24 with a file from the public API of a
+self-hosted Langfuse 4.104.0: numeric, categorical and boolean scores, on a trace and on an
+observation ([the live check](../../integrations/langfuse/README.md)). Other score shapes follow
+Langfuse's published OpenAPI document only. The file you get from the export button in Langfuse's
+web page and Langfuse Cloud were not tried.
 
 `read_langfuse_scores` maps a file you already exported (a JSON array, one API page, or JSON
 Lines; CSV is not read) onto NovaFabric score records. It makes no network call, needs no
-credential and writes nothing.
+credential and writes nothing. `import_langfuse_scores` then appends them to one capsule's scores.
+
+To export the scores of one trace with Langfuse's public API:
+
+```bash
+curl --fail --user "$LANGFUSE_PUBLIC_KEY:$LANGFUSE_SECRET_KEY" --output scores.json \
+  "$LANGFUSE_BASE_URL/api/public/v3/scores?limit=100&fields=subject&traceId=$TRACE_ID"
+```
+
+`fields=subject` is needed: without it Langfuse leaves out what a score is about, and every record
+is reported as `no_target`. A page holds at most 100 scores; if `more_pages` is true, ask for the
+next one with `&cursor=` and the `meta.cursor` of this one, and import each file.
+
+**Say which project the file is from.** A run that you exported to two Langfuse projects has the
+same trace id in both, and score ids are unique within one project only. With
+`project_id="..."`, `read_langfuse_scores` does not map a record of another project
+(`other_project`) or one that names none (`project_not_stated`). Without it, a file that names more
+than one project is refused, and `result.project_id` is the project the file names. The score log does
+not name the project, but a score id that two projects share is imported as two scores.
 
 A Langfuse score does not say which NovaFabric span or capsule it is about, or which evaluator
 and eval card produced it. You supply those; nothing is guessed:
 
 ```python
 from novafabric.eval.scores import ScoreSource
-from novafabric.interop.langfuse_scores import EvaluatorBinding, read_langfuse_scores
+from novafabric.interop.langfuse_scores import (
+    EvaluatorBinding,
+    import_langfuse_scores,
+    read_langfuse_scores,
+)
 
 result = read_langfuse_scores(
     "scores.json",
+    project_id="your-langfuse-project-id",
     # ("observation" or "trace", Langfuse id) -> digest of your span or capsule
     subjects={("observation", "obs-1"): "sha256:" + "a" * 64},
     # (score name, Langfuse source) -> who scored it
@@ -164,7 +264,27 @@ for item in result.mapped:
     print(item.score.name, item.score.value, item.not_carried)
 for item in result.unmapped:
     print(item.index, item.reason)
+
+for item in import_langfuse_scores("path/to/capsule", result):
+    print(item.langfuse_id, item.status, item.grade)
 ```
+
+A subject must belong to the capsule. For a trace, use
+`novafabric.eval.annotation_store.annotation_subject_digest(capsule)`; for an observation, a
+`sha256:` digest that the capsule records for that call, such as a tool call's
+`io.novafabric.result_digest`.
+
+**Not every call has one.** `record.tool` functions and the LangChain, OpenAI Agents and Google ADK
+tools get a `result_digest` below `NOVA_CAPTURE_LEVEL=forensic`, where it stands in for a result that
+is not stored. There is none at `forensic` or `air_gapped`, where the result itself is stored, nor for
+a call that failed, a result over 64 KiB or one that is not JSON. An MCP tool call and a model call
+have none at any level.
+
+If you need scores on single tool calls, capture at the default level. Otherwise leave the observation
+out of `subjects`: the score is reported as `subject_not_bound`. A digest you compute yourself gives
+`subject_not_in_capsule`. Do not use the digest of the whole capsule: the score is about one call, not
+the run. Two calls that returned the same value have the same digest, so their scores cannot be told
+apart by subject.
 
 - `ANNOTATION` scores are recorded as `human`. For `API` and `EVAL` you must declare `source`.
 - A categorical label is kept only if it is listed in `categories`, because Langfuse accepts
@@ -172,11 +292,30 @@ for item in result.unmapped:
 - Comments, metadata, author ids, `TEXT` scores and corrections are not kept. `not_carried`
   lists the names of dropped fields, not their content.
 - Session and dataset-run (experiment) scores are not mapped.
+- A score id that the [secret rules](../user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental)
+  take for a key is not kept: the reason is `id_looks_like_a_secret`, and only `index` says which
+  record it is. The ids Langfuse makes pass; an id of your own with 64 hexadecimal digits, or 40
+  random letters and digits, does not.
 - `more_pages` is true when the file is an API page that says more pages exist.
 - The file is limited to 8 MiB and 10,000 records.
-- Each call gives the records new `score_id` values. Appending the same file twice to a score log
-  records the scores twice.
+- The `score_id` depends only on the subject, the Langfuse score id and the project the record
+  names, and `external_ref` is `langfuse:<score id>`. Importing the same file again adds nothing: each status is
+  `already_imported`.
+- A score that has another value or evaluator than at its first import is a `conflict` and is not
+  written, because a file does not say which one is newer. To record the change, submit a
+  [correction](../python-api.md#score-submission) with `supersedes`. A score deleted in Langfuse is only missing
+  from the file: what was imported before stays.
+- `subject_not_in_capsule` means the score is about something else than this capsule, and
+  `rejected` that your score config does not allow the value.
+- The scores of a sealed capsule are kept outside it, so its seal stays valid.
 
-A mapped record is a statement taken from your file and your bindings. It is not evidence that
-the evaluation ran or was correct.
+Every imported score has the grade `imported_unverified`. A record is a statement taken from your
+file and your bindings, not evidence that the evaluation ran or was correct. The grade is in the
+result only; in the score log, `external_ref` shows where a score came from.
+
+An imported annotation is not a recorded human review. The
+[promotion dossier](../cli-reference.md#nova-seal-verify-capsule-id---offline) shows it with
+`"imported": true`, and keeps human review under `not_assessed` unless a review was also recorded
+here. `nova eval inter-rater`, `nova eval suite-chain verify` and `nova eval score list` name
+imported scores too.
 

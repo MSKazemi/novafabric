@@ -14,8 +14,7 @@ what the hardening in the Compose file promises:
    names or a volume of this project: the names are fixed in the Compose file,
    so the smoke would otherwise touch someone's deployment;
 3. ``pull``, then ``up --wait`` of exactly those seven services. Not ``nova``:
-   ``release-toolchain.yml`` and ``helm-kind.yml`` build its image, and
-   ``verify-release.yml`` deploys the release bundle;
+   ``scripts/compose_nova_smoke.py`` builds and starts that one;
 4. every container is running and healthy, drops every capability (adding back
    only its allowance), runs with ``no-new-privileges`` and unprivileged, has a
    read-only root (Kafka excepted: its image writes config beside files it
@@ -38,8 +37,8 @@ client, so only their health and reachability are checked.
 
 Prints one ``PASS``/``FAIL`` line per check and exits 1 when any check fails.
 Secret values are replaced in everything it prints. Every command runs without
-``COMPOSE_*`` variables and without the stack's secret variables (Compose would
-prefer an exported value to the generated ``.env``).
+``COMPOSE_*``, ``NOVA_*`` and ``NOVAFABRIC_*`` variables (Compose would prefer an
+exported value to the generated ``.env``).
 
 Standard library only. Usage::
 
@@ -142,13 +141,13 @@ Runner = Callable[[Sequence[str], Path, int], Result]
 
 
 def _clean_env() -> dict[str, str]:
-    """No ``COMPOSE_*`` and none of the stack's secrets: Compose prefers a shell value to
+    """No ``COMPOSE_*`` and none of the stack's settings: Compose prefers a shell value to
     ``--env-file``, so an exported password would reach the containers while the smoke
     redacts and searches the logs for the generated one."""
     return {
         k: v
         for k, v in os.environ.items()
-        if not k.startswith("COMPOSE_") and k not in SECRET_NAMES
+        if not k.startswith(("COMPOSE_", "NOVA_", "NOVAFABRIC_"))
     }
 
 
@@ -365,6 +364,9 @@ class Smoke:
     networks: dict[str, str] = field(default_factory=dict)  # compose key -> network name
     written: list[str] = field(default_factory=list)
     started: bool = False
+    project: str = PROJECT
+    profiles: tuple[str, ...] = PROFILES
+    services: tuple[str, ...] = SERVICES
 
     # --- reporting -------------------------------------------------------------
 
@@ -391,12 +393,15 @@ class Smoke:
     def env_file(self) -> Path:
         return self.workdir / ".env"
 
-    def compose(self, *args: str, timeout: int = 180) -> Result:
-        cmd = ["docker", "compose", "--project-name", PROJECT, "--file", str(COMPOSE_FILE),
+    def compose_command(self) -> list[str]:
+        cmd = ["docker", "compose", "--project-name", self.project, "--file", str(COMPOSE_FILE),
                "--env-file", str(self.env_file)]  # fmt: skip
-        for profile in PROFILES:
+        for profile in self.profiles:
             cmd += ["--profile", profile]
-        return self.run([*cmd, *args], self.workdir, timeout)
+        return cmd
+
+    def compose(self, *args: str, timeout: int = 180) -> Result:
+        return self.run([*self.compose_command(), *args], self.workdir, timeout)
 
     def must(self, name: str, *args: str, timeout: int = 180) -> Result:
         res = self.compose(*args, timeout=timeout)
@@ -437,10 +442,10 @@ class Smoke:
         except json.JSONDecodeError as exc:
             self.fatal("config", f"docker compose config is not JSON: {exc}")
         services = rendered.get("services") or {}
-        missing = [s for s in SERVICES if s not in services]
+        missing = [s for s in self.services if s not in services]
         if missing:
             self.fatal("config", f"the Compose file has no {', '.join(missing)} service")
-        self.containers = {s: services[s].get("container_name") or "" for s in SERVICES}
+        self.containers = {s: services[s].get("container_name") or "" for s in self.services}
         if not all(self.containers.values()):
             self.fatal("config", "every service is expected to fix its container_name")
         self.networks = {
@@ -448,7 +453,8 @@ class Smoke:
         }
         if INTERNAL_NETWORK not in self.networks:
             self.fatal("config", f"the Compose file has no '{INTERNAL_NETWORK}' network")
-        self.ok("config", f"{len(SERVICES)} services, profiles {', '.join(PROFILES)}")
+        profiles = ", ".join(self.profiles) or "none"
+        self.ok("config", f"{len(self.services)} services, profiles {profiles}")
 
     def refuse_existing(self) -> None:
         def names(*cmd: str) -> set[str]:
@@ -459,9 +465,8 @@ class Smoke:
 
         found = names("ps", "-a", "--format", "{{.Names}}") & set(self.containers.values())
         found |= names("network", "ls", "--format", "{{.Name}}") & set(self.networks.values())
-        found |= {
-            v for v in names("volume", "ls", "--format", "{{.Name}}") if v.startswith(f"{PROJECT}_")
-        }
+        volumes = names("volume", "ls", "--format", "{{.Name}}")
+        found |= {v for v in volumes if v.startswith(f"{self.project}_")}
         if found:
             self.fatal(
                 "clean-host",
@@ -473,14 +478,17 @@ class Smoke:
     def up(self, name: str) -> None:
         self.started = True
         res = self.compose("up", "-d", "--wait", "--wait-timeout", str(self.wait_timeout),
-                           *SERVICES, timeout=self.wait_timeout + 120)  # fmt: skip
+                           *self.services, timeout=self.wait_timeout + 120)  # fmt: skip
         if res.returncode != 0:
-            ps = self.compose("ps", "-a", "--format", "{{.Service}} {{.Status}}")
-            logs = self.compose("logs", "--no-color", "--tail", "20", *SERVICES)
-            self.out(self.redact(ps.stdout + logs.stdout)[-6000:])
+            self.show_state()
             tail = " | ".join((res.stderr or res.stdout).strip().splitlines()[-3:])
             self.fatal(name, f"up --wait exited {res.returncode}: {tail}")
-        self.ok(name, f"{len(SERVICES)} services up and healthy")
+        self.ok(name, f"{len(self.services)} services up and healthy")
+
+    def show_state(self) -> None:
+        ps = self.compose("ps", "-a", "--format", "{{.Service}} {{.Status}}")
+        logs = self.compose("logs", "--no-color", "--tail", "20", *self.services)
+        self.out(self.redact(ps.stdout + logs.stdout)[-6000:])
 
     def inspect(self, label: str) -> None:
         backend = self.networks[INTERNAL_NETWORK]
@@ -581,7 +589,7 @@ class Smoke:
                 )
 
     def logs(self, label: str) -> None:
-        res = self.compose("logs", "--no-color", *SERVICES, timeout=120)
+        res = self.compose("logs", "--no-color", *self.services, timeout=120)
         found = log_findings(res.stdout + res.stderr, self.secret_values)
         if res.returncode != 0:
             found.append(f"docker compose logs exited {res.returncode}")
@@ -595,9 +603,8 @@ class Smoke:
             return
         if self.keep:
             self.out(
-                f"kept: project {PROJECT}; remove it with docker compose --project-name "
-                f"{PROJECT} --file {COMPOSE_FILE} --env-file {self.env_file} "
-                "--profile prod --profile age down -v"
+                f"kept: project {self.project}; remove it with "
+                f"{shlex.join(self.compose_command())} down -v"
             )
             return
         # A cancelled CI job sends SIGINT, then SIGTERM: neither may cut the cleanup short.
@@ -607,31 +614,34 @@ class Smoke:
         finally:
             _restore_signals(held)
         if res.returncode == 0:
-            self.ok("teardown", f"project {PROJECT} and its volumes removed")
+            self.ok("teardown", f"project {self.project} and its volumes removed")
         else:
             self.fail("teardown", f"down -v exited {res.returncode}: {res.stderr.strip()[-200:]}")
 
+    def steps(self) -> None:
+        self.bootstrap()
+        self.config()
+        self.refuse_existing()
+        self.must("pull", "pull", "--quiet", *self.services, timeout=900)
+        self.ok("pull", "images pulled")
+        self.up("up")
+        self.inspect("")
+        self.nats("")
+        self.pgbouncer_auth()
+        self.write_markers()
+        self.logs("")
+        # Not `down`: `rm --volumes` also removes the anonymous volumes Kafka's image
+        # declares, which a later `down -v` no longer sees; named volumes stay.
+        self.must("restart", "rm", "--stop", "--force", "--volumes", *self.services, timeout=300)
+        self.up("up-again")
+        self.inspect("-again")
+        self.nats("-again")
+        self.read_markers("-again")
+        self.logs("-again")
+
     def run_all(self) -> int:
         try:
-            self.bootstrap()
-            self.config()
-            self.refuse_existing()
-            self.must("pull", "pull", "--quiet", *SERVICES, timeout=900)
-            self.ok("pull", "images pulled")
-            self.up("up")
-            self.inspect("")
-            self.nats("")
-            self.pgbouncer_auth()
-            self.write_markers()
-            self.logs("")
-            # Not `down`: `rm --volumes` also removes the anonymous volumes Kafka's image
-            # declares, which a later `down -v` no longer sees; named volumes stay.
-            self.must("restart", "rm", "--stop", "--force", "--volumes", *SERVICES, timeout=300)
-            self.up("up-again")
-            self.inspect("-again")
-            self.nats("-again")
-            self.read_markers("-again")
-            self.logs("-again")
+            self.steps()
         except SmokeError:
             pass
         except (Interrupted, KeyboardInterrupt) as exc:

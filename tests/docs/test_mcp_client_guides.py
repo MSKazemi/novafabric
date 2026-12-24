@@ -62,8 +62,12 @@ def _section(text: str, heading: str) -> str:
 
 
 def _table_tools(section: str) -> list[str]:
-    """The tool names in the first column of a markdown table: ``| `name` | ...``."""
-    return re.findall(r"^\| `([a-z_]+)` \|", section, re.MULTILINE)
+    """The tool names in the first column of the first markdown table: ``| `name` | ...``.
+
+    A later table in the section lists something else, such as the values of one field.
+    """
+    table = re.search(r"(?:^\|.*(?:\n|\Z))+", section, re.MULTILINE)
+    return re.findall(r"^\| `([a-z_]+)` \|", table[0] if table else "", re.MULTILINE)
 
 
 def _project_version() -> tuple[int, ...]:
@@ -85,6 +89,7 @@ def test_the_tool_table_lists_exactly_the_servers_tools(path: Path, heading: str
 
 def test_the_table_reader_is_not_vacuous() -> None:
     assert _table_tools("| `a_b` | x |\n| `c` | y |\nnot a row") == ["a_b", "c"]
+    assert _table_tools("| T |\n|---|\n| `a` | x |\n\ntext\n\n| `status` | y |\n") == ["a"]
     assert _table_tools("no table here") == []
 
 

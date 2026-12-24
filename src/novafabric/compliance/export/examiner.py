@@ -605,8 +605,8 @@ _ISO42001_CONTROLS: dict[str, dict[str, str]] = {
     "9.3": {
         "title": "Leadership review of results",
         "narrative": (
-            "The Annex IV exporter lists all 15 elements; several need operator input and "
-            "others may be incomplete."
+            "The Annex IV exporter fills NovaFabric's own checklist of 15 elements; several "
+            "need operator input and others may be incomplete."
         ),
     },
     "10.1": {

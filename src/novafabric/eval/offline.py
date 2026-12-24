@@ -92,7 +92,7 @@ def _read_jsonl(capsule_dir: Path, rel: str) -> list[dict[str, Any]]:
     emitted over records nobody read (an empty record set scores 1.0).
     """
     if is_unfinished_capture(capsule_dir):
-        raise CapsuleRecordError(unredacted_capsule_message("nova eval offline"))
+        raise CapsuleRecordError(unredacted_capsule_message("nova eval offline", capsule_dir))
     text = read_required_capsule_text(capsule_dir, rel, operation="offline eval")
     if text is None:
         return []

@@ -66,7 +66,7 @@ export default function ComplianceTab({ runIds: initialRunIds }: { runIds?: stri
       icon="compliance"
       subtitle="EU AI Act · NIS2 · GDPR · NIST AI RMF — evidence-grade exports from Run Capsules"
       actions={
-        <div className="flex gap-1.5">
+        <div className="flex flex-wrap gap-1.5">
           {(['ADR-0054', 'ADR-0055', 'ADR-0057', 'ADR-0061', 'ADR-0066'] as const).map(label => (
             <span
               key={label}

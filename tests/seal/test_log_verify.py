@@ -130,7 +130,7 @@ class TestLogVerifyHelpStatesTheGuarantee:
     The owner decision (2026-10-09) keeps the full root recompute as the guarantee
     and withdraws the Scale-S4 p99 < 200 ms target. The help is where an operator
     decides whether to run this interactively, so it must state the full recompute
-    and the linear cost, and must never revive the withdrawn number.
+    and how the cost grows, and must never revive the withdrawn number.
     """
 
     @staticmethod
@@ -151,12 +151,12 @@ class TestLogVerifyHelpStatesTheGuarantee:
 
     def test_help_says_the_full_root_is_recomputed(self):
         text = self._help()
-        assert "recomputes the full Merkle root from every stored leaf hash" in text
+        assert "recomputes the Merkle root of every size from the stored leaf hashes" in text
         assert "root is recomputed from every leaf either way" in text
 
-    def test_help_says_the_cost_scales_linearly(self):
+    def test_help_says_how_the_cost_grows(self):
         text = self._help()
-        assert "scales linearly" in text
+        assert "N log N" in text
         assert "ADR-0268" in text
 
     def test_help_does_not_revive_the_withdrawn_target(self):

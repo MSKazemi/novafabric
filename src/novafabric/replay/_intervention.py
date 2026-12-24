@@ -26,6 +26,7 @@ import yaml
 from pydantic import BaseModel, Field, model_validator
 
 from novafabric import _bounded_yaml
+from novafabric._decode_error import without_document
 from novafabric.capture.hooks._reply_blocks import CONTENT_BLOCKS_EXT
 from novafabric.capture.secrets import redact_json_strings, redact_secrets_in_text
 from novafabric.replay._result_content import (
@@ -169,7 +170,9 @@ def load_intervention_spec(path: Path | None) -> InterventionSpec:
     except UnicodeDecodeError as exc:
         # A ValueError, not an OSError: a spec saved as UTF-16 (or a binary file
         # passed by mistake) used to escape the CLI as a traceback.
-        raise InterventionSpecError(f"spec file is not readable text: {exc}") from exc
+        raise InterventionSpecError(
+            f"spec file is not readable text: {exc}"
+        ) from without_document(exc)
     except yaml.YAMLError as exc:
         raise InterventionSpecError(f"spec file is not valid YAML: {exc}") from exc
     if not isinstance(raw, dict):

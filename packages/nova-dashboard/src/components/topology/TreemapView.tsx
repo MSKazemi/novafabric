@@ -23,7 +23,7 @@ interface Props {
 function cellColor(agentCount: number): string {
   if (agentCount <= 1) return "#cbd5e1";
   if (agentCount < 10) return "#93c5fd";
-  if (agentCount < 50) return "#3b82f6";
+  if (agentCount < 50) return "#2563eb"; // white label: 4.5:1 or more
   return "#1d4ed8";
 }
 

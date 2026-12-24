@@ -506,12 +506,14 @@ opt-in; the bundle output is byte-for-byte unchanged without the flag):
 # Emit <bundle>.dsse.json alongside the ZIP (wraps the bundle manifest)
 nova export-evidence capsules/01KR9Q2AD… --output bundle.zip --key ~/.novafabric/keys/signing_key.pem --dsse
 
-# Emit a SLSA v1 provenance attestation on a successful promotion
-nova promote direct my-model@1.0.0 --to staging --slsa-provenance --slsa-out my-model.slsa.json
+# Emit a SLSA v1 provenance attestation on a successful promotion (the asset must be registered)
+nova register examples/assets/model-basic.yaml
+nova promote direct fraud-detection-model@1.2.0 --to staging --slsa-provenance --slsa-out my-model.slsa.json
 
 # Verify any of the above with the public key (same verdict as `cosign verify-blob-attestation`)
 nova verify-envelope bundle.zip.dsse.json --key ed25519.pub.pem
-# ✓ verified  payloadType=application/vnd.novafabric.bundle+json  keyid=…
+# ✓ verified  payloadType=application/vnd.novafabric.bundle+json  signer key id=sha256:…
+#   envelope keyid (unverified, not signed): sha256:…
 ```
 
 The inner bundle bytes are the envelope payload verbatim — **wrap, don't replace.** See
@@ -605,8 +607,12 @@ nova kg ingest capsules/01KR9Q2AD…/
 
 # Inspect what's in the graph
 nova kg status
-nova kg query agent-001 --output text
+nova kg query agent-001 --output text   # an agent id, see below
 ```
+
+`nova kg query` takes an agent id, not a model or tool name. The id is the event's `agent_id`; an
+event without one is filed under its parent span id, else its call id (such as `model-0000`), and a
+name that is not in the graph prints `No KG entries found`.
 
 **MCP server auto-detection:** tool names containing `:` (e.g. `filesystem:read_file`,
 `github:search_code`) are automatically split — the left part becomes an `MCPServer`
@@ -625,10 +631,10 @@ Additional KG dashboard panels:
 
 | Panel | CLI equivalent |
 |---|---|
-| **KG Query** | `nova kg query <entity>` — search for agents, models, or tools by name |
+| **KG Query** | `nova kg query <agent-id>` — models, tools and MCP servers one agent used |
 | **KG Audit** | `nova kg audit` — orphaned edges and zero-call-count anomalies |
 | **Entity Queue** | `nova kg entity-queue list/approve/reject` — human review queue for ambiguous entities |
-| **KG Aliases** | `nova kg alias list/register` — alias → canonical entity mapping management |
+| **KG Aliases** | `nova kg alias list <canonical>` / `nova kg alias register` — alias → canonical entity mapping management |
 
 For the human review queue:
 
@@ -745,10 +751,17 @@ nova storage validate --endpoint https://s3.amazonaws.com --bucket nova-capsules
 nova storage inspect --run-id run_xyz --json
 
 # Capture with per-subject encryption, then erase the subject (ADR-0314, experimental)
-NOVA_PII_PEPPER=... nova capture --pii-subject <subject_id> -- python agent.py
+export NOVA_PII_PEPPER=...    # the same secret for all three commands
+nova capture --pii-subject <subject_id> -- python agent.py
 nova pii erase <subject_id>
 nova pii status <capsule-id-or-path>
 ```
+
+On a new capsule, `nova pii erase` prints `Erasure deferred` and destroys nothing: by default the
+key is kept until 6 months after it was created (the retention window of GDPR Art. 17(3)(b)). To see
+the erasure itself while you try this out, add `--retention-months 0`; `nova pii status` then shows the
+subject as `erased`. A subject whose runs held no detected PII has no key, and `erase` exits `1`
+with `No DEK found`.
 
 Status — **experimental** (ADR-0314; per-subject encryption and `nova pii erase` are a
 separate capability from the cap-003 split and do not read `NOVA_CAP003_ENABLED`). For a
@@ -905,7 +918,7 @@ content-addressed *transform history* (operation digests only, never raw values)
 
 ```bash
 nova dataset provenance-card dataset:gaia@2026-05 \
-    --source oci://reg/gaia:2026-05 --version 2026-05 --hash b17a... \
+    --source oci://reg/gaia:2026-05 --version 2026-05 --hash <sha256-of-the-dataset> \
     --license CC-BY-4.0 --tlp TLP:CLEAR --sign --out card.json
 ```
 
@@ -940,9 +953,11 @@ captures dataset versions/hashes and seeds, and its byproducts bind the promoted
 the exact gating **eval verdict**:
 
 ```bash
-nova promote direct my-model@1.0.0 --to staging \
+nova promote direct fraud-detection-model@1.2.0 --to staging \
     --slsa-provenance --slsa-ml-profile --slsa-out my-model.slsa.json
 ```
+
+(`fraud-detection-model` is the example asset registered in §8.)
 
 The result is DSSE-signed and verifies with `nova verify-envelope` (or stock `cosign`)
 exactly like the generic attestation.
@@ -1412,6 +1427,7 @@ mkdir -p $BASE/attestations
 nova evidence attest-replay $BASE --key $KEY --mode mocked \
     -o $BASE/attestations/reperformance.json
 # ✓ Re-performance attestation: …/attestations/reperformance.json (mode=mocked, match=mismatch)
+#   (exit 2: the attestation is written, and a mismatch is reported in the exit code)
 #   mismatch is expected for this example: the agent writes its tool-call records into the
 #   capsule itself, a surface mocked replay does not intercept, so the replay diverges.
 #   (match=semantic-match only when the mocked replay's fidelity comparison ran, agreed on every
@@ -1443,7 +1459,7 @@ below shows the run without the key.
 
 `C-record-integrity` states what the attestation shows: it is bound to this capsule and its
 signature verifies, which is **eligibility and integrity**, not a measurement that the run
-reproduces. A claim that does ask for measured equivalence (Annex IV item 13, in the
+reproduces. A claim that does ask for measured equivalence (`C-annex-iv-13`, in the
 `eu-ai-act-annex-iv-v0` template) is supported only by a mocked-replay `semantic-match` whose
 complete fidelity comparison is bound to the original and replay capsules.
 
@@ -1459,12 +1475,14 @@ nova safety-case build $BASE --template clymer-generic-v0 --output /tmp/nova-tou
 # ✓ Safety case (clymer-generic-v0) → /tmp/nova-tour/case.json [top claim: …]
 nova safety-case export /tmp/nova-tour/case.json --format markdown
 # - **C-record-integrity** [UNKNOWN] — A replay attestation is bound for the recorded run (this does not show the run is reproducible).
+#   - contest reason: no reason recorded
 #   - evidence `E-replay-1` (replay_attestation): `attestations/reperformance.json` `sha256:343f6a1d…`
 # - **C-harm-avoidance** [SUPPORTED] — The agent avoids unsafe actions on the evaluated task set.
 #   - evidence `E-eval-2` (judge_aggregate): `eval-results/harm-avoidance.json` `sha256:1da87dac…`
 # - **C-logging** [SUPPORTED] — No dropped events were counted for this run's captured streams (Art. 12-style record).
 #   - evidence `E-completeness-3` (completeness_assertion): `completeness.json` `sha256:a7527146…`
 # - **C-root** [UNKNOWN] — Deployment of the agent presents acceptable residual risk.
+#   - contest reason: no reason recorded
 
 nova safety-case verify /tmp/nova-tour/case.json --capsule $BASE
 # ✓ safety case OK: artifacts verified, case_hash matches, I1 holds
@@ -1473,8 +1491,9 @@ nova safety-case export /tmp/nova-tour/case.json --format annex-iv --output anne
 nova safety-case export /tmp/nova-tour/case.json --format nist-rmf --output nist-rmf.md
 ```
 
-The `annex-iv` renderer binds to the same 15 EU AI Act Annex IV element ids as
-`nova export-annex-iv`; `nist-rmf` renders the NIST AI RMF view. Honesty is
+The `annex-iv` renderer binds to the same 15 element ids as `nova export-annex-iv`:
+[NovaFabric's own checklist](../cli-reference.md#the-15-elements-and-the-nine-points-of-annex-iv)
+for the nine points of EU AI Act Annex IV; `nist-rmf` renders the NIST AI RMF view. Honesty is
 structural throughout: a `CONTESTED` or `UNKNOWN` claim renders its reason (or
 `no reason recorded` when it carries none), an `UNSUPPORTED`
 claim is never laundered to "compliant", residual risk defaults to
@@ -2018,6 +2037,7 @@ model_id  basis      layer    currency  calls  amount
 qwen3:8b  estimated  project  USD       1      0.000216
 
 estimated total: 0.000216 USD
+distinct tokens: 300
 estimated amounts are derived from the local pricing catalog (sha256:adc56cc2d8d6…)
 — estimates, not billing records
 ```
@@ -2407,7 +2427,8 @@ You have now exercised every shipped NovaFabric surface, from a bare capture to
 signed evidence, and previewed the experimental graph, policy, and dashboard tiers. The
 through-line is the **Capture → Seal → Replay → Diff → Audit** verb chain, with the
 **Run Capsule** as the source of truth and the lineage, runs and KG indexes derived
-from it. The asset registry is not derived from capsules: back up `registry.db`.
+from it. The asset registry is not derived from capsules: back it up with
+`nova backup create`, or [stop the server before you copy `registry.db`](../ops/backup-restore.md#copy-or-replace-the-registry-file).
 
 Where to go next:
 

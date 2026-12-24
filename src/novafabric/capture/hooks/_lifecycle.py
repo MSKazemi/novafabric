@@ -25,7 +25,7 @@ import os
 import shutil
 import tempfile
 import types
-from collections.abc import Awaitable, Callable, Coroutine, Generator
+from collections.abc import Awaitable, Callable, Collection, Coroutine, Generator
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, TypeVar
@@ -78,8 +78,8 @@ class LiveCapture:
         self.lock = CaptureLock()
         self.sink = CaptureWriter(self)
 
-    def write(self, method: str, *args: Any) -> None:
-        """Call ``writer.method(*args)`` while this capture is live; drop it afterwards."""
+    def write(self, method: str, *args: Any, **kwargs: Any) -> None:
+        """Call the writer's *method* while this capture is live; drop it afterwards."""
         with self.lock as held:
             if not held:
                 self.gap = True
@@ -94,7 +94,7 @@ class LiveCapture:
                 and self.span_id != self.layer_span_id
             ):
                 record["parent_span_id"] = self.span_id
-            getattr(self.writer, method)(*args)
+            getattr(self.writer, method)(*args, **kwargs)
 
     @property
     def has_gap(self) -> bool:
@@ -469,10 +469,10 @@ class CaptureWriter:
     def capture(self) -> LiveCapture:
         return self._capture
 
-    def _file(self, stream: str, method: str, *args: Any) -> None:
+    def _file(self, stream: str, method: str, *args: Any, **kwargs: Any) -> None:
         if _refuse_ambiguous(self, stream):
             return
-        self._capture.write(method, *args)
+        self._capture.write(method, *args, **kwargs)
 
     def append_model_call(self, record: dict[str, Any]) -> None:
         self._file(MODEL_CALLS, "append_model_call", record)
@@ -483,8 +483,10 @@ class CaptureWriter:
     def append_trace_span(self, record: dict[str, Any]) -> None:
         self._file("trace.jsonl", "append_trace_span", record)
 
-    def append_jsonl(self, filename: str, record: dict[str, Any]) -> None:
-        self._file(filename, "append_jsonl", filename, record)
+    def append_jsonl(
+        self, filename: str, record: dict[str, Any], *, content: Collection[str] = ()
+    ) -> None:
+        self._file(filename, "append_jsonl", filename, record, content=content)
 
     def append_tool_permission_event(self, event_dict: dict[str, Any]) -> None:
         self._file("tool-permission-events.jsonl", "append_tool_permission_event", event_dict)
@@ -556,8 +558,10 @@ class LayerWriter:
     def append_trace_span(self, record: dict[str, Any]) -> None:
         self._route("trace.jsonl", "append_trace_span", record)
 
-    def append_jsonl(self, filename: str, record: dict[str, Any]) -> None:
-        self._route(filename, "append_jsonl", record, filename)
+    def append_jsonl(
+        self, filename: str, record: dict[str, Any], *, content: Collection[str] = ()
+    ) -> None:
+        self._route(filename, "append_jsonl", record, filename, content=content)
 
     def append_tool_permission_event(self, event_dict: dict[str, Any]) -> None:
         self._route("tool-permission-events.jsonl", "append_tool_permission_event", event_dict)
@@ -568,17 +572,19 @@ class LayerWriter:
     def write_bytes(self, filename: str, content: bytes) -> None:
         self._route(filename, "write_bytes", content, filename)
 
-    def _route(self, stream: str, method: str, value: Any, filename: str | None = None) -> None:
+    def _route(
+        self, stream: str, method: str, value: Any, filename: str | None = None, **kwargs: Any
+    ) -> None:
         if _er.context_is_suppressed():
             return
         args = (value,) if filename is None else (filename, value)
         bound = _er.get_current_writer(None)
         if bound is not None and bound is not self:
-            getattr(bound, method)(*args)
+            getattr(bound, method)(*args, **kwargs)
             return
         target = place(stream)
         if target is not None:
-            target.write(method, *args)
+            target.write(method, *args, **kwargs)
 
     @property
     def capsule_dir(self) -> Path:

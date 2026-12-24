@@ -25,7 +25,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { FullCapsule, RunSummary } from '@/lib/api';
 import {
-  buildRunEvents, findRedactions, firstObservedFailure, isFailedRunStatus, runFailure,
+  buildRunEvents, callCountDifferences, findRedactions, firstObservedFailure, isFailedRunStatus, runFailure,
 } from '@/components/dashboard/tabs/runs/eventModel';
 import EventInspector, { EVENT_PAGE } from '@/components/dashboard/tabs/runs/EventInspector';
 import { FailedRunsStrip, RunFailureBanner } from '@/components/dashboard/tabs/runs/FailurePanels';
@@ -83,8 +83,9 @@ describe('event model', () => {
   });
 
   it('states a tool-call count that disagrees with the manifest', () => {
-    const m = buildRunEvents(makeCapsule({}, { tool_call_count: 5 }));
-    expect(m.gaps).toContain('The manifest declares 5 tool calls; tool-calls.jsonl holds 2.');
+    expect(callCountDifferences(makeCapsule({}, { tool_call_count: 5 }))).toEqual([
+      { noun: 'tool call', file: 'tool-calls.jsonl', declared: 5, read: 2, unread: 0 },
+    ]);
   });
 
   it('marks replay records and placeholders; a live placeholder has no outcome', () => {
@@ -189,7 +190,7 @@ describe('EventInspector', () => {
     expect(optionText(selectedOption())).toContain('read_file');
     screen.getByRole('listbox').focus();
     await user.keyboard('j');
-    expect(onSelectKey).toHaveBeenCalledWith('tool:T2');
+    expect(onSelectKey).toHaveBeenCalledWith('tool:T2', 'browse');
   });
 
   it('shows masked values, related calls and transport attempts', async () => {

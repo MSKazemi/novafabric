@@ -26,8 +26,8 @@ newline, what happens depends on the stream's readers:
   ``assets.jsonl``, ``energy-samples.jsonl``, ``a2a-tasks.jsonl``. A newline is
   written first, in the same write as the record, so the interrupted bytes stay
   a line of their own and the new record stays whole. ``nova validate`` then
-  warns about that line (``<stream>: 1 line(s) are not valid JSON (first at
-  line N)``) instead of failing on a partial final record.
+  warns about that line (``<stream>: 1 line(s) are not valid JSON objects
+  (first at line N)``) instead of failing on a partial final record.
 * A **strict** stream (``strict=True``) -- one whose reader rejects a whole
   line that is not JSON (:data:`~novafabric._capsule_incomplete.STRICT_STREAM_FILES`:
   ``scores.jsonl``, ``comments.jsonl``, ``attestations.jsonl`` and the

@@ -75,9 +75,9 @@ def test_the_database_name_still_comes_from_configuration(
 
 
 def test_rows_are_still_mapped() -> None:
-    client = _client([["m1", 3, 120], ["m2", 1, None]])
+    client = _client([["m1", 3, 120, 0], ["m2", 1, None, 1]])
     out = cha.ClickHouseAccumulator(client=client).aggregate_cost_report("2024-01-01")
     assert out == [
-        {"model_id": "m1", "call_count": 3, "tokens": 120},
-        {"model_id": "m2", "call_count": 1, "tokens": 0},
+        {"model_id": "m1", "call_count": 3, "tokens": 120, "calls_without_tokens": 0},
+        {"model_id": "m2", "call_count": 1, "tokens": 0, "calls_without_tokens": 1},
     ]

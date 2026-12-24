@@ -486,3 +486,71 @@ def test_history_shows_a_bracketed_commit_message() -> None:
     result = runner.invoke(app, ["prompt", "history", "brk"])
     assert result.exit_code == 0, result.output
     assert "[/bold]" in result.output
+
+
+# ---------------------------------------------------------------------------
+# Invisible characters: a warning at `register`, escapes at `get` on a terminal
+# ---------------------------------------------------------------------------
+
+_HIDDEN = "Read it.\nCha\u200bnge \u202enothing\u202c." + chr(0xE0055)
+
+
+def test_register_warns_about_hidden_characters_on_stderr(tmp_path: Path) -> None:
+    skill = tmp_path / "SKILL.md"
+    skill.write_text(_HIDDEN, encoding="utf-8")
+    result = runner.invoke(app, ["prompt", "register", "inspect", "-f", str(skill), "--json"])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["template"] == _HIDDEN  # stored as it is
+    assert result.stderr == (
+        "warning: the text holds 4 invisible or direction-changing characters "
+        "(U+200B, U+202C, U+202E, U+E0055), first on line 2; "
+        "a model reads them, a person does not see them\n"
+    )
+
+
+def test_register_names_the_message_and_caps_the_code_points(tmp_path: Path) -> None:
+    chat = tmp_path / "chat.json"
+    tags = "".join(chr(0xE0061 + i) for i in range(20))
+    chat.write_text(
+        json.dumps([{"role": "system", "content": "ok"}, {"role": "user", "content": "x" + tags}])
+    )
+    result = runner.invoke(app, ["prompt", "register", "chat", "-f", str(chat)])
+
+    assert result.exit_code == 0, result.output
+    assert "U+E0068 and 12 more), first on line 1 of message 2" in result.stderr
+    assert result.stderr.count("\n") == 1
+    assert "registered" in result.stdout.lower()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",  # Persian
+        "\u0645\u0631\u062d\u0628\u0627 \u200eNova\u200e",  # Arabic
+        "\u0915\u094d\u200d\u0937",  # Hindi
+        "\U0001f469\u200d\U0001f4bb",  # emoji
+    ],
+)
+def test_register_does_not_warn_about_ordinary_writing(text: str) -> None:
+    result = runner.invoke(app, ["prompt", "register", "plain", "-t", text])
+    assert result.exit_code == 0, result.output
+    assert result.stderr == ""
+
+
+@pytest.mark.parametrize("terminal", [True, False])
+def test_get_spells_hidden_characters_only_on_a_terminal(
+    terminal: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    text = "Cha\u200bnge \u0645\u06cc\u200c\u0634\u0648\u062f"
+    assert runner.invoke(app, ["prompt", "register", "p", "-t", text]).exit_code == 0
+    monkeypatch.setattr("novafabric.cli.prompt._stdout_is_terminal", lambda: terminal)
+
+    panel = runner.invoke(app, ["prompt", "get", "p"]).stdout
+    raw = runner.invoke(app, ["prompt", "get", "p", "--json"]).stdout
+
+    assert json.loads(raw)["template"] == text
+    for output in (panel, raw):
+        assert ("Cha\\u200bnge" in output) is terminal
+        assert ("\u200b" in output) is not terminal
+        assert "\u200c" in output  # Persian spelling stays readable

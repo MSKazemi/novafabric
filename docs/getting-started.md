@@ -168,6 +168,8 @@ You should see:
 ✓ replay: nothing was recorded (0 model, 0 tool), so a strict mocked replay has no recorded call to serve and does not check that the workload made none (see nova replay --dry-run)
 ```
 
+`hello from nova` itself is not shown: capture writes what the command prints to
+`outputs/stdout.txt` and `outputs/stderr.txt` in the capsule instead of your terminal.
 The path is printed in full (your home directory, not `~`). The second line says what a
 strict mocked replay of this capsule would do. This one made no model or tool call, so it says
 nothing was recorded; for a run with recorded calls it reads `would serve every recorded call
@@ -535,7 +537,9 @@ nova lineage import examples/lineage-chain/runs/
 ```
 
 The lineage graph written by capture is **derivable** from the `lineage.jsonl` files.
-The database file also holds the asset registry, which is not: back up `registry.db`. NovaFabric can also
+The database file also holds the asset registry, which is not: back it up with
+`nova backup create`, or [stop the server before you copy the file](ops/backup-restore.md#copy-or-replace-the-registry-file).
+NovaFabric can also
 emit these as OpenLineage 2.0.2 events (START / COMPLETE / FAIL) to Marquez,
 Atlan, or OpenMetadata; see [User guide: lineage](user-guide.md).
 

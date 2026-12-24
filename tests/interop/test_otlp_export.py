@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+import errno
 import json
+import socket
 import threading
 import time
 from collections.abc import Iterator
@@ -20,6 +22,7 @@ from novafabric.interop.otlp_export import (
     build_trace_request,
     export_capsule,
 )
+from novafabric.otel.genai_ingest import ingest_otlp_json, write_ingest_capsule_finalized
 
 PROMPT = "PROMPT-TEXT-MUST-STAY-LOCAL"
 REPLY = "REPLY-TEXT-MUST-STAY-LOCAL"
@@ -195,6 +198,41 @@ def test_no_content_leaves_at_any_capture_level(
         assert text.encode() not in body
 
 
+def test_every_span_of_an_imported_capsule_says_it_was_imported(tmp_path: Path) -> None:
+    native = build_trace_request(_capsule(tmp_path))
+    assert "novafabric.capture_mode" not in json.dumps(native)
+
+    imported, _ = write_ingest_capsule_finalized(ingest_otlp_json(native), tmp_path / "in")
+    spans = _spans(build_trace_request(imported))
+
+    assert len(spans) == 3
+    for span in spans:
+        assert _attributes(span)["novafabric.capture_mode"] == {"stringValue": "otel-import"}
+
+
+def test_the_import_mark_is_known_when_it_comes_back(tmp_path: Path) -> None:
+    first, _ = write_ingest_capsule_finalized(
+        ingest_otlp_json(build_trace_request(_capsule(tmp_path))), tmp_path / "one"
+    )
+
+    result = ingest_otlp_json(build_trace_request(first))
+
+    assert "novafabric.capture_mode" not in json.dumps([result.model_calls, result.tool_calls])
+    assert "novafabric.capture_mode" not in result.dropped_keys
+
+
+@pytest.mark.parametrize("mode", ["manual", "cli-wrapper", "sdk-decorator"])
+def test_only_a_capsule_novafabric_did_not_capture_is_marked(tmp_path: Path, mode: str) -> None:
+    capsule = _capsule(tmp_path)
+    manifest = yaml.safe_load((capsule / "capsule.yaml").read_text())
+    (capsule / "capsule.yaml").write_text(yaml.safe_dump({**manifest, "capture_mode": mode}))
+
+    marks = [_attributes(span).get("novafabric.capture_mode")
+             for span in _spans(build_trace_request(capsule))]
+
+    assert marks == [{"stringValue": "manual"} if mode == "manual" else None] * 3
+
+
 def test_content_in_a_metadata_field_of_the_wrong_type_is_dropped(tmp_path: Path) -> None:
     request = build_trace_request(_capsule(tmp_path, model={"nested": PROMPT}))
 
@@ -355,6 +393,29 @@ def test_an_unreachable_endpoint_is_reported_not_raised(tmp_path: Path) -> None:
     result = export_capsule(_capsule(tmp_path), "http://127.0.0.1:1/v1/traces", timeout_s=2)
 
     assert (result.status, result.http_status) == ("unreachable", None)
+
+
+@pytest.mark.parametrize("missing", ["thread", "handle"])
+def test_without_a_time_limit_nothing_is_sent_and_it_is_reported(
+    tmp_path: Path, receiver: Receiver, monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    """The computer is out of threads, or out of file handles once it has connected."""
+    capsule = _capsule(tmp_path)
+
+    if missing == "thread":
+        def no_thread(self: threading.Thread) -> None:
+            raise RuntimeError("can't start new thread")
+
+        monkeypatch.setattr(threading.Timer, "start", no_thread)
+    else:
+        def no_handle(self: socket.socket) -> socket.socket:
+            raise OSError(errno.EMFILE, "Too many open files")
+
+        monkeypatch.setattr(socket.socket, "dup", no_handle)
+    result = export_capsule(capsule, receiver.url)
+
+    assert (result.status, result.http_status) == ("unreachable", None)
+    assert receiver.requests == []
 
 
 def test_too_many_spans_are_refused_before_sending(

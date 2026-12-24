@@ -6,6 +6,7 @@ import functools
 import inspect
 import json
 import os
+import pickle
 import subprocess
 import sys
 import time
@@ -206,6 +207,43 @@ def test_context_identifiers_are_bounded(bad: str) -> None:
         RayInvocation(logical_id=bad)
     with pytest.raises(ValueError):
         new_invocation(parent_run_id=bad)
+
+
+def _altered(**values: Any) -> RayInvocation:
+    """An invocation as a worker can receive it: unpickling does not run its checks."""
+    context = new_invocation()
+    for name, value in values.items():
+        object.__setattr__(context, name, value)
+    received = pickle.loads(pickle.dumps(context))
+    assert isinstance(received, RayInvocation)
+    assert all(getattr(received, name) == value for name, value in values.items())
+    return received
+
+
+_ALTERED: list[dict[str, Any]] = [
+    {"logical_id": "../../x"},
+    {"logical_id": "A" * 100_000},
+    {"logical_id": {"a": 1}},
+    {"parent_run_id": "../.."},
+    {"parent_run_id": "/"},
+    {"parent_run_id": 7},
+]
+
+
+@pytest.mark.parametrize("values", _ALTERED, ids=lambda v: next(iter(v)))
+def test_an_altered_context_is_ignored_and_the_call_still_runs(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, values: dict[str, Any]
+) -> None:
+    @capture_task("altered", data_dir=tmp_path)
+    def altered() -> int:
+        return 1
+
+    assert altered(nova_context=_altered(**values)) == 1  # type: ignore[call-arg]
+    facet = _capsules(tmp_path)["altered"]["extensions"][EXTENSION_KEY]
+    assert facet["logical_id_source"] == "generated_in_worker"
+    RayInvocation(facet["logical_id"])  # of the right form
+    assert "parent_run_id" not in facet and "parent_resolution" not in facet
+    assert "not a valid RayInvocation" in caplog.text
 
 
 def test_the_signature_ray_checks_accepts_the_context_argument() -> None:
@@ -747,7 +785,9 @@ def test_live_retried_parent_is_one_operation_and_its_lost_attempt_is_named(
     attempts = {o.logical_id: [a.run_id for a in o.attempts] for o in report.operations}
     assert attempts.pop(context.logical_id) == [finished_root]
     assert [len(runs) for runs in attempts.values()] == [1, 1]  # one leaf call per root attempt
-    assert [(r.name, r.reason) for r in report.rejected] == [(lost.name, "incomplete_capture")]
+    assert [(r.name, r.reason, r.logical_id) for r in report.rejected] == [
+        (lost.name, "incomplete_capture", context.logical_id)
+    ]
     assert report.missing_parent_run_ids == [lost.name]
     assert report.completeness == "partial"
     # The first leaf still names the lost attempt when its directory was never collected.
@@ -755,3 +795,53 @@ def test_live_retried_parent_is_one_operation_and_its_lost_attempt_is_named(
     report = aggregate_ray_attempts(collected, expected_logical_ids=[context.logical_id])
     assert (report.rejected, report.completeness) == ([], "partial")
     assert report.missing_parent_run_ids == [lost.name]
+
+
+def test_live_altered_context_is_ignored_in_the_worker(ray_cluster: Any, tmp_path: Path) -> None:
+    ray = ray_cluster
+
+    @ray.remote
+    @capture_task("altered", data_dir=tmp_path)
+    def altered() -> int:
+        return 1
+
+    sent = [new_invocation() for _ in range(2)]
+    object.__setattr__(sent[0], "logical_id", "../../x")
+    object.__setattr__(sent[1], "parent_run_id", "/")
+    for context in sent:
+        assert ray.get(altered.remote(nova_context=context), timeout=60) == 1
+    manifests = [yaml.safe_load(p.read_text()) for p in tmp_path.glob("*/capsule.yaml")]
+    facets = [m["extensions"][EXTENSION_KEY] for m in manifests]
+    assert [f["logical_id_source"] for f in facets] == ["generated_in_worker"] * 2
+    assert not any("parent_run_id" in f for f in facets)
+    # What Ray says about the call does not come from the caller.
+    assert all(f["ray"]["task_id"] and f["ray"]["job_id"] for f in facets)
+
+
+def test_live_store_outage_is_a_named_gap(ray_cluster: Any, tmp_path: Path) -> None:
+    ray = ray_cluster
+    store, away = tmp_path / "store", tmp_path / "away"
+
+    @ray.remote
+    class Worker:
+        @capture_task("work", data_dir=store)
+        def work(self, n: int) -> int:
+            return n
+
+    worker = Worker.remote()  # one process that lives through the outage
+    sent = [new_invocation() for _ in range(3)]
+    assert ray.get(worker.work.remote(0, nova_context=sent[0]), timeout=60) == 0
+    store.rename(away)
+    store.write_text("not a directory")
+    assert ray.get(worker.work.remote(1, nova_context=sent[1]), timeout=60) == 1
+    store.unlink()
+    away.rename(store)
+    assert ray.get(worker.work.remote(2, nova_context=sent[2]), timeout=60) == 2
+
+    capsules = [d for d in store.iterdir() if d.is_dir()]
+    report = aggregate_ray_attempts(
+        capsules, expected_logical_ids=[c.logical_id for c in sent]
+    )
+    assert report.completeness == "partial"
+    assert report.missing_logical_ids == [sent[1].logical_id]
+    assert [len(o.attempts) for o in report.operations] == [1, 1]

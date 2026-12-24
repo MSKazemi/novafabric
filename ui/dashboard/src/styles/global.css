@@ -119,3 +119,19 @@ textarea:focus-visible {
     border-color: var(--color-border);
   }
 }
+
+/* The lineage canvas is dark in both themes, where the light accent is under 3:1, and React
+   Flow's own stylesheet removes the focus outline of nodes and edges. Unlayered, like it. */
+.react-flow .react-flow__node.selectable:focus-visible {
+  outline: 4px solid var(--color-focus-canvas);
+  outline-offset: 4px;
+}
+.react-flow .react-flow__controls-button:focus-visible {
+  outline: 2px solid var(--color-focus-canvas);
+  outline-offset: -2px;
+}
+.react-flow .react-flow__edge:focus-visible .react-flow__edge-path {
+  /* The edge's own colour is an inline style. */
+  stroke: var(--color-focus-canvas) !important;
+  stroke-width: 4 !important;
+}

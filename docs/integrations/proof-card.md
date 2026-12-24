@@ -24,6 +24,9 @@ from mlflow.tracking import MlflowClient
 MlflowClient("http://127.0.0.1:5000").log_text("<mlflow-run-id>", text, "novafabric-proof-card.md")
 ```
 
+MLflow only keeps the text. The command on the card needs your copy of the capsule and no server, so it
+works after the MLflow server is gone, on a machine without the signing key.
+
 ## What the verdict means
 
 | `verdict` | Meaning |

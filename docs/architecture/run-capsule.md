@@ -128,6 +128,11 @@ line, since v0.124.0 (v0.122.0 and earlier pass it).
   beside it (a capsule killed by an older version has none). `nova replay`, `nova diff` and
   `nova serve` do not open a capsule without a manifest. Other tools that read the files
   directly are not stopped.
+- **Which call a killed capture was** (experimental). A framework adapter writes one line into the
+  run's lock file, `.<run_id>.capture.lock`, when it starts: `call framework=ray logical_id=...
+  parent_run_id=...`. Only these three keys are allowed, each in a fixed form without content. The
+  incomplete-capsule message, `nova doctor --recover` and the Ray attempt report read it. It is a
+  claim of the recording process, outside any seal. Without a whole, valid line the call is not known.
 - **A stream append never leaves half a record.** The JSONL streams are appended
   to, not replaced, by more than one process (the capture orchestrator, the workload's
   own hooks, the API and MCP proxies). Each capture writer holds an advisory exclusive
@@ -144,16 +149,20 @@ line, since v0.124.0 (v0.122.0 and earlier pass it).
   partial record ...` (exit 1), `nova replay` and `nova diff` print one `warning:` line
   on stderr, and `nova serve`'s run detail skips the line and lists it under the
   additive `unparsed_lines` field (`{"model-calls.jsonl": 1}`) instead of failing; the
-  forensics timeline lists skipped lines as a gap. A whole line that is not valid JSON
-  (a record glued onto a partial one by a writer that does not take the lock) fails
+  forensics timeline lists skipped lines as a gap. A whole line that is not a JSON object
+  (a record glued onto a partial one by a writer that does not take the lock, or a bare
+  value such as `null`) fails
   `nova validate` (exit 1) in the strict streams `scores.jsonl`, `comments.jsonl`,
   `attestations.jsonl` and `lineage.jsonl` (the score and comment readers, `nova diff` and
   the query indexer refuse a `scores.jsonl` or `comments.jsonl` holding one;
   `attestations.jsonl` holds evidence records only its append path writes), and so does
-  a strict stream that is present but unreadable. A line that is valid JSON but not a
+  a strict stream that is present but unreadable. A JSON object that is not a
   valid record is not caught by this check. In any
   other capsule-root `*.jsonl` stream it is an advisory warning
-  (`<stream>: N line(s) are not valid JSON (first at line M)`, exit 0).
+  (`<stream>: N line(s) are not valid JSON objects (first at line M)`, exit 0) that names the
+  lines and says that the record of the run is not complete. A stream that cannot be read, and
+  `*.jsonl` files past the 64 that are looked at, are warned about too, and no report calls
+  such a run complete.
   The capsule's other append-only streams are appended to the same way, and opened
   without following links: `assets.jsonl` (also written by the registry's
   asset-consumption record), `scores.jsonl`, `comments.jsonl`, `attestations.jsonl`,
@@ -346,6 +355,7 @@ Slurm job.
 | `runner.image.unresolved_reason` | instead of all three above | why no digest was recorded: the image could not be inspected, the pod was not found, or the tag pointed at a different image after the run than before it |
 | `slurm.job_id` | `SLURM_JOB_ID` is set, or `--runner slurm` | the job id |
 | `slurm.array_job_id`, `slurm.array_task_id` | array jobs | `SLURM_ARRAY_JOB_ID`, `SLURM_ARRAY_TASK_ID` |
+| `slurm.restart_count` | Slurm restarted the job, for example with `scontrol requeue` (*since v0.124.0*) | `SLURM_RESTART_COUNT`, a whole number. All attempts of a job share `job_id`; this tells them apart. Slurm sets the variable only after a restart, so **absent means not reported, not 0**: the first attempt has none, and neither has a capsule from an earlier version or from `--runner slurm`, which submits with `--no-requeue`. To have a job requeued, [capture inside your own batch script](../../examples/hpc-slurm-job/README.md#a-requeued-job) |
 | `slurm.partition`, `slurm.cluster` | when Slurm set them | `SLURM_JOB_PARTITION`, `SLURM_CLUSTER_NAME`. For `--runner slurm`: the partition only if you requested one, the cluster only on a multi-cluster site |
 | `slurm.node_count` | when Slurm set it | `SLURM_JOB_NUM_NODES` |
 | `slurm.node_list_hash` | when Slurm set it | `sha256:` + 16 hex of `SLURM_JOB_NODELIST`. Node names are hostnames, so they are hashed like `env.lock:host.hostname`. To check a node list, hash the same string |
@@ -444,21 +454,26 @@ a capsule contains no secret: detection is by pattern, so a secret in a format o
 rule knows passes through unchanged and the proof shows zero findings for it. The known
 limits are listed below.
 
-**Detected** by `gitleaks-core-v0` 0.12.4 (31 rules, `capture/secrets.py:_RULES`):
+**Detected** by `gitleaks-core-v0` 0.13.1 (32 rules, `capture/secrets.py:_RULES`):
 API keys with a known prefix for OpenAI, Anthropic, Hugging Face, Replicate,
 LangFuse, LangSmith, Weaviate, Qdrant and Pinecone (`pckey_`/`pcsk_`); from pack 0.11.0
-Groq (`gsk_`) and Perplexity (`pplx-`) keys with 40 or more letters or digits; Cohere,
+Groq (`gsk_`) and Perplexity (`pplx-`) keys with 40 or more letters or digits; from pack 0.13.0
+Together project and organization keys (`tgp_v1_`, `tgo_v1_`); Cohere, older
 Together and Mistral keys by shape alone (a bare 40-character alphanumeric, 64-hex
 or 32-character alphanumeric token), which is also why those three rules never
 cause a binary file to be dropped; AWS access key IDs (`AKIA`, `ASIA`, `ABIA`, `ACCA`, `A3T…`); an AWS secret access
 key *when its key name is next to it* (`AWS_SECRET_ACCESS_KEY=…`,
 `"SecretAccessKey": "…"`; from pack 0.12.4 (works today) after any mix of whitespace (also
-escaped, as in a JSON line), quotes and `: = , -`, such as `${AWS_SECRET_ACCESS_KEY:-…}` or `aws_secret_access_key,…`); GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`,
+escaped, as in a JSON line), quotes and `: = , -`, such as `${AWS_SECRET_ACCESS_KEY:-…}` or `aws_secret_access_key,…`,
+and from pack 0.12.5 (works today) also `>`, `|`, a backtick and `*`, as in XML
+(`<SecretAccessKey>…`), `=>` and Markdown tables, code spans and bold names; in a binary file
+the name and the value may be on two lines); GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`,
 `github_pat_`); NovaFabric's own API keys and webhook secrets; the password in a
 `scheme://user:password@host` URL (only the password is replaced, and the proof's
 `match_hash` for it is keyed, so it is not a plain SHA-256 of the password), and from pack
 0.12.1 (works today) a PostgreSQL, MySQL or MariaDB URL password that holds an unencoded
-`/`, `?` or `#`; from
+`/`, `?` or `#`, from pack 0.13.1 (works today) one in any URL but an `http(s)`, `ws(s)` or
+`ssh` one (`redis://`, `mongodb://`, `amqp://`, `nats://`, …); from
 pack 0.10.0 a token alone in an `http(s)` URL (`https://<token>@host`: 20 or more letters,
 digits, `_` or `-`, with a letter and a digit, so `git@` and `ssh://` user names stay); from
 pack 0.9.0 the body of a PEM private key (also when each line carries a short prefix: a line
@@ -478,7 +493,7 @@ pack 0.12.3 (works today) more names, such as `passwd`, `password_confirmation`,
 cursor and title sequences next to or inside a token are read through, except in the forms
 listed under "Not detected".
 
-**Not detected** by the default pack (checked against pack 0.12.4):
+**Not detected** by the default pack (checked against pack 0.13.1):
 
 - a bare 40-character AWS secret access key with no key name next to it (one
   made only of letters and digits may still be caught, by accident, by the
@@ -488,8 +503,10 @@ listed under "Not detected".
   only, in CamelCase words, ending in `Error`, `Exception` or `Warning`;
 - a `Bearer` token without a digit, or shorter than 16 characters, with no
   `Authorization` name before it;
-- a PEM private key inside a file that is scanned as binary (binaries are read one
-  printable run at a time, so the key's lines are not seen together);
+- a PEM private key on several lines of a file that is scanned as binary, when it is cut off
+  with fewer than 300 base64 characters left, or has no line of 40. A binary file that holds a
+  whole key is dropped (from pack 0.12.5, works today); one that only names the `BEGIN` and `END`
+  lines, as a crypto library does, is kept;
 - a PEM private key whose lines carry any other prefix, such as a log level, a host or
   process name, a month name, a context line of `grep -C` (`key.pem-3-…`) or a file name
   with spaces;
@@ -499,9 +516,9 @@ listed under "Not detected".
   before it (`user[password]=…`), which reads as an assignment in code;
 - a nested `key` or `code` parameter (`filter[key]=…`), which usually holds a plain name;
 - a URL password that contains an unencoded space, quote `"`, backslash, `<` or `>`, and,
-  outside PostgreSQL, MySQL and MariaDB URLs (so in `redis://`, `mongodb://` and `amqp://`
-  ones too), an unencoded `/`, `?` or `#`;
-- such a database URL password with a `/`, `?` or `#` when it starts like a port (1 to 5
+  in an `http(s)`, `ws(s)` or `ssh` URL (`git+https://` and `git+ssh://` too), an unencoded
+  `/`, `?` or `#`;
+- in any other URL, a password with a `/`, `?` or `#` when it starts like a port (1 to 5
   digits, then `/`, `?`, `#` or `,`), when it holds `?name=` or `://`, or when it holds a
   quote `'` followed by punctuation such as `,`, `.` or `)`; and one that holds `@` before
   its first `/` and a quote, `,`, `;`, `:`, `|` or bracket after it (only the part before
@@ -523,8 +540,8 @@ listed under "Not detected".
   value;
 - an AWS secret access key joined to its key name by hyphens only
   (`aws-secret-access-key-…`), which reads as one identifier;
-- an AWS secret access key with any other character between the name and the value, as in XML
-  (`<SecretAccessKey>…`), a Markdown table or code span, or `=>`;
+- an AWS secret access key with any other character between the name and the value, such as a
+  parenthesis, a word, an XML attribute or `CDATA` marker, or an HTML entity (`&gt;`, `&quot;`);
 - generic high-entropy strings (there is no entropy rule);
 - personal data such as email addresses, names or phone numbers. The opt-in
   `novafabric-email` masker (ADR-0135, experimental) masks email addresses when
@@ -549,6 +566,35 @@ flag (also `--flag=value`, and inside the string of `sh -c`) recorded as
 that would re-run a recorded command holding the marker is refused
 (`error.guard: argv_redacted`). Short flags such as `-p`, and a secret passed as a bare
 positional argument, are not recognised.
+
+An option that names a tokenizer's marker or a count is not a secret, although it ends in `token`:
+`--eos-token`, `--max-token`, `--forced_bos_token`, `--image-start-token`. For that, every word before
+`token` has to be one that model libraries use there, and at least one of them a marker (`bos`, `eos`,
+`pad`, `unk`, `sep`, `cls`, `mask`, `start`, `stop`, `end`) or a count (`max`, `min`, `num`). With any other
+word (`--front-end-token`, `--acme-eos-token`), or no marker at all (`--image-token`), the value is masked.
+
+*Experimental.* An argument that is itself a JSON object or list, or a flag with one as its value
+(`agent '{"password": "x"}'`, `agent --config='{"password": "x"}'`), has the value of every key of such a name masked the same way, at any
+depth: `{"password": "[REDACTED:secret-flag-value]"}`. A list or object under such a key is masked as
+one value; `true`, `false`, `null` and empty values stay. The rest of the argument stays as typed. An
+argument over 1,048,576 characters, nested more than 512 levels deep or with a number too long to read
+is masked whole (after `--config=`, only what follows the `=`). So is one that starts like JSON and
+names such a key but is not valid JSON: a trailing comma, single quotes, `=>` for the colon, two
+documents, text after the end. White space (also a no-break or zero-width space) or a byte order mark
+before the JSON, and a line break inside a string, are allowed. **Not seen as almost JSON,** so kept as
+typed: `{password=x}`, a pair such as `('password', 'x')`, a name in back quotes or triple quotes, a comment
+between the name and the value, and a name with an octal or `\U` escape. **Not read as JSON:** `config={...}` with no dash before the name, JSON inside a JSON string or inside
+an `sh -c` string, and the command's output.
+
+*Experimental.* When a Slurm, PBS, LSF or Kubernetes client refuses a job, its message is recorded
+without the values masked above, also where it shows one alone or shows the JSON with other spacing.
+A value is found as typed, quoted for a shell, in YAML or Python, and as JSON, also inside another JSON
+string and with `&`, `<` and `>` as `\u0026`, `\u003c` and `\u003e`, which is how `kubectl` prints them. It is
+not found percent-encoded, in base64 or broken over two lines.
+A value under 4 characters, or `true`, `false`, `null` or `none`, is masked there only after a secret
+name or, from a JSON argument, as a whole string or number, because replacing it everywhere would make
+the message unreadable. A value of only letters or only digits that is shorter than 8 characters is
+kept inside a longer word or number (`queue` in `queues`, but also `hunter` in `-phunter`). With more than 1,000 such values the whole message is masked.
 
 Inside an `sh -c` string the value is the whole shell word, quoted, escaped and substituted
 parts included (`--password=abc'def'`, `` --password `cmd` ``), and the flag is read without
@@ -583,8 +629,8 @@ the whitespace around it stays, and the redaction proof carries a finding with t
 `scan-limit`. Nothing past a limit is passed on unscanned.
 
 The same holds for an AWS secret access key name followed by more than 4096 characters
-that can only be the gap (whitespace, quotes, `: = , -`, control sequences, which count
-as one each): what follows the name, the gap and the word after it, is replaced by the
+that can only be the gap (whitespace, quotes, `: = , - > | *`, a backtick, control
+sequences, which count as one each): what follows the name, the gap and the word after it, is replaced by the
 same marker, so a long gap does not keep the value in clear. The name may itself be split
 by control sequences. The refused word ends before another key name, so a second name
 and its value are read as usual, and the word that is replaced may be longer than the

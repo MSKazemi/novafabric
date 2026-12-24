@@ -205,8 +205,9 @@ export default function Sidebar({
     >
       {/* Logo + collapse toggle */}
       <div className={clsx(
-        'flex items-center border-b border-[var(--color-border)] h-11 shrink-0 px-2 gap-2',
-        collapsed ? 'justify-center' : 'justify-between',
+        'flex items-center border-b border-[var(--color-border)] shrink-0',
+        // Collapsed, the logo and the toggle do not fit side by side: the logo was cut off.
+        collapsed ? 'flex-col justify-center gap-1 py-1.5' : 'h-11 justify-between gap-2 px-2',
       )}>
         {collapsed ? (
           <svg viewBox="0 0 32 32" width="22" height="22" fill="none" aria-label="NovaFabric" xmlns="http://www.w3.org/2000/svg" className="shrink-0">

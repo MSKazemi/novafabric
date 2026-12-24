@@ -164,6 +164,18 @@ STATUS_MESSAGE_FIELD: Final[str] = "status.message"
 #: ``error.message`` of an error span whose status message was withheld.
 WITHHELD_ERROR_MESSAGE: Final[str] = "span reported STATUS_CODE_ERROR (message withheld)"
 
+#: Langfuse's attributes for the prompt a generation used
+#: (https://langfuse.com/integrations/native/opentelemetry). They repeat what the
+#: sender stated: ingest does not ask Langfuse, and makes no asset record of them.
+SOURCE_PROMPT_KEYS: Final[frozenset[str]] = frozenset(
+    {
+        "langfuse.observation.prompt.name",
+        "langfuse.observation.prompt.version",
+        "langfuse.prompt.name",
+        "langfuse.prompt.version",
+    }
+)
+
 #: ``gen_ai.*``/``novafabric.*`` attributes that describe a call rather than carry
 #: its content. Their values are kept in both modes when they are short.
 STRUCTURAL_KEYS: Final[frozenset[str]] = frozenset(
@@ -381,17 +393,17 @@ def _is_short_structural(value: Any) -> bool:
 
 
 def keeps_value(key: str, value: Any) -> bool:
-    """True when an unknown ``gen_ai.*``/``novafabric.*`` value is kept by default.
+    """True when the value of an attribute with no typed field is kept by default.
 
     Fail closed: a number, a boolean or null is kept; a value under a structural
-    key (:data:`STRUCTURAL_KEYS`, ``gen_ai.usage.*``) is kept when it is a short
-    string or a short list of short strings. Every other string, array or map is
-    withheld, so a content attribute this mapping does not know yet is not stored
-    by default.
+    key (:data:`STRUCTURAL_KEYS`, :data:`SOURCE_PROMPT_KEYS`, ``gen_ai.usage.*``) is
+    kept when it is a short string or a short list of short strings. Every other
+    string, array or map is withheld, so a content attribute this mapping does not
+    know yet is not stored by default.
     """
     if _is_number_or_flag(value):
         return True
-    if key in STRUCTURAL_KEYS or key.startswith(_STRUCTURAL_PREFIXES):
+    if key in STRUCTURAL_KEYS | SOURCE_PROMPT_KEYS or key.startswith(_STRUCTURAL_PREFIXES):
         return _is_short_structural(value)
     return False
 

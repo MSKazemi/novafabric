@@ -36,8 +36,8 @@ export default function CompareVersionsDialog({
   onClose: () => void;
 }) {
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
-      <div className="w-full max-w-lg rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] shadow-xl p-5 space-y-4">
+    <div className="fixed inset-0 z-50 flex overflow-y-auto bg-black/50">
+      <div className="m-auto w-full max-w-lg rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] shadow-xl p-5 space-y-4">
         <div className="flex items-start justify-between">
           <div>
             <h2 className="text-sm font-semibold text-[var(--color-text)]">Compare versions — {assetName}</h2>
@@ -113,7 +113,7 @@ export default function CompareVersionsDialog({
                         <td className="px-3 py-1.5 text-[var(--color-text-muted)]">
                           <span className="text-[var(--color-status-pending)] mr-1">~</span>{r.key}
                         </td>
-                        <td className="px-3 py-1.5 text-[var(--color-status-failure)] line-through opacity-70">{JSON.stringify(r.from)}</td>
+                        <td className="px-3 py-1.5 text-[var(--color-status-failure)] line-through">{JSON.stringify(r.from)}</td>
                         <td className="px-3 py-1.5 text-[var(--color-status-success)]">{JSON.stringify(r.to)}</td>
                       </tr>
                     ))}

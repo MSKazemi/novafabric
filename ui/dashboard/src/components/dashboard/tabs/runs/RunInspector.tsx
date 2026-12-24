@@ -5,7 +5,7 @@
  * waterfall, Thread and Swimlane tabs and the Events view share the selected event (`?event=`, #268 second and third slices). Extracted verbatim from the former RunsTab monolith —
  * behavior frozen.
  */
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
 import type { RunSummary, FullCapsule, RedactionProof, ForensicsTimeline } from '../../../../lib/api';
@@ -24,6 +24,12 @@ import { appliedBoundary } from '../../../replay/boundary';
 import ReplayWorkspace from '../../../replay/ReplayWorkspace';
 import EventInspector from './EventInspector';
 import EvidenceNotice from './EvidenceNotice';
+import UnloadedRecords from './UnloadedRecords';
+import { RUN_DETAIL_ID } from './useRunFocus';
+import { traceTotals, unloadedLists } from './runPages';
+import type { RunRest } from './useRunDetail';
+import { runEventsFor } from './eventModel';
+import Button from '../../../ui/primitives/Button';
 import { RunFailureBanner } from './FailurePanels';
 import { CaptureIncompleteBadge, CaptureIncompleteNotice, isCaptureIncomplete } from './CaptureIncomplete';
 import { callViewsNotDrawn, firstFailureTarget, traceSelection } from './traceSync';
@@ -31,9 +37,11 @@ import type { DetailView, ReplayResult, RunAction } from './types';
 import InvestigationLinks from '../../InvestigationLinks';
 import type { InvestigationLinkContext, InvestigationTarget } from '../../../../lib/investigationContext';
 import type { DiffPair } from '../../../../lib/diffUrlState';
+import { useBeforeHistoryMove } from '../../../../lib/useUrlState';
 import SkippedLineageNote from './SkippedLineageNote';
 import SealInvalidBadge from './SealInvalidBadge';
 import SealStatusNotice from '../../../ui/SealStatusNotice';
+import { shortId } from '../../../../lib/shortId';
 
 export interface SecretsState {
   runId: string;
@@ -77,7 +85,12 @@ export interface RunInspectorProps {
   onCompareReplay?: (pair: DiffPair) => void;
   /** The Events view's selected event (`?event=`); '' = the first observed failure. */
   selectedEventKey?: string;
-  onSelectEvent?: (key: string) => void;
+  /** `browse`: one step of moving through the event list with the keys. */
+  onSelectEvent?: (key: string, how?: 'browse') => void;
+  /** The part of a long run that is not read yet; without it the run is taken as whole. */
+  rest?: RunRest;
+  /** Closes the run: the way back to the list on a narrow screen, which shows one of the two. */
+  onClose?: () => void;
   /** #255 — open another tab (Lineage) on this run and event; without it the link is a page load. */
   onInvestigate?: (target: InvestigationTarget, ctx: InvestigationLinkContext) => void;
 }
@@ -101,14 +114,50 @@ export default function RunInspector({
   onCompareReplay,
   selectedEventKey,
   onSelectEvent,
+  rest: runRest,
+  onClose,
   onInvestigate,
 }: RunInspectorProps) {
+  // The last part takes the button that asked for it away: keep the focus in the run.
+  const askedMore = useRef(false);
+  const rest = runRest && { ...runRest, onLoad: () => { askedMore.current = true; runRest.onLoad(); } };
+  const whole = capsule !== null && unloadedLists(capsule).length === 0;
+  useEffect(() => {
+    if (!whole || !askedMore.current) return;
+    askedMore.current = false;
+    if (document.activeElement === document.body) document.getElementById(RUN_DETAIL_ID)?.focus({ preventScroll: true });
+  }, [whole]);
   // #268 — set by "Open in Events" / "Show in trace": the view they open takes
   // focus once (its selected row), so focus does not fall to <body> when the
   // clicked button unmounts. A plain URL load or view switch leaves it null.
   const [arrival, setArrival] = useState<'events' | 'trace' | null>(null);
+  // A linked event may be in the part still being read: the trace is not told of it
+  // until then, or it would say once and for all that the event is not there.
+  const traceKey = capsule && rest?.loading && selectedEventKey
+    && !runEventsFor(capsule).events.some(ev => ev.key === selectedEventKey) ? '' : (selectedEventKey ?? '');
+  // Back and Forward between events of the trace: focus on a call follows the selection.
+  const traceRef = useRef<HTMLDivElement>(null);
+  const runId = capsule?.run_id;
+  useEffect(() => { askedMore.current = false; }, [selected?.run_id]);
+  useBeforeHistoryMove(() => {
+    const q = new URLSearchParams(window.location.search);
+    const key = q.get('event') ?? '';
+    if (!capsule || q.get('run') !== runId || key === '' || key === selectedEventKey) return;
+    if (!traceRef.current?.contains(document.activeElement)) return;
+    if (traceSelection(capsule, key).notDrawn === null) setArrival('trace');
+  });
   return (
-    <section className="min-h-[400px] overflow-y-auto">
+    <section
+      id={RUN_DETAIL_ID}
+      tabIndex={-1}
+      aria-label="Run detail"
+      className={clsx('min-w-0 min-h-[400px] overflow-y-auto focus:outline-none', !selected && 'max-lg:hidden')}
+    >
+      {selected && onClose && (
+        <Button size="sm" variant="secondary" className="lg:hidden mb-3" onClick={onClose}>
+          <span aria-hidden="true">← </span>Back to runs
+        </Button>
+      )}
       {!selected && (
         <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-12 text-center h-full flex items-center justify-center">
           <p className="text-sm text-[var(--color-text-muted)]">
@@ -160,7 +209,7 @@ export default function RunInspector({
                         : 'border-[var(--color-border)] text-[var(--color-text-faint)] cursor-default opacity-60',
                     )}
                   >
-                    {parentRunId.slice(0, 16)}… ↑
+                    {shortId(parentRunId, 16)} ↑
                   </button>
                   <span className="text-2xs font-mono uppercase text-[var(--color-text-faint)] px-1.5 py-px rounded bg-[var(--color-bg-sunken)] border border-[var(--color-border)]">
                     worker
@@ -181,7 +230,7 @@ export default function RunInspector({
           <header className="mb-3 flex items-center justify-between flex-wrap gap-3">
             <div>
               <div className="flex items-center gap-2 flex-wrap">
-                <code className="font-mono text-sm text-[var(--color-text)] break-all">{capsule.run_id}</code>
+                <h2 className="font-mono text-sm text-[var(--color-text)] break-all">{capsule.run_id}</h2>
                 {incomplete && <CaptureIncompleteBadge recordedStatus={recordedStatus} />}
               </div>
               <p className="text-[10px] text-[var(--color-text-faint)] mt-0.5 font-mono break-all">{capsule.capsule_path}</p>
@@ -214,6 +263,13 @@ export default function RunInspector({
             onOpen={onInvestigate}
           />
           {incomplete && <CaptureIncompleteNotice capsulePath={capsule.capsule_path} recordedStatus={recordedStatus} />}
+          {/* In the Trace view a failed part is said at the end of the trace, once. */}
+          {rest && (
+            <UnloadedRecords
+              capsule={capsule}
+              rest={detailView === 'trace' && traceTotals(capsule) ? { ...rest, error: null } : rest}
+            />
+          )}
           <EvidenceNotice capsule={capsule} onOpenIntegrity={() => setDetailView('integrity')} />
           <RunFailureBanner
             run={selected}
@@ -247,15 +303,22 @@ export default function RunInspector({
           )}
           {detailView === 'trace' && (() => {
             // #268 — every trace tab and the Events view share the `?event=` selection.
-            const sel = traceSelection(capsule, selectedEventKey ?? '');
+            const sel = traceSelection(capsule, traceKey);
+            const totals = traceTotals(capsule);
             return (
+              <div ref={traceRef}>
               <TraceView
                 trace={capsule.trace}
                 modelCalls={capsule.model_calls}
                 toolCalls={capsule.tool_calls}
+                part={totals ? {
+                  totals,
+                  // After a change the notice above asks to read the run again.
+                  more: rest && !rest.changed ? { load: rest.onLoad, loading: rest.loading, error: rest.error } : undefined,
+                } : undefined}
                 sync={onSelectEvent ? {
                   rows: sel.rows,
-                  selectedKey: selectedEventKey ?? '',
+                  selectedKey: traceKey,
                   selectedParentSpanId: sel.selectedParentSpanId,
                   notDrawn: sel.notDrawn,
                   onSelect: onSelectEvent,
@@ -266,6 +329,7 @@ export default function RunInspector({
                   firstFailure: firstFailureTarget(capsule),
                 } : undefined}
               />
+              </div>
             );
           })()}
           {detailView === 'events' && (
@@ -461,7 +525,7 @@ function ValidateDistributedBlock({
                   : 'border-[var(--color-border)] text-[var(--color-text-faint)] cursor-default opacity-50',
               )}
             >
-              {wid.slice(0, 12)}… ↓
+              {shortId(wid, 12)} ↓
             </button>
           );
         })}
@@ -479,13 +543,13 @@ function ValidateDistributedBlock({
           <span className="mr-2">{result.ok ? '✓' : '✗'}</span>
           {result.message}
           {result.status && result.status !== 'unknown' && (
-            <span className="ml-2 text-2xs opacity-70">[{result.status}]</span>
+            <span className="ml-2 text-2xs">[{result.status}]</span>
           )}
         </div>
       )}
 
       <p className="text-2xs font-mono text-[var(--color-text-faint)]">
-        CLI: <code>nova validate-distributed {runId}</code>
+        CLI: <code>nova run validate-distributed {'<capsule-dir>'}</code>
       </p>
     </div>
   );

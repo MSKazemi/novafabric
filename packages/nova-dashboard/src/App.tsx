@@ -321,23 +321,27 @@ export default function App(): React.ReactElement {
 
   if (notEnabled) {
     return (
-      <div role="note" style={{ padding: 24, fontFamily: "monospace", color: "#374151", lineHeight: 1.6 }}>
+      <main style={{ padding: 24, fontFamily: "monospace", color: "#374151", lineHeight: 1.6 }}>
+        <PageHeading />
+        <div role="note">
         <strong>{TOPOLOGY_NOT_ENABLED}</strong>
         <p style={{ margin: "12px 0 4px" }}>To enable it, restart the server on its host with:</p>
         <code>{TOPOLOGY_ENABLE_COMMAND}</code>
         <p style={{ margin: "12px 0 0" }}>
           Then reopen this view from the dashboard&apos;s Topology button.
         </p>
-      </div>
+        </div>
+      </main>
     );
   }
 
   if (error) {
     return (
-      <div style={{ padding: 24, fontFamily: "monospace", color: "#e55" }}>
+      <main style={{ padding: 24, fontFamily: "monospace", color: "#b91c1c" }}>
+        <PageHeading />
         <strong>Nova Dashboard error:</strong> {error}
         {mismatch && <p role="alert">{mismatch}</p>}
-      </div>
+      </main>
     );
   }
 
@@ -345,10 +349,10 @@ export default function App(): React.ReactElement {
     padding: "4px 14px",
     fontSize: 12,
     fontFamily: "monospace",
-    background: mode === id ? "#3b82f6" : "transparent",
+    background: mode === id ? "#2563eb" : "transparent",
     color: mode === id ? "#fff" : "#6b7280",
     border: "1px solid",
-    borderColor: mode === id ? "#3b82f6" : "#e5e7eb",
+    borderColor: mode === id ? "#2563eb" : "#e5e7eb",
     cursor: "pointer",
     borderRadius: 4,
   });
@@ -356,7 +360,8 @@ export default function App(): React.ReactElement {
   const isGraph = GRAPH_MODES.includes(mode) && !graphOff;
 
   return (
-    <div style={{ width: "100vw", height: "100vh", display: "flex", flexDirection: "column" }}>
+    // The whole page is one landmark: outside it a screen reader cannot jump to the counts or the views.
+    <main style={{ width: "100%", height: "100vh", display: "flex", flexDirection: "column" }}>
       {/* Top bar: metrics + view-mode switcher */}
       <div style={{
         padding: "4px 12px",
@@ -366,9 +371,12 @@ export default function App(): React.ReactElement {
         fontSize: 12,
         fontFamily: "monospace",
         display: "flex",
-        gap: 24,
+        // The body hides what does not fit, so on a phone the last views could not be reached.
+        flexWrap: "wrap",
+        gap: "4px 24px",
         alignItems: "center",
       }}>
+        <PageHeading />
         {metrics && (
           <>
             <span>nodes: {metrics.node_count}</span>
@@ -376,7 +384,7 @@ export default function App(): React.ReactElement {
             <span>clusters: {metrics.cluster_count}</span>
           </>
         )}
-        <div style={{ marginLeft: "auto", display: "flex", gap: 4 }}>
+        <div style={{ marginLeft: "auto", display: "flex", flexWrap: "wrap", gap: 4 }}>
           {VIEW_MODES.map((m) => {
             const off = graphOff && WEBGL_MODES.includes(m.id);
             return (
@@ -477,6 +485,7 @@ export default function App(): React.ReactElement {
             background: "#f8fafc",
             display: isGraph ? "block" : "none",
           }}
+          role="img"
           aria-label="Agent topology graph"
         />
 
@@ -509,14 +518,20 @@ export default function App(): React.ReactElement {
           </div>
         )}
       </div>
-    </div>
+    </main>
   );
+}
+
+/** The page's one h1: a screen reader's heading list names the page whatever the view. */
+function PageHeading(): React.ReactElement {
+  return <h1 style={{ margin: 0, fontSize: 12, fontWeight: 700, lineHeight: "inherit" }}>Live topology</h1>;
 }
 
 function ZoomButton(props: { label: string; title: string; onClick: () => void }): React.ReactElement {
   return (
     <button
       title={props.title}
+      aria-label={props.title}
       onClick={props.onClick}
       style={{
         width: 32,

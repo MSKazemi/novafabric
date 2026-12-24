@@ -687,7 +687,7 @@ const CURATED_COMMANDS: readonly CommandDef[] = [
     id: 'nova-export-annex-iv',
     name: 'nova export-annex-iv',
     journey: 'audit',
-    description: 'Generate EU AI Act Annex IV technical documentation — produces all 15 mandatory elements as JSON-LD.',
+    description: 'Generate EU AI Act Annex IV technical documentation as JSON-LD: NovaFabric\'s own checklist of 15 elements for the 9 points of Annex IV.',
     fields: [
       { key: 'capsule-path', label: 'capsule-path', type: 'text', required: true, positional: true, hint: 'Path to the capsule directory.' },
       { key: 'output-dir', label: '--output-dir', type: 'text', required: true, hint: 'Output directory for Annex IV documentation.' },

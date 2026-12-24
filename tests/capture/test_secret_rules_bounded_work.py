@@ -10,6 +10,7 @@ real limits are tested by size, on texts that are cheap to refuse.
 
 from __future__ import annotations
 
+import contextlib
 import itertools
 import json
 import os
@@ -193,7 +194,7 @@ def test_pieces_tile_a_text_with_refused_gaps(small_limits: None, seed: int) -> 
     for start, end, over in secrets._pieces(text):
         assert start == covered and end > start
         covered = end
-        if over and secrets._AWS_LONG_GAP.search(text, max(0, start - 21), end):
+        if over and secrets._aws_long_gap().search(text, max(0, start - 21), end):
             refused += 1
     assert covered == len(text) and refused >= 2
     assert AWS_VALUE not in redact_secrets_in_text(text)
@@ -399,21 +400,23 @@ def test_a_refused_word_stops_before_the_next_key_name() -> None:
 
 
 def test_the_pattern_itself_does_not_reach_over_the_bound() -> None:
-    """A match is at most about two bounds long, so the overlap of a cut always holds it."""
+    """A match is at most about six bounds long, so the overlap of a cut always holds it."""
     pattern = re.compile(secrets._AWS_SECRET)
     for filler in (" ", "\n"):
         assert pattern.search(NAME + filler * BOUND + AWS_VALUE) is not None
         assert pattern.search(NAME + filler * (BOUND + 1) + AWS_VALUE) is None
     assert pattern.search(NAME + "=" * (BOUND + 1) + AWS_VALUE) is None
-    # The bound is on the whole gap: this one is the refusal's (_AWS_LONG_GAP).
+    # The bound is on the whole gap: this one is the refusal's (_aws_long_gap).
     assert pattern.search(NAME + " " * BOUND + "=" + AWS_VALUE) is None
     assert pattern.search(NAME + "\\n" * BOUND + AWS_VALUE) is not None  # two characters each
     assert pattern.search(NAME + "\\n" * (BOUND + 1) + AWS_VALUE) is None
-    assert 2 * BOUND + 100 < secrets._SCAN_OVERLAP_CHARS
+    assert pattern.search(NAME + "\\u003e" * BOUND + AWS_VALUE) is not None  # six each
+    assert pattern.search(NAME + "\\u003e" * (BOUND + 1) + AWS_VALUE) is None
+    assert 6 * BOUND + 100 < secrets._SCAN_OVERLAP_CHARS
 
 
-@pytest.mark.parametrize("escape", ["\\n", "\\r\\n", "\\t", "\\\\n", "\\n  "])
-def test_an_escaped_line_break_or_tab_is_part_of_the_gap(escape: str) -> None:
+@pytest.mark.parametrize("escape", ["\\n", "\\r\\n", "\\t", "\\\\n", "\\n  ", "\\u003e", "\\\\u003D "])
+def test_an_escaped_gap_character_is_part_of_the_gap(escape: str) -> None:
     for repeat in (1, 3, LONG):
         for sign in ("", "=", ":"):
             text = f"{NAME}{sign}{escape * repeat}{AWS_VALUE} tail"
@@ -431,7 +434,7 @@ def test_a_value_after_a_backslash_may_start_with_the_letter_of_an_escape() -> N
 
 def test_no_mix_of_gap_characters_keeps_the_value() -> None:
     """Every gap of up to three of them, and longer ones drawn at random around the bound."""
-    chars = " \t\n\r\\\"':=,-"
+    chars = " \t\n\r\\\"'`:=,-|>*"
     gaps = ["".join(g) for n in (1, 2, 3) for g in itertools.product(chars, repeat=n)]
     rng = random.Random(12)
     for size in (10, 100, BOUND - 1, BOUND, BOUND + 1, BOUND + 50):
@@ -556,6 +559,9 @@ _AWS_FAMILIES = {
     "hyphens and a word": lambda n: NAME + "-" * n + "x",
     "mixed": lambda n: NAME + "=, -:" * (n // 5),
     "escapes": lambda n: NAME + "\\n" * (n // 2),
+    "unicode escapes": lambda n: NAME + "\\u003e" * (n // 6),
+    "markup": lambda n: NAME + "|>*`" * (n // 4),
+    "tags": lambda n: "<SecretAccessKey></SecretAccessKey>" * (n // 35),
     "escapes and words": lambda n: (NAME + "\\n" * 100 + "w" * 39 + " ") * (n // 261),
     "names and hyphens": lambda n: (NAME + "-" * 200) * (n // 221),
     "many names": lambda n: (NAME + " ") * (n // 22),
@@ -592,6 +598,8 @@ _TRIGGER_FAMILIES = {
     "continuations": lambda n: NAME + "\\\n" * (n // 2) + "x",
     "backslashes": lambda n: NAME + "\\" * n + "x",
     "escapes": lambda n: NAME + "\\n" * (n // 2) + "x",
+    "unicode escapes": lambda n: NAME + "\\u003e" * (n // 6) + "x",
+    "markup": lambda n: NAME + "|>*`" * (n // 4) + "x",
     "names": lambda n: NAME * (n // len(NAME)),
     "names and gaps": lambda n: (NAME + " " * 4100 + "w ") * (n // 4130),
     "names and sequences": lambda n: ("\x1b[0m" + NAME) * (n // 26),
@@ -602,7 +610,7 @@ _TRIGGER_FAMILIES = {
 @pytest.mark.parametrize("family", sorted(_TRIGGER_FAMILIES))
 def test_the_refusal_trigger_is_linear(family: str) -> None:
     """A name followed by sequences once took time quadratic in the bound; so would two runs in a row."""
-    search = secrets._AWS_LONG_GAP.finditer
+    search = secrets._aws_long_gap().finditer
     times = {
         n: min(_cpu(lambda t: list(search(t)), _TRIGGER_FAMILIES[family](n)) for _ in range(2))
         for n in (20_000, 160_000)
@@ -692,3 +700,45 @@ def test_a_dense_text_cut_into_pieces_keeps_what_it_holds_to_a_piece() -> None:
     assert int(peak_mb) <= 18, done.stdout
     assert left == "False" and marker == "False"  # nothing refused, the secret masked
     assert ids.strip() == "['github-token']"
+
+
+@pytest.mark.parametrize("name", [NAME, "AWS-Secret-Key", "se\x1b[0mcret_access_key", "secret\\u001b[1m_access_key"])
+@pytest.mark.parametrize("gap", [" ", "\\", "\x1b[0m", "\\\n"])
+@pytest.mark.parametrize("count", [0, BOUND, BOUND + 1])
+def test_a_skipped_search_for_long_gaps_would_have_found_none(name: str, gap: str, count: int) -> None:
+    for text in (f"{name}{gap * count}{AWS_VALUE}", f"{'x ' * 3000}{name}{gap * count}{AWS_VALUE}"):
+        found = [m.span() for m in secrets._long_gaps(text)]
+        assert found == [m.span() for m in secrets._aws_long_gap().finditer(text)]
+        assert bool(found) == (count > BOUND)
+
+
+def test_the_long_gap_pattern_is_not_compiled_for_a_text_that_cannot_match() -> None:
+    """Compiling it took 0.1 s and more in every process that imports the scanner."""
+    code = (
+        "from novafabric.capture import secrets\n"
+        "secrets.redact_secrets_in_text('plain text ' * 5000)\n"
+        "assert secrets._aws_long_gap.cache_info().currsize == 0\n"
+        "secrets.redact_secrets_in_text('aws_secret_access_key' + ' ' * 5000 + 'x')\n"
+        "assert secrets._aws_long_gap.cache_info().currsize == 1\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_a_text_met_too_deep_in_the_stack_is_refused_whole() -> None:
+    """With no room left to compile the long-gap pattern nothing passes unsearched."""
+    text = "AWS_SECRET_ACCESS_KEY" + "=" * 5000 + "A" * 40
+    pieces: list[tuple[int, int, bool]] = []
+
+    def descend() -> None:
+        secrets._aws_long_gap.cache_clear()
+        try:
+            descend()
+        finally:
+            if not pieces:
+                with contextlib.suppress(RecursionError):
+                    pieces.extend(secrets._pieces(text))
+
+    with pytest.raises(RecursionError):
+        descend()
+    assert pieces == [(0, len(text), True)]
+    assert [m.span() for m in secrets._long_gaps(text)] == [(0, len(text))]

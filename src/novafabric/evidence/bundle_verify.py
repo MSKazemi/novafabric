@@ -68,7 +68,9 @@ from novafabric._capsule_incomplete import (
     incomplete_capsule_message,
     manifest_bytes_mark_incomplete,
 )
+from novafabric._decode_error import without_document
 from novafabric.evidence.bundle import (
+    CURATION_FILENAME,
     MEMBERS_CERTIFICATE,
     MEMBERS_ENVELOPE,
     MEMBERS_SIGNATURE,
@@ -85,6 +87,13 @@ from novafabric.evidence.bundle import (
 )
 from novafabric.evidence.intoto import dsse_verify
 from novafabric.evidence.merkle import roots_over_streams
+from novafabric.evidence.selection import (
+    CURATED_NOTE,
+    SELECTION_FILENAME,
+    BundleSelection,
+    SelectionError,
+    parse_selection,
+)
 from novafabric.evidence.signing import verify_with_pem
 from novafabric.evidence.zip_layout import layout_problems
 
@@ -923,6 +932,13 @@ class BundleVerification:
     container_problems: list[str] = field(default_factory=list)
     #: Capsule copies of a capture that stopped part way (``metadata.capture_incomplete``).
     incomplete_captures: list[str] = field(default_factory=list)
+    #: The signed ``selection.json``: which listed runs the bundle holds and leaves out.
+    #: ``None`` when there is none, or when it was not covered or not consistent (a
+    #: member problem). Read it with :attr:`ok`, like every other field.
+    selection: BundleSelection | None = None
+    #: One line saying the bundle is a selection, or ``None`` when it does not say so.
+    #: ``None`` does not mean the bundle holds every run.
+    scope_note: str | None = None
 
     @property
     def digests_ok(self) -> bool:
@@ -1058,6 +1074,37 @@ def _members_check(
             "(manifest_core_sha256)"
         )
     return problems, not problems, []
+
+
+def _selection_check(
+    names: set[str],
+    read: Callable[[str], bytes],
+    size: Callable[[str], int],
+    signed_run_ids: Sequence[str],
+    *,
+    members_signed: bool,
+) -> tuple[BundleSelection | None, list[str]]:
+    """``(declaration, problems)`` for ``selection.json``; ``(None, [])`` without one.
+
+    Only the members statement covers the file, so without a verified one it could be
+    anybody's text, and is not read.
+    """
+    if SELECTION_FILENAME not in names:
+        return None, []
+    if not members_signed:
+        return None, [f"{SELECTION_FILENAME} is not covered by a verified signature"]
+    if size(SELECTION_FILENAME) > MAX_DOCUMENT_BYTES:
+        return None, [f"{SELECTION_FILENAME} is larger than {MAX_DOCUMENT_BYTES} bytes"]
+    try:
+        data = read(SELECTION_FILENAME)
+        check_json_size(data)
+        selection = parse_selection(data)
+    except SelectionError as exc:
+        return None, [str(exc)]
+    except ValueError as exc:
+        return None, [f"{SELECTION_FILENAME}: {exc}"]
+    problems = selection.problems(signed_run_ids)
+    return (None if problems else selection), problems
 
 
 def _incomplete_captures(
@@ -1324,7 +1371,9 @@ def read_bundle_manifest(zf: zipfile.ZipFile) -> dict[str, Any]:
     try:
         manifest = json.loads(raw)
     except ValueError as exc:
-        raise BundleArchiveError(f"manifest.json is not valid JSON: {exc}") from exc
+        raise BundleArchiveError(
+            f"manifest.json is not valid JSON: {exc}"
+        ) from without_document(exc)
     except RecursionError as exc:
         raise BundleArchiveError(too_deep) from exc
     if _nested_deeper_than(manifest, MAX_MANIFEST_DEPTH):
@@ -1371,6 +1420,8 @@ def verify_bundle_archive(
             declared member sizes) or *max_members*, or ``manifest.json`` exceeds
             :data:`MAX_MANIFEST_BYTES`.
     """
+    # Read once: a generator that yields no key is true, and would count as a trust list.
+    trusted_public_pems = tuple(trusted_public_pems)
     check_declared_size(zf, max_uncompressed_bytes, max_members)
     manifest = read_bundle_manifest(zf)  # first: it refuses offsets nothing may seek to
     container_problems = layout_problems(zf)
@@ -1425,6 +1476,16 @@ def verify_bundle_archive(
     member_problems = member_problems + carried_claim_problems(
         signatures.carried, names=names, digest_of=digest_of
     )
+    selection, selection_problems = _selection_check(
+        names,
+        read,
+        lambda name: zf.getinfo(name).file_size,
+        signatures.signed_run_ids,
+        members_signed=members_signed,
+    )
+    scope_note = selection.note() if selection is not None else None
+    if scope_note is None and members_signed and CURATION_FILENAME in names:
+        scope_note = CURATED_NOTE
     return BundleVerification(
         manifest=manifest,
         artifact_count=len(raw_artifacts),
@@ -1436,8 +1497,10 @@ def verify_bundle_archive(
         anchored=bool(trusted_public_pems),
         has_timestamp_token=has_token,
         duplicate_members=_duplicates(listed),
-        member_problems=member_problems,
+        member_problems=member_problems + selection_problems,
         members_signed=members_signed,
+        selection=selection,
+        scope_note=scope_note,
         unsigned_members=unsigned_members,
         container_problems=container_problems,
         incomplete_captures=incomplete,

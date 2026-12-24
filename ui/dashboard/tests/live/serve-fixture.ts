@@ -41,6 +41,11 @@ export interface LiveServer {
   home: string;
   /** The environment the server and the seeding CLI calls run with (temp paths only). */
   env: NodeJS.ProcessEnv;
+  /** End the server process and keep its home, port and token: an outage. */
+  halt: () => Promise<void>;
+  /** Start it again after `halt()`, at the same address. Fails when the port was taken meanwhile. */
+  resume: () => Promise<void>;
+  /** End the server for good and remove its home. */
   stop: () => Promise<void>;
 }
 
@@ -281,7 +286,7 @@ export async function startServer(capsules = 2, opts: StartOptions = {}): Promis
     mkdirSync(dirname(opts.logFile), { recursive: true });
     writeFileSync(opts.logFile, redactServeLog(Buffer.concat(chunks).toString('utf8'), tok));
   };
-  const stop = async () => {
+  const halt = async () => {
     if (child && child.exitCode === null) {
       child.kill('SIGTERM');
       await new Promise<void>((done) => {
@@ -296,6 +301,11 @@ export async function startServer(capsules = 2, opts: StartOptions = {}): Promis
       });
     }
     reapGroup(child?.pid);
+    // A pid the system may give to another process: never signalled twice.
+    child = null;
+  };
+  const stop = async () => {
+    await halt();
     writeLog();
     rmSync(home, { recursive: true, force: true });
   };
@@ -341,20 +351,29 @@ export async function startServer(capsules = 2, opts: StartOptions = {}): Promis
     }
     const port = await freePort(opts.port);
     const serveArgs = ['serve', '--experimental', '--no-browser', ...(opts.serveArgs ?? [])];
-    child = spawn(
-      py,
-      ['-m', 'novafabric.cli.main', ...serveArgs, '--port', String(port)],
-      // Wide COLUMNS: the startup panel then prints each URL on one line, so the
-      // token in it is one string the redaction can find.
-      // Its own process group, so `stop()` can also end what it leaves running.
-      { env: { ...env, COLUMNS: '240' }, stdio: ['ignore', 'pipe', 'pipe'], detached: true },
-    );
-    child.stdout?.on('data', keep);
-    child.stderr?.on('data', keep);
     const base = `http://127.0.0.1:${port}`;
-    await waitHealthy(base, child, 120_000);
+    const launch = async () => {
+      const started = spawn(
+        py,
+        ['-m', 'novafabric.cli.main', ...serveArgs, '--port', String(port)],
+        // Wide COLUMNS: the startup panel then prints each URL on one line, so the
+        // token in it is one string the redaction can find.
+        // Its own process group, so `halt()` can also end what it leaves running.
+        { env: { ...env, COLUMNS: '240' }, stdio: ['ignore', 'pipe', 'pipe'], detached: true },
+      );
+      child = started;
+      started.stdout?.on('data', keep);
+      started.stderr?.on('data', keep);
+      await waitHealthy(base, started, 120_000);
+    };
+    const resume = async () => {
+      if (child) throw new Error('resume() without halt(): the server is still running');
+      await freePort(port);
+      await launch();
+    };
+    await launch();
     token = readFileSync(join(home, '.serve-token'), 'utf8').trim();
-    return { base, token, home, env, stop };
+    return { base, token, home, env, halt, resume, stop };
   } catch (e) {
     await stop();
     throw e;

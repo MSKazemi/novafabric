@@ -1,0 +1,75 @@
+# The failure cases: a deleted worker pod, a read-only and a full capsule store.
+# Status: experimental. Run by scripts/kuberay_rayjob_smoke.sh after rayjob.yaml, which it
+# equals except for its name, its entrypoint and the two extra stores (a test compares them).
+apiVersion: ray.io/v1
+kind: RayJob
+metadata:
+  name: nova-faults
+  namespace: nova-rayjob
+spec:
+  entrypoint: python /home/ray/nova-rayjob/faults.py
+  # The operator submits over HTTP: no extra submitter pod to run and to secure.
+  submissionMode: HTTPMode
+  backoffLimit: 0
+  activeDeadlineSeconds: 900
+  # The Ray cluster is deleted after the job. The capsules are on the volume by then.
+  shutdownAfterJobFinishes: true
+  ttlSecondsAfterFinished: 30
+  rayClusterSpec:
+    rayVersion: "2.61.0"
+    headGroupSpec:
+      rayStartParams:
+        num-cpus: "0"  # no task runs on the head: every capsule is written by a worker pod
+      template:
+        spec: &pod
+          serviceAccountName: rayjob-workload
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 100
+            fsGroup: 100
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: ray
+              image: novafabric-rayjob:local
+              imagePullPolicy: Never  # loaded with `kind load`; never pulled by mistake
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: [ALL]
+              env:
+                - name: RAY_USAGE_STATS_ENABLED  # Ray sends usage statistics by default
+                  value: "0"
+                - name: NOVAFABRIC_HOME
+                  value: /tmp/novafabric
+              resources:
+                requests: {cpu: 500m, memory: 2Gi}
+                limits: {cpu: "2", memory: 3Gi}
+              volumeMounts:
+                - name: capsules
+                  mountPath: /capsules
+                - name: capsules  # the same volume, as a store that refuses every write
+                  mountPath: /capsules-ro
+                  readOnly: true
+                - name: small
+                  mountPath: /small
+          volumes:
+            - name: capsules
+              persistentVolumeClaim:
+                claimName: capsules
+            - name: small  # a store that is soon full; the size is a limit of the mount
+              emptyDir:
+                medium: Memory
+                sizeLimit: 4Mi
+    workerGroupSpecs:
+      - groupName: workers
+        replicas: 2
+        minReplicas: 2
+        maxReplicas: 2
+        rayStartParams:
+          num-cpus: "2"
+        template:
+          spec: *pod

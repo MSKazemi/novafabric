@@ -39,6 +39,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal
 
+from novafabric._decode_error import without_document
+
 if TYPE_CHECKING:
     from novafabric.replay._contract import NestedCoverage
 
@@ -191,12 +193,9 @@ def _tool_names(records: Sequence[Mapping[str, Any]]) -> list[str]:
 
 
 def _version() -> str:
-    try:
-        from importlib.metadata import version
+    from novafabric import __version__
 
-        return version("novafabric")
-    except Exception:  # noqa: BLE001 -- a version label never fails the summary
-        return "unknown"
+    return __version__
 
 
 # ── the parts ────────────────────────────────────────────────────────────────
@@ -533,7 +532,9 @@ def parse_replayability(data: bytes) -> dict[str, Any]:
     try:
         doc = json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise InvalidReplayabilityError(f"{REPLAYABILITY_REF} is not UTF-8 JSON") from exc
+        raise InvalidReplayabilityError(
+            f"{REPLAYABILITY_REF} is not UTF-8 JSON"
+        ) from without_document(exc)
     if not isinstance(doc, dict) or doc.get("schema") != REPLAYABILITY_SCHEMA:
         raise InvalidReplayabilityError(f"{REPLAYABILITY_REF} has an unknown schema")
     if doc.get("replayable") not in _REPLAYABLE or doc.get("strict_mocked") not in _STRICT:

@@ -1,6 +1,7 @@
 # NovaSeal API Stability Guarantee
 
-**Status:** Works today (ADR-0041, NovaSeal v0.12.15+)
+**Status:** Experimental, opt-in (NovaSeal, ADR-0041). The tiers below say how each surface may
+change; they are not a v1.0 format freeze.
 
 This document defines the NovaSeal API stability contract, breaking-change
 definition, and versioning policy.

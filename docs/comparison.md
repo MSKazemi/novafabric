@@ -20,7 +20,7 @@ reasonable to need both.
 | Where your data lives | **Your machine** | Your server (or Langfuse Cloud) [1] | Vendor cloud unless self-hosted [3][4] | MLflow: your infrastructure when self-hosted [9]; DVC: not verified |
 | Replay a past run | **✓** recorded model replies on supported surfaces, recorded results for some tool seams (other tools run live) + 3 inspection modes | not verified | LangSmith opens a traced LLM run in its Playground [6]; replay against recorded replies not verified | not verified |
 | Run-to-run structural diff | **✓** | not verified | not verified | not verified |
-| Cryptographic signing / provenance | **✓** opt-in: DSSE seal, Sigstore, optional RFC 3161 | not verified | not verified | not verified |
+| Cryptographic signing / provenance | **✓** signed Evidence Bundles; opt-in and experimental: DSSE capsule seal, Sigstore, RFC 3161 | not verified | not verified | not verified |
 | Capture with no code changes | **✓** hooks, wire-level, proxy | not verified | not verified | MLflow: one-line automatic tracing per supported library, added to your code [9]; DVC: not verified |
 | NovaFabric itself works offline / air-gapped | **✓** | Self-hosted deployments run on your infrastructure [1][2]; fully air-gapped operation not verified | not verified | not verified |
 | Real-time dashboards & alerting | ✗ **weak** (an experimental local dashboard; opt-in lifecycle webhooks and drift alerts, experimental; no live metric monitoring) | Langfuse documents metric alerts to Slack, PagerDuty and webhooks [7] | not verified | not verified |
@@ -64,7 +64,7 @@ Use something else if:
 
 - **Showing that a recorded run has not been altered, months later, to someone who does
   not trust you.** A sealed capsule (sealing is opt-in: a `novaseal.yaml` and your own
-  key) is signed, can carry an RFC 3161 timestamp, and verifies with no server and no
+  key; experimental) is signed, can carry an RFC 3161 timestamp, and verifies with no server and no
   network. A seal proves the record is unchanged since signing; it does not prove the
   record is complete.
 - **Replaying a run against its recorded model responses** — recorded model calls on the
@@ -153,16 +153,18 @@ signature. If a span in Jaeger answers your question, you do not need NovaFabric
 ### NovaFabric vs "just save the logs"
 
 The honest baseline, and it works longer than people expect. It stops working when
-you need to prove the logs were not edited, re-run the workload without the
-provider, know exactly which package versions were installed, or show that no
-secret leaked into the record. Those are the four things a capsule adds.
+you need to show the logs were not edited, re-run the workload against the recorded
+model replies, know which package versions were installed, or show what a secret scan
+checked and redacted. Those are the four things a capsule adds (the first needs a seal or
+a signed Evidence Bundle; the scan record is not proof that no secret remains).
 
 ---
 
 ## Frequently asked
 
 **Is NovaFabric production-ready?** It is **beta**. Local capture, replay, diff,
-lineage and signed evidence are labelled *works today* in the README (sealing is opt-in). Server mode, the
+lineage and signed Evidence Bundles are labelled *works today* in the README. Capsule sealing
+(opt-in), server mode, the
 cluster-scale collector, and the dashboard are `experimental`. The capsule format
 is **not frozen** — expect schema changes before v1.0. Read
 [the roadmap](../ROADMAP.md) before betting a production pipeline on it.
@@ -176,7 +178,7 @@ server is optional and exists for teams sharing capsules.
 **Does it capture my prompts and responses?** Yes, inside the capsule. When a Python
 workload's model calls are captured, the request messages and response text are written
 to `model-calls.jsonl` in your capsule, on your machine, after the built-in secret scan
-(18 API-key/token rules; PII masking is a separate opt-in). What is opt-in is sending
+(32 API-key and token rules; PII masking is a separate opt-in). What is opt-in is sending
 content anywhere else: `--emit-otel-genai` exports spans without content unless you
 also pass `--capture-content`.
 

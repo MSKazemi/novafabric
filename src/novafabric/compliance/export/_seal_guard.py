@@ -65,6 +65,7 @@ from novafabric._capsule_incomplete import (
     CAPTURE_INCOMPLETE_REASON,
     holds_unredacted_streams,
     incomplete_capsule_kind,
+    record_incomplete_reason,
     unredacted_capsule_message,
 )
 from novafabric.trust.ledger._anchor import anchor_outputs_outside_seal
@@ -114,14 +115,14 @@ class CapsuleUnredactedError(CapsuleSealInvalidError):
     """The capture stopped before finalize redacted the streams: nothing is exported from it.
 
     A subclass, so every route that turns :class:`CapsuleSealInvalidError` into a refusal
-    does the same here. ``nova doctor --recover`` redacts the streams; then the capsule can
-    be read (it stays incomplete and unsealed).
+    does the same here. ``nova doctor --recover`` redacts the streams; the capsule stays
+    incomplete and unsealed, so an export that needs its manifest still refuses it.
     """
 
     def __init__(self, capsule_dir: Path) -> None:
         ValueError.__init__(
             self,
-            f"{capsule_dir}: {unredacted_capsule_message('this export')} "
+            f"{capsule_dir}: {unredacted_capsule_message('this export', capsule_dir)} "
             "The capsule's files stay readable in that directory, to their owner.",
         )
         self.capsule_dir = capsule_dir
@@ -443,12 +444,12 @@ def capture_incomplete_reason(capsule_dir: Path) -> str | None:
 def partial_if_capture_incomplete(
     entries: list[CompletenessSummaryEntry], capsule_dir: Path
 ) -> list[CompletenessSummaryEntry]:
-    """Rows read from an incomplete capsule are at most ``partial``, and say why.
+    """Rows read from a capsule whose record is not whole are at most ``partial``, and say why.
 
     An ``operator_asserted`` row is not read from the capsule, and a ``missing`` row
     already claims nothing.
     """
-    reason = capture_incomplete_reason(capsule_dir)
+    reason = record_incomplete_reason(capsule_dir)
     if reason is None:
         return entries
     return [

@@ -82,15 +82,16 @@ Postgres is never required for local mode.
 `nova serve` is the single-user dashboard over your local capsule directory: it binds
 to `127.0.0.1`, needs `--experimental` and the `serve` extra, and its mutations
 (register, promote, redact, export) are confirm-gated and audit-logged.
-`nova server start` is the multi-user REST API (server mode): SQLite by default or
-Postgres, OIDC / offline-token / API-key authentication and RBAC
+`nova server start` is the multi-user REST API (server mode): data in SQLite and a capsule
+directory, also with the opt-in Postgres backend
+([what is stored where](ops/server-deployment.md#what-is-stored-where)), OIDC / offline-token / API-key authentication and RBAC
 (`reader`, `writer`, `admin`, `auditor`). Both are experimental. See
 [Local mode and server mode](concepts.md#local-mode-and-server-mode).
 
 ### Can I capture something that is not Python?
 
 Yes. `nova capture <command>` wraps *any* command. For capturing model traffic from
-a non-Python client, use `nova api-proxy` or `nova mcp-proxy`, which work at the wire
+a non-Python client, use `nova api-proxy` or `nova mcp-proxy` (experimental), which work at the wire
 level and are language-agnostic.
 
 ### Where does everything get written?
@@ -299,8 +300,8 @@ own API keys and webhook secrets, and â€” from pack 0.7.0, shipped in v0.105.0 â
 GitHub credentials. From pack 0.8.0, new in v0.111.0, it also masks the password in a
 `scheme://user:password@host` URL, such as a database connection string (from pack 0.12.1,
 works today, also when a PostgreSQL, MySQL or MariaDB password holds an unencoded `/`, `?`
-or `#`; the cases still missed are listed in the
-[Run Capsule reference](architecture/run-capsule.md)). Pack 0.9.0 adds PEM
+or `#`, and from pack 0.13.1 in any URL but a web or `ssh` one; the cases still missed are
+listed in the [Run Capsule reference](architecture/run-capsule.md)). Pack 0.9.0 adds PEM
 private keys, JWTs, bearer tokens, Slack, Google API, GitLab and Stripe live keys and
 `access_token` URL values, and recorded commands have the value after `--password`-style
 flags masked.

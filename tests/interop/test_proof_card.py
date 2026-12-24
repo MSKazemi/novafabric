@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import shlex
 import shutil
 from pathlib import Path
 
 import pytest
 import yaml
+from typer.testing import CliRunner
 
 from novafabric.capture.finalize import evidence_digests, seal_capsule
+from novafabric.cli.main import app
 from novafabric.interop.proof_card import (
     ProofCard,
     ProofCardError,
@@ -87,6 +90,37 @@ def test_ca_bundle_pins_the_signer_and_appears_as_a_placeholder(
     assert _states(card)["Signer identity"] == "passed"
     assert card.verify_command == "nova verify --ca-bundle <ca-bundle> <capsule-directory>"
     assert str(ca) not in card.model_dump_json()
+
+
+def _run_command_of(text: str, **values: Path) -> int:
+    """Exit code of the command a reader copies from the card, placeholders filled in."""
+    (line,) = [ln for ln in text.splitlines() if ln.startswith("    ")]
+    nova, *arguments = shlex.split(line.replace("<", "'<").replace(">", ">'"))
+    assert nova == "nova"
+    filled = [str(values[a.strip("<>").replace("-", "_")]) if "<" in a else a for a in arguments]
+    return CliRunner().invoke(app, filled).exit_code
+
+
+def test_command_on_the_card_works_for_a_reader_who_has_only_the_files(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = _capsule(tmp_path)
+    _seal(capsule)
+    ca = tmp_path / "handed-over.pem"
+    shutil.copy(next(home.rglob("ca.crt.pem")), ca)
+    plain = render_markdown(build_proof_card(capsule))
+    pinned = render_markdown(build_proof_card(capsule, ca_bundle=ca))
+
+    # Another machine: no key, no seal log, no config, and the capsule under another name.
+    copy = tmp_path / "received"
+    shutil.move(capsule, copy)
+    shutil.rmtree(home)
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "reader"))
+    assert _run_command_of(plain, capsule_directory=copy) == 0
+    assert _run_command_of(pinned, capsule_directory=copy, ca_bundle=ca) == 0
+
+    (copy / "model-calls.jsonl").write_text("edited\n")
+    assert _run_command_of(plain, capsule_directory=copy) == 1
 
 
 def test_card_carries_no_path_or_capsule_content(home: Path, tmp_path: Path) -> None:

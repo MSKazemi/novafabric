@@ -6,7 +6,8 @@ the capsules given, so a late or out-of-order capsule is handled by running it a
 
 A delivery is identified by capsule ``run_id`` and digest (the capsule Merkle root over its sealed
 files). The same pair twice counts once; one ``run_id`` with two digests is invalid and none of
-its copies is used.
+its copies is used. A copy that does not hold what its own manifest lists, such as one whose
+transfer stopped half way, is rejected as ``damaged_copy`` and never counts as an attempt.
 
 ``completeness`` speaks about logical operations and the parents they name:
 
@@ -21,28 +22,39 @@ its copies is used.
 
 A parent may be a capsule of another kind, such as the driver's; it is used only for that link.
 
-``logical_id`` and the Ray identifiers are claims recorded by the worker, not proof of execution.
+``logical_id``, the parent and the Ray identifiers are claims recorded by the worker, not proof of
+execution. Their form is checked, their truth is not: whoever can write a capsule without a seal
+can name any operation in it.
+
+``seal`` says how each capsule is sealed. A capsule whose seal is broken, or known to have been
+removed, is rejected as ``invalid_seal``. A capsule that was never sealed is used and reads
+``absent``; so does one whose seal was deleted when neither the capsule nor the seal log of this
+host shows it.
 """
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal, Protocol, TypeVar
 
 import yaml
 from pydantic import BaseModel
 
 from novafabric import _bounded_yaml
-from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file, refuse_capsule_links
-from novafabric._capsule_incomplete import incomplete_capsule_kind
-from novafabric.compliance.export._seal_guard import (
-    CapsuleSealInvalidError,
-    files_outside_seal,
-    seal_is_valid_or_refuse,
+from novafabric._capsule_fs import (
+    CapsuleEntryError,
+    CapsuleRequiredFileError,
+    read_capsule_file,
+    refuse_capsule_links,
+    sha256_required_capsule_file,
 )
+from novafabric._capsule_incomplete import incomplete_capsule_kind, unfinished_call
+from novafabric.capsule._unseal import UnsealError, unseal_state
+from novafabric.compliance.export._seal_guard import files_outside_seal, seal_verdict
 from novafabric.evidence.merkle import capsule_root
+from novafabric.trust.novaseal.capsule_verify import SealVerdict
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +67,14 @@ _OPERATION = "Ray attempt aggregation"
 FINALIZATION_ERROR_KEY = "finalization_error"
 
 Completeness = Literal["complete", "partial", "unknown"]
-RejectionReason = Literal["incomplete_capture", "invalid_seal", "unreadable", "not_a_ray_attempt"]
+RejectionReason = Literal[
+    "incomplete_capture",
+    "invalid_seal",
+    "unreadable",
+    "damaged_copy",
+    "not_a_ray_attempt",
+    "not_a_train_worker",
+]
 
 
 class RayAttempt(BaseModel):
@@ -66,6 +85,10 @@ class RayAttempt(BaseModel):
     status: str
     logical_id_source: str
     parent_run_id: str | None = None
+    #: ``valid``, or ``absent``: not sealed. None: a report of a version that did not say.
+    seal: str | None = None
+    #: Certificate subject of a valid seal: the signer's own claim unless you pin a CA.
+    signer: str | None = None
 
 
 class RayOperation(BaseModel):
@@ -83,18 +106,28 @@ class RayConflict(BaseModel):
 
 
 class RayRejected(BaseModel):
-    """A directory that could not be used; ``name`` is its base name."""
+    """A directory that could not be used; ``name`` is its base name.
+
+    ``logical_id`` and ``parent_run_id`` are what an unfinished attempt recorded when it
+    started. ``logical_id`` None: not known, and then nothing is known of a parent either.
+    ``seal`` is why an ``invalid_seal`` was refused: a reason code of ``nova verify``, such as
+    ``seal_removed``, or ``unsealed`` for a capsule that records its own unsealing.
+    """
 
     name: str
     reason: RejectionReason
+    logical_id: str | None = None
+    parent_run_id: str | None = None
+    seal: str | None = None
 
 
 class RayAttemptReport(BaseModel):
     completeness: Completeness
     operations: list[RayOperation]
     missing_logical_ids: list[str]
-    #: Parents named by a usable attempt that have no usable capsule here themselves.
+    #: Parents named by a usable or an unfinished attempt that have no usable capsule here.
     missing_parent_run_ids: list[str]
+    #: Named by a usable or an unfinished attempt, and not expected.
     unexpected_logical_ids: list[str]
     conflicts: list[RayConflict]
     rejected: list[RayRejected]
@@ -121,32 +154,14 @@ def aggregate_ray_attempts(
     if expected is not None and not expected:
         raise ValueError("expected_logical_ids is empty; pass None when the set is not known")
 
-    # run_id -> digest -> what was read
-    delivered: dict[str, dict[str, _Delivery]] = {}
-    rejected: list[RayRejected] = []
-    duplicates = 0
-    for capsule_dir in map(Path, capsule_dirs):
-        read = _read_attempt(capsule_dir)
-        if isinstance(read, str):
-            rejected.append(RayRejected(name=capsule_dir.name, reason=read))
-            continue
-        by_digest = delivered.setdefault(read.run_id, {})
-        if read.digest in by_digest:
-            duplicates += 1
-        else:
-            by_digest[read.digest] = read
+    delivered, conflicts, rejected, duplicates = collect_deliveries(capsule_dirs, _read_attempt)
 
     operations: dict[str, list[RayAttempt]] = {}
-    conflicts: list[RayConflict] = []
-    parents: set[str] = set()
+    parents = {r.parent_run_id for r in rejected if r.parent_run_id is not None}
     others: dict[str, str] = {}  # run_id -> directory name of a capsule without a Ray facet
-    for run_id, by_digest in sorted(delivered.items()):
-        if len(by_digest) > 1:
-            conflicts.append(RayConflict(run_id=run_id, digests=sorted(by_digest)))
-            continue
-        (one,) = by_digest.values()
+    for one in delivered:
         if one.ray is None:
-            others[run_id] = one.name
+            others[one.run_id] = one.name
             continue
         logical_id, attempt = one.ray
         operations.setdefault(logical_id, []).append(attempt)
@@ -164,7 +179,8 @@ def aggregate_ray_attempts(
     unexpected: list[str] = []
     if expected is not None:
         missing = sorted(expected - operations.keys())
-        unexpected = sorted(operations.keys() - expected)
+        named = operations.keys() | {r.logical_id for r in rejected if r.logical_id is not None}
+        unexpected = sorted(named - expected)
     completeness: Completeness = "unknown" if expected is None else "complete"
     if missing or missing_parents or conflicts or rejected:
         completeness = "partial"
@@ -183,6 +199,65 @@ def aggregate_ray_attempts(
     )
 
 
+class _Read(Protocol):
+    @property
+    def run_id(self) -> str: ...
+    @property
+    def digest(self) -> str: ...
+
+
+_R = TypeVar("_R", bound=_Read)
+
+
+@dataclass(frozen=True)
+class DamagedCopy:
+    """A copy that does not hold what its manifest lists; ``run_id`` None when that is lost too."""
+
+    run_id: str | None
+    digest: str
+
+
+def collect_deliveries(
+    capsule_dirs: Iterable[Path],
+    read_one: Callable[[Path], _R | DamagedCopy | RayRejected | RejectionReason],
+) -> tuple[list[_R], list[RayConflict], list[RayRejected], int]:
+    """What *read_one* read from each directory, once per ``run_id`` and in its order; the
+    conflicting and the unusable ones; and how many deliveries were repeats."""
+    # run_id -> digest -> what was read
+    delivered: dict[str, dict[str, _R]] = {}
+    damaged: dict[str, set[str]] = {}  # run_id -> digests
+    rejected: list[RayRejected] = []
+    duplicates = 0
+    for capsule_dir in map(Path, capsule_dirs):
+        read = read_one(capsule_dir)
+        if isinstance(read, str):
+            rejected.append(RayRejected(name=capsule_dir.name, reason=read))
+            continue
+        if isinstance(read, RayRejected):
+            rejected.append(read)
+            continue
+        if isinstance(read, DamagedCopy):
+            # Named by its directory, so that the caller can tell it from a whole copy.
+            rejected.append(RayRejected(name=capsule_dir.name, reason="damaged_copy"))
+            if read.run_id is not None:
+                damaged.setdefault(read.run_id, set()).add(read.digest)
+            continue
+        by_digest = delivered.setdefault(read.run_id, {})
+        if read.digest in by_digest:
+            duplicates += 1
+        else:
+            by_digest[read.digest] = read
+    single: list[_R] = []
+    conflicts: list[RayConflict] = []
+    for run_id, by_digest in sorted(delivered.items()):
+        digests = by_digest.keys() | damaged.get(run_id, set())
+        if len(digests) > 1:
+            conflicts.append(RayConflict(run_id=run_id, digests=sorted(digests)))
+        else:
+            single.extend(by_digest.values())
+    return single, conflicts, rejected, duplicates
+
+
 @dataclass(frozen=True)
 class _Delivery:
     """One readable capsule; ``ray`` is ``(logical_id, attempt)``, None without a Ray facet."""
@@ -193,52 +268,145 @@ class _Delivery:
     ray: tuple[str, RayAttempt] | None = None
 
 
-def _read_attempt(capsule_dir: Path) -> _Delivery | RejectionReason:
-    """One capsule, or why it cannot be used."""
+def _claimed_call(facet: object) -> dict[str, str] | None:
+    """The call a manifest's Ray facet names, in the form a start record has."""
+    if not isinstance(facet, dict):
+        return None
+    from novafabric.capture._run_lock import checked_identity  # noqa: PLC0415
+
+    return checked_identity({k: v for k, v in facet.items() if k != "framework"})
+
+
+def _unfinished(name: str, call: dict[str, str] | None) -> RayRejected:
+    """An attempt that did not finish, with the call it recorded."""
+    call = call or {}
+    ray = "logical_id" in call  # another framework's capture names no logical operation
+    return RayRejected(
+        name=name,
+        reason="incomplete_capture",
+        logical_id=call.get("logical_id"),
+        parent_run_id=call.get("parent_run_id") if ray else None,
+    )
+
+
+_Sealed = tuple[dict[str, Any], str, SealVerdict]
+
+
+def read_finished_capsule(
+    capsule_dir: Path,
+) -> _Sealed | DamagedCopy | RayRejected | RejectionReason:
+    """The manifest, digest and seal of one finished, whole capsule that no broken or removed
+    seal speaks against, or why not."""
     if incomplete_capsule_kind(capsule_dir) is not None:
         return "incomplete_capture"
+    read = _read_sealed(capsule_dir)
+    if isinstance(read, tuple) and _lost_something(read[0]):
+        return "incomplete_capture"
+    return read
+
+
+def _lost_something(manifest: dict[str, Any]) -> bool:
+    """Capture finished but says it lost something (the capsule is left unsealed)."""
+    metadata = manifest.get("metadata")
+    return isinstance(metadata, dict) and bool(metadata.get(FINALIZATION_ERROR_KEY))
+
+
+def _is_whole(capsule_dir: Path, manifest: dict[str, Any], raw: bytes) -> bool:
+    """Whether the capsule holds every file its manifest lists, with the bytes it lists.
+
+    It finds a transfer that stopped, not a forger, who would change the list too. A capsule
+    without the list (an older one) cannot be checked and passes.
+    """
+    # The manifest cannot list itself. Capture writes its keys in order and ends the last line,
+    # so one that was cut lacks the last key or that newline.
+    if not raw.endswith(b"\n") or "working_directory" not in manifest:
+        return False
+    listed = manifest.get("evidence_digests")
+    if listed is None:
+        return True
+    if not isinstance(listed, dict):
+        return False
+    try:
+        for rel, entry in listed.items():
+            found = sha256_required_capsule_file(capsule_dir, rel, operation=_OPERATION)
+            if found is None or entry["sha256"] != f"sha256:{found}":
+                return False
+    except (CapsuleRequiredFileError, KeyError, TypeError):
+        return False
+    return True
+
+
+def _seal_of(capsule_dir: Path) -> SealVerdict:
+    """The verdict the exports act on. A recorded unsealing is a removed seal here too:
+    whoever deletes a seal can also write the record."""
+    verdict = seal_verdict(capsule_dir)
+    if verdict.coverage != "absent":
+        return verdict
+    try:
+        unsealed = unseal_state(capsule_dir) is not None
+    except UnsealError:
+        unsealed = True
+    return SealVerdict("invalid", "unsealed") if unsealed else verdict
+
+
+def _read_sealed(
+    capsule_dir: Path,
+) -> _Sealed | DamagedCopy | RayRejected | RejectionReason:
     try:
         # First: nothing below may read through a link the capsule holds.
         refuse_capsule_links(capsule_dir, operation=_OPERATION, capsule_name=capsule_dir.name)
-        seal_is_valid_or_refuse(capsule_dir)
-        manifest = _bounded_yaml.safe_load(
-            read_capsule_file(
-                capsule_dir, "capsule.yaml", operation=_OPERATION, max_bytes=_MAX_MANIFEST_BYTES
-            )
+        seal = _seal_of(capsule_dir)
+        if seal.coverage == "invalid":
+            return RayRejected(name=capsule_dir.name, reason="invalid_seal", seal=seal.reason)
+        raw = read_capsule_file(
+            capsule_dir, "capsule.yaml", operation=_OPERATION, max_bytes=_MAX_MANIFEST_BYTES
         )
+        manifest = _bounded_yaml.safe_load(raw)
         # Files added after sealing (annotations) must not turn a redelivery into a conflict.
         outside = {item.path for item in files_outside_seal(capsule_dir)}
         digest = capsule_root(
             capsule_dir, exclude=lambda p: p.relative_to(capsule_dir).as_posix() in outside
         )
-    except CapsuleSealInvalidError:
-        return "invalid_seal"
     except (OSError, ValueError, CapsuleEntryError, yaml.YAMLError, RecursionError) as exc:
         logger.warning("ray_attempt_capsule_unreadable", extra={"error": type(exc).__name__})
         return "unreadable"
     if not isinstance(manifest, dict):
         return "unreadable"
-    # Capture finished but says it lost something (the capsule is left unsealed).
-    metadata = manifest.get("metadata")
-    if isinstance(metadata, dict) and metadata.get(FINALIZATION_ERROR_KEY):
-        return "incomplete_capture"
+    if not _is_whole(capsule_dir, manifest, raw):
+        run_id = manifest.get("run_id")
+        return DamagedCopy(run_id if isinstance(run_id, str) else None, digest)
+    return manifest, digest, seal
+
+
+def _read_attempt(
+    capsule_dir: Path,
+) -> _Delivery | DamagedCopy | RayRejected | RejectionReason:
+    """One capsule, or why it cannot be used."""
+    if incomplete_capsule_kind(capsule_dir) is not None:
+        return _unfinished(capsule_dir.name, unfinished_call(capsule_dir))
+    read = _read_sealed(capsule_dir)
+    if not isinstance(read, tuple):
+        return read
+    manifest, digest, seal = read
     extensions = manifest.get("extensions")
     facet = extensions.get(EXTENSION_KEY) if isinstance(extensions, dict) else None
+    if _lost_something(manifest):
+        return _unfinished(capsule_dir.name, _claimed_call(facet))
     run_id = manifest.get("run_id")
     if facet is None and isinstance(run_id, str):
         return _Delivery(name=capsule_dir.name, run_id=run_id, digest=digest)
     if not isinstance(facet, dict):
         return "not_a_ray_attempt"
     status = manifest.get("status")
-    logical_id = facet.get("logical_id")
     source = facet.get("logical_id_source")
-    parent = facet.get("parent_run_id")
+    call = _claimed_call(facet)  # None too when only the parent is malformed: it is no root
     if not (
         isinstance(run_id, str)
         and isinstance(status, str)
-        and isinstance(logical_id, str)
         and isinstance(source, str)
-        and (parent is None or isinstance(parent, str))  # a link that cannot be read is no root
+        and call is not None
+        and "logical_id" in call
+        and call.get("parent_run_id") != run_id  # nothing runs under itself
     ):
         return "not_a_ray_attempt"
     attempt = RayAttempt(
@@ -246,8 +414,10 @@ def _read_attempt(capsule_dir: Path) -> _Delivery | RejectionReason:
         digest=digest,
         status=status,
         logical_id_source=source,
-        parent_run_id=parent,
+        parent_run_id=call.get("parent_run_id"),
+        seal=seal.reason,
+        signer=seal.signer,
     )
     return _Delivery(
-        name=capsule_dir.name, run_id=run_id, digest=digest, ray=(logical_id, attempt)
+        name=capsule_dir.name, run_id=run_id, digest=digest, ray=(call["logical_id"], attempt)
     )

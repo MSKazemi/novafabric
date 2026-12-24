@@ -22,11 +22,27 @@ A refused document raises :class:`YamlLimitError`, a ``yaml.YAMLError``, so a
 caller that refuses unreadable YAML refuses it too. The depth rule raises the
 subclass :class:`YamlDepthError`, which is also a ``RecursionError``, so a caller
 that already answers for over-deep nesting keeps its own message.
+
+A text of up to :data:`_KEPT_TEXT_CHARS` characters that loaded is kept, parsed, for the
+next time the very same text is read: a server lists the same manifests again and again,
+and parsing them was nearly all of the work. What is kept depends on the text alone, never
+on a file's name or time, so the file is still read each time and a changed file is
+parsed. Each caller gets a copy of its own.
+
+An error names the line, the column and what is wrong, and never quotes the document: a
+broken line may hold a secret, and callers print and log what the error says. A value that
+is not of its type (``2026-13-45``, ``!!int x``) raises :class:`YamlValueError`.
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import pickle
+import re
+import threading
+from collections import OrderedDict
+from collections.abc import Callable
 from typing import IO, Any
 
 import yaml
@@ -38,8 +54,10 @@ __all__ = [
     "CapsuleManifestLoader",
     "YamlDepthError",
     "YamlLimitError",
+    "YamlValueError",
     "safe_load",
     "safe_load_capsule",
+    "top_level_texts",
 ]
 
 #: Units (nodes plus scalar characters) that aliases and merge keys may add.
@@ -51,6 +69,12 @@ MAX_DEPTH = 100
 #: Ceiling for the running size sum, so it stays a machine-sized integer.
 _SIZE_CEILING = 2**62
 
+#: Longest text whose value is kept, and the most bytes and values kept in all. An entry
+#: costs some 300 bytes besides its value, which only the number of entries bounds.
+_KEPT_TEXT_CHARS = 65_536
+_KEPT_BYTES = 16_000_000
+_KEPT_ENTRIES = 10_000
+
 _log = logging.getLogger(__name__)
 
 
@@ -60,6 +84,42 @@ class YamlLimitError(yaml.YAMLError):
 
 class YamlDepthError(YamlLimitError, RecursionError):
     """A YAML document nests deeper than NovaFabric reads."""
+
+
+class YamlValueError(yaml.constructor.ConstructorError, ValueError):
+    """A value is not of its type, such as a date that names no day.
+
+    PyYAML lets the ``ValueError``, ``KeyError`` or ``AttributeError`` of the conversion
+    through, which quotes the value and names no line.
+    """
+
+
+#: What PyYAML's messages quote of their own: a token (``'<block end>'``) or a sign
+#: (``':'``). A sign can also be the one character it found, which gives nothing away.
+_OWN_QUOTE = re.compile(r"""'(?:<[a-z ]+>|[^\w\s'\\]| |\\t)'""")
+
+
+def _without_content(message: str | None) -> str | None:
+    """*message* up to the first thing it quotes from the document."""
+    if message is None:
+        return None
+    at = 0
+    while (quote := re.search("['\"]", message[at:])) is not None:
+        at += quote.start()
+        own = _OWN_QUOTE.match(message, at)
+        if own is None:
+            return f"{message[:at]}[not shown]"
+        at = own.end()
+    return message
+
+
+def _hide_content(exc: yaml.YAMLError) -> None:
+    """Take out of a PyYAML error what it quotes; an error of our own is left as it is."""
+    if isinstance(exc, yaml.MarkedYAMLError) and type(exc).__module__.startswith("yaml."):
+        exc.context = _without_content(exc.context)
+        exc.problem = _without_content(exc.problem)
+        exc.args = (exc.context, exc.context_mark, exc.problem, exc.problem_mark)  # its repr
+        exc.__context__ = None  # for some, the decoding error that holds the text
 
 
 def _refuse(reason: str, error: type[YamlLimitError] = YamlLimitError) -> YamlLimitError:
@@ -130,6 +190,31 @@ class BoundedSafeLoader(yaml.SafeLoader):
         super().__init__(stream)
         self._level = 0
 
+    def get_mark(self) -> yaml.Mark:
+        # Without the text around it, which PyYAML would print under the message.
+        return yaml.Mark(self.name, self.index, self.line, self.column, None, 0)
+
+    def update(self, length: int) -> None:
+        try:
+            super().update(length)
+        except yaml.reader.ReaderError as exc:
+            exc.__context__ = None  # the decoding error, which holds all the bytes
+            raise
+
+    def get_single_node(self) -> Any:
+        try:
+            return super().get_single_node()
+        except yaml.YAMLError as exc:
+            _hide_content(exc)
+            raise
+
+    def construct_document(self, node: Any) -> Any:
+        try:
+            return super().construct_document(node)
+        except yaml.YAMLError as exc:
+            _hide_content(exc)
+            raise
+
     def compose_node(self, parent: Any, index: Any) -> Any:
         # The composer recurses, so depth is bounded while composing too.
         self._level += 1
@@ -146,6 +231,74 @@ class BoundedSafeLoader(yaml.SafeLoader):
         return node
 
 
+def _checked(type_name: str) -> Callable[[yaml.SafeLoader, Any], Any]:
+    """PyYAML's constructor of a scalar type, with :class:`YamlValueError` for its failures."""
+    construct = yaml.SafeLoader.yaml_constructors[f"tag:yaml.org,2002:{type_name}"]
+
+    def checked(loader: yaml.SafeLoader, node: Any) -> Any:
+        try:
+            return construct(loader, node)
+        except (ValueError, LookupError, AttributeError, ArithmeticError):
+            pass
+        # Outside the handler, so that the error it replaces is not kept as its context.
+        raise YamlValueError(
+            None, None, f"found a value that is not of its type, {type_name}", node.start_mark
+        )
+
+    return checked
+
+
+for _name in ("bool", "int", "float", "timestamp"):
+    BoundedSafeLoader.add_constructor(f"tag:yaml.org,2002:{_name}", _checked(_name))
+
+
+_Key = tuple[type[BoundedSafeLoader], type, bytes, int, int]
+#: The pickled values of texts read before, the least recently read first. Pickled, as a
+#: copy is cheap to make and a caller that changes its own cannot reach another's.
+_kept: OrderedDict[_Key, bytes] = OrderedDict()
+_kept_bytes = 0
+#: Only ever tried, never waited for: a child forked while another thread holds it, or a
+#: signal handler that interrupts its holder, would wait forever. Busy means "not kept".
+_kept_lock = threading.Lock()
+
+
+def _load(stream: str | bytes | IO[str] | IO[bytes], loader_class: type[BoundedSafeLoader]) -> Any:
+    global _kept_bytes
+    key: _Key | None = None
+    if isinstance(stream, (str, bytes)) and len(stream) <= _KEPT_TEXT_CHARS:
+        raw = stream if isinstance(stream, bytes) else stream.encode("utf-8", "surrogatepass")
+        # The limits are part of the key: they decide whether a text loads at all.
+        digest = hashlib.sha256(raw).digest()
+        key = (loader_class, type(stream), digest, MAX_DEPTH, MAX_ALIAS_EXPANSION)
+        found = None
+        if _kept_lock.acquire(blocking=False):
+            try:
+                found = _kept.get(key)
+                if found is not None:
+                    _kept.move_to_end(key)
+            finally:
+                _kept_lock.release()
+        if found is not None:
+            return pickle.loads(found)  # noqa: S301 -- written below, never read from a file
+    loader = loader_class(stream)
+    try:
+        value = loader.get_single_data()
+    finally:
+        loader.dispose()
+    if key is not None:
+        kept = pickle.dumps(value, pickle.HIGHEST_PROTOCOL)
+        if _kept_lock.acquire(blocking=False):
+            try:
+                if len(kept) <= _KEPT_BYTES and key not in _kept:
+                    _kept[key] = kept
+                    _kept_bytes += len(kept)
+                    while _kept_bytes > _KEPT_BYTES or len(_kept) > _KEPT_ENTRIES:
+                        _kept_bytes -= len(_kept.popitem(last=False)[1])
+            finally:
+                _kept_lock.release()
+    return value
+
+
 def safe_load(stream: str | bytes | IO[str] | IO[bytes]) -> Any:
     """``yaml.safe_load`` with the limits of :class:`BoundedSafeLoader`.
 
@@ -153,11 +306,7 @@ def safe_load(stream: str | bytes | IO[str] | IO[bytes]) -> Any:
         YamlLimitError: the document exceeds a limit.
         yaml.YAMLError: the document is not valid YAML.
     """
-    loader = BoundedSafeLoader(stream)
-    try:
-        return loader.get_single_data()
-    finally:
-        loader.dispose()
+    return _load(stream, BoundedSafeLoader)
 
 
 class CapsuleManifestLoader(BoundedSafeLoader):
@@ -166,7 +315,7 @@ class CapsuleManifestLoader(BoundedSafeLoader):
 
 def _timestamp_as_text(loader: yaml.SafeLoader, node: yaml.ScalarNode) -> str:
     # Built first and dropped: a value that names no instant must keep failing.
-    yaml.SafeLoader.yaml_constructors["tag:yaml.org,2002:timestamp"](loader, node)
+    BoundedSafeLoader.yaml_constructors["tag:yaml.org,2002:timestamp"](loader, node)
     return str(loader.construct_scalar(node))
 
 
@@ -175,8 +324,69 @@ CapsuleManifestLoader.add_constructor("tag:yaml.org,2002:timestamp", _timestamp_
 
 def safe_load_capsule(stream: str | bytes | IO[str] | IO[bytes]) -> Any:
     """:func:`safe_load` for a capsule manifest: the same limits, dates as text."""
-    loader = CapsuleManifestLoader(stream)
-    try:
-        return loader.get_single_data()
-    finally:
-        loader.dispose()
+    return _load(stream, CapsuleManifestLoader)
+
+
+#: libyaml's parser, about ten times as fast, where PyYAML has it.
+_EventLoader: Any = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
+
+def _may_fail(plain: str) -> bool:
+    """Whether the loader may refuse this unquoted scalar: a date, an odd number, a merge."""
+    return (
+        plain in ("=", "<<")
+        or len(plain) > 4_000
+        or "?" in plain
+        or plain.endswith("_")
+        or (plain[:1].isdigit() and "-" in plain[1:])
+    )
+
+
+def top_level_texts(text: str, names: frozenset[str]) -> dict[str, str] | None:
+    """The values of the keys *names* of a manifest, read without building the document.
+
+    The whole text is checked to be valid YAML. ``None`` when only
+    :func:`safe_load_capsule` can tell what it holds (anchors, tags, a value that is not
+    plain text, nesting over the limit).
+
+    Raises:
+        yaml.YAMLError: the document is not valid YAML.
+    """
+    found: dict[str, str] = {}
+    # Where PyYAML's own parser refuses more than libyaml does.
+    clear = not any(odd in text for odd in ("\t", "|#", ">#", "\ufeff"))
+    documents = 0
+    #: For each open collection: whether a key of it comes next; None in a list.
+    open_nodes: list[bool | None] = []
+    wanted: str | None = None
+    # To the end even when it is not clear: a syntax error further down must still raise.
+    for event in yaml.parse(text, Loader=_EventLoader):
+        if isinstance(event, yaml.DocumentStartEvent):
+            documents += 1
+        elif isinstance(event, yaml.CollectionEndEvent):
+            open_nodes.pop()
+        elif isinstance(event, yaml.NodeEvent):
+            is_key = bool(open_nodes) and open_nodes[-1] is True
+            scalar = isinstance(event, yaml.ScalarEvent)
+            value: Any = getattr(event, "value", None)
+            quoted = scalar and bool(getattr(event, "style", None))
+            if event.anchor is not None or getattr(event, "tag", None) is not None:
+                clear = False
+            if not open_nodes and not isinstance(event, yaml.MappingStartEvent):
+                clear = False
+            if (is_key and not scalar) or (scalar and not quoted and _may_fail(value)):
+                clear = False
+            if len(open_nodes) == 1:
+                if is_key:
+                    wanted = value if scalar and value in names else None
+                elif wanted is not None:
+                    if quoted:  # so it is text for the loader too
+                        found[wanted] = value
+                    else:
+                        clear = False
+            if open_nodes and open_nodes[-1] is not None:
+                open_nodes[-1] = not is_key
+            if isinstance(event, yaml.CollectionStartEvent):
+                open_nodes.append(True if isinstance(event, yaml.MappingStartEvent) else None)
+                clear = clear and len(open_nodes) < MAX_DEPTH
+    return found if clear and documents == 1 else None

@@ -119,6 +119,10 @@ class SignificanceBlock(BaseModel):
     confidence: float = Field(ge=0.0, le=1.0)
 
 
+#: How the ``evaluator_id`` of every score imported from an Inspect AI log starts.
+INSPECT_EVALUATOR_PREFIX = "inspect-ai:"
+
+
 class Score(BaseModel):
     """A single evidence-grade evaluation score (``scores.jsonl`` line).
 
@@ -156,6 +160,17 @@ class Score(BaseModel):
     #: counts. The value is a copy of the withdrawn one, kept so the line stays a Score.
     withdrawn: Literal[True] | None = None
 
+    @property
+    def imported(self) -> bool:
+        """True when the record says it came from another tool.
+
+        Its ``source`` is then that tool's word: ``human`` does not show that a person
+        gave the score. An Inspect AI import sets no ``external_ref``; its evaluator says it.
+        """
+        return self.external_ref is not None or self.evaluator_id.startswith(
+            INSPECT_EVALUATOR_PREFIX
+        )
+
     @model_validator(mode="after")
     def _check(self) -> Score:
         if not _ULID_RE.match(self.score_id):
@@ -192,6 +207,14 @@ class Score(BaseModel):
         if isinstance(self.value, float) and not math.isfinite(self.value):
             raise ValueError(f"a numeric score must be finite, got {self.value!r}")
         return self
+
+
+def imported_human_note(count: int) -> str:
+    """What a report says about *count* human scores that were imported."""
+    return (
+        f"{count} human score(s) were imported from another tool; nothing shows that a "
+        "person gave them"
+    )
 
 
 def read_scores(path: str | Path, *, capsule_member: bool = False) -> list[Score]:

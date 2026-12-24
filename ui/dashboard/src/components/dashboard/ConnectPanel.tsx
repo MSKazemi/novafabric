@@ -24,6 +24,8 @@ export default function ConnectPanel({ onConnected, bootError, setBootError }: C
 
   const onSubmit = useCallback(async (e: React.FormEvent) => {
     e.preventDefault();
+    // The button stays focusable while a request runs, and Enter in a field submits too.
+    if (busy) return;
     setBootError(null);
     setBusy(true);
     try {
@@ -41,7 +43,7 @@ export default function ConnectPanel({ onConnected, bootError, setBootError }: C
     } finally {
       setBusy(false);
     }
-  }, [token, base, onConnected, setBootError]);
+  }, [busy, token, base, onConnected, setBootError]);
 
   return (
     // The connect screen's one landmark: without it the page had an h1 but no main region (#280).
@@ -79,33 +81,47 @@ export default function ConnectPanel({ onConnected, bootError, setBootError }: C
             />
           </label>
 
-          <label className="block">
-            <span className="text-2xs uppercase tracking-wider text-[var(--color-text-faint)]">Session token</span>
-            <input
-              type="password"
-              value={token}
-              onChange={(e) => setToken(e.target.value)}
-              placeholder="paste token from terminal"
-              autoComplete="off"
-              className={`${FIELD_EDGE} mt-1 w-full rounded-md bg-[var(--color-bg)] px-3 py-2 font-mono text-sm focus:outline-none`}
-              required
-            />
-            <p className="mt-1 text-2xs text-[var(--color-text-faint)]">Also at <code>$NOVAFABRIC_HOME/.serve-token</code> (mode 0600) — <code>~/.novafabric/.serve-token</code> when that variable is unset</p>
-          </label>
+          <div>
+            <label className="block">
+              <span className="text-2xs uppercase tracking-wider text-[var(--color-text-faint)]">Session token</span>
+              <input
+                type="password"
+                aria-describedby={bootError ? 'connect-token-hint connect-error' : 'connect-token-hint'}
+                value={token}
+                onChange={(e) => setToken(e.target.value)}
+                placeholder="paste token from terminal"
+                autoComplete="off"
+                className={`${FIELD_EDGE} mt-1 w-full rounded-md bg-[var(--color-bg)] px-3 py-2 font-mono text-sm focus:outline-none`}
+                required
+              />
+            </label>
+            {/* Outside the label: the field's name is "Session token", this is its description. */}
+            <p id="connect-token-hint" className="mt-1 text-2xs text-[var(--color-text-faint)]">Also at <code>$NOVAFABRIC_HOME/.serve-token</code> (mode 0600) — <code>~/.novafabric/.serve-token</code> when that variable is unset</p>
+          </div>
 
           {bootError && (
-            <div className="rounded border border-[color-mix(in_oklab,var(--color-status-failure)_30%,transparent)] bg-[var(--color-danger-tint)] p-3 text-xs text-[var(--color-status-failure)]">
+            // break-words: the message can hold a long command or address, wider than a phone screen.
+            <div
+              id="connect-error"
+              role="alert"
+              className="break-words rounded border border-[color-mix(in_oklab,var(--color-status-failure)_30%,transparent)] bg-[var(--color-danger-tint)] p-3 text-xs text-[var(--color-status-failure)]"
+            >
               {bootError.message}
             </div>
           )}
 
+          {/* While a request runs the button is aria-disabled, not disabled: a disabled button
+              drops the keyboard focus, and the user would retry from the top of the page. */}
           <button
             type="submit"
-            disabled={busy || !token || !base}
-            className="w-full inline-flex items-center justify-center px-4 py-2.5 rounded-md text-sm font-medium bg-[var(--color-accent)] text-[var(--color-accent-fg)] hover:bg-[var(--color-accent-hover)] disabled:opacity-60 transition-colors"
+            disabled={!token || !base}
+            aria-disabled={busy || undefined}
+            className="w-full inline-flex items-center justify-center px-4 py-2.5 rounded-md text-sm font-medium bg-[var(--color-accent)] text-[var(--color-accent-fg)] hover:bg-[var(--color-accent-hover)] disabled:opacity-60 aria-disabled:opacity-60 transition-colors"
           >
             {busy ? 'Connecting…' : 'Connect →'}
           </button>
+          {/* Always mounted: the new text of a focused button is not read out. */}
+          <p className="sr-only" aria-live="polite">{busy ? 'Connecting to the server.' : ''}</p>
         </form>
         {bootError && <SupportHandoff context={bootError.kind ?? 'disconnected'} />}
       </div>

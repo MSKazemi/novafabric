@@ -30,7 +30,7 @@ export default function PolicyPanel({ policy, error }: { policy: SealPolicyRespo
         <EmptyState
           variant="inline"
           message="No promotion policy configured"
-          cliCommand="nova policy sign --proposer-key proposer.pem --proposer-cert proposer.crt ..."
+          cliCommand="nova policy sign --key signer.pem --cert signer.crt --proposer-subjects alice --approver-subjects bob"
         />
       </div>
     );

@@ -1,44 +1,45 @@
-# EU AI Act Art. 12 / Annex IV technical-documentation CAE skeleton (ADR-0095).
+# EU AI Act Annex IV technical-documentation CAE skeleton (ADR-0095).
 #
-# One top claim + one sub-claim per Annex IV element. The 15 element ids and titles
-# mirror the canonical compliance mapping in
-# src/novafabric/compliance/export/annex_iv_mapping.yaml (Regulation (EU) 2024/1689,
-# Annex IV), so this safety-case template binds to the same 15 elements as
-# `nova export-annex-iv`.
+# One top claim + one sub-claim per element of NovaFabric's own checklist. The 15 element
+# ids and subjects mirror src/novafabric/compliance/export/annex_iv_mapping.yaml, so this
+# template binds to the same 15 elements as `nova export-annex-iv`. Annex IV of Regulation
+# (EU) 2024/1689 has nine points, which elements 1 to 9 follow; 10 to 15 are NovaFabric's
+# own and name the point or article their subject comes from.
 #
 # Each leaf declares a binding_spec naming the evidence_kind(s) that satisfy it. Many
-# Annex IV elements are operator-declared (description / declaration / standards
+# elements are operator-declared (description / declaration / standards
 # applied) and bind to evidence kinds the compiler cannot auto-resolve from a capsule
 # (operator_document / policy_decision) — those leaves compile to an honest
 # UNSUPPORTED hole rather than a falsely-supported claim. Elements that DO map onto
 # captured facts (logging completeness, control bindings, performance evals,
 # re-performance) bind to resolvable kinds.
 template_id: eu-ai-act-annex-iv-v0
-title: EU AI Act Art. 12 / Annex IV technical documentation
+title: EU AI Act Annex IV technical documentation
 top_claim_id: C-root
 residual_risk:
   basis: not-quantified
   caveat: >-
-    Residual risk is not quantified by default. Many Annex IV elements are
+    Residual risk is not quantified by default. Many elements are
     operator-declared and compile to UNSUPPORTED until the operator supplies the
     declared documentation; this compiler never fabricates a measured residual risk.
 claims:
   - id: C-root
     statement: >-
       Claim under assessment, not a compliance determination: the AI system's technical
-      documentation satisfies EU AI Act Annex IV and the
-      Art. 12 automatic-logging obligation.
+      documentation satisfies EU AI Act Annex IV. Whether the system records events
+      automatically (Art. 12) is a separate question that this case does not assess.
     claim_kind: compliance
     strategy:
       id: A-root
       strategy: >-
-        Decompose into the 15 Annex IV elements; each element is a sub-claim bound to
-        a capsule-derived fact or honestly flagged as operator-declared.
+        Decompose into the 15 elements of NovaFabric's own checklist: 1 to 9 follow the
+        nine points of Annex IV, 10 to 15 are NovaFabric's own. Each element is a sub-claim
+        bound to a capsule-derived fact or honestly flagged as operator-declared.
       inference_type: inductive
       premises:
-        - The 15 Annex IV elements jointly cover the technical-documentation duty.
+        - Elements 1 to 9 each stand for one of the nine points of Annex IV.
       defeaters:
-        - An Annex IV element is unaddressed by any sub-claim.
+        - A part of an Annex IV point is unaddressed by any sub-claim.
         - Any element sub-claim is CONTESTED or UNSUPPORTED.
     children:
       - id: C-annex-iv-1
@@ -96,25 +97,28 @@ claims:
           accepts: [operator_document, eval_result]
       - id: C-annex-iv-10
         statement: >-
-          Annex IV(10): intended purpose and reasonably foreseeable misuse.
+          NovaFabric item 10: intended purpose and reasonably foreseeable misuse
+          (Annex IV(1)(a), Art. 9(2)(b)).
         claim_kind: compliance
         binding_spec:
           accepts: [operator_document]
       - id: C-annex-iv-11
-        statement: "Annex IV(11): human-oversight measures."
+        statement: >-
+          NovaFabric item 11: human-oversight measures (Annex IV(2)(e) and (3), Art. 14).
         claim_kind: compliance
         binding_spec:
           accepts: [operator_document, policy_decision]
       - id: C-annex-iv-12
         statement: >-
-          Annex IV(12): measures implemented in the design and development phase.
+          NovaFabric item 12: measures taken in the design and development phase
+          (Annex IV(2)).
         claim_kind: compliance
         binding_spec:
           accepts: [operator_document, criterion_binding]
       - id: C-annex-iv-13
         statement: >-
-          Annex IV(13): what the AI system has done or is required to do
-          (re-performance of the recorded run).
+          NovaFabric item 13: what the AI system has done or is required to do
+          (re-performance of the recorded run; a run record is no point of Annex IV).
         claim_kind: compliance
         strategy:
           id: A-annex-iv-13
@@ -132,13 +136,15 @@ claims:
           accepts: [replay_attestation]
       - id: C-annex-iv-14
         statement: >-
-          Annex IV(14): description of the algorithms and computing infrastructure.
+          NovaFabric item 14: algorithms and computing infrastructure
+          (Annex IV(1)(e), (2)(b) and (2)(c)).
         claim_kind: compliance
         binding_spec:
           accepts: [operator_document, completeness_assertion]
       - id: C-annex-iv-15
         statement: >-
-          Annex IV(15): accuracy, robustness, and cybersecurity test reports.
+          NovaFabric item 15: accuracy, robustness, and cybersecurity test reports
+          (Annex IV(2)(g) and (2)(h), Art. 15).
         claim_kind: compliance
         strategy:
           id: A-annex-iv-15

@@ -83,7 +83,7 @@ export default function ToolPermissionPanel({ runIds }: { runIds: string[] }) {
       </div>
 
       <div className="font-mono text-[10px] text-[var(--color-text-faint)] px-2 py-1 bg-[var(--color-bg-sunken)] rounded border border-[var(--color-border)]">
-        $ nova capture --run-id {runId || '<run_id>'} &amp;&amp; nova lineage provenance {runId || '<run_id>'}
+        $ nova lineage provenance {runId || '<run_id>'}
       </div>
 
       {error && current && (

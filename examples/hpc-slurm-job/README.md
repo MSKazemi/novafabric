@@ -23,10 +23,25 @@ nova capture --output-dir "${CAPSULE_DIR}" --environment production -- \
 Slurm schedules the job; NovaFabric captures what the job did. Neither needs to
 know about the other, which is why this works on any scheduler.
 
+### Before you submit
+
+The compute node runs `nova` and `python3` from your `PATH`, and reads this directory. So both must be
+on a filesystem that every node mounts at the same path (`/shared` below), and the virtual environment
+must be active when you submit: `sbatch` copies your environment into the job.
+
 ```bash
-cd examples/hpc-slurm-job
+# Python 3.12 or newer, at the same path on every node: a venv only links to it
+python3.12 -m venv /shared/nova-venv
+/shared/nova-venv/bin/pip install novafabric
+git clone https://github.com/MSKazemi/novafabric /shared/novafabric
+
+. /shared/nova-venv/bin/activate
+cd /shared/novafabric/examples/hpc-slurm-job
 sbatch job.sbatch        # or ./submit.sh, which does the same
 ```
+
+If your site submits with `--export=NONE`, activate the environment inside the batch script instead.
+Neither capture nor `nova validate` needs a network, so only the install needs one.
 
 `./submit.sh` exists for the machine that has no Slurm: when `sbatch` is not on
 `PATH` it prints a `skip:` message pointing at the no-scheduler path below and
@@ -73,6 +88,70 @@ from the example directory when it is present (a stub, not a real scheduler);
 and checks that every flag `job.sbatch` passes to `nova capture` is one the CLI
 declares.
 
+## A job array
+
+**Status: experimental.** Run `nova capture` inside each task: every task writes a capsule of its own.
+Save this as `array.sbatch` beside `payload.py` and submit it with `sbatch array.sbatch`:
+
+```bash
+#!/bin/bash
+#SBATCH --job-name=novafabric-array
+#SBATCH --array=0-1
+#SBATCH --output=slurm-%A_%a.out
+#SBATCH --time=00:05:00
+set -euo pipefail
+
+# What capture keeps for itself is SQLite, which is not safe on NFS or Lustre when tasks share it.
+# So it stays on the node, for this task only. Your seal key, if you have one, is only read.
+SEAL_CONFIG="${NOVAFABRIC_SEAL_CONFIG:-${NOVAFABRIC_HOME:-$HOME/.novafabric}/novaseal.yaml}"
+NOVAFABRIC_HOME="$(mktemp -d)"
+trap 'rm -rf "$NOVAFABRIC_HOME"' EXIT
+export NOVAFABRIC_HOME
+if [ -f "$SEAL_CONFIG" ]; then
+    export NOVAFABRIC_SEAL_CONFIG="$SEAL_CONFIG"
+    export NOVAFABRIC_SEAL_DB_PATH="$NOVAFABRIC_HOME/novaseal-merkle.db"
+fi
+
+# payload.py writes one file; two tasks must not write the same one.
+export NOVAFABRIC_EXAMPLE_OUT="metrics-$SLURM_ARRAY_TASK_ID.json"
+
+nova capture --output-dir "$SLURM_SUBMIT_DIR/novafabric-capsules" --environment production -- \
+    python3 "$SLURM_SUBMIT_DIR/payload.py"
+```
+
+Each capsule names its task in `host.slurm.array_job_id` and `array_task_id`. A sealed one still
+passes `nova verify` after the job, because it carries its own proof. The task's seal log is deleted
+with the rest, so it cannot show later that a seal was removed; if you need that, set
+`NOVAFABRIC_SEAL_DB_PATH` to a lasting path that is local to the node.
+
+`--runner slurm` cannot submit an array: one `nova capture` is one capsule.
+
+## A requeued job
+
+**Status: experimental.** Slurm runs a requeued job again from the start, under the same job id. Ask
+for it in your own batch script, and keep the output of the first attempt:
+
+```bash
+#SBATCH --requeue
+#SBATCH --open-mode=append
+```
+
+With `nova capture` inside the script, as in `job.sbatch`, each attempt writes a capsule of its own.
+`host.slurm.restart_count` (since v0.124.0) tells them apart: absent in the first, `1` in the second. After
+`scontrol requeue <job id>` Slurm holds the job for about two minutes before it starts again.
+
+- **`--runner slurm` does not do this.** It submits with `--no-requeue`, because a second attempt would
+  write into the same capsule. For requeue, submit your own script as above.
+- **An attempt that Slurm killed before its capture ended** leaves a capsule directory without
+  `capsule.yaml`, with the output as it was written, secrets included. Once the job has ended, run
+  `nova doctor --recover --capsules novafabric-capsules --legacy`. `--legacy` is needed because the run
+  started on another host. Not tried on a cluster.
+
+## Publishing to MLflow afterwards
+
+The job needs no tracking server. When it is done, publish its capsules from a host that reaches one:
+[publishing offline runs later](../../docs/integrations/mlflow.md#publishing-offline-runs-later).
+
 ## What is in the capsule — and what is not
 
 From a verified single-node Slurm run (`sbatch job.sbatch`, job 2):
@@ -100,7 +179,9 @@ host:
     source: environment
 ```
 
-Array jobs add `array_job_id` and `array_task_id`. Those variables are the whole
+Array jobs add `array_job_id` and `array_task_id`. A job that Slurm restarted, for
+example with `scontrol requeue`, keeps its `job_id` and adds `restart_count`
+(`SLURM_RESTART_COUNT`, since v0.124.0); the first attempt has no such line. Those variables are the whole
 list: NovaFabric reads them by name, never `SLURM_*` by prefix, so the account,
 the submit directory and anything else your site exports stay out. A value Slurm
 did not set is left out, never guessed.
@@ -129,7 +210,8 @@ node name and anything outside the list above get into sealed evidence.
 - **It does not use the `--runner slurm` backend.** That submits *through*
   NovaFabric; this example captures *inside* a job you submitted yourself, which
   is the pattern that fits existing cluster workflows.
-- **It says nothing about GPUs, MPI, or job arrays.**
+- **It says nothing about GPUs or MPI.** The array and requeue sections follow the scripts of the
+  [container test bed](../../deploy/hpc/slurm-testbed/README.md), not a run on a real cluster.
 
 ## Files
 

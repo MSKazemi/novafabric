@@ -20,7 +20,7 @@ function AssertionsPanel() {
   const rid = runId.trim();
   return (
     <div className="rounded border border-[var(--color-border)] p-4 space-y-2">
-      <h3 className="text-sm font-medium text-[var(--color-text)]">Evidence assertions <span className="text-[10px] uppercase tracking-wider text-[var(--color-text-faint)]">ADR-0087 · experimental</span></h3>
+      <h2 className="text-sm font-medium text-[var(--color-text)]">Evidence assertions <span className="text-[10px] uppercase tracking-wider text-[var(--color-text-faint)]">ADR-0087 · experimental</span></h2>
       <p className="text-xs text-[var(--color-text-muted)]">Compute a completeness assertion or criterion-evidence bindings for a capture.</p>
       <div className="flex flex-wrap items-end gap-2">
         <label className="flex flex-col gap-1 text-[10px] text-[var(--color-text-faint)]">
@@ -109,7 +109,11 @@ export default function EvidenceTab({ onNavigate, onCountChange }: Props) {
     return (
       <EvidenceDetailPanel
         bundleId={selectedId}
-        onBack={() => setSelectedId(null)}
+        onBack={() => {
+          setSelectedId(null);
+          // Back to the row it was opened from, once the list is drawn.
+          setTimeout(() => document.getElementById(`evidence-select-${selectedId}`)?.focus(), 0);
+        }}
       />
     );
   }

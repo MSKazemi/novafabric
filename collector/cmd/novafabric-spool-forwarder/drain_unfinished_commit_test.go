@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// stagedNames are the current name of a staged file and the one up to v0.123.0.
+// stagedNames are the current name of a staged file and the one up to v0.122.0.
 var stagedNames = []string{
 	"00000000000000000007.99.0123456789abcdef.jsonl.staged", "00000000000000000007.99.jsonl.tmp",
 }

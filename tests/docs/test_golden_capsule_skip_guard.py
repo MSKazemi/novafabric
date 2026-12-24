@@ -70,6 +70,7 @@ def test_the_oracle_step_tests_the_wheel_and_the_whole_fidelity_corpus() -> None
     for selection in (
         "tests/replay/fidelity",
         "tests/test_golden_capsule_compat.py",
+        "tests/evidence/test_ray_attempts_golden.py",
         "tests/test_example_evidence_lab_walkthrough.py::"
         "test_mocked_replay_of_a_default_level_capsule_never_reports_success",
     ):

@@ -171,5 +171,10 @@ def sequence_limit(text: str, start: int, end: int, limit: int) -> int | None:
     return None
 
 
+def has_sequence(text: str) -> bool:
+    """Whether :data:`SEQUENCE_PATTERN` matches anywhere in *text*."""
+    return _SEQUENCE_RE.search(text) is not None
+
+
 def strip_sequences(text: str) -> str:
     return _SEQUENCE_RE.sub("", text)

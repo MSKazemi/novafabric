@@ -16,10 +16,12 @@ import yaml
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file, read_capsule_file
 from novafabric._capsule_incomplete import capsule_streams_present, capture_incomplete_note
+from novafabric._decode_error import without_document
 from novafabric._record_limit import TooManyRecordsError, check_record_count
 from novafabric.capture.record_roles import logical_model_calls
 from novafabric.diff._align import align_model_calls, align_tool_calls
-from novafabric.diff._assets import compare_assets
+from novafabric.diff._assets import compare_assets, compare_skill_files
+from novafabric.diff._definitions import compare_definitions
 from novafabric.diff._first_divergence import StreamComparison, first_divergence
 from novafabric.diff._report import DiffReport
 from novafabric.diff._shape import (
@@ -32,11 +34,15 @@ from novafabric.diff._shape import (
 from novafabric.diff._wire import is_generic_wire, wire_request_view, wire_response_view
 from novafabric.diff._withheld import (
     ADAPTER_STREAMS,
+    ERROR_MESSAGE,
     NOT_COMPARABLE_ONE_SIDE,
     NOT_COMPARABLE_OTHER_KEY,
     NOT_COMPARABLE_UNAVAILABLE,
+    NOT_RECORDED,
     error_not_compared,
+    error_note,
     stream_not_compared,
+    stream_note,
 )
 
 
@@ -450,7 +456,7 @@ def _load_yaml(path: Path, budget: _ReadBudget | None = None) -> dict[str, Any]:
     except OSError as exc:
         raise _unreadable(path, exc) from exc
     except UnicodeDecodeError as exc:
-        raise CapsuleFileError(path, f"not UTF-8 (byte {exc.start})") from exc
+        raise CapsuleFileError(path, f"not UTF-8 (byte {exc.start})") from without_document(exc)
     try:
         data = _bounded_yaml.safe_load(text)
     except _bounded_yaml.YamlLimitError as exc:
@@ -755,11 +761,19 @@ class DiffEngine:
         self._diff_env(capsule_a, capsule_b, report, budget)
         model_calls = self._diff_model_calls(capsule_a, capsule_b, report, budget)
         tool_calls = self._diff_tool_calls(capsule_a, capsule_b, report, budget)
+        report.tool_definitions = compare_definitions(
+            tool_calls.records_a, tool_calls.records_b,
+            # A replay capsule holds copies of the original run's records.
+            observed_a=not manifest_a.get("replay_mode"),
+            observed_b=not manifest_b.get("replay_mode"),
+        )
         self._diff_outputs(capsule_a, capsule_b, report)
         self._diff_assets(capsule_a, capsule_b, report, budget)
         self._note_withheld(capsule_a, capsule_b, report, budget)
         if error_not_compared(manifest_a, manifest_b):
-            report.withheld_not_compared["the run's error message"] = NOT_COMPARABLE_UNAVAILABLE
+            report.withheld_not_compared[ERROR_MESSAGE] = NOT_COMPARABLE_UNAVAILABLE
+        elif error_note(manifest_a, manifest_b):
+            report.not_recorded[ERROR_MESSAGE] = NOT_RECORDED
         # Issue #74: the earliest call where the two runs stop agreeing.
         report.first_divergence = first_divergence((model_calls, tool_calls))
         if report.approximate_alignment and report.first_divergence is not None:
@@ -1018,6 +1032,7 @@ class DiffEngine:
         report.asset_changes, report.assets_not_comparable, unreadable = compare_assets(
             records_a, records_b
         )
+        report.skill_files = compare_skill_files(records_a, records_b)
         # The key appears only when a line was skipped, so other reports are unchanged.
         for side, count in (("a", skipped_a + unreadable[0]), ("b", skipped_b + unreadable[1])):
             if count:
@@ -1026,13 +1041,15 @@ class DiffEngine:
     def _note_withheld(
         self, capsule_a: Path, capsule_b: Path, report: DiffReport, budget: _ReadBudget | None
     ) -> None:
-        """Name each adapter stream whose content was withheld and may differ."""
+        """Name each adapter stream whose content was left out and may differ."""
         for name in ADAPTER_STREAMS:
             records_a, skipped_a = _read_jsonl(capsule_a / name, budget)
             records_b, skipped_b = _read_jsonl(capsule_b / name, budget)
             reason = stream_not_compared(records_a, records_b, skipped_a + skipped_b)
             if reason is not None:
                 report.withheld_not_compared[name] = reason
+            elif note := stream_note(records_a, records_b, skipped_a + skipped_b):
+                report.not_recorded[name] = note
 
     def _diff_outputs(
         self, capsule_a: Path, capsule_b: Path, report: DiffReport

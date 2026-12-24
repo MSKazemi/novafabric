@@ -60,8 +60,18 @@ SCHEMA_VERSION = "0.1.0"
 FACET_NAME = "canary_run"
 
 
+#: The replay modes that run the pinned program again as it was. ``forensic``,
+#: ``semantic`` and ``exact`` only read the capsule, so they say nothing about the
+#: stack; ``intervention`` changes an event on purpose.
+SUPPORTED_REPLAY_MODES = frozenset({"mocked"})
+
+
 class CanaryError(ValueError):
     """A canary-run record could not be built."""
+
+
+class UnsupportedReplayModeError(CanaryError):
+    """The replay's mode cannot answer the canary question, whatever its verdict."""
 
 
 def _parse_rfc3339(value: str, *, field: str) -> datetime:
@@ -157,6 +167,8 @@ class CanaryRun(BaseModel):
     #: NF-153 alarms on not_equivalent.
     alarm: bool
     components: dict[str, str] = Field(default_factory=dict)
+    #: The mode of the replay, as the caller stated it. None when not stated.
+    replay_mode: str | None = None
 
     @field_validator("baseline_id")
     @classmethod
@@ -174,16 +186,27 @@ def record_canary_run(
     equivalent: bool,
     drift_score: float | None = None,
     baseline_stack: Mapping[str, str] | None = None,
+    replay_mode: str | None = None,
 ) -> CanaryRun:
     """Record one canary replay.
 
     *equivalent* is the C3 verdict — this function does not score equivalence.
     ``alarm`` is derived from it, never passed in, so the two cannot disagree.
 
+    *replay_mode* is the mode the replay ran in. A mode outside
+    :data:`SUPPORTED_REPLAY_MODES` gives no record, so its verdict is never a pass.
+
     Raises:
+        UnsupportedReplayModeError: *replay_mode* did not run the pinned program again
+            as it was.
         CanaryError: on a bad ``ran_at``, an empty stack, or a ``drift_score``
             that is not a finite number in ``[0, 1]``.
     """
+    if replay_mode is not None and replay_mode not in SUPPORTED_REPLAY_MODES:
+        raise UnsupportedReplayModeError(
+            f"replay mode {replay_mode[:40]!r} is not supported for a canary: it did not run the "
+            "pinned program again as it was, so its verdict says nothing about the stack"
+        )
     moment = _parse_rfc3339(ran_at, field="ran_at")
     score = _check_drift_score(drift_score)
     fingerprint = stack_fingerprint(stack)
@@ -202,6 +225,7 @@ def record_canary_run(
             # alarm that could disagree with its own verdict is worthless.
             alarm=not equivalent,
             components={str(k): str(v) for k, v in stack.items()},
+            replay_mode=replay_mode,
         )
     except ValueError as exc:
         raise CanaryError(str(exc)) from exc

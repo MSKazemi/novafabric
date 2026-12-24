@@ -12,6 +12,8 @@ requires-python = ">=3.12"
 authors = [{ name = "Mohsen Seyedkazemi Ardebili" }]
 # Only the Task SDK: the operators drive the `nova` command line, so NovaFabric
 # can live in its own environment. Install `[local]` to put it in this one.
+# Task SDK 1.4 comes with Airflow 3.4. No upper limit: it would block an Airflow upgrade,
+# and novafabric_airflow/versions.py warns about an untested version instead.
 dependencies = ["apache-airflow-task-sdk>=1.4.0"]
 
 [project.optional-dependencies]

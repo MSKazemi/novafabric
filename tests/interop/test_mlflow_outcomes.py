@@ -11,10 +11,11 @@ import pytest
 import yaml
 
 from novafabric.assure.alarm import AlarmError, AlarmVerdict
-from novafabric.interop.mlflow_outcomes import score_window, window_alarm
+from novafabric.interop.mlflow_outcomes import WindowSelection, score_window, window_alarm
 from novafabric.interop.mlflow_scores import ScoreReceipt, score_receipt
 
 BASELINE = [1] * 20
+GUIDE = Path(__file__).resolve().parents[2] / "docs" / "integrations" / "mlflow.md"
 
 
 @pytest.fixture(autouse=True)
@@ -22,11 +23,13 @@ def _home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
 
 
-def capsule(tmp_path: Path, number: int) -> Path:
+def capsule(tmp_path: Path, number: int, **extra: Any) -> Path:
     directory = tmp_path / f"capsule-{number}"
     directory.mkdir()
     (directory / "capsule.yaml").write_text(
-        yaml.safe_dump({"run_id": f"01HZY000000000000000000{number:03d}", "status": "success"}),
+        yaml.safe_dump(
+            {"run_id": f"01HZY000000000000000000{number:03d}", "status": "success", **extra}
+        ),
         encoding="utf-8",
     )
     return directory
@@ -165,3 +168,103 @@ def test_ambiguous_requests_are_refused(tmp_path: Path) -> None:
         window([run], [], not_before=datetime(2026, 1, 1))
     with pytest.raises(ValueError, match="no capsule"):
         window([], [])
+
+
+def test_runs_picked_after_the_scores_show_in_the_window_and_the_alarm(tmp_path: Path) -> None:
+    runs = [capsule(tmp_path, n) for n in range(22)]
+    receipts = [receipt(run, index < 20) for index, run in enumerate(runs)]
+
+    silent = window(runs[:20], receipts)
+    alarm = window_alarm(silent, BASELINE)
+    assert (silent.selection, silent.scored_not_listed) == (None, 2)
+    # The scores alone cannot show the picking, so the verdict stays; the numbers show it.
+    assert alarm.verdict is AlarmVerdict.no_regression
+    assert alarm.population == {
+        "expected": 20, "unknown": 0, "scored_not_listed": 2, "selection": "unknown",
+    }
+
+    stated = WindowSelection(rule="runs of one day", candidates=22, left_out={"score too low": 2})
+    alarm = window_alarm(window(runs[:20], receipts, selection=stated), BASELINE)
+    assert alarm.population is not None
+    assert alarm.population["selection"] == {
+        "rule": "runs of one day", "candidates": 22, "left_out": {"score too low": 2},
+    }
+
+
+def test_the_population_is_kept_when_nothing_has_an_outcome(tmp_path: Path) -> None:
+    alarm = window_alarm(window([capsule(tmp_path, 1)], []), BASELINE)
+
+    assert alarm.population is not None
+    assert (alarm.population["expected"], alarm.population["unknown"]) == (1, 1)
+
+
+def test_a_listed_run_that_cannot_be_read_is_not_counted_as_not_listed(tmp_path: Path) -> None:
+    run = capsule(tmp_path, 1)
+    run = run.rename(tmp_path / "01HZY000000000000000000001")
+    taken = receipt(run, True)
+    (run / "capsule.yaml").unlink()
+
+    result = window([run], [taken])
+    assert (result.runs[0].reason, result.scored_not_listed) == ("capsule_unusable", 0)
+
+
+def test_a_selection_that_does_not_add_up_or_says_nothing_is_refused(tmp_path: Path) -> None:
+    run = capsule(tmp_path, 1)
+    with pytest.raises(ValueError, match="does not add up"):
+        window([run], [], selection=WindowSelection(rule="all", candidates=3))
+    for bad in (
+        {"rule": "  ", "candidates": 1},
+        {"rule": "all", "candidates": 0},
+        {"rule": "all", "candidates": 1, "left_out": {"x": 0}},
+    ):
+        with pytest.raises(ValueError):
+            WindowSelection.model_validate(bad)
+
+
+def test_a_replay_that_ran_nothing_is_unknown_and_never_a_pass(tmp_path: Path) -> None:
+    modes = ("forensic", "semantic", "exact", "intervention", "", 7, "mocked")
+    original = "01HZY0000000000000000000ZZ"
+    runs = [
+        capsule(tmp_path, n, replay_mode=mode, replay_of_run_id=original)
+        for n, mode in enumerate(modes)
+    ]
+    runs.append(capsule(tmp_path, 90, replay_of_run_id=original))
+    result = window(runs, [receipt(run, True) for run in runs])
+
+    reasons = [run.reason for run in result.runs]
+    unsupported = "replay_mode_unsupported"
+    assert reasons == [unsupported] * 6 + [None, unsupported]
+    assert result.outcomes == (1,)
+    assert window_alarm(result, BASELINE).verdict is AlarmVerdict.inconclusive
+
+
+def _not_detected() -> str:
+    section = GUIDE.read_text(encoding="utf-8").split("## Regression alarm over saved receipts")[1]
+    return " ".join(section.split("\n## ")[0].split("Not detected:")[1].split())
+
+
+def test_a_feedback_loop_is_not_detected_and_the_guide_says_so(tmp_path: Path) -> None:
+    """Each run used the outputs that the scorer liked before. The receipts do not hold that."""
+    first = [capsule(tmp_path, n) for n in range(20)]
+    second = [
+        capsule(tmp_path, n + 100, command=["agent", "--examples-from", first[n].name])
+        for n in range(20)
+    ]
+    plain = window_alarm(window(first, [receipt(r, True) for r in first]), BASELINE)
+    looped = window_alarm(window(second, [receipt(r, True) for r in second]), BASELINE)
+
+    assert looped == plain  # nothing distinguishes them
+    assert looped.population is not None and looped.population["selection"] == "unknown"
+    assert "feedback loop" in _not_detected()
+
+
+def test_stale_context_is_not_detected_and_the_guide_says_so(tmp_path: Path) -> None:
+    """The scorer passed an answer built on an old document. A pass stays a pass."""
+    run = capsule(tmp_path, 1)
+    (run / "vector_retrievals.jsonl").write_text(
+        '{"index_version":"2020-01-01","document":"replaced since"}\n', encoding="utf-8"
+    )
+    result = window([run], [receipt(run, True)])
+
+    assert [(r.outcome, r.reason) for r in result.runs] == [(True, None)]
+    assert "stale context" in _not_detected()
