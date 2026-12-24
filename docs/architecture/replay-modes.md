@@ -1180,14 +1180,18 @@ reason?}` and `nova replay` prints it.
 | `state` | What happens |
 |---|---|
 | `verified` | the replay proceeds. A `reason` says what the seal does not cover: `unbound_files` (a file replay reads was added after sealing; `nova verify` reports such a file and does not fail on it) or `no_evidence_digests` (a seal that signs the manifest only) |
-| `unsealed` | the capsule has no `.seal`: the replay proceeds, and what it replayed is an unauthenticated record. While `novaseal.yaml` [cannot be used](../novaseal-configuration.md#when-the-config-does-not-load), `mocked` and `intervention` refuse it as `invalid` (`seal_config_unusable`), also when it was never sealed: a removed seal cannot be ruled out |
-| `invalid` | the capsule has a `.seal` that does not verify: `mocked` and `intervention` **refuse** it, `status: aborted`, `error.type: CapsuleSealInvalid` naming the reason code, exit `1` (also under `--dry-run`); `mocked` records `fidelity.verdict: failed`. `forensic`, `semantic` and `exact` run and report the state; their exit code is unchanged |
+| `unsealed` | the capsule has no `.seal`, and nothing here shows that one was removed without a record: the replay proceeds, and what it replayed is an unauthenticated record. While `novaseal.yaml` [cannot be used](../novaseal-configuration.md#when-the-config-does-not-load), `mocked` and `intervention` refuse it as `invalid` (`seal_config_unusable`), also when it was never sealed: a removed seal cannot be ruled out |
+| `invalid` | the capsule has a `.seal` that does not verify, or its seal was [removed without a record](sealing-and-verification.md#a-removed-seal) (`seal_removed`): `mocked` and `intervention` **refuse** it, `status: aborted`, `error.type: CapsuleSealInvalid` naming the reason code, exit `1` (also under `--dry-run`); `mocked` records `fidelity.verdict: failed`. `forensic`, `semantic` and `exact` run and report the state; their exit code is unchanged |
 
 There is no flag to override a refusal; `nova verify <capsule>` shows the details.
 A sealed capsule edited on purpose — including its `replay.yaml` — has to be
-sealed again, or have `.seal/` removed, which the result then reports as
-`unsealed` (`nova verify` calls such a capsule
-[tampered](sealing-and-verification.md#a-removed-seal) when the seal log holds its run). `nova evidence attest-replay` signs nothing for a refused capsule.
+sealed again. Deleting `.seal/` is not a way around the refusal: where the seal log
+on this host holds the run, the capsule is `invalid` (`seal_removed`), and `nova verify`
+calls it [tampered](sealing-and-verification.md#a-removed-seal). It reads as `unsealed`
+only where the log does not show the run (no log here, a log in Postgres, one that
+cannot be read, or a seal made by a release that did not log the run id). A seal removed by
+[`nova redact --force-unseal`](../cli-reference.md#nova-redact-capsule), which records the
+removal, reads as `unsealed`. `nova evidence attest-replay` signs nothing for a refused capsule.
 The capsule checks (`forensic`, `exact`, `semantic`) serve nothing, so they
 report the state and refuse nothing. `nova evidence attest-replay` signs nothing
 for a capsule whose seal does not verify, in any mode. The dashboard replay
