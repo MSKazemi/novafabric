@@ -36,7 +36,9 @@ from starlette.concurrency import run_in_threadpool
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import (
     CapsuleFileTooLargeError,
+    CapsuleLinkError,
     CapsuleRequiredFileError,
+    CapsuleSpecialFileError,
     read_required_capsule_member,
 )
 from novafabric._capsule_manifest import _MAX_MANIFEST_BYTES as MAX_MANIFEST_BYTES
@@ -1446,12 +1448,14 @@ def _load_manifest(cdir: Path) -> dict[str, Any]:
                 f"{MAX_MANIFEST_BYTES:,} bytes",
                 code="capsule_file_too_large",
             ) from exc
-        raise ConflictError(
-            f"capsule.yaml of {cdir.name} is present but cannot be used ({exc.reason})",
-            code="capsule_file_unusable",
-        ) from exc
+        unusable = f"capsule.yaml of {cdir.name} is present but cannot be used"
+        if isinstance(exc.__cause__, CapsuleLinkError | CapsuleSpecialFileError):
+            text = f"{unusable} ({exc.reason})"  # names capsule-relative files only
+        else:  # an OS error or a decoder's text can name a file of the server
+            text = client_error_text(exc, where="reading capsule.yaml", message=unusable)
+        raise ConflictError(text, code="capsule_file_unusable") from exc
     if text is None:
-        raise NotFoundError(f"capsule.yaml not found in {cdir}")
+        raise NotFoundError(f"capsule.yaml not found in capsule {cdir.name}")
     raw = _bounded_yaml.safe_load(text)
     return dict(raw) if raw else {}
 

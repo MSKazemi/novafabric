@@ -132,10 +132,10 @@ def _read_member_chunk(src: IO[bytes], size: int, info: zipfile.ZipInfo) -> byte
     except _CORRUPT_MEMBER_ERRORS as exc:
         raise _unreadable_member(info.filename, str(exc) or type(exc).__name__) from exc
     except OSError as exc:
-        # The bz2 decompressor reports corrupt data as a plain OSError. Any other
-        # OSError here is the server's own disk and stays a 500.
-        if info.compress_type == zipfile.ZIP_BZIP2:
-            raise _unreadable_member(info.filename, str(exc) or "corrupt bzip2 data") from exc
+        # The bz2 decompressor reports corrupt data as an OSError without an errno. One
+        # with an errno is the server's own disk and stays a 500.
+        if info.compress_type == zipfile.ZIP_BZIP2 and exc.errno is None:
+            raise _unreadable_member(info.filename, "corrupt bzip2 data") from exc
         raise
 
 
