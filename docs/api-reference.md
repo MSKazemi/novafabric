@@ -242,7 +242,8 @@ confined to allowlisted roots. A **write** may target only `$NOVAFABRIC_HOME/exp
 `$NOVAFABRIC_HOME/evidence` or `$NOVAFABRIC_EVIDENCE_DIR`. A **read** may also target
 `$NOVAFABRIC_HOME` and the server's capsule directory. Each path is resolved, symlinks included,
 before it is checked. A `..` segment, or a path that resolves outside the roots, is refused with
-**403**. An empty path or a NUL byte is refused with **400**. Relative paths are taken from
+**403**. An empty path, a NUL byte, or a folder where a file is to be written (`output_path`,
+`db_path`, `target_db`) is refused with **400**. Relative paths are taken from
 `$NOVAFABRIC_HOME` (reads) or `$NOVAFABRIC_HOME/exports` (writes). Operators add directories with
 `NOVAFABRIC_SERVE_PATH_ROOTS` (absolute paths, `os.pathsep`-separated).
 `NOVAFABRIC_SERVE_ALLOW_ANY_PATH` is no longer honoured.

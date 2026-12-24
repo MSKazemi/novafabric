@@ -1895,10 +1895,12 @@ def create_app(
         """A signing key/certificate the request names: key material allowed, no other secret."""
         return _confine_path(candidate, lambda c: _serve_paths.confine_key(c, capsule_dir))
 
-    def _confine_write(candidate: str | Path) -> Path:
+    def _confine_write(candidate: str | Path, *, directory: bool = False) -> Path:
         """A path the request asks the server to write: the export/evidence dirs only.
 
         Never a file a capsule's seal covers, nor a directory in a sealed capsule.
+        Unless the route writes a *directory*, never a folder either: a write root that
+        does not exist yet would be created as a file, and refuse every later export.
         """
         from novafabric.cli._sealed_output import (  # noqa: PLC0415
             sealed_directory_reason,
@@ -1913,6 +1915,10 @@ def create_app(
         )
         if reason is not None:
             raise HTTPException(status_code=409, detail=reason)
+        if not directory and (target.is_dir() or target in _serve_paths.write_roots()):
+            raise HTTPException(
+                status_code=400, detail="path names a folder; name a file inside it"
+            )
         return target
 
     def _capsule_target(capsule_path_str: str, *, require_manifest: bool = True) -> Path:
@@ -13353,7 +13359,7 @@ def create_app(
         if not output:
             raise HTTPException(status_code=422, detail="output is required")
         source_path = _confine_read(source)
-        output_path = _confine_write(output)
+        output_path = _confine_write(output, directory=True)
         if not source_path.exists():
             raise HTTPException(status_code=404, detail=f"Source not found: {source}")
         try:
