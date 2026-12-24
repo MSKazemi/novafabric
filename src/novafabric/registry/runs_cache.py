@@ -398,10 +398,38 @@ def query_runs(
     after: tuple[str | None, str] | None = None,
     agent: str | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
-    """Return (page, total_count) from the index.
+    """Return (page, total_count) from the index. The page is :func:`query_runs_page`'s.
 
     ``total_count`` counts every row the filters match, on every page: ``after``
-    and ``offset`` choose the page and never change it.
+    and ``offset`` choose the page and never change it. Counting reads every match,
+    so a caller with no use for the total asks for the page alone.
+    """
+    page = query_runs_page(
+        conn, limit=limit, offset=offset, since=since, until=until, status=status, q=q,
+        after=after, agent=agent,
+    )
+    if after is None and len(page) < limit and (page or offset == 0):
+        # The matches ended on this page. A search for text few runs hold compares
+        # every command once here, and would once more in a count.
+        return page, offset + len(page)
+    where, params = _run_filters(conn, since, until, status, q, agent)
+    total = conn.execute(f"SELECT COUNT(*) FROM runs_cache WHERE {where}", params).fetchone()[0]
+    return page, total
+
+
+def query_runs_page(
+    conn: sqlite3.Connection,
+    *,
+    limit: int = 100,
+    offset: int = 0,
+    since: str | None = None,
+    until: str | None = None,
+    status: str | None = None,
+    q: str | None = None,
+    after: tuple[str | None, str] | None = None,
+    agent: str | None = None,
+) -> list[dict[str, Any]]:
+    """Return one page of runs from the index: newest first, undated runs last.
 
     ``q`` matches the run_id or the command, ``agent`` the command only: a literal
     substring, ignoring case.
@@ -417,47 +445,7 @@ def query_runs(
     ``created_at`` element is None seeks within that tail by ``run_id``
     alone (ADR-0206 D1 / spec "NULL ordering").
     """
-    where_parts = ["1=1"]
-    params: list[Any] = []
-    if since:
-        where_parts.append("created_at >= ?")
-        params.append(lower_bound(since))
-    if until:
-        # An empty date is no date: NULL already fails the comparison.
-        where_parts.append("created_at > '' AND created_at <= ?")
-        params.append(upper_bound(until))
-    if status and status != "all":
-        where_parts.append("status = ?")
-        params.append(status)
-    if q or agent:
-        conn.create_function("nf_text_matches", 3, _text_matches, deterministic=True)
-    if q:
-        where_parts.append("nf_text_matches(run_id, command_json, ?)")
-        params.append(q.lower())
-    if agent:
-        # Run-history report filter. SQL-side so keyset pages stay full-sized.
-        where_parts.append("nf_text_matches(NULL, command_json, ?)")
-        params.append(agent.lower())
-
-    total = conn.execute(
-        f"SELECT COUNT(*) FROM runs_cache WHERE {' AND '.join(where_parts)}", params
-    ).fetchone()[0]
-
-    return _page(
-        conn, " AND ".join(where_parts), params, limit=limit, offset=offset, after=after
-    ), total
-
-
-def _page(
-    conn: sqlite3.Connection,
-    where: str,
-    params: list[Any],
-    *,
-    limit: int,
-    offset: int,
-    after: tuple[str | None, str] | None,
-) -> list[dict[str, Any]]:
-    """The rows of one page, newest first, undated runs last."""
+    where, params = _run_filters(conn, since, until, status, q, agent)
 
     def fetch(seek: str, seek_params: list[Any], limit: int, offset: int = 0) -> list[Any]:
         return conn.execute(
@@ -488,6 +476,39 @@ def _page(
         d["command"] = json.loads(cmd) if cmd else []
         out.append(d)
     return out
+
+
+def _run_filters(
+    conn: sqlite3.Connection,
+    since: str | None,
+    until: str | None,
+    status: str | None,
+    q: str | None,
+    agent: str | None,
+) -> tuple[str, list[Any]]:
+    """The ``WHERE`` text of the list filters and its parameters."""
+    where_parts = ["1=1"]
+    params: list[Any] = []
+    if since:
+        where_parts.append("created_at >= ?")
+        params.append(lower_bound(since))
+    if until:
+        # An empty date is no date: NULL already fails the comparison.
+        where_parts.append("created_at > '' AND created_at <= ?")
+        params.append(upper_bound(until))
+    if status and status != "all":
+        where_parts.append("status = ?")
+        params.append(status)
+    if q or agent:
+        conn.create_function("nf_text_matches", 3, _text_matches, deterministic=True)
+    if q:
+        where_parts.append("nf_text_matches(run_id, command_json, ?)")
+        params.append(q.lower())
+    if agent:
+        # Run-history report filter. SQL-side so keyset pages stay full-sized.
+        where_parts.append("nf_text_matches(NULL, command_json, ?)")
+        params.append(agent.lower())
+    return " AND ".join(where_parts), params
 
 
 def _window_where(
@@ -727,6 +748,11 @@ def get_run_summary(
 def count_cached_runs(conn: sqlite3.Connection) -> int:
     """Return total rows in runs_cache. Zero means the cache is unpopulated."""
     return int(conn.execute("SELECT COUNT(*) FROM runs_cache").fetchone()[0])
+
+
+def has_cached_runs(conn: sqlite3.Connection) -> bool:
+    """Whether the cache is populated, without counting it."""
+    return conn.execute("SELECT 1 FROM runs_cache LIMIT 1").fetchone() is not None
 
 
 def prune_orphaned_runs(conn: sqlite3.Connection) -> int:

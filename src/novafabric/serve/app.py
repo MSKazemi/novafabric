@@ -76,6 +76,7 @@ from novafabric.capsule._manifest_write import (
 from novafabric.query.cache import RunDateStore
 from novafabric.registry.runs_cache import (
     count_cached_runs,
+    has_cached_runs,
     widen_page_cache,
 )
 from novafabric.registry.runs_cache import (
@@ -2435,7 +2436,7 @@ def create_app(
             init_schema(_conn)
             widen_page_cache(_conn)
             try:
-                if count_cached_runs(_conn) > 0:
+                if has_cached_runs(_conn):
                     page, total = _query_runs_cache(
                         _conn, limit=limit, offset=offset,
                         since=since, until=until, status=status, q=q,
@@ -2903,7 +2904,7 @@ def create_app(
             init_schema(_conn)
             widen_page_cache(_conn)
             try:
-                if count_cached_runs(_conn) > 0:
+                if has_cached_runs(_conn):
                     # Fast path: true keyset — the decoded (created_at, run_id)
                     # cursor seeks directly in the index (O(page)); no
                     # cursor→OFFSET COUNT(*) conversion (ADR-0199).

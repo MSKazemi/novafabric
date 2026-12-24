@@ -6,6 +6,8 @@ companion that compares the answer with one computed from the seeded rows.
 """
 from __future__ import annotations
 
+import csv
+import io
 import random
 import sqlite3
 from collections.abc import Callable, Iterator
@@ -223,3 +225,66 @@ def test_a_page_deep_in_the_list_reads_no_more_runs_than_the_first(tmp_path: Pat
         page = _steps(conn, lambda cursor=cursor: query_runs(conn, limit=20, after=cursor))
         assert page - count < 3 * first, f"after {depth} runs"
     conn.close()
+
+
+# ── counting the matches ─────────────────────────────────────────────────────
+
+
+@pytest.fixture()
+def compared(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[object]]:
+    """The run_id argument of every text comparison (a full decode of a command)."""
+    seen: list[object] = []
+    matches = runs_cache._text_matches
+
+    def _matches(run_id: object, command_json: object, needle: str) -> int:
+        seen.append(run_id)
+        return matches(run_id, command_json, needle)
+
+    monkeypatch.setattr(runs_cache, "_text_matches", _matches)
+    yield seen
+
+
+@pytest.mark.parametrize("filters", _FILTERS)
+@pytest.mark.parametrize("limit", [1, 50, 600, 601])
+@pytest.mark.parametrize("offset", [0, 40, 599, 600, 900])
+def test_the_total_is_every_match_at_any_offset(
+    tmp_path: Path, filters: dict[str, Any], limit: int, offset: int
+) -> None:
+    db = tmp_path / "registry.db"
+    expected = _matching(_seed(db, 600), filters)
+    conn = registry_store.get_connection(db)
+    page, total = query_runs(conn, limit=limit, offset=offset, **filters)
+    conn.close()
+    assert total == len(expected)
+    assert [r["run_id"] for r in page] == expected[offset : offset + limit]
+
+
+def test_a_search_that_ends_on_its_page_compares_each_run_once(
+    tmp_path: Path, compared: list[object]
+) -> None:
+    db = tmp_path / "registry.db"
+    _seed(db, 600)
+    conn = registry_store.get_connection(db)
+    assert query_runs(conn, limit=100, q="nowhere") == ([], 0)
+    assert len(compared) == 600
+    compared.clear()
+    page, total = query_runs(conn, limit=100, q="agent-3")
+    conn.close()
+    assert len(page) == total == 86
+    assert len(compared) == 600
+
+
+@pytest.mark.parametrize("agent", [None, "agent-3"])
+def test_the_run_history_csv_counts_nothing(
+    tmp_path: Path, opened: list[tuple[int, str]], compared: list[object], agent: str | None
+) -> None:
+    db = tmp_path / "registry.db"
+    expected = _matching(_seed(db, 600), {"q": agent or ""})
+    opened.clear()
+    body = "".join(
+        reports.iter_run_history_csv(tmp_path / "caps", agent=agent, db_path=db, page_size=50)
+    )
+    assert [row["run_id"] for row in csv.DictReader(io.StringIO(body))] == expected
+    assert [sql for _, sql in opened if "COUNT(" in sql] == []
+    # Each run once, and the few that share a time with the last run of a page again.
+    assert len(compared) <= (660 if agent else 0)
