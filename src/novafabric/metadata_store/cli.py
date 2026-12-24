@@ -174,12 +174,22 @@ def migrate_to_postgres_cmd(
     verification_passed = True
 
     for table in _TABLES:
-        result = _migrate_table(
-            sqlite_conn=sqlite_conn,
-            pg_conn=pg_conn,
-            table=table,
-            batch_size=batch_size,
-        )
+        try:
+            result = _migrate_table(
+                sqlite_conn=sqlite_conn,
+                pg_conn=pg_conn,
+                table=table,
+                batch_size=batch_size,
+            )
+        except psycopg.Error as exc:
+            # For example an id that is not a UUID, which the server cannot hold.
+            console.print(
+                f"[red]FAIL[/red] {table}: Postgres refused a row, and none of this "
+                f"table was migrated: {escape(str(exc))}"
+            )
+            sqlite_conn.close()
+            pg_conn.close()
+            raise typer.Exit(code=1) from exc
         summary[table] = result
 
         if result["skipped"]:
@@ -569,34 +579,37 @@ def _upgrade_registry_track(backend: str, revision: str) -> None:
 # ---------------------------------------------------------------------------
 
 
+# The column types and keys of ``PostgresMetadataStore.bootstrap`` and migration v001:
+# with TEXT ids neither could add the tenant policy, so the server could not use the
+# migrated database and ``nova db upgrade`` failed on it.
 _PG_DDL = """
 CREATE TABLE IF NOT EXISTS runs (
-    run_id            TEXT,
-    tenant_id         TEXT,
+    run_id            UUID,
+    tenant_id         UUID,
     event_type        TEXT,
-    global_run_id     TEXT,
-    started_at        TEXT,
+    global_run_id     UUID,
+    started_at        TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     status            TEXT DEFAULT 'pending',
     world_size        BIGINT,
     expected_children BIGINT,
     children_arrived  BIGINT DEFAULT 0,
-    PRIMARY KEY (run_id, tenant_id)
+    PRIMARY KEY (run_id, tenant_id, started_at)
 );
 CREATE TABLE IF NOT EXISTS capsules (
     capsule_uri TEXT PRIMARY KEY,
-    run_id      TEXT,
-    tenant_id   TEXT
+    run_id      UUID,
+    tenant_id   UUID
 );
 CREATE TABLE IF NOT EXISTS signatures (
-    run_id         TEXT,
-    tenant_id      TEXT,
+    run_id         UUID,
+    tenant_id      UUID,
     signature_hash TEXT,
-    payload_json   TEXT,
+    payload_json   JSONB,
     PRIMARY KEY (run_id, signature_hash)
 );
 CREATE TABLE IF NOT EXISTS retention_policies (
-    tenant_id   TEXT PRIMARY KEY,
-    policy_json TEXT
+    tenant_id   UUID PRIMARY KEY,
+    policy_json JSONB
 );
 """
 
