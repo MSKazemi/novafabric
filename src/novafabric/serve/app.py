@@ -3355,7 +3355,9 @@ def create_app(
 
             # The log scan is read-only and may be large: off the event loop.
             removed = await asyncio.to_thread(removed_seal_detail, cdir)
-            digest = no_seal_digest_fields(removed=removed is not None)
+            digest = await asyncio.to_thread(
+                no_seal_digest_fields, cdir, removed=removed is not None
+            )
             try:
                 state = unseal_state(cdir)
             except UnsealError as exc:

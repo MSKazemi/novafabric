@@ -122,6 +122,83 @@ def test_a_removed_seal_is_not_called_never_sealed(runs: Path, sealed: Sealer) -
         _assert_no_digest(answer, "seal_removed")
 
 
+_LOG_PASSWORD = "not-a-" + "real-pw"
+
+
+def _unread_log(how: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Configure a NovaSeal log that this server does not or cannot read."""
+    if how == "postgres":
+        location = f"postgresql://nova:{_LOG_PASSWORD}@db.invalid/seals"
+    else:
+        (tmp_path / "damaged.db").write_bytes(b"this is not a database" * 100)
+        location = str(tmp_path / "damaged.db")
+    monkeypatch.setenv("NOVAFABRIC_SEAL_DB_PATH", location)
+
+
+@pytest.mark.parametrize("how", ["postgres", "damaged"])
+def test_a_log_that_was_not_read_does_not_say_never_sealed(
+    runs: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    write_capsule(runs, "plain")
+    _unread_log(how, tmp_path, monkeypatch)
+    for answer in _answers(runs, "plain"):
+        _assert_no_digest(answer, "removal_not_checked")
+        assert answer["sealed"] is False
+        assert "tampered" not in answer  # what was not checked is not a finding
+        assert _LOG_PASSWORD not in json.dumps(answer)
+        assert "db.invalid" not in json.dumps(answer)
+
+
+def test_a_log_that_is_not_there_leaves_nothing_unchecked(
+    runs: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_capsule(runs, "plain")
+    monkeypatch.setenv("NOVAFABRIC_SEAL_DB_PATH", str(tmp_path / "never-made.db"))
+    for answer in _answers(runs, "plain"):
+        _assert_no_digest(answer, "not_sealed")
+    assert not (tmp_path / "never-made.db").exists()
+
+
+def test_a_log_that_was_read_and_does_not_name_the_run_says_not_sealed(
+    runs: Path, tmp_path: Path, sealed: Sealer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sealed(runs, "other")
+    write_capsule(runs, "plain")
+    log = tmp_path / "seal-work" / "other-merkle.db"
+    assert log.is_file()
+    monkeypatch.setenv("NOVAFABRIC_SEAL_DB_PATH", str(log))
+    for answer in _answers(runs, "plain"):
+        _assert_no_digest(answer, "not_sealed")
+
+
+@pytest.mark.parametrize("how", ["postgres", "damaged"])
+def test_what_the_capsule_itself_tells_needs_no_log(
+    runs: Path, tmp_path: Path, sealed: Sealer, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """A recorded removal, a kept seal nothing names and a present seal keep their status."""
+    kept = ".seal.unsealed-20260101T000000Z"
+    signed, renamed, on_purpose = (sealed(runs, name) for name in ("one", "two", "three"))
+    for capsule in (renamed, on_purpose):
+        (capsule / ".seal").rename(capsule / kept)
+    event = {
+        "unsealed_at": "2026-01-01T00:00:00Z",
+        "unsealed_by": "alice",
+        "reason": "leaked key",
+        "command": "nova redact",
+        "seal_moved_to": kept,
+        "seal_verified_before_removal": True,
+    }
+    (on_purpose / "unseal-record.json").write_text(json.dumps({"events": [event]}))
+    _unread_log(how, tmp_path, monkeypatch)
+    for capsule, status in (
+        (signed, "signed"),
+        (renamed, "seal_removed"),
+        (on_purpose, "not_sealed"),
+    ):
+        for answer in _answers(runs, capsule.name):
+            assert answer[STATUS] == status, capsule.name
+
+
 def test_a_linked_envelope_is_not_followed_for_its_digest(
     runs: Path, tmp_path: Path, sealed: Sealer
 ) -> None:

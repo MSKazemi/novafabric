@@ -19,6 +19,7 @@ DigestStatus = Literal[
     "signed",  # the signature over this manifest verifies: the only status with a digest
     "not_sealed",  # there is no seal
     "seal_removed",  # there is no seal, and no record explains its absence
+    "removal_not_checked",  # there is no seal, and the log that could show a removal was not read
     "seal_invalid",  # there is a .seal, but no signed manifest whose signature verifies
     "changed_during_check",  # the seal was replaced while it was being checked
 ]
@@ -47,9 +48,19 @@ def report_digest_fields(report: CapsuleVerification) -> dict[str, Any]:
     return digest_fields("signed", signed) if signed else digest_fields("seal_invalid")
 
 
-def no_seal_digest_fields(*, removed: bool) -> dict[str, Any]:
-    """The fields for a capsule with no ``.seal``; *removed* as :func:`removed_seal_detail` says."""
-    return digest_fields("seal_removed" if removed else "not_sealed")
+def no_seal_digest_fields(capsule_dir: Path, *, removed: bool) -> dict[str, Any]:
+    """The fields for a capsule with no ``.seal``; *removed* as :func:`removed_seal_detail` says.
+
+    Reads this host's log when nothing says that the seal was removed.
+    """
+    if removed:
+        return digest_fields("seal_removed")
+    from novafabric.trust.novaseal.removed_seal import (  # noqa: PLC0415
+        removed_seal_log_not_read,
+    )
+
+    not_read = removed_seal_log_not_read(capsule_dir)
+    return digest_fields("removal_not_checked" if not_read else "not_sealed")
 
 
 def removed_seal_detail(capsule_dir: Path) -> str | None:

@@ -732,7 +732,7 @@ def _digest_fields(
         return digest_fields("signed", payload_sha256)
     if os.path.lexists(directory / ".seal"):
         return digest_fields("seal_invalid")
-    return no_seal_digest_fields(removed=removed)
+    return no_seal_digest_fields(directory, removed=removed)
 
 
 def _capture_flags(manifest: dict[str, Any]) -> dict[str, bool]:

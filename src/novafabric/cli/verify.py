@@ -825,7 +825,8 @@ def _no_seal_digest(capsule_dir: Path) -> dict[str, Any]:
         removed_seal_detail,
     )
 
-    return no_seal_digest_fields(removed=removed_seal_detail(capsule_dir) is not None)
+    removed = removed_seal_detail(capsule_dir) is not None
+    return no_seal_digest_fields(capsule_dir, removed=removed)
 
 
 def _emit_json(payload: dict[str, Any]) -> None:

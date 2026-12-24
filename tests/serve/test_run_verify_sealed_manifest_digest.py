@@ -123,6 +123,26 @@ def test_a_deleted_seal_the_log_still_holds_is_a_removed_seal(capsule: Path) -> 
     assert "tampering" in body["message"]
 
 
+def _unread_log(how: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Configure a NovaSeal log that is not, or cannot be, read."""
+    damaged = tmp_path / "damaged.db"
+    damaged.write_bytes(b"this is not a database" * 100)
+    location = "postgresql://db.invalid/seals" if how == "postgres" else str(damaged)
+    monkeypatch.setenv("NOVAFABRIC_SEAL_DB_PATH", location)
+
+
+@pytest.mark.parametrize("how", ["postgres", "damaged"])
+def test_a_log_that_was_not_read_does_not_say_never_sealed(
+    capsule: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    shutil.rmtree(capsule / ".seal")
+    _unread_log(how, tmp_path, monkeypatch)
+    body = _checked(capsule, None, "removal_not_checked")
+    assert "tampered" not in body
+    assert "db.invalid" not in json.dumps(body)
+    assert str(tmp_path) not in json.dumps(body)
+
+
 @pytest.mark.parametrize("record", [None, "{not json"])
 def test_a_kept_seal_that_no_record_names_is_a_removed_seal(
     capsule: Path, record: str | None

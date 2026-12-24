@@ -75,6 +75,27 @@ def test_a_capsule_never_sealed_says_not_sealed(runs: Path) -> None:
     assert "tampered" not in report
 
 
+def _unread_log(how: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Configure a NovaSeal log that is not, or cannot be, read."""
+    damaged = tmp_path / "damaged.db"
+    damaged.write_bytes(b"this is not a database" * 100)
+    location = "postgresql://db.invalid/seals" if how == "postgres" else str(damaged)
+    monkeypatch.setenv("NOVAFABRIC_SEAL_DB_PATH", location)
+
+
+@pytest.mark.parametrize("how", ["postgres", "damaged"])
+def test_a_log_that_was_not_read_does_not_say_never_sealed(
+    runs: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """The seal was deleted, and nothing here can tell: that is said, and is no finding."""
+    capsule = sealed_capsule(runs / "c")
+    shutil.rmtree(capsule / ".seal")
+    _unread_log(how, tmp_path, monkeypatch)
+    report = _checked(capsule, None, "removal_not_checked")
+    assert "tampered" not in report
+    assert ("removed_seal_not_checked" in report) is (how == "postgres")
+
+
 @pytest.mark.parametrize("how", ["renamed", "deleted"])
 def test_a_removed_seal_is_not_called_never_sealed(runs: Path, how: str) -> None:
     """Renamed: a kept seal nothing names. Deleted: this host's log still holds the seal."""
