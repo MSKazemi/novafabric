@@ -160,8 +160,8 @@ def replay_cmd(
                 "model surfaces and unanswered model requests run LIVE (printed and "
                 "counted), an unmatched intercepted tool call runs "
                 "live only if an --allow-* flag permits its mutation class (MCP: "
-                "--allow-unknown-mutation; record.tool, Google ADK, OpenAI Agents "
-                "and LangChain tools: their declared class, LangChain and Agents "
+                "--allow-unknown-mutation; record.tool, Google ADK, OpenAI Agents, "
+                "LangChain and Pydantic AI tools: their declared class, LangChain and Agents "
                 "tools not passed through wrap_tools: unknown), never "
                 "if replay.yaml says `allow: false`, and unconsumed recordings are "
                 "only reported. Default is fail-closed."
@@ -262,7 +262,9 @@ def replay_cmd(
                      novafabric.capture.record.tool, for Google ADK tools
                      run with the NovaFabric tool plugin, for OpenAI
                      Agents function tools and for LangChain tools passed
-                     through their wrap_tools (experimental).
+                     through their wrap_tools, and for Pydantic AI function
+                     tools of an agent with the NovaFabric tool capability
+                     (experimental).
                      Fail-closed: an extra, unmatched or unsupported call, an
                      unconsumed recording, or a changed model request
                      (--allow-request-changes to only report that one) fails
@@ -581,7 +583,7 @@ def replay_cmd(
             result.tool_calls_available or 0
         )
         console.print(
-            "  tool calls (MCP call_tool, record.tool, ADK, Agents SDK, LangChain): "
+            "  tool calls (MCP call_tool, record.tool, ADK, Agents SDK, LangChain, Pydantic AI): "
             f"{result.tool_calls_mocked} of "
             f"{result.tool_calls_available or 0} served, "
             f"{result.tool_calls_live or 0} live, "

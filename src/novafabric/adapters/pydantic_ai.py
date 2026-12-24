@@ -31,6 +31,8 @@ capsule, owned by the outermost call.
 from __future__ import annotations
 
 import contextvars
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -141,6 +143,83 @@ def wrap_agent(
             _patch_context(agent, name, settle, _capture)
 
     return agent
+
+
+def make_tool_capability(
+    mutation_classes: Mapping[str, str] | None = None,
+    *,
+    default_mutation_class: str = "unknown",
+) -> Any:
+    """Create the NovaFabric tool capability for Pydantic AI (ADR-0306 slice 3, experimental).
+
+    Pass it **first** in ``Agent(capabilities=[...])``, so that it also sees the tools
+    the other capabilities add. It does nothing on its own: under ``nova capture python …``
+    each tool call becomes one ``tool-calls.jsonl`` record; under a mocked ``nova replay``
+    of that capsule the recorded result is returned and the tool body never runs. A call
+    with no matching or servable record is refused.
+
+    Served: tools of the agent itself and of a ``FunctionToolset``. Calls of an
+    ``MCPToolset`` and of functions declared with ``record.tool`` are left to their own
+    surfaces. A call of any other toolset is recorded but refused at replay.
+
+    It uses the documented ``get_wrapper_toolset``, ``visit_and_replace`` and
+    ``WrapperToolset.call_tool``, checked with pydantic-ai-slim 2.84.0 only.
+
+    Args:
+        mutation_classes: ADR-0012 mutation class per tool name, as the model sees it. It
+            gates ``--permissive`` and ``replay.yaml`` ``allow: true`` at replay, and is
+            declared here, in the workload's code, never read from a capsule.
+        default_mutation_class: Class of every tool not named above.
+
+    Raises:
+        ImportError: If ``pydantic-ai`` is not installed or has no capabilities.
+        ValueError: If a mutation class is not an ADR-0012 class.
+
+    Usage::
+
+        from novafabric.adapters.pydantic_ai import make_tool_capability
+        agent = Agent(model, capabilities=[make_tool_capability({"lookup": "read-only"})])
+    """
+    require("pydantic_ai", "pydantic-ai")
+    try:
+        from pydantic_ai.capabilities import AbstractCapability
+        from pydantic_ai.toolsets import WrapperToolset
+    except ImportError as exc:
+        raise ImportError(
+            "this pydantic-ai release has no capabilities or WrapperToolset; the "
+            "NovaFabric tool capability was checked with pydantic-ai-slim 2.84.0"
+        ) from exc
+    from novafabric.adapters import _pydantic_ai_tool_seam as seam
+    from novafabric.adapters._adk_tool_seam import AdkToolSeamPlugin
+
+    classes = AdkToolSeamPlugin(mutation_classes, default_mutation_class)
+
+    @dataclass
+    class _SeamToolset(WrapperToolset):  # type: ignore[misc,unused-ignore]
+        """Asks the seam before the wrapped leaf toolset runs a tool."""
+
+        async def call_tool(self, name: str, tool_args: Any, ctx: Any, tool: Any) -> Any:
+            return await seam.call_tool(self.wrapped, name, tool_args, ctx, tool, classes)
+
+    setattr(_SeamToolset, seam.SEAM_MARKER, True)
+
+    class _ToolCapability(AbstractCapability):  # type: ignore[misc,unused-ignore]
+        def get_wrapper_toolset(self, toolset: Any) -> Any:
+            return toolset.visit_and_replace(
+                lambda leaf: leaf if seam.is_mcp_toolset(leaf) else _SeamToolset(leaf)
+            )
+
+        async def wrap_tool_execute(
+            self, ctx: Any, *, call: Any, tool_def: Any, args: Any, handler: Any
+        ) -> Any:
+            # Only to learn the name the model used; the call is never answered here.
+            token = seam.model_facing_name.set((call.tool_call_id, call.tool_name))
+            try:
+                return await handler(args)
+            finally:
+                seam.model_facing_name.reset(token)
+
+    return _ToolCapability()
 
 
 def _patch_context(agent: Any, name: str, settle: Any, capture: Any) -> None:

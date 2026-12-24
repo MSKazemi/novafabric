@@ -431,7 +431,7 @@ the checked target's name are recorded.
 - Trace ids, span ids, parent links, resource and scope attributes.
 - OpenInference's flattened messages (`llm.input_messages.0.message.content` and the like).
 - Values of other attributes outside `gen_ai.*`/`novafabric.*`, except the Langfuse prompt
-  name and version of a model span. Their keys appear in
+  name and version of a model span and the Airflow task identity (below). Their keys appear in
   `result.dropped_keys` in Python (which also lists some keys whose values were mapped,
   such as `llm.model_name`); the HTTP response and the capsule do not list them.
 - Some `gen_ai.*`/`novafabric.*` attributes, with no entry in any list: on tool spans the
@@ -477,6 +477,13 @@ says something about the importing step, not about the agent.
 - `started_at` and `finished_at` of each call, the manifest's `created_at` and
   `finished_at`, error status messages (at `forensic`/`air_gapped` only), severity levels,
   and `metadata.otlp.agent_name`
+- the Airflow task identity of a model or tool span (experimental), in the call's
+  `extensions["io.novafabric.airflow"]`: `dag_id`, `dag_run_id`, `task_id`, `map_index` and
+  `try_number`, the names an Airflow correlation receipt uses. They come from the `airflow.*`
+  attributes that Airflow's common.ai provider 1.3.0 documents, and are kept in clear text after a
+  search for secrets. A value that is empty, too long or of another type is dropped, and so are the
+  task instance's own id and the identity on an agent span. Tested with spans made by hand, not with
+  an export from Airflow
 
 **Derived by NovaFabric from the export** (only as good as the input): `duration_ms`, each
 call's and the run's `status` (see the table below), `metadata.otlp.status_reasons`,
@@ -1013,6 +1020,13 @@ through a separate private SDK helper since v0.109.0 (experimental, see
 capsules from `register()` stay non-replayable (pseudo-command). Details:
 [`cli-reference.md`](cli-reference.md) §Agents SDK tool seam.
 
+**Pydantic AI tools in a mocked replay (experimental).**
+For a Pydantic AI agent captured with `nova capture -- python agent.py`, pass
+`capabilities=[novafabric.adapters.pydantic_ai.make_tool_capability({"tool": "read-only"})]`
+to the `Agent`. Each function-tool call is recorded (payloads at `NOVA_CAPTURE_LEVEL=forensic`);
+under `nova replay` the recorded result is returned and the tool body never runs. Unmatched or
+unservable calls are refused. Limits: [`cli-reference.md`](cli-reference.md) §Pydantic AI adapter.
+
 **LangChain / LangGraph tools in a mocked replay (experimental, new in v0.109.0).**
 For a LangChain or LangGraph workload captured with `nova capture -- python agent.py`,
 pass the tools through `novafabric.adapters.langchain_tools.wrap_tools([...], {"tool": "read-only"})`
@@ -1085,7 +1099,8 @@ nova capture --runner slurm \
 > lineage` — see the [CLI reference](cli-reference.md)). It is implemented and
 > tested but not yet validated at target scale. Each single-node `nova capture`
 > still produces one capsule with one writer; a one-node run is the degenerate
-> case of the distributed model.
+> case of the distributed model. `nova capture` does not record a rank or a
+> `global_run_id`, even when the `NOVAFABRIC_*` variables for them are set.
 
 ---
 

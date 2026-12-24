@@ -315,9 +315,10 @@ def test_only_named_variables_reach_the_calls(
         "MISTRAL_API_KEY", "AZURE_OPENAI_API_KEY", "GITHUB_TOKEN", "KUBECONFIG", "HTTPS_PROXY",
         "NOVAFABRIC_CAPSULE_DIR", "A_NAME_NOBODY_THOUGHT_OF",
     )  # fmt: skip
-    for name in secrets:
-        monkeypatch.setenv(name, "synthetic-secret")
-    environment = example._environment(tmp_path)
+    with monkeypatch.context() as patched:
+        for name in secrets:
+            patched.setenv(name, "synthetic-secret")
+        environment = example._environment(tmp_path)
     assert "synthetic-secret" not in environment.values()
     assert environment["PATH"]
     assert environment["HOME"] == environment["NOVAFABRIC_HOME"] == str(tmp_path)

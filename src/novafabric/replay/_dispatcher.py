@@ -118,6 +118,7 @@ from novafabric.replay._contract import (
     TOOL_SURFACE_LANGCHAIN,
     TOOL_SURFACE_MCP,
     TOOL_SURFACE_OPENAI_AGENTS,
+    TOOL_SURFACE_PYDANTIC_AI,
     TOOL_SURFACE_PYTHON,
     ReplayEventLog,
     ToolCallMatcher,
@@ -2909,7 +2910,9 @@ class MockToolDispatcher:
       (ADR-0306, experimental), asked before the function body runs;
     * Google ADK tools through a server registered with the ADK tool seam
       (``adapters._adk_tool_seam``; ADR-0306 slice 3, experimental), asked by
-      the NovaFabric ADK tool plugin's ``before_tool_callback``.
+      the NovaFabric ADK tool plugin's ``before_tool_callback``;
+    * OpenAI Agents SDK, LangChain and Pydantic AI tools through servers registered
+      with their seams in the same way (experimental).
 
     A call with no unconsumed record is refused under ``fail`` -- the live tool
     is never executed. Under ``warn`` an unmatched call runs live only if the
@@ -2985,9 +2988,20 @@ class MockToolDispatcher:
             # ADR-0306 r3b: a served sub-agent tool covers what its body did.
             on_served=self._cover_nested,
         )
+        from novafabric.replay._pydantic_ai_tool_server import PydanticAiToolServer
+
+        self._pydantic_ai = PydanticAiToolServer(
+            [r for r in intercepted if tool_surface(r) == TOOL_SURFACE_PYDANTIC_AI],
+            divergence_policy=divergence_policy,
+            events=self._events,
+            permitted=permitted_mutation_classes,
+            overrides=self._overrides,
+            on_served=self._cover_nested,
+        )
         self._previous_adk_handler: Any = None
         self._previous_oai_handler: Any = None
         self._previous_langchain_handler: Any = None
+        self._previous_pydantic_ai_handler: Any = None
         self._previous_handler: Any = None
         self._handler_registered = False
         self._patcher = _Patcher()
@@ -3018,6 +3032,7 @@ class MockToolDispatcher:
             (TOOL_SURFACE_ADK, self._adk.cover),
             (TOOL_SURFACE_OPENAI_AGENTS, self._oai.cover),
             (TOOL_SURFACE_LANGCHAIN, self._langchain.cover),
+            (TOOL_SURFACE_PYDANTIC_AI, self._pydantic_ai.cover),
         )
         for surface, cover in covers:
             for rec in cover(ids):
@@ -3043,13 +3058,21 @@ class MockToolDispatcher:
         self._patcher.patch(
             "mcp.shared.session", "BaseSession", "send_request", self._make_send_request
         )
-        from novafabric.adapters import _adk_tool_seam, _langchain_tool_seam, _oai_tool_seam
+        from novafabric.adapters import (
+            _adk_tool_seam,
+            _langchain_tool_seam,
+            _oai_tool_seam,
+            _pydantic_ai_tool_seam,
+        )
         from novafabric.capture import record
 
         self._previous_handler = record._set_tool_handler(self._python)
         self._previous_adk_handler = _adk_tool_seam._set_handler(self._adk)
         self._previous_oai_handler = _oai_tool_seam._set_handler(self._oai)
         self._previous_langchain_handler = _langchain_tool_seam._set_handler(self._langchain)
+        self._previous_pydantic_ai_handler = _pydantic_ai_tool_seam._set_handler(
+            self._pydantic_ai
+        )
         # LangChain and Agents SDK tools the workload did not pass through
         # wrap_tools reach the same servers, gated as `unknown` (ADR-0306 r3
         # amendment): served when recorded, never run live uncounted.
@@ -3060,11 +3083,17 @@ class MockToolDispatcher:
         self.installed_surfaces.append(TOOL_SURFACE_ADK)
         self.installed_surfaces.append(TOOL_SURFACE_OPENAI_AGENTS)
         self.installed_surfaces.append(TOOL_SURFACE_LANGCHAIN)
+        self.installed_surfaces.append(TOOL_SURFACE_PYDANTIC_AI)
 
     def uninstall(self) -> None:
         self._patcher.restore()
         if self._handler_registered:
-            from novafabric.adapters import _adk_tool_seam, _langchain_tool_seam, _oai_tool_seam
+            from novafabric.adapters import (
+                _adk_tool_seam,
+                _langchain_tool_seam,
+                _oai_tool_seam,
+                _pydantic_ai_tool_seam,
+            )
             from novafabric.capture import record
 
             if record._get_tool_handler() is self._python:
@@ -3075,12 +3104,15 @@ class MockToolDispatcher:
                 _oai_tool_seam._set_handler(self._previous_oai_handler)
             if _langchain_tool_seam._get_handler() is self._langchain:
                 _langchain_tool_seam._set_handler(self._previous_langchain_handler)
+            if _pydantic_ai_tool_seam._get_handler() is self._pydantic_ai:
+                _pydantic_ai_tool_seam._set_handler(self._previous_pydantic_ai_handler)
             _langchain_tool_seam.uninstall_observer()
             _oai_tool_seam.uninstall_observer()
             self._previous_handler = None
             self._previous_adk_handler = None
             self._previous_oai_handler = None
             self._previous_langchain_handler = None
+            self._previous_pydantic_ai_handler = None
             self._handler_registered = False
         self.installed_surfaces = []
 

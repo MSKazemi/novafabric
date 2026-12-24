@@ -999,7 +999,12 @@ streaming (`text/event-stream`) and non-streaming responses are captured. A requ
 that asks for a stream (`"stream": true` in its JSON body, or `alt=sse` in its query)
 is relayed as the upstream sends it, so the client sees tokens as they arrive; its
 record is written when the stream ends, and a stream that did not run to its end is
-flagged `io.novafabric.stream_complete: false`. Every other answer is sent whole.
+flagged `io.novafabric.stream_complete: false`. A stream that delivers an `error` event is
+recorded with `status: error`. Every other answer is sent whole.
+
+SIGINT, SIGTERM and SIGHUP stop the proxy: it records each call still open (a stream as far
+as the client got it, any other call as `NoResponse`) and exits with 128 plus the signal
+number.
 
 A request body over 32 MiB is refused with `413`, and an unusable `Content-Length`
 with `400`; nothing is forwarded or recorded.
@@ -1050,7 +1055,8 @@ every `tools/call` in flight (from its response if that had already arrived, els
 `NoResponse`), and exits with 128 plus the signal number.
 
 Every message is forwarded whole, but a record keeps at most 16 MiB of a stdio line, a JSON
-answer or an SSE event (experimental). A larger one is recorded without that content:
+answer or an SSE event (experimental). A larger one, or one nested too deep to parse, is
+recorded without that content:
 `extensions."io.novafabric.record_truncated"` is `request`, `response` or
 `request,response`, `arguments` is empty or `result` is null, and a mocked replay refuses the
 call instead of serving an empty result. A JSON answer over the limit is relayed to the
@@ -1472,8 +1478,12 @@ Print a fresh ULID for use as `NOVAFABRIC_GLOBAL_RUN_ID`. Also available as top-
 
 ```bash
 export NOVAFABRIC_GLOBAL_RUN_ID=$(nova run new-run-id)
+nova capture --emit-spool python agent.py   # its spool events carry the id
 nova run new-run-id   # prints e.g. 01HXAY7MZPQRSTUVWXYZ
 ```
+
+`nova capture` does not record this id in the capsule; only the prototype [distributed writer](architecture/run-capsule.md#parent-and-child-capsules-prototype)
+does. Setting it before `nova capture` does not link the capsules of a job.
 
 ### nova run validate-distributed \<capsule-dir\>
 
@@ -2108,7 +2118,7 @@ the optional `fidelity.recorded_call_substitution_exercised` key of `replay_resu
 ✓ Replay written: /home/you/.novafabric/replays/01HXBM1Y3K2NGH9V0RD9P0ZDC4  (replay_id=01HXBM1Y3K2NGH9V0RD9P0ZDC4  mode=mocked)
   capsule seal: verified
   model calls: 2 of 2 served from the capsule, 0 unmatched
-  tool calls (MCP call_tool, record.tool, ADK, Agents SDK, LangChain): 2 of 2 served, 0 live, 0 unmatched; 0 recorded on surfaces replay does not intercept
+  tool calls (MCP call_tool, record.tool, ADK, Agents SDK, LangChain, Pydantic AI): 2 of 2 served, 0 live, 0 unmatched; 0 recorded on surfaces replay does not intercept
   network: 0 connect attempts from the replayed Python process — observed, not blocked; counted: IPv4/IPv6 connect() on Python sockets and datagrams sent with sendto/sendmsg (also on a direct _socket), not native code (grpcio, uvloop), Unix sockets or DNS lookups
   fidelity: faithful
     scope: the launched Python process and the Python children that reported in, the intercepted call surfaces, IPv4/IPv6 connect() on Python sockets, and the compared outputs (files those processes opened for writing, renamed or removed); not proof that nothing else ran, was contacted or changed
@@ -9141,7 +9151,7 @@ nova eval evidence-gate <baseline_id> <candidate_id> \
 | Verdict | When |
 |---|---|
 | `FAIL` | A capsule was altered (for example `evidence_modified`, `signature_invalid`, `seal_removed`), or the ADR-0080 gate finds a significant regression |
-| `UNKNOWN` | Anything is missing or cannot be checked: an experiment or capsule, a seal, a finished capture, a scored item, the same items on both sides, a comparable score config, the calibration of a judge that made a score, the metric on every item on both sides, or enough items to decide |
+| `UNKNOWN` | Anything is missing or cannot be checked: an experiment or capsule, a seal, a finished capture, a scored item, the same items on both sides, a comparable score config, the calibration of a judge that made a score, the metric on every item on both sides, or enough items to decide; or the evidence is ambiguous (see "One score, one result") |
 | `PASS_CANDIDATE` | None of the above, the gate answers `accept_h0`, and the observed pass rate is at least `--p0` |
 
 `PASS_CANDIDATE` is not an approval: a person decides whether to promote.
@@ -9157,7 +9167,17 @@ which no seal covers. It gives `UNKNOWN` (`score_unsigned`) unless you pass
 id of a sealed score, or withdraws a sealed score, gives `UNKNOWN` too.
 
 **One score, one result.** A score that counts for more than one item, or for both experiments, gives
-`UNKNOWN` (`score_repeated`). This includes a capsule that is listed twice and a copy of a capsule.
+`UNKNOWN` (`score_repeated`). This includes a capsule that is listed twice, a copy of a capsule, and
+two capsules with the same `run_id`, even when each has its own scores and its own seal. An item must
+also have one answer, from its own run. Each of these gives `UNKNOWN`:
+
+| Finding | When |
+|---|---|
+| `score_ambiguous` | An item lists more than one effective score for the metric, in any order. A score that a later one supersedes or withdraws does not count |
+| `score_unlisted` | The capsule holds another effective score for the metric with a different value, and the item does not list it |
+| `score_of_another_run` | A score names a `run_id` that is not the capsule's |
+| `run_not_identified` | The capsule has no `run_id`, so a repeated run cannot be ruled out |
+| `run_not_successful` | The capsule's `status` is `failure`, `partial` or `aborted`. The run is reported, not failed: a person decides what it means |
 
 **Scores from a judge** (experimental). A score whose source is `judge` gives `UNKNOWN`
 (`judge_calibration_unknown`) unless the [evaluator card](#nova-eval-card--nova-eval-score-experimental) it
@@ -9859,6 +9879,10 @@ nova experiment compare <baseline_id> <candidate_id> --require-comparable
 `compare` prints both means, the shift and whether it is drift (a 95% confidence interval that
 excludes 0, from 2 paired items up). A shift is reported, never gated: the exit code stays `0`
 however large it is, unless an item scored in the baseline has no score in the candidate (`3`).
+
+**One score per item.** `compare` and `run --baseline` refuse an experiment in which an item has more
+than one effective score for the metric (exit `2`): neither value is chosen. Correct a score by
+superseding it (`nova eval score`), not by adding a second one.
 
 **Item counts.** The record's `item_counts` holds `attempted`, `errored`, `not_evaluated` (the run
 did not error but has no score, for example an item without `expected`) and `scored`;
@@ -10616,8 +10640,9 @@ nova doctor --recover --legacy
 - Pass `--legacy` once you know nothing is still writing. It overrides `detached`,
   `no-lock` and the process group check (a group id can be reused), never a held lock.
 - `finished` means the run completed while the command was looking; nothing was changed.
-- `unfinished` means a run stopped before it recorded anything, and its lock file says which call it
-  was. There is nothing to redact and nothing is changed.
+- `unfinished` means a run stopped before it recorded anything, or could write nothing because the
+  capsule store was full, and its lock file says which call it was. There is nothing to redact and
+  nothing is changed.
 - A `call:` line under each run (experimental) names the call it belonged to: the framework and, for
   Ray, `logical_id` and `parent_run_id`. The framework adapters record these in the lock file when
   they start. `not known` means the run recorded none, as `nova capture` and older versions do.
@@ -10725,9 +10750,10 @@ With `--check-scheduler` (**works today**, OQ-06 / PAR-ADR-003 condition 2): det
 mismatch between a scheduler's own native env vars (e.g. Slurm's `SLURM_JOB_ID`, set by
 the scheduler daemon itself) and the `NOVAFABRIC_*` env-var contract (FR-18) a submission
 wrapper should have propagated into the job. This surfaces, on demand, the case FR-20's
-runtime fallback otherwise handles silently: capture still defaults to
-`capsule_role=STANDALONE` with a synthesised `global_run_id` so the workload is never
-blocked, but that quietly loses parent/child linkage for the run. For Slurm specifically,
+runtime fallback otherwise handles silently: the prototype distributed writer still uses a
+synthesised `global_run_id` so the workload is never blocked, but that quietly loses
+parent/child linkage for the run. (`nova capture` records no such linkage, whether the
+variables are set or not.) For Slurm specifically,
 also reads `SLURM_EXPORT_ENV` to distinguish a site `--export=NONE`/`NIL` policy (env
 export disabled at the cluster level) from a submission-script gap (the wrapper simply
 never set `NOVAFABRIC_GLOBAL_RUN_ID`). Exits 0 if no scheduler is detected or the contract
@@ -12307,11 +12333,11 @@ create`, for example) also exit `1`.
 | `NOVAFABRIC_VARIANT_SOURCE` | — | ADR-0116: the **external** system that assigned the arm (e.g. `launchdarkly`, `statsig`), recorded verbatim as `variant.assignment_source`. Never defaulted — NovaFabric never allocates variants. |
 | `NOVAFABRIC_VARIANT_LABEL` | — | ADR-0116 (optional): human-readable arm name recorded verbatim as `variant.variant_label`. |
 | `NOVAFABRIC_VARIANT_ASSIGNED_AT` | — | ADR-0116 (optional): RFC 3339 UTC timestamp of the external assignment, recorded verbatim as `variant.assigned_at`. Never substituted with the capture time; a malformed value warns and is dropped (the arm itself is still recorded). |
-| `NOVAFABRIC_GLOBAL_RUN_ID` | — | Distributed-run contract: parent run ID injected by SlurmRunner/KubernetesRunner into worker subprocesses. |
-| `NOVAFABRIC_PARENT_RUN_ID` | — | Distributed-run contract: direct parent run ID for child capsule linkage. |
-| `NOVAFABRIC_RANK` | — | Distributed-run contract: MPI/DDP rank of this worker (integer, 0-based). A negative or non-integer value warns and is ignored. |
-| `NOVAFABRIC_WORLD_SIZE` | — | Distributed-run contract: total number of workers in this distributed run. A value below 1 or a non-integer warns and is ignored; the scheduler's own variable (`SLURM_NTASKS`, `WORLD_SIZE`, …) is used instead when one is set. |
-| `NOVAFABRIC_DISTRIBUTION_ROLE` | — | Distributed-run contract: `driver` or `worker`. |
+| `NOVAFABRIC_GLOBAL_RUN_ID` | — | Distributed-run contract: one id for all capsules of a distributed run. Set it yourself; no NovaFabric runner sets it. **`nova capture` does not record it**; only the prototype [distributed writer](architecture/run-capsule.md#parent-and-child-capsules-prototype) does. `nova capture --emit-spool` puts it on its spool events, not in the capsule. |
+| `NOVAFABRIC_PARENT_RUN_ID` | — | Distributed-run contract: direct parent run ID for child capsule linkage. **`nova capture` does not record it**; only the prototype [distributed writer](architecture/run-capsule.md#parent-and-child-capsules-prototype) does. `nova capture --emit-spool` puts it on the `RunStarted` spool event, not in the capsule. |
+| `NOVAFABRIC_RANK` | — | Distributed-run contract: MPI/DDP rank of this worker (integer, 0-based). **`nova capture` does not record it**; only the prototype [distributed writer](architecture/run-capsule.md#parent-and-child-capsules-prototype) does. There, a negative or non-integer value warns and is ignored. The launcher's own rank (`SLURM_PROCID`, `OMPI_COMM_WORLD_RANK`) is never used as the rank. |
+| `NOVAFABRIC_WORLD_SIZE` | — | Distributed-run contract: total number of workers in this distributed run. **`nova capture` does not record it**; only the prototype [distributed writer](architecture/run-capsule.md#parent-and-child-capsules-prototype) does. There, a value below 1 or a non-integer warns and is ignored; the scheduler's own variable (`SLURM_NTASKS`, `WORLD_SIZE`, …) is used instead when one is set. |
+| `NOVAFABRIC_DISTRIBUTION_ROLE` | — | Distributed-run contract: `driver` or `worker`. **`nova capture` does not record it**; only the prototype [distributed writer](architecture/run-capsule.md#parent-and-child-capsules-prototype) does. |
 | `NOVAFABRIC_FAIL_MODE` | `fail-open` | Distributed-run contract: `fail-open` or `fail-closed`. With `fail-closed` a parent capsule is marked `FAILED` when any child failed, that is, arrived with a status other than `COMPLETE`. The value is recorded in the parent's `capsule.json` and `ParentCapsuleTracker.finalize()` reads it from there unless the caller passes a fail mode. Each child counts once, by run id: a repeated arrival is not counted again. An unknown value warns and is treated as `fail-closed`. |
 | `NOVAFABRIC_PENDING_PARENT_TIMEOUT` | `86400` | Distributed-run contract: seconds (float) a child may wait for its parent capsule before the link is treated as orphaned. Must be a positive finite number; NaN, infinity, zero, a negative or a non-numeric value warns and falls back to `86400`. |
 | `NOVAFABRIC_INFERENCE_ENGINE` | — | Inference-determinism contract (recorded in `env.lock` `hardware.inference`): serving engine, e.g. `vllm`, `tgi`, `sglang`. Best-effort; omitted when unset. |
@@ -12856,6 +12882,9 @@ Deletion is refused (exit 1, nothing reported or audited as deleted) when:
   (`retention_policy_unavailable`)
 - the capsule is within the longest retention window of any registry (unless `--force`)
 - the capsule does not exist
+- the audit log cannot take the entry that records the delete, or the volume is full: a delete
+  needs a little free space itself (see
+  [Deleting on a full volume](ops/incident-runbook.md#deleting-on-a-full-volume))
 
 Retention policies are read for every registry from
 `$NOVAFABRIC_HOME/registries/<name>/retention-policy.yaml`, the legacy
@@ -12866,7 +12895,8 @@ directory, a FIFO or device, or a file over 1 MiB — refuses with
 `retention_policy_unavailable` (fail closed) without waiting on it. A refusal by a hold,
 WORM lock, unreadable WORM state or seal is recorded as a `run.index_delete_refused` audit
 event. After the capsule is gone, a `capsule.delete` entry is appended to the hash-chained
-audit log.
+audit log. Room for it is claimed before the delete starts. If the log still does not take it, the
+command says that the capsule is deleted, prints the entry for you to keep, and exits 1.
 
 **WORM state (fail closed).** The delete checks every `worm.db` of **every** registry in the
 same three locations (`$NOVAFABRIC_HOME/registries/*/`, `./.novafabric/registries/*/` and the
@@ -15537,8 +15567,8 @@ nova replay <run-id>                 # tool bodies do not run; results come from
 - A function declared with `novafabric.capture.record.tool` is already a boundary of its
   own, so the seam steps aside for it.
 - **Only `nova capture python …` capsules can be replayed**, as for ADK (ADR-0306 open
-  question 7). The LangChain / LangGraph seam is described under §LangGraph adapter; the
-  other framework seams (Pydantic AI, LlamaIndex, CrewAI) are **planned**.
+  question 7). The LangChain / LangGraph seam is described under §LangGraph adapter, the
+  Pydantic AI one under §Pydantic AI adapter; LlamaIndex and CrewAI are **planned**.
 
 ### Google ADK adapter (E-6)
 
@@ -16023,6 +16053,37 @@ through the `run_stream` and `run` they drive, so their capsules carry
 `entry_point: run_stream` / `run`.
 
 Top-level alias: `from novafabric.adapters import wrap_pydantic_ai`
+
+**Tool calls in a mocked replay (experimental).** Give the agent the NovaFabric tool
+capability, **first** in the list, and capture the script with
+`NOVA_CAPTURE_LEVEL=forensic nova capture python agent.py`:
+
+```python
+from novafabric.adapters.pydantic_ai import make_tool_capability
+
+agent = Agent(model, capabilities=[make_tool_capability({"lookup_order": "read-only"})])
+```
+
+- **Capture** writes one `tool-calls.jsonl` record per tool call (`io.novafabric.tool_surface:
+  "pydantic_ai.tool"`), with the arguments as Pydantic AI validated them and the tool name the
+  model used. Without the capability no tool call is recorded.
+- **`nova replay`** returns the recorded result and never runs the tool body, for sync and async
+  tools. A call with no record, with another argument or with a record that cannot be served is
+  refused before the body runs, and the replay fails, also when an `on_tool_execute_error` hook
+  hides the refusal from the run.
+- **Checks still run.** The call is answered inside each toolset, so `requires_approval`,
+  `ApprovalRequiredToolset` and `before_tool_execute` hooks come first.
+- **Recorded but refused:** a tool that raised (also `ModelRetry`), a result that is not plain JSON
+  (a model, a dataclass, a `ToolReturn`), an argument that is not (a `datetime`, a tuple), and tools
+  of any toolset but `FunctionToolset` and the agent's own, such as one built during the run with
+  `@agent.toolset`.
+- **Left to their own surface:** `MCPToolset` calls and functions declared with `record.tool`.
+- **Not reproduced:** what a tool does besides returning a value, such as a change to `ctx.deps` or
+  `ctx.usage`. **Not covered:** agents under durable execution (Temporal, DBOS, Prefect).
+- The mutation class that gates `--permissive` and `replay.yaml` `allow: true` is declared in
+  `make_tool_capability` (default `unknown`), never read from the capsule.
+- Checked with `pydantic-ai-slim` 2.84.0 only, on `nova capture python …` capsules. Replaying a
+  `wrap_agent` capsule with this capability is not tested.
 
 ### Haystack adapter
 

@@ -307,3 +307,37 @@ def test_an_elicitation_record_that_cannot_be_written_is_counted(
     assert [c.args[:2] for c in noted.call_args_list] == (
         [("mcp-proxy", "tool-calls")] if failing else []
     )
+
+
+def test_an_answer_with_invalid_utf8_is_the_calls_answer(tmp_path: Path) -> None:
+    answer = b'{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"a\xff"}]}}\n'
+    script = f"import sys; sys.stdin.readline(); sys.stdout.buffer.write({answer!r})"
+
+    [record] = _run_stdio(tmp_path, script, io.BytesIO(_line(CALL)))
+
+    assert record["status"] == "success"
+    assert record["result"]["content"][0]["text"] == "a\ufffd"
+
+
+def test_a_large_answer_is_not_read_byte_by_byte(tmp_path: Path) -> None:
+    class Pipe(io.RawIOBase):
+        reads = 0
+        left = io.BytesIO(b"x" * 1_000_000 + b"\n")
+
+        def readable(self) -> bool:
+            return True
+
+        def readinto(self, buffer: Any) -> int:
+            self.reads += 1
+            return self.left.readinto(buffer)
+
+    pipe, out = Pipe(), io.BytesIO()
+    proxy = MCPProxy(
+        upstream_cmd=["unused"], writer=_writer(tmp_path), parent_span_id="0" * 16,
+        client_in=io.BytesIO(), client_out=out,
+    )
+
+    proxy._pump_server_to_client(pipe)
+
+    assert len(out.getvalue()) == 1_000_001
+    assert pipe.reads < 1000

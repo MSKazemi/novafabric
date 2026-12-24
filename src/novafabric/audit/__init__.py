@@ -3,6 +3,7 @@ from pathlib import Path
 from ._log import AuditLog
 from ._models import AuditEntry, AuditEventType
 from ._paths import AUDIT_LOG_PATH_ENV, resolve_audit_log_path
+from ._room import audit_room
 
 __all__ = [
     "AuditLog",
@@ -10,6 +11,7 @@ __all__ = [
     "AuditEventType",
     "AUDIT_LOG_PATH",
     "AUDIT_LOG_PATH_ENV",
+    "audit_room",
     "resolve_audit_log_path",
 ]
 

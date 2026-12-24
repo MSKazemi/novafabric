@@ -80,7 +80,22 @@ make slurm-testbed-down   # remove the containers and the volumes
    `<job id>.epilog.log` when there is no wrapper, the server is down or the pass limit is
    reached; that links and a FIFO which the job plants lead root nowhere; that a process of
    `nova` cannot look into the forwarder, which holds the server's password; and that the node
-   is never drained. The configuration it adds is removed afterwards.
+   is never drained. The configuration it adds is removed afterwards;
+6. `ranks.sh`, also on its own as `testbed.sh ranks`. It installs MLflow 3.19.0 (Apache-2.0) from PyPI on
+   the shared volume and takes several minutes, because Slurm holds a requeued job for about two:
+   - **Four ranks and a requeue.** One job captures four ranks under `srun`, two on each node, is
+     requeued and captures them again. It requires eight sealed capsules with the same job id, a
+     restart count in the second four only, and **no rank in any of them**, although the job sets
+     `NOVAFABRIC_RANK`: `nova capture`
+     [does not record it](../../../docs/architecture/run-capsule.md#parent-and-child-capsules-prototype).
+   - **A capture stopped half way.** After SIGTERM the capsule is finished, verifies and says
+     `aborted`. After SIGKILL there is no manifest, and `nova validate`, `nova verify` and
+     `publish_run` refuse what is left.
+   - **Offline check, later publish.** The capsules are validated and verified before an MLflow server
+     exists. Then one is started, and publishing twice must leave one run for each finished capsule.
+   - **Cost.** The `MEASURED:` lines give the time that `nova capture` adds to a command that does
+     nothing, with one rank and with four at once, the capsule size and the time to publish. They
+     are printed, not compared with a limit, and hold for that machine only.
 
 **Not part of `make test-live-slurm`:** `deploy/hpc/slurm-testbed/testbed.sh offline-mlflow`, which
 needs the test bed up and installs MLflow 3.19.0 (Apache-2.0) from PyPI on the shared volume. It takes
@@ -129,9 +144,11 @@ runs reuse Docker's build cache. `down` keeps the images; remove them with
   one partition.
 - **Offline means no default route.** In `offline-mlflow` the compute node still reaches the other
   containers of the test bed, as a node reaches its cluster. Both array tasks run on one node, and
-  several ranks in one job are not tried.
-- **One kind of restart.** `requeue` uses `scontrol requeue` once, after the first capture has ended. A
-  node failure, a preemption and an attempt that is stopped in the middle of a capture are not tried.
+  the job of several ranks (`ranks`) keeps its default route.
+- **One kind of restart.** `requeue` and `ranks` use `scontrol requeue` once, after the first captures
+  have ended. A node failure, a preemption and a requeue in the middle of a capture are not tried.
+- **Ranks are plain processes.** `srun` starts them and no MPI library is involved. Four is the most
+  that the two nodes take, so nothing is known about many ranks that start together.
 - **Not the leaf and hub.** The drain proof's jobs write segments with a small script, not
   with an instrumented program, and its destination is a single NATS server, not the leaf and
   hub of [`../README.md`](../README.md).

@@ -41,7 +41,7 @@ An excluded case is returned with its reasons and nothing is written: `not_revie
 written nor redacted by the reviewer. If the captured text itself is fit to share, set
 `captured_text_approved=True`: the comparison is skipped and the item's provenance records the
 approval. `capture_not_checked` means that the comparison could not be made, for example because a
-capsule file is larger than 64 MiB.
+capsule file is larger than 64 MiB or holds JSON text nested inside JSON text more than 4 levels deep.
 
 ## Limits
 

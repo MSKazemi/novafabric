@@ -288,12 +288,20 @@ class _Reply(NamedTuple):
     retry_after: str | None = None
 
 
+class _NoTimeLimit(Exception):
+    """The computer has no thread or file handle left for a :class:`_TimeLimit`."""
+
+
 class _TimeLimit:
     """Cuts one request's connection after *seconds*, whatever it is doing.
 
     The HTTP library's timeout is per read, so a reply sent a byte at a time would
     never end. The library names each new connection to its documented ``trace``
     extension.
+
+    Raises:
+        _NoTimeLimit: it cannot be set up. The request has not been sent, and is not
+            sent without a limit.
     """
 
     def __init__(self, seconds: float) -> None:
@@ -304,7 +312,10 @@ class _TimeLimit:
         self._connection: socket.socket | None = None
 
     def __enter__(self) -> _TimeLimit:
-        self._timer.start()
+        try:
+            self._timer.start()
+        except RuntimeError as exc:  # no thread left
+            raise _NoTimeLimit from exc
         return self
 
     def __exit__(self, *_: object) -> None:
@@ -317,9 +328,14 @@ class _TimeLimit:
     def trace(self, event: str, info: Mapping[str, Any]) -> None:
         if event != "connection.connect_tcp.complete":
             return
+        connected = info["return_value"]
         with self._lock:
-            # A duplicate: starting TLS takes the library's socket object apart.
-            self._connection = info["return_value"].get_extra_info("socket").dup()
+            try:
+                # A duplicate: starting TLS takes the library's socket object apart.
+                self._connection = connected.get_extra_info("socket").dup()
+            except OSError as exc:  # no file handle left
+                connected.close()  # the library does not own it yet
+                raise _NoTimeLimit from exc
         if self._over:
             self._cut()
 
@@ -364,7 +380,7 @@ def _post(endpoint: str, headers: Mapping[str, str], body: bytes, timeout_s: flo
                 reply += chunk
                 if len(reply) > _MAX_REPLY_BYTES or time.monotonic() > deadline:
                     return _Reply("unconfirmed", status)
-    except (httpx.ConnectError, httpx.ConnectTimeout):
+    except (httpx.ConnectError, httpx.ConnectTimeout, _NoTimeLimit):
         return _Reply("unreachable", None)
     except (httpx.HTTPError, httpx.InvalidURL):
         # Sent or partly sent, with no usable answer: delivery is unknown.

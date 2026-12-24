@@ -73,7 +73,10 @@ PACK_NAME = "gitleaks-core-v0"
 # 0.13.0: `together-prefixed-key` (`tgp_v1_`, `tgo_v1_`), the keys Together issues now.
 # 0.13.1: no new rule; `url-password` takes an unescaped `/`, `?` or `#` in the password
 #        of any URL but a web or ssh one (`redis://`, `mongodb://`, `amqp://`, `nats://`).
-PACK_VERSION = "0.13.1"
+# 0.13.2: no new rule; `url-password` also takes a password that starts like a port
+#        (`redis://:123/…@h`) and an unescaped `/`, `?` or `#` in a web URL, where what
+#        follows the `@` shows a login. It leaves `name:tag/path@ref` references readable.
+PACK_VERSION = "0.13.2"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
 # A rule that must not start inside a longer token is bounded on the left. In a
@@ -310,29 +313,72 @@ _URL_CREDENTIAL = (
 
 # The `url-password` rule reads most URLs further than web ones: the password in a
 # database, cache or broker URL may hold `/`, `?` or `#` unescaped (base64 does). In a web
-# URL these end the authority, and an `@` further on is common in a path (`/@scope/pkg`);
-# in an ssh one a path may follow the colon (`git+ssh://git@host:org/repo@v1`).
-# True right after the `://` of one; a look-behind has a fixed width, hence one per scheme.
-_AT_WEB_OR_SSH_SCHEME = "|".join(
-    rf"(?<=(?i:{scheme})://)" for scheme in ("http", "https", "ws", "wss", "ssh")
-)
+# URL these end the authority, and an `@` further on is common in a path (`/@scope/pkg`),
+# so there it takes more to read one as a password (:data:`_LONG_WEB_PASSWORD`). In an ssh
+# one a path may follow the colon (`git+ssh://git@host:org/repo@v1`): never read further.
+
+
+def _at_scheme(*schemes: str) -> str:
+    """True right after the `://` of one; a look-behind has a fixed width, hence one each."""
+    return "(?:" + "|".join(rf"(?<=(?i:{scheme})://)" for scheme in schemes) + ")"
+
+
+_AT_WEB_SCHEME = _at_scheme("http", "https", "ws", "wss")
+_AT_SSH_SCHEME = _at_scheme("ssh")
 _ESCAPED_CHAR = r"\\u[0-9a-fA-F]{4}"
 # A "?" that opens a query string (`?name=`) is not part of a password, so an "@" in a
 # query value is left alone.
 _NOT_A_QUERY = r"\?(?![A-Za-z_][A-Za-z0-9_.\-]{0,63}+=)"
-# Not `host:port/…`, whose "@" further on belongs to the path. Then up to the first "@",
-# across `/ ? #`, stopping at a quote that closes a string in code; any further "@" of the
-# authority; and, for a password holding both "@" and "/", a later "@" reached without
-# passing a list separator or a quote. No part runs past a "://", so the scan of a long
-# string of URLs stays linear.
-_LONG_PASSWORD = (
-    r"(?!\d{1,5}[/?#,])"
-    rf"(?:[^\s\"'<>\\@?:]++|:(?!//)|'(?![,.;+)\]}}])|{_NOT_A_QUERY}|{_ESCAPED_CHAR})++"
+# `host:port/…`: its "@" further on belongs to the path, unless what follows says otherwise.
+_PORT = r"(?:0|[1-9]\d{0,3}|[1-5]\d{4}|6[0-4]\d{3}|65[0-4]\d{2}|655[0-2]\d|6553[0-5])(?=[/?#,])"
+# After the "@", the hosts of a login: with a port, a path or a query. `@v2/` is a version.
+_HOST = r"(?:[A-Za-z0-9][A-Za-z0-9._\-]{0,252}+|\[[0-9A-Fa-f:.]{2,45}+\])"
+_PORT_NUMBER = r"\d{1,5}+(?![0-9A-Za-z])"
+# In these schemes `name:tag/path@ref` is a reference, right after the `://`: a version or a
+# digest stands where the host would, or the tag and path hold only letters and no port
+# follows. `s3n://<id>:<secret>@bucket` is a login, and its secret has more than letters.
+_REFERENCE = (
+    _at_scheme("s3", "s3a", "s3n", "gs", "docker", "oci", "grpc", "grpcs")
+    + r"[^\s:/?#\"<>\\\[@]++:"
+    r"(?:(?:[^\s:\"'<>\\@]++|:(?!//))*+"
+    r"@(?:v\d++(?:\.\d++)*+(?:-?(?:alpha|beta|rc)[\w.]*+)?|sha\d{3}:[0-9a-f]{32,}+)(?![\w.:/@\-])"
+    rf"|[A-Za-z._\-]*+/[A-Za-z._/\-]*+@(?!{_HOST}:{_PORT_NUMBER}))"
+)
+_LOGIN_HOST = (
+    r"(?!v\d++(?:\.\d++)*+/|sha\d{3}:)"
+    rf"{_HOST}(?:,{_HOST}){{0,8}}+(?::{_PORT_NUMBER}|/|\?[A-Za-z_])"
+)
+_TO_AT = rf"(?:[^\s\"'<>\\@?:]++|:(?!//)|'(?![,.;+)\]}}])|{_NOT_A_QUERY}|{_ESCAPED_CHAR})"
+# What a path name rarely has: a digit before a letter, or a sign.
+_NO_PATH_NAME = r"(?=(?:[^\s@\"'<>\\:]|:(?!//)){0,256}?(?:\d[A-Za-z]|[+=!%*~]))"
+# Up to the first "@", across `/ ? #`, stopping at a quote that closes a string in code;
+# any further "@" of the authority; and, for a password holding both "@" and "/", a later
+# "@" reached without passing a list separator or a quote. No part here or above runs past
+# a "://", so the scan of a long string of URLs stays linear.
+_LONG_PASSWORD_TEXT = (
+    rf"{_TO_AT}++"
     rf"(?:@(?:[^\s/?#\"<>\\@]++|{_ESCAPED_CHAR})*+)*"
     rf"(?:(?:[/#]|{_NOT_A_QUERY})"
     rf"(?:[^\s\"'`<>\\@?:,;|()]++|:(?!//)|{_NOT_A_QUERY}|{_ESCAPED_CHAR})*+"
     rf"(?:@(?:[^\s\"'`<>\\@?:,;|()]++|:(?!//)|{_NOT_A_QUERY}|{_ESCAPED_CHAR})*+)*)?"
     r"(?=@)"
+)
+_LONG_PASSWORD = (
+    rf"(?:(?<=://:)|(?!{_PORT})|(?={_TO_AT}*+(?:@(?!{_LOGIN_HOST}){_TO_AT}*+)*+@{_LOGIN_HOST})"
+    rf"|(?={_PORT}.{_NO_PATH_NAME}))" + _LONG_PASSWORD_TEXT
+)
+# In a web URL: only a password that holds `/`, `?` or `#`, and does not start with a port
+# number or what stands for one in an example. A bare name after the "@" is no host here
+# unless the text before it is no path name either.
+_PORT_PLACEHOLDER = (
+    r"(?:(?i:[a-z_]{0,32}port|https?|x{1,5}|n{1,5}|p)"
+    r"|\$?\{[^\s{}@/]{0,64}+\}|\$[A-Za-z_]\w{0,63}+|%[sd])[/?#]"
+)
+_DOTTED_HOST = r"(?!v\d)[A-Za-z0-9\-]{1,63}+(?:\.[A-Za-z0-9\-]{1,63}+){1,8}+"
+_LONG_WEB_PASSWORD = (
+    rf"(?=[^\s\"'<>\\@/?#]*+[/?#])(?!{_PORT})(?!{_PORT_PLACEHOLDER})"
+    rf"(?={_TO_AT}*+(?:@(?!{_LOGIN_HOST}|{_DOTTED_HOST}){_TO_AT}*+)*+"
+    rf"@(?:{_LOGIN_HOST}|{_DOTTED_HOST})|{_NO_PATH_NAME})" + _LONG_PASSWORD_TEXT
 )
 
 # Key patterns — ordered from most to least specific to avoid false positives.
@@ -467,25 +513,27 @@ _RULES: list[dict[str, Any]] = [
      "pattern": re.compile(r"pc(?:key|sk)_[A-Za-z0-9\-_]{16,120}")},
     # Pack 0.8.0: the password of a URL's userinfo (database DSNs, brokers, gateways
     # behind basic auth). Only the password is replaced. Last in the list, so a token
-    # used as a password keeps its own rule's name. Except in a database URL (above), a
+    # used as a password keeps its own rule's name. Except as said above, a
     # password cannot contain `/ ? #`, whitespace or a quote that ends the string around
     # it, which also keeps a match inside one URL and the scan linear: it starts at `://`
     # and cannot run past the next one. The greedy run ends at the last `@`. Group 1 is
-    # set, and empty, for a URL that is not a web or ssh one; group 2 is the password.
+    # set, and empty, for a web URL, group 2 for any other but an ssh one or a reference;
+    # group 3 is the password.
     # `\uXXXX` is a non-ASCII character in a serialized stream. A value that is already
     # masked is not a password, and the colon inside a marker is not the one that ends a
     # user name: the user part takes a whole marker or none of it.
     {"id": "url-password", "severity": "high",
-     "secret_group": 2,
+     "secret_group": 3,
      "pattern": re.compile(
          r"://(?<=[A-Za-z0-9+.\-]://)"
          # Not an IPv6 host, whose colons are not the one that ends a user name.
-         rf"(?:(?!{_AT_WEB_OR_SSH_SCHEME})(?!\[(?!REDACTED:))())?"
+         rf"(?:(?!{_AT_SSH_SCHEME})(?!\[(?!REDACTED:))(?!{_REFERENCE})"
+         rf"(?:{_AT_WEB_SCHEME}()|(?!{_AT_WEB_SCHEME})()))?"
          r"(?:[^\s:/?#\"<>\\\[]++"
          r"|\[REDACTED:[a-z0-9\-]{1,64}+(?::sha256:[0-9a-f]{8})?\]"
          r"|\[(?!REDACTED:[a-z0-9\-]{1,64}+(?::sha256:[0-9a-f]{8})?\]))*+:"
          r"(?!(?:\[REDACTED(?::[A-Za-z0-9:\-]+)?\]|\*+)@)"
-         rf"((?(1){_LONG_PASSWORD}|(?!))"
+         rf"((?(1){_LONG_WEB_PASSWORD}|(?(2){_LONG_PASSWORD}|(?!)))"
          r"|(?:[^\s/?#\"<>\\]|\\u[0-9a-fA-F]{4})"
          r"[^\s/?#\"<>\\]*(?:\\u[0-9a-fA-F]{4}[^\s/?#\"<>\\]*)*)"
          r"(?=@)"
@@ -1174,10 +1222,22 @@ _SECRET_FLAG_RE = re.compile(
     r"|(?:api|access)[_-]?key)",
     re.IGNORECASE,
 )
-#: Names that end like a secret's and are not one: counts and tokenizer markers. The
-#: whole name: in ``--front-end-secret`` or ``--min.io-secret`` the word means nothing.
+#: Names that end like a secret's and are not one: counts and tokenizer markers, such as
+#: ``--eos-token``, ``--forced_bos_token`` and ``--image-start-token``. Every word of the
+#: name has to be known: in ``--front-end-token`` or ``--launch-pad-token`` the marker's
+#: word means something else, and a missed secret is worse than a masked option.
+_MARKER_WORD = r"(?:max|min|num|eos|bos|pad|unk|sep|cls|mask|stop|start|end)"
+#: What model libraries write around such a word. No word that can say whose a secret is
+#: (``user``, ``chat``, ``session``, ``model``, ``tool``).
+_BESIDE_A_MARKER = (
+    r"(?:add|added|use|skip|drop|with|without|forced|force|override|custom|default"
+    r"|decoder|encoder|tokenizer|text|label|image|img|vision|video|audio|codec|speech"
+    r"|semantic|coarse|fim|think|thinking|reasoning|of|turn|utterance|slice|patch|grid"
+    r"|entity|per|experts)"
+)
 _PLAIN_FLAG_RE = re.compile(
-    r"--?(?:max|min|num|eos|bos|pad|unk|sep|cls|mask|stop|start|end)[_.\-]?token",
+    rf"--?(?:{_BESIDE_A_MARKER}[_.\-])*{_MARKER_WORD}"
+    rf"(?:[_.\-](?:{_BESIDE_A_MARKER}|{_MARKER_WORD}))*[_.\-]?token",
     re.IGNORECASE,
 )
 #: ``--show-token``, ``--ask-password``, ``--no-password``: switches, so the next argument is not
@@ -1317,11 +1377,13 @@ def _mask_shell_flags(line: str, replace: Callable[[str], str]) -> str:
 _JSON_TOKEN_RE = re.compile(
     r"\"(?:[^\"\\]|\\.)*+\"|[{}\[\]:,]|[^\s{}\[\]:,\"]++", re.DOTALL
 )
-#: What may stand before a JSON value: white space, or a byte order mark.
-_JSON_LEAD = " \t\r\n\ufeff"
-#: ``"name":``, ``'name':``, ``\"name\":`` and ``{name:``, in a text that is almost JSON.
+#: What may stand before a JSON value: white space, a byte order mark, or what a page or
+#: a chat leaves in a copied text (no-break and zero-width spaces).
+_JSON_LEAD = " \t\r\n\v\f\ufeff\u00a0\u200b"
+#: ``"name":``, ``'name':``, ``\"name\":``, ``{name:`` and the same with ``=>``, in a text
+#: that is almost JSON. Not ``{name=``: that is a shell group.
 _ALMOST_JSON_KEY_RE = re.compile(
-    r"""(?:["'](?P<quoted>[\w.\-]++)\\*+["']|[{,]\s*+(?P<bare>[\w.\-]++))\s*+:"""
+    r"""(?:["'](?P<quoted>[\w.\-]++)\\*+["']|[{,]\s*+(?P<bare>[\w.\-]++))\s*+(?::|=>)"""
 )
 _CHARACTER_ESCAPE_RE = re.compile(r"\\(?:u00|x)([0-9A-Fa-f]{2})")
 
@@ -1456,7 +1518,7 @@ def mask_flag_values_in_text(text: str, argv: Sequence[str], values: Sequence[st
 
     For text that may quote the command, such as a submit client's error: without
     the flag beside it nothing says a value is a password. A value is matched as
-    is, shell-quoted, JSON-escaped and with Kubernetes' ``$$``; each string and number
+    is, in each of its :func:`_spellings` and with Kubernetes' ``$$``; each string and number
     inside a secret JSON object counts as one. What would garble the text everywhere is
     masked only where it reads as a value: see :class:`_Remembered`. With more than
     :data:`_MAX_REMEMBERED` values the text is not searched but masked whole.
@@ -1477,10 +1539,10 @@ def mask_flag_values_in_text(text: str, argv: Sequence[str], values: Sequence[st
             continue
         leaves += _json_leaves(body, whole=safe == marker)
         for whole, shown in ((arg, kept), (body, safe), (body.strip(), safe.strip())):
-            for quote in (str, shlex.quote, lambda plain: json.dumps(plain)[1:-1]):
-                for double in ("$", "$$"):
-                    wholes[quote(whole.replace("$", double))] = quote(
-                        shown.replace("$", double))
+            for double in ("$", "$$"):
+                wholes.update(zip(
+                    _spellings(whole.replace("$", double)),
+                    _spellings(shown.replace("$", double)), strict=True))
     if len({*given, *leaves}) > _MAX_REMEMBERED:
         return marker
     remembered = _Remembered(given, leaves, values, marker)
@@ -1509,7 +1571,7 @@ _OWN_MARKER_RE = re.compile(
 #: makes it a key. An open string takes the rest, so nothing is read twice.
 _ALMOST_JSON_LEAF_RE = re.compile(
     r"""(?:"(?P<double>(?:[^"\\]|\\.?)*+)"?|'(?P<single>(?:[^'\\]|\\.?)*+)'?"""
-    r"""|(?P<bare>[^\s"'{}\[\],:]++))(?P<key>\s*+:)?""",
+    r"""|(?P<bare>[^\s"'{}\[\],:]++))(?P<key>\s*+(?::|=>))?""",
     re.DOTALL,
 )
 
@@ -1543,6 +1605,26 @@ def _json_leaves(body: str, *, whole: bool) -> list[str]:
     return out
 
 
+def _escaped_for_html(text: str) -> str:
+    """The JSON string *text* as Go writes it, and so ``kubectl``: safe inside HTML."""
+    return text.replace("&", r"\u0026").replace("<", r"\u003c").replace(">", r"\u003e")
+
+
+def _spellings(text: str) -> list[str]:
+    """*text*, and the ways a client may print it: quoted for a shell, in YAML or Python,
+    as JSON, and as JSON inside JSON (a manifest in an annotation). The same ways in the
+    same order for every text.
+    """
+    escaped = [json.dumps(text)[1:-1], json.dumps(text, ensure_ascii=False)[1:-1]]
+    escaped += [_escaped_for_html(form) for form in escaped]
+    inner = [json.dumps(form)[1:-1] for form in escaped]
+    escaped += [*inner, *map(_escaped_for_html, inner)]
+    escaped += [
+        re.sub(r"\\u[0-9a-f]{4}", lambda m: r"\u" + m[0][2:].upper(), form) for form in escaped
+    ]
+    return [text, shlex.quote(text), text.replace("'", "''"), repr(text)[1:-1], *escaped]
+
+
 class _Remembered:
     """The secret values of one command, to find in a text.
 
@@ -1565,10 +1647,7 @@ class _Remembered:
                 ordinary = len(value) < _MIN_EVERYWHERE or value.lower() in _ORDINARY_WORDS
                 for forms in short if short and ordinary else (self._everywhere,):
                     for plain in (value, value.replace("$", "$$")):
-                        forms |= {
-                            plain, shlex.quote(plain), json.dumps(plain)[1:-1],
-                            json.dumps(plain, ensure_ascii=False)[1:-1],
-                        }
+                        forms.update(_spellings(plain))
         self._named = named and re.compile(
             r"(?<![\w-])(?P<name>--?[A-Za-z][\w-]*|[A-Za-z][\w-]*(?=\\*[\"']?\s*[:=]))"
             r"(?:[=:,\[\s]|\\*[\"']|\\n|-\s)+" + self._any(named) + r"(?![A-Za-z0-9_])"

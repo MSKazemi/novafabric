@@ -292,6 +292,12 @@ updates:
     schedule:
       interval: "weekly"
       day: "monday"
+  # Test image of the in-pod capture example (examples/k8s-in-pod-capture, experimental).
+  - package-ecosystem: "docker"
+    directory: "/examples/k8s-in-pod-capture"
+    schedule:
+      interval: "weekly"
+      day: "monday"
   # OpenTofu/Terraform provider constraints of the experimental IaC examples
   # (deploy/iac/, #238). No lock file is committed there, so Dependabot proposes
   # constraint bumps; the iac-validate workflow re-validates every such PR.

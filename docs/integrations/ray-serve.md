@@ -110,9 +110,8 @@ correlation, not proof: the client can choose the id.
   overhead figure is published; `demo.py` measures it on your machine.
 - At most 64 receipts wait per replica. When the queue is full, further receipts are **dropped**,
   logged and counted, so the set of capsules is not a complete request log. **Expect this under
-  steady load:** in a first trial of `demo.py` on Ray 2.61.0 (two replicas, 32 CPUs, small requests
-  sent one after another, about 10 ms each), only 1452 of 3120 requests kept their receipt. Other
-  checks of the demo failed in that trial, so it does not count as a passing run.
+  steady load:** in one run of `demo.py` on Ray 2.61.0 (two replicas, 32 CPUs, small requests
+  sent one after another, about 10 ms each), only 1460 of 3120 requests kept their receipt.
 - A replica that is killed can also leave a directory without `capsule.yaml`.
 - Model calls made inside the request are not recorded (`metadata.wire_capture` is
   `skipped-concurrent`), and a receipt holds no link to a client's capsule.

@@ -293,6 +293,11 @@ def _forget_which_call_was_killed(left: Path) -> None:
         lock.unlink()
 
 
+def _forget_which_call_met_the_full_store(left: Path) -> None:
+    for lock in (left / "full").glob(".*.capture.lock"):
+        lock.unlink()
+
+
 def _forget_the_retry(left: Path) -> None:
     for manifest in (left / "runs").glob("*/capsule.yaml"):
         shutil.rmtree(manifest.parent)
@@ -320,6 +325,7 @@ def test_a_hidden_loss_or_an_absent_fault_fails_the_check(
         (_change_result("read-only"), "the read-only task saw none, not EROFS"),
         (_change_result("full"), "the full task saw none, not ENOSPC"),
         (lambda e: shutil.rmtree(next((e / "full").glob("[!.]*"))), "the full store did not leave"),
+        (_forget_which_call_met_the_full_store, "the full store did not leave"),
         (lambda e: (e / "expected.json").unlink(), "the export cannot be read"),
     ]
     for number, (change, message) in enumerate(changes):

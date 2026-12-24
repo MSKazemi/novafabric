@@ -80,6 +80,50 @@ def test_in_doubt_the_value_is_masked(value: str, text: str) -> None:
     assert _text(text, "--password", value) == text.replace(value, MARK)
 
 
+def _go(text: str, *, upper: bool = False) -> str:
+    """*text* as Go's ``encoding/json`` prints it, which is what ``kubectl`` uses."""
+    out = json.dumps(text)[1:-1]
+    for character in "&<>":
+        code = f"{ord(character):04x}"
+        out = out.replace(character, "\\u" + (code.upper() if upper else code))
+    return out
+
+
+@pytest.mark.parametrize("value", [
+    "a&bhunter2longer", "a<bhunter2longer", "a>bhunter2longer", "&<>&", 'q"&\\<long' + "er",
+    "it's&" + "longer", "p\u00e9&" + "longer",
+])
+@pytest.mark.parametrize("argv", [
+    lambda value: ("--password", value), lambda value: (f"--password={value}",),
+    lambda value: (json.dumps({"password": value}),),
+    lambda value: (json.dumps({"password": value}, ensure_ascii=False),),
+])
+def test_a_value_printed_by_go_or_yaml_is_masked(value: str, argv: object) -> None:
+    given = argv(value)  # type: ignore[operator]
+    for upper in (False, True):
+        shown = _go(value, upper=upper)
+        assert _text(f'bad "{shown}" here', *given) == f'bad "{MARK}" here'
+        # A manifest kept as a string inside another one, as in an annotation.
+        out = _text("bad " + _go(f'{{"p": "{shown}"}}', upper=upper), *given)
+        assert out == "bad " + _go(f'{{"p": "{MARK}"}}')
+        command = ", ".join(f'"{_go(argument, upper=upper)}"' for argument in given)
+        out = _text(f"bad [{command}]", *given)
+        assert shown not in out and value not in out and MARK in out
+    # The quotes may go too: they are a part of the shell-quoted value.
+    out = _text("bad '" + value.replace("'", "''") + "' here", *given)
+    assert out in (f"bad '{MARK}' here", f"bad {MARK} here")
+
+
+def test_a_value_in_a_python_repr_is_masked() -> None:
+    value = "it's \"x\" " + LONG
+    assert _text(f"bad {[value]!r}", "--password", value) == f"bad ['{MARK}']"
+
+
+def test_an_ampersand_is_not_masked_for_a_value_without_one() -> None:
+    text = r"a\u0026b \u003c x"
+    assert _text(text, "--password", LONG) == text
+
+
 def test_a_marker_is_never_masked_again() -> None:
     argv = ("--password", "secret", "--token", "flag-value")
     assert _text("the secret of flag-value", *argv) == f"the {MARK} of {MARK}"
@@ -107,7 +151,10 @@ def test_the_work_is_bounded() -> None:
     # More values than are looked for: the whole text is withheld.
     many = json.dumps({"secret": [f"value-{n}-x" for n in range(20_000)]})
     assert _text("bad value-19999-x", many) == MARK
-    assert time.process_time() - began < 20
+    # Every character that is written in another way somewhere.
+    odd = json.dumps({"secret": [f"v{n}'\"&\\\u00e9" for n in range(900)]})
+    assert MARK in _text("bad v7'\"&\\\u00e9 " + r"text\u0026 " * 5_000, odd)
+    assert time.process_time() - began < 30
 
 
 @pytest.mark.parametrize("name", [

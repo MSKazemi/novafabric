@@ -29,9 +29,9 @@ only; **not available** is not built. "Since" is the first release that has it.
 | [Run lookup](#checking-that-a-run-id-exists): does a run ID exist (`lookup_run`) | experimental | 0.124.0 | 3.19.0 |
 | [Score provenance receipts](#score-provenance-receipts) (`score_receipt`) | experimental | 0.124.0 | 3.19.0 |
 | [Regression alarm over saved receipts](#regression-alarm-over-saved-receipts) (`score_window`, `window_alarm`) | experimental | 0.124.0 | Not needed |
-| [Name the registered model version](mlflow-registry.md) a run used, in the capsule or in a signed statement (`record_registered_model`, `attest_model_version`) | experimental | Unreleased | 3.19.0, source tree only |
-| [Compare a run with a capsule](../cli-reference.md#nova-evidence-experimental-v0500-adr-0087) (`nova evidence completeness --coverage --mlflow-run`, `compare_run`) | experimental | Unreleased | 3.19.0, source tree only |
-| [Proof card](proof-card.md): a summary of one offline verification, which you log on a run with your own client (`build_proof_card`) | experimental | Unreleased | Not run yet |
+| [Name the registered model version](mlflow-registry.md) a run used, in the capsule or in a signed statement (`record_registered_model`, `attest_model_version`) | experimental | 0.124.0 | 3.19.0 |
+| [Compare a run with a capsule](../cli-reference.md#nova-evidence-experimental-v0500-adr-0087) (`nova evidence completeness --coverage --mlflow-run`, `compare_run`) | experimental | 0.124.0 | 3.19.0 |
+| [Proof card](proof-card.md): a summary of one offline verification, which you log on a run with your own client (`build_proof_card`) | experimental | 0.124.0 | 3.19.0 |
 | A `nova` command to link, publish, import or export, or an `mlflow` extra of the `novafabric` package | not available | — | — |
 
 NovaFabric sends no metrics, parameters, models or artifacts to MLflow and writes no feedback back.
@@ -196,10 +196,15 @@ The run is named after the capsule run id and gets these tags, and nothing else 
 |---|---|---|
 | `novafabric.capsule.run_id`, `novafabric.sync.record_id` | Capsule run id | Always |
 | `novafabric.capsule.digest` | Capsule digest | Always |
-| `novafabric.capsule.global_run_id`, `novafabric.capsule.parent_run_id` | Ids shared by the capsules of a distributed job | Recorded in the capsule |
-| `novafabric.capsule.rank` | Worker rank | Recorded in the capsule |
+| `novafabric.capsule.global_run_id`, `novafabric.capsule.parent_run_id` | Ids shared by the capsules of a distributed job | Recorded in the capsule. `nova capture` does not record them, see below |
+| `novafabric.capsule.rank` | Worker rank | Recorded in the capsule. `nova capture` does not record it, see below |
 | `novafabric.slurm.job_id`, `.array_job_id`, `.array_task_id` | SLURM numbers | Recorded in the capsule |
 | `novafabric.slurm.restart_count` | How often SLURM had restarted the job. Attempts of a requeued job share the job id and differ here | Recorded in the capsule. A first attempt has no such tag |
+
+**Ranks.** Only the prototype [distributed writer](../architecture/run-capsule.md#parent-and-child-capsules-prototype)
+records a rank, a `global_run_id` and a distributed job's `parent_run_id`. `nova capture` does not,
+even with `NOVAFABRIC_RANK` and the other variables set: its capsules, one for each rank, share the
+SLURM job id, and neither they nor their MLflow runs say which rank they are.
 
 No prompts, responses, environment, command line, file paths, host names, partition or cluster
 names, metrics or timings are sent. A value that does not look like an identifier is left out. The

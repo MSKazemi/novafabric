@@ -48,8 +48,11 @@ from novafabric._capsule_incomplete import (
     CAPTURE_INCOMPLETE_KEY,
     CAPTURE_INCOMPLETE_NOTE,
     holds_unredacted_streams,
+    incomplete_capsule_kind,
+    unfinished_call,
 )
 from novafabric._paths import unwritable_home_hint
+from novafabric.capture import _run_lock
 from novafabric.capture.event_recorder import suppressed_capture
 from novafabric.capture.secrets import (
     ResidualSecretError,
@@ -581,10 +584,24 @@ def _let_go_of_run_lock(capsule_dir: Path, writer: Any) -> None:
 
     A successful one has already dropped the lock (``publish``). An unscanned
     capsule keeps the lock file, unlocked, so recovery sees a run that is over.
+    So does an empty one whose lock names its call: with the store full, that file
+    is all that says which call it was.
     """
     release = getattr(writer, "release_lock", None)
-    if release is not None:
-        release(keep_file=holds_unredacted_streams(capsule_dir))
+    if release is None:
+        return
+    unredacted = holds_unredacted_streams(capsule_dir)
+    # Only without a capsule.yaml: one that exists names the call itself, and deleting
+    # such a capsule would leave the lock behind.
+    named = (
+        not unredacted
+        and getattr(writer, "lock_fd", None) is not None
+        and incomplete_capsule_kind(capsule_dir) == "no-manifest"
+        and unfinished_call(capsule_dir) is not None
+    )
+    release(keep_file=unredacted or named)
+    if named:  # nothing is left to withhold
+        _run_lock.unmark_masked(capsule_dir.parent, capsule_dir.name)
 
 
 def _finalize_written_capsule(

@@ -32,6 +32,9 @@ TOOL_SURFACE_OPENAI_AGENTS_TOOL = "openai.agents.tool"
 #: ``langchain_tools.wrap_tools`` (ADR-0306 slice 3, ``adapters/_langchain_tool_seam``)
 #: -- or by the seam's observer, for a tool that was not wrapped.
 TOOL_SURFACE_LANGCHAIN_TOOL = "langchain.tool"
+#: Surface marker of a Pydantic AI tool call recorded through
+#: ``pydantic_ai.make_tool_capability`` (ADR-0306 slice 3, ``adapters/_pydantic_ai_tool_seam``).
+TOOL_SURFACE_PYDANTIC_AI_TOOL = "pydantic_ai.tool"
 #: How a LangChain record was captured: ``"wrap_tools"`` (a declared tool) or
 #: ``"observed"`` (not wrapped: recorded by the seam's observer and, since the
 #: ADR-0306 r3 amendment, served like a wrapped record, gated as mutation class
@@ -101,14 +104,14 @@ def is_withheld_tool_record(record: Any) -> bool:
     )
 
 
-#: ``nova mcp-proxy`` omitted an oversized message from this record: ``request``,
+#: ``nova mcp-proxy`` omitted a message too large or too deep from this record: ``request``,
 #: ``response`` or ``request,response``.
 RECORD_TRUNCATED_EXT = "io.novafabric.record_truncated"
 #: Digest of the definition an MCP server last offered (``tools/list``) for the tool
 #: before the call, or ``unknown`` when it offered none (``capture/_mcp_offer``).
 #: Absent on older records.
 MCP_TOOL_DEFINITION_EXT = "io.novafabric.mcp_tool_definition_digest"
-TRUNCATED_TOOL_REASON = "the recording omitted a message over the size limit"
+TRUNCATED_TOOL_REASON = "the recording omitted a message over its size or nesting limit"
 
 
 #: ``error.type`` of an MCP ``tools/call`` answered with a ``resultType`` NovaFabric does

@@ -50,10 +50,10 @@ from pydantic import BaseModel, ConfigDict
 from novafabric.capture.secrets import redact_secrets_in_text
 from novafabric.eval.annotation_store import annotation_subject_digest
 from novafabric.eval.score_config import ScoreConfigViolation
-from novafabric.eval.score_store import capsule_scores
 from novafabric.eval.score_submission import (
     CapsuleUnusableError,
     IdempotencyConflictError,
+    SeenScores,
     submit_request,
 )
 from novafabric.eval.score_submission import ScoreSubmissionRequest as Request
@@ -300,8 +300,9 @@ def import_feedback(
 
     # An overridden original is still imported when a wanted override will supersede it.
     overridden = {a.overrides: a.assessment_id for a in assessments if wanted(a) and a.overrides}
+    seen = SeenScores(capsule_dir)
     try:
-        log = capsule_scores(capsule_dir)
+        log = list(seen.read().values())
     except (ValueError, OSError) as exc:
         raise CapsuleUnusableError(
             f"the scores cannot be read; nothing was written: {type(exc).__name__}"
@@ -310,7 +311,7 @@ def import_feedback(
 
     def append(request: _ImportedScore) -> tuple[ItemStatus, Score | None]:
         try:
-            result = submit_request(capsule_dir, request, db_path=db_path)
+            result = submit_request(capsule_dir, request, db_path=db_path, seen=seen)
         except IdempotencyConflictError:
             return "conflict", None
         except ScoreConfigViolation:

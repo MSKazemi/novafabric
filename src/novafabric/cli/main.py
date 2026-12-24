@@ -854,7 +854,8 @@ app.add_typer(
 # Top-level `nova new-run-id` shortcut (FR-27)
 app.command(
     "new-run-id",
-    help="Print a fresh run ID for use as NOVAFABRIC_GLOBAL_RUN_ID.",
+    help="Print a fresh run ID for NOVAFABRIC_GLOBAL_RUN_ID. `nova capture` puts that ID on its "
+    "--emit-spool events, not in the capsule.",
 )(lazy("novafabric.capsule.cli:capsule_phase3_app.registered_commands.0.callback"))
 
 

@@ -37,6 +37,11 @@ _VALUES = frozenset({
 })
 
 
+def unix_newlines(body: bytes) -> bytes:
+    """An SSE *body* with each line ending, which may be CRLF, LF or CR, as LF."""
+    return body.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+
+
 def parse(raw: bytes) -> Any:
     """*raw* as JSON, or ``None``. Too deep or too large a number raises."""
     text = raw.strip()
@@ -44,7 +49,14 @@ def parse(raw: bytes) -> Any:
         return None
     try:
         return json.loads(text)
-    except (json.JSONDecodeError, UnicodeDecodeError):
+    except UnicodeDecodeError:
+        # Forwarded as it came, and a client that decodes leniently has an answer in
+        # it: read it as such a client does.
+        try:
+            return json.loads(text.decode("utf-8", errors="replace"))
+        except json.JSONDecodeError:
+            return None
+    except json.JSONDecodeError:
         return None
 
 
@@ -73,7 +85,7 @@ class _Skeleton:
         self._scalar: tuple[str, ...] | None = None
         self._in_string = False
         self._escaped = False
-        self._lost = False  # nested past _MAX_DEPTH: nothing more can be told
+        self._over = 0  # levels open past _MAX_DEPTH, only counted
 
     def value(self) -> Any:
         if not self._done:
@@ -113,7 +125,7 @@ class _Skeleton:
 
     def feed(self, data: bytes) -> None:
         pos = 0
-        while pos < len(data) and not self._lost:
+        while pos < len(data):
             if self._in_string:
                 pos = self._string(data, pos)
                 continue
@@ -147,6 +159,9 @@ class _Skeleton:
         return end
 
     def _punctuation(self, char: bytes) -> None:
+        if self._over and char != b'"':
+            self._over += (char in (b"{", b"[")) - (char in (b"}", b"]"))
+            return
         frame = self._stack[-1] if self._stack else None
         if char == b'"':
             self._in_string = True
@@ -179,7 +194,7 @@ class _Skeleton:
                 self._store(self._scalar, None)
             self._scalar, self._token = None, None
             if len(self._stack) >= _MAX_DEPTH:
-                self._lost = True
+                self._over = 1
                 return
             if not self._stack:
                 self._batch = char == b"["
@@ -225,11 +240,17 @@ class BoundedMessage:
             self._parts = []
 
     def value(self) -> tuple[Any, bool]:
-        """``(parsed, truncated)``. Past the cap, ``parsed`` has the same shape (an
-        object or a batch) with only the naming fields."""
+        """``(parsed, truncated)``. Past the cap, or nested too deep to parse, ``parsed``
+        has the same shape (an object or a batch) with only the naming fields."""
         if self._skeleton is not None:
             return self._skeleton.value(), True
-        return parse(b"".join(self._parts)), False
+        try:
+            return parse(b"".join(self._parts)), False
+        except RecursionError:
+            skeleton = _Skeleton()
+            for part in self._parts:
+                skeleton.feed(part)
+            return skeleton.value(), True
 
 
 class Answer:
@@ -252,12 +273,19 @@ class Answer:
         self._is_data: bool | None = None
         self._blank = True
         self._has_data = False
+        self._after_cr = False
 
     def feed(self, piece: bytes) -> None:
         with self._lock:
             if not self._sse:
                 self._message.feed(piece)
                 return
+            if self._after_cr and piece.startswith(b"\n"):
+                piece = piece[1:]  # the rest of a CRLF
+                self._after_cr = False
+            if piece:
+                self._after_cr = piece.endswith(b"\r")
+            piece = unix_newlines(piece)
             start = 0
             while True:
                 end = piece.find(b"\n", start)

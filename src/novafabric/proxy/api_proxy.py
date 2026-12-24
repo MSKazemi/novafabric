@@ -33,7 +33,9 @@ Scope locked by ADR-0026:
   an HTTP/1.1 client, so a stream cut short by the upstream is visibly
   incomplete; delimited by the connection close for an HTTP/1.0 client). The
   record is written once the stream ends; a stream that did not run to its end
-  is flagged ``io.novafabric.stream_complete: false``. Every other answer is
+  is flagged ``io.novafabric.stream_complete: false``. So is one still open when
+  SIGINT, SIGTERM or SIGHUP stops the proxy; a call without an answer by then is
+  recorded as ``NoResponse``. Every other answer is
   buffered whole, as is every answer through :meth:`ApiProxy.serve_one_request_for_test`.
   Upstream response headers (retry hints, rate limits, request ids) are relayed.
 
@@ -47,9 +49,12 @@ Anti-patterns (per ADR-0026):
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
+import threading
 import time
+import zlib
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -91,9 +96,11 @@ from novafabric.cost.usage_types import (
     usage_from_openai,
     usage_from_openai_responses,
 )
+from novafabric.proxy._bounded import unix_newlines
 from novafabric.proxy._relay import HandlerSink as _HandlerSink
 from novafabric.proxy._relay import ResponseSink as _ResponseSink
 from novafabric.proxy._relay import browser_refusal, read_request_body
+from novafabric.proxy._stop import STOP_DRAIN_SECONDS, StopSignals
 from novafabric.proxy._url import failure_text, split_userinfo, upstream_url_error
 
 if TYPE_CHECKING:
@@ -126,7 +133,7 @@ def _count_sse_events(body: bytes) -> int:
     """Count blank-line-separated SSE event blocks in a body."""
     count = 0
     has_data = False
-    for line in body.split(b"\n"):
+    for line in unix_newlines(body).split(b"\n"):
         if line.startswith(b"data:"):
             has_data = True
         elif not line.strip():
@@ -146,7 +153,7 @@ def _iter_sse_data_payloads(body: bytes) -> list[bytes]:
     payloads (still bytes); callers parse JSON.
     """
     out: list[bytes] = []
-    for line in body.split(b"\n"):
+    for line in unix_newlines(body).split(b"\n"):
         if line.startswith(b"data:"):
             payload = line[5:].strip()
             if payload:
@@ -260,6 +267,61 @@ def _merge_anthropic_streaming_response(body: bytes) -> dict[str, Any]:
     return response
 
 
+def _stream_error(body: bytes) -> dict[str, Any] | None:
+    """The record's ``error`` for an SSE body with an error event: the ``error`` field of
+    an event, which OpenAI-compatible, Anthropic and Gemini streams all use."""
+    for raw in _iter_sse_data_payloads(body):
+        try:
+            event = json.loads(raw)
+        except (ValueError, RecursionError):
+            continue
+        error = event.get("error") if isinstance(event, dict) else None
+        if not error:
+            continue
+        fields = error if isinstance(error, dict) else {"message": error}
+        return {
+            "type": str(fields.get("code") or fields.get("type") or "error"),
+            "message": str(fields.get("message") or ""),
+            "traceback_ref": None,
+        }
+    return None
+
+
+def _tool_slot(calls: dict[int, Any], delta: dict[str, Any]) -> int:
+    """The position of the tool call *delta* belongs to. Some gateways send no index:
+    then an id not seen before starts a call, and anything else continues the last one."""
+    index = delta.get("index")
+    if isinstance(index, int):
+        return index
+    last = max(calls, default=0)
+    call_id = delta.get("id")
+    if not isinstance(call_id, str) or not call_id or not calls:
+        return last
+    return next((i for i, call in calls.items() if call["id"] == call_id), last + 1)
+
+
+def _iter_stream(response: httpx.Response) -> Iterator[bytes]:
+    """The decoded pieces of a streamed answer. Raises when the upstream closed the
+    connection inside a gzip stream: httpx ends such a stream as if it were whole."""
+    import httpx
+
+    if response.headers.get("content-encoding", "").strip().lower() != "gzip":
+        yield from response.iter_bytes()
+        return
+    decoder = zlib.decompressobj(zlib.MAX_WBITS | 16)
+    received = False
+    for raw in response.iter_raw():
+        received = received or bool(raw)
+        try:
+            piece = decoder.decompress(raw)
+        except zlib.error as exc:
+            raise httpx.DecodingError(str(exc)) from exc
+        if piece:
+            yield piece
+    if received and not decoder.eof:
+        raise httpx.RemoteProtocolError("the upstream closed the connection inside a gzip stream")
+
+
 def _merge_streaming_response(body: bytes, gen_ai_system: str) -> dict[str, Any]:
     """Provider-aware dispatcher for SSE delta merging.
 
@@ -354,20 +416,17 @@ def _merge_openai_streaming_response(body: bytes) -> dict[str, Any]:
             # may add to id/function.name/function.arguments piecewise.
             tc_deltas = delta.get("tool_calls")
             if isinstance(tc_deltas, list):
-                tc_acc: list[dict[str, Any]] = slot["message"].setdefault(
-                    "tool_calls", []
+                tc_acc: dict[int, dict[str, Any]] = slot["message"].setdefault(
+                    "tool_calls", {}
                 )
                 for tc in tc_deltas:
                     if not isinstance(tc, dict):
                         continue
-                    tc_idx = tc.get("index", 0)
-                    while len(tc_acc) <= tc_idx:
-                        tc_acc.append({
-                            "id": "",
-                            "type": "function",
-                            "function": {"name": "", "arguments": ""},
-                        })
-                    target = tc_acc[tc_idx]
+                    target = tc_acc.setdefault(_tool_slot(tc_acc, tc), {
+                        "id": "",
+                        "type": "function",
+                        "function": {"name": "", "arguments": ""},
+                    })
                     if isinstance(tc.get("id"), str):
                         target["id"] = tc["id"]
                     if isinstance(tc.get("type"), str):
@@ -388,6 +447,9 @@ def _merge_openai_streaming_response(body: bytes) -> dict[str, Any]:
                 slot["finish_reason"] = finish
 
     for slot in choices.values():
+        if "tool_calls" in slot["message"]:
+            by_index = slot["message"]["tool_calls"]
+            slot["message"]["tool_calls"] = [by_index[i] for i in sorted(by_index)]
         # A refused choice delivered no content: null, not the empty accumulator.
         if "refusal" in slot["message"] and not slot["message"].get("content"):
             slot["message"]["content"] = None
@@ -509,7 +571,7 @@ def _asks_for_stream(path: str, body: bytes) -> bool:
         return True
     try:
         parsed = json.loads(body) if body else None
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, RecursionError):
         return False
     return isinstance(parsed, dict) and parsed.get("stream") is True
 
@@ -564,6 +626,46 @@ class _Account:
     def release(self) -> None:
         if self._held is not None:
             self._held.release()
+
+
+@dataclasses.dataclass
+class _Flight:
+    """One POST the proxy has forwarded and not yet recorded."""
+
+    request_body: bytes
+    request_url: str
+    account: _Account
+    started_at: str = dataclasses.field(default_factory=_now)
+    t0: float = dataclasses.field(default_factory=time.monotonic)
+    #: Set when the answer is a stream the client is being sent.
+    streaming: bool = False
+    status: int = 200
+    relayed: list[bytes] = dataclasses.field(default_factory=list)
+    #: Held while a piece goes to the client and into ``relayed``, and while the call is
+    #: recorded, so that a stop does neither in between.
+    passing: threading.Lock = dataclasses.field(default_factory=threading.Lock)
+    _claimed: threading.Lock = dataclasses.field(default_factory=threading.Lock)
+
+    def claim(self) -> bool:
+        """True for the one caller that is to record this call."""
+        return self._claimed.acquire(blocking=False)
+
+    def pass_on(self, piece: bytes, sink: _ResponseSink) -> bool:
+        """Send *piece* and keep it for the record. False once the call is recorded:
+        then neither, as the client must not get what the record cannot say."""
+        with self.passing:
+            if self._claimed.locked():
+                return False
+            sink.write(piece)
+            self.relayed.append(piece)
+            return True
+
+    def duration_ms(self) -> int:
+        return int((time.monotonic() - self.t0) * 1000)
+
+
+#: The error of a call still open when the proxy is stopped, and of one that comes after.
+_STOPPED = "the proxy was stopped before the response to this request"
 
 
 class ApiProxy:
@@ -626,6 +728,9 @@ class ApiProxy:
 
             self._client.auth = httpx.BasicAuth(*credentials)
         self._server: Any = None  # set in run()
+        self._flights: dict[int, _Flight] = {}
+        self._flight_lock = threading.Lock()
+        self._stopped = False
 
     # ── Test seam: process one request without binding a socket ──────────────
 
@@ -681,7 +786,7 @@ class ApiProxy:
         if method.upper() != "POST":
             try:
                 resp = self._client.request(
-                    method, full_upstream, headers=forward_headers,
+                    method, full_upstream, headers=forward_headers, content=body or None,
                 )
             except httpx.HTTPError as exc:
                 return 502, json.dumps({
@@ -691,9 +796,10 @@ class ApiProxy:
             return resp.status_code, resp.content, ct, _filter_response_headers(resp.headers)
 
         # POST: forward + record as model-call.
-        started_at = _now()
-        t0 = time.monotonic()
-        account = _Account(self._accounts, full_upstream)
+        flight = self._take_off(body, full_upstream)
+        if flight is None:
+            return self._stopped_answer()
+        account = flight.account
         try:
             with account.forwarding():
                 response = self._client.post(
@@ -702,41 +808,27 @@ class ApiProxy:
                     headers=forward_headers,
                 )
         except httpx.HTTPError as exc:
-            duration_ms = int((time.monotonic() - t0) * 1000)
             error_body = json.dumps({
                 "error": {
                     "type": type(exc).__name__,
                     "message": f"upstream unreachable: {failure_text(exc)}",
                 }
             }).encode()
-            self._record_call(
-                request_body=body,
-                request_url=full_upstream,
-                response_body=b"",
-                response_status=502,
-                content_type="application/json",
-                started_at=started_at,
-                duration_ms=duration_ms,
-                upstream_error=failure_text(exc),
-                account=account,
-            )
+            if not self._land(
+                flight, response_body=b"", response_status=502,
+                content_type="application/json", upstream_error=failure_text(exc),
+            ):
+                return self._stopped_answer()
             return 502, error_body, "application/json", account.headers()
 
-        duration_ms = int((time.monotonic() - t0) * 1000)
         ct_header = response.headers.get("content-type", "application/json")
         content_type = ct_header.split(";")[0].strip()
 
-        self._record_call(
-            request_body=body,
-            request_url=full_upstream,
-            response_body=response.content,
-            response_status=response.status_code,
-            content_type=content_type,
-            started_at=started_at,
-            duration_ms=duration_ms,
-            upstream_error=None,
-            account=account,
-        )
+        if not self._land(
+            flight, response_body=response.content, response_status=response.status_code,
+            content_type=content_type, upstream_error=None,
+        ):
+            return self._stopped_answer()
         return (
             response.status_code, response.content, content_type,
             _filter_response_headers(response.headers) + account.headers(),
@@ -755,16 +847,17 @@ class ApiProxy:
         import httpx
 
         full_upstream = f"{self._upstream_url}{path if path.startswith('/') else '/' + path}"
-        started_at = _now()
-        t0 = time.monotonic()
-        relayed: list[bytes] = []
+        flight = self._take_off(body, full_upstream)
+        if flight is None:
+            self._send_stopped(sink)
+            return
         status = 502
         content_type = "application/json"
         relayed_headers: list[tuple[str, str]] = []
         streaming = False
         client_gone = False
         failure: Exception | None = None
-        account = _Account(self._accounts, full_upstream)
+        account = flight.account
         try:
             with account.forwarding(), self._client.stream(
                 "POST", full_upstream, content=body,
@@ -776,14 +869,15 @@ class ApiProxy:
                 )
                 relayed_headers = _filter_response_headers(response.headers)
                 if content_type != "text/event-stream":
-                    relayed.append(response.read())
+                    flight.relayed.append(response.read())
                 else:
-                    streaming = True
+                    flight.status = status
+                    streaming = flight.streaming = True
                     try:
                         sink.start(status, content_type, relayed_headers + account.headers(), None)
-                        for piece in response.iter_bytes():
-                            sink.write(piece)
-                            relayed.append(piece)
+                        for piece in _iter_stream(response):
+                            if not flight.pass_on(piece, sink):
+                                return  # stopped, and recorded as far as it got
                     except OSError:
                         # The client hung up (or stopped reading past the write
                         # timeout): leaving the block closes the upstream stream
@@ -796,16 +890,15 @@ class ApiProxy:
             _log.warning("api-proxy: stream relay to %s failed: %s: %s",
                          full_upstream.split("?", 1)[0].split("#", 1)[0],
                          type(exc).__name__, failure_text(exc))
-        duration_ms = int((time.monotonic() - t0) * 1000)
         failed_with = failure_text(failure) if failure is not None else None
 
         if failure is not None and not streaming:
-            self._record_safely(
-                request_body=body, request_url=full_upstream, response_body=b"",
-                response_status=502, content_type="application/json",
-                started_at=started_at, duration_ms=duration_ms, upstream_error=failed_with,
-                account=account,
-            )
+            if not self._land(
+                flight, response_body=b"", response_status=502,
+                content_type="application/json", upstream_error=failed_with,
+            ):
+                self._send_stopped(sink)
+                return
             prefix = (
                 "upstream unreachable" if isinstance(failure, httpx.HTTPError)
                 else "upstream request failed"
@@ -817,14 +910,16 @@ class ApiProxy:
             sink.write(error_body)
             return
 
-        response_body = b"".join(relayed)
+        response_body = b"".join(flight.relayed)
         cut_short = streaming and (failure is not None or client_gone)
-        self._record_safely(
-            request_body=body, request_url=full_upstream, response_body=response_body,
-            response_status=status, content_type=content_type, started_at=started_at,
-            duration_ms=duration_ms, upstream_error=failed_with,
-            stream_complete=False if cut_short else None, account=account,
-        )
+        if not self._land(
+            flight, response_body=response_body, response_status=status,
+            content_type=content_type, upstream_error=failed_with,
+            stream_complete=False if cut_short else None,
+        ):
+            if not streaming:
+                self._send_stopped(sink)
+            return
         if not streaming:
             sink.start(
                 status, content_type, relayed_headers + account.headers(), len(response_body)
@@ -832,6 +927,77 @@ class ApiProxy:
             sink.write(response_body)
         elif not cut_short:
             sink.end()
+
+    # ── Calls under way ──────────────────────────────────────────────────────
+
+    def _take_off(self, body: bytes, url: str) -> _Flight | None:
+        """Note a call about to be forwarded. ``None`` once the proxy is stopped:
+        nothing would record it any more, so it must not be sent."""
+        with self._flight_lock:
+            if self._stopped:
+                return None
+            flight = _Flight(body, url, _Account(self._accounts, url))
+            self._flights[id(flight)] = flight
+            return flight
+
+    def _land(self, flight: _Flight, **fields: Any) -> bool:
+        """Record a finished call. False when a stop has recorded it already: the client
+        must not get an answer that the record says never came."""
+        with flight.passing:
+            mine = flight.claim()
+            if mine:
+                self._record_flight(flight, **fields)
+        with self._flight_lock:
+            self._flights.pop(id(flight), None)
+        return mine
+
+    def _record_flight(self, flight: _Flight, **fields: Any) -> None:
+        self._record_safely(
+            request_body=flight.request_body, request_url=flight.request_url,
+            started_at=flight.started_at, duration_ms=flight.duration_ms(),
+            account=flight.account, **fields,
+        )
+
+    def _record_in_flight(self) -> None:
+        """Record every call still open when the proxy is stopped: a stream as far as the
+        client has it, another call as ``NoResponse``."""
+        deadline = time.monotonic() + STOP_DRAIN_SECONDS
+        with self._flight_lock:
+            self._stopped = True
+            flights = list(self._flights.values())
+        for flight in flights:
+            # Bounded: a client that takes no bytes must not hold up the stop.
+            got = flight.passing.acquire(timeout=max(0.0, deadline - time.monotonic()))
+            try:
+                if not flight.claim():
+                    if not got:
+                        _log.warning("api-proxy: a call was still being recorded at exit")
+                elif flight.streaming:
+                    self._record_flight(
+                        flight, response_body=b"".join(flight.relayed),
+                        response_status=flight.status,
+                        content_type="text/event-stream", upstream_error=None,
+                        stream_complete=False,
+                    )
+                else:
+                    self._record_flight(
+                        flight, response_body=b"", response_status=503,
+                        content_type="application/json", upstream_error=_STOPPED,
+                        error_type="NoResponse",
+                    )
+            finally:
+                if got:
+                    flight.passing.release()
+
+    @staticmethod
+    def _stopped_answer() -> tuple[int, bytes, str, list[tuple[str, str]]]:
+        body = json.dumps({"error": {"type": "NoResponse", "message": _STOPPED}}).encode()
+        return 503, body, "application/json", []
+
+    def _send_stopped(self, sink: _ResponseSink) -> None:
+        status, body, content_type, headers = self._stopped_answer()
+        sink.start(status, content_type, headers, len(body))
+        sink.write(body)
 
     def _record_safely(self, **fields: Any) -> None:
         """:meth:`_record_call`, logged instead of raised: recording never breaks the relay."""
@@ -853,6 +1019,7 @@ class ApiProxy:
         started_at: str,
         duration_ms: int,
         upstream_error: str | None,
+        error_type: str = "UpstreamError",
         stream_complete: bool | None = None,
         account: _Account | None = None,
     ) -> None:
@@ -868,7 +1035,7 @@ class ApiProxy:
 
         try:
             body_dict: dict[str, Any] = json.loads(request_body) if request_body else {}
-        except (json.JSONDecodeError, UnicodeDecodeError):
+        except (ValueError, RecursionError):
             body_dict = {}
         if not isinstance(body_dict, dict):
             body_dict = {}
@@ -921,6 +1088,10 @@ class ApiProxy:
                 merged = _merge_streaming_response(response_body, gen_ai_system)
             except Exception:
                 merged = {}
+            error = _stream_error(response_body)
+            if error is not None:
+                record["status"] = "error"
+                record["error"] = error
         else:
             # Non-streaming: the body already has the shape the stream merge
             # produces. An unreadable body leaves the record without a reply.
@@ -977,7 +1148,9 @@ class ApiProxy:
                 # Anthropic-shape merged response: synthesize a choices array
                 # in the canonical model-call shape so consumers see one form
                 # regardless of which provider was captured.
-                content_blocks = merged.get("content") or []
+                content_blocks = merged.get("content")
+                if not isinstance(content_blocks, list):
+                    content_blocks = []
                 # Concatenate text blocks into a single content string;
                 # tool_use blocks become canonical Message.tool_calls.
                 text_parts = [
@@ -1031,7 +1204,7 @@ class ApiProxy:
             apply_usage(record, [response_body.decode("utf-8", errors="replace")])
         if upstream_error:
             record["error"] = {
-                "type": "UpstreamError",
+                "type": error_type,
                 "message": upstream_error,
                 "traceback_ref": None,
             }
@@ -1040,17 +1213,17 @@ class ApiProxy:
             self._writer.append_model_call(record)
             if account is not None:
                 account.release()
-        except Exception:
-            # Bookkeeping failure must never break the proxy.
-            pass
+        except Exception as exc:  # noqa: BLE001 - logged; the proxy goes on
+            _log.warning("api-proxy: could not write the record of a call: %r", exc)
 
     # ── Server loop ──────────────────────────────────────────────────────────
 
     def run(self) -> int:
         """Bind the listener and serve until shutdown signal.
 
-        Returns the exit code (0 on clean shutdown). Blocks the calling
-        thread.
+        Returns the exit code: 0 on a clean shutdown, ``128 + signal`` after SIGINT,
+        SIGTERM or SIGHUP, which first records the calls still open. Blocks the
+        calling thread.
         """
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -1108,7 +1281,10 @@ class ApiProxy:
         with ThreadingHTTPServer((self._listen_host, self._listen_port), _Handler) as srv:
             self._server = srv
             try:
-                srv.serve_forever()
+                with StopSignals() as signals:
+                    code = signals.serve(srv)
+                    if signals.received:
+                        self._record_in_flight()
             finally:
                 self._client.close()
-        return 0
+        return code

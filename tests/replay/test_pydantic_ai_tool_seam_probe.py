@@ -1,8 +1,8 @@
 """Probe: where could mocked replay answer a Pydantic AI tool call? (ADR-0306, S2)
 
-This tests Pydantic AI, not NovaFabric: there is no Pydantic AI tool replay yet.
-It compares the two candidate seams against the real library, so a later slice
-starts from observed behaviour and notices if a release changes it.
+This tests Pydantic AI, not NovaFabric. It compares the two candidate seams against
+the real library, so that a release that changes the one NovaFabric uses
+(``adapters/_pydantic_ai_tool_seam``) is noticed.
 
 The finding: skipping the tool body is easy at both seams, but skipping it *too
 early* also skips checks. ``wrap_tool_execute`` answering without ``handler()``

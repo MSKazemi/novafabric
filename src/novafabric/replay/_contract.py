@@ -147,13 +147,18 @@ TOOL_SURFACE_OPENAI_AGENTS = "agents.FunctionTool"
 #: LangChain / LangGraph tools, through ``langchain_tools.wrap_tools``' generated
 #: subclass of each tool (ADR-0306 slice 3, experimental; not a LangChain API).
 TOOL_SURFACE_LANGCHAIN = "langchain_core.tools.BaseTool"
+#: Pydantic AI function tools, through the ``WrapperToolset`` that
+#: ``pydantic_ai.make_tool_capability`` puts around each leaf toolset (ADR-0306
+#: slice 3, experimental).
+TOOL_SURFACE_PYDANTIC_AI = "pydantic_ai.toolsets.FunctionToolset"
 TOOL_SURFACES: tuple[str, ...] = (
     TOOL_SURFACE_MCP, TOOL_SURFACE_PYTHON, TOOL_SURFACE_ADK, TOOL_SURFACE_OPENAI_AGENTS,
-    TOOL_SURFACE_LANGCHAIN,
+    TOOL_SURFACE_LANGCHAIN, TOOL_SURFACE_PYDANTIC_AI,
 )
 #: Surfaces recorded with the ``record.tool`` codec (JSON results, digests).
 CODEC_TOOL_SURFACES: tuple[str, ...] = (
     TOOL_SURFACE_PYTHON, TOOL_SURFACE_ADK, TOOL_SURFACE_OPENAI_AGENTS, TOOL_SURFACE_LANGCHAIN,
+    TOOL_SURFACE_PYDANTIC_AI,
 )
 
 #: ``transport: "python"`` surface marker -> intercepted surface. Both use the
@@ -163,6 +168,7 @@ _PYTHON_TRANSPORT_SURFACES: dict[str, str] = {
     _tool_codec.TOOL_SURFACE_ADK_TOOL: TOOL_SURFACE_ADK,
     _tool_codec.TOOL_SURFACE_OPENAI_AGENTS_TOOL: TOOL_SURFACE_OPENAI_AGENTS,
     _tool_codec.TOOL_SURFACE_LANGCHAIN_TOOL: TOOL_SURFACE_LANGCHAIN,
+    _tool_codec.TOOL_SURFACE_PYDANTIC_AI_TOOL: TOOL_SURFACE_PYDANTIC_AI,
 }
 
 DivergencePolicy = Literal["fail", "warn"]
@@ -393,6 +399,9 @@ def tool_surface(record: dict[str, Any]) -> str | None:
     * ``TOOL_SURFACE_LANGCHAIN``: a LangChain ``BaseTool`` call recorded through
       ``langchain_tools.wrap_tools`` -- ``transport: "python"`` and the
       ``"langchain.tool"`` marker (ADR-0306 slice 3).
+    * ``TOOL_SURFACE_PYDANTIC_AI``: a Pydantic AI function-tool call recorded
+      through ``make_tool_capability`` -- ``transport: "python"`` and the
+      ``"pydantic_ai.tool"`` marker (ADR-0306 slice 3).
 
     A record is matchable only on the surface it was recorded on.
     """
@@ -584,6 +593,7 @@ def nested_boundary_ids(boundary_id: str, tool_calls: list[dict[str, Any]]) -> s
 #: ``on_served``). A guard test pins this set against the dispatcher wiring.
 COVERING_TOOL_SURFACES: frozenset[str] = frozenset({
     TOOL_SURFACE_PYTHON, TOOL_SURFACE_ADK, TOOL_SURFACE_OPENAI_AGENTS, TOOL_SURFACE_LANGCHAIN,
+    TOOL_SURFACE_PYDANTIC_AI,
 })
 
 

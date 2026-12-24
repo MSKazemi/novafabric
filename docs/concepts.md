@@ -680,7 +680,7 @@ Before a capsule is finalized, `SecretScannerV0` scans every capsule file agains
 `gitleaks-core-v0` rule pack — LLM provider keys (Anthropic, OpenAI, HuggingFace,
 Replicate, Langfuse, and others), since v0.105.0 AWS and GitHub credentials, and since
 v0.111.0 the password in a `user:password@` URL, and private keys, JWTs, bearer tokens and
-more vendor tokens (32 rules in pack 0.13.1). Detected
+more vendor tokens (32 rules in pack 0.13.2). Detected
 values are redacted in-place as `[REDACTED:rule-id]`. The scan is pattern-based: formats it does not detect (passwords
 outside a URL, keys without a known shape, …) are listed in
 [the Run Capsule reference](architecture/run-capsule.md). In one field, the `signature` of an
@@ -795,6 +795,9 @@ Inside the re-spawned process:
   same way when the capsule holds their results (capture level `forensic`;
   experimental, new in v0.109.0, through a private SDK helper checked against
   `openai-agents` 0.24.0).
+- **Experimental (ADR-0306 slice 3):** it also serves **Pydantic AI** function tools of an
+  agent that has `novafabric.adapters.pydantic_ai.make_tool_capability()`, through the
+  library's public `WrapperToolset`, checked with `pydantic-ai-slim` 2.84.0 only.
 - **Experimental (ADR-0306 slice 3, new in v0.109.0):** it also serves
   **LangChain / LangGraph** tools (`@tool`, `StructuredTool`, `BaseTool`
   subclasses, including through LangGraph's `ToolNode`) passed through

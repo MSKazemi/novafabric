@@ -44,8 +44,8 @@ KNOWN_FIELDS: Final[frozenset[str]] = frozenset({
 _PREFIX: Final[str] = "io.novafabric."
 #: The extensions NovaFabric writes, without their common prefix.
 KNOWN_EXTENSIONS: Final[frozenset[str]] = frozenset({
-    "adk_function_call_id", "adk_tool_class", "api_surface", "arguments_digest", "bedrock.blocks",
-    "bedrock.events", "bedrock.final", "bedrock.http_error", "bedrock.request",
+    "adk_function_call_id", "adk_tool_class", "airflow", "api_surface", "arguments_digest",
+    "bedrock.blocks", "bedrock.events", "bedrock.final", "bedrock.http_error", "bedrock.request",
     "bedrock.response_headers", "capture_method", "content", "content_blocks",
     "content_blocks_not_recorded", "echo_recovery", "exception_builtin", "ignored_arguments",
     "langchain_result_kind", "langchain_tool_call_id", "langchain_tool_class",
@@ -53,7 +53,8 @@ KNOWN_EXTENSIONS: Final[frozenset[str]] = frozenset({
     "mcp_protocol_version", "mcp_tool_definition_digest", "model_identity", "nested_records",
     "not_servable_reason",
     "ollama.chunks", "ollama.final", "ollama.thinking", "openai_agents_call_id",
-    "openai_agents_tool_class", "openai_agents_tool_seam", "provider_finish_reasons", "ray",
+    "openai_agents_tool_class", "openai_agents_tool_seam", "provider_finish_reasons",
+    "pydantic_ai_tool_call_id", "pydantic_ai_toolset_class", "ray",
     "ray_serve", "ray_train", "record_role", "record_truncated", "refusal",
     "replay.rewritten_at_capture", "replay_placeholder", "replay_surface",
     "response_not_recorded", "response_status", "result_codec", "result_digest", "result_source",

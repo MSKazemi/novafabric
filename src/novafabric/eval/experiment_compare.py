@@ -117,6 +117,14 @@ class ScoreEvidenceMissingError(ExperimentError):
     """
 
 
+class AmbiguousScoreError(ExperimentError):
+    """An item has more than one effective score for the metric.
+
+    Nothing says which of them is its result, and taking the first would let the order
+    of the records decide. A corrected or withdrawn score is not effective (ADR-0119).
+    """
+
+
 class ComparisonOf(BaseModel):
     """The experiment pair a comparison is over."""
 
@@ -254,6 +262,12 @@ def _with_corrections(score_ids: set[str], scores: list[Score]) -> set[str]:
     return wanted
 
 
+def judged_scores(score_ids: set[str], scores: list[Score], metric: str) -> list[Score]:
+    """The effective records of *scores* that give the *metric* result of *score_ids*."""
+    wanted = _with_corrections(score_ids, scores)
+    return [s for s in effective_scores(scores) if s.score_id in wanted and s.name == metric]
+
+
 def _run_value(run: ItemRun, metric: str) -> tuple[float | None, ScoreValueType | None]:
     if run.status is not ItemRunStatus.OK or not run.score_ids:
         return None, None
@@ -279,9 +293,13 @@ def _run_value(run: ItemRun, metric: str) -> tuple[float | None, ScoreValueType 
             "comparison cannot be judged without them"
         )
     wanted = _with_corrections(set(run.score_ids), scores)
-    for score in effective_scores(scores):
-        if score.score_id not in wanted or score.name != metric:
-            continue
+    judged = judged_scores(set(run.score_ids), scores, metric)
+    if len(judged) > 1:
+        raise AmbiguousScoreError(
+            f"item {run.item_id!r} has {len(judged)} {metric!r} scores in {scores_path}, "
+            "so which one is its result is not known"
+        )
+    for score in judged:
         if score.value_type is ScoreValueType.BOOLEAN:
             return (1.0 if score.value else 0.0), ScoreValueType.BOOLEAN
         if score.value_type is ScoreValueType.NUMERIC:
@@ -315,6 +333,7 @@ def compare_experiments(
     on any field, :class:`MetricTypeMismatchError` on a boolean/numeric
     disagreement, :class:`DuplicateItemError` when an experiment repeats an item
     id, :class:`ScoreEvidenceMissingError` when a recorded score cannot be found,
+    :class:`AmbiguousScoreError` when an item has several scores for the metric,
     and :class:`NoPairedObservationsError` when no item carries the metric on both
     sides. The verdict is produced verbatim by ADR-0080's ``significance_diff``;
     ``exit_code`` follows its contract.

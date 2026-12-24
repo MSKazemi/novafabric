@@ -22,9 +22,9 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import AsyncGenerator, Callable, Iterable, Mapping, Sequence, Sized
+from collections.abc import AsyncGenerator, Callable, Iterable, Iterator, Mapping, Sequence, Sized
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar, copy_context
 from dataclasses import replace
 from pathlib import Path
@@ -10337,10 +10337,10 @@ def create_app(
         return {
             "run_id": run_id,
             "env_var": "NOVAFABRIC_GLOBAL_RUN_ID",
-            "cli_cmd": f"NOVAFABRIC_GLOBAL_RUN_ID={run_id} nova capture ...",
+            "cli_cmd": f"NOVAFABRIC_GLOBAL_RUN_ID={run_id} nova capture --emit-spool ...",
             "note": (
-                "Copy this ID and pass it as NOVAFABRIC_GLOBAL_RUN_ID"
-                " before calling nova capture."
+                "nova capture puts this ID on its --emit-spool events."
+                " It does not record it in the capsule."
             ),
         }
 
@@ -10485,8 +10485,27 @@ def create_app(
             functools.partial(_delete_run, run_id, force, actor_fp)
         )
 
+    @contextmanager
+    def _nothing_deleted_yet(run_id: str) -> Iterator[None]:
+        """Name a full or read-only store while a delete has changed nothing (507 / 503)."""
+        from novafabric.server.errors import StorageWriteError  # noqa: PLC0415
+
+        try:
+            yield
+        except (OSError, sqlite3.Error) as exc:
+            refused = StorageWriteError.of(exc, deleting=True)
+            if refused is None:
+                raise
+            logger.warning(
+                "delete of %r refused, no room or no write access: %s", run_id, exc
+            )
+            raise HTTPException(
+                status_code=refused.status_code, detail=f"{refused.code}: {refused}"
+            ) from exc
+
     def _delete_run(run_id: str, force: bool, actor_fp: str) -> dict[str, Any]:
         """The work of :func:`delete_run_endpoint`."""
+        from novafabric._paths import dashboard_audit_path  # noqa: PLC0415
         from novafabric.retention.derived import (  # noqa: PLC0415
             drop_derived_rows,
             graph_entry,
@@ -10523,7 +10542,10 @@ def create_app(
                 )
         # A delete that was killed left the capsule aside: it is put back for the
         # checks below, and moved aside again if one refuses.
-        with capsule_delete.interrupted_delete_restored(capsule_dir, run_id):
+        with (
+            _nothing_deleted_yet(run_id),
+            capsule_delete.interrupted_delete_restored(capsule_dir, run_id),
+        ):
             if not cap_dir.is_dir():
                 raise HTTPException(status_code=404, detail=f"Capsule not found: {run_id}")
 
@@ -10563,7 +10585,8 @@ def create_app(
         graph = graph_entry(cap_dir)  # before the delete moves it
         kept: list[str] = []  # local stores that keep rows of the run
         external = ExternalStores(actor=actor_fp, locations=hold_locations)
-        conn = capsule_index.open_index(_db_path)
+        with _nothing_deleted_yet(run_id):
+            conn = capsule_index.open_index(_db_path)
         try:
             outcome = capsule_delete.execute_delete(
                 capsule_dir,
@@ -10574,6 +10597,7 @@ def create_app(
                     drop_derived_rows, run_id, cap_dir, _db_path, graph=graph, left=kept,
                     external=external,
                 ),
+                audit_path=dashboard_audit_path(),
             )
         except capsule_delete.DeleteFailedError as exc:
             try:
@@ -10608,12 +10632,22 @@ def create_app(
         if outcome.residue:  # name only: the path is the server's
             partly["residue"] = Path(outcome.residue).name
             note += "; some of its bytes are still on disk"
-        audit.append(
-            action="capsule_delete",
-            args={"run_id": run_id, "force": force, **partly},
-            cli_equivalent=f"nova capsule delete {run_id}" + (" --force" if force else ""),
-            actor_token_fp=actor_fp,
-        )
+        try:
+            audit.append(
+                action="capsule_delete",
+                args={"run_id": run_id, "force": force, **partly},
+                cli_equivalent=f"nova capsule delete {run_id}" + (" --force" if force else ""),
+                actor_token_fp=actor_fp,
+            )
+        except OSError as lost:  # as DELETE /v0/capsules: it is gone, so say that
+            reason = client_error_text(
+                lost, where=f"deleting capsule {run_id!r}: the audit log"
+            )
+            raise HTTPException(
+                status_code=500,
+                detail="audit_append_failed: the capsule was deleted, but its audit entry "
+                f"was not written: {reason}",
+            ) from lost
         return {"ok": True, "run_id": run_id, "note": note, **partly}
 
     # ---------- v0.20.0: unregister, doctor, policy test/explain, audit extensions ----------
