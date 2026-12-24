@@ -12881,7 +12881,7 @@ make serve-topology-only
 |---|---|---|
 | `GET /topology/clusters` | HTTP + Apache Arrow IPC | Returns the full cluster layer (`ads.v1.cluster_layer`). Auth required. |
 | `WS /topology/stream` | WebSocket — TDP v1 | Live graph delta stream. Requires `Sec-WebSocket-Protocol: nova-tdp-v1` header; rejects with code `4400` otherwise. Supports `subgraph_expand`, `subgraph_collapse`, and `resume_from` client messages. |
-| `GET /metrics/stream` | SSE | Opened with a [stream ticket](api-reference.md#live-streams-tickets-and-token-re-checks) or a header. Real-time metric frames (`ads.v1.metric_frame`). Supports `Last-Event-ID` for reconnect gap recovery. |
+| `GET /metrics/stream` | SSE | Opened with a [stream ticket](api-reference.md#live-streams-tickets-and-token-re-checks) or a header. Real-time metric frames (`ads.v1.metric_frame`). Each frame is a whole summary; with `Last-Event-ID` a reconnecting client keeps the numbering, and frames it missed are not repeated. |
 
 **Dependencies** (added automatically via `novafabric[serve]` if `--topology` is used): `duckdb`, `pyarrow`, `networkx`, `python-louvain`.
 

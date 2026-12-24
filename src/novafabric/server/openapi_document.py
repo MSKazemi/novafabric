@@ -1,9 +1,9 @@
-"""The refusals and headers shared by the ``/v0`` operations, in the OpenAPI document.
+"""The refusals and headers shared by the API operations, in the OpenAPI document.
 
 A route's own answers are declared on the route. What it answers because of what it
 depends on (a credential, a request body, the capsule store) is read here from those
-dependencies, so a new route is documented without repeating them. Nothing here
-changes an answer.
+dependencies, so a new route is documented without repeating them. ``/scim/v2`` has its
+own credential and its own error body. Nothing here changes an answer.
 """
 
 from __future__ import annotations
@@ -22,7 +22,9 @@ from novafabric.server.deps import get_capsule_store, require_local_capsules
 from novafabric.server.key_binding import WORKSPACE_HEADER
 from novafabric.server.quotas import QUOTA_WARNING_HEADER, enforce_storage_quota
 from novafabric.server.resource_schemas import DetailError, StepUpError
-from novafabric.server.schemas import ErrorEnvelope
+from novafabric.server.routes.scim import SCIM_MEDIA_TYPE, require_scim_token
+from novafabric.server.schemas import CHALLENGE_HEADERS, ErrorEnvelope
+from novafabric.server.scim_schemas import ScimErrorBody
 
 __all__ = ["install_openapi_document"]
 
@@ -30,6 +32,7 @@ _REF: Final[str] = "#/components/schemas/{model}"
 _ENVELOPE: Final[dict[str, str]] = {"$ref": _REF.format(model=ErrorEnvelope.__name__)}
 _DETAIL: Final[dict[str, str]] = {"$ref": _REF.format(model=DetailError.__name__)}
 _STEP_UP: Final[dict[str, str]] = {"$ref": _REF.format(model=StepUpError.__name__)}
+_SCIM_ERROR: Final[dict[str, str]] = {"$ref": _REF.format(model=ScimErrorBody.__name__)}
 _FRAMEWORK_422: Final[dict[str, str]] = {"$ref": "#/components/schemas/HTTPValidationError"}
 
 _RETRY_AFTER: Final[dict[str, Any]] = {
@@ -42,11 +45,16 @@ _QUOTA_WARNING: Final[dict[str, Any]] = {
 }
 
 
-def _refusal(description: str, *schemas: dict[str, str], **headers: Any) -> dict[str, Any]:
+def _refusal(
+    description: str,
+    *schemas: dict[str, str],
+    media_type: str = "application/json",
+    headers: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     schema: dict[str, Any] = schemas[0] if len(schemas) == 1 else {"anyOf": list(schemas)}
     answer: dict[str, Any] = {
         "description": description,
-        "content": {"application/json": {"schema": schema}},
+        "content": {media_type: {"schema": schema}},
     }
     if headers:
         answer["headers"] = headers
@@ -65,13 +73,23 @@ _RESPONSES: Final[dict[str, dict[str, Any]]] = {
         _ENVELOPE,
         _DETAIL,
     ),
-    "Unauthenticated": _refusal("Missing or invalid bearer token.", _ENVELOPE),
+    "Unauthenticated": _refusal(
+        "Missing or invalid bearer token.", _ENVELOPE, headers=CHALLENGE_HEADERS
+    ),
     "UnauthenticatedOrStale": _refusal(
         "Missing or invalid bearer token; or, with step-up authentication on, a sign-in "
         "older than its limit (`detail.code` is `step_up_required`).",
         _ENVELOPE,
         _STEP_UP,
+        headers=CHALLENGE_HEADERS,
     ),
+    "ScimUnauthenticated": _refusal(
+        "Missing or invalid provisioning token.",
+        _SCIM_ERROR,
+        media_type=SCIM_MEDIA_TYPE,
+        headers=CHALLENGE_HEADERS,
+    ),
+    "ScimDisabled": _refusal("SCIM is not enabled on this server.", _DETAIL),
     "Forbidden": _refusal(
         "Authenticated but not permitted: a missing role, or a workspace-bound API key "
         "used outside its workspace.",
@@ -85,7 +103,7 @@ _RESPONSES: Final[dict[str, dict[str, Any]]] = {
         "limiting is on; or `quota_exceeded`, without them, when a hard storage quota is "
         "reached.",
         _ENVELOPE,
-        **{
+        headers={
             "Retry-After": _RETRY_AFTER,
             "X-RateLimit-Limit": _rate_limit_header("The most requests one burst may hold."),
             "X-RateLimit-Remaining": _rate_limit_header("Requests left in the current burst."),
@@ -106,7 +124,7 @@ _RESPONSES: Final[dict[str, dict[str, Any]]] = {
         "The server cannot answer now: it is busy, or the registry or the capsule store "
         "did not answer. `Retry-After` is present when the server knows how long to wait.",
         _ENVELOPE,
-        **{
+        headers={
             "Retry-After": _RETRY_AFTER,
             ADMISSION_HEADER: {
                 "description": f"`{ADMISSION_BUSY}` when the request was refused before any of "
@@ -147,6 +165,10 @@ def _shared_refusals(calls: set[Any], *, has_body: bool) -> dict[str, str]:
         found |= {"500": "CapsuleIntegrity", "503": "Unavailable"}
     if require_local_capsules in calls:
         found["501"] = "NotWithObjectStore"
+    if require_scim_token in calls:
+        # A body that cannot be decoded is this route's own 400, which it declares.
+        found.pop("400", None)
+        found |= {"401": "ScimUnauthenticated", "404": "ScimDisabled"}
     return found
 
 
@@ -157,6 +179,10 @@ def _add_shared(responses: dict[str, Any], status: str, name: str) -> None:
         responses[status] = _component(name)
         return
     shared = _RESPONSES[name]
+    if name == "ScimDisabled":
+        declared["description"] += f" Or: {shared['description']}"
+        declared["content"] = {**declared["content"], **shared["content"]}
+        return
     declared["content"] = shared["content"]
     if "headers" in shared:
         declared["headers"] = {**shared["headers"], **declared.get("headers", {})}
@@ -188,6 +214,8 @@ def _describe(operation: dict[str, Any], calls: set[Any]) -> None:
         operation.setdefault("parameters", []).append(
             {"$ref": f"#/components/parameters/{WORKSPACE_HEADER}"}
         )
+    if require_scim_token in calls:
+        operation["security"] = [{"scim": []}]
     if enforce_storage_quota in calls:
         for status, answer in responses.items():
             if status.startswith("2"):
@@ -197,7 +225,10 @@ def _describe(operation: dict[str, Any], calls: set[Any]) -> None:
 def _complete(app: FastAPI, document: dict[str, Any]) -> None:
     components = document.setdefault("components", {})
     _, extra = models_json_schema(
-        [(model, "serialization") for model in (ErrorEnvelope, DetailError, StepUpError)],
+        [
+            (model, "serialization")
+            for model in (ErrorEnvelope, DetailError, StepUpError, ScimErrorBody)
+        ],
         ref_template=_REF,
     )
     components["schemas"] = {**extra["$defs"], **components.get("schemas", {})}
@@ -208,12 +239,18 @@ def _complete(app: FastAPI, document: dict[str, Any]) -> None:
             "type": "http",
             "scheme": "bearer",
             "description": "An OIDC token, an API key, an offline token or the local token.",
-        }
+        },
+        "scim": {
+            "type": "http",
+            "scheme": "bearer",
+            "description": "The SCIM provisioning token (`NOVAFABRIC_SCIM_TOKEN`). It opens "
+            "no other route.",
+        },
     }
     for route in iter_route_contexts(app.routes):
         path = str(route.path)
         dependant = getattr(route, "dependant", None)
-        if not path.startswith("/v0/") or dependant is None:
+        if not path.startswith(("/v0/", "/scim/v2/")) or dependant is None:
             continue
         calls = set(dependency_calls(dependant))
         for method in route.methods or ():
