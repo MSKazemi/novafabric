@@ -132,9 +132,10 @@ Flags use Go's `flag` package, so `-spool` and `--spool` are the same flag.
 | `--subject-prefix P` | `nova.evidence` | `NOVAFABRIC_SPOOL_SUBJECT` | Each event goes to `<P>.<run_id>`; an event with no parseable `run_id`, or a `run_id` that is not one NATS subject token (it contains a space, control character, `.`, `*` or `>`, or is over 256 bytes), goes to `<P>.unknown` |
 | `--interval D` | `500ms` | — | Pause between drain passes (Go duration: `500ms`, `2s`). Must be positive |
 | `--max-events N` | `1000` | — | Most events read and published in one pass. Must be positive |
-| `--drain-until-empty` | off | — | Job-end mode (experimental): run drain passes until the spool is empty, then exit `0`. It stops early at `--max-passes` or `--drain-timeout`, keeps the events it did not forward and exits `3`. It also exits `3` when the spool holds `*.unreadable` segments, or a complete event its writer was killed before committing (a `*.jsonl.staged` file; a drain started 5 minutes after it was written sends it). It never deletes the spool, and it does not stay resident |
+| `--drain-until-empty` | off | — | Job-end mode (experimental): run drain passes until the spool is empty, then exit `0`. It stops early at `--max-passes`, `--drain-timeout` or `--max-drain-bytes`, keeps the events it did not forward and exits `3`. It also exits `3` when the spool holds `*.unreadable` segments, or a complete event its writer was killed before committing (a `*.jsonl.staged` file; a drain started 5 minutes after it was written sends it). It never deletes the spool, and it does not stay resident |
 | `--max-passes N` | `100` | — | Job-end mode only: most drain passes. Must be positive |
 | `--drain-timeout D` | `60s` | — | Job-end mode only: wall-clock limit for the whole drain (Go duration: `45s`). Checked between passes, so a pass already running finishes first; if something kills it instead, what it committed is kept. Must be positive |
+| `--max-drain-bytes N` | `0` (no limit) | — | Job-end mode only (experimental): stop before the event that would take what this drain sent over `N` bytes of events. At least one event is sent, so repeated drains always empty the spool. Must not be negative. The Slurm epilog sets it to 256 MiB for a job that is not root's |
 | `--run-as UID:GID[,GID...]` | off | — | Linux only, and only when root starts the forwarder (experimental): become this user, with these groups (the primary one first; `id -G` prints them), for good, before the spool is touched. For a spool that belongs to another user. The user's other processes cannot read the NATS password from the forwarder. The user must be able to read the `--nats-ca` file. User `0` is refused |
 
 The job-end mode is what the Slurm epilog runs before it stops the leaf, as the job's user (see
@@ -203,6 +204,11 @@ never calls that code, so the variable has no effect on it. The same is true of
   steps, so it narrows the race and does not close it. On such a filesystem give each node its
   own spool directory. The NFS and Lustre rows describe the Linux clients; NovaFabric's tests
   run on a local disk only.
+- **What it reads is bounded.** Whoever owns the spool can put anything there. The forwarder opens
+  regular files only, never a symbolic link, a FIFO or a device (the spool directory itself may be
+  reached through a link). It reads events in batches of at most 16 MiB, however large a segment or
+  `--max-events` is, and a `checkpoint.json` over 4 KiB is an error. Of many warnings of one kind it
+  logs the first five and a count.
 - **A full disk.** `checkpoint.json` is replaced through a temporary file, which needs free
   space. If there is none, the forwarder deletes the older segments the stream has already
   acknowledged and tries once more. If that does not help (the acknowledged events are all in
@@ -210,7 +216,7 @@ never calls that code, so the variable has no effect on it. The same is true of
   events again until there is space. No unacknowledged event is deleted. A forwarder that starts
   on a full disk needs no space for its lock, and first deletes the acknowledged segments an
   earlier one left.
-- A segment it cannot open or read (permissions, a failing disk) is left as it is: the
+- A segment it cannot open or read (permissions, a failing disk, not a regular file) is left as it is: the
   forwarder delivers what comes before it and exits `1`, on every restart until the file can be
   read. A segment that cannot be renamed aside stops it the same way.
 - Each publish carries a JetStream message id, the SHA-256 of the event bytes, so the
@@ -232,7 +238,7 @@ never calls that code, so the variable has no effect on it. The same is true of
 | `0` | Stopped cleanly on SIGINT/SIGTERM; also `-h` / `--help` |
 | `1` | The spool could not be opened, NATS was unreachable, the stream could not be created or was refused (`--create-stream`), a spool read failed, an event was not acknowledged, or the forwarder could not become the user of `--run-as` (the spool is then unchanged) |
 | `2` | Usage error: no spool directory (neither `--spool` nor `NOVAFABRIC_SPOOL_DIR`), a zero or negative `--interval` or `--max-events`, a server URL that is not `tls://`, a credential in `--nats`, a malformed `--run-as`, or an unknown flag |
-| `3` | Job-end mode only (`--drain-until-empty`): events are left unsent, because a pass or time limit stopped the drain, or the spool holds `*.unreadable` segments or a complete event its writer never committed (`*.jsonl.staged`). They stay in the spool |
+| `3` | Job-end mode only (`--drain-until-empty`): events are left unsent, because a pass, time or byte limit stopped the drain, or the spool holds `*.unreadable` segments or a complete event its writer never committed (`*.jsonl.staged`). They stay in the spool |
 | `4` | Another forwarder is draining the spool directory. Nothing was sent, and the spool is unchanged |
 
 **Files** (in the spool directory):
@@ -244,7 +250,7 @@ never calls that code, so the variable has no effect on it. The same is true of
 | `<seq>[.<pid>].jsonl.tmp` | spool writers up to v0.123.0 | The same, under the old name. The forwarder still recovers it |
 | `checkpoint.json` | the forwarder | The last acknowledged sequence and offset |
 | `forwarder.lock` | the forwarder | Empty. The running forwarder holds a lock on it and on the spool directory; it stays when the forwarder ends. If the disk has no room for the file, the lock on the directory is the only one (over NFS that one does not hold between nodes). Do not delete it while one runs: a second one could then start |
-| `<seq>.jsonl.<unix-nanos>.unreadable` | the forwarder | A committed segment whose content it cannot take (unknown header version, unfinished header, a line over 1 MiB). It is renamed aside with a warning that names it, and **its events are not forwarded**. Nothing deletes it, and its bytes count toward the spool's size bound, so enough of them make writers drop new events. To re-send one after fixing it, move it into an **empty** spool directory as `<seq>.jsonl`; renamed back in place after the checkpoint has passed it, it counts as acknowledged and is deleted unsent |
+| `<seq>.jsonl.<unix-nanos>.unreadable` | the forwarder | A committed segment whose content it cannot take (unknown header version, unfinished header, a line over 1 MiB). It is renamed aside with a warning that names it, and **its events are not forwarded** (of a segment with thousands of events, those before the bad line may have been). Nothing deletes it, and its bytes count toward the spool's size bound, so enough of them make writers drop new events. To re-send one after fixing it, move it into an **empty** spool directory as `<seq>.jsonl`; renamed back in place after the checkpoint has passed it, it counts as acknowledged and is deleted unsent |
 
 ---
 

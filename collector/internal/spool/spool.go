@@ -54,6 +54,19 @@ const publishHeadroom = 4 << 10
 // MaxEventBytes is the largest single event a Write accepts.
 const MaxEventBytes = maxLineBytes - publishHeadroom
 
+// maxBatchBytes bounds the memory a ReadBatch takes, however large a segment is.
+// eventOverhead is what an event costs there besides its bytes: a segment of nothing but
+// newlines holds a billion empty events per GiB.
+const (
+	maxBatchBytes = 16 << 20
+	eventOverhead = 64
+	maxEventCost  = maxLineBytes + eventOverhead
+)
+
+// ErrStopDrain is what a drain callback returns to end the drain before the event it was
+// given. That is no failure: the events before it are committed.
+var ErrStopDrain = errors.New("spool: drain stopped by its caller")
+
 // ErrEventTooLarge is returned by Write for an event over MaxEventBytes. The event is not
 // spooled; the writer can count the rejection.
 var ErrEventTooLarge = fmt.Errorf("spool: event exceeds %d bytes, rejected", MaxEventBytes)
@@ -155,6 +168,9 @@ type Spool struct {
 	// pending holds, for each event of the last ReadBatch not yet committed, the
 	// checkpoint position that acknowledges everything up to and including it.
 	pending []position
+
+	// stoppedForSize: see StoppedForSize.
+	stoppedForSize bool
 }
 
 // position is a place in the spool just after an event.
@@ -323,7 +339,8 @@ func (s *Spool) Write(eventJSON []byte) error {
 }
 
 // ReadBatch returns up to maxEvents JSON-encoded events from the current read
-// position, spanning as many committed segments as needed.
+// position, spanning as many committed segments as needed. It returns fewer, but at least
+// one, when the events are large (maxBatchBytes); StoppedForSize then reports true.
 //
 // The caller must call Commit after successfully processing the returned
 // events, at once or a few at a time.  ReadBatch is goroutine-safe.
@@ -332,7 +349,10 @@ func (s *Spool) ReadBatch(maxEvents int) ([][]byte, error) {
 	defer s.mu.Unlock()
 
 	var results [][]byte
-	s.pending = nil
+	s.pending, s.stoppedForSize = nil, false
+	budget := int64(maxBatchBytes)
+	warnings := warnLimit{}
+	defer warnings.summarize("spool: more segments could not be read; see the warnings above")
 
 	// Review go-collector-ts-packages-04: the resident forwarder never writes;
 	// segments come from other processes, so look for new ones whenever the
@@ -342,11 +362,15 @@ func (s *Spool) ReadBatch(maxEvents int) ([][]byte, error) {
 	}
 
 	for len(results) < maxEvents && s.readIdx < len(s.readSegments) {
+		if budget < maxEventCost {
+			s.stoppedForSize = true
+			break
+		}
 		segPath := s.readSegments[s.readIdx]
 
-		events, newOffset, err := readSegmentEvents(segPath, s.readOffset)
+		events, newOffset, end, err := readSegmentEvents(segPath, s.readOffset, maxEvents-len(results), budget)
 		if err != nil {
-			err = s.handleUnreadableLocked(segPath, err)
+			err = s.handleUnreadableLocked(segPath, err, &warnings)
 			if err == nil {
 				continue
 			}
@@ -356,20 +380,15 @@ func (s *Spool) ReadBatch(maxEvents int) ([][]byte, error) {
 			return nil, err
 		}
 
-		// How many events can we still fit in this batch?
-		remaining := maxEvents - len(results)
-		take := len(events)
-		if take > remaining {
-			take = remaining
-		}
-		results = append(results, events[:take]...)
+		results = append(results, events...)
 		seq, offset := seqFromPath(segPath), s.readOffset
-		for _, ev := range events[:take] {
+		for _, ev := range events {
 			offset += int64(len(ev)) + 1 // +1 for the newline
+			budget -= int64(len(ev)) + eventOverhead
 			s.pending = append(s.pending, position{seq: seq, offset: offset})
 		}
 
-		if take == len(events) {
+		if end {
 			// Consumed the whole segment. One without events is acknowledged with the
 			// event before it.
 			if n := len(s.pending); n > 0 {
@@ -379,11 +398,37 @@ func (s *Spool) ReadBatch(maxEvents int) ([][]byte, error) {
 			s.readOffset = 0
 		} else {
 			// Partial read within a segment; stay on this segment.
-			s.readOffset = offset
+			s.readOffset = newOffset
 		}
 	}
 
 	return results, nil
+}
+
+// StoppedForSize reports whether the last ReadBatch returned fewer events than it was asked
+// for because they are large, so that there are more to read now.
+func (s *Spool) StoppedForSize() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stoppedForSize
+}
+
+// warnLimit logs the first few warnings of one operation and counts the others. A job can
+// fill its spool with a million files that each earn one, and its drain's log is root's.
+type warnLimit struct{ n int }
+
+const maxWarnings = 5
+
+func (w *warnLimit) warn(msg string, args ...any) {
+	if w.n++; w.n <= maxWarnings {
+		slog.Warn(msg, args...)
+	}
+}
+
+func (w *warnLimit) summarize(msg string) {
+	if w.n > maxWarnings {
+		slog.Warn(msg, "not_logged", w.n-maxWarnings)
+	}
 }
 
 // unreadableSuffix ends the name of a segment the reader set aside. It does not end in
@@ -416,13 +461,13 @@ func SetAsideSegments(dir string) (int, error) {
 // over maxLineBytes) is set aside: reading it again would not help. An error from opening
 // or reading the file (permissions, a failing disk) says nothing about the content, so the
 // file stays a segment, the checkpoint does not pass it, and the error is returned.
-func (s *Spool) handleUnreadableLocked(segPath string, readErr error) error {
+func (s *Spool) handleUnreadableLocked(segPath string, readErr error, w *warnLimit) error {
 	var ioErr *fs.PathError
 	if errors.As(readErr, &ioErr) && !errors.Is(readErr, fs.ErrNotExist) {
 		return fmt.Errorf("spool: segment %s cannot be read; it is kept, and nothing after it is read: %w",
 			segPath, readErr)
 	}
-	if err := s.setAsideLocked(segPath, readErr); err != nil {
+	if err := s.setAsideLocked(segPath, readErr, w); err != nil {
 		return err
 	}
 	if s.metrics != nil {
@@ -439,14 +484,14 @@ func (s *Spool) handleUnreadableLocked(segPath string, readErr error) error {
 // A segment that cannot be renamed is not skipped: the next Commit of a later segment would
 // delete it with the acknowledged ones. The error is returned instead. A segment that has
 // already disappeared is only dropped from the list. Caller holds s.mu.
-func (s *Spool) setAsideLocked(segPath string, readErr error) error {
+func (s *Spool) setAsideLocked(segPath string, readErr error, w *warnLimit) error {
 	kept := fmt.Sprintf("%s.%d%s", segPath, time.Now().UnixNano(), unreadableSuffix)
 	switch err := os.Rename(segPath, kept); {
 	case err == nil:
-		slog.Warn("spool: unreadable segment set aside, not forwarded",
+		w.warn("spool: unreadable segment set aside, not forwarded",
 			"path", kept, "error", readErr)
 	case errors.Is(err, fs.ErrNotExist):
-		slog.Warn("spool: segment disappeared before it was read", "path", segPath, "error", readErr)
+		w.warn("spool: segment disappeared before it was read", "path", segPath, "error", readErr)
 	default:
 		return fmt.Errorf("spool: segment %s is unreadable (%v) and cannot be set aside: %w",
 			segPath, readErr, err)
@@ -545,9 +590,11 @@ func (s *Spool) reclaimAcknowledgedLocked(pos position) {
 		}
 		n++
 	}
+	warnings := warnLimit{}
+	defer warnings.summarize("spool: more acknowledged segments could not be removed")
 	for _, path := range s.readSegments[:n] {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-			slog.Warn("spool: could not remove acknowledged segment", "path", path, "error", err)
+			warnings.warn("spool: could not remove acknowledged segment", "path", path, "error", err)
 		}
 	}
 	s.readSegments = append([]string(nil), s.readSegments[n:]...)
@@ -571,7 +618,7 @@ func (s *Spool) Stats() SpoolStats {
 	var oldest time.Duration
 	for _, seg := range s.readSegments[s.readIdx:] {
 		if seqFromPath(seg) > s.checkpoint.LastAckSeq() {
-			if info, err := os.Stat(seg); err == nil {
+			if info, err := os.Lstat(seg); err == nil {
 				oldest = time.Since(info.ModTime())
 			}
 			break
@@ -611,50 +658,51 @@ func (s *Spool) updateMetrics() {
 	s.metrics.SetTotalBytes(total)
 }
 
-// readSegmentEvents reads all events (one per line, past the header) from a
-// committed .jsonl file starting at byteOffset (0 = start of events).
-// Returns the events and the new byte offset within the event region.
-func readSegmentEvents(path string, byteOffset int64) ([][]byte, int64, error) {
-	f, err := os.Open(path)
+// readSegmentEvents reads events (one per line, past the header) from a committed .jsonl
+// file, starting at offset (0 = start of events). It stops after maxEvents, or when budget
+// has no room for another line of maxLineBytes. It returns the events, the offset after
+// them, and whether they reach the end of the segment.
+func readSegmentEvents(path string, offset int64, maxEvents int, budget int64) ([][]byte, int64, bool, error) {
+	f, err := OpenRegular(path, os.O_RDONLY, 0)
 	if err != nil {
-		return nil, 0, fmt.Errorf("spool: open segment %s: %w", path, err)
+		return nil, 0, false, fmt.Errorf("spool: open segment %s: %w", path, err)
 	}
 	defer f.Close()
 
 	var hdrBuf [headerSize]byte
-	if _, err := f.Read(hdrBuf[:]); err != nil {
-		return nil, 0, fmt.Errorf("spool: read header from %s: %w", path, err)
+	if _, err := io.ReadFull(f, hdrBuf[:]); err != nil {
+		return nil, 0, false, fmt.Errorf("spool: read header from %s: %w", path, err)
 	}
 	hdr, err := decodeHeader(hdrBuf)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, false, err
 	}
 	if hdr.WriteComplete != 1 {
-		return nil, 0, fmt.Errorf("spool: segment %s is not committed (WriteComplete=0)", path)
+		return nil, 0, false, fmt.Errorf("spool: segment %s is not committed (WriteComplete=0)", path)
 	}
-
-	if byteOffset > 0 {
-		if _, err := f.Seek(int64(headerSize)+byteOffset, 0); err != nil {
-			return nil, byteOffset, fmt.Errorf("spool: seek in %s: %w", path, err)
-		}
+	info, err := f.Stat()
+	if err != nil {
+		return nil, 0, false, fmt.Errorf("spool: stat segment %s: %w", path, err)
 	}
+	size := info.Size() - headerSize
 
 	var events [][]byte
-	scanner := newEventScanner(f)
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		cp := make([]byte, len(line))
-		copy(cp, line)
-		events = append(events, cp)
+	scanner := newEventScanner(io.NewSectionReader(f, headerSize+offset, max(size-offset, 0)))
+	for offset < size && len(events) < maxEvents && budget >= maxEventCost {
+		if !scanner.Scan() {
+			if err := scanner.Err(); err != nil {
+				return nil, 0, false, fmt.Errorf("spool: scan %s: %w", path, err)
+			}
+			offset = size // the file is shorter than it was a moment ago
+			break
+		}
+		event := bytes.Clone(scanner.Bytes())
+		events = append(events, event)
+		offset += int64(len(event)) + 1 // +1 for the newline
+		budget -= int64(len(event)) + eventOverhead
 	}
-	if err := scanner.Err(); err != nil {
-		return events, byteOffset, fmt.Errorf("spool: scan %s: %w", path, err)
+	if offset >= size {
+		return events, size, true, nil
 	}
-
-	info, _ := f.Stat()
-	var newOffset int64
-	if info != nil {
-		newOffset = info.Size() - int64(headerSize)
-	}
-	return events, newOffset, nil
+	return events, offset, false, nil
 }

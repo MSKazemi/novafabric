@@ -46,3 +46,18 @@ func TestJobEndDrainWithASetAsideSegmentIsIncomplete(t *testing.T) {
 	assert.Equal(t, exitIncomplete, code)
 	assert.Equal(t, 1, pub.published, "the readable event is still forwarded")
 }
+
+// The byte limit leaves events in the spool, so the epilog must not take it for drained.
+func TestJobEndDrainAtItsByteLimitIsIncomplete(t *testing.T) {
+	dir := t.TempDir()
+	store, err := hpc.NewSpoolStore(dir, spoolSizeBound, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	for range 3 {
+		require.NoError(t, store.Write([]byte(`{"run_id":"r"}`)))
+	}
+	opts := &options{spoolDir: dir, prefix: "p", maxEvents: 10, maxPasses: 5, drainTimeout: time.Minute, maxDrainBytes: 28}
+	pub := &acceptAll{}
+	assert.Equal(t, exitIncomplete, runJobEndDrain(context.Background(), opts, store, pub))
+	assert.Equal(t, 2, pub.published)
+}

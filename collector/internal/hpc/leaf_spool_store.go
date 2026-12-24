@@ -1,6 +1,7 @@
 package hpc
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -89,29 +90,47 @@ const commitInterval = time.Second
 // Drain reads up to maxEvents events from the spool, calls fn for each one,
 // and commits those fn accepted, about every commitInterval and at the end.  If
 // fn returns an error, the events since the last commit stay uncommitted and the
-// error is returned.
+// error is returned. If that error is [spool.ErrStopDrain], the events fn accepted
+// are committed and Drain returns nil; the store must be reopened to drain the rest.
 //
 // The commits within a pass are what lets a drain that is always killed before the
 // pass ends (a job epilog's time limit) get further each time.
+//
+// Large events are read in several batches, to bound the memory; a pass is still
+// maxEvents events.
 func (ss *SpoolStore) Drain(maxEvents int, fn func([]byte) error) error {
-	batch, err := ss.sp.ReadBatch(maxEvents)
-	if err != nil {
-		return fmt.Errorf("hpc spool store: ReadBatch: %w", err)
-	}
-	accepted, lastCommit := 0, time.Now()
-	for _, ev := range batch {
-		if err := fn(ev); err != nil {
-			return err
+	lastCommit := time.Now()
+	for done := 0; ; {
+		batch, err := ss.sp.ReadBatch(maxEvents - done)
+		if err != nil && done > 0 {
+			return nil // what came before it is sent; the next pass meets the failure again
 		}
-		accepted++
-		if time.Since(lastCommit) >= commitInterval {
-			if err := ss.sp.Commit(accepted); err != nil {
+		if err != nil {
+			return fmt.Errorf("hpc spool store: ReadBatch: %w", err)
+		}
+		accepted := 0
+		for _, ev := range batch {
+			if err := fn(ev); errors.Is(err, spool.ErrStopDrain) {
+				return ss.sp.Commit(accepted)
+			} else if err != nil {
 				return err
 			}
-			accepted, lastCommit = 0, time.Now()
+			accepted++
+			if time.Since(lastCommit) >= commitInterval {
+				if err := ss.sp.Commit(accepted); err != nil {
+					return err
+				}
+				accepted, lastCommit = 0, time.Now()
+			}
+		}
+		if err := ss.sp.Commit(accepted); err != nil {
+			return err
+		}
+		done += len(batch)
+		if done >= maxEvents || !ss.sp.StoppedForSize() {
+			return nil
 		}
 	}
-	return ss.sp.Commit(accepted)
 }
 
 // Stats returns a point-in-time snapshot of spool state.

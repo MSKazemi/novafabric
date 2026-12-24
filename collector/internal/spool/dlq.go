@@ -165,7 +165,7 @@ func (d *DLQ) ensureFile(today string) error {
 		d.f = nil
 	}
 	path := filepath.Join(d.dir, fmt.Sprintf("dlq-%s.jsonl", today))
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_RDWR, 0o640)
+	f, err := OpenRegular(path, os.O_CREATE|os.O_APPEND|os.O_RDWR, 0o640)
 	if err != nil {
 		return fmt.Errorf("dlq: open %s: %w", path, err)
 	}
@@ -201,7 +201,7 @@ var errFileSkipped = errors.New("dlq: replay: file skipped")
 
 // replayFile streams events from a single DLQ JSON-lines file.
 func replayFile(path string, fn func([]byte) error) error {
-	f, err := os.Open(path)
+	f, err := OpenRegular(path, os.O_RDONLY, 0)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errFileSkipped, err)
 	}
