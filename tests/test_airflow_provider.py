@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import importlib
+import os
 import shutil
+import signal
 import sys
+import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -16,7 +20,7 @@ SRC = Path(__file__).resolve().parent.parent / "integrations" / "airflow" / "src
 sys.path.insert(0, str(SRC))
 
 import novafabric_airflow  # noqa: E402
-from novafabric_airflow import evidence  # noqa: E402
+from novafabric_airflow import archive, evidence  # noqa: E402
 
 OPERATORS = "novafabric_airflow.operators"
 IDENTITY: dict[str, Any] = {
@@ -41,6 +45,12 @@ class _TaskInstance(SimpleNamespace):
 
     def xcom_pull(self, task_ids: str, key: str, map_indexes: int) -> Any:
         return self.store.get(key)
+
+
+@pytest.fixture(autouse=True)
+def _durable_storage(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The temporary directory may itself be on tmpfs or in a container."""
+    monkeypatch.setattr(archive, "_file_system", lambda _path: "ext4")
 
 
 def _forget_operators() -> None:
@@ -74,6 +84,17 @@ def test_without_airflow_the_package_imports_and_operators_explain(
     assert novafabric_airflow.get_provider_info()["package-name"] == "novafabric-airflow"
     with pytest.raises(ImportError, match="needs Airflow 3"):
         novafabric_airflow.NovaCaptureOperator  # noqa: B018
+
+
+def test_a_task_sdk_without_the_expected_names_is_explained(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(sys.modules, "airflow", ModuleType("airflow"))
+    monkeypatch.setitem(sys.modules, "airflow.sdk", ModuleType("airflow.sdk"))
+    _forget_operators()
+    with pytest.raises(ImportError, match="needs Airflow 3"):
+        novafabric_airflow.NovaCaptureOperator  # noqa: B018
+    _forget_operators()
 
 
 def test_command_must_be_a_list_and_is_not_templated(operators: ModuleType) -> None:
@@ -307,3 +328,103 @@ def test_empty_ca_bundle_never_means_any_signer(
         nova=sys.executable, require_seal=True, ca_bundle="",
     )
     assert state == evidence.UNAVAILABLE
+
+
+class _TaskTimeout(BaseException):
+    """Airflow raises its execution timeout inside ``execute``, from a signal handler."""
+
+
+def _agent(pid_file: Path, *, ignore_sigterm: bool = False) -> list[str]:
+    ignore = "signal.signal(signal.SIGTERM, signal.SIG_IGN);" if ignore_sigterm else ""
+    return [sys.executable, "-c",
+            f"import os, signal, time; {ignore}"
+            f"p = {str(pid_file)!r}; open(p + '.new', 'w').write(str(os.getpid()));"
+            "os.replace(p + '.new', p); time.sleep(300)"]
+
+
+def _started(pid_file: Path) -> int:
+    deadline = time.monotonic() + 120
+    while not pid_file.exists():
+        assert time.monotonic() < deadline, "the agent did not start"
+        time.sleep(0.05)
+    return int(pid_file.read_text())
+
+
+def _is_running(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def _time_out_once_started(monkeypatch: pytest.MonkeyPatch, pid_file: Path) -> None:
+    wait = evidence.Stopper._wait
+
+    def interrupted(self: evidence.Stopper, timeout: float | None) -> bool:
+        if timeout is None:
+            _started(pid_file)
+            raise _TaskTimeout
+        return wait(self, timeout)
+
+    monkeypatch.setattr(evidence.Stopper, "_wait", interrupted)
+
+
+@pytest.mark.parametrize("how", ["timeout", "killed"])
+def test_an_interrupted_task_ends_the_agent_and_keeps_its_capsule(
+    operators: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, how: str
+) -> None:
+    nova = _nova()
+    root, receipt_root = tmp_path / "capsules", tmp_path / "receipts"
+    root.mkdir()
+    receipt_root.mkdir()
+    pid_file = tmp_path / "pid"
+    op = operators.NovaCaptureOperator(
+        task_id="run", command=_agent(pid_file), capsule_root=str(root),
+        receipt_root=str(receipt_root), nova_executable=nova,
+    )
+    store: dict[str, Any] = {}
+    if how == "timeout":
+        _time_out_once_started(monkeypatch, pid_file)
+        with pytest.raises(_TaskTimeout):
+            op.execute({"ti": _TaskInstance("run", store)})
+        op.on_kill()  # Airflow also calls it after a timeout
+    else:
+        def kill() -> None:
+            _started(pid_file)
+            op.on_kill()
+            op.on_kill()  # a repeated kill must not cut the capsule short
+
+        threading.Thread(target=kill, daemon=True).start()
+        with pytest.raises(operators.WorkloadFailedError):
+            op.execute({"ti": _TaskInstance("run", store)})
+
+    assert not _is_running(_started(pid_file))
+    reference = store[operators.XCOM_KEY]
+    assert reference["evidence"] == evidence.CAPTURED and reference["exit_code"] > 0
+    assert reference["archive"] == "ARCHIVED"
+    assert evidence.check(reference, str(root), **IDENTITY, nova=nova) == evidence.VALID
+    assert len(list(receipt_root.rglob("*.json"))) == 1
+
+
+def test_an_uncaptured_agent_ends_with_its_task_too(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    attempt = evidence.Attempt("d", "r", "run", -1, 1)
+    pid_file = tmp_path / "pid"
+    _time_out_once_started(monkeypatch, pid_file)
+    monkeypatch.setattr(evidence, "_STOP_GRACE_S", 0.3)
+    with pytest.raises(_TaskTimeout):
+        evidence.capture(
+            _agent(pid_file, ignore_sigterm=True), str(tmp_path), attempt,
+            nova=str(tmp_path / "no-nova"),
+        )
+    assert not _is_running(_started(pid_file))
+
+
+def test_a_task_killed_before_the_command_starts_runs_nothing(tmp_path: Path) -> None:
+    stopper = evidence.Stopper()
+    stopper.stop()
+    marker = tmp_path / "ran"
+    status = stopper.run([sys.executable, "-c", f"open({str(marker)!r}, 'w')"])
+    assert status == -signal.SIGTERM and not marker.exists()

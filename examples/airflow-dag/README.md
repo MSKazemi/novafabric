@@ -67,7 +67,8 @@ configured on the worker (`nova seal init`).
 - The DAG id, run id and try number are what Airflow reported. Nothing signs them.
 - XCom carries the capsule path and statuses only. The command's output is not
   copied to the task log.
-- A worker that is killed may leave no capsule, or an incomplete one.
+- A task that reaches its `execution_timeout` ends the agent and still leaves its
+  capsule. A worker that is killed outright may leave none, or an incomplete one.
 - One capsule describes one command. It says nothing about the rest of the DAG,
   and it is not a full replay of the agent.
 - The XCom locator is a file path, so the validating worker must see the same

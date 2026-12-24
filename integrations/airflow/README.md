@@ -46,6 +46,7 @@ the checking worker can read. `command` is not templated; `arguments` is.
 |---|---|---|
 | Command succeeds, capsule written | succeeds | `VALID` |
 | Command fails | raises `WorkloadFailedError` | not run, unless `trigger_rule="all_done"` |
+| Task killed, or `execution_timeout` reached | ends the command, records its capsule (status `aborted`), fails | not run, unless `trigger_rule="all_done"` |
 | `nova` not found, or capsule root unusable | follows the command, run uncaptured | `MISSING` |
 | Capsule rejected, or not in this attempt's directory under `capsule_root` | | `INVALID` |
 | Reference from another run, task or map index | | `MISMATCH` |
@@ -56,6 +57,11 @@ Every state except `VALID` raises `EvidenceGateError`.
 With `trigger_rule="all_done"`, make later tasks depend on both operators
 (`run >> check >> deliver` and `run >> deliver`). Otherwise a passing check can
 hide the failed command.
+
+A killed or timed-out task sends `nova` one SIGTERM. `nova` stops the command
+(10 seconds, then SIGKILL) and writes the capsule; after 45 seconds the operator
+gives up on it. Airflow itself kills the task after `[core]
+killed_task_cleanup_time` (60 seconds by default), so do not set that lower.
 
 `require_seal=True` also runs `nova verify`. Pass `ca_bundle` to say which signer
 you accept; without it any signer passes.
@@ -254,5 +260,7 @@ for row in report.rows:
 - DAG, run, task and try identifiers are what Airflow reported. Nothing signs them.
 - The command's output is not copied to the task log. XCom holds identifiers, the
   capsule path and statuses.
-- A killed worker may leave no capsule, or an incomplete one.
+- A worker that ends without a signal the task can handle (SIGKILL, out of memory,
+  a lost machine) may leave no capsule or an incomplete one, and the command may
+  run on.
 - One capsule describes one command, not the whole DAG, and is not a full replay.

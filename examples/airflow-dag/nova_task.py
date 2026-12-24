@@ -32,6 +32,8 @@ INVALID = "INVALID"
 VALID = "VALID"
 
 _CHECK_TIMEOUT_S = 120
+#: `nova capture` gives the agent 10 s to stop, then writes the capsule.
+_STOP_GRACE_S = 45
 
 
 @dataclass(frozen=True)
@@ -71,10 +73,21 @@ def find_nova(nova: str | None = None) -> str | None:
 def _run_quiet(argv: list[str]) -> int:
     # Output is discarded so nothing the workload prints reaches the task log.
     # A captured run keeps a redacted copy in the capsule.
-    return subprocess.run(
+    process = subprocess.Popen(
         argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL, check=False,
-    ).returncode
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        return process.wait()
+    except BaseException:
+        # Airflow's execution timeout raises here. SIGTERM, not SIGKILL: `nova capture`
+        # then stops the agent and still writes the capsule.
+        process.terminate()
+        try:
+            process.wait(timeout=_STOP_GRACE_S)
+        except subprocess.TimeoutExpired:
+            process.kill()
+        raise
 
 
 def _uncaptured(command: list[str], reason: str) -> Outcome:

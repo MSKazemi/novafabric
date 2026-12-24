@@ -40,9 +40,12 @@ class NovaCaptureOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
     Capture problems do not fail the task; add :class:`NovaVerifyOperator` for that.
     With *receipt_root*, a detached correlation receipt is written for the capsule;
     a failure to write it does not fail the task.
+
+    A killed or timed-out task ends the command, and its capsule is still recorded.
     """
 
     template_fields: Sequence[str] = ("arguments",)
+    _stopper: evidence.Stopper | None = None
 
     def __init__(
         self,
@@ -68,11 +71,13 @@ class NovaCaptureOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
         attempt = evidence.Attempt(
             ti.dag_id, ti.run_id, ti.task_id, ti.map_index, ti.try_number
         )
+        stopper = self._stopper = evidence.Stopper()
         outcome = evidence.capture(
             [*self.command, *_argv(self.arguments, "arguments")],
             self.capsule_root,
             attempt,
             nova=self.nova_executable,
+            stopper=stopper,
         )
         if self.receipt_root and outcome.capsule_dir:
             receipts.record(
@@ -89,9 +94,16 @@ class NovaCaptureOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
         }
         # Pushed before raising, so a failed command still leaves its reference.
         ti.xcom_push(key=XCOM_KEY, value=reference)
+        if stopper.interruption is not None:
+            raise stopper.interruption
         if outcome.exit_code != 0:
             raise WorkloadFailedError(f"command exited with status {outcome.exit_code}")
         return reference
+
+    def on_kill(self) -> None:
+        """Airflow's hook for a killed or timed-out task."""
+        if self._stopper is not None:
+            self._stopper.stop()
 
 
 class NovaVerifyOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
