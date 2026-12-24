@@ -872,6 +872,8 @@ export interface VerifyResult {
   run_ids?: string[];
   // What a signed run statement says its capsule's seal did not cover.
   seal_notes?: string[];
+  // Set when the bundle says it is a selection. Absent is not "holds every run".
+  scope_note?: string | null;
 }
 
 export interface EvalHistoryResponse {

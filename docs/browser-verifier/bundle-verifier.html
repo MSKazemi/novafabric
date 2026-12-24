@@ -66,6 +66,12 @@ source you trust, not from whoever sent you the bundle.</p>
   const PREDICATE_MEMBERS = "https://novafabric.io/evidence-bundle-members/v0";
   const PREDICATE_REDACTION = "https://novafabric.io/redaction-proof/v0";
   const PREDICATE_ENERGY = "https://novafabric.io/energy-receipts/v0";
+  const SELECTION = "selection.json";
+  const SELECTION_KIND = "https://novafabric.ai/evidence-bundle-selection/v0";
+  const STATED = "stated by the exporter, not checked";
+  const CURATION = "curation.json";
+  const CURATED_NOTE = "Curated set: an operator picked these runs (curation.json); the bundle "
+    + "does not say that it holds every run";
   const CAPSULE_COPY = "run-capsule/";
   const DERIVED = "derived/";
   const NOT_CHECKED = [
@@ -971,6 +977,7 @@ source you trust, not from whoever sent you the bundle.</p>
       manifestHashOk: false, checked: 0, unsigned: [], badSignatures: [], badSubjects: [],
       fingerprints: [], notTrusted: [], errors: [], signedMembers: new Set(),
       membersPredicate: null, membersPromised: false, copies: [], carried: new Map(),
+      runIds: [],
       records: recordBudget(),
     };
     const once = memo();
@@ -1113,6 +1120,7 @@ source you trust, not from whoever sent you the bundle.</p>
         r.membersPredicate = get(statement, "predicate");
       }
     }
+    r.runIds = signedRuns.map((run) => run.runId).filter((id) => id !== null);
     if (overTotal()) r.errors.push(overTotal());
     if (!signedRuns.length) r.errors.push("no verified run attestation — the bundle binds no run");
     r.badSubjects.push(...unsignedClaims(manifest, signedRuns));
@@ -1169,6 +1177,62 @@ source you trust, not from whoever sent you the bundle.</p>
     return { problems, signed: !problems.length, unsigned: [] };
   }
 
+  const hasExactly = (v, keys) => isMap(v) && sameSet(new Set(v.keys()), new Set(keys));
+
+  /** {problems, note, partial, leftOut} for selection.json: what the bundle says it leaves out. */
+  function selectionState(names, read, signedRunIds, membersSigned) {
+    const none = { problems: [], note: null, partial: false, leftOut: [], stated: [] };
+    if (!names.has(SELECTION)) {
+      return { ...none, note: membersSigned && names.has(CURATION) ? CURATED_NOTE : null };
+    }
+    const bad = (why) => ({ ...none, problems: [why] });
+    if (!membersSigned) return bad(`${SELECTION} is not covered by a verified signature`);
+    let doc;
+    try {
+      const data = read(SELECTION);
+      if (data.length > MAX_DOCUMENT_BYTES) return bad(`${SELECTION} is too large`);
+      const text = utf8(data);
+      measure(text);
+      doc = parseJson(text);
+    } catch (err) {
+      if (err instanceof Unsupported) throw err;
+      return bad(`${SELECTION} is not valid JSON`);
+    }
+    const strings = (v) => Array.isArray(v) && v.every((s) => typeof s === "string");
+    const counts = get(doc, "counts");
+    const held = get(doc, "held_run_ids"), leftOut = get(doc, "left_out_run_ids");
+    const said = get(doc, "export_statement");
+    const text = (v) => v === null || typeof v === "string";
+    // An unknown field is refused: it could say something else was left out.
+    if (!hasExactly(doc, ["kind", "counts", "held_run_ids", "left_out_run_ids", "export_statement",
+                          "does_not_prove"])
+        || !hasExactly(said, ["exported_by", "authority", "basis"]) || get(said, "basis") !== STATED
+        || !text(said.get("exported_by")) || !text(said.get("authority"))
+        || get(doc, "kind") !== SELECTION_KIND || !hasExactly(counts, ["listed", "held", "left_out"])
+        || !strings(held) || !strings(leftOut) || !strings(get(doc, "does_not_prove"))) {
+      return bad(`${SELECTION} is not a declaration this version reads`);
+    }
+    const problems = [], listed = held.length + leftOut.length;
+    if (new Set([...held, ...leftOut]).size !== listed) problems.push(`${SELECTION} lists a run twice`);
+    if (!sameSet(new Set(held), new Set(signedRunIds))) {
+      problems.push(`the runs ${SELECTION} says are held are not the runs the bundle signs`);
+    }
+    const is = (key, n) => counts.get(key) instanceof Num && counts.get(key).raw === String(n);
+    if (!is("held", held.length) || !is("left_out", leftOut.length) || !is("listed", listed)) {
+      problems.push(`the counts in ${SELECTION} do not match its lists`);
+    }
+    if (problems.length) return { ...none, problems };
+    const partial = leftOut.length > 0;
+    const note = partial
+      ? `PARTIAL hand-over: this bundle holds ${held.length} of the ${listed} runs its producer `
+        + `listed; ${leftOut.length} left out`
+      : `This bundle holds all ${listed} runs its producer listed; it does not show that the list `
+        + "is every run";
+    const stated = [`Exported by: ${said.get("exported_by") || "not stated"}`,
+                    `Authority: ${said.get("authority") || "not stated"}`];
+    return { problems, note, partial, leftOut, stated };
+  }
+
   async function run(bytes, trustedText) {
     if (bytes.length > MAX_ARCHIVE_BYTES) {
       throw new Unsupported("the bundle is too large to check in a browser; use nova verify");
@@ -1215,13 +1279,15 @@ source you trust, not from whoever sent you the bundle.</p>
     const unlisted = [...names].filter((n) => !listed.has(n)).sort(compareCodePoints);
     const s = await checkSignatures(manifest, read, names, trusted);
     const m = await checkMembers(manifest, s, digestOf, names);
+    const scope = selectionState(names, read, s.runIds, m.signed);
     const carried = await carriedProblems(s.carried, names, digestOf);
     const capture = captureState(s.copies, names, read, s.records);
 
     const signaturesOk = s.checked > 0 && !s.unsigned.length && !s.badSignatures.length;
     const ok = !modified.length && !missing.length && !unlisted.length && !duplicates.length
       && s.manifestHashOk && signaturesOk && !s.badSubjects.length && !s.notTrusted.length
-      && !s.errors.length && !m.problems.length && !carried.length && !capture.incomplete.length && !capture.over.length;
+      && !s.errors.length && !m.problems.length && !scope.problems.length
+      && !carried.length && !capture.incomplete.length && !capture.over.length;
     const verdict = !ok ? "failed" : capture.unread.length ? "not_verified"
       : m.signed ? "passed" : "passed_signed_content_only";
     const signerTrust = s.checked === 0 ? "none"
@@ -1256,6 +1322,7 @@ source you trust, not from whoever sent you the bundle.</p>
       ...s.notTrusted.map((p) => `signer is not a trusted key: ${p}`),
       ...s.errors,
       ...m.problems.map((p) => `members: ${p}`),
+      ...scope.problems.map((p) => `members: ${p}`),
       ...carried.map((p) => `carried: ${p}`),
       ...capture.incomplete.map((copy) => `${copy}: ${INCOMPLETE}`),
       ...capture.over,
@@ -1268,6 +1335,7 @@ source you trust, not from whoever sent you the bundle.</p>
     return {
       verdict, signerTrust, checks, problems, notChecked, unsignedMembers: m.unsigned,
       fingerprints: s.fingerprints, hasTimestampToken: Boolean(token && token.size > 0),
+      scopeNote: scope.note, partial: scope.partial, leftOut: scope.leftOut, stated: scope.stated,
     };
   }
 
@@ -1281,6 +1349,7 @@ source you trust, not from whoever sent you the bundle.</p>
         signerTrust: "none", checks: [], problems: [String(err.message || err)],
         notChecked: ["Everything: verification did not complete"], unsignedMembers: [],
         fingerprints: [], hasTimestampToken: false,
+        scopeNote: null, partial: false, leftOut: [], stated: [],
       };
     }
   }
@@ -1312,8 +1381,9 @@ source you trust, not from whoever sent you the bundle.</p>
     if (result.verdict === "failed") return ["bad", "FAILED"];
     if (result.verdict === "not_verified") return ["bad", "NOT VERIFIED: this page could not check the bundle"];
     let text = result.verdict === "passed" ? "PASSED" : "PASSED: signed content only";
+    if (result.scopeNote) text += `. ${result.scopeNote}`;
     if (unpinned) text += ". Signer NOT checked: this shows internal consistency, not who made it";
-    return [unpinned || result.verdict !== "passed" ? "warn" : "good", text];
+    return [unpinned || result.partial || result.verdict !== "passed" ? "warn" : "good", text];
   }
   for (const id of ["bundle", "keyfile", "keytext"]) $(id).addEventListener("input", clear);
   $("run").addEventListener("click", async () => {
@@ -1348,6 +1418,8 @@ source you trust, not from whoever sent you the bundle.</p>
     $("verdict").textContent = `${file.name}: ${text}`;
     section("Checks", result.checks.map((c) => `${c.status.replace("_", " ").toUpperCase()}: ${c.name}`));
     section("Problems", result.problems);
+    section("Runs left out of this bundle", result.leftOut);
+    section("Stated by the exporter, not checked", result.stated);
     section("Signer key fingerprints", result.fingerprints);
     section("Files no signature covers", result.unsignedMembers);
     section("Not checked by this page", result.notChecked.concat(

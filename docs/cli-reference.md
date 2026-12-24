@@ -5141,7 +5141,8 @@ Options:
 statement records its capsule's seal not to cover), `members_signed`,
 `unsigned_members`, `member_problems`, `signer_fingerprints`, `signer_pinned`,
 `signer_trusted` (`null` without `--public-key`) and `timestamp` (`present`, `chain_checked`,
-`chain_ok`). A bundle holding a capsule whose
+`chain_ok`). A bundle that says it is a selection adds `scope_note` and, when it holds
+`selection.json`, `selection` ([export-selection](#nova-evidence-export-selection-experimental)). A bundle holding a capsule whose
 [capture stopped part way](./architecture/run-capsule.md#if-a-capture-stops-part-way) adds
 `capture_incomplete: true` and `errors` (one line per such capsule copy); both are absent
 otherwise. A bundle that cannot be verified at all (not a ZIP, not found, an unreadable
@@ -5536,6 +5537,54 @@ complete, that no other evidence exists, or when it was signed. Without
 `verify-envelope` checks the signature only; comparing the digests is the recipient's step.
 The `--public-key` line applies when one key signed both the bundle and the handover.
 
+#### nova evidence export-selection (experimental)
+
+Hand over some of the runs in scope as one Evidence Bundle that says what it leaves out.
+
+```bash
+printf '%s\n' <run-id> <run-id> <run-id> > runs.txt        # every run in scope
+nova evidence export-selection path/to/capsule-a path/to/capsule-b \
+  --population runs.txt --key signing_key.pem --output handover.zip \
+  --exported-by "A. Tester" --authority "review request 12"      # both optional
+```
+
+The bundle is an ordinary Evidence Bundle with one more file, `selection.json`: the run IDs it
+holds, the run IDs it leaves out, the three counts, `export_statement` and `does_not_prove`. The
+bundle's
+`README.md` starts with the same sentence. The signed members statement covers both, so removing
+or editing either fails verification. The recipient needs the ZIP and your public key, and no
+server, database or network:
+
+```bash
+nova verify handover.zip --public-key signer.pub.pem
+```
+
+For a bundle that leaves runs out, `nova verify` ends with `PASSED — PARTIAL hand-over` and the
+counts, and names up to 20 of the runs left out; `--json` adds `scope_note` and `selection`
+(`partial`, `listed`, `held`, `left_out`, `left_out_run_ids`, `export_statement`). The exit code is 0, because the
+files are sound: **read `selection.partial`, not only `valid`.** Verification fails when the runs
+listed as held are not the runs the bundle signs, a run is listed twice, the counts do not match
+the lists, or the file has a field this version does not know.
+
+- Every capsule must be in `--population`; otherwise the command exits 1 and writes nothing. A
+  repeated run ID and an empty list are refused too. The limit is 100,000 listed runs.
+- **The recipient sees the ID of every listed run**, also of those left out. Leave a run out of
+  the file if its ID must not be shared; then the bundle does not say that it exists.
+- `--exported-by` and `--authority` record who exports and what allows it, in your words. They are
+  signed and shown as **"stated by the exporter, not checked"**, or as "not stated". The command
+  checks no permission: only the export policy below can refuse. Each is one printable line of at
+  most 200 characters, and a text that looks like a secret is refused. The recipient sees both.
+- `--require-seal` and `--allow-unsafe-skips` mean what they do for `nova export-evidence`. The
+  export policy applies in the same way. `--timestamp`, `--with-custody` and `--include-derived`
+  are not available here.
+
+What it does **not** show: that the list is every run that happened, why a run was left out, that
+the runs held are representative, that the export was authorized, or that the runs belong to one
+tenant. A bundle with no `selection.json` says nothing about what was left out: every bundle from
+`nova export-evidence` is one. A bundle exported from the dashboard's evidence cart is reported as
+a `Curated set`. NovaFabric releases from before this command verify a partial bundle and print
+`PASSED` without the word PARTIAL; the bundle's `README.md` still says it.
+
 #### nova evidence sample-index and verify-sample (experimental)
 
 Hand a reviewer a sample of runs that they can check with no server, database or network.
@@ -5554,8 +5603,14 @@ each with `nova export-evidence`, then run the command again with one `--bundle`
 The output is a DSSE envelope holding an in-toto Statement
 (`https://novafabric.ai/audit-sample-index/v0`): the selection method, **every listed run
 ID** (including those not sampled), the counts, each sample's bundle file name and SHA-256,
-and `does_not_prove`. Nothing is copied out of a bundle. The seeded sample is the first N
+and `does_not_prove`. The seeded sample is the first N
 run IDs ordered by `sha256(seed NUL run_id)`.
+For each run with a bundle, `recorded` repeats four fields of its signed `capsule.yaml`:
+`started_at`, `finished_at`, `capture_mode` and `capture_level`. An absent field is `not recorded`;
+one that holds something else than a time or a short name is `recorded, but not usable`. **Native
+captures do not record a capture level today**, so it is `not recorded` for them; imported runs
+have one. Nothing else is copied out of a bundle. `verify-sample` prints the fields and reports
+`INVALID_SEAL` when they differ from the bundle's signed capsule.
 Whoever receives the index therefore sees the IDs of the runs that were not sampled; leave a
 run out of the population if its ID must not be shared.
 
@@ -5565,7 +5620,7 @@ nova evidence verify-sample sample-index.json --bundle-dir bundles/ \
 ```
 
 The public key must reach the reviewer separately from the files. Each run is one of
-`VALID`, `INVALID_SEAL` (bytes or signed content changed), `UNSIGNED`, `MISSING` (the named
+`VALID`, `INVALID_SEAL` (bytes or signed content changed, or `recorded` differs), `UNSIGNED`, `MISSING` (the named
 bundle is not there), `INCOMPLETE` (the capture stopped part way), `UNVERIFIABLE` (unpinned
 signer, unreadable or partly signed bundle) or `NOT_OBSERVED` (the index records no bundle).
 The command exits 0 only when every sampled run is `VALID`.
@@ -12817,7 +12872,7 @@ Start the experimental local dashboard. Read-only browsing of capsules, registry
 
 | Endpoint | What it does |
 |---|---|
-| `POST /api/evidence/{bundle_id}/verify` | The same verifier as `nova verify <bundle>.zip` (artifact digests, `manifest_hash`, every DSSE signature, signed subjects recomputed from the bundle) + RFC 3161 TSR + NovaSeal Merkle log inclusion. Returns `{valid, signature_ok, manifest_hash_ok, artifacts_ok, complete, no_extras, subjects_ok, attestations_verified, signer_trust, signer_fingerprints, members_signed, unsigned_members, seal_notes, timestamp_ok, timestamp_trust, log_integrity_ok, seal_available, errors[]}`. `signer_trust` is `anchored` only when every signer is in the operator's trust list (`NOVAFABRIC_EVIDENCE_TRUSTED_KEYS`, default `$NOVAFABRIC_HOME/evidence-trusted-keys.pem` — the server-side `--public-key`); without one it is `unanchored`: `valid` then proves consistency, not origin. |
+| `POST /api/evidence/{bundle_id}/verify` | The same verifier as `nova verify <bundle>.zip` (artifact digests, `manifest_hash`, every DSSE signature, signed subjects recomputed from the bundle) + RFC 3161 TSR + NovaSeal Merkle log inclusion. Returns `{valid, signature_ok, manifest_hash_ok, artifacts_ok, complete, no_extras, subjects_ok, attestations_verified, signer_trust, signer_fingerprints, members_signed, unsigned_members, seal_notes, scope_note, timestamp_ok, timestamp_trust, log_integrity_ok, seal_available, errors[]}`. `scope_note` says that the bundle is a selection; `null` does not mean it holds every run. `signer_trust` is `anchored` only when every signer is in the operator's trust list (`NOVAFABRIC_EVIDENCE_TRUSTED_KEYS`, default `$NOVAFABRIC_HOME/evidence-trusted-keys.pem` — the server-side `--public-key`); without one it is `unanchored`: `valid` then proves consistency, not origin. |
 | `POST /api/runs/{run_id}/validate` | Capsule schema + required-file check. Returns `{valid, errors[], run_id}`. |
 | `GET /api/runs/{run_id}/redaction-proof` | Returns the full `redaction-proof.json` for a capsule (404 if not yet scanned). |
 | `GET /api/assets/{name}/diff` | Field-by-field diff of two asset spec versions (`?from_version=&to_version=`). Returns `{added, removed, changed, identical}`. |
