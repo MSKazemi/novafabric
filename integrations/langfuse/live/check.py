@@ -5,7 +5,8 @@ Prints ``PASS`` or ``FAIL`` per check and exits 1 on any ``FAIL``. Run it on a
 throwaway machine with Docker: it starts Langfuse's own compose file, pinned by
 commit and digest, with made-up credentials, on loopback only. It captures
 synthetic runs, exports them and reads them back through Langfuse's public API.
-One check goes the other way: it imports what Langfuse's own SDK sends.
+Two checks go the other way: they import what Langfuse's own SDK sends, and scores
+made in Langfuse.
 
 The containers and their volumes are removed at the end. Standard library only.
 """
@@ -13,6 +14,7 @@ The containers and their volumes are removed at the end. Standard library only.
 from __future__ import annotations
 
 import argparse
+import base64
 import gzip
 import hashlib
 import http.client
@@ -78,6 +80,8 @@ CONTENT = {
 }
 COMPLETION = f"COMPLETION-MUST-STAY-LOCAL {FAKE_TOKEN}"
 LEAKS = ("MUST-STAY-LOCAL", FAKE_TOKEN)
+SCORE_COMMENT = "a made-up comment that must not be imported"
+SCORE_TIME = "2026-12-01T10:00:00.000Z"
 
 CHECKS: list[tuple[str, str, Callable[[Live], None]]] = []
 
@@ -310,14 +314,26 @@ class Live:
     # -- Langfuse ----------------------------------------------------------------
 
     def api(self, method: str, path: str, body: object = None) -> Any:
+        return json.loads(self.raw(method, path, body))
+
+    def raw(
+        self, method: str, path: str, body: object = None, key_pair: bool = False
+    ) -> bytes:
+        """The bytes of the answer. *key_pair*: sign in with both keys, as ``curl --user`` does."""
         request = urllib.request.Request(self.url + path, method=method)
-        request.add_header("Authorization", f"Bearer {self.secret_key}")
-        request.add_header("langfuse-project-id", self.project_id)
+        if key_pair:
+            pair = base64.b64encode(f"{self.public_key}:{self.secret_key}".encode()).decode()
+            request.add_header("Authorization", f"Basic {pair}")
+        else:
+            request.add_header("Authorization", f"Bearer {self.secret_key}")
+            request.add_header("langfuse-project-id", self.project_id)
         request.add_header("Content-Type", "application/json")
         data = None if body is None else json.dumps(body).encode()
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with opener.open(request, data, timeout=30) as answer:
-            return json.load(answer)
+            data = answer.read()
+        assert isinstance(data, bytes)
+        return data
 
     def observations(self, trace_id: str | None = None) -> list[dict[str, Any]]:
         """Every row the public API lists, for one trace or for the whole project."""
@@ -442,6 +458,12 @@ def _attributes(span: dict[str, Any]) -> dict[str, Any]:
         elif "stringValue" in value:
             found[item["key"]] = value["stringValue"]
     return found
+
+
+def _files(folder: Path) -> dict[str, str]:
+    """The SHA-256 of every file below *folder*."""
+    return {str(path.relative_to(folder)): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in sorted(folder.rglob("*")) if path.is_file()}
 
 
 def _milliseconds(iso: str) -> int:
@@ -707,6 +729,89 @@ def _(live: Live) -> None:
         expect([leak for leak in LEAKS if leak.encode() in data], [], f"content in {path.name}")
         if path.name in ("assets.jsonl", "lineage.jsonl"):
             expect(used["name"].encode() in data, False, f"the stated prompt is in {path.name}")
+
+
+# -- check: scores -----------------------------------------------------------------
+
+
+@check("scores", "scores made in Langfuse, exported and imported, are the same, once, unverified")
+def _(live: Live) -> None:
+    trace_id = live.spans("ok")[0]["traceId"]
+    tool = next(span for span in live.spans("ok")
+                if _attributes(span).get("gen_ai.operation.name") == "execute_tool")
+    on_tool = {"observationId": tool["spanId"]}
+    # id, type, value, target, comment
+    made: list[tuple[str, str, float | str, dict[str, str], str | None]] = [
+        ("numeric", "NUMERIC", 0.25, {}, SCORE_COMMENT),
+        ("numeric-observation", "NUMERIC", 3, on_tool, None),
+        ("categorical", "CATEGORICAL", "polite", {}, None),
+        ("boolean-true", "BOOLEAN", 1, on_tool, SCORE_COMMENT),
+        ("boolean-false", "BOOLEAN", 0, {}, None),
+        ("changed", "NUMERIC", 0.1, {}, None),
+        ("deleted", "NUMERIC", 0.5, {}, None),
+    ]
+
+    def create(name: str, kind: str, value: float | str, target: dict[str, str],
+               comment: str | None) -> None:
+        # The time is fixed, so that a run over midnight does not store a change apart.
+        body = {"id": f"score-{name}", "name": name, "dataType": kind, "value": value,
+                "traceId": trace_id, "timestamp": SCORE_TIME, **target}
+        live.api("POST", "/api/public/scores", body | ({"comment": comment} if comment else {}))
+
+    def page(**query: str) -> bytes:
+        query |= {"traceId": trace_id}
+        path = "/api/public/v3/scores?" + urllib.parse.urlencode(query)
+        return live.raw("GET", path, key_pair=True)
+
+    def listed() -> dict[str, Any]:
+        return {row["name"]: row["value"] for row in json.loads(page(limit="100"))["data"]}
+
+    for score in made:
+        create(*score)
+    # v3 answers a boolean score with a JSON boolean.
+    values: dict[str, Any] = {
+        name: bool(value) if kind == "BOOLEAN" else value for name, kind, value, _, _ in made}
+    _until(lambda: listed() == values, ARRIVAL_TIMEOUT_S, "the created scores")
+    create("changed", "NUMERIC", 0.9, {}, None)
+    values["changed"] = 0.9
+    _until(lambda: listed() == values, ARRIVAL_TIMEOUT_S, "the changed score")
+    live.api("DELETE", "/api/public/scores/score-deleted")
+    del values["deleted"]
+    _until(lambda: listed() == values, ARRIVAL_TIMEOUT_S, "the deletion of a score")
+
+    export = live.work / "langfuse-scores.json"  # the bytes Langfuse answered, unchanged
+    export.write_bytes(page(limit="100", fields="details,subject"))
+    text = export.read_text(encoding="utf-8")
+    expect(text.count(SCORE_COMMENT), 2, "comments in the export")
+    # It may be kept as a test file, so nothing of this machine may be in it.
+    private = (live.secret_key, live.public_key, "://", "127.0.0.1", str(live.work))
+    expect([word for word in private if word in text], [], "keys, addresses or paths in the export")
+    core, first = live.work / "scores-core.json", live.work / "scores-first-page.json"
+    core.write_bytes(page(limit="100"))
+    first.write_bytes(page(limit="2", fields="subject"))
+
+    before = _files(live.capsules["ok"])
+    found = json.loads(_run(
+        [live.python, str(HERE / "scores.py"), str(live.capsules["ok"]), trace_id,
+         tool["spanId"], str(export), str(core), str(first)], env=live.env))
+    expect(found["unmapped"], [], "scores that were not mapped")
+    wanted = {
+        f"score-{name}": [name, values[name], kind.lower(), "span" if target else "capsule",
+                          found["subjects"]["observation" if target else "trace"],
+                          f"langfuse:score-{name}", datetime.fromisoformat(SCORE_TIME).isoformat(),
+                          comment is not None]
+        for name, kind, _, target, comment in made if name in values}
+    expect(found["mapped"], wanted, "the mapped scores")
+    for attempt, status in zip(found["imports"], ("imported", "already_imported"), strict=True):
+        expect(attempt["items"], {key: [status, "imported_unverified"] for key in wanted}, status)
+        expect(attempt["log"], {key: row[:7] for key, row in wanted.items()}, "the score log")
+        expect(attempt["lines"], len(wanted), "records in the score log")
+    expect(found["core_only"], ["no_target"] * len(wanted), "an export without fields=subject")
+    expect(found["first_page"], [2, True], "a first page: records, and that it says more follow")
+    expect(_files(live.capsules["ok"]), before, "the files of the sealed capsule")
+    for path in (live.work / "nova-home" / "scores").rglob("*"):
+        if path.is_file():
+            expect(SCORE_COMMENT.encode() in path.read_bytes(), False, f"a comment in {path.name}")
 
 
 # ------------------------------------------------------------------------------
