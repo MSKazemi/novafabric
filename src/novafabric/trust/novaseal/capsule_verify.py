@@ -1029,7 +1029,7 @@ def verify_capsule(
     ):
         read_errors.append(SEAL_CHANGED_ERROR)
 
-    chain_bundle =ca_bundle if ca_bundle is not None else getattr(profile, "ca_bundle", None)
+    chain_bundle = ca_bundle if ca_bundle is not None else getattr(profile, "ca_bundle", None)
     crl_directory = crl_dir if crl_dir is not None else getattr(profile, "crl_dir", None)
     strict_crl = crl_strict or bool(getattr(profile, "crl_strict", False))
     tsa_paths = _tsa_anchor_paths(profile, tsa_ca_bundle)
