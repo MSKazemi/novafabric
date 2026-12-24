@@ -99,3 +99,9 @@ recorded to do (`product`) changes when the product does, and each change is dat
   to exit 1 on C06 (LLM05 fails on a repeated `tool_call_id`). Two existing refusals are now
   run: `--strict` on P01 (accepts) and I05 (refuses), and a `ca_bundle` in `novaseal.yaml` on
   P01 (accepts) and T01 (refuses). No independent verdict changes.
+- 2026-12-24: **product** observations changed, registered before the code: `nova assure --strict`
+  is to refuse P02 (no trust anchor vouches for the signer), U01 (no seal) and O03 (a suspected
+  jailbreak recorded as allowed), beside I05, and to give a code for each reason. It is run on
+  every unaccepted case that exits 0 by default, with the reviewer's CA configured when the case
+  has a pin. P01 is therefore accepted under `--strict` with that CA, and is to be refused
+  without it, where it was accepted before. No default exit code and no independent verdict changes.
