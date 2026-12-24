@@ -25,7 +25,7 @@ from novafabric.evidence.ray_attempts import EXTENSION_KEY, aggregate_ray_attemp
 NOT_COVERED = (
     "RayService, and Ray Serve requests on KubeRay",
     "Ray Train workers on KubeRay",
-    "a worker pod that is killed, evicted, rescheduled or scaled down during a task",
+    "a worker pod that is evicted or scaled down during a task (`check_faults.py`: a deleted one)",
     "a head pod that restarts, and a RayJob that is retried (`backoffLimit`)",
     "an outage of a NovaFabric server or collector: the capsules are only files on a volume",
     "model calls inside a Ray task: the job makes none, so no wire hook is shown to record one",
