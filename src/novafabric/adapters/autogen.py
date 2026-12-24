@@ -1,8 +1,11 @@
-"""NovaFabric adapter for AutoGen (pyautogen / autogen-agentchat).
+"""NovaFabric adapter for AutoGen (``pyautogen`` / AG2 ``ConversableAgent``).
 
 Wraps a ``ConversableAgent`` so that each ``initiate_chat()`` /
 ``a_initiate_chat()`` call creates a nova run capsule.  Wire-level HTTP hooks
 capture every model call automatically.
+
+``autogen-agentchat`` agents and teams are not supported: their ``run`` /
+``run_stream`` methods are not wrapped.
 
 AutoGen is an **optional** dependency — this module must be importable
 even when ``autogen`` / ``pyautogen`` is not installed.  The
