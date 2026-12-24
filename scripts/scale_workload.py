@@ -62,12 +62,15 @@ generation; every run that did execute was still verified).
 from __future__ import annotations
 
 import argparse
+import base64
+import contextlib
 import hashlib
 import json
 import os
 import platform
 import random
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -75,6 +78,11 @@ from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
+
+from cryptography import x509
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
 
 REPORT_SCHEMA = "novafabric.scale-workload.report/v1"
 REPORT_NAME = "workload-report.json"
@@ -86,6 +94,8 @@ AGENT_NAME = "scale-workload"
 AGENT_VERSION = "1"
 FAILURE_TYPE = "SyntheticWorkloadError"
 ASSET_STATUS = "development"
+#: DSSE ``payloadType`` of a capsule seal, stated here rather than imported.
+SEAL_PAYLOAD_TYPE = "application/vnd.novafabric.capsule+json"
 #: Synthetic model endpoint. ``.invalid`` is reserved (RFC 2606) and never resolves;
 #: the request is answered in-process by ``httpx.MockTransport``.
 MODEL_URL = "http://model.workload.invalid/v1/chat/completions"
@@ -664,42 +674,75 @@ def _run_identity(
     }
 
 
-def _store_edges(db_path: Path | None) -> dict[str, list[dict[str, Any]]]:
-    from novafabric.lineage._store import LineageStore
+def _store_edges(db_path: Path) -> dict[str, list[dict[str, Any]]]:
+    """``lineage_edges`` rows by run, read with :mod:`sqlite3`, not the product's store.
 
+    A missing or unreadable database yields no edges, so every run fails its
+    lineage-store check.
+    """
     by_run: dict[str, list[dict[str, Any]]] = {}
-    with LineageStore(db_path=db_path) as store:
-        edges = store.all_edges()
-    for edge in edges:
-        by_run.setdefault(str(edge.get("capsule_run_id")), []).append(edge)
+    try:
+        with contextlib.closing(
+            sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
+        ) as conn:
+            rows = conn.execute("SELECT capsule_run_id, payload FROM lineage_edges").fetchall()
+        for run_id, payload in rows:
+            by_run.setdefault(str(run_id), []).append(
+                {"capsule_run_id": run_id, "payload": json.loads(payload)}
+            )
+    except (sqlite3.Error, ValueError, TypeError):
+        return {}
     return by_run
 
 
-def _seal_error(capsule: Path) -> str | None:
+def _seal_error(capsule: Path, trusted_cert: Path) -> str | None:
     """Why *capsule*'s seal does not verify and bind it, or ``None`` when it does.
 
-    Signature checking needs NovaSeal's verifier; this is the one oracle check
-    that is not recomputed independently. Every failure mode becomes a reason.
+    Recomputed without any NovaSeal code: the DSSE v1 pre-authentication
+    encoding is written here from the DSSE specification, the signature is
+    checked under the key of *trusted_cert* (the workload's own identity, never
+    the certificate the envelope carries), and the signed manifest and
+    ``evidence_digests`` are compared with the files on disk. The Merkle log is
+    not checked here; ``nova verify`` in the CLI read-back covers it.
     """
-    from novafabric.trust.novaseal import verify_with_profile
-    from novafabric.trust.novaseal.capsule_verify import capsule_binding
-    from novafabric.trust.novaseal.config import load_signing_profile
+    from novafabric import _bounded_yaml
 
     dsse = capsule / ".seal" / "manifest.dsse"
     if not dsse.is_file() or dsse.is_symlink():
         return "no .seal/manifest.dsse"
     try:
-        result = verify_with_profile(capsule / ".seal", load_signing_profile())
-        binding = capsule_binding(capsule, dsse.read_bytes())
-    except Exception as exc:  # noqa: BLE001 -- any verifier error is a failed seal
+        envelope = json.loads(dsse.read_bytes())
+        kind = envelope["payloadType"]
+        if kind != SEAL_PAYLOAD_TYPE:
+            return f"unexpected payloadType {kind!r}"
+        payload = base64.b64decode(envelope["payload"], validate=True)
+        (entry,) = envelope["signatures"]
+        signature = base64.b64decode(entry["sig"], validate=True)
+        key = x509.load_pem_x509_certificate(trusted_cert.read_bytes()).public_key()
+        if not isinstance(key, ec.EllipticCurvePublicKey):
+            return "the trusted certificate does not hold an EC key"
+        pae = b"DSSEv1 %d %b %d %b" % (len(kind.encode()), kind.encode(), len(payload), payload)
+        key.verify(signature, pae, ec.ECDSA(hashes.SHA256()))
+
+        signed = json.loads(payload)
+        signed.pop("_novaseal", None)
+        manifest_text = (capsule / "capsule.yaml").read_text(encoding="utf-8")
+        if signed != _bounded_yaml.safe_load(manifest_text):
+            return "capsule.yaml differs from the signed manifest"
+        digests = signed["evidence_digests"]
+        on_disk = _evidence_files(capsule)
+        if sorted(on_disk) != sorted(digests):
+            return "files on disk differ from the signed evidence_digests"
+        changed = [
+            rel
+            for rel, path in on_disk.items()
+            if path.is_symlink() or _sha256_file(path) != digests[rel]["sha256"]
+        ]
+    except InvalidSignature:
+        return "signature does not verify under the workload's certificate"
+    except Exception as exc:  # noqa: BLE001 -- an unreadable seal is a failed seal
         return f"seal verification raised {type(exc).__name__}: {exc}"
-    if not (result.valid and result.signature_ok and result.log_integrity_ok):
-        return f"seal does not verify ({result}; {'; '.join(result.errors)[:200]})"
-    # NOT PRESENT is a pass for ``binding.ok``; here both checks must have run.
-    if not (binding.ok and binding.manifest_present and binding.digests_present):
-        reasons = binding.failure_reasons() or ["manifest or evidence_digests binding absent"]
-        return f"seal does not bind this capsule: {'; '.join(reasons)[:200]}"
-    return None
+    return f"signed digest mismatch: {', '.join(changed)}" if changed else None
 
 
 class _NovaCli:
@@ -906,11 +949,13 @@ def verify(
     observed_ids: list[Any] = []
     t_start = time.monotonic()
     stopped_reason: str | None = None
-    edges_by_run = _store_edges(db_path)
     marker = PAYLOAD_MARKER.encode()
     home_dir = home if home is not None else out_dir / "home"
+    registry_db = db_path if db_path is not None else home_dir / "registry.db"
+    edges_by_run = _store_edges(registry_db)
+    trusted_cert = home_dir / "keys" / "novaseal" / "signing.crt.pem"
     cli = (
-        _NovaCli(home_dir, db_path if db_path is not None else home_dir / "registry.db")
+        _NovaCli(home_dir, registry_db)
         if public_surfaces
         else None
     )
@@ -978,7 +1023,7 @@ def verify(
         counts["durable"] += 1
 
         if sealed:
-            seal_error = _seal_error(cap)
+            seal_error = _seal_error(cap, trusted_cert)
             if seal_error is None:
                 counts["sealed"] += 1
             else:

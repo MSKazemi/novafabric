@@ -105,7 +105,11 @@ def capture_cmd(
         float | None,
         typer.Option(
             "--timeout",
-            help="Wall-clock deadline in seconds for the captured command (default: 600).",
+            help=(
+                "Wall-clock deadline in seconds for the captured command. Default: 600 "
+                "for local, docker and kubernetes; slurm, lsf and pbs wait 3600 plus "
+                "the time limit requested from the scheduler."
+            ),
         ),
     ] = None,
     # C-1.5 — asset status enforcement flags
@@ -629,6 +633,9 @@ def capture_cmd(
     # Replayability at capture: what a strict mocked replay would do with it.
     replay_line, fully_replayable = _replayability_line(result.replayability)
     console.print(replay_line, soft_wrap=True)
+    payload_notice = _omitted_payload_notice(result.capsule_dir)
+    if payload_notice:
+        console.print(payload_notice, soft_wrap=True)
 
     # NF-032/033: the orchestrator wrote the OTel GenAI spans inside the capsule
     # before sealing it, so the seal covers them.
@@ -689,6 +696,24 @@ def _replayability_line(summary: dict[str, Any] | None) -> tuple[str, bool]:
     full = summary.get("replayable") == "full"
     icon = "[green]✓[/green]" if full else "[yellow]![/yellow]"
     return f"{icon} {escape(describe(summary))}", full
+
+
+def _omitted_payload_notice(capsule_dir: Path) -> str | None:
+    """One advisory when declared tool calls were stored without their payloads.
+
+    Printed even when the ``replay:`` line says every call is served (a result can be
+    recovered from a model request). A count only: no tool name or value.
+    """
+    from novafabric.replay._replayability_summary import count_omitted_tool_payloads
+
+    count = count_omitted_tool_payloads(capsule_dir)
+    if not count:
+        return None
+    return (
+        f"[yellow]![/yellow] {count} declared tool call(s) recorded without direct "
+        "argument/result payloads; strict replay may need recapture. "
+        "NOVA_CAPTURE_LEVEL=forensic stores more content; review privacy requirements first."
+    )
 
 
 def _add_pii_envelope_stage(pipeline: Any, subject_id: str) -> Any:

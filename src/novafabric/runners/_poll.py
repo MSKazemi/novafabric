@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import os
 import random
+import subprocess
 import time
 from collections.abc import Callable, Collection
 from pathlib import Path
@@ -44,6 +45,63 @@ def jittered_sleep(poll_interval: float, *, jitter: float = _JITTER) -> None:
         return
     factor = 1.0 + random.uniform(-jitter, jitter)  # noqa: S311 — load-spread, not crypto
     time.sleep(poll_interval * factor)
+
+
+#: How long a runner waits for a batch job when nothing says how long it may take.
+DEFAULT_WAIT_S = 3600.0
+
+
+#: How long a job's state may stay unreadable, poll after poll, before the wait ends.
+#: With an unlimited time limit there is no deadline, so this is what ends the wait
+#: for a job the scheduler no longer reports.
+UNKNOWN_STATE_LIMIT_S = DEFAULT_WAIT_S
+
+
+def wait_timeout_s(timeout_s: float | None, requested_s: float | None) -> float:
+    """How long to wait for a batch job before cancelling it.
+
+    An explicit ``--timeout`` is the deadline. Without one, a time limit the user
+    asked the scheduler for extends the default, which then covers the queue wait:
+    a job must not be cancelled inside the time it was granted.
+    """
+    if timeout_s is not None:
+        return timeout_s
+    return DEFAULT_WAIT_S + (requested_s or 0.0)
+
+
+def _clock_s(text: str, units: tuple[int, ...]) -> float | None:
+    """Seconds in colon-separated *text* whose fields count *units*; else ``None``."""
+    fields = text.split(":")
+    if len(fields) != len(units) or not all(f.strip().isdigit() for f in fields):
+        return None
+    return float(sum(int(f) * unit for f, unit in zip(fields, units, strict=True)))
+
+
+def slurm_time_s(text: str) -> float | None:
+    """A Slurm ``--time`` in seconds: ``M``, ``M:S``, ``H:M:S``, ``D-H[:M[:S]]``.
+
+    ``inf`` for no limit, ``None`` for a value this cannot read.
+    """
+    text = text.strip().lower()
+    if text in ("unlimited", "infinite", "-1", "0"):
+        return float("inf")
+    days, dash, rest = text.rpartition("-")
+    if dash:
+        clock = _clock_s(rest, (3600, 60, 1)[: rest.count(":") + 1])
+        return int(days) * 86400 + clock if days.isdigit() and clock is not None else None
+    by_count: dict[int, tuple[int, ...]] = {0: (60,), 1: (60, 1), 2: (3600, 60, 1)}
+    return _clock_s(text, by_count.get(text.count(":"), ()))
+
+
+def lsf_walltime_s(text: str) -> float | None:
+    """An LSF ``-W`` limit, ``[H:]M[/host]``, in seconds; ``None`` if unreadable."""
+    text = text.partition("/")[0]
+    return _clock_s(text, (3600, 60) if ":" in text else (60,))
+
+
+def pbs_walltime_s(text: str) -> float | None:
+    """A PBS walltime, ``[[H:]M:]S``, in seconds; ``None`` if unreadable."""
+    return _clock_s(text, (3600, 60, 1)[-(text.count(":") + 1) :])
 
 
 def cancel_after_deadline(
@@ -78,6 +136,62 @@ def cancel_after_deadline(
             break
         jittered_sleep(poll_interval)
     return {"cancelled": True, "final_state_after_cancel": state}
+
+
+def cancel_unconfirmed(
+    job_name: str,
+    *,
+    find_argv: list[str],
+    env: dict[str, str] | None,
+    cancel: Callable[[str], None],
+    query: Callable[[str], str | None],
+    terminal: Collection[str],
+) -> dict[str, Any]:
+    """Cancel the job a submit that never returned an id may have created; the outcome.
+
+    *find_argv* lists the ids of the jobs named *job_name*. ``cancelled`` is true
+    only for a job that was seen and cancelled: an empty queue does not show that
+    the scheduler will not still accept it.
+    """
+    try:
+        found = subprocess.run(find_argv, capture_output=True, timeout=10, env=env)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return {"cancelled": False, "cancel_error": f"{type(exc).__name__}: {exc}"[:300]}
+    ids = found.stdout.decode(errors="replace").split()
+    if found.returncode != 0 or len(ids) != 1 or not ids[0][0].isdigit():
+        tool = os.path.basename(find_argv[0])
+        return {"cancelled": False, "cancel_error": f"{tool} showed no job {job_name}"}
+    return {"job_id": ids[0], **cancel_after_deadline(
+        ids[0], cancel=cancel, query=query, terminal=terminal, poll_interval=1.0,
+    )}
+
+
+def cancel_submit_on_interrupt(
+    exc: BaseException,
+    cancel_submitted: Callable[[], dict[str, Any]],
+    *,
+    terminal: Collection[str],
+    runner_metadata: dict[str, Any],
+) -> None:
+    """:func:`cancel_on_interrupt` for an interruption during the submit itself.
+
+    The client may have been killed after the scheduler took the job, so there
+    is no id yet. As there, the result is attached to *exc* only when the job is
+    then seen in a terminal state; otherwise the user is told it may be running.
+    """
+    try:
+        outcome = cancel_submitted()
+    except (KeyboardInterrupt, SystemExit):
+        return
+    if not outcome["cancelled"] or outcome.get("final_state_after_cancel") not in terminal:
+        logger.warning(
+            "interrupted during submit: a job may have been submitted and may still "
+            "be running (%s); the capsule is left unfinalised", {**runner_metadata, **outcome},
+        )
+        return
+    attach_interrupted_result(exc, interrupted_job_result(
+        exc, runner_metadata={**runner_metadata, **outcome},
+    ))
 
 
 def cancel_on_interrupt(
@@ -148,6 +262,40 @@ def _read_log(path: Path, stream: str) -> bytes:
             f"(capture keeps the first {cap})\n"
         ).encode()
     return data
+
+
+#: Waits for a finished job's log files to show up on the submit host (an NFS
+#: attribute cache, PBS copying them back after the job ends).
+LOG_SETTLE_POLLS = 5
+
+
+def read_finished_logs(
+    stdout_path: Path,
+    stderr_path: Path,
+    *,
+    poll_interval: float,
+    metadata: dict[str, Any],
+    require_stderr: bool = True,
+) -> tuple[bytes, bytes]:
+    """:func:`read_log_pair` for a job that left the queue, saying when a log is gone.
+
+    A log file that never appears is lost output, not empty output: *metadata* gets
+    ``output_capture: incomplete`` and the returned stderr names the file.
+    """
+    expected = (stdout_path, stderr_path) if require_stderr else (stdout_path,)
+    for _ in range(LOG_SETTLE_POLLS):
+        if all(p.exists() for p in expected):
+            break
+        jittered_sleep(min(poll_interval, 1.0))
+    stdout, stderr = read_log_pair(stdout_path, stderr_path)
+    missing = [str(p) for p in expected if not p.exists()]
+    if missing:
+        metadata["output_capture"] = "incomplete"
+        stderr += (
+            f"\n[novafabric] WARNING: job log not found, output not captured: "
+            f"{', '.join(missing)}\n"
+        ).encode()
+    return stdout, stderr
 
 
 def read_log_pair(stdout_path: Path, stderr_path: Path) -> tuple[bytes, bytes]:

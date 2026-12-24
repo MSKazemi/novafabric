@@ -27,6 +27,7 @@ from novafabric.evidence.bundle import (
     UnusableProofError,
     reseal_bundle_members,
 )
+from novafabric.evidence.pq_signature import PqSignatureError, PqSigner, sign_bundle
 from novafabric.evidence.signing import LocalSigner
 from novafabric.policy import PolicyDeniedError
 from novafabric.trust._rfc3161 import DEFAULT_TSA_URL, TimestampError, add_rfc3161_timestamp
@@ -230,7 +231,7 @@ def _add_timestamp_to_bundle(
             logger.warning("timestamp skipped (--timestamp-optional): %s", exc)
             console.print(
                 f"[yellow]⚠[/yellow] RFC 3161 timestamp skipped "
-                f"(--timestamp-optional): {exc}"
+                f"(--timestamp-optional): {escape(exc)}"
             )
             # Record failure in manifest.json and recompute manifest_hash
             manifest = json.loads(manifest_json)
@@ -425,6 +426,18 @@ def export_evidence_cmd(
             "Opt-in: without this flag the bundle output is byte-for-byte unchanged."
         ),
     ),
+    pq_key: Path | None = typer.Option(
+        None,
+        "--pq-key",
+        exists=True,
+        dir_okay=False,
+        readable=True,
+        help=(
+            "Experimental. PEM ML-DSA-65 private key: also write <bundle>.mldsa.json, a "
+            "post-quantum signature over the finished ZIP. The ed25519 signatures and "
+            "the ZIP itself are unchanged. Check it with `nova verify --pq-public-key`."
+        ),
+    ),
 ) -> None:
     """Build a signed Evidence Bundle ZIP from a capsule.
 
@@ -467,8 +480,21 @@ def export_evidence_cmd(
     try:
         signer = LocalSigner(key)
     except Exception as exc:
-        console.print(f"[red]✗[/red] failed to load signing key: {exc}")
+        console.print(f"[red]✗[/red] failed to load signing key: {escape(exc)}")
         raise typer.Exit(code=1) from exc
+
+    # Loaded before anything is written, so a key that cannot sign leaves no bundle.
+    pq_signer: PqSigner | None = None
+    if pq_key is not None:
+        try:
+            pq_signer = PqSigner(pq_key)
+        except (PqSignatureError, OSError) as exc:
+            console.print(
+                f"[red]✗[/red] --pq-key: {escape(str(exc))} — no bundle written.",
+                soft_wrap=True,
+                highlight=False,
+            )
+            raise typer.Exit(code=1) from exc
 
     # Resolved before anything is written: a config.yaml that cannot be read stops
     # the export instead of timestamping with a TSA the operator did not choose.
@@ -520,7 +546,7 @@ def export_evidence_cmd(
         console.print(f"[red]✗[/red] {escape(str(exc))}", soft_wrap=True)
         raise typer.Exit(code=1) from exc
     except UnsafeSkipsError as exc:
-        console.print(f"[red]✗[/red] {exc}")
+        console.print(f"[red]✗[/red] {escape(exc)}")
         raise typer.Exit(code=2) from exc
     except PolicyDeniedError as exc:
         console.print(f"[red]✗[/red] {escape(str(exc))}", soft_wrap=True)
@@ -529,15 +555,15 @@ def export_evidence_cmd(
         console.print(f"[red]✗[/red] {escape(str(exc))}", soft_wrap=True)
         raise typer.Exit(code=2) from exc
     except (CapsuleValidationError, PolicyAuditUnavailableError) as exc:
-        console.print(f"[red]✗[/red] {exc}")
+        console.print(f"[red]✗[/red] {escape(exc)}")
         raise typer.Exit(code=1) from exc
 
     if tsa_url is not None:
-        console.print(f"[dim]Requesting RFC 3161 timestamp from {tsa_url} …[/dim]")
+        console.print(f"[dim]Requesting RFC 3161 timestamp from {escape(tsa_url)} …[/dim]")
         try:
             _add_timestamp_to_bundle(out_path, tsa_url, timestamp_optional, signer=signer)
         except TimestampError as exc:
-            console.print(f"[red]✗[/red] RFC 3161 timestamp failed: {exc}")
+            console.print(f"[red]✗[/red] RFC 3161 timestamp failed: {escape(exc)}")
             raise typer.Exit(code=1) from exc
 
     if sigstore:
@@ -546,7 +572,7 @@ def export_evidence_cmd(
                 _envelope_bytes = _zf.read("attestations/run.intoto.json")
         except (KeyError, zipfile.BadZipFile) as _exc:
             console.print(
-                f"[yellow]⚠[/yellow] could not extract DSSE envelope for Rekor: {_exc}"
+                f"[yellow]⚠[/yellow] could not extract DSSE envelope for Rekor: {escape(_exc)}"
             )
         else:
             from novafabric.promote.rekor_client import (  # noqa: PLC0415
@@ -557,7 +583,7 @@ def export_evidence_cmd(
             _log_uuid = maybe_publish(_envelope_bytes)
             if _log_uuid:
                 console.print(
-                    f"[green]✓[/green] Rekor transparency log entry: {_log_uuid}"
+                    f"[green]✓[/green] Rekor transparency log entry: {escape(_log_uuid)}"
                 )
             elif refusal := publish_refusal():
                 console.print(f"[yellow]⚠[/yellow] Rekor publish refused: {safe(refusal)}")
@@ -574,16 +600,28 @@ def export_evidence_cmd(
             with zipfile.ZipFile(out_path) as _zf:
                 manifest_bytes = _zf.read("manifest.json")
         except (KeyError, zipfile.BadZipFile) as exc:
-            console.print(f"[red]✗[/red] could not read manifest for DSSE wrap: {exc}")
+            console.print(f"[red]✗[/red] could not read manifest for DSSE wrap: {escape(exc)}")
             raise typer.Exit(code=1) from exc
         envelope = wrap_bundle(manifest_bytes, signer)
         dsse_path = Path(str(out_path) + ".dsse.json")
         dsse_path.write_text(json.dumps(envelope, indent=2), encoding="utf-8")
-        console.print(f"[green]✓[/green] DSSE envelope written: {dsse_path}")
+        console.print(f"[green]✓[/green] DSSE envelope written: {escape(dsse_path)}")
+
+    # Last: every step above that rewrites the ZIP would invalidate it.
+    if pq_signer is not None:
+        try:
+            pq_path = sign_bundle(out_path, pq_signer)
+        except OSError as exc:
+            console.print(
+                f"[red]✗[/red] bundle written, but NOT signed with ML-DSA: {escape(str(exc))}",
+                soft_wrap=True,
+            )
+            raise typer.Exit(code=1) from exc
+        console.print(f"[green]✓[/green] ML-DSA-65 signature written: {escape(str(pq_path))}")
 
     console.print(
-        f"[green]✓[/green] evidence bundle written: {out_path} "
-        f"({out_path.stat().st_size} bytes)"
+        f"[green]✓[/green] evidence bundle written: {escape(out_path)} "
+        f"({escape(out_path.stat().st_size)} bytes)"
     )
     for note in builder.seal_notes:
         console.print(f"[yellow]![/yellow] {escape(note)}", soft_wrap=True)
@@ -641,7 +679,7 @@ def export_annex_iv_cmd(
         from novafabric.compliance.export.renderer import DocumentRenderer
     except ImportError as exc:
         console.print(
-            f"[red]✗[/red] compliance module not available: {exc}. "
+            f"[red]✗[/red] compliance module not available: {escape(exc)}. "
             "Ensure novafabric is installed with the compliance extra."
         )
         raise typer.Exit(code=1) from exc
@@ -653,28 +691,28 @@ def export_annex_iv_cmd(
             capsule_dir=capsule_dir,
         )
     except Exception as exc:
-        console.print(f"[red]✗[/red] Annex IV export failed: {exc}")
+        console.print(f"[red]✗[/red] Annex IV export failed: {escape(exc)}")
         raise typer.Exit(code=1) from exc
 
     renderer = DocumentRenderer()
     try:
         json_ld_path, pdf_path = renderer.render(document, output_dir, pdf=pdf)
     except ImportError as exc:
-        console.print(f"[red]✗[/red] {exc}")
+        console.print(f"[red]✗[/red] {escape(exc)}")
         raise typer.Exit(code=1) from exc
     except Exception as exc:
-        console.print(f"[red]✗[/red] Render failed: {exc}")
+        console.print(f"[red]✗[/red] Render failed: {escape(exc)}")
         raise typer.Exit(code=1) from exc
 
     complete = sum(
         1 for e in document.elements if e.completeness_flag == "complete"
     )
     console.print(
-        f"[green]✓[/green] Annex IV document written: {json_ld_path} "
-        f"({complete}/15 elements complete)"
+        f"[green]✓[/green] Annex IV document written: {escape(json_ld_path)} "
+        f"({escape(complete)}/15 elements complete)"
     )
     if pdf_path:
-        console.print(f"[green]✓[/green] PDF written: {pdf_path}")
+        console.print(f"[green]✓[/green] PDF written: {escape(pdf_path)}")
 
 
 # ---------------------------------------------------------------------------
@@ -727,7 +765,7 @@ def export_nis2_cmd(
         from novafabric.compliance.export.nis2 import NIS2Exporter
     except ImportError as exc:
         console.print(
-            f"[red]✗[/red] compliance module not available: {exc}"
+            f"[red]✗[/red] compliance module not available: {escape(exc)}"
         )
         raise typer.Exit(code=1) from exc
 
@@ -740,7 +778,7 @@ def export_nis2_cmd(
             phase=phase,
         )
     except Exception as exc:
-        console.print(f"[red]✗[/red] NIS2 export failed: {exc}")
+        console.print(f"[red]✗[/red] NIS2 export failed: {escape(exc)}")
         raise typer.Exit(code=1) from exc
 
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -750,8 +788,8 @@ def export_nis2_cmd(
         1 for e in report.completeness_summary if e.status == "missing"
     )
     console.print(
-        f"[green]✓[/green] NIS2 Phase {phase} report written: {output} "
-        f"({missing} fields missing/blocked)"
+        f"[green]✓[/green] NIS2 Phase {escape(phase)} report written: {escape(output)} "
+        f"({escape(missing)} fields missing/blocked)"
     )
 
 
@@ -815,7 +853,7 @@ def export_ropa_cmd(
         # A seal that exists but fails is evidence of tampering: exit 2, no file written.
         raise typer.BadParameter(str(exc)) from exc
     except Exception as exc:
-        console.print(f"[red]✗[/red] RoPA export failed: {exc}")
+        console.print(f"[red]✗[/red] RoPA export failed: {escape(exc)}")
         raise typer.Exit(code=1) from exc
 
     from novafabric.compliance.export.gdpr_ropa import RoPADocument
@@ -827,8 +865,8 @@ def export_ropa_cmd(
     )
     out_path = exporter.export_json(doc, output)
     console.print(
-        f"[green]✓[/green] GDPR RoPA written: {out_path} "
-        f"(completeness={entry.completeness}, missing={entry.missing_fields})"
+        f"[green]✓[/green] GDPR RoPA written: {escape(out_path)} "
+        f"(completeness={escape(entry.completeness)}, missing={escape(entry.missing_fields)})"
     )
 
 
@@ -878,12 +916,12 @@ def export_aibom_cmd(
     try:
         doc = exporter.build_aibom(capsule_dir)
     except Exception as exc:
-        console.print(f"[red]✗[/red] AI-SBOM export failed: {exc}")
+        console.print(f"[red]✗[/red] AI-SBOM export failed: {escape(exc)}")
         raise typer.Exit(code=1) from exc
 
     written = exporter.export_json(doc, out_path)
     console.print(
-        f"[green]✓[/green] AI-SBOM (CycloneDX 1.7) written: {written} "
+        f"[green]✓[/green] AI-SBOM (CycloneDX 1.7) written: {escape(written)} "
         f"({len(doc.components)} components)"
     )
 
@@ -973,15 +1011,15 @@ def export_hipaa_proof_cmd(
     try:
         written = exporter.export_json(proof, out_path)
     except Exception as exc:
-        console.print(f"[red]✗[/red] Failed to write proof to {out_path}: {exc}")
+        console.print(f"[red]✗[/red] Failed to write proof to {escape(out_path)}: {escape(exc)}")
         raise typer.Exit(code=1) from exc
 
     redacted_count = sum(
         1 for a in proof.identifiers if a.status == "redacted"
     )
     console.print(
-        f"[green]✓[/green] HIPAA Safe Harbor proof written: {written} "
-        f"({written.stat().st_size} bytes, {redacted_count}/18 categories redacted)"
+        f"[green]✓[/green] HIPAA Safe Harbor proof written: {escape(written)} "
+        f"({escape(written.stat().st_size)} bytes, {escape(redacted_count)}/18 categories redacted)"
     )
 
 
@@ -1019,7 +1057,7 @@ def export_nist_rmf_cmd(
     try:
         report = reporter.build_report(capsule_dir)
     except Exception as exc:
-        console.print(f"[red]✗[/red] NIST AI RMF export failed: {exc}")
+        console.print(f"[red]✗[/red] NIST AI RMF export failed: {escape(exc)}")
         raise typer.Exit(code=1) from exc
 
     out_path = reporter.export_json(report, output)
@@ -1027,7 +1065,7 @@ def export_nist_rmf_cmd(
         f"{report.overall_score:.2f}" if report.overall_score is not None else "n/a"
     )
     console.print(
-        f"[green]✓[/green] NIST AI RMF report written: {out_path} "
-        f"(overall={score_str}, risk_level={report.risk_level}, "
+        f"[green]✓[/green] NIST AI RMF report written: {escape(out_path)} "
+        f"(overall={escape(score_str)}, risk_level={escape(report.risk_level)}, "
         f"metrics={len(report.metrics)})"
     )

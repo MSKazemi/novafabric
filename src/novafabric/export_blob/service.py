@@ -48,6 +48,7 @@ from novafabric.export_blob.destinations import (
     DestinationError,
     ExportDestination,
     LocalDirDestination,
+    read_bounded,
     resolve_destination,
 )
 from novafabric.export_blob.digest import (
@@ -677,6 +678,7 @@ def export_batch(
     manifest_bytes = (
         json.dumps(manifest.to_json_dict(), indent=2, sort_keys=False) + "\n"
     ).encode("utf-8")
+    _keep_earlier_manifest(dest, members)
     # Written LAST — the manifest's presence means "this batch is complete".
     # The manifest records worm=None when any blob is unlocked, so it is written without a lock
     # request too: asking a store to lock what the manifest says is unlocked would fail the export.
@@ -684,6 +686,31 @@ def export_batch(
     return ExportResult(
         manifest=manifest, written=written, skipped=skipped, unlocked=unlocked
     )
+
+
+def _keep_earlier_manifest(dest: ExportDestination, members: Sequence[ExportMember]) -> None:
+    """Copy aside a manifest whose members the new one does not all list.
+
+    It is the only signed statement of that earlier batch. The copy is named by
+    its own digest, never by a field read from it. A re-run of the same or a
+    grown batch keeps nothing: the new manifest states all the old one did.
+    """
+    earlier = dest.get_manifest(MANIFEST_FILENAME)
+    if earlier is None:
+        return
+    worm = False
+    try:
+        parsed = ExportManifest.model_validate(json.loads(earlier))
+    except (ValueError, RecursionError):
+        pass  # unreadable: keep it, something was there
+    else:
+        worm = parsed.worm is not None
+        listed = {(m.capsule_id, m.content_hash) for m in members}
+        if all((m.capsule_id, m.content_hash) in listed for m in parsed.members):
+            return
+    name = f"export-manifest.{compute_sha256(earlier)}.json"
+    dest.put_manifest(name, earlier, worm=worm)
+    log.warning("the destination held a manifest of another batch; kept as %s", name)
 
 
 def _pkg_version() -> str:
@@ -724,15 +751,23 @@ def verify_export_manifest(
     *,
     dest_override: str | None = None,
     s3_client: object | None = None,
+    max_manifest_bytes: int | None = None,
+    max_blob_bytes: int | None = None,
 ) -> VerifyReport:
     """Offline, total verification of an export manifest (spec §Verify).
 
     ``INVALID`` — bad structure, DSSE signature, count, or batch digest.
     ``INCOMPLETE`` — a member missing at the destination, or size/hash mismatch.
     ``VALID`` — signature + digest + every member check pass.
+
+    The ``max_*`` limits bound what is read from a local directory; None is no limit.
     """
     try:
-        raw = json.loads(manifest_path.read_text())
+        raw = json.loads(
+            manifest_path.read_text()
+            if max_manifest_bytes is None
+            else read_bounded(manifest_path, max_manifest_bytes)
+        )
         manifest = ExportManifest.model_validate(raw)
     except (OSError, ValueError, RecursionError) as exc:
         return VerifyReport(VerifyStatus.INVALID, [f"manifest unreadable/invalid: {exc}"])
@@ -795,6 +830,8 @@ def verify_export_manifest(
         dest = _resolve_verify_destination(
             manifest, manifest_path, dest_override, s3_client=s3_client
         )
+        if isinstance(dest, LocalDirDestination):
+            dest.max_blob_bytes = max_blob_bytes
     except DestinationError as exc:
         return VerifyReport(
             VerifyStatus.INCOMPLETE,

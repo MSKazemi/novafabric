@@ -20,9 +20,14 @@ import yaml
 from typer.testing import CliRunner
 
 from novafabric.capture.finalize import evidence_digests
+from novafabric.capture.hooks._python_tool import PAYLOADS_OFF_REASON
 from novafabric.cli.capture import REQUIRE_REPLAYABLE_EXIT
 from novafabric.cli.main import app
-from novafabric.replay._replayability_summary import REPLAYABILITY_REF, read_replayability
+from novafabric.replay._replayability_summary import (
+    REPLAYABILITY_REF,
+    count_omitted_tool_payloads,
+    read_replayability,
+)
 
 pytest.importorskip("httpx")
 
@@ -311,6 +316,47 @@ def test_a_script_launched_adapter_capsule_is_reexecutable(
 
 
 # ── old capsules ─────────────────────────────────────────────────────────────
+
+
+_NOTICE = "declared tool call(s) recorded without direct argument/result payloads"
+
+
+def test_a_tool_stored_without_payloads_prints_one_value_free_notice(env: Env) -> None:
+    result, _capsule = env.capture("tool")
+    assert result.exit_code == 0, result.output
+    text = _flat(result.output)
+    assert text.count(_NOTICE) == 1
+    notice = text[text.index("! 2 " + _NOTICE):].split("privacy requirements first.")[0]
+    assert "NOVA_CAPTURE_LEVEL=forensic" in notice
+    assert "add" not in notice
+
+
+def test_a_forensic_capture_prints_no_payload_notice(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "forensic")
+    result, _capsule = env.capture("tool")
+    assert result.exit_code == 0, result.output
+    assert _NOTICE not in _flat(result.output)
+
+
+def test_omitted_payloads_are_counted_as_persisted(tmp_path: Path) -> None:
+    """Every record capture marked "payloads off" counts, whatever replay could later
+    recover; a record unservable for another reason does not."""
+    def rec(reason: str) -> str:
+        return json.dumps({"tool_name": "t",
+                           "extensions": {"io.novafabric.not_servable_reason": reason}})
+
+    lines = [rec(PAYLOADS_OFF_REASON), rec("not JSON; " + PAYLOADS_OFF_REASON),
+             rec("result too large"), json.dumps({"tool_name": "t"}), "{broken", "[1]"]
+    (tmp_path / "tool-calls.jsonl").write_text("\n".join(lines) + "\n")
+    assert count_omitted_tool_payloads(tmp_path) == 2
+
+
+def test_an_unreadable_tool_stream_is_not_counted_as_zero(tmp_path: Path) -> None:
+    assert count_omitted_tool_payloads(tmp_path) == 0  # absent: no tool call
+    (tmp_path / "tool-calls.jsonl").symlink_to(tmp_path / "elsewhere")
+    assert count_omitted_tool_payloads(tmp_path) is None
 
 
 def test_an_old_capsule_without_the_file_still_replays(env: Env) -> None:

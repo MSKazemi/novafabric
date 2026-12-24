@@ -149,7 +149,7 @@ describe('the command palette search', () => {
     const calls = stub();
     calls.assets.mockRejectedValueOnce(new Error('503'));
     const search = createPaletteSearch(vi.fn(), vi.fn());
-    expect((await search('pla')).map(c => c.id)).toEqual(['ent:incident:i1']);
+    await expect(search('pla')).rejects.toMatchObject({ partial: [{ id: 'ent:incident:i1' }] });
     expect((await search('plan')).map(c => c.id)).toEqual(['ent:asset:a1', 'ent:incident:i1']);
     await createPaletteSearch(vi.fn(), vi.fn())('pla');
     expect(calls.assets).toHaveBeenCalledTimes(3);

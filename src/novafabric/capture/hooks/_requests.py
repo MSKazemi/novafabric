@@ -10,24 +10,40 @@ Coverage rationale: every code path in ``requests`` (``requests.get``,
 catches the long tail (LangChain HTTP adapters, LlamaIndex REST clients,
 ``boto3.client('bedrock-runtime')`` for AWS, vendor SDKs that ship over
 ``requests``).
+
+``Session.send`` follows redirects by calling itself for each hop. Those hops are
+not recorded as calls: as in the httpx and aiohttp hooks there is one record per call
+the workload made, with the final status. A hop to another scheme, host or port gets
+a network event of its own (:mod:`._hops`). A hop is known by the mark
+``rebuild_method`` puts on its prepared request (:data:`_HOP_OF`), so a request a
+response hook makes meanwhile is still recorded. A ``Session`` subclass that
+overrides ``rebuild_method`` without calling ``super`` gets a record per hop.
+
+A redirect that is a call of its own (one sent by a host outside the registry, or
+``response.next`` sent by the program) is recorded without its query and fragment too.
 """
 from __future__ import annotations
 
 import functools
 import json
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.event_recorder import _is_ai_api, get_current_recorder, get_current_writer
+from novafabric.capture.events import url_without_query
 from novafabric.capture.hooks._bedrock import bedrock_surface
 from novafabric.capture.hooks._fail_open import (
     MODEL_CALLS_STREAM,
     fail_open,
     note_capture_failure,
 )
+from novafabric.capture.hooks._hops import HopTrail, record_hop_events
 from novafabric.capture.hooks._layering import claim_higher_layer
 from novafabric.capture.hooks._lifecycle import MODEL_CALLS, begin_call
 from novafabric.capture.hooks._otel_genai import (
@@ -59,6 +75,51 @@ if TYPE_CHECKING:
 _LIBRARY = "requests"
 NETWORK_EVENTS_STREAM = "network_events.jsonl"
 
+#: The redirect hops of the ``send`` this context is recording; ``None`` outside one.
+_recording_send: ContextVar[HopTrail | None] = ContextVar(
+    "novafabric_requests_send", default=None
+)
+#: On a redirect hop's ``PreparedRequest``: the trail of the ``send`` following it,
+#: ``None`` when nothing records that ``send``.
+_HOP_OF = "_novafabric_redirect_of"
+
+
+@contextmanager
+def _sending(recorded: HopTrail | None) -> Iterator[None]:
+    token = _recording_send.set(recorded)
+    try:
+        yield
+    finally:
+        _recording_send.reset(token)
+
+
+def _take_hop_mark(prepared_request: Any) -> tuple[bool, HopTrail | None]:
+    """Whether a redirect made this request, and the trail of the ``send`` being
+    recorded when it is one of that ``send``'s hops. Taken once, so that the same
+    request sent again is recorded."""
+    marks = getattr(prepared_request, "__dict__", {})
+    if _HOP_OF not in marks:
+        return False, None
+    owner: HopTrail | None = marks.pop(_HOP_OF)
+    return True, owner if owner is not None and owner is _recording_send.get() else None
+
+
+def _send_hop(
+    trail: HopTrail, prepared_request: Any, original: Any, kwargs: dict[str, Any]
+) -> Any:
+    """Send one redirect hop, noting on *trail* where it went and how it answered."""
+    with fail_open(_LIBRARY, NETWORK_EVENTS_STREAM):
+        trail.open(str(prepared_request.method or "UNKNOWN"), str(prepared_request.url))
+    status: int | None = 599
+    size: int | None = None
+    try:
+        response = original(prepared_request, **kwargs)
+        status = getattr(response, "status_code", None)
+        size = safe_response_size(response)
+        return response
+    finally:
+        trail.close(status, size)
+
 
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
@@ -76,6 +137,7 @@ class RequestsHook:
         self._parent_span_id = parent_span_id
         self._registry = registry if registry is not None else load_url_registry()
         self._original_send: Any = None
+        self._original_rebuild_method: Any = None
 
     def install(self) -> None:
         try:
@@ -97,8 +159,38 @@ class RequestsHook:
             requests.Session.send = patched_send  # type: ignore[method-assign, assignment]
         except (ImportError, AttributeError):
             pass
+        self._install_hop_marker()
+
+    def _install_hop_marker(self) -> None:
+        """Mark each redirect hop ``resolve_redirects`` prepares (see the module
+        docstring). Without it a hop is recorded as a call of its own."""
+        try:
+            from requests.sessions import SessionRedirectMixin
+            original = SessionRedirectMixin.rebuild_method
+
+            @functools.wraps(original)
+            def patched_rebuild_method(
+                session_self: Any, prepared_request: Any, response: Any
+            ) -> Any:
+                getattr(prepared_request, "__dict__", {})[_HOP_OF] = _recording_send.get()
+                return original(session_self, prepared_request, response)
+
+            SessionRedirectMixin.rebuild_method = patched_rebuild_method  # type: ignore[method-assign, assignment]
+            self._original_rebuild_method = original
+        except (ImportError, AttributeError):
+            pass
 
     def uninstall(self) -> None:
+        if self._original_rebuild_method is not None:
+            try:
+                from requests.sessions import SessionRedirectMixin
+                SessionRedirectMixin.rebuild_method = (  # type: ignore[method-assign]
+                    self._original_rebuild_method
+                )
+            except (ImportError, AttributeError):
+                pass
+            finally:
+                self._original_rebuild_method = None
         if self._original_send is None:
             return
         try:
@@ -123,22 +215,32 @@ class RequestsHook:
     def _wrapped_send(
         self, prepared_request: Any, original: Any = None, **kwargs: Any
     ) -> Any:
+        redirected, outer = _take_hop_mark(prepared_request)
+        if outer is not None and original is not None:
+            # The outer ``send`` records it, and still holds the layer claim.
+            return _send_hop(outer, prepared_request, original, kwargs)
+
         url = self._target_url(prepared_request)
         if url is None:
             if original is not None:
                 # Even passthroughs must claim the layer so a lower hook
                 # (e.g. Urllib3Hook) does not also record the same call.
-                with claim_higher_layer():
+                # ``_sending(None)``: nothing records this send, so none of its
+                # redirect hops may be skipped as part of an enclosing one.
+                with claim_higher_layer(), _sending(None):
                     return original(prepared_request, **kwargs)
             raise RuntimeError("original send function required")
+        if redirected:
+            url = url_without_query(url)
 
         call_done = begin_call(MODEL_CALLS)
         started = _now()
         t0 = time.monotonic()
         response: Any = None
         error_status: int | None = None
+        trail = HopTrail(url)
         try:
-            with claim_higher_layer():
+            with claim_higher_layer(), _sending(trail):
                 response = original(prepared_request, **kwargs) if original else None
         except BaseException:
             # BaseException: a cancelled task (CancelledError) or Ctrl-C never got a
@@ -151,6 +253,7 @@ class RequestsHook:
         finally:
             self._record(prepared_request, response, url, started,
                          int((time.monotonic() - t0) * 1000), error_status, t0)
+            record_hop_events(_LIBRARY, trail)
             call_done()
         return response
 

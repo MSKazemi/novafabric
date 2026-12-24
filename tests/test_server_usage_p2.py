@@ -81,6 +81,7 @@ def _close_anchors() -> Iterator[None]:
 @pytest.fixture
 def db_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     db = tmp_path / "usage-p2.db"
+    db.touch()  # the CLI refuses a --db-path that does not exist
     monkeypatch.setenv("NOVAFABRIC_DB_PATH", str(db))
     return db
 

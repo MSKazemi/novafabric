@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from novafabric.capture._tool_scope import WITHIN_TOOL_CALL_EXT as WITHIN_TOOL_CALL_EXT
+from novafabric.capture.hooks._fail_open import exception_text
 
 #: Surface marker written into a python-surface record's ``extensions``.
 TOOL_SURFACE_EXT = "io.novafabric.tool_surface"
@@ -101,6 +102,22 @@ def is_withheld_tool_record(record: Any) -> bool:
     )
 
 
+#: ``nova mcp-proxy`` omitted an oversized message from this record: ``request``,
+#: ``response`` or ``request,response``.
+RECORD_TRUNCATED_EXT = "io.novafabric.record_truncated"
+TRUNCATED_TOOL_REASON = "the recording omitted a message over the size limit"
+
+
+def unservable_tool_record_reason(record: Any) -> str | None:
+    """Why *record* holds no content a replay could serve, if it was withheld or cut."""
+    if is_withheld_tool_record(record):
+        return WITHHELD_TOOL_REASON
+    extensions = record.get("extensions") if isinstance(record, dict) else None
+    if isinstance(extensions, dict) and extensions.get(RECORD_TRUNCATED_EXT):
+        return TRUNCATED_TOOL_REASON
+    return None
+
+
 class NotJSONRepresentable(ValueError):
     """A value has no faithful JSON form; ``where`` names it for the user."""
 
@@ -170,7 +187,8 @@ def _argument_value(value: Any, where: str) -> Any:
         except NotJSONRepresentable:
             raise
         except Exception as exc:  # noqa: BLE001 -- an odd model_dump is a refusal
-            raise NotJSONRepresentable(where, f"could not be dumped: {exc}") from exc
+            why = f"could not be dumped: {exception_text(exc)}"
+            raise NotJSONRepresentable(where, why) from exc
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         return json_native(dataclasses.asdict(value), where)
     return json_native(value, where)

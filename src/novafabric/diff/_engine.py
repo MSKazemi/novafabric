@@ -19,6 +19,7 @@ from novafabric._capsule_incomplete import capsule_streams_present, capture_inco
 from novafabric._record_limit import TooManyRecordsError, check_record_count
 from novafabric.capture.record_roles import logical_model_calls
 from novafabric.diff._align import align_model_calls, align_tool_calls
+from novafabric.diff._assets import compare_assets
 from novafabric.diff._first_divergence import StreamComparison, first_divergence
 from novafabric.diff._report import DiffReport
 from novafabric.diff._shape import (
@@ -753,6 +754,7 @@ class DiffEngine:
         model_calls = self._diff_model_calls(capsule_a, capsule_b, report, budget)
         tool_calls = self._diff_tool_calls(capsule_a, capsule_b, report, budget)
         self._diff_outputs(capsule_a, capsule_b, report)
+        self._diff_assets(capsule_a, capsule_b, report, budget)
         # Issue #74: the earliest call where the two runs stop agreeing.
         report.first_divergence = first_divergence((model_calls, tool_calls))
         if report.approximate_alignment and report.first_divergence is not None:
@@ -1002,6 +1004,19 @@ class DiffEngine:
                     **_placeholders(a, b),
                 })
         return StreamComparison("tool_calls", calls_a, calls_b, pairs, report.tool_call_pairs)
+
+    def _diff_assets(
+        self, capsule_a: Path, capsule_b: Path, report: DiffReport, budget: _ReadBudget | None
+    ) -> None:
+        records_a, skipped_a = _read_jsonl(capsule_a / "assets.jsonl", budget)
+        records_b, skipped_b = _read_jsonl(capsule_b / "assets.jsonl", budget)
+        report.asset_changes, report.assets_not_comparable, unreadable = compare_assets(
+            records_a, records_b
+        )
+        # The key appears only when a line was skipped, so other reports are unchanged.
+        for side, count in (("a", skipped_a + unreadable[0]), ("b", skipped_b + unreadable[1])):
+            if count:
+                report.skipped_malformed_lines[side]["assets"] = count
 
     def _diff_outputs(
         self, capsule_a: Path, capsule_b: Path, report: DiffReport

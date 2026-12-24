@@ -104,6 +104,49 @@ def test_shard_accepts_the_deepest_allowed_depth(shard_client: TestClient) -> No
     assert resp.json()["partial"] is False
 
 
+@pytest.mark.parametrize("query_type", ["provenance", "blast_radius"])
+def test_shard_answer_cut_by_depth_is_partial(
+    seeded_store: SqliteLineageStore, query_type: str
+) -> None:
+    for near, far in (("far-1", "far-2"), ("far-2", "far-3")):
+        source, target = (near, far) if query_type == "provenance" else (far, near)
+        seeded_store.insert(
+            LineageEdge(
+                edge_type="contains",
+                source={"kind": "run", "run_id": source},
+                target={"kind": "run", "run_id": target},
+                confidence="high",
+                capsule_run_id="cap-003",
+            )
+        )
+    client = TestClient(create_shard_app(store=seeded_store, site_id="site-alpha"))
+    start = "far-1"
+    cut = client.post("/lineage/shard-local-query", json=_shard_req(query_type, start, 1))
+    whole = client.post("/lineage/shard-local-query", json=_shard_req(query_type, start, 2))
+    assert (len(cut.json()["rows"]), cut.json()["partial"]) == (1, True)
+    assert (len(whole.json()["rows"]), whole.json()["partial"]) == (2, False)
+
+
+@pytest.mark.parametrize(("steps", "partial"), [(100, False), (101, True)])
+def test_shard_replay_chain_past_its_bound_is_partial(
+    tmp_path: Path, steps: int, partial: bool
+) -> None:
+    store = SqliteLineageStore(db_path=tmp_path / "lineage.db")
+    for step in range(steps):
+        store.insert(
+            LineageEdge(
+                edge_type="replayed_from",
+                source={"kind": "run", "run_id": f"r{step}"},
+                target={"kind": "run", "run_id": f"r{step + 1}"},
+                confidence="high",
+                capsule_run_id="cap-001",
+            )
+        )
+    client = TestClient(create_shard_app(store=store, site_id="site-alpha"))
+    body = client.post("/lineage/shard-local-query", json=_shard_req("replay_chain", "r0")).json()
+    assert (len(body["rows"]), body["partial"]) == (100, partial)
+
+
 def test_shard_local_query_provenance(shard_client: TestClient) -> None:
     resp = shard_client.post(
         "/lineage/shard-local-query",

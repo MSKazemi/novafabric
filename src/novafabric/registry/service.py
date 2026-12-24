@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import sqlite3
 import uuid
 from datetime import datetime, timezone
@@ -186,6 +187,24 @@ def _require_unused_production_version(
         )
 
 
+def _ensure_label_protection_schema(conn: sqlite3.Connection) -> None:
+    """Create the label tables. Call before BEGIN: the DDL commits."""
+    from novafabric.registry.labels import ensure_label_schema
+    from novafabric.registry.protected_labels import ensure_protected_schema
+
+    ensure_label_schema(conn)
+    ensure_protected_schema(conn)
+
+
+def _protected_labels_on(conn: sqlite3.Connection, name: str, version: str) -> str:
+    """The protected labels pointing at name@version, quoted, or ``""``."""
+    from novafabric.registry.protected_labels import protected_labels_pointing_at
+
+    return ", ".join(
+        f"'{label}'" for label in protected_labels_pointing_at(conn, name, version)
+    )
+
+
 def register_asset(
     spec: BaseAssetSpec,
     spec_path: Path,
@@ -202,7 +221,8 @@ def register_asset(
 
     Raises:
         RegistrationStatusError: the spec declares a status other than development.
-        VersionReuseError: name@version was in production before.
+        VersionReuseError: name@version was in production before, or a protected
+            label still points at it although it is no longer registered.
         DuplicateAssetError: name@version is already registered.
     """
     from novafabric.lineage._store import LineageStore
@@ -213,6 +233,7 @@ def register_asset(
     try:
         if spec.dependencies:
             LineageStore.ensure_schema(conn)  # DDL commits, so it runs before the writes
+        _ensure_label_protection_schema(conn)
         git_sha = get_head_sha()  # a subprocess: run it before taking the lock
         # Lock before the checks, or another writer can take (or ship and remove)
         # this name@version between them and the insert.
@@ -226,6 +247,14 @@ def register_asset(
                 f"Asset '{spec.name}@{spec.version}' is already registered."
             )
         _require_unused_production_version(conn, spec.name, spec.version)
+        held = _protected_labels_on(conn, spec.name, spec.version)
+        if held:
+            raise VersionReuseError(
+                f"Asset '{spec.name}@{spec.version}' cannot be registered: protected "
+                f"label {held} points at this version, so new content under it would be "
+                "served without approval. Register it as a new version and move the "
+                "label with 'nova label propose-move'."
+            )
 
         asset_id = str(uuid.uuid4())
         spec_json = spec.model_dump_json()
@@ -655,6 +684,35 @@ def _has_passing_eval(
     return row is not None
 
 
+def _dataset_version(score_json: str | None) -> str | None:
+    """The dataset version a stored result was measured on; None when none is recorded."""
+    try:
+        parsed = json.loads(score_json or "")
+    except (json.JSONDecodeError, TypeError):
+        return None
+    value = parsed.get("dataset_version") if isinstance(parsed, dict) else None
+    return None if value is None else str(value)
+
+
+def _comparable_results(conn: sqlite3.Connection, asset_id: str) -> list[sqlite3.Row]:
+    """Newest first: each suite's results on the dataset version of its newest one.
+
+    Pass rates on different datasets are not one sample, so the significance gate
+    must not let passes on one outweigh a failure on another.
+    """
+    current: dict[str, str | None] = {}
+    rows: list[sqlite3.Row] = []
+    for row in conn.execute(
+        "SELECT suite_name, passed, score_json FROM eval_results WHERE asset_id = ? "
+        "ORDER BY run_at DESC, rowid DESC",
+        (asset_id,),
+    ):
+        version = _dataset_version(row["score_json"])
+        if current.setdefault(row["suite_name"], version) == version:
+            rows.append(row)
+    return rows
+
+
 def _unexplained_failures(
     conn: sqlite3.Connection,
     asset_id: str,
@@ -673,16 +731,14 @@ def _unexplained_failures(
     from novafabric.eval.significance import SprtVerdict, sprt_bernoulli  # noqa: PLC0415
 
     failing: list[str] = []
+    comparable = _comparable_results(conn, asset_id)
     for latest in _latest_result_per_suite(conn, asset_id):
         if latest["passed"]:
             continue
         newest_first = [
             1 if row["passed"] else 0
-            for row in conn.execute(
-                "SELECT passed FROM eval_results WHERE asset_id = ? AND suite_name = ? "
-                "ORDER BY run_at DESC, rowid DESC",
-                (asset_id, latest["suite_name"]),
-            )
+            for row in comparable
+            if row["suite_name"] == latest["suite_name"]
         ]
         verdict, _ = sprt_bernoulli(newest_first, p0=p0, p1=p1, alpha=alpha, beta=beta)
         if verdict is not SprtVerdict.ACCEPT_H0:
@@ -730,14 +786,11 @@ def _recent_eval_sequence(
 ) -> list[int]:
     """Chronological pass/fail (1/0) sequence for an asset's recent evals.
 
-    Returns up to ``limit`` most-recent ``eval_results`` rows ordered oldest→newest
-    so a sequential test sees them in arrival order. Empty when never evaluated.
+    Returns up to ``limit`` most-recent :func:`_comparable_results` ordered
+    oldest→newest so a sequential test sees them in arrival order. Empty when never
+    evaluated.
     """
-    rows = conn.execute(
-        "SELECT passed FROM eval_results WHERE asset_id = ? "
-        "ORDER BY run_at DESC, rowid DESC LIMIT ?",
-        (asset_id, limit),
-    ).fetchall()
+    rows = _comparable_results(conn, asset_id)[:limit]
     # rows are newest-first; reverse to chronological for the sequential test.
     return [1 if r["passed"] else 0 for r in reversed(rows)]
 
@@ -811,6 +864,16 @@ def _recorded_unsafe_skips(
         return None, str(exc)
 
 
+def _eval_evidence(conn: sqlite3.Connection, asset_id: str) -> list[tuple[Any, ...]]:
+    """The stored evaluations the promotion gates judge, to compare before writing."""
+    return [
+        tuple(r)
+        for r in conn.execute(
+            "SELECT * FROM eval_results WHERE asset_id = ? ORDER BY rowid", (asset_id,)
+        )
+    ]
+
+
 def promote_asset(
     name: str,
     version: str,
@@ -857,7 +920,8 @@ def promote_asset(
                 "written. Propose the new content for promotion."
             )
 
-        _check_promote_gates(
+        evidence = _eval_evidence(conn, row["id"])
+        policy_overridden = _check_promote_gates(
             conn,
             row,
             to_status,
@@ -873,10 +937,20 @@ def promote_asset(
             sig_scores_metric=sig_scores_metric,
         )
 
-        forced = int(force and row["asset_type"] == AssetType.agent.value)
+        forced = int(
+            force and (policy_overridden or row["asset_type"] == AssetType.agent.value)
+        )
         promoted_at = _now()
-        # The gates judged the row read above; write only if it is still that row
-        # in that status, or a concurrent change would be silently overwritten.
+        # The gates ran unlocked (they call the policy engine). Lock, then write only
+        # if what they judged still holds: an evaluation recorded meanwhile, or a
+        # concurrent status change, would otherwise be silently overridden.
+        conn.execute("BEGIN IMMEDIATE")
+        if _eval_evidence(conn, row["id"]) != evidence:
+            conn.rollback()
+            raise InvalidLifecycleTransitionError(
+                f"The evaluations of '{name}@{version}' changed while it was being "
+                "promoted; nothing was written. Retry."
+            )
         cur = conn.execute(
             """
             UPDATE assets
@@ -931,12 +1005,13 @@ def _check_promote_gates(
     sig_beta: float = _SIG_DEFAULT_BETA,
     sig_scores_path: Path | None = None,
     sig_scores_metric: str = "task_pass",
-) -> None:
+) -> bool:
     """Every check :func:`promote_asset` runs before it changes a status.
 
     Lifecycle transition, the ``promote`` policy gate (audited), the agent eval gate
     and the opt-in significance gate. Shared with :func:`rollback_asset`, which runs
     the same checks for a target that was never in production. Mutates nothing.
+    Returns whether the policy denied and *force* overrode it.
 
     Raises:
         InvalidLifecycleTransitionError: *to_status* is not reachable from the row's status.
@@ -1078,9 +1153,10 @@ def _check_promote_gates(
             raise PromotionBlockedError(
                 f"Agent '{name}@{version}' blocked by significance gate: a newer "
                 f"evaluation failed (suite {', '.join(failing)}) and there are too few "
-                "passing results to call it noise. Evaluate it again, or use --force "
-                "to override."
+                "passing results on the same dataset version to call it noise. Evaluate "
+                "it again, or use --force to override."
             )
+    return not decision.allow
 
 
 def promote_asset_direct(
@@ -1122,7 +1198,7 @@ def promote_asset_direct(
         init_schema(conn)
         try:
             row = conn.execute(
-                "SELECT asset_type, status FROM assets WHERE name = ? AND version = ?",
+                "SELECT id, asset_type, status FROM assets WHERE name = ? AND version = ?",
                 (name, version),
             ).fetchone()
         finally:
@@ -1145,6 +1221,8 @@ def promote_asset_direct(
             force=force,
             policy_subject=policy_subject,
         )
+        # The allow above was for this registration, not for one that replaces it.
+        gate_kwargs.setdefault("expected_asset_id", row["id"])
     return promote_asset(
         name, version, to_status, actor=actor, force=force, db_path=db_path, **gate_kwargs
     )
@@ -1503,6 +1581,7 @@ def rollback_asset(
                 )
         else:
             gate = "promote_direct"
+            evidence = _eval_evidence(conn, target_row["id"])
             _require_direct_allow(
                 name,
                 target_version,
@@ -1530,6 +1609,11 @@ def rollback_asset(
 
         conn.execute("BEGIN EXCLUSIVE")
         try:
+            if gate == "promote_direct" and _eval_evidence(conn, target_row["id"]) != evidence:
+                raise RollbackError(
+                    f"The evaluations of '{name}@{target_version}' changed during the "
+                    "rollback; nothing was written. Retry."
+                )
             # Both rows were read before the transaction. If either has changed,
             # archiving one without restoring the other would leave no production
             # version, so both writes must land or neither.
@@ -1651,6 +1735,8 @@ def unregister_asset(
 
     Allowed without ``force``: development, validated, archived.
     Blocked without ``force``: staging, production, pending_approval.
+    Blocked even with ``force``: a version a protected label points at, since
+    registering that number again would change what the label serves.
 
     Deletes the assets row, eval_results rows (by asset_id), approvals rows
     (by name+version), and the synthetic ``reg:<name>@<version>`` lineage edges
@@ -1667,6 +1753,7 @@ def unregister_asset(
     conn = get_connection(db_path)
     init_schema(conn)
     try:
+        _ensure_label_protection_schema(conn)
         # Locked before the status is read: a promotion landing between the check
         # and the delete would otherwise be deleted without --force.
         conn.execute("BEGIN EXCLUSIVE")
@@ -1684,6 +1771,14 @@ def unregister_asset(
                     f"Cannot unregister '{name}@{version}': asset is in "
                     f"{current_status.value} status. Archive it first, or use --force."
                 )
+            held = _protected_labels_on(conn, name, version)
+            if held:
+                raise UnregisterBlockedError(
+                    f"Cannot unregister '{name}@{version}': protected label {held} "
+                    "points at it (--force does not override). First move the label to "
+                    "another version with 'nova label propose-move' and 'nova label "
+                    "approve-move'."
+                )
 
             asset_id = row["id"]
             snapshot = _row_to_dict(row)
@@ -1694,6 +1789,7 @@ def unregister_asset(
                 (name, version),
             )
             conn.execute("DELETE FROM assets WHERE id = ?", (asset_id,))
+            _delete_synthetic_lineage_edges(conn, name, version)
             # rlr-04: an open proposal reviewed the content just removed; it must not
             # carry over to whatever is registered under this version next.
             conn.execute(
@@ -1718,26 +1814,25 @@ def unregister_asset(
     finally:
         conn.close()
 
-    _delete_synthetic_lineage_edges(name, version, db_path)
     return snapshot
 
 
 def _delete_synthetic_lineage_edges(
-    name: str, version: str, db_path: Path | None
+    conn: sqlite3.Connection, name: str, version: str
 ) -> None:
-    """Remove the synthetic reg: lineage edges written at registration time."""
-    synthetic_run_id = f"reg:{name}@{version}"
-    try:
-        from novafabric.lineage._store import LineageStore
+    """Remove the synthetic reg: lineage edges written at registration time.
 
-        store = LineageStore(db_path)
-        store._conn.execute(
-            "DELETE FROM lineage_edges WHERE capsule_run_id = ?",
-            (synthetic_run_id,),
-        )
-        store._conn.commit()
-    except Exception:
-        pass  # lineage store absence is not fatal
+    The caller commits. A registry that never recorded a dependency has no
+    lineage table, so there is nothing to remove.
+    """
+    if not conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'lineage_edges'"
+    ).fetchone():
+        return
+    conn.execute(
+        "DELETE FROM lineage_edges WHERE capsule_run_id = ?",
+        (f"reg:{name}@{version}",),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1981,7 +2076,11 @@ def propose_promotion(
     conn = get_connection(db_path)
     init_schema(conn)
     superseded: str | None = None
+    superseded_reason = ""
     try:
+        # One writer from the first read to the insert, or two makers both find no
+        # open proposal and both open one. Closing without a commit rolls back.
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
             "SELECT * FROM assets WHERE name = ? AND version = ?",
             (name, version),
@@ -2013,14 +2112,19 @@ def propose_promotion(
             "WHERE asset_name = ? AND asset_version = ? AND state = 'open'",
             (name, version),
         ).fetchone()
-        if existing and proposal_verification(existing) == "verified":
-            raise SoDViolationError(
-                f"An open proposal ({existing['proposal_id']}) already exists for "
-                f"'{name}@{version}'. Approve it before opening a new one."
-            )
         if existing:
-            # Legacy, unverified: it can never be approved (approve_promotion refuses it),
-            # so leaving it open would block the asset forever.
+            # An unverified (legacy) proposal, or one whose target the status has
+            # since passed, can never be approved (approve_promotion refuses it), so
+            # leaving it open would block the asset forever.
+            if proposal_verification(existing) != "verified":
+                superseded_reason = "unverified"
+            elif AssetStatus(existing["to_status"]) not in _VALID_TRANSITIONS[current_status]:
+                superseded_reason = "unreachable"
+            else:
+                raise SoDViolationError(
+                    f"An open proposal ({existing['proposal_id']}) already exists for "
+                    f"'{name}@{version}'. Approve it before opening a new one."
+                )
             superseded = str(existing["proposal_id"])
             conn.execute(
                 "UPDATE promotion_proposals SET state = 'superseded' "
@@ -2058,7 +2162,7 @@ def propose_promotion(
         "signoff_scheme": SIGNOFF_SCHEME,
     }
     if superseded:
-        details["superseded_unverified_proposal"] = superseded
+        details[f"superseded_{superseded_reason}_proposal"] = superseded
     AuditLog(resolve_audit_log_path()).append(
         event_type=AuditEventType.PROMOTE_PROPOSE,
         actor=maker.identity,
@@ -2076,21 +2180,27 @@ def propose_promotion(
         "state": "open",
         "verification": "verified",
         "superseded": superseded,
+        "superseded_reason": superseded_reason,
     }
 
 
 def _revert_approval(db_path: Path | None, proposal_id: str, asset_id: str) -> None:
     """Return an approved-but-unexecuted proposal to ``open`` (clears the approval).
 
-    It is ``superseded`` instead when the registration it was approved for is gone:
-    an open proposal there could never be approved and would block a new one.
+    It is ``superseded`` instead when the registration it was approved for is gone
+    (an open proposal there could never be approved and would block a new one), or
+    when a newer proposal was opened meanwhile: there is one open proposal per version.
     """
     conn = get_connection(db_path)
     init_schema(conn)
     try:
         conn.execute(
             "UPDATE promotion_proposals SET state = CASE WHEN EXISTS "
-            "(SELECT 1 FROM assets WHERE id = ?) THEN 'open' ELSE 'superseded' END, "
+            "(SELECT 1 FROM assets WHERE id = ?) AND NOT EXISTS "
+            "(SELECT 1 FROM promotion_proposals AS newer WHERE newer.state = 'open' "
+            "AND newer.asset_name = promotion_proposals.asset_name "
+            "AND newer.asset_version = promotion_proposals.asset_version) "
+            "THEN 'open' ELSE 'superseded' END, "
             "approver = NULL, approver_key_fp = NULL, approver_sig = NULL, "
             "approved_at = NULL WHERE proposal_id = ? AND state = 'approved'",
             (asset_id, proposal_id),
@@ -2098,6 +2208,51 @@ def _revert_approval(db_path: Path | None, proposal_id: str, asset_id: str) -> N
         conn.commit()
     finally:
         conn.close()
+
+
+def _reopen_unexecuted_approval(
+    db_path: Path | None,
+    proposal_id: str,
+    asset_id: str,
+    *,
+    to_status: str,
+    actor: str,
+    resource_id: str,
+    cause: BaseException,
+) -> None:
+    """After a failed execution, reopen the proposal unless the asset did move.
+
+    Never raises: the caller is already propagating *cause*.
+    """
+    try:
+        conn = get_connection(db_path)
+        try:
+            row = conn.execute(
+                "SELECT status FROM assets WHERE id = ?", (asset_id,)
+            ).fetchone()
+        finally:
+            conn.close()
+        if row is not None and row["status"] == to_status:
+            return  # the failure came after the write: the approval took effect
+        _revert_approval(db_path, proposal_id, asset_id)
+        AuditLog(resolve_audit_log_path()).append(
+            event_type=AuditEventType.PROMOTE_APPROVE_REVERTED,
+            actor=actor,
+            resource_id=resource_id,
+            details={
+                "proposal_id": proposal_id,
+                "to_status": to_status,
+                "reason": f"{type(cause).__name__}: {cause}"[:500],
+            },
+        )
+    except Exception:
+        logging.getLogger(__name__).error(
+            "could not reopen or record proposal %s after a failed promotion of %s; "
+            "it may still read 'approved'",
+            proposal_id,
+            resource_id,
+            exc_info=True,
+        )
 
 
 def approve_promotion(
@@ -2214,21 +2369,20 @@ def approve_promotion(
     finally:
         conn.close()
 
-    AuditLog(resolve_audit_log_path()).append(
-        event_type=AuditEventType.PROMOTE_APPROVE,
-        actor=checker.identity,
-        resource_id=f"{name}@{version}",
-        details={
-            "proposal_id": proposal_id,
-            "to_status": to_status,
-            "approver_key_fp": checker.fingerprint,
-            "proposer": maker.identity,
-            "proposer_key_fp": maker.fingerprint,
-            "signoff_scheme": SIGNOFF_SCHEME,
-        },
-    )
-
     try:
+        AuditLog(resolve_audit_log_path()).append(
+            event_type=AuditEventType.PROMOTE_APPROVE,
+            actor=checker.identity,
+            resource_id=f"{name}@{version}",
+            details={
+                "proposal_id": proposal_id,
+                "to_status": to_status,
+                "approver_key_fp": checker.fingerprint,
+                "proposer": maker.identity,
+                "proposer_key_fp": maker.fingerprint,
+                "signoff_scheme": SIGNOFF_SCHEME,
+            },
+        )
         result = promote_asset(
             name,
             version,
@@ -2237,22 +2391,19 @@ def approve_promotion(
             db_path=db_path,
             expected_asset_id=asset_row["id"],
         )
-    except (PromotionBlockedError, InvalidLifecycleTransitionError, AssetNotFoundError) as exc:
-        # The promote gates (policy, agent eval, lifecycle) refused after the
-        # approval was recorded: the asset did not move, so the proposal returns
-        # to open (it can be approved again once the gate clears) and the log
-        # records that the approval took no effect (review
-        # replay-lineage-registry-17).
-        _revert_approval(db_path, proposal_id, asset_row["id"])
-        AuditLog(resolve_audit_log_path()).append(
-            event_type=AuditEventType.PROMOTE_APPROVE_REVERTED,
+    except BaseException as exc:
+        # A gate refusal, or anything unexpected (policy engine, disk, lock,
+        # interrupt), after the approval was recorded: unless the asset moved, the
+        # proposal returns to open so it can be approved again, and the log records
+        # that the approval took no effect (review replay-lineage-registry-17).
+        _reopen_unexecuted_approval(
+            db_path,
+            proposal_id,
+            asset_row["id"],
+            to_status=to_status,
             actor=checker.identity,
             resource_id=f"{name}@{version}",
-            details={
-                "proposal_id": proposal_id,
-                "to_status": to_status,
-                "reason": f"{type(exc).__name__}: {exc}"[:500],
-            },
+            cause=exc,
         )
         raise
     result["proposal_id"] = proposal_id

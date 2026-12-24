@@ -287,7 +287,7 @@ def test_an_initialize_answer_still_sets_the_server_identity(
         stream.return_value.__enter__.return_value = reply
         reply.status_code = 200
         reply.headers = {"content-type": "application/json"}
-        reply.read.return_value = init_reply
+        reply.iter_bytes.return_value = [init_reply]
         assert _post(port, init).read() == init_reply
     upstream.mode = "json"
     _post(port).read()
@@ -652,10 +652,9 @@ def test_a_relay_failure_is_logged_without_the_url_secrets(
 
 
 def test_a_4xx_without_a_json_rpc_body_is_an_http_error_record(tmp_path: Path) -> None:
-    answer = _FakeStream([], None)
+    answer = _FakeStream([b"not ", b"found"], None)
     answer.status_code = 404
     answer.headers = {"content-type": "text/plain"}
-    answer.read = lambda: b"not found"  # type: ignore[method-assign]
     sink = _Sink()
     with patch("httpx.stream", return_value=answer):
         _seam(tmp_path)._relay(CALL, {}, sink)

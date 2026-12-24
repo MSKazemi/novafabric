@@ -63,7 +63,10 @@ import enum
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
+
+if TYPE_CHECKING:
+    from novafabric.retention.holds import HoldLocations
 
 __all__ = [
     "CURATION_DISCLOSURE",
@@ -343,7 +346,9 @@ class HoldLookupError(RuntimeError):
     """
 
 
-def capsule_holds(capsule_dir: Path) -> tuple[str, ...]:
+def capsule_holds(
+    capsule_dir: Path, *, locations: HoldLocations | None = None
+) -> tuple[str, ...]:
     """Active legal holds for the capsule base that ``capsule_dir`` names (D8).
 
     Holds are registry-global at ``<capsule base>/../registries/*/holds.jsonl``,
@@ -356,6 +361,8 @@ def capsule_holds(capsule_dir: Path) -> tuple[str, ...]:
     Thin wrapper over the shipped `server.capsule_delete.active_hold_ids` rather
     than a second reader of `holds.jsonl`: two readers of one file drift, and the
     one that drifts here would under-report a hold.
+
+    *locations* is for a caller whose *capsule_dir* is not the store as configured.
     """
     from novafabric.server.capsule_delete import active_hold_ids
 
@@ -370,7 +377,7 @@ def capsule_holds(capsule_dir: Path) -> tuple[str, ...]:
     # trust-evidence-17).
     is_run = any((capsule_dir / name).is_file() for name in MANIFEST_NAMES)
     base = capsule_dir.parent if is_run else capsule_dir
-    return tuple(active_hold_ids(base))
+    return tuple(active_hold_ids(base, locations=locations))
 
 
 def items_from_run_ids(

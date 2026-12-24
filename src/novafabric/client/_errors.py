@@ -4,8 +4,8 @@ Everything the client raises derives from :class:`NovaFabricClientError`:
 
 - :class:`NovaFabricConfigError` — bad/missing local configuration; no request
   was made.
-- :class:`NovaFabricTransportError` — the server never answered (wraps
-  ``httpx.TransportError``; ``.cause`` is set). :class:`NovaFabricTimeout` is
+- :class:`NovaFabricTransportError` — no usable answer (wraps
+  ``httpx.RequestError``; ``.cause`` is set). :class:`NovaFabricTimeout` is
   the timeout specialization.
 - :class:`NovaFabricAPIError` — the server answered with a non-2xx response.
   Subclasses are chosen by HTTP status; the envelope ``code`` passes through
@@ -36,9 +36,10 @@ class NovaFabricConfigError(NovaFabricClientError):
 
 
 class NovaFabricTransportError(NovaFabricClientError):
-    """The server never answered (connection failure, protocol error).
+    """No usable answer (connection failure, protocol or body decoding error).
 
-    ``cause`` carries the underlying ``httpx.TransportError``.
+    ``cause`` carries the underlying ``httpx.RequestError``. A write that fails
+    this way may still have reached the server.
     """
 
     def __init__(self, message: str, *, cause: BaseException | None = None) -> None:

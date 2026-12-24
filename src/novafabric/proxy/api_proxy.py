@@ -77,7 +77,7 @@ from novafabric.cost.usage_types import usage_from_anthropic, usage_from_openai
 from novafabric.proxy._relay import HandlerSink as _HandlerSink
 from novafabric.proxy._relay import ResponseSink as _ResponseSink
 from novafabric.proxy._relay import browser_refusal, read_request_body
-from novafabric.proxy._url import split_userinfo, upstream_url_error
+from novafabric.proxy._url import failure_text, split_userinfo, upstream_url_error
 
 if TYPE_CHECKING:
     import httpx
@@ -641,7 +641,7 @@ class ApiProxy:
                 )
             except httpx.HTTPError as exc:
                 return 502, json.dumps({
-                    "error": {"message": f"upstream unreachable: {exc}"}
+                    "error": {"message": f"upstream unreachable: {failure_text(exc)}"}
                 }).encode(), "application/json", []
             ct = resp.headers.get("content-type", "application/octet-stream").split(";")[0].strip()
             return resp.status_code, resp.content, ct, _filter_response_headers(resp.headers)
@@ -660,7 +660,7 @@ class ApiProxy:
             error_body = json.dumps({
                 "error": {
                     "type": type(exc).__name__,
-                    "message": f"upstream unreachable: {exc}",
+                    "message": f"upstream unreachable: {failure_text(exc)}",
                 }
             }).encode()
             self._record_call(
@@ -671,7 +671,7 @@ class ApiProxy:
                 content_type="application/json",
                 started_at=started_at,
                 duration_ms=duration_ms,
-                upstream_error=str(exc),
+                upstream_error=failure_text(exc),
             )
             return 502, error_body, "application/json", []
 
@@ -744,23 +744,24 @@ class ApiProxy:
             failure = exc
         except Exception as exc:  # noqa: BLE001 - recorded and logged, never silent
             failure = exc
-            _log.warning("api-proxy: stream relay to %s failed: %r",
-                         full_upstream.split("?", 1)[0].split("#", 1)[0], exc)
+            _log.warning("api-proxy: stream relay to %s failed: %s: %s",
+                         full_upstream.split("?", 1)[0].split("#", 1)[0],
+                         type(exc).__name__, failure_text(exc))
         duration_ms = int((time.monotonic() - t0) * 1000)
-        failure_text = (str(failure) or type(failure).__name__) if failure is not None else None
+        failed_with = failure_text(failure) if failure is not None else None
 
         if failure is not None and not streaming:
             self._record_safely(
                 request_body=body, request_url=full_upstream, response_body=b"",
                 response_status=502, content_type="application/json",
-                started_at=started_at, duration_ms=duration_ms, upstream_error=failure_text,
+                started_at=started_at, duration_ms=duration_ms, upstream_error=failed_with,
             )
             prefix = (
                 "upstream unreachable" if isinstance(failure, httpx.HTTPError)
                 else "upstream request failed"
             )
             error_body = json.dumps({
-                "error": {"type": type(failure).__name__, "message": f"{prefix}: {failure_text}"}
+                "error": {"type": type(failure).__name__, "message": f"{prefix}: {failed_with}"}
             }).encode()
             sink.start(502, "application/json", [], len(error_body))
             sink.write(error_body)
@@ -771,7 +772,7 @@ class ApiProxy:
         self._record_safely(
             request_body=body, request_url=full_upstream, response_body=response_body,
             response_status=status, content_type=content_type, started_at=started_at,
-            duration_ms=duration_ms, upstream_error=failure_text,
+            duration_ms=duration_ms, upstream_error=failed_with,
             stream_complete=False if cut_short else None,
         )
         if not streaming:

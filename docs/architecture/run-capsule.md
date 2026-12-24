@@ -103,11 +103,11 @@ as a finished run:
 | Rows 5–9 | `capsule.yaml` with `metadata.capture_incomplete` | exit 1: `the capture did not finish writing this capsule` | exit 1: `incomplete capsule` (`--json`: `"capture_incomplete": true`) |
 | Row 10 (sealing configured) | the final manifest, a partial `.seal/` | passes: the evidence is complete | exit 1: a partial seal does not verify |
 | After row 10 | a finished capsule | passes | passes when sealed |
-| Not by `nova capture`: the marked manifest sealed some other way | the marker and a sound `.seal/` | exit 1 | exit 1: `incomplete capsule`, since v0.123.0 (v0.122.0 and earlier pass it) |
+| Not by `nova capture`: the marked manifest sealed some other way | the marker and a sound `.seal/` | exit 1 | exit 1: `incomplete capsule`, since v0.124.0 (v0.122.0 and earlier pass it) |
 
 An Evidence Bundle exported from a capsule that carries the marker fails `nova verify
 <bundle>.zip` and `POST /api/evidence/{bundle_id}/verify` with the same `incomplete capsule`
-line, since v0.123.0 (v0.122.0 and earlier pass it).
+line, since v0.124.0 (v0.122.0 and earlier pass it).
 
 - **Where it shows.** `nova serve` adds `"capture_incomplete": true` to such a run in
   `GET /api/runs`, `GET /api/runs/search` and `GET /api/runs/{run_id}` (the `status` is
@@ -444,7 +444,7 @@ a capsule contains no secret: detection is by pattern, so a secret in a format o
 rule knows passes through unchanged and the proof shows zero findings for it. The known
 limits are listed below.
 
-**Detected** by `gitleaks-core-v0` 0.11.0 (30 rules, `capture/secrets.py:_RULES`):
+**Detected** by `gitleaks-core-v0` 0.12.0 (31 rules, `capture/secrets.py:_RULES`):
 API keys with a known prefix for OpenAI, Anthropic, Hugging Face, Replicate,
 LangFuse, LangSmith, Weaviate, Qdrant and Pinecone (`pckey_`/`pcsk_`); from pack 0.11.0
 Groq (`gsk_`) and Perplexity (`pplx-`) keys with 40 or more letters or digits; Cohere,
@@ -464,12 +464,15 @@ of a diff, `>` quoting, a `#`, `//`, `*` or `;` comment mark, a `|`, or a numeri
 such as `2026-01-31T10:11:12Z`), JSON Web Tokens, `Bearer` tokens (any run of
 8 or more after an `Authorization` name; elsewhere 16 or more with a digit), Slack
 tokens, Google API keys (`AIza…`), GitLab tokens (`glpat-` and the other `gl…-`
-prefixes), Stripe live keys (`sk_live_`, `rk_live_`) and the value of an
-`access_token` URL query or fragment parameter. Colour,
+prefixes), Stripe live keys (`sk_live_`, `rk_live_`), the value of an
+`access_token` URL query or fragment parameter, and from pack 0.12.0 the value of the other
+[credential query parameters](../faq.md#what-does-the-secret-scan-not-catch) (`?api-key=`,
+`&client_secret=` and so on, rule `url-credential`; 8 characters or more, and `code` 16 or
+more), in any text such as an exception message. Colour,
 cursor and title sequences next to or inside a token are read through, except in the forms
 listed under "Not detected".
 
-**Not detected** by the default pack (checked against pack 0.11.0):
+**Not detected** by the default pack (checked against pack 0.12.0):
 
 - a bare 40-character AWS secret access key with no key name next to it (one
   made only of letters and digits may still be caught, by accident, by the
@@ -509,7 +512,7 @@ listed under "Not detected".
   `novafabric-email` masker (ADR-0135, experimental) masks email addresses when
   you configure it; nothing masks other personal data by default.
 
-**Text that is cut short** (works today on `main`; v0.122.0 and earlier cut first). A capsule
+**Text that is cut short** (works today, since v0.124.0; v0.122.0 and earlier cut first). A capsule
 keeps only the start of a retrieved document (4096 characters, `record.wrap_retriever`) and of
 a Google ADK or OpenAI Agents run error (500 characters). A text that has to be cut is redacted
 before the cut, so that a secret at the boundary is not left in a shape no rule matches; the
@@ -621,7 +624,7 @@ Python process:
   partial `.seal/` is removed), the reason is written to
   `metadata.finalization_error` (redacted), and a warning is logged; the call's
   own result or exception is unchanged. One case writes no `capsule.yaml` at all:
-  when the main secret scan itself does not complete (since v0.123.0; v0.122.0 and
+  when the main secret scan itself does not complete (since v0.124.0; v0.122.0 and
   earlier releases wrote one). The streams may then be raw, so the capsule reads as
   unfinished, commands refuse it, and `nova doctor --recover` redacts it.
 - The steps *before* finalization are fail-open too (`capture/teardown.py`). If writing the root span, `env.lock` or `replay.yaml`, counting

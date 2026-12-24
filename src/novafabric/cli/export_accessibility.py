@@ -20,6 +20,8 @@ from typing import Annotated
 import typer
 from rich.console import Console
 
+from novafabric.cli._markup import safe
+
 console = Console()
 err_console = Console(stderr=True)
 
@@ -51,15 +53,15 @@ def export_accessibility_claim_cmd(
     from novafabric.compliance.export.public._accessibility import build_accessibility_claim
 
     if not document.exists():
-        err_console.print(f"[red]Document not found:[/red] {document}")
+        err_console.print(f"[red]Document not found:[/red] {safe(document)}")
         raise typer.Exit(2)
     try:
         doc = json.loads(document.read_text(encoding="utf-8"))
     except UnicodeDecodeError as exc:
-        err_console.print(f"[red]Could not read document:[/red] {document} is not UTF-8 text")
+        err_console.print(f"[red]Could not read document:[/red] {safe(document)} is not UTF-8 text")
         raise typer.Exit(2) from exc
     except (json.JSONDecodeError, OSError) as exc:
-        err_console.print(f"[red]Could not read document:[/red] {exc}")
+        err_console.print(f"[red]Could not read document:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict):
         err_console.print("[red]Document must be a JSON object.[/red]")
@@ -73,7 +75,7 @@ def export_accessibility_claim_cmd(
             export_format_check=bool(doc.get("export_format_check", False)),
         )
     except (ValueError, TypeError) as exc:
-        err_console.print(f"[red]Invalid document:[/red] {exc}")
+        err_console.print(f"[red]Invalid document:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
 
     if json_out:
@@ -81,8 +83,8 @@ def export_accessibility_claim_cmd(
         raise typer.Exit(0)
 
     console.print("Accessibility claim (declared — NovaFabric performs no audit)")
-    console.print(f"  declared_standard:   {claim.declared_standard}")
-    console.print(f"  audit_digest:        {claim.audit_digest}")
-    console.print(f"  export_format_check: {claim.export_format_check}")
+    console.print(f"  declared_standard:   {safe(claim.declared_standard)}")
+    console.print(f"  audit_digest:        {safe(claim.audit_digest)}")
+    console.print(f"  export_format_check: {safe(claim.export_format_check)}")
 
     raise typer.Exit(0)

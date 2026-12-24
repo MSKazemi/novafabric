@@ -1,0 +1,252 @@
+"""Whether a finished DAG run left every capsule it was expected to leave.
+
+No Airflow import and no NovaFabric import. The caller supplies what the
+scheduler reported and what was expected; capsules are only read.
+
+The answer is ``PASS``, ``FAIL`` or ``UNKNOWN``, and only ``PASS`` lets a
+downstream step go on. ``PASS`` is about evidence, not success: a failed task
+with its capsule is complete evidence.
+
+What it rests on: the expected set is the caller's; the task states are the
+scheduler's; receipts are unsigned. A signer is trusted only with *ca_bundle*.
+Only its receipt and its directory under the capsule root tie a capsule to a
+try; neither is signed.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Iterable
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from novafabric_airflow import evidence, receipts
+
+PASS = "PASS"
+FAIL = "FAIL"
+UNKNOWN = "UNKNOWN"
+
+#: Reasons that mean "it cannot be told". Every other reason is a failure.
+_UNKNOWN_REASONS = frozenset({
+    "scheduler_unavailable", "receipt_store_unavailable", "unreadable_receipt",
+    "check_unavailable", "not_finished", "try_number_out_of_range",
+})
+#: A task instance asks for one capsule per try; this bounds that work.
+_MAX_TRIES = 1000
+
+_Instance = tuple[str, int]
+
+
+class EvidenceIncompleteError(RuntimeError):
+    """The gate was asked to block, and the report is not ``PASS``."""
+
+
+@dataclass(frozen=True)
+class Policy:
+    """What the DAG author expects, stated before looking at the evidence."""
+
+    expected: frozenset[_Instance]
+    """``(task_id, map_index)``; ``map_index`` is -1 for an unmapped task."""
+    may_skip: frozenset[str] = frozenset()
+    """Task ids that may end ``skipped`` without a capsule."""
+    not_captured: frozenset[str] = frozenset()
+    """Task ids that write no capsule, such as the gate itself."""
+    require_seal: bool = True
+    ca_bundle: str | None = None
+    """Which signer is accepted; without it any signer passes."""
+
+    def __post_init__(self) -> None:
+        if not self.expected:
+            raise ValueError("an empty expected set would pass any run")
+        if self.not_captured & {task for task, _ in self.expected}:
+            raise ValueError("a task cannot be both expected and not captured")
+        if self.ca_bundle and not self.require_seal:
+            raise ValueError("ca_bundle has no effect without require_seal")
+
+
+@dataclass(frozen=True)
+class TaskState:
+    """One task instance as the scheduler reports it, at its latest try."""
+
+    task_id: str
+    map_index: int
+    try_number: int
+    state: str | None
+
+
+@dataclass(frozen=True)
+class Finding:
+    """One reason the run is not ``PASS``. Run-wide reasons have no task."""
+
+    reason: str
+    task_id: str | None = None
+    map_index: int | None = None
+    try_number: int | None = None
+
+
+@dataclass(frozen=True)
+class Reference:
+    """A capsule that passed: identifiers and the digest, never its content."""
+
+    task_id: str
+    map_index: int
+    try_number: int
+    capsule_run_id: str
+    capsule_digest: str
+
+
+@dataclass(frozen=True)
+class Report:
+    dag_id: str
+    dag_run_id: str
+    verdict: str
+    findings: tuple[Finding, ...]
+    evidence: tuple[Reference, ...]
+    seal_checked: bool
+    signer_pinned: bool
+
+    def to_dict(self) -> dict[str, object]:
+        """Fit for XCom or a task log."""
+        return asdict(self)
+
+
+def require_pass(report: Report) -> None:
+    """The downstream gate. Raises unless the verdict is ``PASS``."""
+    if report.verdict != PASS:
+        reasons = ", ".join(sorted({f.reason for f in report.findings}))
+        raise EvidenceIncompleteError(f"evidence gate: {report.verdict}: {reasons}")
+
+
+def evaluate(
+    policy: Policy,
+    observed: Iterable[TaskState] | None,
+    capsule_root: str,
+    receipt_root: str,
+    *,
+    dag_id: str,
+    dag_run_id: str,
+    nova: str | None = None,
+) -> Report:
+    """Compare the expected set, the scheduler's view and the capsules on disk.
+
+    Pass ``observed=None`` when the scheduler cannot be asked; the verdict is
+    then ``UNKNOWN``. Every try up to the reported one needs exactly one capsule.
+    """
+    findings: list[Finding] = []
+    passed: list[Reference] = []
+
+    def report() -> Report:
+        reasons = {f.reason for f in findings}
+        verdict = FAIL if reasons - _UNKNOWN_REASONS else UNKNOWN if reasons else PASS
+        return Report(
+            dag_id, dag_run_id, verdict, tuple(findings), tuple(passed),
+            policy.require_seal, bool(policy.ca_bundle),
+        )
+
+    if observed is None:
+        findings.append(Finding("scheduler_unavailable"))
+        return report()
+    try:
+        found, rejected = receipts.load_run(
+            receipt_root, dag_id=dag_id, dag_run_id=dag_run_id
+        )
+    except OSError:
+        findings.append(Finding("receipt_store_unavailable"))
+        return report()
+    if rejected:
+        # It could be the receipt of a child nobody expected.
+        findings.append(Finding("unreadable_receipt"))
+
+    states: dict[_Instance, TaskState] = {}
+    for state in observed:
+        key = (state.task_id, state.map_index)
+        if key in states:
+            findings.append(Finding("reported_twice", *key))
+        states[key] = state
+
+    claims: dict[_Instance, dict[int, list[receipts.Receipt]]] = {}
+    for receipt in found:
+        key = (receipt.task_id, receipt.map_index)
+        claims.setdefault(key, {}).setdefault(receipt.try_number, []).append(receipt)
+    run_ids = Counter(r.capsule_run_id for r in found)
+    digests = Counter(r.capsule_digest for r in found)
+
+    ignored = {key for key in states if key[0] in policy.not_captured}
+    for key in sorted((states.keys() - ignored | claims.keys()) - policy.expected):
+        findings.append(Finding("unexpected_instance", *key))
+
+    for key in sorted(policy.expected):
+        current = states.get(key)
+        if current is None:
+            findings.append(Finding("not_reported", *key))
+            continue
+        tries = claims.get(key, {})
+        required: range = range(0)
+        if current.try_number > _MAX_TRIES:
+            findings.append(Finding("try_number_out_of_range", *key))
+            continue
+        if current.state in ("success", "failed"):
+            if current.try_number < 1:
+                # Marked by hand: nothing ran.
+                findings.append(Finding("no_attempt", *key))
+            required = range(1, current.try_number + 1)
+        elif current.state == "skipped":
+            if key[0] not in policy.may_skip:
+                findings.append(Finding("skipped_not_allowed", *key))
+            # A skip excuses only the last try: earlier ones ran before the retry.
+            required = range(1, current.try_number)
+        elif current.state == "removed":
+            findings.append(Finding("removed", *key))
+        elif current.state == "upstream_failed":
+            findings.append(Finding("never_ran", *key))
+        else:
+            findings.append(Finding("not_finished", *key))
+        for number in sorted(tries.keys() | set(required)):
+            candidates = tries.get(number, [])
+            reason: str | None
+            if number > current.try_number:
+                reason = "unexpected_try"
+            elif not candidates:
+                reason = "missing_capsule"
+            elif len(candidates) > 1:
+                reason = "conflicting_capsules"
+            elif (run_ids[candidates[0].capsule_run_id] > 1
+                  or digests[candidates[0].capsule_digest] > 1):
+                reason = "shared_capsule"
+            else:
+                reason = _check(candidates[0], capsule_root, policy, nova)
+            if reason:
+                findings.append(Finding(reason, *key, number))
+            else:
+                receipt = candidates[0]
+                passed.append(Reference(
+                    *key, number, receipt.capsule_run_id, receipt.capsule_digest
+                ))
+    return report()
+
+
+def _check(
+    receipt: receipts.Receipt, capsule_root: str, policy: Policy, nova: str | None
+) -> str | None:
+    """Why this capsule does not count, or None."""
+    state = receipts.check_receipt(receipt, capsule_root)
+    if state != receipts.VERIFIED:
+        return "capsule_changed" if state == receipts.MISMATCH else "capsule_unavailable"
+    reference = {
+        **asdict(receipt.attempt),
+        "capsule_dir": str(Path(capsule_root).resolve() / receipt.capsule_path),
+    }
+    checked = evidence.check(
+        reference,
+        capsule_root,
+        dag_id=receipt.dag_id,
+        dag_run_id=receipt.dag_run_id,
+        task_id=receipt.task_id,
+        map_index=receipt.map_index,
+        nova=nova,
+        require_seal=policy.require_seal,
+        ca_bundle=policy.ca_bundle,
+    )
+    if checked == evidence.VALID:
+        return None
+    return "check_unavailable" if checked == evidence.UNAVAILABLE else "capsule_invalid"

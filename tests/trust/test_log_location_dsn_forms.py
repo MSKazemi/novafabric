@@ -11,6 +11,7 @@ import pytest
 
 from novafabric.trust.novaseal.log_location import (
     MerkleLocationError,
+    is_plain_path,
     normalize_location,
     redact_location,
 )
@@ -48,3 +49,93 @@ def test_the_whole_password_is_redacted(url: str, shown: str) -> None:
 @pytest.mark.parametrize("path", ["/var/lib/nova/merkle.db", "logs/merkle=v2.db", "~/merkle.db"])
 def test_ordinary_paths_still_resolve_to_files(path: str) -> None:
     assert not isinstance(normalize_location(path), str)
+
+
+_PASSWORD = "NOTREAL" + "pw0rd"
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        f" postgresql://u:{_PASSWORD}@h/db",
+        f'"postgresql://u:{_PASSWORD}@h/db"',
+        f"postgresql://h/db?password={_PASSWORD}&sslmode=require",
+        f"postgresql://h/db?sslmode=require&password={_PASSWORD}",
+        f"host=h password={_PASSWORD}",
+    ],
+)
+def test_no_spelling_shows_the_password(location: str) -> None:
+    assert _PASSWORD not in redact_location(location)
+
+
+@pytest.mark.parametrize("quote", ['"', "'"])
+def test_a_quoted_dsn_is_refused_never_a_file(quote: str) -> None:
+    with pytest.raises(MerkleLocationError) as exc:
+        normalize_location(f"{quote}postgresql://u:{_PASSWORD}@h/db{quote}")
+    assert _PASSWORD not in str(exc.value)
+
+
+@pytest.mark.parametrize("delimiter", ["/", "?", "#"])
+@pytest.mark.parametrize("scheme", ["postgresql", "postgres", "mysql"])
+def test_a_password_with_a_url_delimiter_is_redacted(scheme: str, delimiter: str) -> None:
+    url = f"{scheme}://nova:{_PASSWORD}{delimiter}tail@db:5432/x"
+    assert redact_location(url) == f"{scheme}://nova:***@db:5432/x"
+
+
+@pytest.mark.parametrize("location", ["user@db.internal", f"//u:{_PASSWORD}/x@h/db", "a@b.db"])
+def test_anything_with_an_at_sign_is_not_a_plain_path(location: str) -> None:
+    assert not is_plain_path(location)
+
+
+def test_a_port_is_not_taken_for_a_password() -> None:
+    assert redact_location("postgresql://db:5432/x?sslmode=require") == (
+        "postgresql://db:5432/x?sslmode=require"
+    )
+
+
+@pytest.mark.parametrize(
+    ("location", "shown"),
+    [
+        (f"postgresql://us@er:{_PASSWORD}@db:5432/x", "postgresql://us@er:***@db:5432/x"),
+        (f"postgresql://me@corp.example:{_PASSWORD}@db/x", "postgresql://me@corp.example:***@db/x"),
+        (f"postgresql://do/main:{_PASSWORD}@db/x", "postgresql://do/main:***@db/x"),
+        (f"postgresql://us@er:p@{_PASSWORD}@db/x", "postgresql://us@er:***@db/x"),
+        (f"postgresql:user:{_PASSWORD}@db/x", "postgresql:***@db/x"),
+        (f"postgresql//user:{_PASSWORD}@db/x", "postgresql//user:***@db/x"),
+        (f"//user:{_PASSWORD}@db/x", "//user:***@db/x"),
+        (f"user:{_PASSWORD}@db:5432/x", "user:***@db:5432/x"),
+        (f"us@er:{_PASSWORD}@db:5432/x", "us@er:***@db:5432/x"),
+        # The last "@" is inside a password parameter: nothing after the colon is kept.
+        (f"postgresql://db:5432/x?password=a@{_PASSWORD}", "postgresql://db:***@***"),
+    ],
+)
+def test_a_malformed_address_shows_no_password(location: str, shown: str) -> None:
+    assert redact_location(location) == shown
+
+
+@pytest.mark.parametrize(
+    "location",
+    ["postgresql://nova@db:5432/x", "postgresql://me@corp@db:5432/x", "nova@db.internal/x"],
+)
+def test_an_address_without_a_password_is_unchanged(location: str) -> None:
+    assert redact_location(location) == location
+
+
+@pytest.mark.parametrize(
+    ("location", "shown"),
+    [
+        (f"postgresql://db/x?pass%77ord={_PASSWORD}", "postgresql://db/x?password=***"),
+        (
+            f"postgresql://db/x?sslmode=require&%70assword={_PASSWORD}",
+            "postgresql://db/x?sslmode=require&password=***",
+        ),
+        (f"postgresql://db/x?sslpass%57ord={_PASSWORD}", "postgresql://db/x?sslpassWord=***"),
+        # The last "@" is inside that parameter, as with the name spelled out.
+        (f"postgresql://db:5432/x?pass%77ord=a@{_PASSWORD}", "postgresql://db:***@***"),
+        ("postgresql://db/x?application%5Fname=nova", "postgresql://db/x?application%5Fname=nova"),
+    ],
+)
+def test_a_percent_encoded_password_name_is_read_as_libpq_reads_it(
+    location: str, shown: str,
+) -> None:
+    assert redact_location(location) == shown

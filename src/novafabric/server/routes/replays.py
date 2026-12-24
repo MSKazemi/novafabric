@@ -340,6 +340,14 @@ def _keep_lease(replay_id: str, worker_id: str, done: threading.Event) -> None:
             logger.warning("replay %s: lease renewal failed", replay_id, exc_info=True)
 
 
+def _abort_text(report: dict[str, Any]) -> str:
+    """The job error for an aborted replay, from the (already filtered) report."""
+    error = report.get("error")
+    if not isinstance(error, dict):
+        return "replay aborted"
+    return f"replay aborted: {error.get('type')}: {error.get('message')}"
+
+
 def _run_replay_job(
     replay_id: str,
     worker_id: str,
@@ -395,11 +403,21 @@ def _run_replay_job(
         _withhold_masking_detail(replay_id, report)
 
         _push_event(replay_id, "progress", {"message": "Replay complete.", "result": report})
+        # An aborted replay was refused or cut short: the job must not read as
+        # completed to a caller that checks the status alone.
+        aborted = report.get("status") == "aborted"
         try:
-            _jobs().finish(replay_id, worker_id, {"report": report})
+            if aborted:
+                _jobs().fail(replay_id, worker_id, _abort_text(report), {"report": report})
+            else:
+                _jobs().finish(replay_id, worker_id, {"report": report})
         except StaleWorkerError:  # cancelled meanwhile — keep cancelled
             return
-        _push_event(replay_id, "completed", {"replay_id": replay_id, "result": report})
+        _push_event(
+            replay_id,
+            "failed" if aborted else "completed",
+            {"replay_id": replay_id, "result": report},
+        )
 
     except Exception as exc:  # noqa: BLE001  # pragma: no cover
         err_msg = client_error_text(exc, where="replay")

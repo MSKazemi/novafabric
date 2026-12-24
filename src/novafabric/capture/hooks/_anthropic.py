@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.event_recorder import get_current_writer
-from novafabric.capture.hooks._fail_open import MODEL_CALLS_STREAM, fail_open
+from novafabric.capture.hooks._fail_open import MODEL_CALLS_STREAM, exception_text, fail_open
 from novafabric.capture.hooks._finish_reason import (
     attach_provider_finish_reasons,
     canonical_finish_reason,
@@ -108,6 +108,11 @@ class _MarkedManager:
     def __init__(self, inner: Any, surface: str) -> None:
         self._nf_inner = inner
         self._nf_surface = surface
+
+    @property  # type: ignore[misc]
+    def __class__(self) -> type:
+        # ``isinstance(manager, MessageStreamManager)`` answers as without capture.
+        return type(self._nf_inner)
 
     def __enter__(self) -> Any:
         with unserved_sdk_call(self._nf_surface):
@@ -436,7 +441,7 @@ class AnthropicHook:
         )
         record.update(extract_request_attributes(kwargs, gen_ai_system="anthropic"))
         record["error"] = {
-            "type": type(exc).__name__, "message": str(exc), "traceback_ref": None,
+            "type": type(exc).__name__, "message": exception_text(exc), "traceback_ref": None,
         }
         extensions = record.setdefault("extensions", {})
         extensions[API_SURFACE_EXT] = (
@@ -495,6 +500,11 @@ class _RecordingManager:
         self._nf_inner = inner
         self._nf_hook = hook
         self._nf_kwargs = kwargs
+
+    @property  # type: ignore[misc]
+    def __class__(self) -> type:
+        # ``isinstance(manager, MessageStreamManager)`` answers as without capture.
+        return type(self._nf_inner)
 
     @tracked(MODEL_CALLS)
     def __enter__(self) -> Any:

@@ -191,6 +191,32 @@ class TestNISTAIRMFReporter:
             assert mp22.value >= expected_min, f"level={level} score={mp22.value}"
 
 
+class TestCaptureLevelNotRecorded:
+    """MP-2.2: a capsule that records no capture level was scored as ``standard``."""
+
+    @staticmethod
+    def _mp22(tmp_path: Path, manifest: dict) -> tuple:
+        from novafabric.compliance.export.nist_rmf import NISTAIRMFReporter
+
+        d = tmp_path / "cap-level"
+        d.mkdir(exist_ok=True)
+        (d / "capsule.yaml").write_text(yaml.dump({"run_id": "r", **manifest}))
+        report = NISTAIRMFReporter().build_report(d)
+        return next(m for m in report.metrics if m.metric_id == "MP-2.2"), report
+
+    def test_an_unrecorded_level_is_not_scored(self, tmp_path: Path) -> None:
+        mp22, report = self._mp22(tmp_path, {})
+        assert mp22.value is None
+        assert mp22.measurement_method == "not_captured"
+        assert "capsule.yaml:capture_level" in report.not_captured_evidence
+        assert report.map_score is None
+
+    def test_a_level_recorded_in_metadata_is_scored(self, tmp_path: Path) -> None:
+        mp22, _ = self._mp22(tmp_path, {"metadata": {"capture_level": "forensic"}})
+        assert mp22.value == 1.0
+        assert mp22.notes == "capture_level=forensic"
+
+
 class TestRegressionReportGaps:
     """MS-2.6: an unreadable regression report was dropped without a trace, so the
     report could still read ``completeness: complete``."""

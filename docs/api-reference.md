@@ -15,7 +15,7 @@ the generated tables, 15 in the hand-maintained
 `nova serve` can mount across its flags. Some are conditional: `GET /` exists only when no dashboard
 is mounted; `--topology` adds `/api/topology/*`, `/topology/*`, `GET /metrics/stream` and
 `WS /topology/stream`; `--topology` or `--tv5` adds `/api/tv5/*`. The authorization table
-classifies all 231 HTTP routes. All require a valid auth token except the eight `public` routes: `POST` and `DELETE /api/session` (they check the link ticket, token or cookie themselves), the probes `GET /api/health`, `GET /livez` and `GET /readyz`, the API docs `GET /api/docs` and `GET /api/openapi.json`, and `GET /` (the placeholder served when no dashboard is mounted). Two of them say less without a token: see [What a caller without a token gets](#what-a-caller-without-a-token-gets). The multi-tenant `nova server` API is specified separately in `api/openapi.yaml`.
+classifies all 231 HTTP routes. All require a valid auth token except the eight `public` routes: `POST` and `DELETE /api/session` (they check the link ticket, token or cookie themselves), the probes `GET /api/health`, `GET /livez` and `GET /readyz`, the API docs `GET /api/docs` and `GET /api/openapi.json`, and `GET /` (the placeholder served when no dashboard is mounted). Two of them say less without a token: see [What a caller without a token gets](#what-a-caller-without-a-token-gets). The multi-user `nova server` API is specified separately in `api/openapi.yaml`.
 
 ## Authorization (ADR-0228, experimental)
 
@@ -465,7 +465,8 @@ the read path, whether it is `aware`, `agnostic`, or `unsafe`, plus a `blocking`
 unsafe today — the runs index, the knowledge graph, and the lineage store — so **multi-tenant
 mode is refused at startup** (`NOVAFABRIC_SERVE_TENANCY=multi` makes `nova serve` exit 2 rather
 than serve cross-tenant reads). Every endpoint below therefore answers for a single tenant.
-For multi-tenant deployments use `nova server` (`api/openapi.yaml`).
+`nova server` (`api/openapi.yaml`) is multi-user, but it is single-tenant today too
+([server admin guide §4](ops/server-admin-guide.md#4-tenancy-and-isolation)).
 
 A route absent from the table is **denied to everyone**, including the server token and callers
 that send no credential at all — a CI guard fails on the first unclassified route, so this should
@@ -633,13 +634,13 @@ and counts the records as rejected (`partialSuccess`).
 |---|---|---|
 | `POST` | `/api/capsule-migrate` | Migrate a v0.1.x capsule directory to v1.0.0 format (ADR-0034 §6). `source` must be under a read root and `output` under a write root (see [Paths in requests](#paths-in-requests)). |
 | `POST` | `/api/otlp/v1/traces` | Ingest OTLP OTel GenAI spans into a run capsule (NF-034, experimental). The response lists the written capsules in `capsules`. With the server's `NOVA_OTLP_SPLIT_TRACES=1` (experimental) each trace gets its own capsule, up to 32 per request, and `capsule_id` is only the first written: see "One capsule per trace" in [user-guide.md](user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental). |
-| `POST` | `/api/otlp/v1/logs` | Ingest OTLP log records into the sidecar log store, never into a capsule (ADR-0293, experimental). The body is read bounded: over 16 MiB is a 413 before it is buffered. Both OTLP routes take `Content-Encoding: gzip` (one member; experimental): the cap applies to the decompressed bytes too, and another encoding is a 415 that names it. |
+| `POST` | `/api/otlp/v1/logs` | Ingest OTLP log records into the sidecar log store, never into a capsule (ADR-0293, experimental). The body is read bounded: over 16 MiB is a 413 before it is buffered. Both OTLP routes take `Content-Encoding: gzip` (one member; experimental): the cap applies to the decompressed bytes too, and another encoding is a 415 that names it. A resource, scope or log record entry that is not an object is a 400, and nothing is stored (works today). |
 | `GET` | `/api/runs` | list runs. With no runs index it can be partial: see [reads with no runs index](#reads-with-no-runs-index). |
 | `GET` | `/api/runs/cost-summary` | Return per-run token and cost totals from ClickHouse. |
 | `GET` | `/api/runs/search` | Cursor-based run listing. True keyset paging: the cursor seeks the index directly — O(page), no cursor-to-offset conversion (ADR-0199 B2). |
 | `GET` | `/api/runs/stream` | Server-Sent Events stream of new run summaries. A client more than 64 runs behind gets `event: resync` and the stream ends: reconnect and reload the run list. While no run arrives it sends `event: heartbeat` (`data: {}`) every 15 seconds; the dashboard treats a stream that has sent one and then stays silent for 45 seconds as dropped, reconnects and reloads the list. |
 | `GET` | `/api/runs/suggest-register` | Return asset registration suggestions derived from recent capsules. |
-| `DELETE` | `/api/runs/{run_id}` | Delete a capsule directory, subject to legal holds, WORM locks, seals, and `deletion_mode: prohibited` and the retention window of any registry's retention policy (409; `force=true` skips the window only). Finishes a delete that was killed midway. |
+| `DELETE` | `/api/runs/{run_id}` | Delete a capsule directory, subject to legal holds, WORM locks, seals, and `deletion_mode: prohibited` and the retention window of any registry's retention policy (409; `force=true` skips the window only). Finishes a delete that was killed midway. Optional `not_erased` and `residue` say that [copies or leftover bytes remain](cli-reference.md#nova-capsule-delete-capsule-id). |
 | `GET` | `/api/runs/{run_id}` | get run |
 | `GET` | `/api/runs/{run_id}/children` | Return parent capsule metadata + list of child capsule summaries. A sealed capsule's `status` and `exit_code` come from its signed payload (`.seal/manifest.dsse`), never from an unsealed `capsule.yaml`/`capsule.json` beside it. |
 | `GET` | `/api/runs/{run_id}/diagnose` | Attribute a failed run to its most likely responsible step. |
@@ -647,7 +648,7 @@ and counts the records as rejected (`partialSuccess`).
 | `POST` | `/api/runs/{run_id}/export-system-card` | Generate and SEAL an auto-generated system/audit card. A signed answer holds `card`, the DSSE envelope `sealed`, and `public_key_pem`, the public key that [`nova verify-envelope`](./cli-reference.md#nova-verify-envelope-envelopejson---key-pem) checks it with; the server writes no card file. |
 | `GET` | `/api/runs/{run_id}/file/{filepath:path}` | get run file |
 | `GET` | `/api/runs/{run_id}/forensics-timeline` | Reconstruct a deterministic forensics timeline from a run's sealed capsule (ADR-0155 D1; see note below). |
-| `GET` | `/api/runs/{run_id}/ledger` | Adversary-anchored ledger verification status (ADR-0094). |
+| `GET` | `/api/runs/{run_id}/ledger` | Adversary-anchored ledger verification status (ADR-0094). Structural only: no signer key is checked, and `reasons` says so on an OK result and names `.jsonl` streams the checkpoint does not cover. |
 | `POST` | `/api/runs/{run_id}/redact` | redact endpoint |
 | `GET` | `/api/runs/{run_id}/redaction-proof` | get redaction proof endpoint |
 | `GET` | `/api/runs/{run_id}/redaction-xray` | Field-protection overlay for one capsule (ADR-0174). |
@@ -705,8 +706,10 @@ file or cannot be read is left out of `/api/cost/report`'s capsule total. `total
 `aggregate.notes` then carry `unreadable_runs` (the number of runs left out),
 `notes.cost_is_lower_bound` and `totals.tokens_are_lower_bound` are `true`, and the server log
 names the runs. When no other call in the window has a cost, `cost_usd` is `null` and
-`aggregate.condition` is `absent_contributor`. The ClickHouse branch does not report this:
-such a run is never ingested.
+`aggregate.condition` is `absent_contributor`. The ClickHouse branch reports the same from the
+runs the `nova serve` ingest could not read (`nova.cost_unread_runs`), and adds
+`notes.unreadable_runs_checked: false` when it cannot count them. A run that was ingested
+before its file became unreadable is counted too.
 `/api/cost/report` does not use the runs index: choose a shorter window or one run, or use the
 ClickHouse store.
 
@@ -909,7 +912,9 @@ parameter (default `meta`):
 - `scope=meta` (or omitted) — the existing behavior, unchanged: `q` matches
   `run_id` and command metadata only.
 - `scope=content` — **experimental**: full-text search (SQLite FTS5) over the
-  *redacted* capsule text indexed at ingest (ADR-0204). Requires a non-empty
+  capsule text indexed at ingest (ADR-0204). The text is indexed as stored: NovaFabric
+  capture redacts it before it is written, and indexing does not scan it again, also for a
+  capsule that was uploaded or copied in. Requires a non-empty
   `q` (else `400`). Each item carries a `matches` array of
   `{stream, ref, line_no, snippet}` plus `matches_truncated` (max 8 matches
   per run); the response adds `snippet_markers` (`["«", "»"]`). Results are
@@ -979,12 +984,12 @@ quoted or unquoted; one with no timezone offset is a gap (works today). Each sou
 
 | Method | Path | Summary |
 |---|---|---|
-| `GET` | `/api/lineage/blast-radius/{ref:path}` | lineage blast radius |
+| `GET` | `/api/lineage/blast-radius/{ref:path}` | Nodes that depend on a ref. A bare `name@version` means the local asset. `known` is `false` when the ref is not in the graph, so an empty `descendants` list is not mistaken for "nothing depends on it". |
 | `GET` | `/api/lineage/edges` | Return lineage edges (newest-first). Powers the dashboard's full-DAG view. Keyset `cursor`/`next_cursor` over `(created_at, edge_id)`, plus true `total` and `truncated` (ADR-0199 B2). |
 | `POST` | `/api/lineage/export-prov` | Export W3C PROV-JSON lineage document for a capsule. |
 | `POST` | `/api/lineage/import` | Import capsule lineage events into the store — mirrors `nova lineage import`. A capsule whose lineage cannot be imported gives `"ok": false` and is named in `invalid_runs`; the others are still imported. |
-| `GET` | `/api/lineage/provenance/{ref:path}` | lineage provenance |
-| `GET` | `/api/lineage/replay-chain/{run_id}` | lineage replay chain |
+| `GET` | `/api/lineage/provenance/{ref:path}` | What a ref was derived from. Bare refs and `known` as for blast radius. |
+| `GET` | `/api/lineage/replay-chain/{run_id}` | The runs a run was replayed from. `known` is `false` when the run is not in the graph. |
 | `GET` | `/api/lineage/time-travel/{ref:path}` | Lineage edges near a node as of `at`. A bare `name@version` means the local asset. `known` is `false` when the ref is not in the graph, so an empty `ancestors` list is not mistaken for "no edges". |
 | `GET` | `/api/lineage/{run_id}/emit-openlineage` | Return OpenLineage events for a capsule as JSON (nova lineage emit-openlineage). A capsule that cannot be exported answers `ok: false` with the reason in `error`. |
 
@@ -1015,7 +1020,7 @@ quoted or unquoted; one with no timezone offset is a gap (works today). Each sou
 | `POST` | `/api/compliance/audit/report` | Run compliance audit against a capsule and return a coverage report. |
 | `POST` | `/api/compliance/audit/verify` | Validate the structure of an audit report JSON-LD (nova audit verify). Schema check only (`checked: "schema"`): `valid` means well-formed; the report is not signed, and `overall_score` and `claimed_evidence_seal_verified` are the report's own claims (`note`). |
 | `POST` | `/api/compliance/erasure/request` | **Experimental — works today (ADR-0210).** (Makes PII unreadable only in capsules captured with `--pii-subject`, ADR-0314.) Execute a GDPR Art.17 erasure request through the real DEK destruction machinery (`DEKStore.erase_subject`, same code path as `nova pii erase`). Safe-mutations gated: body must carry `confirmed: true` (400 otherwise, nothing mutated). Persists the request PENDING in `$NOVAFABRIC_HOME/erasure.db`, executes synchronously, returns the terminal state (`COMPLETED`/`DEFERRED`/`FAILED`/`HELD`) with a receipt + `receipt_sha256`. **Legal holds win (GDPR Art.17(3)(e)):** while any legal hold is active the DEK is kept and the request ends `HELD` → 409 `{error: "legal_hold_active", erased: false}` with an `ErasureHeldReceipt` naming the holds and held capsules. Gated on crypto-shredding's own prerequisite: when the DEK store cannot be loaded → 409 `{error: "crypto_shred_unavailable", reason}`. `NOVA_CAP003_ENABLED` (cap-003, the dual-object split) does **not** gate it; `cap003_enabled` is reported for information only. |
-| `GET` | `/api/compliance/erasure/status` | **Experimental — works today (ADR-0210).** List persisted GDPR erasure requests from `erasure.db`, newest first (`?subject_id=` exact filter, `?limit=`, default 200). Rows are hash-only at top level (`subject_sha256`); receipts appear verbatim. Empty queue returns `requests: []` honestly. |
+| `GET` | `/api/compliance/erasure/status` | **Experimental — works today (ADR-0210).** List persisted GDPR erasure requests from `erasure.db`, newest first (`?subject_id=` exact filter, `?limit=`, default 200). Rows are hash-only at top level (`subject_sha256`); receipts appear verbatim. Empty queue returns `requests: []` honestly. Optional `not_erased` when a listed request is `COMPLETED` and a [store that is not cleared](cli-reference.md#nova-capsule-delete-capsule-id) is configured or present. |
 | `POST` | `/api/compliance/euaiact/export` | Export EU AI Act Art.12 structured log records (ADR-0076). |
 | `GET` | `/api/compliance/euaiact/status` | Return EU AI Act Art.12 compliance configuration (ADR-0076). |
 | `POST` | `/api/compliance/examiner/{format}` | Export a capsule in examiner format (bagit / pccp / iso42001). A capsule whose `.seal` fails verification is refused for all three formats (for `pccp`, in the baseline or the proposed capsule; for `iso42001`, among the capsules inside the audit period): HTTP 409, `detail` = `examiner export failed:` plus a message that names the run id and `nova verify`, never a server path (the path goes to the server log), and no document. An unsealed capsule still exports, unsigned. Any other export failure is HTTP 500. An `iso42001` response carries `omitted_capsules` (`{capsule_id, reason}` for every capsule that could not be placed in the audit period) when there is any, and `note` gives the count. |
@@ -1109,7 +1114,9 @@ Both routes bind to the served capsule's content (review cli-b-01): a bypass sig
 The routes that read or write the knowledge graph store run in a worker process and answer
 `503` with `KG unavailable: <reason>` when it cannot be used ([details](cli-reference.md)).
 `attack-path` and `blast-radius` query a temporary graph in a worker of their own: a job
-that dies answers `503`, one that raises answers `500`, never an empty result.
+that dies answers `503`, one that raises answers `500`, never an empty result. `max_depth` is
+`1`–`30` (else `422`). `attack-path` returns `unknown_entities`; `blast-radius` returns
+`entity_known` and `truncated`, so an empty or short answer says why (works today).
 
 ## Assurance & MCP  (3)
 
@@ -1472,7 +1479,7 @@ document omits `GET /livez`, `GET /readyz` and `GET /metrics` (registered with
 
 - This document covers the **local, experimental** `nova serve --experimental` HTTP surface —
   a read-first (Layer A) dashboard over capsules on your own machine. The separate
-  multi-tenant `nova server` API is specified in `api/openapi.yaml`.
+  multi-user `nova server` API is specified in `api/openapi.yaml`.
 - **`api/openapi.yaml` is a hand-curated spec, not a generated one — but is now essentially
   complete.** As of this pass it documents 76 operations, matching all 76 always-mounted
   `nova server` routes (the resource routers under `/v0` plus the `/scim/v2/*` surface;

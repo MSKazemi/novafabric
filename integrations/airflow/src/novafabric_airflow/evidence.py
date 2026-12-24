@@ -123,8 +123,9 @@ def check(
     """State of the capsule a capture task referred to.
 
     ``MISMATCH`` means the reference belongs to another DAG run, task or map
-    index. ``VALID`` means ``nova validate`` accepted the structure; it is not a
-    tamper check. With *require_seal*, ``nova verify`` must pass too; without
+    index. ``INVALID`` also covers a capsule directory other than one made for
+    the referenced attempt under *capsule_root*. ``VALID`` means ``nova validate`` accepted the
+    structure; it is not a tamper check. With *require_seal*, ``nova verify`` must pass too; without
     *ca_bundle* that accepts any signer, including a self-made key.
     """
     if not isinstance(reference, Mapping):
@@ -141,7 +142,14 @@ def check(
     if not capsule_root:
         return UNAVAILABLE
     path = Path(capsule_dir).resolve()
-    if not path.is_relative_to(Path(capsule_root).resolve()):
+    # capture() writes <root>/<attempt>/<unique>/<capsule>. Holding the locator
+    # to that layout stops a reference from borrowing another run's capsule.
+    try_number = reference.get("try_number")
+    if not isinstance(try_number, int):
+        return INVALID
+    attempt = Attempt(dag_id, dag_run_id, task_id, map_index, try_number)
+    own = Path(capsule_root).resolve() / attempt.directory_name()
+    if path.parent.parent != own:
         return INVALID
     if not path.is_dir():
         return MISSING
@@ -150,7 +158,10 @@ def check(
         return UNAVAILABLE
     commands = [[executable, "validate", str(path)]]
     if require_seal:
-        anchor = ["--ca-bundle", ca_bundle] if ca_bundle else []
+        # An empty string is a lost setting, not a request to accept any signer.
+        if ca_bundle == "":
+            return UNAVAILABLE
+        anchor = [] if ca_bundle is None else ["--ca-bundle", ca_bundle]
         commands.append([executable, "verify", *anchor, str(path)])
     try:
         for argv in commands:

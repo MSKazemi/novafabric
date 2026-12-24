@@ -9,6 +9,7 @@ Supports two event sources:
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -22,6 +23,7 @@ from novafabric._capsule_fs import (
     open_capsule_file,
     read_capsule_text_or_none,
 )
+from novafabric._dsn import redact_url_credentials
 from novafabric._lines import split_lines
 from novafabric._safe_path import in_store_tombstones
 from novafabric.capture.record_roles import (
@@ -87,6 +89,10 @@ def _role_input(line: str) -> Any:
     except (ValueError, RecursionError):
         return ""
     return role_projection(record) if isinstance(record, dict) else ""
+
+
+class NatsIngestError(RuntimeError):
+    """The NATS drain stopped on a broker failure, not at the end of the subject."""
 
 
 class CapsuleEventConsumer:
@@ -228,6 +234,9 @@ class CapsuleEventConsumer:
         Gracefully degrades when nats-py is not installed: logs a warning and
         returns immediately without yielding any events.
 
+        A fetch timeout means the subject is drained. Any other failure to
+        connect, subscribe, fetch or acknowledge raises :class:`NatsIngestError`.
+
         A message whose payload is not UTF-8 JSON is terminated (``term()``), not
         nak'd: it can never parse, and a nak asks JetStream to redeliver it at
         once, so the drain loop would fetch the same message forever and never
@@ -263,7 +272,7 @@ class CapsuleEventConsumer:
             while True:
                 try:
                     msgs = await sub.fetch(batch=batch_size, timeout=timeout)
-                except Exception:
+                except (TimeoutError, asyncio.TimeoutError):
                     # No messages available — end of stream for now
                     break
                 unacked = []
@@ -294,7 +303,11 @@ class CapsuleEventConsumer:
                 for msg in unacked:
                     await msg.ack()
         except Exception as exc:
-            logger.error("CapsuleEventConsumer.iter_from_nats: connection error: %s", exc)
+            # Raised, not only logged: a refused connection or a broken fetch used to
+            # end the drain like an empty subject, and the caller reported success.
+            detail = f"{type(exc).__name__}: {redact_url_credentials(str(exc))}"
+            logger.error("CapsuleEventConsumer.iter_from_nats: %s", detail)
+            raise NatsIngestError(detail) from exc
         finally:
             if nc is not None:
                 try:

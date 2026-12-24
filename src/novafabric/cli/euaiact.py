@@ -9,6 +9,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from novafabric._capsule_incomplete import CAPTURE_INCOMPLETE_REASON
 from novafabric._paths import default_capsule_dir
 from novafabric.cli._markup import safe as escape
 
@@ -142,6 +143,7 @@ def euaiact_export_cmd(
             Path(output).write_text("[]", encoding="utf-8")
         raise typer.Exit(code=0)
 
+    incomplete = [str(r.get("run_id", "")) for r in records if "capture_incomplete" in r]
     payload = json.dumps(records, indent=2, default=str)
     if output:
         Path(output).parent.mkdir(parents=True, exist_ok=True)
@@ -157,13 +159,22 @@ def euaiact_export_cmd(
             table.add_row(
                 str(rec.get("run_id", ""))[:26],
                 str(rec.get("created_at", "")),
-                str(rec.get("status", "")),
+                str(rec.get("status", ""))
+                + (" (capture_incomplete)" if "capture_incomplete" in rec else ""),
                 ", ".join(rec.get("logging_event_type", [])),
             )
         console.print(table)
         console.print(f"[dim]{_retention_line(cfg)}[/dim]")
     elif not output:
         typer.echo(payload)
+
+    # JSON on stdout carries the field; a notice there would break it.
+    if incomplete and (pretty or output):
+        console.print(
+            f"  [yellow]Notice[/yellow]: {escape(CAPTURE_INCOMPLETE_REASON)} — "
+            f"{len(incomplete)} capsule(s): {escape(', '.join(incomplete[:5]))}"
+            f"{' …' if len(incomplete) > 5 else ''}"
+        )
 
     if output:
         console.print(

@@ -281,6 +281,7 @@ class TestBulkInsertEdgesSuccess:
         def execute_side_effect(sql, *args, **kwargs):
             if "COPY LineageEdge FROM" in sql:
                 raise RuntimeError("kuzu error")
+            return MagicMock()
 
         mock_conn.execute.side_effect = execute_side_effect
         edges = [{"src": "r", "dst": "a", "edge_type": "PRODUCED"}]

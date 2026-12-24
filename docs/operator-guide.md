@@ -262,7 +262,7 @@ self-contained on disk.
 nova capture --runner local python my_agent.py
 ```
 
-**Timeout** (default 600 s):
+**Timeout** (default 600 s for `local`, `docker` and `kubernetes`; batch runners differ, see [`--timeout`](cli-reference.md)):
 
 ```bash
 nova capture --runner local --timeout 120 python my_agent.py
@@ -476,7 +476,7 @@ Pass via `--runner-option key=value` on the CLI or via `.novafabric/runners.yaml
 | `partition` | yes | SLURM partition (queue) to submit to |
 | `account` | no | SLURM account / project (`--account`) |
 | `qos` | no | Quality of service (`--qos`) |
-| `time` | no | Wall-clock limit, e.g. `"01:00:00"` (`--time`). If unset, derived from `--timeout` |
+| `time` | no | Wall-clock limit, e.g. `"01:00:00"` (`--time`). If unset, derived from `--timeout`. With `--timeout` unset, the runner waits 3600 s plus this value before cancelling |
 | `nodes` | no | Number of nodes (`--nodes`). Default 1 |
 | `gres` | no | Generic resources, e.g. `"gpu:a100:1"` (`--gres`) |
 | `mem` | no | Memory request, e.g. `"16G"` (`--mem`) |
@@ -602,6 +602,10 @@ and not a real HPC fabric: see
 [`deploy/hpc/slurm-testbed/README.md`](../deploy/hpc/slurm-testbed/README.md) for what
 it does and does not prove.
 
+**Job arrays:** one `nova capture` is one capsule, so the runner refuses to submit while
+`SBATCH_ARRAY_INX` is set. The LSF runner likewise refuses a `job_name` containing `[` (LSF array
+syntax). To capture an array, run `nova capture` inside each array task.
+
 ### 3.4 Kubernetes (KubernetesRunner)
 
 **Works today.** The workload runs as a Kubernetes `Job`. The runner submits the
@@ -670,9 +674,17 @@ runners:
 > capsule is an `emptyDir`, so neither the Docker bind-mount nor the SLURM
 > shared-filesystem mechanism transfers (defect B3, `ADR-0272` — see the
 > [decisions index](decisions.md)).
-> As of this release the runner **says so** on stderr and sets
-> `runner_metadata.wire_capture = "unavailable"`, so the gap is visible rather
-> than silent — but it is not yet fixed.
+> **Works today:** the runner says so on stderr and in `capsule.yaml`, for every
+> outcome of the run:
+>
+> | `capsule.yaml` | meaning |
+> |---|---|
+> | `metadata.wire_capture: unavailable` | no capture hooks ran in the pod; a `model_call_count` or `tool_call_count` of `0` does not mean that no call was made |
+> | `metadata.wire_capture_reason` | the same, in words |
+> | `metadata.in_pod_capsule_sync: failed` | nothing was copied back from the pod, so anything written there is not in this capsule |
+> | `metadata.workload_output: incomplete` | `kubectl logs` failed, or no pod was found: `outputs/` does not hold the workload's whole output. The SLURM, PBS and LSF runners set the same key when a finished job's log file never appears |
+>
+> **Planned:** capture inside the pod. It is not implemented.
 >
 > If you need model-call evidence today, use `--runner docker` (fixed in the same
 > release), `--runner slurm`, or `--runner local`.
@@ -1172,8 +1184,9 @@ server logs a warning and adds a `webhook.delivery` audit entry with `outcome: e
 | `NOVAFABRIC_SERVER_STEP_UP_ENABLED` | `false` | Require re-auth for privileged actions |
 | `NOVAFABRIC_SERVER_STEP_UP_MAX_AGE_SECONDS` | `300` | How long a step-up stays valid |
 
-Step-up (ADR-0246, experimental) gates role grant/revoke and capsule delete/bulk-delete. Which
-credentials it checks:
+Step-up (ADR-0246, experimental) gates role grant/revoke (workspace memberships included), API key
+create and rotate, service-account creation, and capsule delete/bulk-delete. Which credentials it
+checks:
 
 - **OIDC tokens**: freshness is `auth_time`, else `iat`.
 - **Offline tokens** (`nova server issue-token`): freshness is the token's `iat`, its issue

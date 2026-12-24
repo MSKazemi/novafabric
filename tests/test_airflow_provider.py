@@ -271,3 +271,39 @@ def test_require_seal_rejects_an_unsealed_capsule(
         nova=nova, require_seal=True,
     )
     assert state == evidence.INVALID
+
+
+def test_reference_to_another_attempts_capsule_is_invalid(tmp_path: Path) -> None:
+    nova = _nova()
+    mine = evidence.Attempt("d", "r", "run", -1, 2)
+    theirs = evidence.Attempt("d", "old", "run", -1, 1)
+    command = [sys.executable, "-c", "pass"]
+    own = evidence.capture(command, str(tmp_path), mine, nova=nova).reference(mine)
+    other = evidence.capture(command, str(tmp_path), theirs, nova=nova)
+    assert evidence.check(own, str(tmp_path), **IDENTITY, nova=nova) == evidence.VALID
+
+    borrowed = {**own, "capsule_dir": other.capsule_dir}
+    stale_try = {**own, "try_number": 1}
+    for forged in (borrowed, stale_try):
+        state = evidence.check(forged, str(tmp_path), **IDENTITY, nova=nova)
+        assert state == evidence.INVALID
+
+
+def test_empty_ca_bundle_never_means_any_signer(
+    operators: ModuleType, tmp_path: Path
+) -> None:
+    for require_seal in (True, False):
+        with pytest.raises(ValueError):
+            operators.NovaVerifyOperator(
+                task_id="c", capture_task_id="run", capsule_root="/x",
+                require_seal=require_seal, ca_bundle="",
+            )
+    attempt = evidence.Attempt("d", "r", "run", -1, 1)
+    capsule = tmp_path / attempt.directory_name() / "u" / "c"
+    capsule.mkdir(parents=True)
+    reference = {**IDENTITY, "try_number": 1, "capsule_dir": str(capsule)}
+    state = evidence.check(
+        reference, str(tmp_path), **IDENTITY,
+        nova=sys.executable, require_seal=True, ca_bundle="",
+    )
+    assert state == evidence.UNAVAILABLE

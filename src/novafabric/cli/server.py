@@ -27,6 +27,7 @@ import typer
 
 from novafabric import _paths as _nf_paths
 from novafabric._safe_path import atomic_write_bytes
+from novafabric.cli._path_arg import require_sqlite_database, sqlite_file_problem
 
 if TYPE_CHECKING:
     from novafabric.server.config import ServerConfig
@@ -355,17 +356,9 @@ def _start_input_problem(cfg: "ServerConfig", log_format: str) -> Optional[str]:
         return f"unknown backend {cfg.backend!r}; choose 'sqlite' or 'postgres'."
     if log_format.lower() not in ("text", "json"):
         return f"unknown --log-format {log_format!r}; choose 'text' or 'json'."
-    db_path = Path(cfg.db_path) if cfg.db_path else _nf_paths.registry_db_path()
-    try:
-        with db_path.open("rb") as handle:
-            header = handle.read(16)
-    except FileNotFoundError:
-        return None
-    except OSError as exc:
-        return f"the registry database {db_path} cannot be read ({exc.strerror})."
-    if header and header != b"SQLite format 3\x00":
-        return f"the registry database {db_path} is not a SQLite database."
-    return None
+    return sqlite_file_problem(
+        Path(cfg.db_path) if cfg.db_path else _nf_paths.registry_db_path()
+    )
 
 
 def _launch_workers(
@@ -841,6 +834,7 @@ def list_scim_events_cmd(
     """
     from novafabric.server.scim_store import list_audit_events
 
+    require_sqlite_database(db_path, named_by="--db-path")
     events = list_audit_events(subject=subject, db_path=db_path)
 
     if as_json:
@@ -1322,6 +1316,7 @@ def api_key_list_cmd(
     """
     from novafabric.server.api_keys import list_keys
 
+    require_sqlite_database(db_path, named_by="--db-path")
     keys = list_keys(db_path=db_path)
 
     if as_json:

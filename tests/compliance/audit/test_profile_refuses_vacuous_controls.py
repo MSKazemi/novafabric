@@ -118,3 +118,13 @@ def test_a_deeply_nested_document_is_a_named_error(tmp_path: Path) -> None:
     with pytest.raises(ProfileValidationError) as info:
         load_profile(str(path))
     assert str(path) in str(info.value)
+
+
+@pytest.mark.parametrize("body", ["", "controls: []\n", "control:\n  - id: C-1\n"])
+def test_a_profile_with_no_controls_is_refused(tmp_path: Path, body: str) -> None:
+    # Nothing to check is not a pass: `audit map` would exit 0 over zero controls.
+    path = tmp_path / "profile.yaml"
+    path.write_text(_HEADER.removesuffix("controls:\n") + body)
+    with pytest.raises(ProfileValidationError) as info:
+        load_profile(str(path))
+    assert "no controls" in str(info.value)

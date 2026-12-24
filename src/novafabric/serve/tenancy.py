@@ -222,8 +222,8 @@ class MultiTenancyUnavailableError(RuntimeError):
             f"{ENV_TENANCY_MODE}=multi was requested, but {len(self.blocking)} store(s) "
             f"in the serve read path cannot answer a tenant-scoped question:\n{details}\n"
             "Serving anyway would return one tenant's evidence to another. "
-            "Unset the variable to run single-tenant, or use `nova server` "
-            "(multi-user REST API) which enforces tenancy at the metadata store."
+            "Unset the variable to run single-tenant. `nova server` (multi-user REST "
+            "API) is single-tenant today too: run a separate deployment for each tenant."
         )
 
 

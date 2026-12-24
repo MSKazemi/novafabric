@@ -91,7 +91,9 @@ and the channel/LTS structure that takes effect at the v1.0 freeze — lives in
 
 ## Security fixes by release
 
-### 0.123.0
+### 0.124.0 (not yet released)
+
+Prepared as 0.123.0, which was never tagged or published.
 
 - **Server replay** of a mocked run is sandboxed with bubblewrap, gets no server environment, reads only what its
   program needs and no longer reads an adapter entry file.
@@ -480,6 +482,11 @@ A secret in a format the pack *claims* to detect that survives into a finished
 capsule is a vulnerability — please report it. A format on the "not detected"
 list is a feature request.
 
+**`nova server` does not scan uploads (works today).** `POST /v0/capsules` stores a
+capsule as sent: no secret scan, no redaction, and `redaction-proof.json` is not required
+or read. Secret scanning is the producer's step. See
+[server deployment](docs/ops/server-deployment.md#uploads-are-not-secret-scanned-works-today).
+
 **What `nova verify` proves, and what it does not (works today).**
 
 - **Sealing is opt-in.** A capsule is sealed only once you run `nova seal init`
@@ -593,7 +600,7 @@ links, plus the algorithm caveat below.
 | SHA-256 | Merkle trees (RFC 6962 evidence log + pairwise NovaSeal log — two incompatible constructions, do not mix), Merkle Mountain Range accumulator (`trust/novaseal/mmr.py`, ADR-0110 §NF-051), ledger/audit hash chains, CAS addressing, RFC 3161 | Approved (FIPS 180-4) |
 | HMAC-SHA256 | Lifecycle-event/webhook signing (`events/signing.py`) | Approved (FIPS 198-1) |
 | BLAKE3 (optional) | `storage/dual_object_store.py` acceleration, SHA-256 fallback exists | **Not approved** — leave the optional `blake3` package uninstalled in FIPS deployments |
-| ML-DSA (post-quantum) | Registry slot only in the hybrid-signature envelope (`trust/novaseal/hybrid_signature.py`, ADR-0072 Phase 1) — **not implemented**; no Tier-A ML-DSA library is wired in, so the "hybrid" envelope today signs Ed25519 only | Not yet shipped — no approvability claim |
+| ML-DSA (post-quantum) | Registry slot only in the hybrid-signature envelope (`trust/novaseal/hybrid_signature.py`, ADR-0072 Phase 1) — **not implemented** there, so the "hybrid" envelope today signs Ed25519 only. Separately, `nova export-evidence --pq-key` can add an ML-DSA-65 signature beside an Evidence Bundle (experimental, via `cryptography`; `evidence/pq_signature.py`) | FIPS 204 algorithm; no claim of a validated module |
 
 No ChaCha20 or bespoke primitives are used. Two legacy hashes appear, neither
 as a signature or integrity primitive of NovaFabric's own (re-checked

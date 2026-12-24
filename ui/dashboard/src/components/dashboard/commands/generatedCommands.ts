@@ -1425,7 +1425,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
     "id": "nova-backup-create",
     "name": "nova backup create",
     "journey": "infra",
-    "description": "Create a backup set covering every persistent local store (ADR-0216).",
+    "description": "Create a backup set of the local stores (ADR-0216).",
     "fields": [
       {
         "key": "output",
@@ -1553,7 +1553,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "age-days",
         "label": "--age-days",
         "type": "number",
-        "hint": "Age of the capsule in days (used for retention check; default: 0). The audit entry records it as age_source=user beside the age computed from the manifest's created_at, when readable.",
+        "hint": "Age of the capsule in days (default: 0). The retention check uses the smaller of this and the age computed from the manifest's created_at; the audit entry records both (age_source says whether the age was typed).",
         "flag": "--age-days"
       },
       {
@@ -1649,7 +1649,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "timeout",
         "label": "--timeout",
         "type": "number",
-        "hint": "Wall-clock deadline in seconds for the captured command (default: 600).",
+        "hint": "Wall-clock deadline in seconds for the captured command. Default: 600 for local, docker and kubernetes; slurm, lsf and pbs wait 3600 plus the time limit requested from the scheduler.",
         "flag": "--timeout"
       },
       {
@@ -3017,6 +3017,20 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "flag": "--intervene"
       },
       {
+        "key": "reply",
+        "label": "--reply",
+        "type": "text",
+        "hint": "Experimental: the text the implicated model call should have returned. Only with --intervene. Without it or --reply-from, a call recorded as failed cannot get a verdict.",
+        "flag": "--reply"
+      },
+      {
+        "key": "reply-from",
+        "label": "--reply-from",
+        "type": "text",
+        "hint": "Experimental: take the reply from a successful model call recorded in this capsule directory. INDEX counts model calls from 0. Only with --intervene.",
+        "flag": "--reply-from"
+      },
+      {
         "key": "replay-dir",
         "label": "--replay-dir",
         "type": "text",
@@ -3280,6 +3294,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Advisory snapshot for --check-cves, written on a connected machine by scripts/build_advisory_snapshot.py (in a source checkout, not in the installed package).",
         "flag": "--advisory-snapshot"
+      },
+      {
+        "key": "troubleshoot",
+        "label": "--troubleshoot",
+        "type": "toggle",
+        "hint": "Guided offline check (experimental): storage, the serve extra, a local `nova serve` on its default port and the seal config, each with what is known and the next step. Prints no paths, values or error text. Exits 1 on any FAILED.",
+        "flag": "--troubleshoot"
       },
       {
         "key": "server-config",
@@ -6590,6 +6611,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "toggle",
         "hint": "Also emit a standard DSSE outer envelope wrapping the bundle manifest (<bundle>.dsse.json, payloadType application/vnd.novafabric.bundle+json, NF-029/ADR-0096). Verifiable with `nova verify-envelope` or stock cosign. Opt-in: without this flag the bundle output is byte-for-byte unchanged.",
         "flag": "--dsse"
+      },
+      {
+        "key": "pq-key",
+        "label": "--pq-key",
+        "type": "text",
+        "hint": "Experimental. PEM ML-DSA-65 private key: also write <bundle>.mldsa.json, a post-quantum signature over the finished ZIP. The ed25519 signatures and the ZIP itself are unchanged. Check it with `nova verify --pq-public-key`.",
+        "flag": "--pq-key"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -15736,6 +15764,20 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "hint": "Collect only *.log files modified within this many hours (from NOVAFABRIC_LOG_DIR or $NOVAFABRIC_HOME/logs); recorded in the manifest.",
         "flag": "--log-window-hours",
         "defaultValue": "24"
+      },
+      {
+        "key": "dry-run",
+        "label": "--dry-run",
+        "type": "toggle",
+        "hint": "List the files a bundle would hold, then stop. Writes no archive.",
+        "flag": "--dry-run"
+      },
+      {
+        "key": "confirm",
+        "label": "--confirm",
+        "type": "toggle",
+        "hint": "List the files, then ask before writing the archive (default answer: no).",
+        "flag": "--confirm"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -16253,6 +16295,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "PEM-encoded ed25519 public key of the export signer (required when verifying an export-manifest.json; for an Evidence Bundle ZIP, the key every attestation must be signed with).",
         "flag": "--public-key"
+      },
+      {
+        "key": "pq-public-key",
+        "label": "--pq-public-key",
+        "type": "text",
+        "hint": "Experimental. PEM ML-DSA-65 public key: an Evidence Bundle ZIP must have a <bundle>.mldsa.json signed by it, or verification fails.",
+        "flag": "--pq-public-key"
       },
       {
         "key": "dest",

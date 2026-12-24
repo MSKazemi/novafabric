@@ -83,26 +83,49 @@ def capsule_event_files(capsule_dir: Path) -> list[str]:
     return [FALLBACK_EVENT_FILE] if fallback.is_symlink() or fallback.exists() else []
 
 
+def _manifest(capsule_dir: Path) -> object:
+    """The parsed ``capsule.yaml``; None when it is missing or cannot be read."""
+    try:
+        text = read_capsule_member_or_none(
+            capsule_dir / "capsule.yaml", operation="knowledge-graph ingest"
+        )
+        return _bounded_yaml.safe_load(text) if text else None
+    except _bounded_yaml.YamlLimitError:
+        raise
+    except (OSError, ValueError, yaml.YAMLError):
+        return None
+
+
 def capsule_identity(capsule_dir: Path) -> str:
     """The capsule's ``run_id`` from its manifest, else its resolved path.
 
     The ``run_id`` makes two copies of one capsule the same contributor; the path
     fallback still makes re-ingesting one event-only directory idempotent.
     """
-    try:
-        text = read_capsule_member_or_none(
-            capsule_dir / "capsule.yaml", operation="knowledge-graph ingest"
-        )
-        manifest = _bounded_yaml.safe_load(text) if text else None
-    except _bounded_yaml.YamlLimitError:
-        raise
-    except (OSError, ValueError, yaml.YAMLError):
-        manifest = None
+    manifest = _manifest(capsule_dir)
     if isinstance(manifest, dict) and isinstance(manifest.get("run_id"), str):
         run_id: str = manifest["run_id"]
         if run_id:
             return run_id
     return str(capsule_dir.resolve())
+
+
+def manifest_run_id(manifest: object) -> str | None:
+    """The ``run_id`` of a parsed manifest as the SQLite indexes store it, else None.
+
+    They store ``str()`` of it, so ``run_id: 777`` has its rows under ``"777"``.
+    """
+    if not isinstance(manifest, dict) or manifest.get("run_id") is None:
+        return None
+    try:
+        return str(manifest["run_id"]) or None
+    except ValueError:  # an integer too long to write out
+        return None
+
+
+def recorded_run_id(capsule_dir: Path) -> str | None:
+    """:func:`manifest_run_id` of the capsule at *capsule_dir*."""
+    return manifest_run_id(_manifest(capsule_dir))
 
 
 def ingest_capsule_dir(

@@ -599,6 +599,31 @@ def assess_capsule(
     )
 
 
+def count_omitted_tool_payloads(capsule_dir: Path) -> int | None:
+    """Tool calls stored without arguments and result because of the capture level;
+    ``None`` when ``tool-calls.jsonl`` cannot be read (never a verified zero).
+
+    Counts the records as persisted: :func:`assess` recovers results from model-request
+    echoes first, and whether a payload was kept is not whether a replay can serve it.
+    Reads capture's own "payloads off" reason, which the ``record.tool`` and framework
+    tool-seam recorders write.
+    """
+    from novafabric.capture._tool_codec import NOT_SERVABLE_REASON_EXT
+    from novafabric.capture.hooks._python_tool import PAYLOADS_OFF_REASON
+
+    try:
+        records = _read_jsonl(capsule_dir, "tool-calls.jsonl", "tool payload notice")
+        return sum(
+            1
+            for r in records
+            if isinstance(r, dict)
+            and isinstance(ext := r.get("extensions"), dict)
+            and PAYLOADS_OFF_REASON in str(ext.get(NOT_SERVABLE_REASON_EXT, ""))
+        )
+    except Exception:  # noqa: BLE001 -- an advisory never fails the capture
+        return None
+
+
 def read_replayability(capsule_dir: Path) -> dict[str, Any] | None:
     """The capsule's summary; ``None`` for a capsule written without one (unknown)."""
     from novafabric._capsule_fs import read_required_capsule_member

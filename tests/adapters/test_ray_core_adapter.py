@@ -11,6 +11,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 import jsonschema
 import pytest
@@ -149,6 +150,43 @@ def test_an_unusable_store_does_not_block_the_task(tmp_path: Path) -> None:
         return "ran"
 
     assert anyway(nova_context=new_invocation()) == "ran"
+
+
+def test_a_removed_working_directory_does_not_block_the_task(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    monkeypatch.chdir(gone)
+    gone.rmdir()
+
+    @capture_task("nowhere")
+    def nowhere() -> str:
+        return "ran"
+
+    assert nowhere(nova_context=new_invocation()) == "ran"
+
+
+def test_an_exception_that_cannot_be_printed_is_raised_unchanged(tmp_path: Path) -> None:
+    class Unprintable(Exception):
+        def __str__(self) -> str:
+            raise RuntimeError("no text")
+
+    raised = Unprintable()
+
+    @capture_task("unprintable", data_dir=tmp_path)
+    def unprintable() -> None:
+        raise raised
+
+    with (
+        patch.dict(os.environ, {"NOVA_CAPTURE_LEVEL": "forensic"}),
+        pytest.raises(Unprintable) as caught,
+    ):
+        unprintable()
+    assert caught.value is raised
+    manifest = _capsules(tmp_path)["unprintable"]
+    assert manifest["status"] == "failure"
+    assert manifest["error"]["type"] == "Unprintable"
 
 
 @pytest.mark.parametrize("bad", ["", "abc", "0" * 27, "../" + "0" * 23])

@@ -48,6 +48,12 @@ from novafabric.runners._types import (
 )
 
 _DEFAULT_IN_POD_CAPSULE = "/novafabric/capsule"
+#: Why this runner has no wire capture; goes into the capsule (ADR-0272).
+_WIRE_CAPTURE_GAP = (
+    "the Kubernetes runner does not inject the capture hooks into the pod "
+    "(ADR-0272); model_call_count and tool_call_count of 0 do not mean that "
+    "no call was made"
+)
 
 _log = logging.getLogger(__name__)
 
@@ -189,6 +195,8 @@ class KubernetesRunner:
     """
 
     name: str = "kubernetes"
+    #: Read by the orchestrator, so that every outcome of a run records it.
+    wire_capture_gap: str = _WIRE_CAPTURE_GAP
     description: str = (
         "Run the captured workload as a Kubernetes Job. "
         "Requires runner_options['image'] and ['namespace']."
@@ -435,11 +443,20 @@ class KubernetesRunner:
                 capture_output=True, timeout=30,
             )
         except subprocess.TimeoutExpired as exc:
+            # The API server may have created the Job all the same: not "never
+            # started". "NotFound" is not proof either, so only a delete that
+            # succeeded counts as cancelled.
+            deleted = self._delete_job(job_name, namespace)
             return RunnerJobResult(
-                exit_code=127, runner_status="failed_setup",
+                exit_code=124, runner_status="timeout",
                 stderr=scrub(exc.stderr or b""),
-                runner_error=f"`kubectl apply` timed out: {exc}",
-                runner_metadata={"image": image, "namespace": namespace, "job_name": job_name},
+                runner_error=f"`kubectl apply` timed out: {exc}; the job may have started" + (
+                    "" if deleted["cancelled"] else
+                    f"; job {job_name} could not be deleted and may still be running"
+                ),
+                runner_metadata={
+                    "image": image, "namespace": namespace, "job_name": job_name, **deleted,
+                },
             )
         except OSError as exc:
             return RunnerJobResult(
@@ -447,6 +464,22 @@ class KubernetesRunner:
                 runner_error=str(exc),
                 runner_metadata={"image": image, "namespace": namespace, "job_name": job_name},
             )
+        except (KeyboardInterrupt, SystemExit) as exc:
+            # As for a timeout: only a delete that succeeded shows the Job is gone.
+            try:
+                deleted = self._delete_job(job_name, namespace)
+            except (KeyboardInterrupt, SystemExit):
+                raise exc from None
+            if deleted["cancelled"]:
+                attach_interrupted_result(exc, interrupted_job_result(exc, runner_metadata={
+                    "image": image, "namespace": namespace, "job_name": job_name, **deleted,
+                }))
+            else:
+                _log.warning(
+                    "interrupted during submit: job %s may still be running (%s); "
+                    "the capsule is left unfinalised", job_name, deleted.get("cancel_error"),
+                )
+            raise
 
         if apply.returncode != 0:
             return RunnerJobResult(
@@ -533,6 +566,7 @@ class KubernetesRunner:
             if deleted["cancelled"]:
                 attach_interrupted_result(exc, interrupted_job_result(exc, runner_metadata={
                     "image": image, "namespace": namespace, "job_name": job_name, **deleted,
+                    "capsule_sync": "failed",  # nothing was copied back
                 }))
             raise
 
@@ -563,6 +597,8 @@ class KubernetesRunner:
         stderr_bytes = b""
         # Why the in-pod capsule was not copied back; None once it was.
         sync_error: str | None = "the workload pod was not found"
+        # Why the workload's output was not read; None once it was.
+        logs_error: str | None = "the workload pod was not found"
         if pod_name:
             try:
                 logs = subprocess.run(
@@ -570,9 +606,13 @@ class KubernetesRunner:
                     capture_output=True, timeout=30,
                 )
                 stdout_bytes = logs.stdout
-                stderr_bytes = logs.stderr
-            except (subprocess.TimeoutExpired, OSError):
-                pass
+                if logs.returncode == 0:
+                    stderr_bytes, logs_error = logs.stderr, None
+                else:  # its stderr is kubectl's own error, not the workload's
+                    tail = (logs.stderr or b"").decode(errors="replace").strip()[-300:]
+                    logs_error = tail or f"kubectl logs exit {logs.returncode}"
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                logs_error = f"{type(exc).__name__}: {exc}"[:300]
 
             # 5. Sync the in-pod capsule dir back to local FS. `kubectl cp` runs
             # tar inside the container, which kubectl refuses once the pod has
@@ -592,6 +632,11 @@ class KubernetesRunner:
                     None if copied.returncode == 0
                     else tail or f"kubectl cp exit {copied.returncode}"
                 )
+
+        if logs_error:
+            stderr_bytes += (
+                f"[novafabric] WARNING: the workload's output was not captured: {logs_error}\n"
+            ).encode()
 
         if sync_error:
             if stderr_bytes and not stderr_bytes.endswith(b"\n"):
@@ -613,6 +658,8 @@ class KubernetesRunner:
             runner_metadata["last_poll_error"] = last_poll_error
         if pod_name:
             runner_metadata["pod_name"] = pod_name
+        if logs_error:
+            runner_metadata["output_capture"] = "incomplete"
         if sync_error:
             runner_metadata["capsule_sync"] = "failed"
             runner_metadata["capsule_sync_error"] = sync_error
@@ -625,10 +672,7 @@ class KubernetesRunner:
         # not capture -- and the operator can currently only find out by counting
         # lines in a file that looks complete.
         runner_metadata["wire_capture"] = "unavailable"
-        runner_metadata["wire_capture_reason"] = (
-            "the Kubernetes runner does not yet inject the capture hook loader "
-            "into the pod (ADR-0272); model/tool calls are NOT recorded"
-        )
+        runner_metadata["wire_capture_reason"] = _WIRE_CAPTURE_GAP
         stderr_bytes += (
             b"[novafabric] WARNING: wire-level capture did not run. The "
             b"Kubernetes runner does not inject the hook loader into the pod, so "

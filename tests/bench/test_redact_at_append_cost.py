@@ -123,6 +123,7 @@ _ANCHORS = (
     r"nvfk_|nvwh_|sk-|hf_|r8_|[ps]k-lf-|ls__|wcs_|qdrant_|pc(?:key|sk)_"
     r"|A3T|AKIA|ASIA|ABIA|ACCA|gh[pousr]_|github_pat_|-----BEGIN |eyJ|xox|AIza|glpat|[sr]k_live"
     r"|(?i:secret[_-]?access[_-]?key|aws[_-]?secret[_-]?key|authorization|bearer|access_token)"
+    r"|(?i:key|token|secret|password|sig|signature|code|x-amz-credential)="
     r"|://[^\s/?#\"<>\\]*[:@]"
     r"|[A-Za-z0-9]{32}"
 )
@@ -164,6 +165,7 @@ _POSITIVES = {
     "stripe-live-key": ("sk_l" + "ive_Zq7Rt9Lm2Nb4Vc6Xz8Qw1Er3Ty5U"),
     "bearer-token": ("Auth" + "orization: Bearer Zx9Zq7Rt9Lm2Nb4Vc6Xz8Qw1Er3Ty5U"),
     "url-access-token": ("http" + "s://h/cb?access_token=Zq7Rt9Lm2Nb4Vc6Xz8Qw1Er3Ty5U"),
+    "url-credential": ("http" + "s://h/cb?api-key=Zq7Rt9Lm2Nb4Vc6Xz8Qw1Er3Ty5U"),
 }
 
 

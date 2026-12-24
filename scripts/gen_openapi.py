@@ -11,13 +11,14 @@ changing any server route:
 The running server's ``/api/openapi.json`` is the same document; this file is
 the checked-in, reviewable copy. A curated ``info`` block (title, description,
 license) is layered over the generated paths/schemas; ``info.version`` tracks
-the package version (the API *path* major version stays ``/v0``).
+the version in ``pyproject.toml`` (the API *path* major version stays ``/v0``).
 """
 
 from __future__ import annotations
 
-from importlib.metadata import version as pkg_version
+import tomllib
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -40,13 +41,20 @@ _INFO_DESCRIPTION = (
 )
 
 
-def build_spec() -> dict:
+def _project_version() -> str:
+    # The source tree's version, not the installed metadata: an environment synced
+    # before the last release wrote the old number into the spec.
+    pyproject = Path(__file__).resolve().parent.parent / "pyproject.toml"
+    return str(tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"])
+
+
+def build_spec() -> dict[str, Any]:
     """Build the server app and return its OpenAPI document with a curated info block."""
     app = create_app(ServerConfig())
     spec = app.openapi()
     spec["info"] = {
         "title": "NovaFabric Multi-User REST API",
-        "version": pkg_version("novafabric"),
+        "version": _project_version(),
         "description": _INFO_DESCRIPTION,
         "license": {
             "name": "Apache-2.0",

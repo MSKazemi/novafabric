@@ -13,21 +13,20 @@ version matrix. Try it on a test experiment first.
 ## Support matrix
 
 **works today** is usable and covered by tests; **experimental** may change and is Python or HTTP
-only; **not available** is not built. "Since" is the first release that has it;
-*unreleased* means it is on the development branch and not in a release yet.
+only; **not available** is not built. "Since" is the first release that has it.
 
 | Capability | Status | Since | Tested against MLflow |
 |---|---|---|---|
 | Capture and verify a job that also uses MLflow (`nova capture`, `nova verify`). NovaFabric reads nothing from MLflow | works today | — | Not needed |
 | [Link](#linking-a-run) an existing MLflow run to a capsule (`link_run`, `check_link`) | experimental | 0.111.0 | Stand-in client |
-| [Publish offline runs later](#publishing-offline-runs-later) (`publish_run`) | experimental | unreleased | Stand-in client |
-| [Import human feedback](#importing-human-feedback) as scores (`import_feedback`) | experimental | unreleased | Stand-in client |
+| [Publish offline runs later](#publishing-offline-runs-later) (`publish_run`) | experimental | 0.124.0 | Stand-in client |
+| [Import human feedback](#importing-human-feedback) as scores (`import_feedback`) | experimental | 0.124.0 | Stand-in client |
 | [Export a capsule over OTLP](#exporting-a-capsule-over-otlp) (`export_capsule`) | experimental | 0.122.0 | Never run |
-| Send it to MLflow tracing (`export_to_mlflow`) | experimental | unreleased | Local fake receiver |
-| Retry, queue and receipt for that export (`otlp_delivery`) | experimental | unreleased | Never run |
+| Send it to MLflow tracing (`export_to_mlflow`) | experimental | 0.124.0 | Local fake receiver |
+| Retry, queue and receipt for that export (`otlp_delivery`) | experimental | 0.124.0 | Never run |
 | [Import MLflow traces over OTLP](#importing-mlflow-traces-over-otlp) into a capsule | experimental | 0.59.0 | Never run |
-| [Run lookup](#checking-that-a-run-id-exists): does a run ID exist (`lookup_run`) | experimental | unreleased | Stand-in client |
-| [Score provenance receipts](#score-provenance-receipts) (`score_receipt`) | experimental | unreleased | Stand-in client |
+| [Run lookup](#checking-that-a-run-id-exists): does a run ID exist (`lookup_run`) | experimental | 0.124.0 | Stand-in client |
+| [Score provenance receipts](#score-provenance-receipts) (`score_receipt`) | experimental | 0.124.0 | Stand-in client |
 | A `nova` command for MLflow, or an `mlflow` extra of the `novafabric` package | not available | — | — |
 
 NovaFabric sends no metrics, parameters, models or artifacts to MLflow and writes no feedback back.
@@ -65,6 +64,8 @@ write_receipt(receipt, "link-receipt.json", capsule_dir=capsule)
 
 Publishing needs `mlflow` installed (`pip install mlflow`); NovaFabric does not depend on it.
 `MLFLOW_TRACKING_URI` is not read: you name the destination.
+*Since v0.124.0.* A `tracking_uri` that MLflow rejects, such as one without `http://`, raises
+`MlflowLinkError`, here and in the functions below that take one; `lookup_run` reports it in `status`.
 
 To see these calls without an MLflow server, run the
 [offline demo](../../examples/mlflow-demo/README.md). It uses a simulated MLflow.
@@ -88,12 +89,12 @@ whose seal does not verify is refused.
 | `run_deleted` | The run is deleted. A finished run can still be tagged. |
 | `write_failed` | A tag write was refused or failed; `tags_written` lists any that succeeded. |
 | `readback_failed`, `readback_mismatch` | Written, but not confirmed. |
-| `link_in_progress` | Another link to this MLflow run holds the lock. Nothing was read or written. Link again later. *Unreleased.* |
-| `lock_unavailable` | The lock could not be taken, so nothing was read or written. *Unreleased.* |
+| `link_in_progress` | Another link to this MLflow run holds the lock. Nothing was read or written. Link again later. *Since v0.124.0.* |
+| `lock_unavailable` | The lock could not be taken, so nothing was read or written. *Since v0.124.0.* |
 
 ### Two links at once
 
-*Unreleased.* MLflow cannot set a tag only if it is absent, so `link_run` with `dry_run=False` holds
+*Since v0.124.0.* MLflow cannot set a tag only if it is absent, so `link_run` with `dry_run=False` holds
 an exclusive `flock` on `.<MLflow run id>.mlflow-link.lock`, in the directory that contains the
 capsule, while it reads the run and writes it. The empty lock file stays. Do not delete it while
 anything may be linking. It covers links of capsules in that one directory only; links made from

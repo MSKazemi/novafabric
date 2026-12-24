@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from novafabric._sqlite_util import refuse_database_in_sealed_capsule
-from novafabric.lineage._types import node_id_for
+from novafabric.lineage._types import endpoint_node_id, endpoint_ref
 
 _MISSING = (
     "kuzu not installed; run: pip install 'novafabric[spkg]' "
@@ -34,10 +34,32 @@ _DDL_REL = (
 )
 
 
-def _node_id(node: dict[str, Any]) -> str:
-    return str(
-        node.get("node_id")
-        or node_id_for(str(node.get("kind", "")), str(node.get("ref", "")))
+#: Kùzu refuses a variable-length upper bound above this.
+MAX_DEPTH = 30
+
+
+def entity_ids(edges: Iterable[dict[str, Any]]) -> set[str]:
+    """The node ids *edges* name. A query about any other id finds nothing."""
+    return {
+        endpoint_node_id(edge.get(end) or {})
+        for edge in edges
+        for end in ("source", "target")
+    }
+
+
+def cut_by_depth(
+    edges: Iterable[dict[str, Any]], reached: set[str], *, upstream: bool
+) -> bool:
+    """Did a bounded walk over *edges* stop before its end?
+
+    *reached* is the start node and every node the walk returned. A complete walk
+    has no edge leading on from one of them to a node outside.
+    """
+    near, far = ("target", "source") if upstream else ("source", "target")
+    return any(
+        endpoint_node_id(edge.get(near) or {}) in reached
+        and endpoint_node_id(edge.get(far) or {}) not in reached
+        for edge in edges
     )
 
 
@@ -78,10 +100,10 @@ class SpkgGraphStore:
         for edge in edge_list:
             src = edge.get("source", {}) or {}
             tgt = edge.get("target", {}) or {}
-            s_id, t_id = _node_id(src), _node_id(tgt)
+            s_id, t_id = endpoint_node_id(src), endpoint_node_id(tgt)
             # Last write wins for kind/ref, matching the old per-edge MERGE…SET order.
-            seen_nodes[s_id] = (str(src.get("kind", "")), str(src.get("ref", "")))
-            seen_nodes[t_id] = (str(tgt.get("kind", "")), str(tgt.get("ref", "")))
+            seen_nodes[s_id] = (str(src.get("kind", "")), endpoint_ref(src))
+            seen_nodes[t_id] = (str(tgt.get("kind", "")), endpoint_ref(tgt))
             rows.append((s_id, t_id, edge))
 
         self._conn.execute("BEGIN TRANSACTION")

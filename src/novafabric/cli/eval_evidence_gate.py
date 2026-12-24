@@ -4,11 +4,17 @@ from __future__ import annotations
 
 from enum import Enum
 from pathlib import Path
-from typing import Annotated, Optional
+from typing import TYPE_CHECKING, Annotated, Optional
 
 import typer
 
 from novafabric._oneline import one_line
+
+if TYPE_CHECKING:
+    from novafabric.eval.evidence_gate import EvidenceGateReport
+
+#: Findings that mean the two sides were never compared.
+_NOT_EVALUATED = ("baseline_unavailable", "candidate_unavailable", "evaluation_error")
 
 
 class Direction(str, Enum):
@@ -41,8 +47,10 @@ def evidence_gate_cmd(
 ) -> None:
     """Report PASS_CANDIDATE, FAIL or UNKNOWN for a candidate (experimental, report-only).
 
-    Report-only: it blocks nothing, writes nothing and exits 0 for every verdict
-    (2 only for a command line it cannot parse). Read the verdict from the output.
+    Report-only: it blocks nothing, writes nothing and exits 0 for every verdict it
+    could work out. Read the verdict from the output. Exit 2: a command line it cannot
+    parse, or (after the report) a baseline or candidate that cannot be loaded or
+    evaluated.
     """
     from novafabric.eval.evidence_gate import evaluate_evidence_gate
 
@@ -58,9 +66,18 @@ def evidence_gate_cmd(
         beta=beta,
         accept_unsigned_scores=accept_unsigned_scores,
     )
+    # A verdict on evidence is a result; no evidence at all is bad input.
+    unusable = [f.detail for f in report.findings if f.code in _NOT_EVALUATED]
     if as_json:
         typer.echo(report.model_dump_json(indent=2))
-        return
+    else:
+        _print_report(report, accept_unsigned_scores)
+    if unusable:
+        typer.echo(one_line(f"error: could not evaluate: {'; '.join(unusable)}"), err=True)
+        raise typer.Exit(code=2)
+
+
+def _print_report(report: EvidenceGateReport, accept_unsigned_scores: bool) -> None:
     typer.echo(f"REPORT ONLY (nothing is blocked): {report.verdict.value}")
     typer.echo(one_line(f"metric: {report.metric} ({report.direction})"))
     for finding in report.findings:

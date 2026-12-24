@@ -427,7 +427,7 @@ def test_write_single_draft_creates_file(tmp_path: Path):
     out_dir = tmp_path / "drafts"
     path = _write_single_draft(s, out_dir)
     assert path.exists()
-    assert path.read_text() == s.draft_spec_yaml
+    assert path.read_text().endswith(s.draft_spec_yaml)
 
 
 def test_write_drafts_creates_all_files(tmp_path: Path):

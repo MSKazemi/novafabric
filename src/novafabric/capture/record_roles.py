@@ -35,7 +35,7 @@ import hashlib
 import json
 from bisect import bisect_right
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
@@ -80,7 +80,8 @@ def sdk_call_scope(logical_call_id: str) -> Iterator[str]:
     try:
         yield logical_call_id
     finally:
-        _current_sdk_call.reset(token)
+        with suppress(ValueError):  # closed from another context
+            _current_sdk_call.reset(token)
 
 
 def current_sdk_call_id() -> str | None:

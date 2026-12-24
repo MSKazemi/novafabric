@@ -44,9 +44,9 @@ from novafabric.retention.actions import SweepExecutor, bounded_names
 from novafabric.retention.holds import (
     RETENTION_POLICY_FILENAME,
     WORM_DB_FILENAME,
+    HoldLocations,
     RegistryStateUnreadableError,
     canonical_registry_file,
-    capsule_base_holds_roots,
     preferred_registry_file,
     retention_policy_paths,
     warn_legacy_registry_file,
@@ -137,15 +137,14 @@ class _RegistryFiles:
 
 
 def _resolve_registry_files(
-    registry: str, capsule_dir: Path, worm_db: Optional[Path]  # noqa: UP045
+    registry: str, locations: HoldLocations, worm_db: Optional[Path]  # noqa: UP045
 ) -> _RegistryFiles:
     from novafabric.retention.holds import InvalidRegistryNameError
 
-    extra = capsule_base_holds_roots(capsule_dir)
     try:
         policy = preferred_registry_file(registry, RETENTION_POLICY_FILENAME)
-        policies = tuple(retention_policy_paths(registry, extra_roots=extra))
-        worm_dbs, worm_required = _discover_worm_dbs(registry, capsule_dir, worm_db)
+        policies = tuple(retention_policy_paths(registry, extra_roots=locations))
+        worm_dbs, worm_required = _discover_worm_dbs(registry, locations, worm_db)
         if worm_db is None:
             canonical_worm = canonical_registry_file(registry, WORM_DB_FILENAME)
             for path in worm_dbs:
@@ -175,7 +174,7 @@ def _refuse(message: str) -> NoReturn:
 
 
 def _discover_worm_dbs(
-    registry: str, capsule_dir: Path, worm_db: Optional[Path]  # noqa: UP045
+    registry: str, locations: HoldLocations, worm_db: Optional[Path]  # noqa: UP045
 ) -> tuple[tuple[Path, ...], tuple[Path, ...]]:
     """``(worm_dbs, required)``: ``--worm-db`` alone (and required), else every entry.
 
@@ -184,8 +183,7 @@ def _discover_worm_dbs(
     """
     if worm_db is not None:
         return (worm_db,), (worm_db,)
-    extra = capsule_base_holds_roots(capsule_dir)
-    return tuple(worm_db_paths(registry, extra_roots=extra)), ()
+    return tuple(worm_db_paths(registry, extra_roots=locations)), ()
 
 
 def _default_capsule_dir() -> Path:
@@ -228,32 +226,28 @@ def _pii_pepper() -> bytes | None:
     return raw.encode("utf-8") if raw else None
 
 
-def _read_active_hold_ids(registry: Optional[str], capsule_dir: Path) -> list[str]:  # noqa: UP045
+def _read_active_hold_ids(
+    registry: Optional[str], locations: HoldLocations  # noqa: UP045
+) -> list[str]:
     """Active holds on *registry* (``None``: any registry) from the one legal-hold store.
 
     Same store ``nova hold`` and ``POST /api/holds`` write
     (:mod:`novafabric.retention.holds`), plus the pre-unification locations —
     ``./.novafabric/registries`` and the swept capsule base's
-    ``<capsule_dir>/../registries`` — so a hold placed on either surface stops
-    the sweep. A damaged ledger line counts as a hold (fail closed).
+    ``<capsule_dir>/../registries`` (*locations*) — so a hold placed on either
+    surface stops the sweep. A damaged ledger line counts as a hold (fail closed).
     """
-    from novafabric.retention.holds import (
-        InvalidRegistryNameError,
-        active_hold_ids,
-        capsule_base_holds_roots,
-    )
+    from novafabric.retention.holds import InvalidRegistryNameError, active_hold_ids
 
     try:
-        return active_hold_ids(
-            registry, extra_roots=capsule_base_holds_roots(capsule_dir)
-        )
+        return active_hold_ids(registry, extra_roots=locations)
     except InvalidRegistryNameError as exc:
         console.print(f"[red]✗[/red] {exc}")
         raise typer.Exit(code=1) from exc
 
 
 def _apply_time_hold_check(
-    registry: str, capsule_dir: Path, worm_db: Optional[Path]  # noqa: UP045
+    registry: str, locations: HoldLocations, worm_db: Optional[Path]  # noqa: UP045
 ) -> Callable[[PlannedDecision], Optional[str]]:  # noqa: UP045
     """Re-read holds, WORM locks and ``deletion_mode`` right before each action (ADR-0134 D4).
 
@@ -265,19 +259,18 @@ def _apply_time_hold_check(
     is re-read as well, so ``deletion_mode: prohibited`` set since planning skips
     the item as ``deletion_prohibited``, and a copy that became unreadable or
     invalid skips it as ``retention_policy_unavailable`` (the plan applies the
-    same rule, :func:`_read_deletion_rules`).
+    same rule, :func:`_read_deletion_rules`). *locations* are the ones the plan was
+    read from: storage that has gone away since then holds every item left.
     """
     from novafabric.retention.holds import active_hold_ids
 
-    extra = capsule_base_holds_roots(capsule_dir)
-
     def check(decision: PlannedDecision) -> Optional[str]:  # noqa: UP045
         scope = None if decision.action is RetentionAction.PURGE else registry
-        ids = active_hold_ids(scope, extra_roots=extra)
+        ids = active_hold_ids(scope, extra_roots=locations)
         if ids:
             return f"legal_hold_active: {', '.join(ids)}"
         try:
-            paths, required = _discover_worm_dbs(registry, capsule_dir, worm_db)
+            paths, required = _discover_worm_dbs(registry, locations, worm_db)
             locks = read_worm_locks(paths, required=required)
         except WormStateUnavailableError as exc:
             return f"{exc.code}: {exc.path}: {exc.reason}"
@@ -285,14 +278,14 @@ def _apply_time_hold_check(
         if locked_until is not None and locked_until > datetime.now(tz=timezone.utc):
             return "worm_hold"
         if decision.action is RetentionAction.PURGE:
-            return _purge_refused_now(registry, extra, decision.item.created_at)
+            return _purge_refused_now(registry, locations, decision.item.created_at)
         return None
 
     return check
 
 
 def _purge_refused_now(
-    registry: str, extra_roots: tuple[Path, ...], created_at: datetime
+    registry: str, locations: HoldLocations, created_at: datetime
 ) -> Optional[str]:  # noqa: UP045
     """Why a purge must not run now per the policy files as they are now, or None.
 
@@ -301,7 +294,7 @@ def _purge_refused_now(
     read or validated fails closed.
     """
     try:
-        policies = retention_policy_paths(registry, extra_roots=extra_roots)
+        policies = retention_policy_paths(registry, extra_roots=locations)
     except RegistryStateUnreadableError as exc:
         return f"{POLICY_UNAVAILABLE}: {exc}"
     for path in policies:
@@ -383,6 +376,8 @@ class _Sweep:
     acted: list[PlannedDecision]
     excluded: list[PlannedDecision]
     files: _RegistryFiles
+    #: Where the holds, locks and policies may lie; kept so that apply notices a loss.
+    locations: HoldLocations
     #: Capsule dirs whose manifest could not be read (crypto-shred refuses).
     unreadable: tuple[str, ...] = ()
 
@@ -411,7 +406,12 @@ class _Sweep:
 
     def preview(self, registry: str, plan: list[PlannedDecision]) -> list[RetentionActionRecord]:
         """Dry-run *plan* over apply's own inventory: shows the skips apply would make."""
-        return SweepExecutor(registry=registry, principal="dry-run", audit_log=None).execute(
+        return SweepExecutor(
+            registry=registry,
+            principal="dry-run",
+            audit_log=None,
+            hold_roots=self.locations,
+        ).execute(
             plan, dry_run=True, inventory=self.items, unreadable=self.unreadable
         )
 
@@ -436,7 +436,9 @@ def _build_plan(
     *,
     include_sealed: bool = False,
 ) -> _Sweep:
-    files = _resolve_registry_files(registry, capsule_dir, worm_db)
+    # Before anything else is read: what goes away from here on refuses.
+    locations = HoldLocations(capsule_dir)
+    files = _resolve_registry_files(registry, locations, worm_db)
     bindings = _load_bindings_or_exit(files.policy)
     options = _load_options_or_exit(files.policy)
     if action_filter is not None:
@@ -452,8 +454,8 @@ def _build_plan(
         bindings = [b for b in bindings if b.action is wanted or b.legal_hold]
     inventory = scan_capsules(capsule_dir)
     items = inventory.items
-    hold_ids = _read_active_hold_ids(registry, capsule_dir)
-    purge_hold_ids = _read_active_hold_ids(None, capsule_dir)
+    hold_ids = _read_active_hold_ids(registry, locations)
+    purge_hold_ids = _read_active_hold_ids(None, locations)
     deletion_mode, retention_days = _read_deletion_rules(files.policies)
     holds = HoldContext(
         active_hold_ids=hold_ids,
@@ -465,7 +467,9 @@ def _build_plan(
     plan = plan_sweep(items, bindings, holds, include_sealed=include_sealed)
     acted, excluded = split_by_scope(plan, options)
     unreadable = tuple(u.name for u in inventory.unreadable)
-    return _Sweep(plan, bindings, items, options, acted, excluded, files, unreadable)
+    return _Sweep(
+        plan, bindings, items, options, acted, excluded, files, locations, unreadable
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -675,12 +679,19 @@ def apply_cmd(
     (`skipped: sealed_capsule`) unless --include-sealed; a sealed capsule purged
     on that opt-in records the sealed manifest's `seal_root_digest`.
 
-    Exit code 1: a purge failed (outcome `error`), or an earlier delete left
-    capsule data behind (warned with its path); the data is still on disk.
+    Exit code 1: an action failed (outcome `error`, reason `backend_error`), an
+    item was not acted on because its bindings conflict (`ambiguous_binding`; a
+    --dry-run only warns), or an
+    earlier delete left capsule data behind (warned with its path). A failed purge
+    or leftover delete leaves the data on disk.
 
-    Exit code 4: something was purged while a PostgreSQL metadata store is
-    configured (NOVAFABRIC_METADATA_BACKEND=postgres). That store is not cleared,
-    so the erasure is incomplete; the records name it under `not_erased`.
+    Exit code 4: something was purged while a store that is not cleared is
+    configured or present: a PostgreSQL metadata store or registry, a KuzuDB,
+    JanusGraph or other non-SQLite lineage backend, NATS JetStream, OpenLineage
+    output, spool segments, or a DuckDB or ClickHouse evidence store. The
+    erasure is incomplete; the records
+    name each store under `not_erased`. Exit code 0 does not prove that no other
+    host or library code kept rows.
 
     A purge is also refused by what refuses `DELETE /v0/capsules/{run_id}` in any
     registry: a WORM lock, deletion_mode=prohibited, an unexpired retention_days
@@ -760,8 +771,8 @@ def apply_cmd(
             dek_store=dek_store,
             receipt_dir=_nova_home() / "evidence" / "erasure",
             retention_months=retention_months,
-            hold_check=_apply_time_hold_check(registry, resolved_dir, worm_db),
-            hold_roots=capsule_base_holds_roots(resolved_dir),
+            hold_check=_apply_time_hold_check(registry, sweep.locations, worm_db),
+            hold_roots=sweep.locations,
             pepper=_pii_pepper(),
             include_sealed=include_sealed,
         )
@@ -809,15 +820,25 @@ def apply_cmd(
             "Delete them there yourself.",
             err=True,
         )
-    # A failed purge must fail the cron job, ahead of the "incomplete" code.
+    # A failed action must fail the cron job, ahead of the "incomplete" code.
     if any(
-        r.action is RetentionAction.PURGE
-        and r.outcome is SweepOutcome.ERROR
-        and (r.reason or "").startswith("backend_error")
+        r.outcome is SweepOutcome.ERROR and (r.reason or "").startswith("backend_error")
         for r in records
     ):
-        typer.echo("Error: a purge failed; see the records with outcome error.", err=True)
+        typer.echo(
+            "Error: a retention action failed; see the records with outcome error.", err=True
+        )
         raise typer.Exit(code=1)
+    ambiguous = [r.item_id for r in records if r.reason == "ambiguous_binding"]
+    if ambiguous:
+        typer.echo(
+            f"{'Warning' if dry_run else 'Error'}: {len(ambiguous)} item(s) have both a "
+            "purge and a crypto-shred binding due (ambiguous_binding); nothing was done "
+            "to them. Narrow or disable one binding.",
+            err=True,
+        )
+        if not dry_run:
+            raise typer.Exit(code=1)
     if leftovers and not dry_run:
         raise typer.Exit(code=1)
     if left:
@@ -952,7 +973,8 @@ def explain_cmd(
       nova retention explain <capsule-id> --registry my-registry
     """
     resolved_dir = capsule_dir if capsule_dir is not None else _default_capsule_dir()
-    files = _resolve_registry_files(registry, resolved_dir, worm_db)
+    locations = HoldLocations(resolved_dir)
+    files = _resolve_registry_files(registry, locations, worm_db)
     bindings = _load_bindings_or_exit(files.policy)
     options = _load_options_or_exit(files.policy)
     items = enumerate_capsules(resolved_dir)
@@ -975,7 +997,7 @@ def explain_cmd(
     locked_until = locks.get(capsule_id)
     # A hold on any registry stops a purge, so it is named when a purge binding matches.
     purges = any(m["action"] == RetentionAction.PURGE.value for m in matched)
-    hold_ids = _read_active_hold_ids(None if purges else registry, resolved_dir)
+    hold_ids = _read_active_hold_ids(None if purges else registry, locations)
     payload = {
         "schema_version": _SCHEMA_VERSION,
         "registry": registry,

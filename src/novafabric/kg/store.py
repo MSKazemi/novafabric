@@ -15,11 +15,13 @@ from __future__ import annotations
 
 import logging
 import threading
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from novafabric._sqlite_util import refuse_database_in_sealed_capsule
+from novafabric.kg.ingest_tracker import forget_tracked_capsules
 
 logger = logging.getLogger(__name__)
 
@@ -303,6 +305,9 @@ class KGStore:
         self.db_path = Path(db_path)
         refuse_database_in_sealed_capsule(self.db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        # Before the store exists, so a failure here is retried on the next open.
+        if str(db_path) != ":memory:" and not self.db_path.exists():
+            forget_tracked_capsules(self.db_path)
 
         self._db = _open_database(_kuzu, self.db_path, read_only=read_only)
         self._conn = _kuzu.Connection(self._db)
@@ -710,6 +715,83 @@ class KGStore:
                 capsule_id=capsule_id,
                 contribution_key=contribution_key,
             )
+
+    # ------------------------------------------------------------------
+    # Erasure
+    # ------------------------------------------------------------------
+
+    def forget_run(self, keys: list[str]) -> None:
+        """Remove what the purged capsule identities *keys* put in the graph.
+
+        Each key's recorded contribution is subtracted from its edge and the
+        key leaves the edge's representative ids. An edge that this leaves with
+        no calls is deleted, then each of its nodes that no edge uses any more.
+        Counts added without a key (NATS, older ingests) stay, with their edges.
+        All of it is one transaction: a failure changes nothing.
+        """
+        with self._write_lock:
+            tables = self._rows("CALL show_tables() WHERE type = 'REL' RETURN name")
+            self._conn.execute("BEGIN TRANSACTION")
+            try:
+                self._forget(keys, [str(row[0]) for row in tables])
+            except BaseException:
+                with suppress(RuntimeError):  # Kuzu may have rolled back already
+                    self._conn.execute("ROLLBACK")
+                raise
+            self._conn.execute("COMMIT")
+
+    def _forget(self, keys: list[str], rels: list[str]) -> None:
+        """The body of :meth:`forget_run`; the lock and a transaction are held."""
+        # "<REL>|<src>|<dst>" -> what the keys contributed to that edge.
+        mine: dict[str, list[tuple[str, int, int]]] = {}
+        for key in set(keys):
+            for row in self._rows(
+                "MATCH (c:EdgeContribution) WHERE ends_with(c.id, $suffix) "
+                "RETURN c.id, c.call_count, c.verified_count",
+                {"suffix": f"|{key}"},
+            ):
+                edge = str(row[0])[: -len(key) - 1]
+                mine.setdefault(edge, []).append((key, int(row[1] or 0), int(row[2] or 0)))
+        forgotten = set(keys)
+        orphaned: set[tuple[str, str]] = set()  # (label, id) of a deleted edge's ends
+        for rel in rels:
+            for src, dst, cc, vc, raw, src_label, dst_label in self._rows(
+                f"MATCH (s)-[e:{rel}]->(d) RETURN s.id, d.id, e.call_count, "
+                "e.verified_count, e.representative_capsule_ids, label(s), label(d)"
+            ):
+                ids = [x for x in str(raw or "").split(",") if x]
+                gone = mine.get(f"{rel}|{src}|{dst}", [])
+                kept = [x for x in ids if x not in forgotten]
+                if not gone and kept == ids:
+                    continue
+                new_cc = max(int(cc) - sum(g[1] for g in gone), 0)
+                new_vc = min(max(int(vc) - sum(g[2] for g in gone), 0), new_cc)
+                edge = f"MATCH (s {{id: $src}})-[e:{rel}]->(d {{id: $dst}}) "
+                if gone and new_cc == 0:
+                    self._conn.execute(edge + "DELETE e", {"src": src, "dst": dst})
+                    orphaned.update({(str(src_label), str(src)), (str(dst_label), str(dst))})
+                else:
+                    self._conn.execute(
+                        edge + "SET e.call_count = $cc, e.verified_count = $vc, "
+                        "e.confidence = $conf, e.representative_capsule_ids = $cids",
+                        {
+                            "src": src,
+                            "dst": dst,
+                            "cc": new_cc,
+                            "vc": new_vc,
+                            "conf": self._compute_confidence(new_vc, new_cc),
+                            "cids": ",".join(kept),
+                        },
+                    )
+                for key, _, _ in gone:
+                    self._conn.execute(
+                        "MATCH (c:EdgeContribution {id: $id}) DELETE c",
+                        {"id": f"{rel}|{src}|{dst}|{key}"},
+                    )
+        for label, node_id in orphaned:
+            node = f"MATCH (n:{label} {{id: $id}})"
+            if not self._rows(node + "-[e]-() RETURN count(e)", {"id": node_id})[0][0]:
+                self._conn.execute(node + " DELETE n", {"id": node_id})
 
     # ------------------------------------------------------------------
     # Query helpers (no lock required for reads)

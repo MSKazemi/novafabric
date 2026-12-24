@@ -13,8 +13,11 @@ from __future__ import annotations
 import re
 import uuid
 from typing import Any, Literal
+from urllib.parse import unquote_plus
 
 from pydantic import BaseModel, Field, field_validator
+
+from novafabric.capture._url_params import CODE_MIN_CHARS, CREDENTIAL_PARAMS
 
 #: ``scheme://`` followed by an authority that holds an ``@``: everything up to
 #: the last ``@`` before the path, query or fragment is userinfo.
@@ -30,6 +33,55 @@ def url_without_userinfo(url: str) -> str:
     removed before the URL is recorded. Everything else is kept byte for byte.
     """
     return _USERINFO.sub(r"\1", url, count=1) if "@" in url else url
+
+
+def url_without_query(url: str) -> str:
+    """*url* without userinfo, query and fragment: what is kept of a redirect target.
+
+    A server writes a ``Location`` header, so its parameter names are not ours to
+    list: a one-time ticket or a signature can sit under any of them. Never raises.
+    """
+    return url_without_userinfo(url).partition("#")[0].partition("?")[0]
+
+
+_URL_CREDENTIAL_MARKER = "[REDACTED:url-credential]"
+
+
+def _masked_parameter(parameter: str) -> str:
+    name, separator, value = parameter.partition("=")
+    # A URL copied out of HTML or XML separates with ``&amp;``.
+    lowered = unquote_plus(name).lower().removeprefix("amp;")
+    if not value or lowered not in CREDENTIAL_PARAMS:
+        return parameter
+    if lowered == "code" and len(value) < CODE_MIN_CHARS:
+        return parameter
+    # Imported here: the scanner is not needed to load the event models.
+    from novafabric.capture.secrets import redact_secrets_in_text
+
+    # A value the pack masks whole is left for the finalize scan, which names the
+    # rule and lists the finding in the redaction proof.
+    # ``url-credential`` is this same mask as a scanner rule, so it is not a reason
+    # to leave the value here.
+    probe = redact_secrets_in_text(f"?{name}={value}")
+    marker = r"\[REDACTED:(?!url-credential\])[a-z0-9\-]+\]"
+    if re.fullmatch(re.escape(f"?{name}=") + marker, probe):
+        return parameter
+    return f"{name}={_URL_CREDENTIAL_MARKER}"
+
+
+def _url_for_record(url: str) -> str:
+    """*url* as a capsule keeps it: no userinfo, and no credential query value.
+
+    A gateway key or a SAS signature in ``?api-key=``/``?sig=`` has no shape a
+    scanner rule matches, so it is masked by its parameter name. Never raises.
+    """
+    url = url_without_userinfo(url)
+    head, question, tail = url.partition("?")
+    if not question:
+        return url
+    query, fragment_mark, fragment = tail.partition("#")
+    masked = "&".join(_masked_parameter(p) for p in query.split("&"))
+    return f"{head}?{masked}{fragment_mark}{fragment}"
 
 
 class FileEvent(BaseModel):
@@ -55,7 +107,7 @@ class NetworkEvent(BaseModel):
     capsule_id: str
     timestamp_utc: str
     method: str  # GET, POST, etc.
-    url: str  # recorded without userinfo (user:password@); query kept, secret-scanned
+    url: str  # without userinfo and credential query values; the rest is secret-scanned
     host: str
     port: int | None = None
     status_code: int | None = None
@@ -66,8 +118,8 @@ class NetworkEvent(BaseModel):
 
     @field_validator("url")
     @classmethod
-    def _drop_userinfo(cls, value: str) -> str:
-        return url_without_userinfo(value)
+    def _drop_credentials(cls, value: str) -> str:
+        return _url_for_record(value)
 
 
 class HumanApprovalEvent(BaseModel):

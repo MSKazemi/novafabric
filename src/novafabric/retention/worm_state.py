@@ -51,6 +51,7 @@ from novafabric.retention.holds import (
     entry_present,
     hold_roots,
     link_does_not_resolve,
+    refuse_lost_location,
     registry_file_entries,
     unresolved_link_on_path,
 )
@@ -86,7 +87,9 @@ def worm_db_paths(
 
     Raises:
         WormStateUnavailableError: a root or registry directory exists but cannot
-            be listed or searched, so a ``worm.db`` in it cannot be ruled out.
+            be listed or searched, or was there earlier and is gone
+            (:class:`~novafabric.retention.holds.HoldLocations`), so a ``worm.db``
+            in it cannot be ruled out.
     """
     try:
         if registry is not None:
@@ -108,6 +111,7 @@ def worm_db_paths(
                     raise RegistryStateUnreadableError(root / name, UNRESOLVED_LINK_REASON)
                 if entry_present(candidate := root / name / WORM_DB_FILENAME):
                     found.append(candidate)
+        refuse_lost_location(extra_roots)
         return found
     except RegistryStateUnreadableError as exc:
         raise WormStateUnavailableError(exc.path, exc.reason) from exc

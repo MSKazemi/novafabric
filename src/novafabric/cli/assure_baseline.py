@@ -88,6 +88,12 @@ def pin(
 
     payload = record.model_dump(exclude_none=True)
     if out is not None:
+        if out.exists():
+            # A pin is immutable; replacing its file loses the earlier one.
+            err_console.print(
+                f"[yellow]Warning:[/yellow] overwriting existing file {escape(str(out))}",
+                soft_wrap=True,
+            )
         out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         console.print(f"[green]Pinned[/green] {escape(baseline_id)} -> {escape(str(out))}")
     else:

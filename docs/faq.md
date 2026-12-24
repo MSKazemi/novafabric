@@ -298,7 +298,29 @@ GitHub credentials. From pack 0.8.0, new in v0.111.0, it also masks the password
 `scheme://user:password@host` URL, such as a database connection string. Pack 0.9.0 adds PEM
 private keys, JWTs, bearer tokens, Slack, Google API, GitLab and Stripe live keys and
 `access_token` URL values, and recorded commands have the value after `--password`-style
-flags masked. That is why the project says *secret-scanned*, never
+flags masked.
+
+The value of a credential query parameter is masked by the parameter's name, whatever its
+shape (works today). The names, in any letter case, are `key`, `api_key`, `apikey`,
+`api-key`, `x-api-key`, `x-goog-api-key`, `subscription-key`, `access_key`, `token`,
+`auth_token`, `access_token`, `client_secret`, `password`, `refresh_token`, `id_token`,
+`secret`, `sig`, `signature`, `x-amz-credential`, `x-amz-security-token`, `x-amz-signature`,
+`x-goog-signature`, and `code` when its value is 16 characters or more (a shorter `code` is
+usually a status or country code, and is kept). A name is also read after an HTML or XML
+`&amp;` separator.
+
+- In a recorded request URL (`endpoint`, the network event `url`) any non-empty query value
+  under these names is recorded as `[REDACTED:url-credential]`. A value a scanner rule
+  masks whole keeps that rule's name instead. The URL of a redirect hop is stricter: the
+  server chose it, so it is recorded without any query or fragment (works today).
+- In any other captured text, such as an exception message in `outputs/stderr.txt`, the
+  `url-credential` rule (pack 0.12.0; `access_token` has its own rule) masks them after `?`,
+  `&` or `#`. It reads a value up to the next `&`, `#`, space, quote, backslash, `<` or `>`,
+  and keeps one that is shorter than 8 characters, starts with `{`, `}`, `[`, `]`, `$` or
+  `*` (a placeholder), or is under a percent-encoded name. A binary artifact with a match
+  is left out of the capsule, as for the other name-anchored rules.
+
+That is why the project says *secret-scanned*, never
 *secret-free*. It does **not** detect:
 
 - passwords outside a URL or a recorded command's secret flag (`password=…` assignments,

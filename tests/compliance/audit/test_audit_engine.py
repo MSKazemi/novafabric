@@ -56,6 +56,7 @@ def make_full_capsule(tmp_path: Path) -> Path:
     """Create a capsule with ALL evidence types present."""
     capsule_dir = tmp_path / "capsules" / "full-run-001"
     capsule_dir.mkdir(parents=True)
+    (capsule_dir / "capsule.yaml").write_text("run_id: full-run-001\n", encoding="utf-8")
     (capsule_dir / "model-calls.jsonl").write_text(
         json.dumps({"model": "gpt-4"}) + "\n",
         encoding="utf-8",
@@ -220,6 +221,7 @@ def test_partial_coverage_status(tmp_path: Path) -> None:
     # Make a capsule with only model_calls (not tool_permissions)
     capsule_dir = tmp_path / "capsules" / "partial-run-001"
     capsule_dir.mkdir(parents=True)
+    (capsule_dir / "capsule.yaml").write_text("run_id: partial-run-001\n", encoding="utf-8")
     (capsule_dir / "model-calls.jsonl").write_text(
         json.dumps({"model": "gpt-4"}) + "\n",
         encoding="utf-8",

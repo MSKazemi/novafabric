@@ -400,6 +400,32 @@ def active_protection(
     return _config_record(row)
 
 
+def protected_labels_pointing_at(
+    conn: sqlite3.Connection, asset_name: str, version: str
+) -> list[str]:
+    """Protected labels of *asset_name* that currently point at *version*.
+
+    A label records a version number, not the row behind it, so removing that
+    version or registering it anew changes what the label serves without any
+    checker. The caller has ensured the label and protection schemas and holds
+    the write lock.
+    """
+    held: list[str] = []
+    for (label,) in conn.execute(
+        "SELECT DISTINCT label FROM asset_label_protection "
+        "WHERE asset_name = ? ORDER BY label",
+        (asset_name,),
+    ).fetchall():
+        pointer = _labels._current_pointer_row(conn, asset_name, label)
+        if (
+            pointer is not None
+            and pointer["target_version"] == version
+            and active_protection(conn, asset_name, label) is not None
+        ):
+            held.append(label)
+    return held
+
+
 def protect_label(
     asset_name: str,
     label: str,
@@ -1455,6 +1481,16 @@ def approve_move(
                     "the registry — move not applied; reject it instead."
                 )
             maker = _verify_maker(trust, row, current_sha256)
+            # The label can move while a move is pending (unprotected, set,
+            # protected again); applying would silently undo that newer move.
+            pointer = _labels._current_pointer_row(conn, asset_name, label)
+            now_at = pointer["target_version"] if pointer else None
+            if now_at not in (row["from_version"], row["proposed_version"]):
+                raise MoveStateError(
+                    f"Move '{move_id}' was proposed to move it from {row['from_version']} "
+                    f"but '{label}' on '{asset_name}' now points at {now_at} — nothing "
+                    "was applied; reject it and propose again."
+                )
 
         decision = "reject" if reject else "approve"
         approved_at = _now()

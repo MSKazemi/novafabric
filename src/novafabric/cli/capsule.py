@@ -81,8 +81,10 @@ def capsule_delete(
 
     Exit codes: 0 = deleted; 1 = refused, not found, or the delete failed (nothing
     is reported or audited as deleted); 4 = deleted, but the erasure is incomplete:
-    a PostgreSQL metadata store is configured
-    (NOVAFABRIC_METADATA_BACKEND=postgres) and is not cleared.
+    a store that is not cleared is configured or present (a PostgreSQL metadata
+    store or registry, a non-SQLite lineage backend, NATS JetStream, OpenLineage
+    output, spool segments, or a DuckDB or ClickHouse evidence store); the warning
+    names each one.
 
     Scope: single capsule.
 
@@ -94,7 +96,12 @@ def capsule_delete(
       nova capsule delete <capsule-id> --registry my-registry --force
     """
     from novafabric.registry.store import get_connection, init_schema
-    from novafabric.retention.derived import drop_derived_rows, not_erased, scrub
+    from novafabric.retention.derived import (
+        drop_derived_rows,
+        graph_entry,
+        not_erased,
+        scrub,
+    )
     from novafabric.retention.holds import InvalidRegistryNameError, validate_registry_name
     from novafabric.server import capsule_delete as core
 
@@ -180,6 +187,8 @@ def capsule_delete(
         console.print(f"[red]Delete failed:[/red] {escape(str(exc))}", soft_wrap=True)
         raise typer.Exit(code=1) from None
 
+    graph = graph_entry(store / capsule_id)  # before the delete moves it
+    kept: list[str] = []  # local stores that keep rows of the run
     conn = get_connection()
     try:
         init_schema(conn)
@@ -189,7 +198,9 @@ def capsule_delete(
             conn,
             actor=_ACTOR,
             # Inside the delete, so a failure that keeps the capsule keeps its rows.
-            drop_rows=lambda: drop_derived_rows(capsule_id, store / capsule_id),
+            drop_rows=lambda: drop_derived_rows(
+                capsule_id, store / capsule_id, graph=graph, left=kept
+            ),
         )
     except core.DeleteFailedError as exc:
         console.print(
@@ -210,7 +221,7 @@ def capsule_delete(
             err=True,
         )
 
-    left = not_erased()
+    left = not_erased(kept=kept)
     AuditLog(resolve_audit_log_path()).append(
         event_type=AuditEventType.CAPSULE_DELETE,
         actor=_ACTOR,

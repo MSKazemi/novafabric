@@ -37,7 +37,11 @@ from typing import Any
 #: (``--token <x>``) and the secret path of a Slack or Discord webhook URL.
 #: v10 adds a token alone in an http(s) URL (``https://<token>@host``).
 #: v11 adds Groq and Perplexity keys as value patterns.
-REDACTION_RULESET_VERSION = "v11"
+#: v12 adds a ``code`` URL query value of 16 characters or more (an OAuth code, an
+#: Azure Functions key).
+#: v13 masks a URL password after a user name holding ``@``, and the password of a
+#: database URL holding an unescaped ``/``, ``?`` or ``#``.
+REDACTION_RULESET_VERSION = "v13"
 
 #: Placeholder written in place of any redacted value.
 REDACTED = "[REDACTED]"
@@ -121,10 +125,12 @@ _HEADER_SECRET_RE = re.compile(
 #: v6 adds ``ticket`` (``nova serve``'s single-use download ticket).
 #: Only after ``?``, ``&`` or ``;``, so prose like "sig=" in a sentence is kept;
 #: the value runs to the next ``&``, ``#``, space or quote, so the other
-#: parameters stay readable.
+#: parameters stay readable. ``code`` (v12) counts from 16 characters only: shorter
+#: ones are status, country or error codes.
 _QUERY_SECRET_RE = re.compile(
     r"([?&;](?:x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|"
-    r"x-goog-credential|sig|signature|access_token|token|ticket)=)[^&#\s\"']+",
+    r"x-goog-credential|sig|signature|access_token|token|ticket|code(?==[^&#\s\"']{16}))=)"
+    r"[^&#\s\"']+",
     re.IGNORECASE,
 )
 
@@ -264,7 +270,14 @@ _VALUE_SECRET_RE = re.compile(
 #: Ruleset v4 — the password of a URL's userinfo. Greedy up to the authority's
 #: *last* ``@``, so a password with an unescaped ``@`` is covered in full; the
 #: scheme, user and host stay, so the value remains diagnosable.
-_URL_USERINFO_RE = re.compile(r"(://[^/\s:@]*:)[^\s/?#]+@")
+_URL_USERINFO_RE = re.compile(r"(://[^/\s:]*:)[^\s/?#]+@")
+#: Ruleset v13 — a database URL, masked from the user name's ``:`` to the last
+#: ``@``, whatever the user name or password holds. Only these schemes, where an
+#: ``@`` further on is rare; the bound keeps the scan linear.
+_DB_URL_USERINFO_RE = re.compile(
+    r"(?i)((?:postgres(?:ql)?|mysql|mariadb)(?:\+[a-z0-9]+)?://[^\s:\"']*+:)"
+    r"[^\s\"']{1,2048}@"
+)
 #: Ruleset v10 — a token alone as http(s) userinfo: 20+ characters mixing letters
 #: and digits, so a plain user name (``git@``, ``alice@``) stays.
 _URL_TOKEN_RE = re.compile(
@@ -344,6 +357,7 @@ def redact_line(line: str) -> str:
     line = _FLAG_VALUE_RE.sub(lambda m: f"{m.group(1)}{m.group(2) or ''}{REDACTED}", line)
     line = _LINE_SECRET_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", line)
     line = _WEBHOOK_URL_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
+    line = _DB_URL_USERINFO_RE.sub(lambda m: f"{m.group(1)}{REDACTED}@", line)
     line = _URL_USERINFO_RE.sub(lambda m: f"{m.group(1)}{REDACTED}@", line)
     line = _URL_TOKEN_RE.sub(lambda m: f"{m.group(1)}{REDACTED}@", line)
     line = _JWT_RE.sub(REDACTED, line)

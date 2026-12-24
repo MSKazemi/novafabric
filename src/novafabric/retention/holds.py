@@ -52,6 +52,7 @@ import json
 import logging
 import os
 import stat
+import threading
 import uuid
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
@@ -170,6 +171,90 @@ def hold_roots(extra_roots: Iterable[Path] = ()) -> list[Path]:
 
 RETENTION_POLICY_FILENAME = "retention-policy.yaml"
 WORM_DB_FILENAME = "worm.db"
+
+LOST_LOCATION_REASON = (
+    "was there earlier in this process and is gone (storage unmounted?); "
+    "if it was removed on purpose, start the command or server again"
+)
+
+
+class HoldLocations:
+    """The hold roots of some capsule stores, for a server or sweep that keeps running.
+
+    Pass it as *extra_roots*. Every use iterates it, and every iteration works the
+    roots out again (:func:`capsule_base_holds_roots`), so a store link that moves
+    or whose storage goes away is seen. It also remembers the ledgers, registries
+    and stores it has seen: storage mounted without a link leaves nothing behind
+    when it goes, so only the memory tells "gone" from "never there". The readers
+    report what is :meth:`lost` as unreadable, which refuses a deletion.
+    """
+
+    def __init__(self, *stores: Path, roots: Iterable[Path] = ()) -> None:
+        self._lock = threading.Lock()  # a server reads from several threads
+        self._stores = list(dict.fromkeys(stores))
+        self._roots = tuple(roots)
+        self._seen_roots: dict[Path, None] = {}
+        self._seen: dict[Path, str] = {}  # what must still be there -> its registry
+        tuple(self)  # the first look: what is lost before the first use counts too
+
+    def add_store(self, store: Path) -> None:
+        """Search beside *store* as well, from now on."""
+        with self._lock:
+            if store not in self._stores:
+                self._stores.append(store)
+
+    def __iter__(self) -> Iterator[Path]:
+        with self._lock:
+            roots = list(self._roots)
+            for store in self._stores:
+                roots.extend(capsule_base_holds_roots(store))
+                # Not ``store.is_dir()``: Python 3.12 raises when it cannot be examined.
+                if os.path.isdir(store):
+                    self._seen[store.absolute()] = "*"
+            for root in hold_roots(roots):
+                self._remember(root)
+            return iter(dict.fromkeys([*roots, *self._seen_roots]))
+
+    def _remember(self, root: Path) -> None:
+        try:
+            names = os.listdir(root)
+        except OSError:  # absent, or unreadable: the readers judge which
+            return
+        for name in names:
+            # Not resolved: the path must keep failing when a link on it breaks.
+            reg_dir = root.absolute() / name
+            ledger = reg_dir / HOLDS_FILENAME
+            if os.path.lexists(ledger):
+                # Nothing deletes a ledger, so the file itself must stay.
+                self._seen[ledger] = name
+            elif not any(
+                os.path.lexists(reg_dir / other)
+                for other in (WORM_DB_FILENAME, RETENTION_POLICY_FILENAME)
+            ):
+                continue
+            # A policy may be withdrawn, so only its registry directory must stay.
+            self._seen[reg_dir] = name
+            self._seen_roots[root.absolute()] = None
+
+    def lost(self) -> list[tuple[str, Path]]:
+        """``(registry, path)`` of everything seen before that is no longer there."""
+        with self._lock:
+            seen = list(self._seen.items())
+        return [(registry, path) for path, registry in seen if not _ledger_entry(path)]
+
+
+def refuse_lost_location(extra_roots: Iterable[Path]) -> None:
+    """Raise if *extra_roots* remembers a location that is gone (:class:`HoldLocations`).
+
+    Call it after the locations were enumerated, so that nothing lost while they
+    were read is taken for absent.
+
+    Raises:
+        RegistryStateUnreadableError: naming the first location that is gone.
+    """
+    if isinstance(extra_roots, HoldLocations):
+        for _, path in extra_roots.lost():
+            raise RegistryStateUnreadableError(path, LOST_LOCATION_REASON)
 
 
 def canonical_registry_file(registry: str, filename: str) -> Path:
@@ -322,7 +407,8 @@ def registry_file_entries(
 
     Raises:
         RegistryStateUnreadableError: see :func:`entry_present`; also when a root
-            or the registry directory is a link that does not resolve.
+            or the registry directory is a link that does not resolve, or something
+            *extra_roots* remembers (:class:`HoldLocations`) is gone.
     """
     validate_registry_name(registry)
     found: list[Path] = []
@@ -330,6 +416,7 @@ def registry_file_entries(
         _refuse_unresolved(root, registry)
         if entry_present(path := root / registry / filename):
             found.append(path)
+    refuse_lost_location(extra_roots)
     return found
 
 
@@ -474,6 +561,11 @@ def _ledgers(
             # when the entry cannot be examined, which would skip the registry.
             if _ledger_entry(path):
                 yield reg_dir.name, path, None
+    if isinstance(extra_roots, HoldLocations):
+        # Last, so that what went away during this listing counts. Whatever
+        # *registry* is: a hold there may cover it, and nobody can look.
+        for name, path in extra_roots.lost():
+            yield name, path, f"{path} {LOST_LOCATION_REASON}"
 
 
 def read_holds(
@@ -487,7 +579,7 @@ def read_holds(
     if registry is not None:
         validate_registry_name(registry)
     merged: dict[tuple[str, str], HoldRecord] = {}
-    for reg, path, error in _ledgers(registry, list(extra_roots)):
+    for reg, path, error in _ledgers(registry, extra_roots):
         records = [_corrupt(reg, path, error)] if error else read_ledger(path, reg)
         for record in records:
             key = (reg, record.hold_id)
@@ -509,6 +601,110 @@ def active_hold_ids(
 ) -> list[str]:
     """Ids of :func:`active_holds` — what every deletion gate consults."""
     return [h.hold_id for h in active_holds(registry, extra_roots=extra_roots)]
+
+
+# ---------------------------------------------------------------------------
+# Carrying holds over (a restore that replaces a linked capsule store)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class HoldsToCarry:
+    """What must move out of hold locations that are about to stop being searched."""
+
+    #: registry -> ledger lines that read as an active hold, verbatim.
+    lines: dict[str, list[str]]
+    #: Ledgers, registries or roots that exist (or may) and could not be read.
+    unread: tuple[str, ...]
+
+
+def read_holds_to_carry(roots: Iterable[Path]) -> HoldsToCarry:
+    """The active holds under *roots*, and what under them could not be read.
+
+    A line that cannot be parsed reads as an active hold, so it is carried too.
+    """
+    lines: dict[str, list[str]] = {}
+    unread: list[str] = []
+    for root in dict.fromkeys(roots):
+        broken = unresolved_link_on_path(root)
+        if broken is not None:
+            unread.append(str(broken))
+            continue
+        try:
+            reg_dirs = sorted(root.iterdir())
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            unread.append(str(root))
+            continue
+        for reg_dir in reg_dirs:
+            if link_does_not_resolve(reg_dir):
+                unread.append(str(reg_dir))
+                continue
+            path = reg_dir / HOLDS_FILENAME
+            if not _ledger_entry(path):
+                continue
+            try:
+                text = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                unread.append(str(path))
+                continue
+            found = [
+                line
+                for line in split_lines(text)
+                if line.strip() and _parse_line(line, reg_dir.name, path).active
+            ]
+            if found:
+                lines.setdefault(reg_dir.name, []).extend(found)
+    return HoldsToCarry(lines=lines, unread=tuple(dict.fromkeys(unread)))
+
+
+def unread_holds_line(hold_id: str, registry: str, locations: Iterable[str]) -> str:
+    """A ledger line for a hold that stands in for locations nobody could read."""
+    return json.dumps(
+        {
+            "hold_id": hold_id,
+            "registry": registry,
+            "reason": (
+                "a restore replaced the capsule store link and could not read the legal "
+                f"holds at {', '.join(locations)}; check them, then release this hold"
+            ),
+            "duration_days": None,
+            "created_at": datetime.now(tz=timezone.utc).isoformat(),
+            "released_at": None,
+        }
+    )
+
+
+def carry_holds(into_root: Path, lines: dict[str, list[str]]) -> None:
+    """Append each line to ``<into_root>/<registry>/holds.jsonl`` unless it is there.
+
+    Safe to repeat: a line already present, or whose hold is already active in
+    that ledger, is not written again.
+    """
+    for registry, wanted in lines.items():
+        path = into_root / registry / HOLDS_FILENAME
+        with _ledger_lock(path.parent):
+            records = read_ledger(path, registry) if _ledger_entry(path) else []
+            # An existing ledger that cannot be opened raises: nothing is appended blind.
+            present = (
+                set(split_lines(path.read_bytes().decode("utf-8", "replace")))
+                if records
+                else set()
+            )
+            active = {r.hold_id for r in records if r.active and not r.corrupt}
+            missing = [
+                line
+                for line in wanted
+                if line not in present
+                and _parse_line(line, registry, path).hold_id not in active
+            ]
+            if not missing:
+                continue
+            with path.open("a+b") as f:
+                for line in missing:
+                    append_line(f, (line + "\n").encode("utf-8"), name=path.name)
+                os.fsync(f.fileno())
 
 
 # ---------------------------------------------------------------------------
@@ -645,7 +841,7 @@ def release_hold(
         raise InvalidRegistryNameError(f"invalid hold id {hold_id!r}")
     released_at = datetime.now(tz=timezone.utc).isoformat()
     registries: list[str] = []
-    for registry, path, error in _ledgers(None, list(extra_roots)):
+    for registry, path, error in _ledgers(None, extra_roots):
         # Only a readable ledger can carry a release; an unreadable one stays a hold.
         if error or not _readable_file(path):
             continue

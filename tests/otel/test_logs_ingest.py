@@ -86,9 +86,19 @@ class TestParse:
         with pytest.raises(OTLPLogsIngestError):
             parse_otlp_logs_json(bad)
 
-    def test_tolerates_junk_entries(self) -> None:
-        payload = {"resourceLogs": [1, {"scopeLogs": [2, {"logRecords": [3, {}]}]}]}
+    def test_an_empty_record_is_kept(self) -> None:
+        payload = {"resourceLogs": [{"scopeLogs": [{"logRecords": [{}]}]}]}
         assert len(parse_otlp_logs_json(payload)) == 1
+
+    @pytest.mark.parametrize(
+        "entries",
+        [[1], [{"scopeLogs": [2]}], [{"scopeLogs": [{"logRecords": [3, {}]}]}]],
+    )
+    def test_an_entry_that_is_not_an_object_refuses_the_request(
+        self, entries: list[object]
+    ) -> None:
+        with pytest.raises(OTLPLogsIngestError, match="must be an object"):
+            parse_otlp_logs_json({"resourceLogs": entries})
 
     def test_zero_and_malformed_ids_dropped(self) -> None:
         recs = parse_otlp_logs_json(_record(traceId="0" * 32, spanId="xyz"))

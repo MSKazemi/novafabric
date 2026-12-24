@@ -240,6 +240,7 @@ _OUTPUT_HELP = re.compile(
 #: Output-like by name or help text, not guarded by option name, and why.
 _EXCLUDED: dict[str, tuple[str, ...]] = {
     "names something the command reads": (
+        "export-evidence --pq-key",
         "restore --signer-key",
         "export-model-independence --policy-db",
         "replay capsule",
@@ -316,6 +317,7 @@ _OTHER_PATHS = frozenset(
     --db-path --delegation --env --exclusions --experiments-dir --facet --facts --fields
     --file --findings --from-capsule --from-schema --home --input --intervention-file --key
     --key-path --ledger-pubkey --lineage-db --log --manifest --map --masking-config --migrated-artifact
+    --pq-public-key
     --new-schema --objects --ocs-data-dir --path --pin --policy --policy-ref --population --pubkey
     --public-key --query-file --randomization --registry --replay --replay-dir
     --replay-pubkey --root --rotate-from --run --runs-dir --schema --scores-file --seal-config

@@ -30,6 +30,7 @@ from pydantic import BaseModel
 
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.event_recorder import get_current_recorder, get_current_writer
+from novafabric.capture.hooks._fail_open import exception_text
 from novafabric.capture.hooks._lifecycle import TOOL_CALLS, tracked
 
 if TYPE_CHECKING:
@@ -87,21 +88,42 @@ def _serialize_response(response: Any) -> dict[str, Any]:
 #: ``error.type`` of a tool call the MCP server answered with ``isError: true``.
 MCP_TOOL_ERROR = "McpToolError"
 
+#: ``error.type`` of a ``tools/call`` round the server answered ``input_required``.
+MCP_INPUT_REQUIRED = "McpInputRequired"
+
+#: The ``resultType`` of that answer (MCP 2026-07-28, Multi Round-Trip Requests).
+MCP_INPUT_REQUIRED_RESULT_TYPE = "input_required"
+
 
 def mcp_tool_error(result: Any) -> dict[str, Any] | None:
-    """The ``error`` block for a ``CallToolResult`` the server marked ``isError``.
+    """The ``error`` block for a ``tools/call`` result that is not a success.
 
-    MCP reports a failing tool in the result, not as a JSON-RPC error, so a call
-    with ``isError: true`` is a failed call (review capture-runners-22). The
-    message is the result's text content; the result itself is kept as recorded.
+    MCP reports both cases in the result, not as a JSON-RPC error. ``isError:
+    true`` is a failed call (review capture-runners-22); the message is the
+    result's text content. ``resultType: "input_required"`` means the tool has
+    not completed: the client retries with the input asked for, and that retry is
+    recorded on its own. ``status`` has no value for an unfinished call, so it is
+    ``error`` under its own type. The message is fixed text: what the server asks
+    for is content, and stays in the recorded result, which is kept in both cases.
     """
-    if not isinstance(result, dict) or result.get("isError") is not True:
+    if not isinstance(result, dict):
         return None
-    texts = [
-        item["text"] for item in result.get("content") or []
-        if isinstance(item, dict) and isinstance(item.get("text"), str)
-    ]
-    return {"type": MCP_TOOL_ERROR, "message": " ".join(texts)[:2000], "traceback_ref": None}
+    if result.get("isError") is True:
+        texts = [
+            item["text"] for item in result.get("content") or []
+            if isinstance(item, dict) and isinstance(item.get("text"), str)
+        ]
+        return {
+            "type": MCP_TOOL_ERROR, "message": " ".join(texts)[:2000], "traceback_ref": None,
+        }
+    if result.get("resultType") == MCP_INPUT_REQUIRED_RESULT_TYPE:
+        return {
+            "type": MCP_INPUT_REQUIRED,
+            "message": "the server answered input_required: the tool did not complete "
+                       "on this request",
+            "traceback_ref": None,
+        }
+    return None
 
 
 class MCPHook:
@@ -382,7 +404,7 @@ class MCPHook:
         record["status"] = "error"
         record["error"] = {
             "type": type(exc).__name__,
-            "message": str(exc) or (
+            "message": exception_text(exc) or (
                 "" if isinstance(exc, Exception)
                 else "the call was interrupted before a response arrived"
             ),

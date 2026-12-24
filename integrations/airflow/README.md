@@ -47,7 +47,7 @@ the checking worker can read. `command` is not templated; `arguments` is.
 | Command succeeds, capsule written | succeeds | `VALID` |
 | Command fails | raises `WorkloadFailedError` | not run, unless `trigger_rule="all_done"` |
 | `nova` not found, or capsule root unusable | follows the command, run uncaptured | `MISSING` |
-| Capsule rejected, or outside `capsule_root` | | `INVALID` |
+| Capsule rejected, or not in this attempt's directory under `capsule_root` | | `INVALID` |
 | Reference from another run, task or map index | | `MISMATCH` |
 | `nova` not available to the check | | `UNAVAILABLE` |
 
@@ -58,7 +58,8 @@ With `trigger_rule="all_done"`, make later tasks depend on both operators
 hide the failed command.
 
 `require_seal=True` also runs `nova verify`. Pass `ca_bundle` to say which signer
-you accept; without it any signer passes. Sealing must already be configured on
+you accept; without it any signer passes.
+An empty `ca_bundle` is refused. Sealing must already be configured on
 the capturing worker (`nova seal init`).
 
 ## Archive state
@@ -110,8 +111,56 @@ for receipt in found.receipts:
   Two capsules for one try are both kept and named in `conflicting_tries`.
 - **Rejected files.** `rejected` counts malformed or misfiled files anywhere in
   the store. A receipt that was removed is not detected.
-- Not covered: a delivery gate on receipts, an Airflow deployment or tenant
-  namespace, and task-loop occurrence.
+- Not covered: an Airflow deployment or tenant namespace, and task-loop
+  occurrence. For a gate over a whole DAG run, see the next section.
+
+## DAG run completeness gate
+
+*Status: experimental.* `completeness.evaluate` asks whether a finished DAG run
+left every capsule it should have. It needs no Airflow and changes nothing. You
+supply the expected set and what the scheduler reports; it reads the receipts and
+capsules, and `require_pass` raises in the one downstream step you want to block.
+Capture itself still never fails a task for an evidence problem.
+
+```python
+from novafabric_airflow import completeness
+
+policy = completeness.Policy(
+    expected=frozenset({("plan", -1), ("work", 0), ("work", 1)}),
+    may_skip=frozenset(),                      # task ids
+    not_captured=frozenset({"evidence_gate"}),
+    ca_bundle="/etc/nova/signer.pem",
+)
+states = [completeness.TaskState(ti.task_id, ti.map_index, ti.try_number, ti.state)
+          for ti in task_instances]            # from your scheduler; None if unreachable
+report = completeness.evaluate(policy, states, "/mnt/capsules", "/mnt/receipts",
+                               dag_id=dag_id, dag_run_id=run_id)
+completeness.require_pass(report)
+```
+
+`PASS` needs, for every expected instance, exactly one receipt and one unchanged,
+readable, accepted capsule for **each try** up to the reported one. `nova
+validate` always runs; `nova verify` runs too unless `require_seal=False`.
+
+| Verdict | Reasons in `report.findings` |
+|---|---|
+| `FAIL` | `missing_capsule`, `capsule_unavailable` (gone or unreadable), `capsule_changed`, `capsule_invalid` (rejected by `nova`, including a bad signature, or not in that try's directory under the capsule root), `conflicting_capsules`, `shared_capsule`, `unexpected_instance`, `unexpected_try`, `not_reported`, `reported_twice`, `removed`, `never_ran`, `no_attempt` (finished without a try, for example marked by hand), `skipped_not_allowed` |
+| `UNKNOWN` | `scheduler_unavailable`, `receipt_store_unavailable`, `unreadable_receipt`, `check_unavailable` (no `nova`, or it timed out), `not_finished`, `try_number_out_of_range` (over 1000) |
+
+- **`PASS` is about evidence, not success.** A failed task with its capsule is
+  complete. Use Airflow trigger rules for task success.
+- **Any unreadable receipt in the store** gives `UNKNOWN`, also for other DAG
+  runs, because it cannot be told whose it is.
+- `report.to_dict()` holds identifiers, digests and reasons, no capsule content.
+- **Source trust.** The expected set and task states are only as good as where you
+  got them. Receipts are unsigned, and a seal does not name the task: without
+  `ca_bundle` a self-made key passes. A forged receipt cannot claim a capsule where
+  another run or try left it, but whoever can write the capsule root can copy a
+  signed capsule into this try's directory. A removed receipt of an unexpected child that the
+  scheduler does not report is not detected.
+- **Not covered:** no operator that reads the task states from Airflow, no
+  Evidence Bundle for the DAG run, no comparison of a capsule's own status with
+  the scheduler's state, task loops, and no run on a real Airflow.
 
 ## OpenLineage correlation
 
@@ -133,7 +182,7 @@ for row in result.rows:
 | `state` | Meaning |
 |---|---|
 | `MATCHED` | One capsule, with the receipt's digest, exported |
-| `AMBIGUOUS` | Several capsules for one try, or one capsule claimed by several tries |
+| `AMBIGUOUS` | Several capsules for one try, or one capsule claimed by several tries or tasks |
 | `UNKNOWN` | No receipt, capsule unreadable or changed, or not exported |
 
 - Only a `MATCHED` row has events. They are the exporter's, with the same run id
@@ -141,10 +190,14 @@ for row in result.rows:
   try, capsule digest and `identityTrust: self-reported`.
 - **No double counting:** the events describe the capsule's run, not the Airflow
   task. Task events remain the Airflow OpenLineage provider's.
+- A capsule that receipts give to two task instances (another task, map index,
+  DAG run or DAG) is `AMBIGUOUS` for both. Only receipts in the same
+  `receipt_root` are compared, and since they are unsigned, anyone who can write
+  there can turn a match into `AMBIGUOUS`.
 - Nothing is sent. No OpenLineage backend is needed to correlate.
 - **Not covered:** no `ParentRunFacet` links the capsule run to the Airflow run,
-  claims of one capsule by two different tasks are not detected, and this has not
-  been run with the Airflow OpenLineage provider or an OpenLineage backend.
+  and this has not been run with the Airflow OpenLineage provider or an
+  OpenLineage backend.
 
 ## Limits
 

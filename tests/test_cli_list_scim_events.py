@@ -66,5 +66,6 @@ def test_list_scim_events_json_output_is_machine_readable(tmp_path: Path) -> Non
 
 def test_list_scim_events_empty_trail_is_not_an_error(tmp_path: Path) -> None:
     db = tmp_path / "scim.db"
+    db.touch()
     result = runner.invoke(app, ["server", "list-scim-events", "--db-path", str(db)])
     assert result.exit_code == 0, result.output

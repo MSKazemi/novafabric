@@ -39,7 +39,8 @@ def run_evals(
     # "latest" or a normalized alias).
     pinned_asset_version = str(asset["version"])
     spec_data = json.loads(asset["spec_json"])
-    eval_suite_names: list[str] = spec_data.get("spec", {}).get("evals", [])
+    # `spec:` is optional for most asset types and is then stored as null.
+    eval_suite_names: list[str] = (spec_data.get("spec") or {}).get("evals", [])
 
     available = {ep.name: ep for ep in entry_points(group="novafabric.evals")}
 

@@ -17,6 +17,8 @@ import json
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
+from novafabric.capture.hooks._fail_open import exception_text
+
 #: Reverse-DNS extension key on an SDK error record.
 SDK_ERROR_EXT = "io.novafabric.sdk_error"
 
@@ -76,10 +78,7 @@ def mark_failed_by(record: dict[str, Any], exc: BaseException, sdk: str) -> None
     keeps the content delivered before the exception and ``nova.streaming``,
     and gains ``status: error``, the ``error`` block and ``SDK_ERROR_EXT``.
     """
-    try:
-        message = str(exc)
-    except Exception:  # noqa: BLE001 -- capture must never fail the workload
-        message = ""
+    message = exception_text(exc)
     record["status"] = "error"
     record["error"] = {"type": type(exc).__name__, "message": message, "traceback_ref": None}
     record.setdefault("extensions", {})[SDK_ERROR_EXT] = describe_sdk_error(exc, sdk)
@@ -102,7 +101,7 @@ def describe_sdk_error(exc: BaseException, sdk: str) -> dict[str, Any]:
     try:
         info["module"] = str(type(exc).__module__)
         message = getattr(exc, "message", None)
-        info["message"] = message if isinstance(message, str) else str(exc)
+        info["message"] = message if isinstance(message, str) else exception_text(exc)
         status = getattr(exc, "status_code", None)
         if isinstance(status, int) and not isinstance(status, bool):
             info["status_code"] = status

@@ -92,9 +92,9 @@ Both **experimental**.
 | `nova eval evidence-gate`: report-only `PASS_CANDIDATE` / `FAIL` / `UNKNOWN` on whether an experiment comparison has the evidence to count; unsigned evidence is `UNKNOWN` by default | It blocks nothing and exits 0 for every verdict |
 | `nova capsule import-temporal`: an exported Temporal event history becomes a Run Capsule, offline | Restate and DBOS journals; imported tool-call records omit `arguments`, `result` and `mutates`, which the record schema requires |
 
-### Landed — v0.123.0 (2026-12-25)
+### Landed — v0.124.0 (not yet released)
 
-A security and correctness release with behaviour changes (experimental unless marked): sandboxed server replay,
+Prepared as 0.123.0, which was never tagged or published. A security and correctness release with behaviour changes (experimental unless marked): sandboxed server replay,
 `nova verify` failing an unfinished capture, private and recoverable killed captures, and dashboard comparison of
 several runs. Full list: CHANGELOG `[0.123.0]` and
 [docs/releases/v0.123.0.md](docs/releases/v0.123.0.md).
@@ -896,7 +896,7 @@ Comprehensive research-backed audit completed in v0.25.0. Status per item after 
 | AIBOM / CycloneDX ML-BOM v1.7 (cap-008) | **works today** — shipped v0.39.0; ADR-0073 Accepted; CRA SBOM duties apply 2027-12-11 |
 | C2PA content credentials | **shipped v0.33.0** — `nova export-c2pa <capsule_dir>` (TSP signing deferred) |
 | EU AI Act Art.12 compliance mode | **shipped v0.33.0** — `nova euaiact export` + `nova euaiact status` |
-| Post-quantum cryptography migration | **future design** — ADR-0072 accepted; migration must begin 2029 |
+| Post-quantum cryptography migration | ML-DSA-65 signature beside an Evidence Bundle (`nova export-evidence --pq-key`) is **experimental**; seals and the migration itself are **planned** — ADR-0072 accepted; migration must begin 2029 |
 | W3C DID/VC agent identity | **future design** — ADR-0075 accepted; EU binding 2031–2033 |
 | Multi-region log sovereignty | **future design** — ADR-0077 accepted; v1.x |
 | X.509 CA chain validation | **future work** — planned v0.26.x |

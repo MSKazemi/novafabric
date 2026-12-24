@@ -20,6 +20,8 @@ from typing import Annotated
 import typer
 from rich.console import Console
 
+from novafabric.cli._markup import safe
+
 console = Console()
 err_console = Console(stderr=True)
 
@@ -46,15 +48,15 @@ def export_election_disclosure_cmd(
     from novafabric.compliance.export.public._election import build_election_disclosure
 
     if not document.exists():
-        err_console.print(f"[red]Document not found:[/red] {document}")
+        err_console.print(f"[red]Document not found:[/red] {safe(document)}")
         raise typer.Exit(2)
     try:
         doc = json.loads(document.read_text(encoding="utf-8"))
     except UnicodeDecodeError as exc:
-        err_console.print(f"[red]Could not read document:[/red] {document} is not UTF-8 text")
+        err_console.print(f"[red]Could not read document:[/red] {safe(document)} is not UTF-8 text")
         raise typer.Exit(2) from exc
     except (json.JSONDecodeError, OSError) as exc:
-        err_console.print(f"[red]Could not read document:[/red] {exc}")
+        err_console.print(f"[red]Could not read document:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict):
         err_console.print("[red]Document must be a JSON object.[/red]")
@@ -68,7 +70,7 @@ def export_election_disclosure_cmd(
             capsule_refs=doc.get("capsule_refs", []),
         )
     except (ValueError, TypeError) as exc:
-        err_console.print(f"[red]Invalid document:[/red] {exc}")
+        err_console.print(f"[red]Invalid document:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
 
     if json_out:
@@ -76,11 +78,11 @@ def export_election_disclosure_cmd(
         raise typer.Exit(0)
 
     console.print("Election / democratic-process disclosure (records provenance — judges nothing)")
-    console.print(f"  content_ref:            {disclosure.content_ref}")
-    console.print(f"  provenance_receipt_ref: {disclosure.provenance_receipt_ref}")
-    console.print(f"  disclosure_label:       {disclosure.disclosure_label}")
+    console.print(f"  content_ref:            {safe(disclosure.content_ref)}")
+    console.print(f"  provenance_receipt_ref: {safe(disclosure.provenance_receipt_ref)}")
+    console.print(f"  disclosure_label:       {safe(disclosure.disclosure_label)}")
     console.print(f"  capsule_refs ({len(disclosure.capsule_refs)}):")
     for ref in disclosure.capsule_refs:
-        console.print(f"    {ref}")
+        console.print(f"    {safe(ref)}")
 
     raise typer.Exit(0)

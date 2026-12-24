@@ -1,0 +1,279 @@
+"""DAG run completeness gate of integrations/airflow. Airflow is not imported."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+SRC = Path(__file__).resolve().parent.parent / "integrations" / "airflow" / "src"
+sys.path.insert(0, str(SRC))
+
+from novafabric_airflow import completeness, evidence, receipts  # noqa: E402
+
+RUN = {"dag_id": "d", "dag_run_id": "r"}
+EXPECTED = frozenset({("plan", -1), ("work", 0), ("work", 1)})
+
+
+def _nova(tmp_path: Path) -> str:
+    """A stand-in: rejects a capsule holding ``invalid``, or ``badsig`` on verify."""
+    script = tmp_path / "nova"
+    script.write_text(
+        '#!/bin/sh\nfor a; do last=$a; done\n[ -e "$last/invalid" ] && exit 1\n'
+        '[ "$1" = verify ] && [ -e "$last/badsig" ] && exit 1\nexit 0\n',
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    return str(script)
+
+
+class _Run:
+    """A finished DAG run: ``plan`` took two tries, ``work`` is mapped twice."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.capsules = tmp_path / "capsules"
+        self.store = tmp_path / "receipts"
+        self.capsules.mkdir()
+        self.store.mkdir()
+        self.nova = _nova(tmp_path)
+        self.states = [
+            completeness.TaskState("plan", -1, 2, "success"),
+            completeness.TaskState("work", 0, 1, "success"),
+            completeness.TaskState("work", 1, 1, "failed"),
+        ]
+        for task, index, number in (("plan", -1, 1), ("plan", -1, 2),
+                                    ("work", 0, 1), ("work", 1, 1)):
+            self.add(task, index, number)
+
+    def capsule(self, task: str, index: int, number: int, body: str = "") -> Path:
+        """``<root>/<attempt>/<unique>/<capsule>``, the layout ``capture`` writes."""
+        name = f"{task}_{index}_{number}".replace("-", "m")
+        if body:
+            name = f"{name}_{body}"
+        attempt = evidence.Attempt("d", "r", task, index, number)
+        return self.capsules / attempt.directory_name() / name / name
+
+    def add(self, task: str, index: int, number: int, body: str = "") -> Path:
+        capsule = self.capsule(task, index, number, body)
+        capsule.mkdir(parents=True)
+        (capsule / "capsule.yaml").write_text(capsule.name, encoding="utf-8")
+        attempt = evidence.Attempt("d", "r", task, index, number)
+        assert receipts.record(attempt, str(capsule), str(self.capsules), str(self.store))
+        return capsule
+
+    def evaluate(
+        self, states: object = "same", **policy: object
+    ) -> completeness.Report:
+        return completeness.evaluate(
+            completeness.Policy(expected=EXPECTED, **policy),  # type: ignore[arg-type]
+            self.states if states == "same" else states,  # type: ignore[arg-type]
+            str(self.capsules),
+            str(self.store),
+            nova=self.nova,
+            **RUN,
+        )
+
+
+def _reasons(report: completeness.Report) -> set[tuple[str | None, int | None, str]]:
+    return {(f.task_id, f.map_index, f.reason) for f in report.findings}
+
+
+def test_complete_run_with_a_retry_and_mapped_tasks_passes(tmp_path: Path) -> None:
+    report = _Run(tmp_path).evaluate()
+    assert (report.verdict, report.findings) == (completeness.PASS, ())
+    assert [(r.task_id, r.map_index, r.try_number) for r in report.evidence] == [
+        ("plan", -1, 1), ("plan", -1, 2), ("work", 0, 1), ("work", 1, 1)]
+    assert report.seal_checked and not report.signer_pinned
+    assert str(tmp_path) not in str(report.to_dict())
+    completeness.require_pass(report)
+
+
+def test_a_withheld_earlier_try_fails_and_the_gate_raises(tmp_path: Path) -> None:
+    run = _Run(tmp_path)
+    attempt = evidence.Attempt("d", "r", "plan", -1, 1)
+    shutil.rmtree(run.store / attempt.directory_name())
+    report = run.evaluate()
+    assert report.verdict == completeness.FAIL
+    assert _reasons(report) == {("plan", -1, "missing_capsule")}
+    with pytest.raises(completeness.EvidenceIncompleteError, match="missing_capsule"):
+        completeness.require_pass(report)
+
+
+@pytest.mark.parametrize(
+    ("damage", "reason"),
+    [("delete", "capsule_unavailable"), ("unreadable", "capsule_unavailable"),
+     ("edit", "capsule_changed")],
+)
+def test_a_missing_unreadable_or_changed_capsule_fails(
+    tmp_path: Path, damage: str, reason: str
+) -> None:
+    if damage == "unreadable" and os.geteuid() == 0:
+        pytest.skip("root reads any file")
+    run = _Run(tmp_path)
+    capsule = run.capsule("work", 0, 1)
+    if damage == "delete":
+        shutil.rmtree(capsule)
+    elif damage == "edit":
+        (capsule / "capsule.yaml").write_text("edited", encoding="utf-8")
+    else:
+        (capsule / "capsule.yaml").chmod(0)
+    try:
+        report = run.evaluate()
+    finally:
+        if damage == "unreadable":
+            (capsule / "capsule.yaml").chmod(0o600)
+    assert report.verdict == completeness.FAIL
+    assert _reasons(report) == {("work", 0, reason)}
+
+
+@pytest.mark.parametrize("marker", ["invalid", "badsig"])
+def test_a_rejected_capsule_or_signature_fails(tmp_path: Path, marker: str) -> None:
+    run = _Run(tmp_path)
+    attempt = evidence.Attempt("d", "r", "work", 0, 1)
+    shutil.rmtree(run.store / attempt.directory_name())
+    shutil.rmtree(run.capsule("work", 0, 1))
+    capsule = run.capsule("work", 0, 1)
+    capsule.mkdir()
+    (capsule / "capsule.yaml").write_text("x", encoding="utf-8")
+    (capsule / marker).write_text("", encoding="utf-8")
+    assert receipts.record(attempt, str(capsule), str(run.capsules), str(run.store))
+    assert _reasons(run.evaluate()) == {("work", 0, "capsule_invalid")}
+    if marker == "badsig":
+        assert run.evaluate(require_seal=False).verdict == completeness.PASS
+
+
+def test_a_capsule_made_for_another_run_does_not_count(tmp_path: Path) -> None:
+    run = _Run(tmp_path)
+    attempt = evidence.Attempt("d", "r", "work", 0, 1)
+    shutil.rmtree(run.store / attempt.directory_name())
+    other = evidence.Attempt("d", "earlier", "work", 0, 1)
+    borrowed = run.capsules / other.directory_name() / "u" / "borrowed"
+    borrowed.mkdir(parents=True)
+    (borrowed / "capsule.yaml").write_text("borrowed", encoding="utf-8")
+    assert receipts.record(attempt, str(borrowed), str(run.capsules), str(run.store))
+    assert _reasons(run.evaluate()) == {("work", 0, "capsule_invalid")}
+
+
+def test_unexpected_children_and_tries_fail(tmp_path: Path) -> None:
+    run = _Run(tmp_path)
+    run.add("work", 2, 1)
+    run.add("plan", -1, 3)
+    run.states.append(completeness.TaskState("extra", -1, 1, "success"))
+    assert _reasons(run.evaluate()) == {
+        ("work", 2, "unexpected_instance"),
+        ("extra", -1, "unexpected_instance"),
+        ("plan", -1, "unexpected_try"),
+    }
+
+
+def test_two_capsules_for_one_try_or_one_for_two_tries_fail(tmp_path: Path) -> None:
+    run = _Run(tmp_path)
+    run.add("work", 0, 1, body="second")
+    assert _reasons(run.evaluate()) == {("work", 0, "conflicting_capsules")}
+
+    (tmp_path / "other").mkdir()
+    other = _Run(tmp_path / "other")
+    attempt = evidence.Attempt("d", "r", "work", 1, 1)
+    shutil.rmtree(other.store / attempt.directory_name())
+    assert receipts.record(
+        attempt, str(other.capsule("work", 0, 1)), str(other.capsules), str(other.store))
+    assert _reasons(other.evaluate()) == {
+        ("work", 0, "shared_capsule"), ("work", 1, "shared_capsule")}
+
+
+@pytest.mark.parametrize(
+    ("state", "number", "verdict", "reason"),
+    [
+        ("removed", 1, "FAIL", "removed"),
+        ("upstream_failed", 0, "FAIL", "never_ran"),
+        ("success", 0, "FAIL", "no_attempt"),
+        ("skipped", 0, "FAIL", "skipped_not_allowed"),
+        ("running", 1, "UNKNOWN", "not_finished"),
+        (None, 0, "UNKNOWN", "not_finished"),
+        ("success", 10**9, "UNKNOWN", "try_number_out_of_range"),
+    ],
+)
+def test_task_states_that_are_not_a_pass(
+    tmp_path: Path, state: str | None, number: int, verdict: str, reason: str
+) -> None:
+    run = _Run(tmp_path)
+    attempt = evidence.Attempt("d", "r", "work", 1, 1)
+    shutil.rmtree(run.store / attempt.directory_name())
+    run.states[2] = replace(run.states[2], state=state, try_number=number)
+    report = run.evaluate()
+    assert report.verdict == verdict
+    assert _reasons(report) == {("work", 1, reason)}
+
+
+def test_an_allowed_skip_needs_no_capsule(tmp_path: Path) -> None:
+    run = _Run(tmp_path)
+    attempt = evidence.Attempt("d", "r", "work", 1, 1)
+    shutil.rmtree(run.store / attempt.directory_name())
+    run.states[2] = completeness.TaskState("work", 1, 0, "skipped")
+    assert run.evaluate(may_skip=frozenset({"work"})).verdict == completeness.PASS
+
+
+def test_an_allowed_skip_does_not_excuse_the_earlier_tries(tmp_path: Path) -> None:
+    run = _Run(tmp_path)
+    run.states[2] = completeness.TaskState("work", 1, 3, "skipped")
+    report = run.evaluate(may_skip=frozenset({"work"}))
+
+    assert report.verdict == completeness.FAIL
+    assert _reasons(report) == {("work", 1, "missing_capsule")}
+
+
+def test_a_task_the_scheduler_did_not_report_or_reported_twice_fails(
+    tmp_path: Path,
+) -> None:
+    run = _Run(tmp_path)
+    assert _reasons(run.evaluate(run.states[:2])) == {("work", 1, "not_reported")}
+    assert _reasons(run.evaluate([*run.states, run.states[0]])) == {
+        ("plan", -1, "reported_twice")}
+
+
+def test_an_unavailable_source_is_unknown_not_pass(tmp_path: Path) -> None:
+    run = _Run(tmp_path)
+    report = run.evaluate(None)
+    assert (report.verdict, _reasons(report)) == (
+        completeness.UNKNOWN, {(None, None, "scheduler_unavailable")})
+    with pytest.raises(completeness.EvidenceIncompleteError):
+        completeness.require_pass(report)
+
+    run.nova = str(tmp_path / "no-nova")
+    assert run.evaluate().verdict == completeness.UNKNOWN
+    shutil.rmtree(run.store)
+    assert _reasons(run.evaluate()) == {(None, None, "receipt_store_unavailable")}
+
+
+def test_an_unreadable_receipt_is_unknown(tmp_path: Path) -> None:
+    run = _Run(tmp_path)
+    directory = next(run.store.iterdir())
+    (directory / "junk.json").write_text("{", encoding="utf-8")
+    report = run.evaluate()
+    assert (report.verdict, _reasons(report)) == (
+        completeness.UNKNOWN, {(None, None, "unreadable_receipt")})
+
+
+def test_a_policy_cannot_be_emptied_or_override_an_expected_task() -> None:
+    with pytest.raises(ValueError):
+        completeness.Policy(expected=frozenset())
+    with pytest.raises(ValueError):
+        completeness.Policy(expected=EXPECTED, not_captured=frozenset({"work"}))
+    with pytest.raises(ValueError):
+        completeness.Policy(expected=EXPECTED, require_seal=False, ca_bundle="ca.pem")
+
+
+def test_a_task_that_is_not_captured_is_ignored_only_without_a_capsule(
+    tmp_path: Path,
+) -> None:
+    run = _Run(tmp_path)
+    run.states.append(completeness.TaskState("gate", -1, 1, "running"))
+    ignore = frozenset({"gate"})
+    assert run.evaluate(not_captured=ignore).verdict == completeness.PASS
+    run.add("gate", -1, 1)
+    assert _reasons(run.evaluate(not_captured=ignore)) == {
+        ("gate", -1, "unexpected_instance")}

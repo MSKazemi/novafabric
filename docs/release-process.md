@@ -482,6 +482,11 @@ publiccode-parser publiccode.yml   # exit 0 = valid
 A valid file does not list NovaFabric in any catalogue. Submitting it is a separate maintainer
 decision.
 
+*Works today.* Both API specs carry the package version, so regenerate them after the bump:
+`uv run python scripts/gen_openapi.py` and `uv run python scripts/gen_openapi_dashboard.py`.
+`tests/test_openapi_spec_version.py` and `tests/serve/test_openapi_dashboard_contract.py` fail
+while a committed spec has the old number.
+
 If the dashboard API changed since the last release, check its contract version too:
 `uv run python scripts/check_api_contract.py` must pass. It sees additions and removals only.
 A changed success shape or a removed field is a MAJOR bump of `API_CONTRACT_VERSION`; an addition,

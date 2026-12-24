@@ -46,6 +46,7 @@ def _store_proposal(seal: Path, capsule_id: str) -> None:
 
 
 def _run(tmp_path: Path, capsule_id: str) -> dict[str, object]:
+    (tmp_path / "seal" / "m.db").touch()  # a named --policy-db must exist; empty is valid
     result = runner.invoke(app, [
         "export-model-independence", "--model", "scorer",
         "--db", str(tmp_path / "absent.db"),

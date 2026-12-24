@@ -231,6 +231,43 @@
         "outputs"
       ],
       "properties": {
+        "assets": {
+          "type": "object",
+          "description": "Recorded assets (assets.jsonl) added, removed or at another version or content hash. Absent when there is none. Records what the run declared, not what was seen being read. Experimental; optional.",
+          "properties": {
+            "changes": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "asset_type": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "asset_name": {
+                    "type": "string"
+                  },
+                  "change": {
+                    "type": "string",
+                    "enum": [
+                      "added",
+                      "removed",
+                      "changed"
+                    ]
+                  },
+                  "before": {
+                    "type": "array"
+                  },
+                  "after": {
+                    "type": "array"
+                  }
+                }
+              }
+            }
+          }
+        },
         "environment": {
           "type": "object",
           "properties": {

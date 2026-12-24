@@ -194,7 +194,10 @@ without a key or another variable of its own fails in a server replay; run it wi
 `nova replay`.
 
 **bubblewrap is required.** Where it cannot start, the replay ends `aborted` with
-`error.type: HermeticUnavailable` and the command does not run; Landlock is not used
+`error.type: HermeticUnavailable` and the command does not run. The **job** of any aborted
+replay reads `status: failed`, with the same reason in `error`, and its event stream ends with
+`failed` (experimental); a replay that ran and reports `failure` still reads `completed`.
+Landlock is not used
 instead, because it does not block metadata changes, and there is no opt-out. The
 server host needs `bwrap` on the server's `PATH` and permission to create
 unprivileged user namespaces. **Neither shipped deployment provides this as it is:**
@@ -248,6 +251,14 @@ made through the same process.
 ## 4. Tenancy and isolation
 
 **Status: experimental** (Postgres backend only).
+
+**`nova server` does not fill these tables today.** `POST /v0/capsules` registers a
+run only when the caller carries a tenant, and no credential the server accepts
+(local token, API key, offline token, OIDC token) carries one, so an upload adds no
+row. Row-level security protects rows written through the metadata store; it does
+not limit which capsules a REST caller can list or read. Run `nova server` for a
+single tenant. Where the server should take the tenant from is not decided
+([ADR-0271](../decisions.md), proposed).
 
 With the Postgres metadata store, tenant isolation is enforced **in the
 database**, not in application code: `FORCE ROW LEVEL SECURITY` with a
@@ -352,6 +363,8 @@ specified in the maintainers' internal design notes and is not published.
 
 **Ingest indexing failures (experimental):** after a capsule ZIP has been
 published, metadata registration and the runs-cache update are best-effort.
+Metadata registration is skipped for every credential the server accepts today
+([§4](#4-tenancy-and-isolation)).
 Failure does **not** roll back a valid upload. Server logs now emit
 `capsule_metadata_index_failed` or `capsule_runs_cache_index_failed` with the
 run ID and exception *type* (never exception text, tokens or SQL). A
@@ -455,13 +468,22 @@ registry schema change with no ROADMAP target).
   (`NOVAFABRIC_SERVER_BULK_MAX_ITEMS`, default 100, ceiling 1000);
   oversized batches are a 422 before any work. `dry_run: true` returns the
   identical report and deletes nothing.
+- **A delete can be partial** (experimental). Both routes, and `nova serve`'s
+  `DELETE /api/runs/{id}`, answer 200 with a `not_erased` list when a configured
+  store may still hold the run's rows. See
+  [what is not erased](../cli-reference.md#nova-capsule-delete-capsule-id).
 - **Legal holds always win:** any unreleased hold in any registry's
   `holds.jsonl` — the one hold store `nova hold` and `POST /api/holds` both write
   (`$NOVAFABRIC_HOME/registries/`), plus the pre-unification locations
   `<capsule-dir>/../registries/` and `./.novafabric/registries/` — refuses deletion (409 `legal_hold_active` / per-item
   `held`) and there is **no force override**. Honest limit: holds are
   registry-global today — one active hold freezes the whole delete
-  surface. Unexpired WORM locks refuse with 409 `worm_hold`, and so does a
+  surface. When `nova serve` is given a store that is a link, it reads the locations beside the
+  link and beside its target. In `nova serve` and `nova server`, a location that the server saw,
+  at its start or at an earlier delete, and that is gone (storage unmounted) refuses single and
+  bulk deletes as `__corrupt__:<registry>` until it is back or the server is restarted. The memory
+  is per process: a restart, or another worker process, knows only what it saw itself, so mount
+  the hold storage before you start the server. Unexpired WORM locks refuse with 409 `worm_hold`, and so does a
   `worm.db` row carrying a legal hold (`LocalWormAdapter.lock`) after its retention date. A
   `retention-policy.yaml` that sets `deletion_mode: prohibited` in **any** registry (same
   locations as holds) refuses with 409 `deletion_prohibited` (bulk: per-item `held`), and one

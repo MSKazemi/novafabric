@@ -1,6 +1,6 @@
-"""A configured PostgreSQL metadata store is not cleared by a local purge: say so.
+"""A configured store that a local purge does not clear must be reported.
 
-No PostgreSQL server is used here: the purge never connects to one.
+No PostgreSQL, KuzuDB or JanusGraph is used here: the purge never opens one.
 """
 
 from __future__ import annotations
@@ -12,10 +12,37 @@ import pytest
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
+from novafabric.retention.derived import not_erased
 from retention.test_sweep_keeps_data import _PURGE, _setup
 
 _APPLY = ["retention", "apply", "-r", "prod", "--yes", "--json"]
 _STORE = "postgresql-metadata-store"
+_SETTINGS = (
+    "NOVAFABRIC_METADATA_BACKEND",
+    "NOVAFABRIC_BACKEND",
+    "NOVAFABRIC_SERVER_BACKEND",
+    "NOVAFABRIC_POSTGRES_DSN",
+    "NOVA_DSN",
+    "NOVA_KUZU_PATH",
+    "NOVA_KUZU_DB_PATH",
+    "NOVA_LINEAGE_BACKEND",
+    "NOVA_JANUSGRAPH_URL",
+    "NOVA_NATS_URL",
+    "NOVA_NATS_STREAM",
+    "NOVAFABRIC_SPOOL_STREAM",
+    "NOVAFABRIC_SPOOL_DIR",
+    "OPENLINEAGE_FILE",
+    "OPENLINEAGE_URL",
+    "NOVA_EVIDENCE_DUCKDB_PATH",
+    "NOVA_CLICKHOUSE_URL",
+)
+
+
+@pytest.fixture(autouse=True)
+def _no_ambient_stores(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in _SETTINGS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.chdir(tmp_path)  # the KuzuDB default path is relative
 
 
 def _run(*args: str) -> object:
@@ -87,3 +114,98 @@ def test_capsule_delete_with_the_default_store_exits_zero(
 
     assert res.exit_code == 0, res.output
     assert "incomplete" not in res.output
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "store"),
+    [
+        ("NOVAFABRIC_BACKEND", "postgres", "postgresql-lineage"),
+        ("NOVAFABRIC_SERVER_BACKEND", "Postgres", "postgresql-lineage"),
+        ("NOVAFABRIC_POSTGRES_DSN", "postgresql://db/nova", "postgresql-lineage"),
+        ("NOVA_DSN", "postgresql://db/nova", "postgresql-lineage"),
+        ("NOVA_KUZU_DB_PATH", "/data/lineage.kuzu", "kuzudb-lineage"),
+        ("NOVA_LINEAGE_BACKEND", "kuzudb", "kuzudb-lineage"),
+        ("NOVA_LINEAGE_BACKEND", "janusgraph", "janusgraph-lineage"),
+        ("NOVA_JANUSGRAPH_URL", "ws://graph:8182/gremlin", "janusgraph-lineage"),
+        ("NOVA_LINEAGE_BACKEND", "age", "non-sqlite-lineage"),
+        ("NOVA_NATS_URL", "nats://broker.invalid:4222", "nats-jetstream"),
+        ("NOVA_NATS_STREAM", "NOVA_EVIDENCE", "nats-jetstream"),
+        ("OPENLINEAGE_FILE", "events.jsonl", "openlineage-file"),
+        ("OPENLINEAGE_URL", "http://lineage.invalid/api", "openlineage-endpoint"),
+        ("NOVA_EVIDENCE_DUCKDB_PATH", "evidence.duckdb", "duckdb-evidence-store"),
+        ("NOVA_CLICKHOUSE_URL", "clickhouse://ch.invalid", "clickhouse-evidence-store"),
+    ],
+)
+def test_each_configured_backend_is_named(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str, store: str
+) -> None:
+    monkeypatch.setenv(name, value)
+
+    assert not_erased() == [store]
+
+
+def test_sqlite_settings_name_no_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NOVAFABRIC_BACKEND", "sqlite")
+    monkeypatch.setenv("NOVA_LINEAGE_BACKEND", "sqlite")
+    monkeypatch.setenv("NOVA_KUZU_PATH", "absent.kuzu")
+
+    assert not_erased() == []
+
+
+@pytest.mark.parametrize("configured", [None, "elsewhere.kuzu"])
+def test_a_purge_beside_a_kuzu_lineage_file_is_reported_incomplete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, configured: str | None
+) -> None:
+    capsule = _setup(tmp_path, monkeypatch, _PURGE)
+    graph = tmp_path / (configured or ".nova/kg/lineage.kuzu")
+    graph.parent.mkdir(parents=True, exist_ok=True)
+    graph.write_bytes(b"not opened by the purge")
+    if configured:
+        monkeypatch.setenv("NOVA_KUZU_PATH", str(graph))
+
+    res = _run(*_APPLY)
+
+    assert res.exit_code == 4, res.output
+    assert not capsule.exists()
+    assert json.loads(res.stdout)["not_erased"] == ["kuzudb-lineage"]
+    assert graph.read_bytes() == b"not opened by the purge"
+
+
+@pytest.mark.parametrize("name", ["00000001.jsonl", "00000002.jsonl.tmp", "3.unreadable"])
+def test_spool_segments_on_disk_are_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    spool = tmp_path / "spool"
+    spool.mkdir()
+    (spool / "checkpoint.json").write_text("{}")
+    monkeypatch.setenv("NOVAFABRIC_SPOOL_DIR", str(spool))
+    assert not_erased() == []
+
+    (spool / name).write_text("{}\n")
+
+    assert not_erased() == ["local-spool"]
+
+
+def test_an_evidence_duckdb_is_named_only_when_it_holds_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    duckdb = pytest.importorskip("duckdb")
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path))
+    path = str(tmp_path / "evidence.duckdb")
+    with duckdb.connect(path) as conn:  # what a cost report leaves behind
+        conn.execute("CREATE TABLE capsule_events (run_id VARCHAR)")
+    assert not_erased() == []
+
+    with duckdb.connect(path) as conn:
+        conn.execute("INSERT INTO capsule_events VALUES ('r1')")
+
+    assert not_erased() == ["duckdb-evidence-store"]
+
+
+def test_an_unreadable_evidence_duckdb_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path))
+    (tmp_path / "evidence.duckdb").write_bytes(b"not a database")
+
+    assert not_erased() == ["duckdb-evidence-store"]

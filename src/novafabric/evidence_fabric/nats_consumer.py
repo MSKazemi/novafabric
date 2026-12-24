@@ -31,6 +31,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 from typing import Any
 
 from novafabric._dsn import redact_url_credentials
@@ -51,6 +52,9 @@ _DEAD_LETTER_MAX = 1_000
 #: Pause after a batch with failed ingests so a down sink is not hit by an immediate
 #: redelivery storm (the failed messages are nak-ed, review trust-evidence-09).
 _REDELIVERY_BACKOFF_S = 1.0
+
+#: At most one warning about a failing pull loop per interval.
+_FETCH_WARNING_INTERVAL_S = 60.0
 
 #: How long stop() waits for the pull loop to finish its batch before it falls back to
 #: cancellation. Cancelling at once landed mid ``run_in_executor``: the executor thread
@@ -452,6 +456,7 @@ class NATSJetStreamConsumer:
 
     async def _drain_loop(self) -> None:
         """Background task: pull from JetStream and process injection queue."""
+        next_warning_at = 0.0
         while self._running:
             # Process injected test events first
             injected: list[bytes] = []
@@ -484,7 +489,19 @@ class NATSJetStreamConsumer:
                         # empty stream, or a mocked client) must still yield control,
                         # or this loop starves the event loop and stop() can never run.
                         await asyncio.sleep(0)
-                except Exception:  # noqa: BLE001 — timeout or fetch error
+                except (TimeoutError, asyncio.TimeoutError):  # an idle subject
+                    await asyncio.sleep(0.05)
+                except Exception as exc:  # noqa: BLE001 — the loop must survive
+                    # Said, not swallowed: once nats-py gives up reconnecting,
+                    # every fetch fails and nothing is consumed any more.
+                    if time.monotonic() >= next_warning_at:
+                        next_warning_at = time.monotonic() + _FETCH_WARNING_INTERVAL_S
+                        logger.warning(
+                            "NATSJetStreamConsumer: pull failed, no events are being "
+                            "consumed (%s: %s)",
+                            type(exc).__name__,
+                            redact_url_credentials(str(exc)),
+                        )
                     await asyncio.sleep(0.05)
             else:
                 # No NATS connection — idle wait (test mode or not yet connected)

@@ -17,6 +17,7 @@ A larger workload is opt-in: set ``NOVA_SCALE_WORKLOAD_RUNS=<n>`` (CI does not).
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import importlib.util
 import json
@@ -31,6 +32,8 @@ from typing import Any
 
 import pytest
 import yaml
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
 
 REPO = Path(__file__).resolve().parents[2]
 _spec = importlib.util.spec_from_file_location(
@@ -801,6 +804,44 @@ def test_cli_seal_signs_every_capsule_and_the_oracle_checks_it(
     assert result.counts["cli_seal_verified"] == 1
     assert any(f["check"] == "cli_verify" and f["run"] == 0 for f in result.failures)
     assert not result.ok
+
+
+def test_oracle_seal_check_rejects_a_bad_or_foreign_signature(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The oracle's own DSSE check, with no help from ``nova verify``."""
+    _cli_env(monkeypatch, tmp_path)
+    out = tmp_path / "wl"
+    assert wl.main(["--out", str(out), "--runs", "1", "--seed", "11", "--seal"]) == 0
+    (cap,) = [p for p in (out / "capsules" / "run-00000").iterdir() if p.is_dir()]
+    cert = out / "home" / "keys" / "novaseal" / "signing.crt.pem"
+    assert wl._seal_error(cap, cert) is None
+
+    dsse = cap / ".seal" / "manifest.dsse"
+    original = dsse.read_bytes()
+    envelope = json.loads(original)
+    signature = bytearray(base64.b64decode(envelope["signatures"][0]["sig"]))
+    signature[-1] ^= 1
+    envelope["signatures"][0]["sig"] = base64.b64encode(bytes(signature)).decode()
+    dsse.write_text(json.dumps(envelope))
+    assert "does not verify" in str(wl._seal_error(cap, cert))
+
+    # Signed by somebody else: a valid signature, but not under the trusted key.
+    envelope = json.loads(original)
+    payload = base64.b64decode(envelope["payload"])
+    kind = envelope["payloadType"].encode()
+    pae = b"DSSEv1 %d %b %d %b" % (len(kind), kind, len(payload), payload)
+    stranger = ec.generate_private_key(ec.SECP256R1())
+    envelope["signatures"][0]["sig"] = base64.b64encode(
+        stranger.sign(pae, ec.ECDSA(hashes.SHA256()))
+    ).decode()
+    dsse.write_text(json.dumps(envelope))
+    assert "does not verify" in str(wl._seal_error(cap, cert))
+
+    dsse.write_bytes(original)
+    with (cap / "trace.jsonl").open("a") as fh:
+        fh.write("{}\n")
+    assert "digest mismatch: trace.jsonl" in str(wl._seal_error(cap, cert))
 
 
 def test_cli_refuses_a_non_empty_out_and_a_bad_spec(

@@ -21,9 +21,11 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from urllib.parse import unquote
 
 __all__ = [
     "MerkleLocationError",
+    "is_plain_path",
     "is_postgres_dsn",
     "normalize_location",
     "redact_location",
@@ -32,9 +34,20 @@ __all__ = [
 _LIBPQ_SCHEMES = ("postgres://", "postgresql://")
 _SQLALCHEMY_PSYCOPG = "postgresql+psycopg://"
 _URL_LIKE = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]+:/")
-# The password runs to the LAST "@" of the authority, so one containing "@" is
-# redacted whole (review trust-evidence-16).
-_USERINFO_PASSWORD = re.compile(r"^([A-Za-z][A-Za-z0-9+.\-]+:/+[^/:@]*):[^/?#]*@")
+# What may precede the user name: spaces or quotes pasted with the value, then a
+# scheme and its slashes. A scheme counts only with a slash, so that
+# "user:password@host" is not read as the scheme "user".
+_BEFORE_USER = re.compile(r"^[\s\"']*(?:[A-Za-z][A-Za-z0-9+.\-]*:[/\\]+)?")
+# ``?password=…`` in a URL and ``password=…`` in a keyword string.
+_PASSWORD_ASSIGNMENT = re.compile(
+    r"((?i:password|passwd|pwd)\s*=\s*)(?:'(?:\\.|[^'\\])*+'?|[^\s&\"']+)"
+)
+_PASSWORD_NAME = re.compile(r"(?i)password|passwd|pwd")
+# A query parameter name written with percent escapes, which libpq decodes.
+_ENCODED_NAME = re.compile(r"(?<=[?&])[^?&=#\s\"']*%[^?&=#\s\"']*(?==)")
+# What a plain file path does not hold: ``:/`` of a URL, "@", a password
+# assignment. A false "not plain" only means a path is not repeated to the reader.
+_MAY_HOLD_A_CREDENTIAL = re.compile(r":/|@|(?i:password|passwd|pwd)\s*=")
 # A libpq keyword/value DSN ("host=db user=nova password=x"): a first token
 # "key=" with no path separator before the "=".
 _LIBPQ_KEYWORD = re.compile(r"^[A-Za-z_]+\s*=")
@@ -51,13 +64,44 @@ def is_postgres_dsn(location: str | Path | None) -> bool:
     return location.startswith((*_LIBPQ_SCHEMES, _SQLALCHEMY_PSYCOPG))
 
 
+def is_plain_path(location: str) -> bool:
+    """True when *location* cannot be carrying a credential, so it may be repeated."""
+    return not _MAY_HOLD_A_CREDENTIAL.search(location)
+
+
+def _redact_userinfo(text: str) -> str:
+    """*text* with everything from the user name's ``:`` to the last ``@`` masked.
+
+    The user name ends at the first ``:``, whatever it holds (``@``, ``/``), and
+    the password at the LAST ``@`` of the whole string, so one holding ``@``,
+    ``/``, ``?`` or ``#`` is masked whole (review trust-evidence-16). An address
+    with a port and an ``@`` further on loses more than its password: too much,
+    never too little.
+    """
+    head, at, tail = text.rpartition("@")
+    before_user = _BEFORE_USER.match(head)
+    colon = head.find(":", before_user.end() if before_user else 0)
+    if not at or colon < 0:
+        return text
+    if _PASSWORD_ASSIGNMENT.search(head):
+        tail = "***"  # the last "@" may be part of that password
+    return f"{head[:colon]}:***@{tail}"
+
+
+def _decoded_password_name(match: re.Match[str]) -> str:
+    name = unquote(match[0])
+    return name if _PASSWORD_NAME.search(name) else match[0]
+
+
 def redact_location(location: str | Path) -> str:
-    """*location* safe to print: a URL's password is replaced with ``***``.
+    """*location* safe to print: a password in it is replaced with ``***``.
 
     Works on malformed URLs too (``postgres:/user:pw@host`` has no netloc, so a
     URL parser would not find its password).
     """
-    return _USERINFO_PASSWORD.sub(r"\1:***@", str(location))
+    # Decoded first, so that both rules below see the name libpq would read.
+    text = _ENCODED_NAME.sub(_decoded_password_name, str(location))
+    return _PASSWORD_ASSIGNMENT.sub(r"\1***", _redact_userinfo(text))
 
 
 def normalize_location(location: str | Path) -> str | Path:
@@ -65,7 +109,8 @@ def normalize_location(location: str | Path) -> str | Path:
 
     Raises :class:`MerkleLocationError` (the message never carries a password)
     for an empty value, a non-Postgres or unsupported-driver URL, a libpq
-    keyword/value string, or a DSN that lost a ``/`` (``postgres:/…``).
+    keyword/value string, a DSN that lost a ``/`` (``postgres:/…``), or a value
+    with ``://`` further in, such as a DSN wrapped in quotes.
     """
     if isinstance(location, Path):
         return location.expanduser()
@@ -91,5 +136,11 @@ def normalize_location(location: str | Path) -> str | Path:
             f"merkle_db {redact_location(text)!r} is not a supported log location: "
             f"scheme {scheme!r} is not one of postgres://, postgresql://, "
             "postgresql+psycopg:// and it is not a file path"
+        )
+    if "://" in text:
+        raise MerkleLocationError(
+            "merkle_db holds '://' but does not start with postgres://, postgresql:// or "
+            "postgresql+psycopg:// (check for quotes around it); it is not opened as a "
+            "file and is not shown here"
         )
     return Path(text).expanduser()

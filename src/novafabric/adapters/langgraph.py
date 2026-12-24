@@ -64,7 +64,7 @@ from novafabric.capture import record as _record
 from novafabric.capture._content_policy import allows_unkeyed_digests
 from novafabric.capture.env import capture_environment, host_info
 from novafabric.capture.finalize import finalize_in_process_capsule
-from novafabric.capture.hooks._fail_open import note_capture_failure
+from novafabric.capture.hooks._fail_open import exception_text, note_capture_failure
 from novafabric.capture.hooks._lifecycle import finaliser_safe, guarded
 from novafabric.capture.process_invocation import attach_facet, begin_adapter_run
 from novafabric.capture.record import _error_message, _payloads_enabled
@@ -294,7 +294,7 @@ class _GraphRun:
         self.exit_code = 1
         self.error = {
             "type": type(exc).__name__,
-            "message": _error_message(str(exc), self.writer),
+            "message": _error_message(exception_text(exc), self.writer),
             "traceback_ref": None,
         }
 

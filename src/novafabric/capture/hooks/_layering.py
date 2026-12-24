@@ -30,7 +30,7 @@ not name, so the lower hook records that hop.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Iterator
@@ -108,7 +108,8 @@ def claim_request(url: str) -> Iterator[None]:
     try:
         yield
     finally:
-        _claimed_request.reset(token)
+        with suppress(ValueError):  # closed from another context
+            _claimed_request.reset(token)
 
 
 def take_claimed_request(url: str) -> bool:

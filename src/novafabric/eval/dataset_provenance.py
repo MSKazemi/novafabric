@@ -162,8 +162,14 @@ class ContaminationRegistry(BaseModel):
 
     @classmethod
     def from_path(cls, path: Path) -> ContaminationRegistry:
-        """Load a registry file. Raises ``ValueError`` (incl. a duplicate key) on bad input."""
+        """Load a registry file. Raises ``ValueError`` (incl. a duplicate key) on bad input.
+
+        A file with neither list is refused: a misspelled key would otherwise load
+        as an empty registry and report every dataset clean.
+        """
         data = _loads_strict(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and not {"contaminated", "superseded"} & data.keys():
+            raise ValueError("registry has neither a 'contaminated' nor a 'superseded' list")
         return cls.model_validate(data)
 
     def resolve(self, facet: DatasetProvenanceFacet) -> Status:

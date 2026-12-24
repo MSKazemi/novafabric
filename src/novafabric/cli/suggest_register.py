@@ -9,7 +9,10 @@ Three modes:
 
 from __future__ import annotations
 
+import hashlib
 import os
+import shlex
+import shutil
 import subprocess
 from collections import Counter
 from pathlib import Path
@@ -21,6 +24,7 @@ from rich.table import Table
 
 from novafabric._paths import default_capsule_dir
 from novafabric.cli._markup import safe as escape
+from novafabric.cli._path_arg import require_directory
 from novafabric.cli._sealed_output import refuse_chosen_directory
 from novafabric.registry.suggestion_engine import RegistrationSuggestion, SuggestionEngine
 
@@ -93,6 +97,7 @@ def suggest_register_cmd(
     """
     from novafabric.registry.store import get_db_path
 
+    require_directory(runs_dir, "--runs-dir", must_exist=True)
     db_path = get_db_path()
     base_dir = runs_dir or default_capsule_dir()
     skip_set = {t.strip() for t in (skip_types or "").split(",") if t.strip()}
@@ -176,6 +181,8 @@ def suggest_register_cmd(
             console.print("  → Skipped")
 
     _print_outcomes(outcomes, skipped=skipped)
+    if outcomes["failed"]:
+        raise typer.Exit(1)
 
 
 def _print_outcomes(outcomes: Counter[Outcome], *, skipped: int | None = None) -> None:
@@ -237,8 +244,30 @@ def _write_single_draft(
         stem = f"{stem}-{s.detected_version}"
     filename = f"{stem.replace('/', '-')}.yaml"
     path = output_dir / filename
-    path.write_text(s.draft_spec_yaml)
+    _write_unless_edited(path, s.draft_spec_yaml.encode())
     return path
+
+
+def _write_unless_edited(path: Path, body: bytes) -> None:
+    """Write a draft, keeping an existing one that the user may have edited.
+
+    The first line records the digest of what was generated below it; only a file
+    that still matches is replaced. A draft without that line counts as edited.
+    """
+    if path.exists():
+        current = path.read_bytes()
+        first, _, rest = current.partition(b"\n")
+        if current != body and first != _digest_line(rest):
+            console.print(
+                f"  [yellow]Kept your draft[/yellow] {escape(str(path))} "
+                "(delete it to generate it again)"
+            )
+            return
+    path.write_bytes(_digest_line(body) + b"\n" + body)
+
+
+def _digest_line(body: bytes) -> bytes:
+    return b"# generated draft, sha256 " + hashlib.sha256(body).hexdigest().encode()
 
 
 def _register_suggestion(
@@ -254,7 +283,11 @@ def _register_suggestion(
 
 def _register_from_file(spec_path: Path, db_path: Path | None) -> Outcome:
     """Register one draft; return what happened, never raise."""
-    from novafabric.registry.service import DuplicateAssetError, register_asset
+    from novafabric.registry.service import (
+        DuplicateAssetError,
+        VersionReuseError,
+        register_asset,
+    )
     from novafabric.spec.validator import SpecValidationError, validate_spec
 
     try:
@@ -262,6 +295,10 @@ def _register_from_file(spec_path: Path, db_path: Path | None) -> Outcome:
         register_asset(spec, spec_path=spec_path, db_path=db_path)
     except SpecValidationError as exc:
         console.print(f"  [red]Validation error:[/red] {escape(str(exc))}")
+        return "failed"
+    except VersionReuseError as exc:
+        # A subclass of DuplicateAssetError, but nothing is registered: a refusal.
+        console.print(f"  [red]Refused:[/red] {escape(str(exc))}")
         return "failed"
     except DuplicateAssetError:
         console.print("  [yellow]Already registered[/yellow] (skipped)")
@@ -276,6 +313,10 @@ def _register_from_file(spec_path: Path, db_path: Path | None) -> Outcome:
 def _open_editor(path: Path) -> None:
     editor = os.environ.get("EDITOR") or os.environ.get("VISUAL") or "nano"
     try:
-        subprocess.run([editor, str(path)], check=False)
-    except FileNotFoundError:
+        # EDITOR may carry arguments ("code --wait"); a whole value that is itself
+        # a program is kept as one word, spaces and all.
+        # Never an empty command: that would run the draft itself.
+        command = [editor] if shutil.which(editor) else shlex.split(editor) or [editor]
+        subprocess.run([*command, str(path)], check=False)
+    except (FileNotFoundError, ValueError):
         console.print(f"  [dim]Editor '{editor}' not found — edit {path} manually.[/dim]")

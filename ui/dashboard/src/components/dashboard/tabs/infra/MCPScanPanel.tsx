@@ -18,7 +18,13 @@ export default function MCPScanPanel() {
     try {
       const manifest = JSON.parse(manifestJson) as Record<string, unknown>;
       const r = await api.mcpScan(manifest);
-      setResult(r);
+      // A scan that failed answers 200 `{ ok: false, error }`: there is no report in it.
+      const refused = r as { ok?: boolean; error?: string };
+      if (refused.ok === false) {
+        setErr(refused.error || 'the server reported a failure (ok: false)');
+      } else {
+        setResult(r);
+      }
     } catch (e) {
       setErr((e as Error).message);
     } finally {

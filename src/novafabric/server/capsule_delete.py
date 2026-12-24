@@ -42,6 +42,8 @@ ADR-0134) — this module only decides and executes.
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
 import errno
 import json
 import logging
@@ -50,12 +52,13 @@ import secrets
 import shutil
 import sqlite3
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 from uuid import UUID
 
 from novafabric._safe_path import (
@@ -76,9 +79,13 @@ except ImportError:  # Windows: a running delete cannot be told apart, so nothin
 if TYPE_CHECKING:
     from novafabric.audit import AuditLog
     from novafabric.metadata_store.interface import MetadataStore
+    from novafabric.retention.derived import RunIdDirs
+    from novafabric.retention.holds import HoldLocations
     from novafabric.storage._retention import RetentionPolicy
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 #: Subdirectory a NovaSeal seal lives in (``capsule/_manifest_write.SEAL_DIR_NAME``).
 SEAL_DIR_NAME = ".seal"
@@ -228,6 +235,20 @@ def audit_index_event(
         logger.error("chained audit write failed for %s", resource_id, exc_info=True)
 
 
+#: One thread, so deletes run one at a time, as they did on the event loop.
+_DELETE_THREAD = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-delete")
+
+
+async def in_delete_thread(work: Callable[[], _T]) -> _T:
+    """Run a delete route's blocking *work* (checks, delete, audit) off the event loop.
+
+    A delete with a knowledge graph takes seconds. A started one runs to its end
+    even when the request is cancelled.
+    """
+    context = contextvars.copy_context()
+    return await asyncio.get_running_loop().run_in_executor(_DELETE_THREAD, context.run, work)
+
+
 def is_valid_run_id(run_id: str) -> bool:
     """True when *run_id* is one safe path segment, so it can never traverse the store.
 
@@ -243,7 +264,19 @@ def capsule_exists(capsule_dir: Path, run_id: str) -> bool:
     return candidate.is_dir() and (candidate / "capsule.yaml").exists()
 
 
-def active_hold_ids(capsule_dir: Path) -> list[str]:
+def _hold_roots(capsule_dir: Path, locations: HoldLocations | None) -> Iterable[Path]:
+    """Where to look beside the stores: *locations* plus *capsule_dir*, else that alone."""
+    from novafabric.retention.holds import capsule_base_holds_roots
+
+    if locations is None:
+        return capsule_base_holds_roots(capsule_dir)
+    locations.add_store(capsule_dir)
+    return locations
+
+
+def active_hold_ids(
+    capsule_dir: Path, *, locations: HoldLocations | None = None
+) -> list[str]:
     """Unreleased hold ids across every registry, from the one legal-hold store.
 
     Reads :mod:`novafabric.retention.holds` — the store ``nova hold`` and
@@ -252,14 +285,19 @@ def active_hold_ids(capsule_dir: Path) -> list[str]:
     ``<capsule_dir>/../registries``. Holds are registry-global here (spec
     §Legal-hold). An unreadable ledger line is reported as an active
     ``__corrupt__:<registry>`` hold, so a damaged ledger refuses deletion.
+
+    *locations*, here and in the other checks, is for a caller that works on more
+    than one spelling of the store or keeps running (``nova serve``, a sweep, a
+    batch): see :class:`~novafabric.retention.holds.HoldLocations`.
     """
     from novafabric.retention.holds import active_hold_ids as _store_active_hold_ids
-    from novafabric.retention.holds import capsule_base_holds_roots
 
-    return _store_active_hold_ids(extra_roots=capsule_base_holds_roots(capsule_dir))
+    return _store_active_hold_ids(extra_roots=_hold_roots(capsule_dir, locations))
 
 
-def worm_locked_until(capsule_dir: Path, run_id: str) -> datetime | None:
+def worm_locked_until(
+    capsule_dir: Path, run_id: str, *, locations: HoldLocations | None = None
+) -> datetime | None:
     """Unexpired WORM lock expiry for *run_id*, or None.
 
     Reads every configured ``worm.db`` in every registry, in the locations
@@ -271,7 +309,6 @@ def worm_locked_until(capsule_dir: Path, run_id: str) -> datetime | None:
         DeleteBlockedError: ``worm_state_unavailable`` — a configured WORM database
             cannot be read, so unknown retention state never reads as "unlocked".
     """
-    from novafabric.retention.holds import capsule_base_holds_roots
     from novafabric.retention.worm_state import (
         WormStateUnavailableError,
         read_worm_locks,
@@ -280,7 +317,7 @@ def worm_locked_until(capsule_dir: Path, run_id: str) -> datetime | None:
 
     try:
         locks = read_worm_locks(
-            worm_db_paths(None, extra_roots=capsule_base_holds_roots(capsule_dir))
+            worm_db_paths(None, extra_roots=_hold_roots(capsule_dir, locations))
         )
     except WormStateUnavailableError as exc:
         raise DeleteBlockedError(
@@ -340,7 +377,9 @@ def prohibiting_policies(capsule_dir: Path) -> list[str]:
     )
 
 
-def registry_policies(capsule_dir: Path) -> list[tuple[Path, RetentionPolicy]]:
+def registry_policies(
+    capsule_dir: Path, *, locations: HoldLocations | None = None
+) -> list[tuple[Path, RetentionPolicy]]:
     """Every ``retention-policy.yaml`` of every registry, read and validated.
 
     Read from every registry directory in the locations holds and ``worm.db`` are
@@ -352,7 +391,8 @@ def registry_policies(capsule_dir: Path) -> list[tuple[Path, RetentionPolicy]]:
     Raises:
         DeleteBlockedError: ``retention_policy_unavailable`` — a root or registry
             directory cannot be listed, a location or registry directory is a link
-            that does not resolve, or a policy entry cannot be read or is invalid (a
+            that does not resolve or was there earlier and is gone (*locations*), or
+            a policy entry cannot be read or is invalid (a
             dangling link, a directory, malformed YAML), so an unknown policy never
             reads as "deletion allowed".
     """
@@ -363,10 +403,10 @@ def registry_policies(capsule_dir: Path) -> list[tuple[Path, RetentionPolicy]]:
         RETENTION_POLICY_FILENAME,
         UNRESOLVED_LINK_REASON,
         RegistryStateUnreadableError,
-        capsule_base_holds_roots,
         entry_present,
         hold_roots,
         link_does_not_resolve,
+        refuse_lost_location,
         unresolved_link_on_path,
     )
     from novafabric.storage._retention import RetentionPolicy
@@ -379,7 +419,8 @@ def registry_policies(capsule_dir: Path) -> list[tuple[Path, RetentionPolicy]]:
         )
 
     found: list[tuple[Path, RetentionPolicy]] = []
-    for root in hold_roots(capsule_base_holds_roots(capsule_dir)):
+    extra_roots = _hold_roots(capsule_dir, locations)
+    for root in hold_roots(extra_roots):
         # A location behind a link to unmounted storage is unreadable, not absent.
         broken = unresolved_link_on_path(root)
         if broken is not None:
@@ -410,6 +451,10 @@ def registry_policies(capsule_dir: Path) -> list[tuple[Path, RetentionPolicy]]:
                     path, f"is unreadable or invalid: {type(exc).__name__}"
                 ) from exc
             found.append((path, policy))
+    try:
+        refuse_lost_location(extra_roots)
+    except RegistryStateUnreadableError as exc:
+        raise _unavailable(exc.path, exc.reason) from exc
     return found
 
 
@@ -420,6 +465,7 @@ def check_deletable(
     allow_sealed: bool | None = None,
     retention_policies: bool = True,
     retention_window: bool = True,
+    locations: HoldLocations | None = None,
 ) -> None:
     """Raise :class:`DeleteBlockedError` if a hold, WORM lock, retention policy or seal refuses.
 
@@ -433,22 +479,25 @@ def check_deletable(
     counts as 0 (fail closed). ``False`` is for ``nova capsule delete``, which
     calls :func:`check_retention_window` itself (with ``--age-days``), and for the
     dashboard's ``force``.
+
+    *locations* is required when *capsule_dir* is not the store as the operator
+    configured it: what lies beside the configured one is searched through it.
     """
-    holds = active_hold_ids(capsule_dir)
+    holds = active_hold_ids(capsule_dir, locations=locations)
     if holds:
         raise DeleteBlockedError(
             f"Deletion blocked by {len(holds)} active legal hold(s).",
             code="legal_hold_active",
             details={"hold_ids": holds[:3]},
         )
-    locked_until = worm_locked_until(capsule_dir, run_id)
+    locked_until = worm_locked_until(capsule_dir, run_id, locations=locations)
     if locked_until is not None:
         raise DeleteBlockedError(
             f"Deletion blocked by an unexpired WORM lock on '{run_id}'.",
             code="worm_hold",
             details={"locked_until": locked_until.isoformat()},
         )
-    policies = registry_policies(capsule_dir) if retention_policies else []
+    policies = registry_policies(capsule_dir, locations=locations) if retention_policies else []
     if policies:
         prohibiting = sorted(str(p) for p, pol in policies if pol.deletion_mode == "prohibited")
         if prohibiting:
@@ -928,12 +977,15 @@ def execute_delete(
     audit_log: AuditLog | None = None,
     drop_rows: Callable[[], None] | None = None,
     reap: bool = True,
+    known: RunIdDirs | None = None,
 ) -> DeleteOutcome:
     """Remove the capsule and both derived indexes, in a recoverable order.
 
     *conn* is the registry-DB connection (None skips runs-cache cleanup — the
     lazy ``sync_index`` prune repairs it). *store* + *tenant_id* (a UUID
-    *run_id* only) additionally drop the MetadataStore rows.
+    *run_id* only) additionally drop the MetadataStore rows, unless another
+    capsule in the store has that run id. *known* is a batch's
+    :class:`~novafabric.retention.derived.RunIdDirs`, to read the manifests once.
 
     Ordering (the capsule directory is the source of truth, so it is never
     destroyed while an index step can still fail):
@@ -1001,7 +1053,7 @@ def execute_delete(
 
     try:
         removed_rows = _remove_index_and_capsule(
-            capsule_dir, run_id, tomb, conn, store, tenant_id, drop_rows
+            capsule_dir, run_id, tomb, conn, store, tenant_id, drop_rows, known
         )
         remove_stored_scores(score_keys)  # the delete stands, whatever the purge leaves
         residue: str | None = None
@@ -1041,6 +1093,7 @@ def _remove_index_and_capsule(
     store: MetadataStore | None,
     tenant_id: UUID | None,
     drop_rows: Callable[[], None] | None,
+    known: RunIdDirs | None,
 ) -> int:
     """Step 2 of :func:`execute_delete`, with its rollback; return store rows removed."""
     src = capsule_dir / run_id
@@ -1064,6 +1117,11 @@ def _remove_index_and_capsule(
                 rid = UUID(run_id)
             except ValueError:
                 pass  # not a UUID run: the store cannot hold it
+        if rid is not None:
+            from novafabric.retention.derived import run_id_stays  # noqa: PLC0415
+
+            if run_id_stays(src, run_id, known):
+                rid = None  # another capsule has this run: its rows stay
         # drop_rows goes last: the steps above can be undone, its rows cannot. It
         # runs inside the store's delete so that its failure keeps the store rows.
         if store is not None and tenant_id is not None and rid is not None:

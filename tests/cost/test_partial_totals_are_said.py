@@ -173,6 +173,7 @@ def test_cost_report_marks_unpriced_calls() -> None:
             return MagicMock(result_rows=rows)
 
         client.query.side_effect = query
+        client.command.return_value = 0  # no unread run
         env = {"NOVA_CLICKHOUSE_URL": "http://localhost:8123/nova"}
         with patch.object(clickhouse_store, "_get_client", return_value=client):
             return CliRunner().invoke(app, ["report", "--format", "json"], env=env)

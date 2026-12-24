@@ -398,6 +398,59 @@ def resolve_entry(
     return ResolvedPrice(entry=chosen, layer=catalog.layers[model_id])
 
 
+def _is_gemini_record(record: Mapping[str, Any]) -> bool:
+    """Whether a record's cached tokens are part of its input, as Gemini counts them.
+
+    ``gcp.vertex_ai`` also serves other vendors' models, so there the model says.
+    """
+    system = record.get("gen_ai.system")
+    if system == "gcp.gemini":
+        return True
+    return system == "gcp.vertex_ai" and any(
+        isinstance(m := record.get(key), str) and m.rsplit("/", 1)[-1].startswith("gemini")
+        for key in ("gen_ai.response.model", "gen_ai.request.model")
+    )
+
+
+def _reasoning_side(record: Mapping[str, Any]) -> str | None:
+    """Whether a Gemini record's total counts reasoning ``inside`` or ``outside`` output.
+
+    The native API reports thinking tokens beside the candidates, its OpenAI-shaped
+    endpoint inside the completion. ``None`` when the counts do not settle it.
+    """
+    block = record.get("nova.usage")
+    if not isinstance(block, Mapping):
+        return None
+    input_tokens, output_tokens, total, reasoning = (
+        _as_count(block.get(name))
+        for name in ("input_tokens", "output_tokens", "total_tokens", "reasoning_tokens")
+    )
+    if input_tokens is None or output_tokens is None or total is None or not reasoning:
+        return None
+    extra = block.get("extra")
+    tool = _as_count(extra.get("tool_use_prompt_tokens")) if isinstance(extra, Mapping) else 0
+    if total == input_tokens + output_tokens + reasoning + (tool or 0):
+        return "outside"
+    return "inside" if total == input_tokens + output_tokens else None
+
+
+def _gemini_counts(
+    record: Mapping[str, Any], entry: PricingEntry, counts: Mapping[str, int]
+) -> dict[str, int]:
+    """*counts* with each Gemini token priced once.
+
+    Cached tokens are part of the prompt count, so a cached rate takes them out of
+    input. Thinking tokens are billed at the output rate unless the entry has its own.
+    """
+    priced = dict(counts)
+    cached = priced.get("cached", 0)
+    if entry.pricing.cached is not None and 0 < cached <= priced.get("input", 0):
+        priced["input"] -= cached
+    if entry.pricing.reasoning is None and _reasoning_side(record) == "outside":
+        priced["output"] += priced.pop("reasoning")
+    return priced
+
+
 def price_usage(entry: PricingEntry, usage: Mapping[str, int | float]) -> float:
     """Cost of ``usage`` (counts keyed by priceable usage type) under ``entry``.
 
@@ -581,6 +634,13 @@ def charge_gaps(
         extra = []  # OpenAI details are parts of input/output as well
     elif system == "anthropic":
         parents = {"reasoning_tokens": "output"}
+    elif _is_gemini_record(record):
+        # As :func:`_gemini_counts` prices them: a cached rate is never a second charge.
+        if entry.pricing.cached is None:
+            parents["cached_tokens"] = "input"
+        side = _reasoning_side(record)
+        if side == "inside" or (side == "outside" and entry.pricing.reasoning is None):
+            parents["reasoning_tokens"] = "output"
 
     def priced(usage_type: str | None) -> bool:
         return usage_type is not None and getattr(entry.pricing, usage_type) is not None
@@ -651,6 +711,8 @@ def cost_for_model_call_record(
             break
     else:
         return None
+    if _is_gemini_record(record):
+        counts = _gemini_counts(record, resolved.entry, counts)
     return {
         "currency": resolved.entry.currency,
         "amount": price_usage(resolved.entry, counts),

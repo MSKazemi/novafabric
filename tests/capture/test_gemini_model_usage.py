@@ -20,6 +20,12 @@ import pytest
 from novafabric.capture.capsule import CapsuleWriter
 from novafabric.capture.hooks import install_all, uninstall_all
 from novafabric.capture.hooks._otel_genai import extract_request_attributes
+from novafabric.cost.pricing_catalog import (
+    MergedCatalog,
+    PricingEntry,
+    charge_gaps,
+    cost_for_model_call_record,
+)
 from novafabric.proxy.api_proxy import ApiProxy
 
 httpx = pytest.importorskip("httpx")
@@ -123,7 +129,7 @@ def test_a_buffered_reply_is_read_verbatim(capsule: Path) -> None:
     assert record["gen_ai.request.model"] == "gemini-fx"
     assert record["gen_ai.response.model"] == "gemini-fx-001"
     assert record["gen_ai.usage.input_tokens"] == 7
-    assert record["gen_ai.usage.output_tokens"] == 3
+    assert record["gen_ai.usage.output_tokens"] == 8  # candidates 3 + thoughts 5
     assert record["nova.usage"] == {
         "input_tokens": 7, "output_tokens": 3, "cached_tokens": 2, "reasoning_tokens": 5,
         "total_tokens": 19, "extra": {"tool_use_prompt_tokens": 4},
@@ -191,3 +197,38 @@ def test_the_api_proxy_record_names_the_model_and_usage(
     assert record["gen_ai.response.model"] == "gemini-fx-001"
     assert record["gen_ai.usage.input_tokens"] == 7
     assert record["nova.usage"]["output_tokens"] == 3
+
+
+@pytest.mark.parametrize(
+    ("system", "model", "total", "rates", "amount"),
+    [
+        # No cached or reasoning rate: thoughts are charged as output.
+        ("gcp.gemini", "gemini-fx", 1500, {}, 1000 * 1 + 500 * 10),
+        # A cached rate takes the cache reads out of input.
+        ("gcp.gemini", "gemini-fx", 1500, {"cached": 0.5}, 600 * 1 + 400 * 0.5 + 500 * 10),
+        ("gcp.gemini", "gemini-fx", 1500, {"reasoning": 20}, 1000 * 1 + 200 * 10 + 300 * 20),
+        # A total that leaves no room for thoughts: they are inside the output count.
+        ("gcp.gemini", "gemini-fx", 1200, {}, 1000 * 1 + 200 * 10),
+        # Another vendor's model on Vertex counts cache reads beside input.
+        ("gcp.vertex_ai", "claude-fx", 1500, {"cached": 0.5},
+         1000 * 1 + 400 * 0.5 + 200 * 10),
+    ],
+)
+def test_each_gemini_token_is_priced_once(
+    system: str, model: str, total: int, rates: dict[str, float], amount: float,
+) -> None:
+    entry = PricingEntry.model_validate({
+        "model_id": model, "currency": "USD",
+        "pricing": {k: {"amount": v} for k, v in {"input": 1, "output": 10, **rates}.items()},
+    })
+    catalog = MergedCatalog(
+        entries={model: (entry,)}, layers={model: "explicit"}, digest="x", warnings=())
+    record = {
+        "gen_ai.system": system, "gen_ai.request.model": model,
+        "nova.usage": {"input_tokens": 1000, "output_tokens": 200, "cached_tokens": 400,
+                       "reasoning_tokens": 300, "total_tokens": total},
+    }
+    cost = cost_for_model_call_record(record, catalog)
+    assert cost is not None
+    assert cost["amount"] == pytest.approx(amount / 1000)
+    assert "cached_tokens" not in charge_gaps(record, entry)[1]

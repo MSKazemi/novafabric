@@ -248,6 +248,28 @@ class TestEdges:
         assert harm is not None
         assert harm.backing_state is BackingState.CONTESTED
 
+    @pytest.mark.parametrize(("successes", "sample_size"), [(200, 100), (-1, 100), (0, 0)])
+    def test_eval_impossible_counts_do_not_fall_back_to_the_stored_interval(
+        self, tmp_path: Path, successes: int, sample_size: int
+    ) -> None:
+        cap = _capsule(tmp_path)
+        _write(
+            cap / "eval-results" / "e.json",
+            {
+                "judges": ["a", "b"],
+                "inter_judge_agreement": 0.9,
+                "consensus_verdict": "pass",
+                "successes": successes,
+                "sample_size": sample_size,
+                "confidence_interval": [0.9, 1.0],
+                "process_evidence_ref": "tool-calls.jsonl",
+            },
+        )
+        case = SafetyCaseCompiler().build(cap, "clymer-generic-v0")
+        harm = case.get_claim("C-harm-avoidance")
+        assert harm is not None
+        assert harm.backing_state is not BackingState.SUPPORTED
+
     def test_eval_empty_dir_is_unsupported(self, tmp_path: Path) -> None:
         cap = _capsule(tmp_path)
         (cap / "eval-results").mkdir()

@@ -101,8 +101,10 @@ Task- and workflow-oriented references for day-to-day use.
 | [Trust surfaces](trust-surfaces.md) | `nova merkle-tree`, `nova trust-radar`, `nova redaction-xray`, `nova passport` (experimental) — human-readable projections of a capsule's trust evidence |
 | [Drift detection](drift-gate.md) | `nova drift` (experimental) — collects samples from sealed capsules, then offline two-sample drift, silent-failure flags, root-cause correlation and behavioral fingerprints over them |
 | [Assurance cases](assurance-cases.md) | `nova assure-case` / `nova assure-coverage` (experimental) — machine-checkable argument graphs bound to sealed evidence |
+| [Verifier challenge cases](verifier-challenge-cases.md) | Self-run test cases that alter a valid capsule and Evidence Bundle and require the verifiers to refuse them, with what they do not prove |
 | [Frontier-safety evidence](frontier-safety.md) | `nova safety control show` / `nova safety tripwire list` (experimental) — external AI-control decisions and fired framework tripwires, recorded by reference, never enforced |
 | [Human-oversight evidence](human-oversight.md) | `nova hitl thread` / `context` / `override` / `rationale` (experimental) — what a human was shown when deciding, their overrides, and the agent's surfaced rationale, digest-only and record-only |
+| [Veritas Acta receipts](acta-receipts.md) | Library API (experimental) that signs a reference to an Evidence Bundle in an IETF Internet-Draft receipt format, and what it is not |
 | [AI gateway receipts](gateway-receipts.md) | Library types (experimental) for the configured gateway route, the reported provider and model, and the source of each usage and cost number |
 | [For researchers](for-researchers.md) | Using NovaFabric for a reproducible, reviewable, citable paper artifact — and what it does not solve |
 | [Standards and specifications](standards-conformance.md) | Every specification implemented, how to verify each claim, and what is explicitly **not** claimed |
@@ -146,6 +148,7 @@ implemented versus design intent.
 | [Server admin guide](ops/server-admin-guide.md) | Operating `nova server` in production — auth, tokens, RBAC, quotas, observability endpoints |
 | [Backup & restore runbook](ops/backup-restore.md) | `nova backup` / `nova restore`, verification, DR procedure (works today + planned sections) |
 | [Sizing guide](ops/sizing-guide.md) | Capacity planning — storage growth drivers, SQLite vs Postgres, rough sizing tables (estimates), single-writer limits |
+| [Update pre-check evidence](ops/upgrade-precheck-evidence.md) | Python API (experimental) that records pre-check advice, the human decision and the observed cluster outcome as separate facts |
 | [Upgrade guide](ops/upgrade-guide.md) | Version-to-version upgrades — expand-contract N/N+1 rule, Alembic dual-track, migrations, downgrade honesty |
 | [Incident runbook](ops/incident-runbook.md) | On-call symptom → diagnosis → action tables — probes, auth lockout, 429s, WORM/disk, index drift, seal failures |
 | [Troubleshooting](ops/troubleshooting.md) | Local install and `nova serve`: symptom → `nova doctor` / check → fix for an unreachable server, a rejected token, Postgres DSN errors, missing extras and a missing NovaSeal key; what a support bundle holds and what to review before sharing it |
@@ -154,7 +157,7 @@ implemented versus design intent.
 | [Monitoring & self-observability](ops/monitoring.md) | Prometheus `/metrics`, `/livez` vs `/readyz`, `/v0/version`, opt-in self-tracing (experimental) |
 | [Quotas & rate limits](ops/quotas-and-rate-limits.md) | API token-bucket rate limiting (429 contract) + warn-then-reject storage quotas (experimental, off by default) |
 | [Encryption at rest](ops/encryption-at-rest.md) | Opt-in envelope encryption for the object capsule store — KMS-wrapped DEKs, crypto-shred (experimental, never the default) |
-| [Data residency](ops/data-residency.md) | Jurisdiction-aware capsule placement — fail-closed regional routing + the deny-by-default cross-border read gate (experimental), and what each does not prove about physical location |
+| [Data residency](ops/data-residency.md) | Jurisdiction-aware capsule placement — fail-closed routing to the backend you register for each jurisdiction + the deny-by-default cross-border read gate (experimental), and what each does not prove about physical location |
 | [Cluster-scale migration](ops/cluster-scale-migration.md) | Migrating from SQLite + filesystem toward Postgres + object storage + graph DB |
 | [Synthetic workload & oracle](ops/synthetic-workload.md) | Seeded synthetic capsule/event/lineage workload written through the public SDK, checked by an independent oracle; PR-CI and nightly wiring, report format, honest limits (experimental) |
 | [Operator playbook (v0.110.0)](ops/playbook.md) | Numbered checklists from install to recovery: find your version, verify the PyPI wheel, image and chart (hashes, attestations, cosign identity), smoke-test in an isolated home, install single-host Docker Compose from `main` (bootstrap, preflight, health), back up, restore, upgrade, roll back, and the common failures, each with its maturity label |

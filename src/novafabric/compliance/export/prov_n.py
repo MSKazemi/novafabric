@@ -34,9 +34,11 @@ from typing import Any
 from novafabric.compliance.export._seal_guard import sealed_export
 from novafabric.compliance.export.prov_json import export_prov_json
 
-# xsd:dateTime-ish guard: PROV-N writes dateTime literals bare, so we only emit a
-# time positionally when it is unambiguously a dateTime.
-_DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}")
+# PROV-N writes dateTime literals bare, so the whole value must be a dateTime: a
+# prefix match let the rest of a capsule's timestamp become PROV-N statements.
+_DATETIME_RE = re.compile(
+    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})?", re.ASCII
+)
 
 
 @sealed_export()
@@ -56,8 +58,9 @@ def export_prov_n(capsule_dir: Path) -> str:
 
 
 def _escape_string(value: str) -> str:
-    """Escape a PROV-N string literal (backslash and double-quote)."""
-    return value.replace("\\", "\\\\").replace('"', '\\"')
+    """Escape a PROV-N string literal: backslash, double-quote and line breaks."""
+    value = value.replace("\\", "\\\\").replace('"', '\\"')
+    return value.replace("\n", "\\n").replace("\r", "\\r")
 
 
 def _render_attrs(attrs: dict[str, Any]) -> str:
@@ -78,7 +81,7 @@ def _render_attrs(attrs: dict[str, Any]) -> str:
 
 
 def _time_or_dash(value: Any) -> str:
-    if isinstance(value, str) and _DATETIME_RE.match(value):
+    if isinstance(value, str) and _DATETIME_RE.fullmatch(value):
         return value
     return "-"
 

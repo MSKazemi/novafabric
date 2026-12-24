@@ -35,6 +35,7 @@ from novafabric._capsule_fs import (
     read_capsule_member_or_none,
     read_required_capsule_member,
 )
+from novafabric._capsule_incomplete import CAPTURE_INCOMPLETE_KEY
 from novafabric._capsule_manifest import CapsuleManifestError
 from novafabric.compliance.capture_coverage import (
     NOT_CAPTURED_REASON,
@@ -42,7 +43,7 @@ from novafabric.compliance.capture_coverage import (
     TOOL_PERMISSION_EVENTS_LEGACY_FILE,
 )
 
-from ._seal_guard import seal_is_valid_or_refuse, sealed_export
+from ._seal_guard import capture_incomplete_reason, seal_is_valid_or_refuse, sealed_export
 
 #: ``RMFMetric.measurement_method`` for evidence this version does not capture.
 NOT_CAPTURED_METHOD = "not_captured"
@@ -108,6 +109,10 @@ class NISTRMFReport(BaseModel):
 # Reporter
 # ---------------------------------------------------------------------------
 
+#: The ``missing_evidence`` entry of a report on an incomplete capsule.
+CAPTURE_INCOMPLETE_MARK = f"capsule.yaml:{CAPTURE_INCOMPLETE_KEY}"
+
+
 class NISTAIRMFReporter:
     """Generates a quantitative NIST AI RMF 1.0 report from a capsule directory.
 
@@ -165,6 +170,17 @@ class NISTAIRMFReporter:
         metrics.extend(manage_metrics)
         missing.extend(mgmt_missing)
 
+        incomplete = capture_incomplete_reason(capsule_dir)
+        if incomplete:
+            # No pass verdict rests on a stopped capture; a failed one stays failed.
+            metrics = [
+                m.model_copy(update={"compliant": None, "notes": f"{m.notes}; {incomplete}"})
+                if m.compliant
+                else m
+                for m in metrics
+            ]
+            missing.append(CAPTURE_INCOMPLETE_MARK)
+
         # Aggregate function scores.
         def _avg(ms: list[RMFMetric]) -> float | None:
             vals = [m.value for m in ms if m.value is not None]
@@ -182,7 +198,7 @@ class NISTAIRMFReporter:
         overall = sum(all_scores) / len(all_scores) if all_scores else None
 
         risk_level = self._derive_risk_level(
-            overall, metrics, measured=measure_score is not None
+            overall, metrics, measured=measure_score is not None and not incomplete
         )
         completeness = "complete" if not missing else "partial"
 
@@ -340,10 +356,20 @@ class NISTAIRMFReporter:
                 )
             )
 
-        # MP-2.2: Capture level adequacy.
-        capture_level = manifest.get("capture_level", "standard")
-        level_score = {"forensic": 1.0, "standard": 0.7, "minimal": 0.3}.get(
-            capture_level, 0.5
+        # MP-2.2: Capture level adequacy.  Read where the evidence completeness
+        # assertion reads it; a capture that records no level is not "standard".
+        capture = manifest.get("capture")
+        metadata = manifest.get("metadata")
+        recorded = (
+            (capture.get("level") if isinstance(capture, dict) else None)
+            or manifest.get("capture_level")
+            or (metadata.get("capture_level") if isinstance(metadata, dict) else None)
+        )
+        capture_level = str(recorded) if recorded else None
+        level_score = (
+            None
+            if capture_level is None
+            else {"forensic": 1.0, "standard": 0.7, "minimal": 0.3}.get(capture_level, 0.5)
         )
         metrics.append(
             RMFMetric(
@@ -353,9 +379,15 @@ class NISTAIRMFReporter:
                 risk_category="reliability",
                 value=level_score,
                 unit="score_0_1",
-                measurement_method="capsule_derived",
+                measurement_method=(
+                    "capsule_derived" if capture_level else NOT_CAPTURED_METHOD
+                ),
                 data_source="capsule.yaml:capture_level",
-                notes=f"capture_level={capture_level}",
+                notes=(
+                    f"capture_level={capture_level}"
+                    if capture_level
+                    else "the capsule does not record its capture level"
+                ),
             )
         )
 
@@ -428,20 +460,24 @@ class NISTAIRMFReporter:
                 # null, 0 or "" used to read as "no regression".
                 if not isinstance(reg_detected, bool):
                     raise ValueError("regression_detected is not true or false")
-                metrics.append(
-                    RMFMetric(
-                        metric_id="MS-2.6",
-                        name="Regression Detection",
-                        rmf_function="MEASURE",
-                        risk_category="reliability",
-                        value=0.0 if reg_detected else 1.0,
-                        measurement_method="regression_report_json",
-                        data_source="regression_report.json",
-                        threshold=1.0,
-                        compliant=not reg_detected,
-                        notes="0.0 = regression detected; 1.0 = no regression",
+                # Runs that cannot be compared show neither a regression nor its absence.
+                if data.get("comparable") is False and not reg_detected:
+                    missing.append("regression_report.json:not_comparable")
+                else:
+                    metrics.append(
+                        RMFMetric(
+                            metric_id="MS-2.6",
+                            name="Regression Detection",
+                            rmf_function="MEASURE",
+                            risk_category="reliability",
+                            value=0.0 if reg_detected else 1.0,
+                            measurement_method="regression_report_json",
+                            data_source="regression_report.json",
+                            threshold=1.0,
+                            compliant=not reg_detected,
+                            notes="0.0 = regression detected; 1.0 = no regression",
+                        )
                     )
-                )
             except Exception:
                 # A report that is present but unreadable is a gap, as for every
                 # other source here. It used to vanish without a trace, so a

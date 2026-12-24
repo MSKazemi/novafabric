@@ -180,6 +180,11 @@ def erase_cmd(
     if capsule_dir is None:
         capsule_dir = _nf_paths.capsule_dir_for_home(nova_home)
 
+    from novafabric.retention.holds import HoldLocations
+
+    # Before the scan below, which can take long: storage lost meanwhile must refuse.
+    locations = HoldLocations(capsule_dir)
+
     # Find capsule IDs associated with this subject (needs the HMAC pepper).
     found = _find_capsule_ids_for_subject(subject_id, capsule_dir)
     if found is None:
@@ -200,7 +205,6 @@ def erase_cmd(
         raise typer.Exit(code=1) from exc
 
     from novafabric.pii.erasure_queue import retention_months_from_env
-    from novafabric.retention.holds import capsule_base_holds_roots
 
     if retention_months is None:
         try:
@@ -215,7 +219,7 @@ def erase_cmd(
             subject_id=subject_id,
             capsule_ids=capsule_ids,
             retention_months=retention_months,
-            hold_roots=capsule_base_holds_roots(capsule_dir),
+            hold_roots=locations,
         )
     except KeyError as exc:
         err_console.print(f"[red]✗[/red] {exc}")
@@ -227,6 +231,16 @@ def erase_cmd(
         dek_store.close()
 
     receipt_json = result.model_dump_json(indent=2)
+    left: list[str] = []
+    if isinstance(result, ErasureReceipt):
+        from novafabric.retention.derived import not_erased
+
+        # Destroying the key removes nothing from these stores.
+        left = not_erased()
+        if left:
+            receipt_json = json.dumps(
+                {**result.model_dump(mode="json"), "not_erased": left}, indent=2
+            )
 
     # The DEK state has already changed (or been decided) and cannot be undone, so
     # neither record may be lost to the other's failure: a receipt that cannot be
@@ -251,6 +265,13 @@ def erase_cmd(
             f"({len(result.capsule_ids_affected)} capsule(s) affected). "
             f"method={result.method}"
         )
+        if left:
+            err_console.print(
+                f"[yellow]⚠[/yellow] Erasure is incomplete: copies may remain in "
+                f"{escape(', '.join(left))}. "
+                "Only PII captured with --pii-subject is unreadable there.",
+                soft_wrap=True,
+            )
     elif isinstance(result, ErasureDeferredReceipt):
         err_console.print(
             f"[yellow]⚠[/yellow] Erasure deferred for subject_id={subject_id!r}. "
@@ -347,8 +368,14 @@ def status_cmd(
             Path(report.capsule_dir), "nova pii status", manifest_optional=True
         )
 
+    if any(s.dek_state == "erased" for s in report.subjects):
+        from novafabric.retention.derived import not_erased
+
+        report = report.model_copy(update={"not_erased": not_erased() or None})
+
     if json_output:
-        sys.stdout.write(report.model_dump_json(indent=2) + "\n")
+        unset = {"not_erased"} if report.not_erased is None else None
+        sys.stdout.write(report.model_dump_json(indent=2, exclude=unset) + "\n")
         return
 
     console.print(f"[bold]Capsule:[/bold] {report.capsule_id}")
@@ -388,6 +415,11 @@ def status_cmd(
                 f"{subject.field_count} field(s): {rules}",
                 highlight=False,
             )
+    if report.not_erased:
+        console.print(
+            f"Erasure is incomplete: copies may remain in {', '.join(report.not_erased)}.",
+            markup=False, highlight=False, soft_wrap=True,
+        )
     if report.fields:
         console.print("[bold]Encrypted fields:[/bold]")
         for field in report.fields:

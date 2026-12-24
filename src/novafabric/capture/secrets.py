@@ -26,6 +26,7 @@ from novafabric.capture._control_sequences import (
     strip_sequences,
 )
 from novafabric.capture._ulid import new_ulid
+from novafabric.capture._url_params import CODE_MIN_CHARS, CREDENTIAL_PARAMS
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +49,8 @@ PACK_NAME = "gitleaks-core-v0"
 # 0.9.1: no new rule; `mistral-api-key` leaves a 32-letter exception class name.
 # 0.10.0: `url-token-userinfo`, a token alone in an http(s) URL (`https://<token>@host`).
 # 0.11.0: `groq-api-key` (`gsk_`) and `perplexity-api-key` (`pplx-`).
-PACK_VERSION = "0.11.0"
+# 0.12.0: `url-credential`, a credential query parameter in any text (`?api-key=`).
+PACK_VERSION = "0.12.0"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
 # A rule that must not start inside a longer token is bounded on the left. In a
@@ -200,8 +202,19 @@ _BEARER = (
     r"(?=" + _TOKEN68 + r"{16})(?=[A-Za-z._~+/\-]{0,256}+[0-9]))"
     r"(" + _TOKEN68 + r"{8,}+={0,2})"
 )
+#: What precedes a query or fragment parameter name; ``&amp;`` in HTML and XML.
+_URL_PARAM_START = r"(?:[?&#]|\\u0026)(?:amp;)?"
 _URL_ACCESS_TOKEN = (
-    r"(?:[?&#]|\\u0026)(?i:access_token)="
+    _URL_PARAM_START + r"(?i:access_token)="
+    r"([^&#\s\"'\\<>\[\]{}$*][^&#\s\"'\\<>]{7,})"
+)
+# The other credential parameters, named in :mod:`_url_params`. An exception message
+# quotes a request path alone (``url: /v1?api-key=…``), so no scheme is required.
+# ``access_token`` keeps the rule above.
+_URL_CREDENTIAL = (
+    _URL_PARAM_START + r"(?i:(?:"
+    + "|".join(re.escape(n) for n in CREDENTIAL_PARAMS if n not in ("access_token", "code"))
+    + rf")=|code=(?=[^&#\s\"'\\<>]{{{CODE_MIN_CHARS}}}))"
     r"([^&#\s\"'\\<>\[\]{}$*][^&#\s\"'\\<>]{7,})"
 )
 
@@ -290,6 +303,8 @@ _RULES: list[dict[str, Any]] = [
      "pattern": re.compile(_BEARER)},
     {"id": "url-access-token", "severity": "high", "secret_group": 1,
      "pattern": re.compile(_URL_ACCESS_TOKEN)},
+    {"id": "url-credential", "severity": "high", "secret_group": 1,
+     "pattern": re.compile(_URL_CREDENTIAL)},
     # False-positive guard (pack 0.5.0, ADR-0261): a bare 40-character token that
     # is entirely lowercase hex is a SHA-1 -- a git commit id, a blob digest --
     # not a Cohere key. `git rev-parse HEAD` is an ordinary coding-agent tool
@@ -459,7 +474,9 @@ def _sha256(data: bytes) -> str:
 
 #: Rules whose match a person chose, so it can be guessed: a plain digest of it,
 #: kept in the proof or in a ``hash`` replacement, would let a reader try candidates.
-_GUESSABLE_RULES = frozenset({"url-password", "url-token-userinfo", "secret-flag-value"})
+_GUESSABLE_RULES = frozenset(
+    {"url-password", "url-token-userinfo", "url-credential", "secret-flag-value"}
+)
 
 
 @functools.cache

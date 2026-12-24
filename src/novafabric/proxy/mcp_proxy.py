@@ -40,27 +40,33 @@ routing, auth, message rewriting.
 """
 from __future__ import annotations
 
+import io
 import json
 import logging
+import signal
 import subprocess
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from types import FrameType
 from typing import IO, TYPE_CHECKING, Any, TypeGuard
 
+from novafabric.capture._tool_codec import RECORD_TRUNCATED_EXT
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.hooks._fail_open import note_capture_failure
 from novafabric.capture.hooks._mcp import mcp_tool_error
 from novafabric.mcp.exchanges import ExchangeTracker
+from novafabric.proxy import _bounded
+from novafabric.proxy._bounded import Answer, BoundedMessage
 from novafabric.proxy._relay import (
     HandlerSink,
     ResponseSink,
     browser_refusal,
     read_request_body,
 )
-from novafabric.proxy._url import redacted_url, upstream_url_error
+from novafabric.proxy._url import failure_text, redacted_url, upstream_url_error
 from novafabric.proxy.api_proxy import _filter_forwarded_headers, _filter_response_headers
 
 _log = logging.getLogger(__name__)
@@ -68,6 +74,85 @@ _log = logging.getLogger(__name__)
 #: How long the stdio proxy waits, after the upstream server has exited, for its last
 #: responses to be forwarded and recorded.
 _DRAIN_SECONDS = 10.0
+
+#: After a signal, how long the upstream has to exit before it is killed, and how long
+#: its output is still read. Short: an MCP client that stops a server follows SIGTERM
+#: with SIGKILL after about two seconds, and the records must be written before that.
+_STOP_GRACE_SECONDS = 1.0
+_STOP_DRAIN_SECONDS = 0.5
+
+#: Bytes of a stdio line read, and forwarded, at a time.
+_PIECE_BYTES = 64 * 1024
+
+
+class _Stopped(BaseException):
+    """A stop signal arrived while the proxy was waiting for the upstream to exit."""
+
+
+class _StopSignals:
+    """SIGINT, SIGTERM and SIGHUP end the session instead of the process.
+
+    The default action killed the proxy where it stood: the calls still open left no
+    record and the upstream server was left running. Only the main thread can set
+    handlers; elsewhere this does nothing. A signal the parent ignores stays ignored.
+    """
+
+    def __init__(self) -> None:
+        self.received = 0
+        self._waiting = False
+        self._previous: dict[int, Any] = {}
+
+    def __enter__(self) -> "_StopSignals":
+        if threading.current_thread() is threading.main_thread():
+            for name in ("SIGINT", "SIGTERM", "SIGHUP"):
+                number = getattr(signal, name, None)
+                if number is None or signal.getsignal(number) in (signal.SIG_IGN, None):
+                    continue
+                self._previous[number] = signal.signal(number, self._on_signal)
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        for number, handler in self._previous.items():
+            signal.signal(number, handler)
+
+    def _on_signal(self, number: int, _frame: FrameType | None) -> None:
+        self.received = number
+        if self._waiting:
+            # Raised once only: a second signal must not cut off the recording.
+            self._waiting = False
+            raise _Stopped
+
+    def wait(self, proc: "subprocess.Popen[bytes]") -> int:
+        """The upstream's exit code, or ``128 + signal`` after stopping it."""
+        try:
+            self._waiting = True
+            try:
+                if not self.received:
+                    return proc.wait()
+            finally:
+                self._waiting = False
+        except _Stopped:
+            pass
+        proc.terminate()
+        try:
+            proc.wait(timeout=_STOP_GRACE_SECONDS)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        return 128 + self.received
+
+    def serve(self, server: Any) -> int:
+        """Run *server* until it is shut down or a signal arrives; the exit code."""
+        try:
+            self._waiting = True
+            try:
+                if not self.received:
+                    server.serve_forever()
+            finally:
+                self._waiting = False
+        except _Stopped:
+            pass
+        return 128 + self.received if self.received else 0
 
 
 def _new_tracker() -> ExchangeTracker:
@@ -89,6 +174,7 @@ class _PendingCall:
     request_envelope: dict[str, Any]
     started_at: str
     t0: float
+    truncated: bool = False
 
 
 @dataclass
@@ -175,40 +261,61 @@ class MCPProxy:
         c2s.start()
         s2c.start()
 
-        try:
-            return proc.wait()
-        finally:
+        with _StopSignals() as signals:
             try:
-                proc.stdin.close()
-            except Exception:
-                pass
-            c2s.join(timeout=1.0)
-            s2c.join(timeout=_DRAIN_SECONDS)
-            if s2c.is_alive() and self._s2c_busy:
-                # A pending call's response may be the one in hand or still in the pipe,
-                # so none of them can be called unanswered.
-                note_capture_failure(
-                    "mcp-proxy",
-                    "tool-calls",
-                    TimeoutError("server responses were still being recorded at exit"),
-                )
-            else:
-                # Also when the pump is alive but idle: something else (a child of the
-                # server) holds the pipe open and no response is coming.
-                self._record_unanswered()
+                return signals.wait(proc)
+            finally:
+                try:
+                    proc.stdin.close()
+                except Exception:
+                    pass
+                stopped = bool(signals.received)
+                # Stopped, the client is usually still connected, so this pump is
+                # blocked reading it and would only use up the time left.
+                c2s.join(timeout=0.0 if stopped else 1.0)
+                s2c.join(timeout=_STOP_DRAIN_SECONDS if stopped else _DRAIN_SECONDS)
+                if s2c.is_alive() and self._s2c_busy:
+                    # A pending call's response may be the one in hand or still in
+                    # the pipe, so none of them can be called unanswered.
+                    note_capture_failure(
+                        "mcp-proxy",
+                        "tool-calls",
+                        TimeoutError("server responses were still being recorded at exit"),
+                    )
+                else:
+                    # Also when the pump is alive but idle: something else (a child of
+                    # the server) holds the pipe open and no response is coming.
+                    self._record_unanswered()
 
     # ------------------------------------------------------------------ pumps
 
     def _pump_client_to_server(self, server_stdin: IO[bytes]) -> None:
+        client_in = self._client_in
+        if isinstance(client_in, io.BufferedReader):
+            # This thread is usually still blocked here when the process exits. On
+            # ``sys.stdin.buffer`` it would hold that buffer's lock, and CPython then
+            # aborts at shutdown instead of returning the server's exit code.
+            client_in = io.BufferedReader(client_in.raw)
         try:
-            for raw in self._client_in:
-                # Noted before it is sent: a fast server can answer before a later
-                # inspection ran, and the response then found no pending call.
-                self._inspect_fail_open(self._inspect_client_message, raw)
+            line = BoundedMessage()
+            pending_line = False
+            while True:
+                piece = client_in.readline(_PIECE_BYTES)
+                complete = piece.endswith(b"\n") or len(piece) < _PIECE_BYTES
+                if piece:
+                    self._inspect_fail_open(line.feed, piece)
+                    pending_line = True
+                if pending_line and complete:
+                    # Noted before its end is sent: a fast server can answer before a
+                    # later inspection ran, and the response then found no pending call.
+                    self._inspect_fail_open(self._inspect_client_message, line)
+                    line, pending_line = BoundedMessage(), False
+                if not piece:
+                    return
                 try:
-                    server_stdin.write(raw)
+                    server_stdin.write(piece)
                     server_stdin.flush()
-                except (BrokenPipeError, ValueError):
+                except (OSError, ValueError):
                     return
         finally:
             try:
@@ -217,20 +324,34 @@ class MCPProxy:
                 pass
 
     def _pump_server_to_client(self, server_stdout: IO[bytes]) -> None:
-        for raw in server_stdout:
-            self._s2c_busy = True
-            try:
-                self._client_out.write(raw)
-                self._client_out.flush()
-            except (BrokenPipeError, ValueError):
-                # The client is gone, but the server did answer: record it first.
-                self._inspect_fail_open(self._inspect_server_message, raw)
-                return
-            self._inspect_fail_open(self._inspect_server_message, raw)
+        client_gone = False
+        line = BoundedMessage()
+        pending_line = False
+        while True:
+            piece = server_stdout.readline(_PIECE_BYTES)
+            if piece:
+                self._s2c_busy = True
+                if not client_gone:
+                    try:
+                        self._client_out.write(piece)
+                        self._client_out.flush()
+                    except (OSError, ValueError):
+                        # Keep reading: an unread pipe blocks the server, which then
+                        # never exits, and what it still answers belongs in the capsule.
+                        client_gone = True
+                self._inspect_fail_open(line.feed, piece)
+                pending_line = True
+            complete = piece.endswith(b"\n") or len(piece) < _PIECE_BYTES
+            if pending_line and complete:
+                self._s2c_busy = True
+                self._inspect_fail_open(self._inspect_server_message, line)
+                line, pending_line = BoundedMessage(), False
             self._s2c_busy = False
+            if not piece:
+                return
 
     @staticmethod
-    def _inspect_fail_open(inspect: Callable[[bytes], None], raw: bytes) -> None:
+    def _inspect_fail_open(inspect: Callable[[Any], None], raw: Any) -> None:
         """Run one inspection without letting it stop the pump (review capture-runners-12).
 
         An inspector that raised — a capsule write refused with ENOSPC, say — used to
@@ -245,14 +366,18 @@ class MCPProxy:
 
     # ------------------------------------------------------------ inspection
 
-    def _inspect_client_message(self, raw: bytes) -> None:
-        for msg in _messages(_safe_parse(raw)):
-            self._inspect_one(self._note_client_message, msg)
+    def _inspect_client_message(self, line: bytes | BoundedMessage) -> None:
+        parsed, truncated = _read_line(line)
+        for msg in _messages(parsed):
+            self._inspect_one(
+                lambda m: self._note_client_message(m, truncated=truncated), msg
+            )
 
-    def _note_client_message(self, msg: dict[str, Any]) -> None:
+    def _note_client_message(self, msg: dict[str, Any], *, truncated: bool) -> None:
         # SEP-2322 (NF-038 R3/R4): capture the client's inputResponses leg
         # before the tools/call filter below, which would otherwise drop it.
-        self._capture_elicitation(msg, direction="client_to_server")
+        if not truncated:
+            self._capture_elicitation(msg, direction="client_to_server")
         method = msg.get("method")
         rpc_id = msg.get("id")
         if rpc_id is None or method != "tools/call":
@@ -271,6 +396,7 @@ class MCPProxy:
             request_envelope=msg,
             started_at=_now(),
             t0=time.monotonic(),
+            truncated=truncated,
         )
         key = _id_key(rpc_id)
         with self._state.lock:
@@ -283,9 +409,12 @@ class MCPProxy:
                 displaced, "the client reused this request id before a response arrived"
             )
 
-    def _inspect_server_message(self, raw: bytes) -> None:
-        for msg in _messages(_safe_parse(raw)):
-            self._inspect_one(self._note_server_message, msg)
+    def _inspect_server_message(self, line: bytes | BoundedMessage) -> None:
+        parsed, truncated = _read_line(line)
+        for msg in _messages(parsed):
+            self._inspect_one(
+                lambda m: self._note_server_message(m, truncated=truncated), msg
+            )
 
     @staticmethod
     def _inspect_one(
@@ -298,10 +427,11 @@ class MCPProxy:
         except Exception as exc:  # noqa: BLE001 - noted; the pump goes on
             note_capture_failure("mcp-proxy", "tool-calls", exc)
 
-    def _note_server_message(self, msg: dict[str, Any]) -> None:
+    def _note_server_message(self, msg: dict[str, Any], *, truncated: bool) -> None:
         # SEP-2322 (NF-038 R3/R4): the server-initiated inputRequired leg is
         # a request, so it never matches the pending-response path below.
-        self._capture_elicitation(msg, direction="server_to_client")
+        if not truncated:
+            self._capture_elicitation(msg, direction="server_to_client")
         rpc_id = msg.get("id")
         # A request the server sends the client numbers its ids on its own, so it
         # can carry a pending call's id: it is not that call's response.
@@ -321,6 +451,7 @@ class MCPProxy:
             finished_at=finished_at,
             duration_ms=duration_ms,
         )
+        _mark_truncated(record, request=pending.truncated, response=truncated)
         self._writer.append_tool_call(record)
 
     def _pop_pending(self, rpc_id: Any) -> _PendingCall | None:
@@ -360,6 +491,7 @@ class MCPProxy:
             )
             record["status"] = "error"
             record["error"] = {"type": "NoResponse", "message": message, "traceback_ref": None}
+            _mark_truncated(record, request=pending.truncated, response=False)
             self._writer.append_tool_call(record)
         except Exception as exc:  # noqa: BLE001 - noted; the exit code still returns
             note_capture_failure("mcp-proxy", "tool-calls", exc)
@@ -380,8 +512,8 @@ class MCPProxy:
                 )
             if record is not None:
                 self._writer.append_tool_call(record)
-        except Exception:  # noqa: BLE001 — capture must not break the proxy
-            pass
+        except Exception as exc:  # noqa: BLE001 — capture must not break the proxy
+            note_capture_failure("mcp-proxy", "tool-calls", exc)
 
     def _maybe_capture_initialize(self, result: dict[str, Any]) -> None:
         server_info = result.get("serverInfo")
@@ -478,11 +610,26 @@ def _jsonrpc_error(err: Any) -> dict[str, Any]:
 
 
 def _mark_tool_error(record: dict[str, Any], result: dict[str, Any]) -> None:
-    """A result the server marked ``isError`` is a failed call (review capture-runners-22)."""
+    """A failed (``isError``) or unfinished (``input_required``) result is not a success."""
     tool_error = mcp_tool_error(result)
     if tool_error is not None:
         record["status"] = "error"
         record["error"] = tool_error
+
+
+def _mark_truncated(record: dict[str, Any], *, request: bool, response: bool) -> None:
+    """Say which oversized message the record omits, and drop what stands in for it."""
+    parts = [name for name, cut in (("request", request), ("response", response)) if cut]
+    if not parts:
+        return
+    if request:
+        record["arguments"] = {}
+    if response:
+        record["result"] = None
+        record["mcp"]["response_envelope"] = {}
+        if record.get("error", {}).get("type") == "JsonRpcError":
+            record["error"]["message"] = "the error was over the recording size limit"
+    record["extensions"][RECORD_TRUNCATED_EXT] = ",".join(parts)
 
 
 def _is_initialize(msg: Any) -> bool:
@@ -502,22 +649,16 @@ def _id_key(rpc_id: Any) -> str:
     return json.dumps(rpc_id, sort_keys=True)
 
 
+def _read_line(line: bytes | BoundedMessage) -> tuple[Any, bool]:
+    """``(parsed, truncated)`` of a line, held whole or as it was read piece by piece."""
+    return (_bounded.parse(line), False) if isinstance(line, bytes) else line.value()
+
+
 def _messages(parsed: Any) -> list[dict[str, Any]]:
     """The JSON-RPC messages of one line or body: one object, or a batch (an array,
     allowed by MCP 2025-03-26). Anything else holds none."""
     items = parsed if isinstance(parsed, list) else [parsed]
     return [item for item in items if isinstance(item, dict)]
-
-
-def _safe_parse(raw: bytes) -> Any:
-    """Parse a raw line as JSON; return None on any failure."""
-    text = raw.strip()
-    if not text:
-        return None
-    try:
-        return json.loads(text)
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        return None
 
 
 # ── HTTP/SSE transport (C-3.4) ───────────────────────────────────────────────
@@ -529,13 +670,13 @@ def _safe_parse(raw: bytes) -> Any:
 
 
 def _parse_http_request(raw: bytes) -> Any:
-    """:func:`_safe_parse` for the HTTP listener, where nothing else catches.
+    """:func:`novafabric.proxy._bounded.parse` for the HTTP listener, where nothing else catches.
 
     JSON too deeply nested, or with an integer longer than Python converts, is
     still the client's message: it is forwarded, and noted as not recorded.
     """
     try:
-        return _safe_parse(raw)
+        return _bounded.parse(raw)
     except (ValueError, RecursionError) as exc:
         note_capture_failure("mcp-proxy", "tool-calls", exc)
         return None
@@ -618,41 +759,16 @@ def _record_from_http_call(
 
 
 def _aggregate_sse_for_response(body: bytes, request_id: Any) -> dict[str, Any]:
-    """Walk an SSE byte stream, parse JSON-RPC payloads in ``data:`` lines,
-    and return the JSON-RPC response to the request (see :func:`_is_response_to`).
+    """The JSON-RPC response to *request_id* (see :func:`_is_response_to`) in an SSE
+    byte stream, else an empty dict.
 
-    SSE format: events separated by blank lines; each event has
-    ``data:``-prefixed lines. The MCP HTTP+SSE transport sends each
-    JSON-RPC message as one SSE event; progress notifications carry no
-    ``id``, only the final response carries the request's ``id``.
-
-    If no matching response is found, returns an empty dict — caller
-    can treat that as "no record" or build an error envelope.
+    SSE events are separated by blank lines, each with ``data:``-prefixed lines.
+    The MCP HTTP+SSE transport sends each JSON-RPC message as one event; progress
+    notifications carry no ``id``, only the final response carries the request's.
     """
-    chunks: list[bytes] = []
-    for line in body.split(b"\n"):
-        if line.startswith(b"data:"):
-            chunks.append(line[5:].strip())
-        elif not line.strip() and chunks:
-            payload = b"".join(chunks)
-            chunks = []
-            try:
-                msg = json.loads(payload)
-            except (json.JSONDecodeError, UnicodeDecodeError):
-                continue
-            for item in _messages(msg):
-                if _is_response_to(item, request_id):
-                    return item
-    # Trailing event without blank-line terminator.
-    if chunks:
-        try:
-            msg = json.loads(b"".join(chunks))
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            msg = None
-        for item in _messages(msg):
-            if _is_response_to(item, request_id):
-                return item
-    return {}
+    answer = Answer("text/event-stream", [str(request_id)])
+    answer.feed(body)
+    return answer.response(request_id)[0]
 
 
 def _is_response_to(msg: Any, request_id: Any) -> TypeGuard[dict[str, Any]]:
@@ -687,18 +803,28 @@ def _response_in(parsed: Any, request_id: Any, *, batched: bool) -> dict[str, An
 def _count_sse_events(body: bytes) -> int:
     """Count the number of SSE events in a body (one event per
     blank-line-terminated block containing at least one ``data:`` line)."""
-    count = 0
-    has_data = False
-    for line in body.split(b"\n"):
-        if line.startswith(b"data:"):
-            has_data = True
-        elif not line.strip():
-            if has_data:
-                count += 1
-            has_data = False
-    if has_data:
-        count += 1
-    return count
+    answer = Answer("text/event-stream", [])
+    answer.feed(body)
+    return answer.events
+
+
+def _answer_for(request_msg: Any, content_type: str) -> Answer:
+    """The :class:`Answer` that keeps the responses *request_msg* is recorded from."""
+    return Answer(content_type, [
+        str(m.get("id")) for m in _messages(request_msg)
+        if _is_tools_call(m) or _is_initialize(m)
+    ])
+
+
+@dataclass
+class _Flight:
+    """A request the HTTP proxy has forwarded and not yet recorded."""
+
+    request_msg: Any
+    started_at: str
+    t0: float
+    content_type: str = "application/json"
+    answer: Answer | None = None
 
 
 #: Request headers the MCP proxy sets itself (not copied from the client).
@@ -737,6 +863,10 @@ class MCPHttpProxy:
         self._allowed_hosts = allowed_hosts
         self._state = _ProxyState()
         self._server: Any = None  # set in run()
+        #: Requests awaiting their record; whoever removes one records it, under the lock.
+        self._flights: dict[int, _Flight] = {}
+        self._flight_lock = threading.Lock()
+        self._stopped = False
 
     def serve_one_request_for_test(self, request_body: bytes) -> tuple[int, bytes, str | None]:
         """Test seam: process a single client POST as if received over HTTP,
@@ -789,7 +919,8 @@ class MCPHttpProxy:
         except httpx.HTTPError as exc:
             # Upstream unreachable. Synthesize a JSON-RPC error response so
             # the client gets something structured back.
-            error_body = self._unreachable(request_msg, f"upstream unreachable: {exc}",
+            error_body = self._unreachable(request_msg,
+                                           f"upstream unreachable: {failure_text(exc)}",
                                            started_at, t0)
             return 502, error_body, "application/json", []
 
@@ -807,7 +938,8 @@ class MCPHttpProxy:
         """Forward one POST, relaying an SSE answer to the client as it arrives.
 
         A JSON answer is read whole and sent with its length, as
-        :meth:`_handle_request_ex` does. A ``tools/call`` is recorded once the
+        :meth:`_handle_request_ex` does; one over the recording cap is relayed as it
+        arrives instead. A ``tools/call`` is recorded once the
         stream ends, from what reached the client, before the client is told the
         stream is complete; a failure to record never cuts the client's stream.
         If the matching JSON-RPC response arrived, the record is that response
@@ -823,7 +955,17 @@ class MCPHttpProxy:
         keep = any(_is_tools_call(m) or _is_initialize(m) for m in _messages(request_msg))
         started_at = _now()
         t0 = time.monotonic()
-        relayed: list[bytes] = []
+        flight = _Flight(request_msg, started_at, t0)
+        if keep:
+            with self._flight_lock:
+                if not self._stopped:
+                    self._flights[id(flight)] = flight
+            if id(flight) not in self._flights:
+                # Forwarded now, its outcome could no longer be recorded.
+                sink.start(503, None, [], 0)
+                return
+        answer: Answer | None = None
+        whole = b""
         status = 502
         content_type = "application/json"
         relay_headers: list[tuple[str, str]] = []
@@ -841,16 +983,40 @@ class MCPHttpProxy:
                     response.headers.get("content-type", "application/json").split(";")[0].strip()
                 )
                 relay_headers = _filter_response_headers(response.headers)
+                if keep:
+                    answer = _answer_for(request_msg, content_type)
+                    flight.content_type, flight.answer = content_type, answer
+                pieces = response.iter_bytes()
+                held: list[bytes] = []
+                length: int | None = None
                 if content_type != "text/event-stream":
-                    relayed.append(response.read())
+                    size = 0
+                    for piece in pieces:
+                        held.append(piece)
+                        size += len(piece)
+                        if answer is not None:
+                            answer.feed(piece)
+                        if size > _bounded.MAX_RECORDED_MESSAGE_BYTES:
+                            streaming = True  # too large to hold: relay it from here
+                            declared = response.headers.get("content-length", "")
+                            if declared.isdigit() and not response.headers.get(
+                                "content-encoding"
+                            ):
+                                length = int(declared)
+                            break
+                    else:
+                        whole = b"".join(held)
                 else:
                     streaming = True
+                if streaming:
                     try:
-                        sink.start(status, content_type, relay_headers, None)
-                        for piece in response.iter_bytes():
+                        sink.start(status, content_type, relay_headers, length)
+                        for piece in held:  # already fed to the answer
                             sink.write(piece)
-                            if keep:
-                                relayed.append(piece)
+                        for piece in pieces:
+                            sink.write(piece)
+                            if answer is not None:
+                                answer.feed(piece)
                     except OSError:
                         # The client hung up (or took no bytes for the write
                         # timeout): leaving the block closes the upstream stream.
@@ -859,29 +1025,33 @@ class MCPHttpProxy:
             failure = exc
         except Exception as exc:  # noqa: BLE001 - recorded and logged, never silent
             failure = exc
-            _log.warning("mcp-proxy: relay to %s failed: %r", redacted_url(self._upstream_url), exc)
-        failure_text = (str(failure) or type(failure).__name__) if failure is not None else None
+            _log.warning("mcp-proxy: relay to %s failed: %s: %s",
+                         redacted_url(self._upstream_url), type(exc).__name__, failure_text(exc))
+        failed_with = failure_text(failure) if failure is not None else None
 
         if failure is not None and not streaming:
             prefix = (
                 "upstream unreachable" if isinstance(failure, httpx.HTTPError)
                 else "upstream request failed"
             )
-            error_body = self._unreachable(request_msg, f"{prefix}: {failure_text}", started_at, t0)
+            with self._flight_lock:
+                mine = not keep or self._flights.pop(id(flight), None) is not None
+                error_body = self._unreachable(
+                    request_msg, f"{prefix}: {failed_with}", started_at, t0, record=mine
+                )
             sink.start(502, "application/json", [], len(error_body))
             sink.write(error_body)
             return
 
         duration_ms = int((time.monotonic() - t0) * 1000)
-        body_bytes = b"".join(relayed)
         # Why a streamed tools/call has no response, if it has none: applied only
         # when the matching response did not arrive.
         no_response: tuple[str, str, str] | None = None
         if streaming and isinstance(failure, httpx.TimeoutException):
             no_response = ("timeout", "UpstreamTimeout",
                            f"no bytes from the upstream for {self._upstream_timeout_s:g} s")
-        elif streaming and failure_text is not None:
-            no_response = ("error", "UpstreamError", failure_text)
+        elif streaming and failed_with is not None:
+            no_response = ("error", "UpstreamError", failed_with)
         elif client_gone:
             no_response = ("error", "ClientDisconnected",
                            "the client closed the connection mid-stream")
@@ -890,14 +1060,18 @@ class MCPHttpProxy:
                            "the stream ended without the response to this request")
         elif status >= 400:
             no_response = ("error", "HttpError", f"HTTP {status} without a JSON-RPC response")
-        try:
-            self._after_response(request_msg, content_type, body_bytes, started_at,
-                                 duration_ms, no_response=no_response)
-        except Exception as exc:  # noqa: BLE001 - logged; the client's response comes first
-            _log.warning("mcp-proxy: could not record a call: %r", exc)
+        with self._flight_lock:
+            if not keep or self._flights.pop(id(flight), None) is not None:
+                try:
+                    self._after_response(
+                        request_msg, content_type, b"" if answer is None else answer,
+                        started_at, duration_ms, no_response=no_response,
+                    )
+                except Exception as exc:  # noqa: BLE001 - the client's response comes first
+                    _log.warning("mcp-proxy: could not record a call: %r", exc)
         if not streaming:
-            sink.start(status, content_type, relay_headers, len(body_bytes))
-            sink.write(body_bytes)
+            sink.start(status, content_type, relay_headers, len(whole))
+            sink.write(whole)
         elif failure is None and not client_gone:
             sink.end()
 
@@ -912,8 +1086,25 @@ class MCPHttpProxy:
         })
         return headers
 
+    def _record_in_flight(self) -> None:
+        """Record every request still open when the proxy is stopped: from the answer
+        as far as it got, else as ``NoResponse``. Nothing is forwarded after this."""
+        with self._flight_lock:
+            self._stopped = True
+            flights = list(self._flights.values())
+            self._flights.clear()
+            for flight in flights:
+                self._after_response(
+                    flight.request_msg, flight.content_type,
+                    b"" if flight.answer is None else flight.answer,
+                    flight.started_at, int((time.monotonic() - flight.t0) * 1000),
+                    no_response=("error", "NoResponse",
+                                 "the proxy was stopped before the response to this request"),
+                )
+
     def _unreachable(
         self, request_msg: Any, message: str, started_at: str, t0: float,
+        *, record: bool = True,
     ) -> bytes:
         """The JSON-RPC error the client gets when the upstream gave no answer (one
         per request of a batch); each ``tools/call`` is recorded with its own."""
@@ -923,7 +1114,7 @@ class MCPHttpProxy:
             for m in requests
         ]
         for request, error in zip(requests, errors):
-            if _is_tools_call(request):
+            if record and _is_tools_call(request):
                 self._record_tools_call(
                     request_msg=request,
                     response_msg=error,
@@ -944,7 +1135,7 @@ class MCPHttpProxy:
         self,
         request_msg: Any,
         content_type: str,
-        body_bytes: bytes,
+        body: bytes | Answer,
         started_at: str,
         duration_ms: int,
         *,
@@ -953,10 +1144,15 @@ class MCPHttpProxy:
         """Note the server identity from an ``initialize`` answer and record each
         ``tools/call``, from the answer body as the client received it."""
         batched = isinstance(request_msg, list)
+        if isinstance(body, bytes):
+            answer = _answer_for(request_msg, content_type)
+            answer.feed(body)
+        else:
+            answer = body
         for message in _messages(request_msg):
             try:
                 self._after_one(
-                    message, content_type, body_bytes, started_at, duration_ms,
+                    message, content_type, answer, started_at, duration_ms,
                     batched=batched, no_response=no_response,
                 )
             except Exception as exc:  # noqa: BLE001 - one call never costs the others
@@ -966,7 +1162,7 @@ class MCPHttpProxy:
         self,
         request_msg: dict[str, Any],
         content_type: str,
-        body_bytes: bytes,
+        answer: Answer,
         started_at: str,
         duration_ms: int,
         *,
@@ -977,12 +1173,9 @@ class MCPHttpProxy:
         # tools/call records carry the right server identity.
         if _is_initialize(request_msg):
             if content_type == "text/event-stream":
-                resp = _aggregate_sse_for_response(body_bytes, request_msg.get("id"))
+                resp: Any = answer.response(request_msg.get("id"))[0]
             else:
-                try:
-                    resp = json.loads(body_bytes) if content_type == "application/json" else {}
-                except (json.JSONDecodeError, UnicodeDecodeError):
-                    resp = {}
+                resp = answer.body()[0] if content_type == "application/json" else {}
             if isinstance(resp, dict) and isinstance(resp.get("result"), dict):
                 self._capture_initialize(resp["result"])
 
@@ -991,16 +1184,11 @@ class MCPHttpProxy:
 
         # Build the response envelope to record.
         if content_type == "text/event-stream":
-            response_msg = _aggregate_sse_for_response(
-                body_bytes, request_msg.get("id")
-            )
-            chunk_count = _count_sse_events(body_bytes)
+            response_msg, truncated = answer.response(request_msg.get("id"))
+            chunk_count = answer.events
             streamed = True
         else:
-            try:
-                parsed = json.loads(body_bytes)
-            except (json.JSONDecodeError, UnicodeDecodeError):
-                parsed = {}
+            parsed, truncated = answer.body()
             response_msg = _response_in(parsed, request_msg.get("id"), batched=batched)
             chunk_count = 0
             streamed = False
@@ -1020,6 +1208,7 @@ class MCPHttpProxy:
             streamed=streamed,
             chunk_count=chunk_count,
             no_response=no_response,
+            truncated=truncated and bool(response_msg),
         )
 
     def _record_tools_call(
@@ -1032,6 +1221,7 @@ class MCPHttpProxy:
         streamed: bool,
         chunk_count: int,
         no_response: tuple[str, str, str] | None = None,
+        truncated: bool = False,
     ) -> None:
         """Record one ``tools/call``. ``no_response`` is ``(status, error type,
         message)`` when no JSON-RPC response to it arrived."""
@@ -1052,6 +1242,7 @@ class MCPHttpProxy:
             streamed=streamed,
             chunk_count=chunk_count,
         )
+        _mark_truncated(record, request=False, response=truncated)
         if no_response is not None:
             record["status"] = no_response[0]
             record["error"] = {
@@ -1079,8 +1270,9 @@ class MCPHttpProxy:
     def run(self) -> int:
         """Start the HTTP server and serve until shutdown signal.
 
-        Returns the exit code (0 on clean shutdown). Blocks the calling
-        thread.
+        Returns the exit code: 0 on a clean shutdown, ``128 + signal`` after
+        SIGINT, SIGTERM or SIGHUP, which first records the calls still open.
+        Blocks the calling thread.
         """
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -1111,5 +1303,8 @@ class MCPHttpProxy:
 
         with ThreadingHTTPServer((self._listen_host, self._listen_port), _Handler) as srv:
             self._server = srv
-            srv.serve_forever()
-        return 0
+            with _StopSignals() as signals:
+                code = signals.serve(srv)
+                if signals.received:
+                    self._record_in_flight()
+        return code

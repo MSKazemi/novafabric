@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import sys
 import threading
+import traceback
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -166,6 +168,28 @@ def test_bad_inputs_are_refused(capsule: Path, tmp_path: Path) -> None:
         link_run(capsule, RUN, dry_run=False)
     with pytest.raises(MlflowLinkError):
         read_receipt(tmp_path / "absent.json")
+
+
+@pytest.mark.parametrize("fails", [True, False])
+def test_a_client_that_cannot_be_built_is_a_link_error(
+    capsule: Path, monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    # MLflow checks the URI while building the client, e.g. "localhost:5000" without "http://".
+    uri = "user:" + "hunter2" + "@localhost:5000"
+    fake = FakeClient()
+
+    def build(tracking_uri: str) -> FakeClient:
+        if fails:
+            raise ValueError(f"unsupported URI {tracking_uri!r}")
+        return fake
+
+    monkeypatch.setitem(sys.modules, "mlflow.tracking", SimpleNamespace(MlflowClient=build))
+    if not fails:
+        assert link_run(capsule, RUN, tracking_uri=uri).status == "dry_run"
+        return
+    with pytest.raises(MlflowLinkError, match="ValueError") as caught:
+        link_run(capsule, RUN, tracking_uri=uri)
+    assert "hunter2" not in "".join(traceback.format_exception(caught.value))
 
 
 def test_roundtrip_against_a_real_local_mlflow(capsule: Path, tmp_path: Path) -> None:

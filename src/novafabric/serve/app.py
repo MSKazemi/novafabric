@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import datetime as _dt
+import errno
 import functools
 import importlib.metadata as importlib_metadata
 import importlib.util
@@ -30,6 +31,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, BinaryIO
 from urllib.parse import unquote_to_bytes
 
+import yaml
 from fastapi import (
     APIRouter,
     Body,
@@ -997,6 +999,24 @@ def _list_evidence_bundles(
 
 
 
+def _kg_ingest_interval() -> float:
+    """``NOVA_KG_INGEST_INTERVAL`` in seconds; 60 when it is not a positive number.
+
+    A bad value used to end the ingest task unrecorded, or spin it with no sleep.
+    """
+    raw = os.environ.get("NOVA_KG_INGEST_INTERVAL", "60")
+    try:
+        seconds = float(raw)
+    except ValueError:
+        seconds = 0.0
+    if 0 < seconds < float("inf"):
+        return seconds
+    logger.warning(
+        "NOVA_KG_INGEST_INTERVAL=%r is not a positive number of seconds; using 60", raw
+    )
+    return 60.0
+
+
 async def _cost_auto_ingest_loop(capsule_dir: Path, interval_seconds: float = 120.0) -> None:
     """Background asyncio task: push new capsule cost events to ClickHouse.
 
@@ -1239,10 +1259,12 @@ def create_app(
     caller that mounts the site itself passes the directory it mounts, or the
     dashboard's inline scripts are blocked by the browser.
     """
-    # The capsule store as the operator wrote it. ``nova serve`` hands over a
-    # resolved ``capsule_dir``, which drops a store link, and the legal holds
-    # beside that link's target must still be found when its storage goes away.
-    hold_store = hold_store or capsule_dir
+    # *hold_store* is the capsule store as the operator wrote it. ``nova serve``
+    # hands over a resolved ``capsule_dir``, which drops a store link, and what lies
+    # beside either end of it binds every delete, also when its storage goes away.
+    from novafabric.retention.holds import HoldLocations  # noqa: PLC0415
+
+    hold_locations = HoldLocations(hold_store or capsule_dir, capsule_dir)
 
     _db_path = db_path  # capture for lifespan closure
 
@@ -1555,6 +1577,27 @@ def create_app(
                 "database, so this cannot be answered",
             },
         )
+
+    # A YAML file the request needs (capsule.yaml) is damaged: 422 from any route
+    # that does not answer for it itself. The parser's message holds server paths.
+    @app.exception_handler(yaml.YAMLError)
+    async def yaml_unreadable(request: Request, exc: yaml.YAMLError) -> JSONResponse:
+        logger.warning("unreadable YAML while serving %s: %s", request.url.path, exc)
+        return JSONResponse(
+            status_code=422,
+            content={
+                "detail": "a YAML file this request needs (such as capsule.yaml) "
+                "is damaged and cannot be read",
+            },
+        )
+
+    # A name too long for the filesystem names nothing: 404, not a 500. Any other
+    # OSError stays as it was.
+    @app.exception_handler(OSError)
+    async def name_too_long(request: Request, exc: OSError) -> JSONResponse:
+        if exc.errno != errno.ENAMETOOLONG:
+            raise exc
+        return JSONResponse(status_code=404, content={"detail": "not found: name too long"})
 
     # ---------- middleware ----------
 
@@ -2865,6 +2908,11 @@ def create_app(
         q = _run_bus.subscribe()
         full = credential.full_paths()
 
+        def done() -> None:
+            # Here too: a stream ended before its body started runs no ``finally``.
+            _run_bus.unsubscribe(q)
+            release()
+
         async def event_generator() -> AsyncGenerator[str, None]:
             # Send initial heartbeat comment so the browser knows the connection is live
             yield ": connected\n\n"
@@ -2892,7 +2940,7 @@ def create_app(
         return _stream_auth.event_stream(
             event_generator(),
             credential,
-            release,
+            done,
             headers={
                 "Cache-Control": "no-cache",
                 "X-Accel-Buffering": "no",
@@ -3084,7 +3132,12 @@ def create_app(
     async def get_run_ledger(request: Request, run_id: str) -> dict[str, Any]:
         """Adversary-anchored ledger verification status (ADR-0094)."""
         from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
-        from novafabric.trust.ledger._verify import LedgerExit, exit_code_for, verify_ledger
+        from novafabric.trust.ledger._verify import (  # noqa: PLC0415
+            LedgerExit,
+            exit_code_for,
+            unanchored_note,
+            verify_ledger,
+        )
 
         cdir = _resolve_capsule(run_id, capsule_dir)
         verdict = verify_ledger(cdir)
@@ -3094,6 +3147,16 @@ def create_app(
             # A ledger that fails on its own keeps its own status and code.
             if verdict.ok:
                 verdict.ok, verdict.exit = False, LedgerExit.TAMPER
+        if verdict.ok:
+            # This route holds no signer key. As `nova ledger verify` without
+            # --pubkey, an OK here must say that nothing authenticated it.
+            verdict.reasons.append(
+                "structure only, signature NOT VERIFIED: a ledger re-anchored with any "
+                "key also reads OK; verify with `nova ledger verify --pubkey <signer key>`"
+            )
+            note = unanchored_note(verdict)
+            if note is not None:
+                verdict.reasons.append(note)
         return {
             **seal.fields(),
             "ok": verdict.ok,
@@ -4097,11 +4160,14 @@ def create_app(
         from novafabric.lineage._store import LineageStore
 
         store = LineageStore(db_path=db_path)
+        stored = store.resolve_ref(ref, kind)
         return {
             "ref": ref,
             "depth": depth,
-            "ancestors": store.provenance(ref, kind, depth),
-            "truncated": store.cut_by_depth(ref, kind, depth),
+            # An empty list means "no ancestors" only when the graph knows the ref.
+            "known": store.has_node(stored, kind),
+            "ancestors": store.provenance(stored, kind, depth),
+            "truncated": store.cut_by_depth(stored, kind, depth),
         }
 
     @app.get("/api/lineage/blast-radius/{ref:path}", dependencies=[Depends(verify_token)])
@@ -4111,11 +4177,14 @@ def create_app(
         from novafabric.lineage._store import LineageStore
 
         store = LineageStore(db_path=db_path)
+        stored = store.resolve_ref(ref, kind)
         return {
             "ref": ref,
             "depth": depth,
-            "descendants": store.blast_radius(ref, kind, depth),
-            "truncated": store.cut_by_depth(ref, kind, depth, downstream=True),
+            # An empty list means "nothing depends on it" only when the graph knows it.
+            "known": store.has_node(stored, kind),
+            "descendants": store.blast_radius(stored, kind, depth),
+            "truncated": store.cut_by_depth(stored, kind, depth, downstream=True),
         }
 
     @app.get("/api/lineage/replay-chain/{run_id}", dependencies=[Depends(verify_token)])
@@ -4125,6 +4194,7 @@ def create_app(
         store = LineageStore(db_path=db_path)
         return {
             "run_id": run_id,
+            "known": store.has_node(run_id, "run"),
             "chain": store.replay_chain(run_id),
             "truncated": store.replay_chain_cut(run_id),
         }
@@ -4711,7 +4781,7 @@ def create_app(
     # The router carries the same paths/auth/behavior; serve injects its
     # shared-token dependency, server/ can mount it behind OIDC/RBAC.
 
-    app.include_router(build_holds_router(verify_token, capsule_dir=hold_store))
+    app.include_router(build_holds_router(verify_token, locations=hold_locations))
 
     # ---------- analytics summary (dashboard analytics slice) ----------
     # New route group per the ADR-0183 freeze: lands as a router, not inline.
@@ -4818,6 +4888,7 @@ def create_app(
         build_evidence_cart_router(
             verify_token,
             capsule_dir=capsule_dir,
+            hold_locations=hold_locations,
             resolve_capsule=_resolve_capsule,
             server_token_fp=server_token_fp,
             audit_append=audit.append,
@@ -4937,6 +5008,7 @@ def create_app(
         from novafabric.registry.service import (
             DuplicateAssetError,
             RegistrationStatusError,
+            VersionReuseError,
             register_asset,
         )
         from novafabric.spec.validator import SpecValidationError, validate_spec
@@ -4970,6 +5042,9 @@ def create_app(
             finally:
                 tmp.unlink(missing_ok=True)
         except SpecValidationError as exc:
+            return _audited({"ok": False, "error": str(exc)}, args)
+        except VersionReuseError as exc:
+            # Refused, not registered: say why (it subclasses DuplicateAssetError).
             return _audited({"ok": False, "error": str(exc)}, args)
         except DuplicateAssetError:
             return _audited({"ok": False, "error": "already registered"}, args)
@@ -8112,8 +8187,8 @@ def create_app(
         - Poll interval controlled by NOVA_KG_INGEST_INTERVAL env var (default 60s).
         - Uses asyncio.sleep so the event loop is never blocked.
         """
+        interval_seconds = _kg_ingest_interval()  # once: a bad value is logged once
         while True:
-            interval_seconds = float(os.environ.get("NOVA_KG_INGEST_INTERVAL", "60"))
             await asyncio.sleep(interval_seconds)
             if _kg.disabled_reason is not None or not _kg_db_path().exists():
                 # Disabled (already logged) or not yet initialised.
@@ -8367,13 +8442,11 @@ def create_app(
                     reason=body.reason,
                     requested_by=actor_fp,
                 )
-            from novafabric.retention.holds import capsule_base_holds_roots
-
             record = eq.execute_request(
                 queue,
                 record,
                 home=home,
-                hold_roots=capsule_base_holds_roots(hold_store),
+                hold_roots=hold_locations,
             )
         finally:
             queue.close()
@@ -8462,8 +8535,15 @@ def create_app(
                     "request": view,
                 },
             )
+        left: list[str] = []
+        if record.state == eq.STATE_COMPLETED:
+            from novafabric.retention.derived import not_erased  # noqa: PLC0415
+
+            left = not_erased()
         return {
             "ok": True,
+            # Destroying the key removes nothing from these stores.
+            **({"not_erased": left} if left else {}),
             # True only when the DEK was actually destroyed (or already was).
             # DEFERRED (retention window) is accepted but erases nothing yet.
             "erased": record.state == eq.STATE_COMPLETED,
@@ -8496,10 +8576,16 @@ def create_app(
             rows = queue.list_requests(subject_id=subject_id, limit=limit)
         finally:
             queue.close()
+        left: list[str] = []
+        if any(r.state == eq.STATE_COMPLETED for r in rows):
+            from novafabric.retention.derived import not_erased  # noqa: PLC0415
+
+            left = not_erased()
         return {
             "cap003_enabled": _cap003_enabled(),
             "crypto_shred_available": _crypto_shred_unavailable() is None,
             "requests": [r.api_view() for r in rows],
+            **({"not_erased": left} if left else {}),
         }
 
     # ---------- DB-STG-1: Storage operations routes (v0.18.0) ----------
@@ -8680,7 +8766,31 @@ def create_app(
                     ch_notes["by_model_truncated_at"] = 50
                 ch_unpriced = list(ch.get("unpriced_models") or [])
                 ch_unpriced_calls = int(ch.get("unpriced_calls") or 0)
-                if checked and ch_unpriced_calls and not ch.get("priced_calls"):
+                ch_left_out: dict[str, Any] = {}
+                if ch.get("unreadable_runs"):
+                    ch_left_out = {"unreadable_runs": ch["unreadable_runs"]}
+                elif ch.get("unreadable_runs", 0) is None:
+                    ch_notes["unreadable_runs_checked"] = False
+                if ch_left_out and not ch.get("priced_calls"):
+                    # A total without those runs is not the total (ADR-0234 D2).
+                    if ch.get("totals"):
+                        ch["totals"]["cost_usd"] = None
+                    ch["aggregate"] = refuse(
+                        AggregateCondition.ABSENT_CONTRIBUTOR,
+                        reason=(
+                            f"the model-calls.jsonl of {ch['unreadable_runs']} run(s) "
+                            "could not be read, and no other call has a cost, so no "
+                            "total can be stated"
+                        ),
+                        remedy=(
+                            "make the file a regular file this server may read; "
+                            "the server log names the runs"
+                        ),
+                        unpriced_models=ch_unpriced,
+                        backend="clickhouse",
+                        **ch_left_out,
+                    ).as_dict()
+                elif checked and ch_unpriced_calls and not ch.get("priced_calls"):
                     # ADR-0234 D2: nothing priced => no cost can be stated.
                     ch["aggregate"] = refuse(
                         AggregateCondition.ABSENT_CONTRIBUTOR,
@@ -8704,6 +8814,8 @@ def create_app(
                         ch_notes["unpriced_models"] = ch_unpriced
                         ch_notes["unpriced_calls"] = ch_unpriced_calls
                         ch_notes["cost_is_lower_bound"] = True
+                    if ch_left_out:
+                        ch_notes.update(ch_left_out, cost_is_lower_bound=True)
                     ch["aggregate"] = computable(
                         (ch.get("totals") or {}).get("cost_usd"), **ch_notes
                     ).as_dict()
@@ -9180,6 +9292,16 @@ def create_app(
         kind, ref = spec.split(":", 1)
         return kind, ref
 
+    def _spkg_max_depth(body: dict[str, Any]) -> int:
+        from novafabric.kg.spkg.graph_store import MAX_DEPTH  # noqa: PLC0415
+
+        depth: int = _number_field(body, "max_depth", 6, int)
+        if not 1 <= depth <= MAX_DEPTH:
+            raise HTTPException(
+                status_code=422, detail=f"max_depth must be between 1 and {MAX_DEPTH}"
+            )
+        return depth
+
     # Temporary SPKG graphs are built and queried in a worker process, one at a time:
     # each open Kùzu database reserves terabytes of address space. One thread waits
     # for it, so queued requests do not occupy the default executor. Each graph has
@@ -9189,13 +9311,15 @@ def create_app(
 
     async def _spkg_query(
         request: Request, op: str, target: Path, args: dict[str, Any], where: str
-    ) -> Any:
+    ) -> tuple[Any, list[dict[str, Any]]]:
+        """The answer of one temporary-graph query, and the edges it ran over."""
         from novafabric.kg.spkg.provo_mapping import read_lineage_edges  # noqa: PLC0415
 
-        def _run() -> Any:
+        def _run() -> tuple[Any, list[dict[str, Any]]]:
             edges = list(read_lineage_edges(target))
             with tempfile.TemporaryDirectory(prefix="nova-spkg-") as tmp:
-                return _spkg.call(Path(tmp) / "spkg.kuzu", op, {**args, "edges": edges})
+                value = _spkg.call(Path(tmp) / "spkg.kuzu", op, {**args, "edges": edges})
+            return value, edges
 
         await _hold_lineage_to_limits(target, request)
         try:
@@ -9219,18 +9343,19 @@ def create_app(
         capsule_path_str: str = body.get("capsule_path", "")
         from_entity: str = body.get("from_entity", "")
         to_entity: str = body.get("to_entity", "")
-        max_depth: int = _number_field(body, "max_depth", 6, int)
+        max_depth: int = _spkg_max_depth(body)
         if not capsule_path_str or not from_entity or not to_entity:
             raise HTTPException(
                 status_code=422,
                 detail="capsule_path, from_entity, and to_entity are required",
             )
         target = _capsule_target(str(capsule_path_str))
+        from novafabric.kg.spkg.graph_store import entity_ids  # noqa: PLC0415
         from novafabric.lineage._types import node_id_for  # noqa: PLC0415
         s_kind, s_ref = _spkg_parse_entity(from_entity)
         t_kind, t_ref = _spkg_parse_entity(to_entity)
         try:
-            hops = await _spkg_query(
+            hops, edges = await _spkg_query(
                 request,
                 "attack_path",
                 target,
@@ -9246,6 +9371,7 @@ def create_app(
                 "ok": False, "error": client_error_text(exc, where="KG attack-path"),
                 "note": "Install novafabric[spkg].",
             }
+        known = entity_ids(edges)
         return {
             "ok": True,
             "from_entity": from_entity,
@@ -9253,6 +9379,14 @@ def create_app(
             "max_depth": max_depth,
             "path_found": hops is not None,
             "hops": hops,
+            # A spec the lineage does not name has no path for that reason alone.
+            "unknown_entities": [
+                spec
+                for spec, kind, ref in (
+                    (from_entity, s_kind, s_ref), (to_entity, t_kind, t_ref)
+                )
+                if node_id_for(kind, ref) not in known
+            ],
         }
 
     @app.post("/api/kg/blast-radius", dependencies=[Depends(verify_token)])
@@ -9268,16 +9402,17 @@ def create_app(
         capsule_path_str: str = body.get("capsule_path", "")
         entity: str = body.get("entity", "")
         upstream: bool = bool(body.get("upstream", False))
-        max_depth: int = _number_field(body, "max_depth", 6, int)
+        max_depth: int = _spkg_max_depth(body)
         if not capsule_path_str or not entity:
             raise HTTPException(
                 status_code=422, detail="capsule_path and entity are required"
             )
         target = _capsule_target(str(capsule_path_str))
+        from novafabric.kg.spkg.graph_store import cut_by_depth, entity_ids  # noqa: PLC0415
         from novafabric.lineage._types import node_id_for  # noqa: PLC0415
         kind, ref = _spkg_parse_entity(entity)
         try:
-            affected = await _spkg_query(
+            affected, edges = await _spkg_query(
                 request,
                 "blast_radius",
                 target,
@@ -9299,6 +9434,12 @@ def create_app(
             "entity": entity,
             "direction": "upstream" if upstream else "downstream",
             "max_depth": max_depth,
+            "entity_known": node_id_for(kind, ref) in entity_ids(edges),
+            "truncated": cut_by_depth(
+                edges,
+                {node_id_for(kind, ref), *(row[0] for row in affected)},
+                upstream=upstream,
+            ),
             "count": len(affected),
             "entities": [
                 {"kind": k, "ref": r}
@@ -9334,7 +9475,9 @@ def create_app(
         dirs = discover_ingestable_dirs(base)
 
         tracker = _get_kg_ingest_tracker()
-        pending = [d for d in dirs if not tracker.contains(str(d.resolve()))]
+        # No store: what the tracker lists was ingested into one that is gone.
+        new_store = not _kg_db_path().exists()
+        pending = [d for d in dirs if new_store or not tracker.contains(str(d.resolve()))]
         outcomes: list[tuple[Path, dict[str, Any]]] = []
         failure: dict[str, str] = {}
         try:
@@ -9826,7 +9969,20 @@ def create_app(
         # — holds (always win, even with force), WORM, retention policy, NovaSeal
         # seal, then a recoverable capsule + runs-cache delete (see
         # capsule_delete.execute_delete).
-        from novafabric.retention.derived import drop_derived_rows  # noqa: PLC0415
+        from novafabric.server import capsule_delete  # noqa: PLC0415
+
+        # Off the event loop: purging the knowledge graph takes seconds.
+        return await capsule_delete.in_delete_thread(
+            functools.partial(_delete_run, run_id, force, actor_fp)
+        )
+
+    def _delete_run(run_id: str, force: bool, actor_fp: str) -> dict[str, Any]:
+        """The work of :func:`delete_run_endpoint`."""
+        from novafabric.retention.derived import (  # noqa: PLC0415
+            drop_derived_rows,
+            graph_entry,
+            not_erased,
+        )
         from novafabric.server import capsule_delete, capsule_index  # noqa: PLC0415
 
         # One safe path segment, the same rule as DELETE /v0/capsules and every
@@ -9862,7 +10018,10 @@ def create_app(
 
             try:
                 capsule_delete.check_deletable(
-                    capsule_dir, run_id, retention_window=not force
+                    capsule_dir,
+                    run_id,
+                    retention_window=not force,
+                    locations=hold_locations,
                 )
             except capsule_delete.DeleteBlockedError as exc:
                 audit.append(
@@ -9890,15 +10049,17 @@ def create_app(
                     detail = f"{detail} {hold_ids}"
                 raise HTTPException(status_code=409, detail=detail) from exc
 
+        graph = graph_entry(cap_dir)  # before the delete moves it
+        kept: list[str] = []  # local stores that keep rows of the run
         conn = capsule_index.open_index(_db_path)
         try:
-            capsule_delete.execute_delete(
+            outcome = capsule_delete.execute_delete(
                 capsule_dir,
                 run_id,
                 conn,
                 actor=actor_fp,
                 drop_rows=functools.partial(
-                    drop_derived_rows, run_id, capsule_dir / run_id, _db_path
+                    drop_derived_rows, run_id, cap_dir, _db_path, graph=graph, left=kept
                 ),
             )
         except capsule_delete.DeleteFailedError as exc:
@@ -9919,13 +10080,19 @@ def create_app(
             ) from exc
         finally:
             conn.close()
+        left = not_erased(kept=kept)
+        partly: dict[str, Any] = {"not_erased": left} if left else {}
+        note = f"Capsule {run_id} deleted"
+        if outcome.residue:  # name only: the path is the server's
+            partly["residue"] = Path(outcome.residue).name
+            note += "; some of its bytes are still on disk"
         audit.append(
             action="capsule_delete",
-            args={"run_id": run_id, "force": force},
+            args={"run_id": run_id, "force": force, **partly},
             cli_equivalent=f"nova capsule delete {run_id}" + (" --force" if force else ""),
             actor_token_fp=actor_fp,
         )
-        return {"ok": True, "run_id": run_id, "note": f"Capsule {run_id} deleted"}
+        return {"ok": True, "run_id": run_id, "note": note, **partly}
 
     # ---------- v0.20.0: unregister, doctor, policy test/explain, audit extensions ----------
 
@@ -10863,9 +11030,8 @@ def create_app(
             records = await asyncio.get_running_loop().run_in_executor(
                 run_reads, copy_context().run, exporter.export, from_dt, to_dt
             )
-            incomplete = sum(
-                1 for r in records if "not_examined" in r or "manifest_error" in r
-            )
+            partial = ("not_examined", "manifest_error", "capture_incomplete")
+            incomplete = sum(1 for r in records if any(key in r for key in partial))
             return {
                 **({"incomplete_records": incomplete} if incomplete else {}),
                 "ok": True,
@@ -11216,13 +11382,12 @@ def create_app(
             ) from exc
         try:
             from novafabric.pii.dek.store import ErasureHeldReceipt  # noqa: PLC0415
-            from novafabric.retention.holds import capsule_base_holds_roots  # noqa: PLC0415
 
             receipt = open_dek_store().erase_subject(
                 subject_id,
                 capsule_ids,
                 retention_months,
-                hold_roots=capsule_base_holds_roots(hold_store),
+                hold_roots=hold_locations,
             )
             # Every outcome is recorded, as `nova pii erase` does (review serve-04).
             # The DEK may already be gone, so a failed append is reported, not raised.
@@ -11262,8 +11427,14 @@ def create_app(
                     "retention window. Retry after earliest_erasure_at."
                 )
             )
+            left: list[str] = []
+            if erased:
+                from novafabric.retention.derived import not_erased  # noqa: PLC0415
+
+                left = not_erased()
             return {
                 "ok": True,
+                **({"not_erased": left} if left else {}),
                 "subject_id": subject_id,
                 "erased": erased,
                 "receipt": receipt.model_dump(mode="json"),

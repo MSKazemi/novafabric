@@ -34,7 +34,10 @@ from novafabric.replay._result import ReplayResult
 
 
 def _engine() -> ReplayEngine:
-    return ReplayEngine.__new__(ReplayEngine)
+    engine = ReplayEngine.__new__(ReplayEngine)
+    # The run reads the source capsule's network events; there are none here.
+    engine._capsule_dir = Path(__file__).parent / "no-source-capsule"
+    return engine
 
 
 def test_a_timeout_is_reported_as_a_timeout(monkeypatch: pytest.MonkeyPatch) -> None:

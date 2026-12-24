@@ -579,7 +579,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
    "lines": [
     "SecretScannerV0",
     "redact in place",
-    "rule pack 0.11.0",
+    "rule pack 0.12.0",
     "+ maskers (opt-in)"
    ],
    "mono": false,
@@ -3507,7 +3507,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     ],
     "caption": "Start-up: NOVAFABRIC_SERVE_TENANCY=multi exits with code 2 while any read-path store is unsafe. The default is single-tenant.",
     "color": "seal",
-    "detail": "<p>The check runs before the token is minted or a socket is bound, and the error names every blocking store. Three are unsafe today, including the runs index behind <code>/api/runs</code>, so multi-tenant <code>serve</code> is refused. Use <code>nova server</code> for multi-tenant deployments.</p>",
+    "detail": "<p>The check runs before the token is minted or a socket is bound, and the error names every blocking store. Three are unsafe today, including the runs index behind <code>/api/runs</code>, so multi-tenant <code>serve</code> is refused. <code>nova server</code> is single-tenant today too: run a separate deployment for each tenant.</p>",
     "edges": [
      "s1"
     ],

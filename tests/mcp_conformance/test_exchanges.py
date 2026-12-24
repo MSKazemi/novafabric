@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from novafabric.capture.secrets import redact_json_strings
 from novafabric.mcp.exchanges import (
     INPUT_REQUIRED,
     INPUT_RESPONSES,
@@ -203,3 +204,16 @@ def test_digest_is_one_way_and_stable() -> None:
     b = payload_digest({"value": _SECRET})
     assert a == b
     assert _SECRET not in a
+
+
+def test_tasks_extension_digest_is_over_the_redacted_value() -> None:
+    def digest(value: str) -> str:
+        return detect_tasks_extension(
+            {"extensions": {TASKS_EXTENSION_KEY: {"note": value}}}
+        )["digest"]
+
+    fake_token = "ghp_" + "a1B2" * 9
+    redacted = redact_json_strings(fake_token)
+    assert redacted != fake_token
+    assert digest(fake_token) == digest(redacted)
+    assert digest("t-1") != digest("t-2")

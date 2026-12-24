@@ -20,6 +20,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from novafabric.cli._capsule_check import require_readable_capsule
 from novafabric.cli._extras import rich_install_command
 from novafabric.cli._markup import safe as escape
 
@@ -399,7 +400,12 @@ def kg_ingest_cmd(
 
     if source == "nats":
         try:
-            from novafabric.kg.consumer import CapsuleEventConsumer  # noqa: PLC0415
+            import nats  # noqa: F401, PLC0415 — without it the drain yields nothing
+
+            from novafabric.kg.consumer import (  # noqa: PLC0415
+                CapsuleEventConsumer,
+                NatsIngestError,
+            )
         except ImportError as exc:
             console.print(f"[red]Error:[/red] {exc}", highlight=False)
             raise typer.Exit(1)
@@ -427,11 +433,18 @@ def kg_ingest_cmd(
                 batch += 1
             return stored
 
-        ingested = _run_async(_run_nats())
+        failure: str | None = None
+        try:
+            ingested = _run_async(_run_nats())
+        except NatsIngestError as exc:
+            failure, ingested = str(exc), stored
         console.print(
             f"Ingested [cyan]{ingested}[/cyan] NATS events → "
             f"wrote [green]{written}[/green] KG edge updates to {path}"
         )
+        if failure is not None:
+            console.print("NATS ingest failed: " + failure, style="red", markup=False)
+            raise typer.Exit(1)
         if unstored:
             console.print(
                 "[red]Error:[/red] a batch could not be written to the KG; its "
@@ -621,6 +634,8 @@ def kg_audit_cmd(
         color = "green" if health == "ok" else "red"
         console.print(f"[{color}]KG store health:[/{color}] {health}")
         console.print(f"  db_path: {audit.get('db_path')}")
+        if "error" in audit:
+            console.print(f"  error: {escape(str(audit['error']))}", soft_wrap=True)
         for key, val in audit.items():
             if key.startswith("node_") or key.startswith("edge_"):
                 console.print(f"  {key}: {val}")
@@ -630,9 +645,11 @@ def kg_audit_cmd(
             for issue in issues:
                 console.print(f"  [yellow]•[/yellow] {issue}")
         else:
-            console.print("\n[green]No issues detected.[/green]")
+            if health == "ok":
+                console.print("\n[green]No issues detected.[/green]")
 
-    if audit.get("issues"):
+    # A store that could not be read has no "issues" list, and is not healthy.
+    if audit.get("issues") or audit.get("store_health") != "ok":
         raise typer.Exit(1)
 
 
@@ -949,6 +966,22 @@ def kg_queue_stats_cmd(
 # ---------------------------------------------------------------------------
 
 
+def _require_lineage_capsule(
+    capsule_dir: Path, command: str, *, manifest_optional: bool = False
+) -> None:
+    """Exit 2 instead of reporting "0 triples" or "no edges" about nothing."""
+    if not capsule_dir.is_dir():
+        typer.echo(f"error: not a capsule directory: {capsule_dir}", err=True)
+        raise typer.Exit(code=2)
+    require_readable_capsule(
+        capsule_dir,
+        command,
+        code=2,
+        records=("lineage.jsonl",),
+        manifest_optional=manifest_optional,
+    )
+
+
 @kg_app.command("build-provenance")
 def kg_build_provenance_cmd(
     capsule_dir: Annotated[
@@ -984,6 +1017,7 @@ def kg_build_provenance_cmd(
       nova kg build-provenance path/to/capsule/ -o prov.ttl --format turtle
       nova kg build-provenance path/to/capsule/ --no-validate
     """
+    _require_lineage_capsule(capsule_dir, "nova kg build-provenance")
     try:
         from novafabric.kg.spkg.provo_mapping import (
             capsule_lineage_to_provo,
@@ -1069,6 +1103,7 @@ def kg_build_cmd(
       nova kg build path/to/capsule/ --path .nova/kg/spkg.kuzu
       nova kg build path/to/capsule/ --no-validate
     """
+    _require_lineage_capsule(capsule_dir, "nova kg build")
     try:
         from novafabric.kg.spkg.build import SpkgValidationError, build_spkg
         from novafabric.kg.spkg.graph_store import SpkgGraphStore
@@ -1142,6 +1177,9 @@ def kg_detect_cmd(
       nova kg detect path/to/capsule/ --baseline normal1/ --baseline normal2/ -k 10
       nova kg detect path/to/capsule/ --json -o findings.json
     """
+    for directory in (capsule_dir, *baseline):
+        # A bare directory has its own answer here ("No lineage edges").
+        _require_lineage_capsule(directory, "nova kg detect", manifest_optional=True)
     from novafabric.kg.spkg.detect import StructuralAnomalyDetector, to_findings
     from novafabric.kg.spkg.provo_mapping import read_lineage_edges
 
@@ -1155,6 +1193,8 @@ def kg_detect_cmd(
         fit_edges.extend(read_lineage_edges(b))
     if not fit_edges:
         fit_edges = target_edges  # self-baseline
+
+    from novafabric.lineage._types import endpoint_ref
 
     detector = StructuralAnomalyDetector().fit(fit_edges)
     scored = detector.top_k(target_edges, k=top)
@@ -1183,13 +1223,13 @@ def kg_detect_cmd(
     for i, se in enumerate(scored, 1):
         src = se.edge.get("source", {}) or {}
         tgt = se.edge.get("target", {}) or {}
-        edge_flow = f"{src.get('ref', '?')} → {tgt.get('ref', '?')}"
+        edge_flow = f"{endpoint_ref(src)} → {endpoint_ref(tgt)}"
         technique = to_findings([se])[0]["explanation"]["attack_technique_id"]
         table.add_row(
             str(i),
             f"{se.score:.3f}",
-            str(se.edge.get("edge_type", "")),
-            edge_flow,
+            escape(str(se.edge.get("edge_type", ""))),
+            escape(edge_flow),
             technique,
         )
     console.print(table)
@@ -1213,18 +1253,47 @@ def _parse_entity(spec: str) -> tuple[str, str]:
     return kind, ref
 
 
-def _spkg_store_from_capsule(capsule_dir: Path) -> SpkgGraphStore:
-    """Build a throwaway in-process SPKG LPG from a capsule's lineage edges."""
+def _spkg_query_edges(capsule_dir: Path, command: str) -> list[dict[str, Any]]:
+    """The lineage edges an ``attack-path`` or ``blast-radius`` query runs over."""
+    # A mistyped path must not read as "no path" or "no blast radius".
+    _require_lineage_capsule(capsule_dir, command, manifest_optional=True)
+    from novafabric.kg.spkg.provo_mapping import read_lineage_edges
+
+    return read_lineage_edges(capsule_dir)
+
+
+def _spkg_unknown_entities(
+    edges: list[dict[str, Any]], entities: list[tuple[str, str]], capsule_dir: Path
+) -> bool:
+    """Say which *entities* (spec, node id) the lineage does not name; True if any."""
+    from novafabric.kg.spkg.graph_store import entity_ids
+
+    if not edges:
+        console.print(
+            f"[yellow]No lineage edges in {escape(capsule_dir.name)}.[/yellow]",
+            highlight=False,
+        )
+        return True
+    known = entity_ids(edges)
+    unknown = [spec for spec, node_id in entities if node_id not in known]
+    for spec in unknown:
+        console.print(
+            f"[yellow]![/yellow] {escape(spec)} is not in this capsule's lineage.",
+            highlight=False,
+        )
+    return bool(unknown)
+
+
+def _spkg_store(edges: list[dict[str, Any]]) -> SpkgGraphStore:
+    """Build a throwaway in-process SPKG LPG from lineage edges."""
     try:
         from novafabric.kg.spkg.graph_store import SpkgGraphStore
-        from novafabric.kg.spkg.provo_mapping import read_lineage_edges
     except ImportError as exc:
         console.print(
             f"[red]Error:[/red] {exc} — install the SPKG extra: {rich_install_command('spkg')}",
             highlight=False,
         )
         raise typer.Exit(1)
-    edges = read_lineage_edges(capsule_dir)
     store = SpkgGraphStore()
     store.ingest_edges(edges)
     return store
@@ -1242,7 +1311,8 @@ def kg_attack_path_cmd(
         str, typer.Option("--to", help="Target entity as 'kind:ref', e.g. dataset:secrets.")
     ],
     max_depth: Annotated[
-        int, typer.Option("--max-depth", help="Maximum path length to search.")
+        int,
+        typer.Option("--max-depth", min=1, max=30, help="Maximum path length to search."),
     ] = 6,
 ) -> None:
     """Shortest attack path between two entities in the SPKG (UC2 lateral-movement).
@@ -1259,23 +1329,27 @@ def kg_attack_path_cmd(
 
     s_kind, s_ref = _parse_entity(from_entity)
     t_kind, t_ref = _parse_entity(to_entity)
-    store = _spkg_store_from_capsule(capsule_dir)
+    source_id, target_id = node_id_for(s_kind, s_ref), node_id_for(t_kind, t_ref)
+    edges = _spkg_query_edges(capsule_dir, "nova kg attack-path")
+    if _spkg_unknown_entities(
+        edges, [(from_entity, source_id), (to_entity, target_id)], capsule_dir
+    ):
+        return
+    store = _spkg_store(edges)
     try:
-        hops = store.attack_path(
-            node_id_for(s_kind, s_ref), node_id_for(t_kind, t_ref), max_depth=max_depth
-        )
+        hops = store.attack_path(source_id, target_id, max_depth=max_depth)
     finally:
         store.close()
 
     if hops is None:
         console.print(
-            f"[green]✓[/green] No attack path {from_entity} → {to_entity} "
+            f"[green]✓[/green] No attack path {escape(from_entity)} → {escape(to_entity)} "
             f"within {max_depth} hops.",
             highlight=False,
         )
     else:
         console.print(
-            f"[yellow]⚠ Attack path found:[/yellow] {from_entity} → {to_entity} "
+            f"[yellow]⚠ Attack path found:[/yellow] {escape(from_entity)} → {escape(to_entity)} "
             f"in [bold]{hops}[/bold] hop(s).",
             highlight=False,
         )
@@ -1298,7 +1372,7 @@ def kg_blast_radius_cmd(
         ),
     ] = False,
     max_depth: Annotated[
-        int, typer.Option("--max-depth", help="Maximum traversal depth.")
+        int, typer.Option("--max-depth", min=1, max=30, help="Maximum traversal depth.")
     ] = 6,
 ) -> None:
     """Impact/blast-radius of an entity across the SPKG (UC3 supply-chain propagation).
@@ -1314,9 +1388,12 @@ def kg_blast_radius_cmd(
     from novafabric.lineage._types import node_id_for
 
     kind, ref = _parse_entity(entity)
-    store = _spkg_store_from_capsule(capsule_dir)
+    node_id = node_id_for(kind, ref)
+    edges = _spkg_query_edges(capsule_dir, "nova kg blast-radius")
+    if _spkg_unknown_entities(edges, [(entity, node_id)], capsule_dir):
+        return
+    store = _spkg_store(edges)
     try:
-        node_id = node_id_for(kind, ref)
         affected = (
             store.ancestors(node_id, max_depth)
             if upstream
@@ -1325,18 +1402,29 @@ def kg_blast_radius_cmd(
     finally:
         store.close()
 
+    from novafabric.kg.spkg.graph_store import cut_by_depth
+
+    if cut_by_depth(edges, {node_id, *(row[0] for row in affected)}, upstream=upstream):
+        typer.echo(
+            f"Warning: partial result, there are more nodes beyond depth {max_depth} "
+            "(raise --max-depth).",
+            err=True,
+        )
     direction = "provenance (upstream)" if upstream else "blast radius (downstream)"
     if not affected:
         console.print(
-            f"[green]✓[/green] No {direction} for {entity} within {max_depth} hops.",
+            f"[green]✓[/green] No {direction} for {escape(entity)} within {max_depth} hops.",
             highlight=False,
         )
         return
     table = Table(
-        title=f"SPKG {direction} — {entity} (≤{max_depth} hops, {len(affected)} entities)"
+        title=(
+            f"SPKG {direction} — {escape(entity)} "
+            f"(≤{max_depth} hops, {len(affected)} entities)"
+        )
     )
     table.add_column("kind")
     table.add_column("ref")
     for _nid, k, r in sorted(affected, key=lambda x: (x[1], x[2])):
-        table.add_row(k, r)
+        table.add_row(escape(k), escape(r))
     console.print(table)

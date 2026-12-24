@@ -89,6 +89,14 @@ def note_capture_failure(hook: str, stream: str, exc: BaseException) -> None:
         pass
 
 
+def exception_text(error: BaseException) -> str:
+    """``str(error)`` for a record. The call is user code: never raises."""
+    try:
+        return str(error)
+    except Exception:  # noqa: BLE001 -- the call is recorded either way
+        return f"(unprintable {type(error).__name__})"
+
+
 @contextmanager
 def fail_open(hook: str, stream: str) -> Iterator[None]:
     """Run a record step; on failure log + count it instead of raising."""

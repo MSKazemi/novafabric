@@ -215,3 +215,49 @@ def test_stdout_redirected_to_a_file_is_a_valid_receipt(
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout)["subject_id"] == "carol@example.com"
     assert "DEK destroyed" in result.stderr
+
+
+# ---------------------------------------------------------------------------
+# Stores a key destruction leaves as they are
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("url", ["", "nats://broker.invalid:4222"])
+def test_erase_status_and_queue_name_the_stores_not_cleared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    """Named only when such a store is configured; the exit code stays 0 either way."""
+    from novafabric.pii import erasure_queue as eq
+
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path))
+    monkeypatch.setenv("NOVA_PII_PEPPER", _PEPPER)
+    monkeypatch.chdir(tmp_path)  # the KuzuDB default path is relative
+    for name in ("NOVA_NATS_STREAM", "OPENLINEAGE_FILE", "OPENLINEAGE_URL",
+                 "NOVA_CLICKHOUSE_URL", "NOVA_JANUSGRAPH_URL", "NOVA_KUZU_PATH"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("NOVA_NATS_URL", url)
+    expected = ["nats-jetstream"] if url else None
+    subject = "copy-test@example.com"
+    _setup_store_with_subject(tmp_path, subject)
+    capsule = tmp_path / "capsules" / "cap-copy"
+    _capsule_with_subject(tmp_path / "capsules", "cap-copy", subject)
+    queue = eq.ErasureQueue(eq.erasure_db_path())
+    request = queue.create_request(subject_id=subject)
+    queue.close()
+
+    erased = runner.invoke(app, ["pii", "erase", subject, "--retention-months", "0"])
+    status = runner.invoke(app, ["pii", "status", str(capsule), "--json"])
+
+    assert erased.exit_code == 0, erased.output
+    assert status.exit_code == 0, status.output
+    assert json.loads(erased.stdout).get("not_erased") == expected
+    assert json.loads(status.stdout).get("not_erased") == expected
+    assert ("Erasure is incomplete" in erased.stderr) is bool(url)
+
+    queue = eq.ErasureQueue(eq.erasure_db_path())
+    queue.finalize(request.request_id, state=eq.STATE_COMPLETED, receipt=None)
+    queue.close()
+    listed = runner.invoke(app, ["pii", "erasure-queue", "list", "--json"])
+
+    assert listed.exit_code == 0, listed.output
+    assert json.loads(listed.stdout).get("not_erased") == expected

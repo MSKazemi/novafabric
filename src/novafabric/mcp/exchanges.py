@@ -74,7 +74,11 @@ def detect_tasks_extension(message: dict[str, Any]) -> dict[str, Any] | None:
         if isinstance(extensions, dict) and TASKS_EXTENSION_KEY in extensions:
             return {
                 "present": True,
-                "digest": payload_digest(extensions[TASKS_EXTENSION_KEY]),
+                # Redacted first, as the leg's own payload digest is: a
+                # detected secret must leave no digest to test guesses against.
+                "digest": payload_digest(
+                    redact_json_strings(extensions[TASKS_EXTENSION_KEY])
+                ),
             }
     return None
 

@@ -358,6 +358,8 @@ does not change the capsule, and `lineage.jsonl` gets a `consumed` edge to the
 version (`triage@1`), never to the label. Only identifiers and the hash are
 written, at every capture level; the asset's content is not.
 
+- [`nova diff`](cli-reference.md#nova-diff-capsule-a-capsule-b) compares what two runs
+  recorded here: another version or content hash is a change.
 - A reference that does not resolve (no such asset or label, or no registry) is
   recorded with `resolved_version: "unknown"`, gets no lineage edge, and the
   call returns `None`. A string that is not a reference is not recorded.
@@ -1444,7 +1446,7 @@ edit a prior record: submit a *new* score whose `supersedes` names the prior
 ## REST client
 
 **Maturity: experimental (ADR-0202 P1, shipped 2026-07-24).** A typed, sync
-httpx client for the multi-tenant `nova server` REST API (`/v0`,
+httpx client for the multi-user `nova server` REST API (`/v0`,
 `api/openapi.yaml`). This is **server-mode tooling**: every local-first
 feature above works without it, and importing it performs no I/O — the client
 sends no request other than the ones you invoke (no telemetry, no update
@@ -1529,8 +1531,10 @@ Contract points (the normative spec is in the maintainers' internal design notes
   the envelope `code` verbatim, with an `unknown_error` fallback for
   non-envelope bodies. Redirects are not followed: a 3xx raises
   `NovaFabricAPIError`, and so does a 2xx body that is not the expected JSON
-  (`code="invalid_response"`). Transport failures raise `NovaFabricTransportError`
-  (`NovaFabricTimeout` for timeouts) — never an API error.
+  (`code="invalid_response"`). Transport failures, and a body that cannot be
+  decoded, raise `NovaFabricTransportError` (`NovaFabricTimeout` for timeouts) —
+  never an API error. A URL `httpx` cannot parse, and a `run_id` or `asset_id` of
+  `""`, `"."` or `".."`, raise `NovaFabricConfigError` and send nothing.
 - **Retries** — bounded. A `GET` is retried on connect errors and
   429/502/503/504, honoring `Retry-After` (capped 30 s; a
   value that cannot be parsed falls back to the computed backoff, which is

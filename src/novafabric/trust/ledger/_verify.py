@@ -72,6 +72,7 @@ from typing import TYPE_CHECKING, Any, Callable, TypeGuard
 import yaml
 
 from novafabric._capsule_fs import CapsuleEntryError
+from novafabric._oneline import visible
 from novafabric.evidence.intoto import (
     DSSE_PAYLOAD_TYPE,
     dsse_pae,
@@ -83,6 +84,7 @@ from novafabric.trust.ledger._anchor import (
     KeyHistory,
     UnsignedAttestationLineError,
     attestation_stream_bytes,
+    discover_jsonl_streams,
     require_public_key,
     same_key,
     verify_attestation_lines,
@@ -148,6 +150,24 @@ class LedgerVerdict:
     # checkpoint and how many rotations led to it.
     current_keyid: str | None = None
     rotations: int = 0
+    # Set when the verdict is OK: ``.jsonl`` files the checkpoint signs no head for.
+    # Nothing about them was verified.
+    unanchored_streams: tuple[str, ...] = ()
+
+
+#: Most uncovered streams named one by one; the count is always given.
+_MAX_UNANCHORED_NAMED = 20
+
+
+def unanchored_note(verdict: LedgerVerdict) -> str | None:
+    """One line naming the streams an OK verdict says nothing about, or None."""
+    names = verdict.unanchored_streams
+    if not names:
+        return None
+    shown = ", ".join(visible(n) for n in names[:_MAX_UNANCHORED_NAMED])
+    if len(names) > _MAX_UNANCHORED_NAMED:
+        shown += f" (+{len(names) - _MAX_UNANCHORED_NAMED} more)"
+    return f"not covered by the checkpoint ({len(names)}), so not verified: {shown}"
 
 
 def exit_code_for(verdict: LedgerVerdict) -> int:
@@ -588,9 +608,15 @@ def verify_ledger(
             reasons=["external anchor value does not match checkpoint"],
         )
 
+    signed_streams = {str(head["stream"]) for head in checkpoint["streams"]}
     return LedgerVerdict(
         ok=True,
         exit=LedgerExit.OK,
+        unanchored_streams=tuple(
+            f"{name}.jsonl"
+            for name in discover_jsonl_streams(capsule_dir)
+            if name not in signed_streams
+        ),
         merkle_inclusion=merkle_inclusion,
         current_keyid=None if history is None else history.current_keyid,
         rotations=0 if history is None else history.rotations,

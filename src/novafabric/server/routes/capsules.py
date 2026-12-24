@@ -45,7 +45,16 @@ from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError, is_re
 from novafabric.eval.score_submission import (
     ScoreSubmissionRequest as _ScoreSubmissionRequest,
 )
-from novafabric.retention.derived import drop_derived_rows
+from novafabric.retention.derived import (
+    GraphEntry,
+    RunIdDirs,
+    drop_derived_rows,
+    forget_in_knowledge_graph,
+    graph_entry,
+    not_erased,
+    set_ingest_tracked,
+)
+from novafabric.retention.holds import HoldLocations
 from novafabric.serve.refusal_text import delete_refusal, path_refusal, score_refusal
 from novafabric.serve.safe_errors import client_error_text, withheld_text
 from novafabric.serve.seal_listing import SealListing
@@ -65,6 +74,7 @@ from novafabric.server.deps import (
     get_capsule_store,
     get_config,
     get_db_path,
+    get_hold_locations,
     get_metadata_store_dep,
     require_local_capsules,
 )
@@ -712,6 +722,20 @@ async def delete_capsule(
     Deleting an already-deleted id is a 404 (delete is evidenced, not
     idempotent-silent).
     """
+    # Off the event loop: purging the knowledge graph takes seconds.
+    return await capsule_delete.in_delete_thread(
+        partial(_delete_one, request, run_id, capsule_dir, db_path, auth)
+    )
+
+
+def _delete_one(
+    request: Request,
+    run_id: str,
+    capsule_dir: Path,
+    db_path: Path | None,
+    auth: AuthContext,
+) -> dict[str, Any] | JSONResponse:
+    """The work of :func:`delete_capsule`."""
     if not capsule_delete.is_valid_run_id(run_id):
         raise BadRequestError("invalid run_id")
     if not capsule_delete.capsule_exists(capsule_dir, run_id):
@@ -731,7 +755,9 @@ async def delete_capsule(
         if not capsule_delete.capsule_exists(capsule_dir, run_id):
             raise NotFoundError(f"Capsule '{run_id}' not found.")
         try:
-            capsule_delete.check_deletable(capsule_dir, run_id)
+            capsule_delete.check_deletable(
+                capsule_dir, run_id, locations=get_hold_locations(request)
+            )
         except capsule_delete.DeleteBlockedError as exc:
             _audit_append(
                 action="capsule_delete_refused",
@@ -753,12 +779,17 @@ async def delete_capsule(
             raise ConflictError(message, code=exc.code, details=details)
 
     store, tenant_id = _index_store(auth)
+    graph = graph_entry(capsule_dir / run_id)  # before the delete moves it
+    kept: list[str] = []  # local stores that keep rows of the run
     conn = capsule_index.open_index(db_path)
     try:
-        capsule_delete.execute_delete(
+        outcome = capsule_delete.execute_delete(
             capsule_dir, run_id, conn,
             store=store, tenant_id=tenant_id, actor=auth.subject,
-            drop_rows=partial(drop_derived_rows, run_id, capsule_dir / run_id, db_path),
+            drop_rows=partial(
+                drop_derived_rows, run_id, capsule_dir / run_id, db_path, graph=graph,
+                left=kept,
+            ),
         )
     except capsule_delete.DeleteFailedError as exc:
         _audit_append(
@@ -779,13 +810,17 @@ async def delete_capsule(
     # ADR-0208 D3 (experimental): negative usage-ledger rows so workspace
     # budgets reflect the reclaimed storage. Fail-safe, never fails the delete.
     _record_usage_capsule_deleted(request, run_id, auth.subject)
+    left = not_erased(metadata_rows_removed=outcome.metadata_rows_removed, kept=kept)
+    partly: dict[str, Any] = {"not_erased": left} if left else {}
+    if outcome.residue:  # name only: the path is the server's
+        partly["residue"] = Path(outcome.residue).name
     _audit_append(
         action="capsule_delete",
-        args={"run_id": run_id, "via": "api"},
+        args={"run_id": run_id, "via": "api", **partly},
         cli_equivalent=f"nova capsule delete {run_id}",
         actor_token_fp=auth.subject,
     )
-    return {"ok": True, "run_id": run_id, "audit": {"action": "capsule_delete"}}
+    return {"ok": True, "run_id": run_id, "audit": {"action": "capsule_delete"}, **partly}
 
 
 class BulkDeleteRequest(BaseModel):
@@ -820,6 +855,44 @@ async def bulk_delete_capsules(
     no transactional rollback — partial progress is visible, not undone.
     ``dry_run`` returns the identical report while deleting nothing.
     """
+    # Off the event loop: a batch can take long.
+    return await capsule_delete.in_delete_thread(
+        partial(_bulk_delete, request, body, capsule_dir, db_path, config, auth)
+    )
+
+
+def _deletable_now(
+    capsule_dir: Path, run_ids: list[str], locations: HoldLocations
+) -> dict[str, GraphEntry]:
+    """The batch's capsules that pass the delete checks, with their graph entries.
+
+    Changes nothing and reports nothing: the delete loop checks each one again.
+    """
+    ready: dict[str, GraphEntry] = {}
+    for run_id in dict.fromkeys(run_ids):
+        if not capsule_delete.is_valid_run_id(run_id):
+            continue
+        try:
+            if not capsule_delete.capsule_exists(capsule_dir, run_id):
+                continue
+            if capsule_delete.inconsistent_tombstones(capsule_dir, run_id):
+                continue  # its delete is refused
+            capsule_delete.check_deletable(capsule_dir, run_id, locations=locations)
+            ready[run_id] = graph_entry(capsule_dir / run_id)
+        except (OSError, capsule_delete.DeleteBlockedError):
+            continue
+    return ready
+
+
+def _bulk_delete(
+    request: Request,
+    body: BulkDeleteRequest,
+    capsule_dir: Path,
+    db_path: Path | None,
+    config: ServerConfig,
+    auth: AuthContext,
+) -> dict[str, Any]:
+    """The work of :func:`bulk_delete_capsules`."""
     max_items = config.bulk.max_items
     if not body.run_ids:
         raise BadRequestError("run_ids must be a non-empty list")
@@ -836,9 +909,40 @@ async def bulk_delete_capsules(
     counts = {"deleted": 0, "held": 0, "not_found": 0, "errors": 0,
               "invalid_id": 0, "duplicate": 0}
     seen: set[str] = set()
+    left: dict[str, None] = {}  # ordered union over the items actually deleted
 
     store, tenant_id = _index_store(auth)
     refusals: list[dict[str, Any]] = []
+    # The app's: storage lost before or during the batch refuses what is left.
+    locations = get_hold_locations(request)
+    # One knowledge-graph purge for the whole batch, not one worker per capsule.
+    # It comes first, so a graph that cannot be written keeps the capsules; a
+    # capsule that is then refused or fails can be out of the graph while still
+    # stored, and ingest adds it again.
+    ready = {} if body.dry_run else _deletable_now(capsule_dir, body.run_ids, locations)
+    batch = list(ready.values())
+    gone: dict[str, GraphEntry] = {}
+    known: RunIdDirs | None = None
+    graph_error: Exception | None = None
+    try:
+        # The batch is still in the store: keep a running auto-ingest off it.
+        set_ingest_tracked(batch, True)
+        if batch:
+            known = RunIdDirs(batch)  # every manifest, once for the batch
+        forget_in_knowledge_graph(batch, known)
+    except Exception as exc:  # noqa: BLE001 — each of these items reports it and is kept
+        graph_error = exc
+
+    def _drop_rows(
+        run_id: str, graph: GraphEntry, in_graph: bool, rows_left: list[str]
+    ) -> None:
+        if not in_graph and graph_error is not None:
+            raise graph_error
+        drop_derived_rows(
+            run_id, capsule_dir / run_id, db_path, graph=graph, in_graph=in_graph,
+            known=known, left=rows_left,
+        )
+
     conn = capsule_index.open_index(db_path)
     try:
         for run_id in body.run_ids:
@@ -872,7 +976,9 @@ async def bulk_delete_capsules(
                 ):
                     found = capsule_delete.capsule_exists(capsule_dir, run_id)
                     if found:
-                        capsule_delete.check_deletable(capsule_dir, run_id)
+                        capsule_delete.check_deletable(
+                            capsule_dir, run_id, locations=locations
+                        )
             except OSError as exc:
                 results.append({
                     "run_id": run_id, "outcome": "error", "code": "delete_failed",
@@ -900,10 +1006,16 @@ async def bulk_delete_capsules(
                 counts["deleted"] += 1
                 continue
             try:
-                capsule_delete.execute_delete(
+                # Not in the batch purge (put back above): purge it on its own.
+                graph = ready.get(run_id) or graph_entry(capsule_dir / run_id)
+                rows_left: list[str] = []
+                outcome = capsule_delete.execute_delete(
                     capsule_dir, run_id, conn,
                     store=store, tenant_id=tenant_id, actor=auth.subject,
-                    drop_rows=partial(drop_derived_rows, run_id, capsule_dir / run_id, db_path),
+                    drop_rows=partial(
+                        _drop_rows, run_id, graph, run_id not in ready, rows_left
+                    ),
+                    known=known,
                 )
             except Exception as exc:  # noqa: BLE001 — per-item report; item itself is rolled back
                 code = getattr(exc, "code", "delete_failed")
@@ -913,18 +1025,49 @@ async def bulk_delete_capsules(
                 })
                 counts["errors"] += 1
                 continue
-            results.append({"run_id": run_id, "outcome": "deleted"})
+            gone[run_id] = graph
+            kept = not_erased(
+                metadata_rows_removed=outcome.metadata_rows_removed, kept=rows_left
+            )
+            left.update(dict.fromkeys(kept))
+            residue = {"residue": Path(outcome.residue).name} if outcome.residue else {}
+            results.append({"run_id": run_id, "outcome": "deleted", **residue})
             counts["deleted"] += 1
             # ADR-0208 D3: per-item negative usage rows (fail-safe).
             _record_usage_capsule_deleted(request, run_id, auth.subject)
             _audit_append(
                 action="capsule_delete",
-                args={"run_id": run_id, "via": "bulk", "bulk_id": bulk_id},
+                args={
+                    "run_id": run_id, "via": "bulk", "bulk_id": bulk_id,
+                    **({"not_erased": kept} if kept else {}),
+                    **residue,
+                },
                 cli_equivalent=f"nova capsule delete {run_id}",
                 actor_token_fp=auth.subject,
             )
     finally:
         conn.close()
+        try:
+            # An ingest that listed its capsules before the first purge (auto-ingest,
+            # `nova kg ingest --all`) may have put these back while they were stored.
+            forget_in_knowledge_graph(list(gone.values()))
+        except Exception as exc:  # noqa: BLE001 — the capsules are gone: say what is left
+            reason = client_error_text(exc, where="bulk delete: purging the graph again")
+            for item in results:
+                if item["outcome"] == "deleted" and item["run_id"] in gone:
+                    item.update(
+                        outcome="error",
+                        code="graph_purge_failed",
+                        message="the capsule was deleted, but the knowledge graph may "
+                        f"still hold the run: {reason}",
+                    )
+                    counts["deleted"] -= 1
+                    counts["errors"] += 1
+            left["knowledge-graph"] = None
+        try:
+            set_ingest_tracked(batch, False)
+        except Exception:  # noqa: BLE001 — the deletes are done; report them
+            logger.warning("bulk delete: ingest tracker rows not removed", exc_info=True)
 
     if refusals:
         # One chained refusal entry per request (spec: keep the log bounded).
@@ -949,11 +1092,11 @@ async def bulk_delete_capsules(
     }
     _audit_append(
         action="capsule_bulk_delete",
-        args={"bulk_id": bulk_id, **summary},
+        args={"bulk_id": bulk_id, **summary, **({"not_erased": list(left)} if left else {})},
         cli_equivalent="nova capsule delete … (bulk)",
         actor_token_fp=auth.subject,
     )
-    return {"results": results, "summary": summary}
+    return {"results": results, "summary": summary, **({"not_erased": list(left)} if left else {})}
 
 
 # ---------- external score submission (ADR-0119, experimental) ----------

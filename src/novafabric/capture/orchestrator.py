@@ -130,6 +130,25 @@ def _host_block(runner: RunnerSpec, metadata: dict[str, Any]) -> dict[str, Any]:
     return host
 
 
+def _capture_gaps(runner: RunnerSpec, metadata: dict[str, Any]) -> dict[str, str]:
+    """``metadata`` entries for what this run is known not to have captured.
+
+    Without them a runner that cannot capture leaves a capsule whose zero call
+    counts read as "no calls" (ADR-0272). Only fixed strings cross into the
+    manifest; a runner's own error text stays out of it.
+    """
+    gaps: dict[str, str] = {}
+    reason = getattr(runner, "wire_capture_gap", None)
+    if isinstance(reason, str):
+        gaps["wire_capture"] = "unavailable"
+        gaps["wire_capture_reason"] = reason
+    if metadata.get("capsule_sync") == "failed":
+        gaps["in_pod_capsule_sync"] = "failed"
+    if metadata.get("output_capture") == "incomplete":
+        gaps["workload_output"] = "incomplete"
+    return gaps
+
+
 @dataclass
 class CaptureResult:
     """What :meth:`CaptureOrchestrator.run` hands back to its caller.
@@ -805,6 +824,9 @@ class CaptureOrchestrator:
             "mutating_tool_count": 0,
             "exit_code": exit_code,
         }
+        gaps = _capture_gaps(self._runner, runner_result.runner_metadata)
+        if gaps:
+            manifest["metadata"] = gaps
         # ADR-0126: additive optional deployment-context tag. Absent when no
         # explicit source supplied it — the manifest is byte-compatible with
         # pre-ADR-0126 capsules in that case.

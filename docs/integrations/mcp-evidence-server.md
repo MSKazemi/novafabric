@@ -89,7 +89,7 @@ Desktop, Cursor, VS Code), what was verified with each, and troubleshooting are 
 
 ## What a result vouches for
 
-*The behaviour in this section is in v0.123.0 and later; v0.122.0 and earlier releases do not have it.*
+*The behaviour in this section is in v0.124.0 and later; v0.122.0 and earlier releases do not have it.*
 
 No tool presents evidence as better than it is:
 
@@ -136,14 +136,14 @@ No tool presents evidence as better than it is:
 
 **Two tools and one option are new in v0.111.0.** v0.110.0 has three tools: `list_capsules`, `get_capsule_summary` and `verify_capsule`. `diff_capsules`, `get_capsule_lineage` and `--call-timeout` first ship in v0.111.0.
 
-`verify_bundle` and `replay_support` are new after v0.122.0. The server now has seven tools.
+`verify_bundle` and `replay_support` are new in v0.124.0. The server now has seven tools.
 
 All seven tools are declared `readOnlyHint: true`, `destructiveHint: false`,
 `idempotentHint: true`, `openWorldHint: false`, and accept no arguments other than the ones listed.
 
 | Tool | Arguments | Returns |
 |---|---|---|
-| `list_capsules` | `root` (scope index, optional), `cursor` (optional), `limit` (1–200, default 50) | `capsules`: `{root, capsule, sealed}` per capsule, `count`, `next_cursor` (`null` on the last page) and `skipped_unaddressable`, the number of capsule directories skipped because their name could not be passed back as a `capsule` argument (not valid UTF-8, a control or invisible character, or a name the secret-redaction rules would mask, such as a 64-character hex digest; the other tools still accept that name). `skipped_unreadable` counts the directories whose contents could not be examined (permissions, an I/O error), so whether they are capsules is unknown; it is on `main`, not in v0.122.0 or earlier. `sealed` means a seal is present, not that it verifies. |
+| `list_capsules` | `root` (scope index, optional), `cursor` (optional), `limit` (1–200, default 50) | `capsules`: `{root, capsule, sealed}` per capsule, `count`, `next_cursor` (`null` on the last page) and `skipped_unaddressable`, the number of capsule directories skipped because their name could not be passed back as a `capsule` argument (not valid UTF-8, a control or invisible character, or a name the secret-redaction rules would mask, such as a 64-character hex digest; the other tools still accept that name). `skipped_unreadable` counts the directories whose contents could not be examined (permissions, an I/O error), so whether they are capsules is unknown; it is in v0.124.0 and later. `sealed` means a seal is present, not that it verifies. |
 | `get_capsule_summary` | `capsule`, `root` (optional) | Allowlisted manifest fields (`fields`), the names of the fields it withheld (`withheld_fields`), the evidence file names the seal covers (`evidence_files`), `manifest_source`, `sealed`, `capture_incomplete`, `capture_tampered` and, for a removed seal, `tampered`. `signature_checked` is always `false`. |
 | `diff_capsules` | `capsule_a`, `capsule_b`, `root_a` and `root_b` (both optional) | What the two manifests claim, compared. `fields` holds `same` (field names), `different` (both values and `display_identical`), `only_a`, `only_b` and `not_compared` (field names), for the same allowlist the summary uses. `evidence_files` holds `only_a`, `only_b` and `digest_differs` (each `{names, count, truncated}`), `same_count`, and `recorded`: `present`, `absent` or `unusable` for each side. Also `a` and `b` (`root`, `capsule`, `manifest_source`, `sealed`, `capture_incomplete`, `capture_tampered` and, for a removed seal, `tampered`), `basis`, and `signature_checked`, always `false`. |
 | `get_capsule_lineage` | `capsule`, `root` (optional), `cursor` (optional), `limit` (1–200, default 50) | One page of the edges in the capsule's own `lineage.jsonl` (`edges`, and `count`, the number on this page), with only structural fields: `edge_id`, `edge_type`, `direction`, `created_at`, `confidence`, `schema_version`, `capsule_run_id`, `emitter` (`name`, `version`), `source` and `target` (`kind`, `run_id`, `asset_ref`) and `evidence_refs`. Also `withheld_edge_fields` (`{names, count, truncated}`), `skipped_lines`, `next_cursor`, `run_links` (`parent_run_id`, `replay_of_run_id`, `replay_mode`, `session_id` from the manifest), `withheld_run_links`, `lineage_file` (`present`, `absent` or `unusable`), `basis`, `manifest_source`, `sealed`, `seal_check`, `capture_incomplete`, `capture_tampered`, `tampered` for a removed seal, and `signature_checked`, always `false`. |
@@ -304,11 +304,11 @@ A tool call the server refuses returns a normal result with `isError: true` and
 | `outside_scope` | The capsule entry or bundle file is a symbolic link or resolves outside its scope directory. |
 | `capsule_not_found` | No capsule directory of that name in scope. |
 | `ambiguous_capsule` | More than one scope directory holds that name. Pass `root`. |
-| `capsule_unreadable` | The signed manifest's signature does not verify, or the manifest is present but unusable: a link, a special file such as a FIFO, over 16 MiB, not valid UTF-8, JSON or YAML, nested too deeply to parse, or not a mapping. |
+| `capsule_unreadable` | The signed manifest's signature does not verify, or the manifest is present but unusable: a link, a special file such as a FIFO, over 16 MiB, not valid UTF-8, JSON or YAML, nested too deeply to parse, or not a mapping. Also a capsule that cannot be examined (permissions, I/O error), so that it is not reported as absent. Without `root`, also when one scope holds a readable capsule of that name and another cannot be examined; pass `root`. |
 | `bundle_not_found` | No file of that bundle name in scope. |
 | `ambiguous_bundle` | More than one scope directory holds that bundle name. Pass `root`. |
-| `bundle_unreadable` | The bundle is not a regular file, not a usable ZIP bundle or too large, or the configured trust list cannot be used. |
-| `scope_unreadable` | `list_capsules` could not read a scope directory: it was removed, or permissions or an I/O error stop it. On `main`, not in v0.122.0 or earlier. |
+| `bundle_unreadable` | The bundle is not a regular file, not a usable ZIP bundle or too large, or the configured trust list cannot be used, or the file cannot be examined (permissions, I/O error). Without `root`, also when another scope holds a readable bundle of that name; pass `root`. |
+| `scope_unreadable` | `list_capsules` could not read a scope directory: it was removed, or permissions or an I/O error stop it. In v0.124.0 and later. |
 | `response_too_large` | The result would exceed 512 KiB. Ask for a smaller page. |
 | `internal_error` | The tool failed. The exception type is in the result. Its type and code location are on the server's stderr. |
 | `timeout` | The call did not finish within `--call-timeout` seconds. Its result is discarded, never sent late. The tool name and the limit are on the server's stderr. |

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { clsx } from 'clsx';
-import { api } from '../../../lib/api';
+import { api, type CostAggregate } from '../../../lib/api';
 import { SuggestInput } from '../../ui/SuggestInput';
 import ReportChart from '../ReportChart';
 import CostToolsPanel from '../CostToolsPanel';
@@ -35,7 +35,7 @@ interface CostReport {
   } | null;
   by_model: Array<Record<string, unknown>>;
   unpriced_models?: string[];
-  aggregate?: { computable: boolean; reason?: string; remedy?: string };
+  aggregate?: CostAggregate;
   note: string;
 }
 
@@ -87,6 +87,9 @@ function ReportPanel({ report }: { report: CostReport }) {
   const backendColor = report.ok
     ? 'text-[var(--color-status-success)] border-[color-mix(in_oklab,var(--color-status-success)_35%,transparent)]'
     : 'text-[var(--color-status-pending)] border-[color-mix(in_oklab,var(--color-status-pending)_35%,transparent)]';
+  const notes = report.aggregate?.notes;
+  const unreadable = report.totals?.unreadable_runs ?? notes?.unreadable_runs;
+  const lowerBound = notes?.cost_is_lower_bound && report.totals?.cost_usd != null;
   return (
     <div className="space-y-3">
       <div className="flex items-center gap-2 flex-wrap">
@@ -116,7 +119,8 @@ function ReportPanel({ report }: { report: CostReport }) {
         </div>
         <div className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-3 py-2">
           <p className={labelClass}>cost (USD)</p>
-          <p className="text-lg font-mono font-bold text-[var(--color-text)]">{fmtUsd(report.totals?.cost_usd)}</p>
+          <p className="text-lg font-mono font-bold text-[var(--color-text)]">{lowerBound ? '≥ ' : ''}{fmtUsd(report.totals?.cost_usd)}</p>
+          {lowerBound && <p className="text-[10px] text-[var(--color-status-warning)]">lower bound</p>}
         </div>
       </div>
 
@@ -132,12 +136,19 @@ function ReportPanel({ report }: { report: CostReport }) {
         </p>
       )}
 
-      {report.totals?.unreadable_runs ? (
+      {unreadable ? (
         <p role="status" data-testid="cost-incomplete" className="text-xs text-[var(--color-status-warning)]">
-          Incomplete total: the model calls of {report.totals.unreadable_runs} run(s) could not
-          be read and are not counted.
+          Incomplete total: the model calls of {unreadable} run(s) could not be read and may not
+          be counted.
         </p>
       ) : null}
+
+      {notes?.unreadable_runs_checked === false && (
+        <p role="status" data-testid="cost-unchecked" className="text-xs text-[var(--color-status-warning)]">
+          These totals may be incomplete: the server could not check for runs whose model calls
+          could not be read.
+        </p>
+      )}
 
       {/* An unpriced call contributes $0.00 to the total. That is not a
           measurement that it was free, so the figure must not be shown bare —
@@ -212,7 +223,7 @@ export default function CostTab() {
     // Default load: empty report (no run_id, last 7 days)
     api.costReport()
       .then(setReport)
-      .catch(() => {});
+      .catch((e) => setErr((e as Error).message));
   }, []);
 
   const refresh = useCallback(async () => {

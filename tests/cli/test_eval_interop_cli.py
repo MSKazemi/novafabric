@@ -230,6 +230,17 @@ def test_import_inspect_missing_log_fails(tmp_path: Path) -> None:
     assert result.exit_code == 2
 
 
+def test_second_import_is_refused_and_keeps_the_first_record(tmp_path: Path) -> None:
+    cap = tmp_path / "capsule"
+    args = ["eval", "import-inspect", str(VALID_LOG), "--capsule", str(cap)]
+    assert runner.invoke(app, args).exit_code == 0
+    record = cap / "extensions" / "org.inspect" / "import.json"
+    before = (record.read_bytes(), (cap / "scores.jsonl").read_bytes())
+    again = runner.invoke(app, args)
+    assert again.exit_code == 2
+    assert (record.read_bytes(), (cap / "scores.jsonl").read_bytes()) == before
+
+
 def test_export_inspect_to_stdout(tmp_path: Path) -> None:
     cap = tmp_path / "capsule"
     runner.invoke(app, ["eval", "import-inspect", str(VALID_LOG), "--capsule", str(cap)])

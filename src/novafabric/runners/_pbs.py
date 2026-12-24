@@ -48,8 +48,13 @@ from novafabric.runners._options import coerce_str_dict, directive_value
 from novafabric.runners._poll import (
     cancel_after_deadline,
     cancel_on_interrupt,
+    cancel_submit_on_interrupt,
+    cancel_unconfirmed,
     jittered_sleep,
+    pbs_walltime_s,
+    read_finished_logs,
     read_log_pair,
+    wait_timeout_s,
 )
 from novafabric.runners._sitecustomize import HOOK_LOADER as _HOOK_LOADER
 from novafabric.runners._types import RunnerJobResult, RunnerJobSpec
@@ -102,7 +107,7 @@ class PBSRunner:
     - ``walltime`` (str) — wall-clock limit in ``HH:MM:SS`` format (``-l walltime=``).
       Default ``"01:00:00"``. If ``spec.timeout_s`` is set and ``walltime`` is
       not explicitly provided, the timeout is converted to HH:MM:SS automatically.
-    - ``job_name`` (str) — PBS job name (``-N``). Default: ``"nova-{run_id[:8]}"``.
+    - ``job_name`` (str) — PBS job name (``-N``). Default: ``"nf-{run_id[-12:]}"``.
     - ``poll_interval_s`` (float) — qstat poll interval in seconds. Default 30.0.
     - ``output_dir`` (str) — directory for stdout/stderr logs. Default: capsule dir.
     - ``extra_env`` (dict or ``"K=V,K2=V2"``) — variables exported in the job
@@ -127,10 +132,12 @@ class PBSRunner:
         qsub_bin: str = "qsub",
         qstat_bin: str = "qstat",
         qdel_bin: str = "qdel",
+        qselect_bin: str = "qselect",
     ) -> None:
         self._qsub = qsub_bin
         self._qstat = qstat_bin
         self._qdel = qdel_bin
+        self._qselect = qselect_bin
 
     # ------------------------------------------------------------------
     # Protocol implementation
@@ -170,11 +177,13 @@ class PBSRunner:
             walltime = "01:00:00"
 
         job_name_opt = opts.get("job_name")
-        job_name = (
-            str(job_name_opt)
-            if isinstance(job_name_opt, str) and job_name_opt
-            else f"nova-{spec.run_id[:8]}"
+        # A name only this run has, so a job whose id never came back can still be
+        # found (15 characters: the oldest PBS limit; the end of a run id is its
+        # random part). A name the user chose is kept, and never used to cancel.
+        own_name = (
+            None if isinstance(job_name_opt, str) and job_name_opt else f"nf-{spec.run_id[-12:]}"
         )
+        job_name = own_name or str(job_name_opt)
 
         output_dir_opt = opts.get("output_dir")
         output_dir = (
@@ -239,8 +248,8 @@ class PBSRunner:
             log_dir=str(output_dir),
             run_id=spec.run_id,
             # Body lines are shell: quote every value, as SlurmRunner does.
-            sitecustomize_dir=_shell_quote(str(spec.capsule_dir)),
-            capsule_dir=_shell_quote(str(spec.capsule_dir)),
+            sitecustomize_dir=_shell_quote(str(spec.capsule_dir.absolute())),
+            capsule_dir=_shell_quote(str(spec.capsule_dir.absolute())),
             span_id=_shell_quote(span_id),
         )
         script_content = render(
@@ -272,11 +281,17 @@ class PBSRunner:
                 timeout=30,
             )
         except subprocess.TimeoutExpired as exc:
+            # The server may have taken the job all the same: not "never started".
+            cancelled = self._cancel_unconfirmed(own_name)
             return RunnerJobResult(
-                exit_code=127,
-                runner_status="failed_setup",
+                exit_code=124,
+                runner_status="timeout",
                 stderr=scrub(exc.stderr or b""),
-                runner_error=f"`qsub` timed out: {exc}",
+                runner_error=f"`qsub` timed out: {exc}; the job may have been submitted" + (
+                    "" if cancelled["cancelled"] else
+                    " and may still be running; check `qstat`"
+                ),
+                runner_metadata={"queue": queue, **cancelled},
             )
         except OSError as exc:
             return RunnerJobResult(
@@ -284,6 +299,13 @@ class PBSRunner:
                 runner_status="failed_setup",
                 runner_error=f"PBS (qsub) not available on this system: {exc}",
             )
+        except (KeyboardInterrupt, SystemExit) as exc:
+            cancel_submit_on_interrupt(
+                exc, lambda: self._cancel_unconfirmed(own_name),
+                terminal=_PBS_TERMINAL_STATES,
+                runner_metadata={"queue": queue},
+            )
+            raise
 
         if sub.returncode != 0:
             return RunnerJobResult(
@@ -305,7 +327,10 @@ class PBSRunner:
             )
 
         # 4. Poll qstat -f until terminal state.
-        timeout = spec.timeout_s if spec.timeout_s is not None else 3600.0
+        timeout = wait_timeout_s(
+            spec.timeout_s,
+            pbs_walltime_s(walltime_opt) if isinstance(walltime_opt, str) else None,
+        )
         deadline = time.monotonic() + timeout
         last_state = "Q"
         exit_status_str = ""
@@ -348,7 +373,14 @@ class PBSRunner:
         # 5. Read stdout/stderr from the log files PBS wrote.
         # Named for this run (review capture-runners-18): a shared output_dir once
         # held one stdout.log every job wrote, so a run sealed another run's output.
-        stdout_bytes, stderr_bytes = read_log_pair(*_log_paths(output_dir, spec.run_id))
+        log_metadata: dict[str, Any] = {}
+        if last_state in _PBS_TERMINAL_STATES:
+            stdout_bytes, stderr_bytes = read_finished_logs(
+                *_log_paths(output_dir, spec.run_id),
+                poll_interval=poll_interval, metadata=log_metadata,
+            )
+        else:
+            stdout_bytes, stderr_bytes = read_log_pair(*_log_paths(output_dir, spec.run_id))
 
         runner_metadata: dict[str, Any] = {
             "job_id": job_id,
@@ -356,6 +388,7 @@ class PBSRunner:
             "final_state": last_state,
             "pbs_exit_status": exit_status_str,
             **cancel_outcome,
+            **log_metadata,
         }
 
         if last_state not in _PBS_TERMINAL_STATES:
@@ -407,6 +440,19 @@ class PBSRunner:
             stdout=stdout_bytes,
             stderr=stderr_bytes,
             runner_metadata=runner_metadata,
+        )
+
+    def _cancel_unconfirmed(self, job_name: str | None) -> dict[str, Any]:
+        """Cancel the job an unfinished ``qsub`` may have submitted; the outcome."""
+        if job_name is None:
+            return {"cancelled": False, "cancel_error": "the job_name option may not be unique"}
+        return cancel_unconfirmed(
+            job_name,
+            find_argv=[self._qselect, "-N", job_name],
+            env=None,
+            cancel=self.cancel,
+            query=lambda j: self._query_state(j)[0],
+            terminal=_PBS_TERMINAL_STATES,
         )
 
     def cancel(self, job_id: str) -> None:

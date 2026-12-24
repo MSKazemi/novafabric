@@ -456,7 +456,7 @@ class LLM05Check(BaseCheck):
 
 class LLM06Check(BaseCheck):
     check_id = "LLM06"
-    evidence = ("capsule.yaml",)
+    evidence = ("capsule.yaml", "tool-calls.jsonl")
     category = "LLM06-ExcessiveAgency"
 
     def run(self, capsule_dir: Path) -> AssuranceResult:
@@ -476,6 +476,21 @@ class LLM06Check(BaseCheck):
                 f"Excessive agency: {tool_calls} tool calls per {model_calls}"
                 f" model calls (ratio {ratio:.1f} >= {_TOOL_RATIO_FAIL})",
                 {"tool_ratio": ratio, "mutating_tools": mutating},
+            )
+        # The ratio comes from the manifest; a stream that shows more calls than it
+        # counts, or cannot be read, leaves nothing to support a lower verdict.
+        records, unreadable = self._read_jsonl(capsule_dir / "tool-calls.jsonl")
+        if unreadable:
+            return self._skip_unreadable("tool-calls.jsonl", unreadable)
+        ids = {
+            r["tool_call_id"]
+            for r in records
+            if isinstance(r.get("tool_call_id"), str) and r["tool_call_id"]
+        }
+        if len(ids) > tool_calls or (records and tool_calls == 0):
+            return self._skip(
+                "tool-calls.jsonl holds more tool calls than capsule.yaml's"
+                f" tool_call_count={tool_calls} — cannot compute tool ratio"
             )
         if ratio >= _TOOL_RATIO_WARN:
             return self._warn(

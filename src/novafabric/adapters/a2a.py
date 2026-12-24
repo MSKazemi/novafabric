@@ -11,6 +11,10 @@ Per RFC-0002 §Q4, full A2A protocol-aware capture was deferred until the
 spec stabilised.  This adapter is the implementation of that deferred work
 against A2A SDK 1.0.x.
 
+The SDK calls no interceptor hook when a call raises, so the interceptor also
+passes ``BaseClient``'s two execute methods through (:func:`_watch_client_errors`)
+to record the call as a ``failure`` when it happens.
+
 ``a2a-sdk`` is an **optional** dependency.  :func:`make_interceptor` raises
 :class:`ImportError` at call time if not installed.
 """
@@ -18,9 +22,11 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import functools
 import json
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -81,6 +87,14 @@ _PARTIAL_REASONS = {
 _CALL_KEY: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "novafabric_a2a_call_key", default=None
 )
+
+#: The calls ``before()`` opened under the ``BaseClient`` execute method now running,
+#: so that an error closes those and never another call's capsule.
+_OPENED: contextvars.ContextVar[list[tuple[NovaA2AInterceptor, str]] | None] = (
+    contextvars.ContextVar("novafabric_a2a_opened", default=None)
+)
+#: Marks a ``BaseClient`` method that is already passed through.
+_WATCHED = "_novafabric_a2a_watched"
 
 #: Hook ownership now lives in `capture.hooks` itself (ADR-0224): install_all()
 #: returns a token, and uninstall_all(token) releases that capture only. This
@@ -183,6 +197,79 @@ class _Call:
     on_task_done: Callable[[asyncio.Task[Any]], None] | None = None
 
 
+def _close_raised(
+    opened: list[tuple[NovaA2AInterceptor, str]], exc: BaseException
+) -> None:
+    """Close the calls of an execute method that raised *exc*. Never raises."""
+    for interceptor, key in opened:
+        try:
+            interceptor._close_raised(key, exc)
+        except Exception as failure:  # noqa: BLE001 — fail-open (I-3)
+            from novafabric.capture.hooks._fail_open import note_capture_failure
+
+            note_capture_failure("a2a", "capsule", failure)
+
+
+def _watched_call(original: Callable[..., Any]) -> Callable[..., Any]:
+    @functools.wraps(original)
+    async def call(*args: Any, **kwargs: Any) -> Any:
+        opened: list[tuple[NovaA2AInterceptor, str]] = []
+        token = _OPENED.set(opened)
+        try:
+            return await original(*args, **kwargs)
+        except (Exception, asyncio.CancelledError) as exc:
+            _close_raised(opened, exc)
+            raise
+        finally:
+            _OPENED.reset(token)
+
+    return call
+
+
+def _watched_stream(original: Callable[..., Any]) -> Callable[..., Any]:
+    @functools.wraps(original)
+    async def stream(*args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        opened: list[tuple[NovaA2AInterceptor, str]] = []
+        async with aclosing(original(*args, **kwargs)) as events:
+            while True:
+                # Set for this step only: between steps the caller's own calls run.
+                token = _OPENED.set(opened)
+                try:
+                    event = await anext(events)
+                except StopAsyncIteration:
+                    return
+                except (Exception, asyncio.CancelledError) as exc:
+                    _close_raised(opened, exc)
+                    raise
+                finally:
+                    _OPENED.reset(token)
+                yield event
+
+    return stream
+
+
+def _watch_client_errors() -> None:
+    """Pass ``BaseClient``'s execute methods through, to see a call that raises.
+
+    Both are private SDK methods: where one is absent there is nothing to pass
+    through, and the capsule of a raising call closes when its task ends.
+    """
+    try:
+        from a2a.client.base_client import BaseClient
+    except ImportError:
+        return
+    for name, wrap in (
+        ("_execute_with_interceptors", _watched_call),
+        ("_execute_stream_with_interceptors", _watched_stream),
+    ):
+        original = getattr(BaseClient, name, None)
+        if original is None or getattr(original, _WATCHED, False):
+            continue
+        wrapper = wrap(original)
+        setattr(wrapper, _WATCHED, True)
+        setattr(BaseClient, name, wrapper)
+
+
 def _count_jsonl(path: Path) -> int:
     if not path.exists():
         return 0
@@ -200,6 +287,7 @@ class NovaA2AInterceptor:
         self._data_dir = data_dir
         # method_key -> the call still awaiting its final response
         self._pending: dict[str, _Call] = {}
+        _watch_client_errors()
 
     async def before(self, args: Any) -> None:
         """A2A ``before`` hook. Never raises: capture must not break the user's call.
@@ -283,8 +371,12 @@ class NovaA2AInterceptor:
             previous_key=_CALL_KEY.get(), cwd=current_dir(),
         )
         self._pending[key] = call
-        # The SDK calls no hook when the transport raises or the caller stops
-        # reading a stream, so the end of the calling task closes what is left.
+        opened = _OPENED.get()
+        if opened is not None:
+            opened.append((self, key))
+        # The SDK calls no hook when the caller stops reading a stream (or, through
+        # a client that is not passed through, when the call raises), so the end
+        # of the calling task closes what is left.
         # A task that only advances the stream by one event is not that end.
         task = asyncio.current_task()
         if task is not None and type(task.get_coro()).__name__ != "async_generator_asend":
@@ -366,6 +458,26 @@ class NovaA2AInterceptor:
 
             note_capture_failure("a2a", "capsule", exc)
 
+    def _close_raised(self, key: str, exc: BaseException) -> None:
+        """The call *key* raised *exc*: a failure, or partial when it was cancelled."""
+        call = self._pending.get(key)
+        if call is None:
+            return
+        if isinstance(exc, asyncio.CancelledError):
+            self._close(key, partial_reason="cancelled")
+            return
+        # The message can quote payloads, so only a payload level keeps it.
+        message = "(not recorded at this capture level)"
+        if _payloads_enabled(call.writer):
+            try:
+                message = str(exc)
+            except Exception:  # noqa: BLE001 — must not replace the caller's exception
+                message = "(could not be read)"
+        self._close(
+            key,
+            error={"type": type(exc).__name__, "message": message, "traceback_ref": None},
+        )
+
     @finaliser_safe
     def _close(
         self,
@@ -373,6 +485,7 @@ class NovaA2AInterceptor:
         *,
         failed_state: str | None = None,
         partial_reason: str | None = None,
+        error: dict[str, Any] | None = None,
     ) -> None:
         """Release the hooks and write the capsule of call *key*, once."""
         call = self._pending.pop(key, None)
@@ -387,7 +500,13 @@ class NovaA2AInterceptor:
         created_at, t0, agent_name = call.created_at, call.t0, call.agent_name
         cwd = call.cwd
         hook_token, steps = call.hook_token, call.steps
-        failed = failed_state is not None
+        if failed_state is not None:
+            error = {
+                "type": "A2ATaskError",
+                "message": f"the remote task ended in {failed_state}",
+                "traceback_ref": None,
+            }
+        failed = error is not None
         status = "failure" if failed else "partial" if partial_reason else "success"
 
         # Only the capture that installed the global hooks may remove them;
@@ -478,12 +597,8 @@ class NovaA2AInterceptor:
         }
         if partial_reason:
             manifest["metadata"]["partial_reason"] = partial_reason
-        if failed_state:
-            manifest["error"] = {
-                "type": "A2ATaskError",
-                "message": f"the remote task ended in {failed_state}",
-                "traceback_ref": None,
-            }
+        if error is not None:
+            manifest["error"] = error
         attach_facet(manifest, call.invocation)
         # Main scan (after replay.yaml), manifest redaction, lineage, residual
         # pass, evidence_digests, gate and opt-in seal: the path `nova capture`

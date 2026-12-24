@@ -366,3 +366,20 @@ def test_a_capsule_without_recorded_stream_calls_still_refuses_the_helper(
             Messages().stream(**REQUEST)
     finally:
         dispatcher._patcher.restore()
+
+
+def test_the_recording_manager_is_still_the_sdk_type(hook: Any) -> None:
+    Messages.next_raw = RawStream(EVENTS)
+
+    assert isinstance(Messages().stream(**REQUEST), MessageStreamManager)
+    pending = AsyncMessages().stream(**REQUEST)
+    assert isinstance(pending, AsyncMessageStreamManager)
+    pending._request.close()  # never entered, so never awaited
+
+
+def test_the_beta_marker_manager_is_still_the_sdk_type() -> None:
+    from novafabric.capture.hooks._anthropic import _mark_unserved
+
+    stream = _mark_unserved(lambda: MessageStreamManager(None), "anthropic.beta.messages.stream")
+
+    assert isinstance(stream(), MessageStreamManager)

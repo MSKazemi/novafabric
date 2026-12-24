@@ -50,7 +50,7 @@ def export_model_risk_cmd(
     )
 
     if not evidence.exists():
-        err_console.print(f"[red]Evidence document not found:[/red] {evidence}")
+        err_console.print(f"[red]Evidence document not found:[/red] {escape(evidence)}")
         raise typer.Exit(2)
     try:
         doc = json.loads(evidence.read_text(encoding="utf-8"))
@@ -61,7 +61,7 @@ def export_model_risk_cmd(
         )
         raise typer.Exit(2) from exc
     except (json.JSONDecodeError, OSError) as exc:
-        err_console.print(f"[red]Could not read evidence document:[/red] {exc}")
+        err_console.print(f"[red]Could not read evidence document:[/red] {escape(exc)}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict) or "model_id" not in doc:
         err_console.print("[red]Document must be a JSON object with 'model_id'.[/red]")
@@ -90,13 +90,16 @@ def export_model_risk_cmd(
     s = mrf.summary
     # regime in parens, not "[...]", which rich would parse as markup.
     console.print(
-        f"Model-risk file ({mrf.regime})  model: {mrf.model_id}   "
+        f"Model-risk file ({escape(mrf.regime)})  model: {escape(mrf.model_id)}   "
         f"complete={s['complete']} partial={s['partial']} missing={s['missing']}"
     )
     for p in mrf.pillars:
         mark = _MARK.get(p.status, "?")
         refs = f"  {', '.join(p.source_refs)}" if p.source_refs else ""
         reason = f"  ({p.reason})" if p.reason else ""
-        console.print(f"  {mark} {p.pillar:<24} {p.status}{refs}{reason}")
+        console.print(
+            f"  {mark} {escape(p.pillar):<24} "
+            f"{escape(p.status)}{escape(refs)}{escape(reason)}"
+        )
 
     raise typer.Exit(0)

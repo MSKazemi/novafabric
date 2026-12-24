@@ -29,6 +29,7 @@ from novafabric.capture._locks import CaptureLock
 from novafabric.capture.env import capture_environment, host_info
 from novafabric.capture.finalize import finalize_in_process_capsule
 from novafabric.capture.hooks import ConcurrentCaptureRefused
+from novafabric.capture.hooks._fail_open import exception_text, note_capture_failure
 from novafabric.capture.hooks._lifecycle import finaliser_safe
 from novafabric.capture.process_invocation import attach_facet, begin_adapter_run
 from novafabric.capture.record import _error_message
@@ -56,12 +57,16 @@ def _count_jsonl(path: Path) -> int:
 _MAX_LIVE_INVOCATIONS = 64
 
 
+class InvocationLimitReached(RuntimeError):
+    """An invocation ran uncaptured: too many were already in flight."""
+
+
 class _Run:
     """State of ONE in-flight invocation (never shared between invocations)."""
 
     __slots__ = (
         "writer", "run_id", "span_id", "created_at", "t0", "hook_token", "invocation",
-        "task", "on_task_done", "cwd",
+        "task", "on_task_done", "cwd", "event_errors",
     )
 
     def __init__(
@@ -80,6 +85,9 @@ class _Run:
         #: The task that drives the invocation, watched for a run ADK never ends.
         self.task: asyncio.Task[Any] | None = None
         self.on_task_done: Any = None
+        #: author -> (error_code, error_message) of its last error event, until
+        #: that author answers. Per author: parallel agents interleave events.
+        self.event_errors: dict[str, tuple[str, str]] = {}
 
 
 def _pick(ctx: Any, invocation_context: Any) -> Any:
@@ -126,15 +134,18 @@ class NovaAdkPlugin:
             # strict mode is an explicit operator request to refuse; a replay
             # divergence (ADR-0306 Q7) fails closed like every dispatcher's
             raise
-        except Exception:
-            _log.debug("google_adk: could not begin a capture", exc_info=True)
+        except Exception as exc:  # noqa: BLE001 -- the run goes on, the loss is counted
+            note_capture_failure("google-adk", "capsule", exc)
 
     def _begin(self, key: str) -> None:
         from novafabric.capture._ulid import new_span_id, new_ulid
         from novafabric.capture.hooks import install_all_or_discard
 
         with self._lock:
-            if key in self._runs or len(self._runs) >= _MAX_LIVE_INVOCATIONS:
+            if key in self._runs:
+                return
+            if len(self._runs) >= _MAX_LIVE_INVOCATIONS:
+                note_capture_failure("google-adk", "capsule", InvocationLimitReached())
                 return
             # Reserve the slot so a racing duplicate or the cap check sees it.
             self._runs[key] = None  # type: ignore[assignment]
@@ -243,8 +254,8 @@ class NovaAdkPlugin:
             run.task.remove_done_callback(run.on_task_done)
         try:
             self._finish(run, key, error, partial)
-        except Exception:
-            _log.debug("google_adk: could not finalise a capture", exc_info=True)
+        except Exception as exc:  # noqa: BLE001 -- the run goes on, the loss is counted
+            note_capture_failure("google-adk", "capsule", exc)
 
     @finaliser_safe
     def _finish(
@@ -268,7 +279,11 @@ class NovaAdkPlugin:
         finished_at = _now()
         duration_ms = int((time.monotonic() - run.t0) * 1000)
         cap_dir = writer.capsule_dir
-        failed = error is not None
+        # ADK ends a run whose model refused or cut the answer as a finished one.
+        event_error = None
+        if error is None and not partial:
+            event_error = next(iter(run.event_errors.values()), None)
+        failed = error is not None or event_error is not None
 
         steps.do("trace", lambda: writer.append_trace_span({
             "span_id": run.span_id,
@@ -336,7 +351,15 @@ class NovaAdkPlugin:
         if error is not None:
             manifest["error"] = {
                 "type": type(error).__name__,
-                "message": _error_message(cut_after_redaction(str(error), 500), writer),
+                "message": _error_message(cut_after_redaction(exception_text(error), 500), writer),
+                "traceback_ref": None,
+            }
+        elif event_error is not None:
+            code, text = event_error
+            detail = _error_message(cut_after_redaction(text, 500), writer)
+            manifest["error"] = {
+                "type": "AdkEventError",
+                "message": f"the run ended with error_code {code}: {detail}",
                 "traceback_ref": None,
             }
         attach_facet(manifest, run.invocation)
@@ -349,8 +372,27 @@ class NovaAdkPlugin:
             incomplete_reason=steps.incomplete_reason,
         )
 
-    async def on_event_callback(self, ctx: Any = None, event: Any = None, **kwargs: Any) -> None:
-        pass  # wire hooks capture model/tool events via HTTP
+    async def on_event_callback(
+        self, ctx: Any = None, event: Any = None, *, invocation_context: Any = None,
+        **kwargs: Any,
+    ) -> None:
+        """Note an error event; wire hooks capture model/tool events themselves."""
+        try:
+            with self._lock:
+                run = self._runs.get(_invocation_key(_pick(ctx, invocation_context)))
+            if run is None:
+                return
+            author = str(getattr(event, "author", "") or "")
+            code = getattr(event, "error_code", None)
+            if code:
+                run.event_errors[author] = (
+                    str(getattr(code, "value", code))[:64],
+                    str(getattr(event, "error_message", "") or ""),
+                )
+            elif getattr(event, "content", None) is not None:
+                run.event_errors.pop(author, None)
+        except Exception as exc:  # noqa: BLE001 -- the run goes on, the loss is counted
+            note_capture_failure("google-adk", "capsule", exc)
 
 
 def make_plugin(data_dir: Path | None = None) -> NovaAdkPlugin:

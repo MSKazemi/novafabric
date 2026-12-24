@@ -110,3 +110,31 @@ def test_emit_openlineage_says_why_a_capsule_is_skipped(
     result = runner.invoke(app, ["lineage", "emit-openlineage", str(capsule)])
     assert reason in " ".join(result.output.split())
     assert "no capsule.yaml" not in result.output
+
+
+@pytest.mark.parametrize(
+    "url", ["http://user:{}@127.0.0.1:1", "http://127.0.0.1:1/hook?k={}"]
+)
+def test_emit_openlineage_failure_does_not_print_url_secrets(tmp_path: Path, url: str) -> None:
+    secret = "not-a-" + "real-token"
+    result = runner.invoke(app, ["lineage", "emit-openlineage", str(_make_capsule(tmp_path)),
+                                  "--output", url.format(secret)])
+    assert result.exit_code == 1
+    assert secret not in result.output
+
+
+def test_emit_openlineage_success_does_not_print_url_secrets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.lineage import _ol_transport
+
+    sent: list[str] = []
+    monkeypatch.setattr(_ol_transport, "emit_to", lambda events, target: sent.append(target))
+    secret = "not-a-" + "real-token"
+    url = f"https://collector.example/x?k={secret}"
+    result = runner.invoke(app, ["lineage", "emit-openlineage", str(_make_capsule(tmp_path)),
+                                  "--output", url])
+    assert result.exit_code == 0
+    assert sent == [url]
+    assert secret not in result.output
+    assert "collector.example" in result.output

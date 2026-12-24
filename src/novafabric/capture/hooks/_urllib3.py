@@ -11,15 +11,23 @@ processes a call that internally goes through ``urllib3``, it claims
 the higher layer for the duration of the call, and this hook skips
 recording. Without that guard, the same call would be recorded twice.
 
+One record per call the workload makes, as in the httpx and aiohttp hooks: a
+retry or a redirect on the same pool is ``urlopen`` calling itself back, and that
+nested call passes through (:func:`_own_reentry`). The record holds the final
+status; a redirect it sends to another scheme, host or port also gets a network
+event of its own (:mod:`._hops`). ``PoolManager`` follows redirects above
+``urlopen``, so there each hop to a model host is a call of its own, with its own
+status, and a hop to another host gets a network event (:class:`_Chain`).
+
 This is RFC-0001 Option C, sub-track C-3.2.
 
 AWS Bedrock ``Converse`` / ``ConverseStream`` (``boto3`` -> botocore ->
 ``urllib3``): the response is recorded too (:mod:`._bedrock`, experimental).
 botocore asks for ``preload_content=False`` and reads the body itself (at once for
 ``Converse``, as the workload iterates for ``ConverseStream``), so the hook never
-reads it: the response's own ``read`` / ``read1`` / ``read_chunked`` / ``stream`` /
-``close`` are shadowed on that one instance by wrappers that return the bytes
-unchanged, in the workload's own read, and copy them to a parser. The record is
+reads it: that one response's ``read`` / ``read1`` / ``read_chunked`` / ``stream`` /
+``close`` become methods of a subclass that return the bytes unchanged, in the
+workload's own read, and copy them to a parser. The record is
 written once when that read ends (exhausted, closed or garbage-collected), bound to
 the capture active when the response arrived (``CaptureBinding``).
 """
@@ -31,12 +39,15 @@ import threading
 import time
 import weakref
 from collections.abc import Callable, Iterator
+from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.parse import urlparse
 
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.event_recorder import _is_ai_api, get_current_recorder, get_current_writer
+from novafabric.capture.events import url_without_query
 from novafabric.capture.hooks._bedrock import (
     BEDROCK_CONVERSE_STREAM_SURFACE,
     BEDROCK_REQUEST_EXT,
@@ -53,9 +64,11 @@ from novafabric.capture.hooks._bedrock import (
 )
 from novafabric.capture.hooks._fail_open import (
     MODEL_CALLS_STREAM,
+    exception_text,
     fail_open,
     note_capture_failure,
 )
+from novafabric.capture.hooks._hops import HopTrail, record_hop_events
 from novafabric.capture.hooks._layering import is_inside_higher_layer
 from novafabric.capture.hooks._lifecycle import MODEL_CALLS, begin_call
 from novafabric.capture.hooks._ollama import RESPONSE_NOT_RECORDED_EXT
@@ -86,6 +99,110 @@ if TYPE_CHECKING:
 
 _LIBRARY = "urllib3"
 NETWORK_EVENTS_STREAM = "network_events.jsonl"
+
+class _Recording(NamedTuple):
+    pool: Any
+    trail: HopTrail
+
+
+#: The ``urlopen`` call this context is recording right now.
+_recording: ContextVar[_Recording | None] = ContextVar(
+    "novafabric_urllib3_recording", default=None
+)
+
+
+@dataclass
+class _Chain:
+    """One ``PoolManager`` request and the redirects it follows, a ``urlopen`` each."""
+
+    manager: Any
+    #: The first URL of the chain that was recorded as a call; ``None`` before one.
+    asked_url: str | None = None
+    #: The manager is about to send: the next ``urlopen`` is its own hop, not a
+    #: request the workload makes meanwhile.
+    sending: bool = True
+
+
+_chain: ContextVar[_Chain | None] = ContextVar("novafabric_urllib3_chain", default=None)
+
+
+def _enter_chain(manager: Any, kwargs: dict[str, Any]) -> _Chain:
+    """The chain this ``PoolManager.urlopen`` belongs to: it calls itself back,
+    with the redirect in ``retries.history``, to follow one."""
+    chain = _chain.get()
+    retries = kwargs.get("retries")
+    if chain is not None and chain.manager is manager and getattr(retries, "history", None):
+        chain.sending = True
+        return chain
+    return _Chain(manager)
+
+
+def _take_chain_hop() -> _Chain | None:
+    chain = _chain.get()
+    if chain is None or not chain.sending:
+        return None
+    chain.sending = False
+    return chain
+
+
+def _send_listed_hop(
+    asked_url: str, pool_self: Any, method: str, url_path: str,
+    args: tuple[Any, ...], kwargs: dict[str, Any], original: Any,
+) -> Any:
+    """Send a ``PoolManager`` redirect hop to a host that is not recorded as a call,
+    and give it a network event when it left *asked_url*'s origin."""
+    trail = HopTrail(asked_url)
+    with fail_open(_LIBRARY, NETWORK_EVENTS_STREAM):
+        trail.open(str(method), _build_url(pool_self, url_path))
+    recording = _recording.set(_Recording(pool_self, trail))
+    response: Any = None
+    try:
+        response = original(method, url_path, *args, **kwargs)
+        return response
+    finally:
+        _recording.reset(recording)
+        trail.close(599 if response is None else getattr(response, "status", None),
+                    safe_response_size(response))
+        record_hop_events(_LIBRARY, trail)
+
+
+def _own_reentry(
+    pool_self: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> _Recording | None:
+    """The recorded call, when this is urllib3 retrying or redirecting it.
+
+    urllib3 calls ``self.urlopen`` again with a ``Retry`` whose history holds the
+    attempt just made. A request the workload makes in between (from its own
+    ``Retry`` subclass, say) has no such history, and is recorded."""
+    recording = _recording.get()
+    if recording is None or recording.pool is not pool_self:
+        return None
+    retries = args[2] if len(args) > 2 else kwargs.get("retries")
+    return recording if getattr(retries, "history", None) else None
+
+
+def _is_redirect_hop(args: tuple[Any, ...], kwargs: dict[str, Any]) -> bool:
+    """Whether the ``urlopen`` being sent follows a redirect: the ``Retry`` passed
+    along (by ``PoolManager``, or by the pool itself) holds one in its history."""
+    retries = args[2] if len(args) > 2 else kwargs.get("retries")
+    history = getattr(retries, "history", None) or ()
+    return any(getattr(attempt, "redirect_location", None) for attempt in history)
+
+
+def _follow_redirect(
+    trail: HopTrail, pool_self: Any, method: str, url_path: str,
+    args: tuple[Any, ...], kwargs: dict[str, Any],
+) -> None:
+    """Note on *trail* the redirect a re-entry is about to send; a retry adds nothing."""
+    retries = args[2] if len(args) > 2 else kwargs["retries"]
+    attempt = retries.history[-1]
+    if not attempt.redirect_location:
+        return
+    trail.close(attempt.status)
+    # urllib3 refuses another host here (``HostChangedError``) and sends nothing.
+    asserting = args[4] if len(args) > 4 else kwargs.get("assert_same_host", True)
+    if not asserting or pool_self.is_same_host(url_path):
+        trail.open(str(method), _build_url(pool_self, url_path))
 
 
 def _now() -> str:
@@ -155,6 +272,7 @@ class Urllib3Hook:
         self._parent_span_id = parent_span_id
         self._registry = registry if registry is not None else load_url_registry()
         self._original_urlopen: Any = None
+        self._original_manager_urlopen: Any = None
         #: Set by :meth:`uninstall` (see ``CaptureBinding``).
         self._torn_down = False
 
@@ -181,8 +299,27 @@ class Urllib3Hook:
                 )
 
             connectionpool.HTTPConnectionPool.urlopen = patched_urlopen  # type: ignore[method-assign, assignment]
+            self._patch_manager()
         except (ImportError, AttributeError):
             pass
+
+    def _patch_manager(self) -> None:
+        from urllib3 import poolmanager
+
+        original = poolmanager.PoolManager.urlopen
+        self._original_manager_urlopen = original
+
+        @functools.wraps(original)
+        def patched_manager_urlopen(
+            manager_self: Any, method: str, url: str, *args: Any, **kwargs: Any
+        ) -> Any:
+            token = _chain.set(_enter_chain(manager_self, kwargs))
+            try:
+                return original(manager_self, method, url, *args, **kwargs)
+            finally:
+                _chain.reset(token)
+
+        poolmanager.PoolManager.urlopen = patched_manager_urlopen  # type: ignore[method-assign, assignment]
 
     def is_live(self) -> bool:
         """False once :meth:`uninstall` has run (see ``CaptureBinding``)."""
@@ -195,6 +332,10 @@ class Urllib3Hook:
         try:
             from urllib3 import connectionpool
             connectionpool.HTTPConnectionPool.urlopen = self._original_urlopen  # type: ignore[method-assign]
+            if self._original_manager_urlopen is not None:
+                from urllib3 import poolmanager
+                poolmanager.PoolManager.urlopen = self._original_manager_urlopen  # type: ignore[method-assign]
+                self._original_manager_urlopen = None
         except (ImportError, AttributeError):
             pass
         finally:
@@ -222,24 +363,37 @@ class Urllib3Hook:
         """Pass the call through unchanged — same positionals, same keywords — and
         record it when its URL is a known model endpoint."""
         # If a higher-layer hook (e.g. requests) is already recording
-        # this call, do not double-record.
-        if is_inside_higher_layer():
+        # this call, or this is urllib3 calling itself back, do not double-record.
+        higher = is_inside_higher_layer()
+        outer = None if higher else _own_reentry(pool_self, args, kwargs)
+        if outer is not None:
+            with fail_open(_LIBRARY, NETWORK_EVENTS_STREAM):
+                _follow_redirect(outer.trail, pool_self, method, url_path, args, kwargs)
+        if higher or outer is not None:
             if original is not None:
                 return original(method, url_path, *args, **kwargs)
             raise RuntimeError("original urlopen function required")
 
+        chain = _take_chain_hop()
         full_url = self._target_url(pool_self, url_path)
         if full_url is None:
             if original is not None:
+                if chain is not None and chain.asked_url is not None:
+                    return _send_listed_hop(chain.asked_url, pool_self, method,
+                                            url_path, args, kwargs, original)
                 return original(method, url_path, *args, **kwargs)
             raise RuntimeError("original urlopen function required")
 
+        if chain is not None and chain.asked_url is None:
+            chain.asked_url = full_url
         call_done = begin_call(MODEL_CALLS)
         started = _now()
         t0 = time.monotonic()
         response: Any = None
         error_status: int | None = None
         raised: BaseException | None = None
+        trail = HopTrail(full_url)
+        recording = _recording.set(_Recording(pool_self, trail))
         try:
             if original is not None:
                 response = original(method, url_path, *args, **kwargs)
@@ -250,8 +404,17 @@ class Urllib3Hook:
             raised = exc
             raise
         finally:
-            self._record(method, full_url, _named_arguments(args, kwargs), response, started,
+            _recording.reset(recording)
+            # A server chose a redirect target: its query is not recorded (:mod:`._hops`).
+            kept_url = full_url
+            with fail_open(_LIBRARY, NETWORK_EVENTS_STREAM):
+                if _is_redirect_hop(args, kwargs):
+                    kept_url = url_without_query(full_url)
+            self._record(method, kept_url, _named_arguments(args, kwargs), response, started,
                          int((time.monotonic() - t0) * 1000), error_status, raised, t0)
+            trail.close(error_status or getattr(response, "status", None),
+                        safe_response_size(response))
+            record_hop_events(_LIBRARY, trail)
             call_done()
         return response
 
@@ -379,7 +542,7 @@ class Urllib3Hook:
             record["status"] = "error"
             record["error"] = {
                 "type": type(raised).__name__ if raised is not None else "NoResponse",
-                "message": str(raised) if raised is not None else "no response",
+                "message": exception_text(raised) if raised is not None else "no response",
                 "traceback_ref": None,
             }
         elif status_code >= 300:
@@ -410,7 +573,7 @@ class Urllib3Hook:
             if read_error is not None:
                 record["status"] = "error"
                 record["error"] = {"type": type(read_error).__name__,
-                                   "message": str(read_error), "traceback_ref": None}
+                                   "message": exception_text(read_error), "traceback_ref": None}
         get_current_writer(self._writer).append_model_call(stamp_wire_record(record))
 
     @staticmethod
@@ -524,21 +687,139 @@ def _content_encoding(response: Any) -> str:
         return ""
 
 
-#: The ``HTTPResponse`` methods through which a body can be read, shadowed on the
-#: one response instance a Bedrock call returned.
+#: The ``HTTPResponse`` methods through which a body can be read, copied from the
+#: one response instance a call returned.
 _SHADOWED = ("read", "read1", "read_chunked", "stream", "close")
 
 
 def _can_shadow(response: Any) -> bool:
     """Asked before a ``_StreamState`` is made: one that is never finished would
     leave its capture reading as incomplete. An object with no read method has no
-    read to wait for."""
+    read to wait for, and a method patched on the instance is left alone."""
     if not any(hasattr(type(response), name) for name in _SHADOWED[:-1]):
         return False
     try:
-        return not any(name in vars(response) for name in _SHADOWED)
+        return not any(name in vars(response) for name in (*_SHADOWED, _TAP))
     except TypeError:
         return False
+
+
+#: The instance attribute of a response whose reads are copied.
+_TAP = "_novafabric_reads"
+
+
+class _Reads:
+    """What one response's copying methods report to. Holds no reference to it."""
+
+    def __init__(
+        self, feed: Callable[[Any], None], finish: Callable[..., None],
+        decoding: Callable[[bool], None] | None,
+    ) -> None:
+        self._feed = feed
+        self._finish = finish
+        self._decoding = decoding
+        self.readers: list[int] = []  # the threads inside a read of this body
+
+    def end(self, exc: BaseException | None = None, *, exhausted: bool = False) -> None:
+        try:
+            self._finish(complete=exhausted, error=exc)
+        except Exception:  # noqa: BLE001 -- capture must never fail the workload
+            pass
+
+    def copy(self, data: Any) -> None:
+        try:
+            self._feed(data)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def mode(
+        self, response: Any, args: tuple[Any, ...], kwargs: dict[str, Any], at: int = 1
+    ) -> None:
+        if self._decoding is None:
+            return
+        try:
+            flag = args[at] if len(args) > at else kwargs.get("decode_content")
+            self._decoding(
+                bool(getattr(response, "decode_content", False) if flag is None else flag))
+        except Exception:  # noqa: BLE001 -- capture must never fail the workload
+            pass
+
+    def reading(self, call: Callable[[], Any]) -> Any:
+        self.readers.append(threading.get_ident())
+        try:
+            return call()
+        except Exception as exc:
+            self.end(exc)
+            raise
+        except BaseException:
+            self.end()
+            raise
+        finally:
+            self.readers.remove(threading.get_ident())
+
+
+def _amount(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+    return args[0] if args else kwargs.get("amt")
+
+
+@functools.lru_cache(maxsize=16)
+def _copying_class(base: type) -> type:
+    """*base* with body-reading methods that report to the instance's ``_Reads``.
+
+    A subclass and not functions stored on the instance: a method looked up on the
+    instance's class keeps the response alive for the call, so
+    ``pool.urlopen(...).read()`` still works. A function holding the response weakly
+    lost it there, and one holding it strongly would be a reference cycle."""
+
+    def read(self: Any, *args: Any, **kwargs: Any) -> Any:
+        reads: _Reads = vars(self)[_TAP]
+        data = reads.reading(lambda: base.read(self, *args, **kwargs))  # type: ignore[attr-defined]
+        reads.mode(self, args, kwargs)
+        reads.copy(data)
+        amt = _amount(args, kwargs)
+        if amt is None or (amt != 0 and not data):
+            reads.end(exhausted=True)
+        return data
+
+    def read1(self: Any, *args: Any, **kwargs: Any) -> Any:
+        reads: _Reads = vars(self)[_TAP]
+        data = reads.reading(lambda: base.read1(self, *args, **kwargs))  # type: ignore[attr-defined]
+        reads.mode(self, args, kwargs)
+        reads.copy(data)
+        if not data and _amount(args, kwargs) != 0:
+            reads.end(exhausted=True)
+        return data
+
+    def read_chunked(self: Any, *args: Any, **kwargs: Any) -> Iterator[Any]:
+        reads: _Reads = vars(self)[_TAP]
+        chunks = base.read_chunked(self, *args, **kwargs)  # type: ignore[attr-defined]
+        done = object()
+        while (chunk := reads.reading(lambda: next(chunks, done))) is not done:
+            reads.mode(self, args, kwargs)
+            reads.copy(chunk)
+            yield chunk
+        reads.end(exhausted=True)
+
+    def stream(self: Any, *args: Any, **kwargs: Any) -> Iterator[Any]:
+        yield from base.stream(self, *args, **kwargs)  # type: ignore[attr-defined]
+        vars(self)[_TAP].end(exhausted=True)
+
+    def close(self: Any) -> Any:
+        # urllib3 closes a response from inside a read that fails, before the
+        # exception reaches the caller: that read's outcome ends the record then.
+        reads: _Reads = vars(self)[_TAP]
+        if threading.get_ident() not in reads.readers:
+            # ``io.IOBase`` closes a response nobody holds any more, and says so.
+            reads.end(ResponseNotRead() if getattr(self, "_finalizing", False) else None)
+        return base.close(self)  # type: ignore[attr-defined]
+
+    methods = {"read": read, "read1": read1, "read_chunked": read_chunked,
+               "stream": stream, "close": close}
+    namespace: dict[str, Any] = {
+        name: method for name, method in methods.items() if hasattr(base, name)
+    }
+    namespace.update(__slots__=(), __module__=base.__module__, __qualname__=base.__qualname__)
+    return type(base)(base.__name__, (base,), namespace)
 
 
 def _shadow_body_reads(
@@ -548,109 +829,27 @@ def _shadow_body_reads(
     *,
     decoding: Callable[[bool], None] | None = None,
 ) -> bool:
-    """Shadow *response*'s body-reading methods with copying wrappers.
+    """Copy what *response*'s body-reading methods return.
 
-    Each wrapper calls the class's own method (so behaviour, return values and
-    exceptions are unchanged), copies the bytes it returns to *feed*, and calls
+    The instance's class becomes a subclass (:func:`_copying_class`) whose methods
+    call the original's own (so behaviour, return values and exceptions are
+    unchanged), copy the bytes returned to *feed*, and call
     ``finish(complete=…, error=…)`` once the body is exhausted, the read raised, or
-    the response is closed or collected. Wrappers hold the response weakly (no
-    reference cycle); nothing is read ahead. *decoding* is told, before each copy,
-    whether urllib3 decoded the ``content-encoding`` of those bytes. False when the
-    instance cannot take attributes (nothing is changed then)."""
-    cls = type(response)
+    the response is closed or collected. Nothing is read ahead. *decoding* is told,
+    before each copy, whether urllib3 decoded the ``content-encoding`` of those
+    bytes. False when the instance cannot take this (nothing is changed then)."""
     try:
-        vars(response)
-    except TypeError:
-        return False
-    if any(name in vars(response) for name in _SHADOWED):
-        return False  # already shadowed (or patched by someone else): leave it
-    ref = weakref.ref(response)
-    readers: list[int] = []  # the threads inside a read of this body
-
-    def _end(exc: BaseException | None = None, *, exhausted: bool = False) -> None:
-        try:
-            finish(complete=exhausted, error=exc)
-        except Exception:  # noqa: BLE001 -- capture must never fail the workload
-            pass
-
-    def _copy(data: Any) -> None:
-        try:
-            feed(data)
-        except Exception:  # noqa: BLE001
-            pass
-
-    def _mode(args: tuple[Any, ...], kwargs: dict[str, Any], at: int = 1) -> None:
-        if decoding is None:
-            return
-        try:
-            flag = args[at] if len(args) > at else kwargs.get("decode_content")
-            decoding(bool(getattr(ref(), "decode_content", False) if flag is None else flag))
-        except Exception:  # noqa: BLE001 -- capture must never fail the workload
-            pass
-
-    def _amount(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
-        return args[0] if args else kwargs.get("amt")
-
-    def _reading(call: Callable[[], Any]) -> Any:
-        readers.append(threading.get_ident())
-        try:
-            return call()
-        except Exception as exc:
-            _end(exc)
-            raise
-        except BaseException:
-            _end()
-            raise
-        finally:
-            readers.remove(threading.get_ident())
-
-    def read(*args: Any, **kwargs: Any) -> Any:
-        data = _reading(lambda: cls.read(ref(), *args, **kwargs))
-        _mode(args, kwargs)
-        _copy(data)
-        amt = _amount(args, kwargs)
-        if amt is None or (amt != 0 and not data):
-            _end(exhausted=True)
-        return data
-
-    def read1(*args: Any, **kwargs: Any) -> Any:
-        data = _reading(lambda: cls.read1(ref(), *args, **kwargs))
-        _mode(args, kwargs)
-        _copy(data)
-        if not data and _amount(args, kwargs) != 0:
-            _end(exhausted=True)
-        return data
-
-    def read_chunked(*args: Any, **kwargs: Any) -> Iterator[Any]:
-        chunks = cls.read_chunked(ref(), *args, **kwargs)
-        done = object()
-        while (chunk := _reading(lambda: next(chunks, done))) is not done:
-            _mode(args, kwargs)
-            _copy(chunk)
-            yield chunk
-        _end(exhausted=True)
-
-    def stream(*args: Any, **kwargs: Any) -> Iterator[Any]:
-        yield from cls.stream(ref(), *args, **kwargs)
-        _end(exhausted=True)
-
-    def close() -> Any:
-        # urllib3 closes a response from inside a read that fails, before the
-        # exception reaches the caller: that read's outcome ends the record then.
-        if threading.get_ident() not in readers:
-            # ``io.IOBase`` closes a response nobody holds any more, and says so.
-            _end(ResponseNotRead() if getattr(ref(), "_finalizing", False) else None)
-        return cls.close(ref())
-
-    try:
-        for name, wrapper in (("read", read), ("read1", read1), ("read_chunked", read_chunked),
-                              ("stream", stream), ("close", close)):
-            if hasattr(cls, name):
-                setattr(response, name, wrapper)
+        attributes = vars(response)
+        if any(name in attributes for name in (*_SHADOWED, _TAP)):
+            return False  # already copied (or patched by someone else): leave it
+        reads = _Reads(feed, finish, decoding)
+        kind: type = type(response)
+        copying = _copying_class(kind)
+        attributes[_TAP] = reads
+        response.__class__ = copying
         # Not at exit: a response still held then was not read (``end_open_reads``).
-        weakref.finalize(response, _end, ResponseNotRead()).atexit = False
-    except (AttributeError, TypeError):
-        for name in _SHADOWED:
-            vars(response).pop(name, None)
+        weakref.finalize(response, reads.end, ResponseNotRead()).atexit = False
+    except Exception:  # noqa: BLE001 -- an object that takes no copy is left as it is
+        getattr(response, "__dict__", {}).pop(_TAP, None)
         return False
     return True

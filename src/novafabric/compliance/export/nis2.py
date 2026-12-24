@@ -38,7 +38,12 @@ from novafabric.compliance.capture_coverage import (
 )
 from novafabric.trust.novaseal.capsule_verify import seal_predates_file_digests
 
-from ._seal_guard import ReportSeal, report_view, unverifiable_before_file_digests
+from ._seal_guard import (
+    ReportSeal,
+    partial_if_capture_incomplete,
+    report_view,
+    unverifiable_before_file_digests,
+)
 from .models import (
     COMPLETENESS_COMPLETE,
     COMPLETENESS_MISSING,
@@ -448,6 +453,7 @@ class NIS2Exporter:
         completeness = unverifiable_before_file_digests(
             completeness, capsule_dir, ("actions_taken",)
         )
+        completeness = partial_if_capture_incomplete(completeness, capsule_dir)
 
         return NIS2IncidentReport(
             seal_status=seal.status,

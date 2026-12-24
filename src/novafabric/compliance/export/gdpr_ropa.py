@@ -32,7 +32,7 @@ from pydantic import BaseModel, Field
 
 from novafabric._capsule_fs import read_capsule_member_or_none, read_required_capsule_member
 
-from ._seal_guard import seal_is_valid_or_refuse, sealed_export
+from ._seal_guard import capture_incomplete_reason, seal_is_valid_or_refuse, sealed_export
 
 #: The value of a field only the operator can state, when they have not.
 _REQUIRED = "OPERATOR_DECLARED_REQUIRED"
@@ -101,8 +101,12 @@ class GDPRRoPAExporter:
 
     Fields directly derivable from the capsule are populated automatically.
     Fields requiring operator configuration (controller name, DPO contact,
-    third-country transfer details) are populated from *operator_config* or
-    left as stubs with an explicit ``missing_fields`` marker.
+    purposes, legal basis, data-subject categories) are populated from
+    *operator_config* or left as stubs with an explicit ``missing_fields`` marker.
+
+    ``third_country_transfers`` comes from *operator_config* only and has no such
+    marker: an empty list means none were supplied, not that none happened. A
+    capsule does not establish where data was sent, stored or processed.
     """
 
     def __init__(self, operator_config: dict[str, Any] | None = None) -> None:
@@ -171,6 +175,10 @@ class GDPRRoPAExporter:
         # No readable PII record is "not examined", not "no personal data".
         if pdc is None:
             missing.append("personal_data_categories")
+
+        incomplete = capture_incomplete_reason(capsule_dir)
+        if incomplete:
+            missing.append(incomplete)
 
         third_country = [
             RoPATransfer(**t) for t in self._cfg.get("third_country_transfers", [])

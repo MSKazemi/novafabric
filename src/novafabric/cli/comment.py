@@ -41,6 +41,7 @@ from novafabric.capsule.comments import (
     read_comments,
     resolve_thread,
 )
+from novafabric.cli._capsule_check import require_readable_capsule
 from novafabric.cli._sealed_output import sealed_default_refusal
 
 app = typer.Typer(
@@ -106,10 +107,11 @@ def _load_comments(digest: str, capsule_dir: Path | None) -> list[Comment]:
     """
     if capsule_dir is None:  # asset:// — registry-backed (ADR-0121 P3)
         from novafabric.registry import asset_comments as _asset_comments
-        from novafabric.registry.store import get_connection
+        from novafabric.registry.store import get_connection, init_schema
 
         conn = get_connection(_asset_comments.default_db_path())
         try:
+            init_schema(conn)
             return _asset_comments.read_comments(conn, digest)
         finally:
             conn.close()
@@ -196,6 +198,8 @@ def comment_add_cmd(
             or "",
             param_hint=hint,
         )
+    if capsule_dir is not None:
+        require_readable_capsule(capsule_dir, "nova comment add", code=2)
 
     try:
         stored_body, redaction_applied = gate_comment_body(body, redact=redact)
@@ -220,10 +224,11 @@ def comment_add_cmd(
 
     if capsule_dir is None:  # asset:// subject — registry-backed (ADR-0121 P3)
         from novafabric.registry import asset_comments as _asset_comments
-        from novafabric.registry.store import get_connection
+        from novafabric.registry.store import get_connection, init_schema
 
         conn = get_connection(_asset_comments.default_db_path())
         try:
+            init_schema(conn)
             _asset_comments.append_comment(conn, comment)
         finally:
             conn.close()

@@ -29,6 +29,7 @@ No new storage backend is introduced.
 from __future__ import annotations
 
 import os
+import re
 import stat
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -44,6 +45,27 @@ _MISMATCH = "bytes at the destination do not match the member"
 
 class DestinationError(Exception):
     """The destination URI cannot be resolved or written."""
+
+
+class FileTooLargeError(OSError):
+    """A file holds more bytes than its reader accepts."""
+
+
+def read_bounded(path: Path, max_bytes: int) -> bytes:
+    """The bytes of *path*, refusing more than *max_bytes*.
+
+    Counts what is read, not what ``stat`` reports: a ``/proc`` file reports 0
+    and a file can grow after it was checked.
+    """
+    chunks: list[bytes] = []
+    total = 0
+    with open(path, "rb") as handle:
+        while chunk := handle.read(min(1024 * 1024, max_bytes + 1 - total)):
+            chunks.append(chunk)
+            total += len(chunk)
+            if total > max_bytes:
+                raise FileTooLargeError(f"{path.name} is over the {max_bytes} byte limit")
+    return b"".join(chunks)
 
 
 def blob_key(content_hash: str) -> str:
@@ -77,6 +99,10 @@ class ExportDestination(Protocol):
         """
         ...
 
+    def get_manifest(self, name: str) -> bytes | None:
+        """The manifest object already at the destination; ``None`` if there is none."""
+        ...
+
     def put_manifest(self, name: str, data: bytes, *, worm: bool = False) -> None:
         """Write the manifest object — always the final write of an export."""
         ...
@@ -85,8 +111,12 @@ class ExportDestination(Protocol):
 class LocalDirDestination:
     """A local directory destination (local-first default; no service, no cloud)."""
 
-    def __init__(self, root: Path, uri: str | None = None) -> None:
+    def __init__(
+        self, root: Path, uri: str | None = None, *, max_blob_bytes: int | None = None
+    ) -> None:
         self.root = root
+        #: ``get_blob`` raises ``FileTooLargeError`` past this; None reads any size.
+        self.max_blob_bytes = max_blob_bytes
         self.uri = uri if uri is not None else str(root)
 
     def _blob_path(self, content_hash: str) -> Path:
@@ -102,6 +132,8 @@ class LocalDirDestination:
         path = self._blob_path(content_hash)
         if not path.is_file():
             return None
+        if self.max_blob_bytes is not None:
+            return read_bounded(path, self.max_blob_bytes)
         return path.read_bytes()
 
     def lock_blob(self, content_hash: str) -> str | None:
@@ -121,6 +153,11 @@ class LocalDirDestination:
         except OSError as exc:
             return f"cannot make read-only: {exc}"
         return None
+
+    def get_manifest(self, name: str) -> bytes | None:
+        path = self.root / name
+        # A link is not this export's manifest: its target is never copied aside.
+        return path.read_bytes() if path.is_file() and not path.is_symlink() else None
 
     def put_manifest(self, name: str, data: bytes, *, worm: bool = False) -> None:
         self._atomic_write(self.root / name, data, worm=worm)
@@ -201,17 +238,19 @@ class S3Destination:
         self._put(self._key(blob_key(content_hash)), data, worm=worm)
 
     def get_blob(self, content_hash: str) -> bytes | None:
+        return self._get(self._key(blob_key(content_hash)))
+
+    def get_manifest(self, name: str) -> bytes | None:
+        return self._get(self._key(name))
+
+    def _get(self, key: str) -> bytes | None:
         try:
-            resp = self._client.get_object(
-                Bucket=self._bucket, Key=self._key(blob_key(content_hash))
-            )
+            resp = self._client.get_object(Bucket=self._bucket, Key=key)
             return bytes(resp["Body"].read())
         except Exception as exc:
             if _is_not_found(exc):
                 return None
-            _raise_if_store_refused(
-                exc, "read", self._bucket, self._key(blob_key(content_hash))
-            )
+            _raise_if_store_refused(exc, "read", self._bucket, key)
             raise
 
     def lock_blob(self, content_hash: str) -> str | None:
@@ -395,6 +434,12 @@ def resolve_destination(
         )
     if dest[: len("file:")].lower() == "file:":
         dest = _file_uri_path(dest)
+    elif scheme := re.match(r"([A-Za-z][A-Za-z0-9+.-]+)://", dest):
+        # Read as a path, gs://bucket is a local directory "gs:" reported as exported.
+        raise DestinationError(
+            f"{scheme[1]}:// is not a supported destination: use s3:// (lower case), a "
+            f"file: URI or a local directory (for a directory with this name: ./{scheme[1]}:)"
+        )
     return LocalDirDestination(Path(dest), uri=dest)
 
 

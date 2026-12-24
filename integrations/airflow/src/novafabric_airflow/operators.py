@@ -117,6 +117,8 @@ class NovaVerifyOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
+        if ca_bundle == "":
+            raise ValueError("ca_bundle is empty; pass None to accept any signer")
         if ca_bundle and not require_seal:
             raise ValueError("ca_bundle has no effect without require_seal=True")
         self.capture_task_id = capture_task_id

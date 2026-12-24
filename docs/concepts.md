@@ -393,7 +393,7 @@ were missing under capture (**works today**). It patches:
 - **aiohttp** — `aiohttp.ClientSession._request`, async wire-level capture (v0.6 / C-3.1). Catches LangChain async paths, FastAPI agents, streaming-first SDKs. It does not record the response unless the capture runs with `NOVA_CAPTURE_LEVEL=forensic`: then, for a registry model call, the response is copied as the workload reads it, mocked replay serves it back (**experimental**; see [replay modes](architecture/replay-modes.md)) and the model-call record is written when that read ends. `NOVAFABRIC_CAPTURE_WIRE_RESPONSES=off` records no response body.
 - **urllib.request** — **not recorded** (experimental count only). A `POST` to a URL-registry model host is counted as a dropped `model-calls.jsonl` record in `capture-health.json`, `replayability.json` says `partial` (`model_call_not_recorded`) and `nova capture` says so. `http.client` used directly is not seen.
 - **urllib3** — `urllib3.connectionpool.HTTPConnectionPool.urlopen`, lowest-tier wire-level capture (v0.6 / C-3.2). Sits below `requests` and `boto3`; transitively covers AWS Bedrock and any SDK that uses `urllib3` directly. Layered with the higher hooks via a context-local guard so a single `requests` call records exactly once. For Bedrock `Converse` / `ConverseStream` it also records the response (copied as botocore reads it), and mocked replay serves those calls back at this layer (**experimental**; see [replay modes](architecture/replay-modes.md)). A Bedrock endpoint set with `AWS_ENDPOINT_URL_BEDROCK_RUNTIME` / `AWS_ENDPOINT_URL_BEDROCK` is detected at call time. The model id in the request path is read for bare ids, cross-region inference profiles (`us.anthropic.…`, `global.…`) and model or inference-profile ARNs alike.
-- **MCP (Model Context Protocol)** — `mcp.client.session.ClientSession.call_tool`, recording every tool invocation as a `tool-calls.jsonl` entry with `transport=mcp` and a synthesized JSON-RPC envelope (v0.5; ADR-0015 §Primary). A result the server marks `isError: true` — how MCP reports a failing tool — is recorded as `status: error` with `error.type: McpToolError` and the result kept; mocked replay returns that result, as the original call did (releases up to v0.107.0 recorded it as a success). The same holds for `nova mcp-proxy`. **Works today — fail-open:** the hooked call returns, or raises, exactly what the un-hooked call would have. If the record cannot be built or written (a full disk, a removed capsule directory, a response object whose attributes raise), the record is dropped — never reported as a tool error — and the workload continues. The loss is counted (`MCPHook.dropped_records` and the capture's in-process drop counter) and logged once as a structured warning (`nova_event=capture.record_dropped`, exception type only). Under `nova capture` the hook runs in the workload's own process; that process hands its drop counts to `nova capture` when it exits, and they land in the capsule's `capture-health.json` under `sources.workload` (a process that ends with `os._exit` or is killed hands off nothing).
+- **MCP (Model Context Protocol)** — `mcp.client.session.ClientSession.call_tool`, recording every tool invocation as a `tool-calls.jsonl` entry with `transport=mcp` and a synthesized JSON-RPC envelope (v0.5; ADR-0015 §Primary). A result the server marks `isError: true` — how MCP reports a failing tool — is recorded as `status: error` with `error.type: McpToolError` and the result kept; mocked replay returns that result, as the original call did (releases up to v0.107.0 recorded it as a success). The same holds for `nova mcp-proxy`. A round the server answers with `resultType: "input_required"` (MCP 2026-07-28 Multi Round-Trip Requests) is likewise not a success: the tool has not completed, so the round is recorded as `status: error` with `error.type: McpInputRequired` and the answer kept, and the client's retry is a record of its own. **Works today:** mocked replay hands the answer back when the installed `mcp` SDK can represent it (`InputRequiredResult`, `mcp` 2.x) and otherwise raises. Consumers that count non-success tool calls count one for each such round, also when the retry succeeds. **Works today — fail-open:** the hooked call returns, or raises, exactly what the un-hooked call would have. If the record cannot be built or written (a full disk, a removed capsule directory, a response object whose attributes raise), the record is dropped — never reported as a tool error — and the workload continues. The loss is counted (`MCPHook.dropped_records` and the capture's in-process drop counter) and logged once as a structured warning (`nova_event=capture.record_dropped`, exception type only). Under `nova capture` the hook runs in the workload's own process; that process hands its drop counts to `nova capture` when it exits, and they land in the capsule's `capture-health.json` under `sources.workload` (a process that ends with `os._exit` or is killed hands off nothing).
 - **Third-party plugins** — any class registered under the `novafabric.hooks` entry-point group is auto-discovered alongside the built-ins (v0.5.x experimental; RFC-0001 §Detailed design — Option C). Plugin authors: see [`docs/integrations/writing-a-hook-plugin.md`](integrations/writing-a-hook-plugin.md).
 
 The layering is deliberate: **per-SDK hooks** capture rich, structured request
@@ -401,6 +401,24 @@ and response objects; **wire-level hooks** form a safety net beneath them so a
 call that bypasses a known SDK (or uses a version whose surface changed) is still
 recorded once at the transport layer. Because the hooks reach down to `urllib3`,
 capture does not depend on your choice of HTTP client library.
+
+A transport hook writes one record per call your program makes, with the final status.
+Retries and redirects that the HTTP library handles inside that call (`urllib3` retries,
+`requests`, `httpx` and `aiohttp` redirects) are not listed as calls of their own. When
+`requests`, `urllib3`, `httpx`/`httpx2` or `aiohttp` follows a redirect to another scheme,
+host or port, each such hop also gets a network event with its own URL and status, with URL
+credentials masked as in every event. A hop on the scheme, host and port you asked for, and
+a retry, add no event. Strict `nova replay` refuses an unserved `POST` to such a redirect
+target (**works today**).
+
+`urllib3.PoolManager` follows a redirect with a new request per hop: a hop to a URL-registry
+model host is recorded as a call with its own status, and a hop from it to another origin
+gets a network event only.
+
+Some hops are still not listed: a redirect of a call whose first URL is not a URL-registry
+model host; a redirect you follow by hand (`next_request`, `response.next`); and hops made
+below the methods capture watches (an `httpx` release without its current redirect methods,
+an `aiohttp` connector whose `connect` does not call the base class).
 
 A call made through the OpenAI or Anthropic SDK passes through both layers, so it
 leaves two kinds of record: the SDK hook's **logical** record (with the response) and
@@ -646,7 +664,7 @@ Before a capsule is finalized, `SecretScannerV0` scans every capsule file agains
 `gitleaks-core-v0` rule pack — LLM provider keys (Anthropic, OpenAI, HuggingFace,
 Replicate, Langfuse, and others), since v0.105.0 AWS and GitHub credentials, and since
 v0.111.0 the password in a `user:password@` URL, and private keys, JWTs, bearer tokens and
-more vendor tokens (30 rules in pack 0.11.0). Detected
+more vendor tokens (31 rules in pack 0.12.0). Detected
 values are redacted in-place as `[REDACTED:rule-id]`. The scan is pattern-based: formats it does not detect (passwords
 outside a URL, keys without a known shape, …) are listed in
 [the Run Capsule reference](architecture/run-capsule.md). In one field, the `signature` of an
@@ -666,9 +684,11 @@ After scanning, `redaction-proof.json` is written. It records:
 It records what was scanned and redacted; it is not proof that no secret remains.
 
 Capsules without `redaction-proof.json` are considered invalid by
-`nova validate` and **cannot be exported** into an Evidence Bundle. Verifiable
-redaction is therefore not optional — it is a precondition of every downstream
-audit artifact.
+`nova validate` and **cannot be exported** into an Evidence Bundle: a proof is
+therefore a precondition of every bundle. These checks run at
+`nova validate` and at export, not at upload: `nova server`
+[stores an upload without scanning it](ops/server-deployment.md#uploads-are-not-secret-scanned-works-today).
+The export checks the proof the capsule carries; it does not scan the whole capsule again.
 
 ---
 
@@ -1459,7 +1479,8 @@ declared.
 > [ADR-0041](./decisions.md): the
 > dedicated network signing *service*, qualified timestamps, Sigstore-keyless
 > signing as the default path, WORM-backed retention at the seal layer, and
-> PQC/ML-DSA. The most stable portable proof today remains the ed25519 /
+> PQC/ML-DSA for the seal (an Evidence Bundle can carry an added ML-DSA-65
+> signature, experimental). The most stable portable proof today remains the ed25519 /
 > in-toto DSSE Evidence Bundle described above.
 
 ---

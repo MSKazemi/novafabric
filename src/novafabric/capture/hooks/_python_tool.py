@@ -29,6 +29,7 @@ from novafabric.capture._ulid import new_ulid
 from novafabric.capture.event_recorder import get_current_writer
 from novafabric.capture.hooks._fail_open import (
     TOOL_CALLS_STREAM,
+    exception_text,
     fail_open,
     note_capture_failure,
 )
@@ -219,7 +220,10 @@ class PythonToolHook:
             record["status"] = "error"
             record["error"] = {
                 "type": type(error).__name__,
-                "message": str(error) if payloads else "(not recorded at this capture level)",
+                "message": (
+                    exception_text(error) if payloads
+                    else "(not recorded at this capture level)"
+                ),
                 "traceback_ref": None,
             }
             if type(error).__module__ == "builtins":

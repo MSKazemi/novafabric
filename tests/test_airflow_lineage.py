@@ -111,6 +111,22 @@ def test_one_capsule_claimed_by_two_tries_is_counted_for_neither(tmp_path: Path)
     ]
 
 
+def test_one_capsule_claimed_by_two_tasks_is_counted_for_neither(tmp_path: Path) -> None:
+    capsule = _capsule(tmp_path)
+    _record(tmp_path, capsule)
+    _record(tmp_path, capsule, replace(ATTEMPT, task_id="copy"))
+    for task_id in ("run", "copy"):
+        (row,) = _correlate(tmp_path, task_id=task_id).rows
+        assert row == lineage.Row(1, lineage.AMBIGUOUS, None, None, ())
+
+
+def test_another_tasks_own_capsule_does_not_make_a_join_ambiguous(tmp_path: Path) -> None:
+    _record(tmp_path, _capsule(tmp_path, RUN_A))
+    _record(tmp_path, _capsule(tmp_path, RUN_B), replace(ATTEMPT, dag_id="other"))
+    (row,) = _correlate(tmp_path, nova=_nova()).rows
+    assert (row.state, row.capsule_run_id) == (lineage.MATCHED, RUN_A)
+
+
 def test_rejected_receipt_files_are_counted(tmp_path: Path) -> None:
     _record(tmp_path, _capsule(tmp_path))
     (path,) = (tmp_path / "receipts").rglob("*.json")

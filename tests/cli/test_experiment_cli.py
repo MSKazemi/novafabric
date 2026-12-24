@@ -275,6 +275,7 @@ def test_show_missing_experiment_exits_2(tmp_path: Path) -> None:
 
 
 def test_list_empty_store(tmp_path: Path) -> None:
+    (tmp_path / "exps").mkdir()
     result = runner.invoke(
         app, ["experiment", "list", "--experiments-dir", str(tmp_path / "exps")]
     )

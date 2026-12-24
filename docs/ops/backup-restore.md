@@ -459,8 +459,8 @@ published.
   verification, per-step receipts. Home members in the set restore alongside
   (with crypto-shred replay, same as the local path).
 
-**Coverage (ADR-0216 — works today):** the `local` profile now backs up
-**every persistent local store**: `registry.db`, `capsules/`, `runs/`,
+**Coverage (ADR-0216 — works today):** the `local` profile backs up these
+local stores (the ones it does not carry are listed below): `registry.db`, `capsules/`, `runs/`,
 `incidents.db`, `metadata.db`, `dek.db` (sensitive; restored 0600),
 `tsa_nonces.db`, `registries/` (legal holds, WORM locks, retention policies;
 restore adds missing files and never overwrites a live one, even with `--force`;
@@ -477,6 +477,41 @@ carries a **coverage table** — absences and skips are recorded evidence,
 never silence. `restore --force` moves a database's `-wal`/`-shm`/`-journal`
 files aside together with it.
 
+**What a restore does not undo (experimental).**
+
+- **Retention purges.** A capsule that `nova retention apply` purged after the set was taken is
+  not restored, and neither are its stored scores or its rows in the restored `registry.db` and
+  `metadata.db`. The `extract` step names it, and the `capsule-erasure-replay` step reports the
+  rows. It stays in the set file. The purges are read from the decision log, including the live
+  logs earlier `--force` restores moved aside, so keep those directories. A purge recorded
+  nowhere the restore reads (a lost log, or one that could not be written) cannot be honoured.
+  A `nova capsule delete` or API delete is an ordinary delete: the restore brings the capsule
+  back. A live capsule store that holds a newer capsule under a purged id is treated like any
+  other data newer than the set. A restored PostgreSQL database may hold rows for a purged
+  run again; delete them there.
+  - **Shared runs.** Lineage and metadata rows stay when another capsule in a restored store has the
+    purged `run_id`, as they did at the purge. If rows stay only because a capsule's manifest does
+    not say which run it has, the `capsule-erasure-replay` step names that capsule and the restore
+    ends as failed. Delete the run's rows from `lineage_edges` and `lineage_nodes` in `registry.db`
+    and from `runs`, `capsules` and `signatures` in `metadata.db`. If the capsule is not from the
+    set, you can instead repair it and restore again.
+  - **The knowledge graph.** After such a purge, the graph files and the ingest tracker in the
+    set (`<capsule store>/.nova/kg/`, or the place in a capsule store that `NOVA_KG_PATH` names) are
+    **not** restored, because they can hold the erased runs. The `extract` step names them. Ingest
+    the restored capsules again: `nova serve` does it, or run
+    `nova kg ingest --all --path <graph file>`. Counts that did not come from capsules
+    (`--source nats`) are not rebuilt; they stay only in the set.
+- **Legal holds beside a linked capsule store.** Older servers wrote holds beside the store. When
+  `--force` replaces a link on the way to a store (`<home>/capsules`, `<home>/runs` or the
+  configured one), the active holds there are first copied into
+  `<home>/registries/`, and the `prepare-home` step says so. If such a location cannot be read
+  (storage not mounted), a hold named `hold-unread-…` is placed instead and keeps deletion
+  refused: check the holds there, then `nova hold release <id>`. WORM locks and retention
+  policies kept beside the old store are **not** copied; the step names the ones it can see, and
+  you move them into `<home>/registries/`.
+- **Broken links.** If a file would be restored through a link that does not resolve, and the
+  restore would not move that link aside, it is refused before anything changes.
+
 **Erasure and import records (experimental, new in this release):** `evidence/erasure/`
 receipts (restored 0600), the erasure queue `erasure.db` (restored 0600) and
 `import-receipts/`. Restore adds the missing ones and never overwrites a live one,
@@ -490,6 +525,15 @@ own copy); signing keys unless `--include-keys`; and legal holds kept in the leg
 `./.novafabric/registries/` or `<capsule store>/../registries/` locations (move them to
 `$NOVAFABRIC_HOME/registries/`). `config.yaml` travels only as the secret-redacted
 `config.redacted.yaml`, which restore does not rename back.
+
+**Also not in a set, and named only when present (works today):** `sessions/`,
+`evidence/` (other than the erasure receipts), `replays/`, `dashboards/`,
+`exports/`, `policy/`, `legal_hold/`, `compliance/`, `object_store/`, `otlp-logs/`
+and `jobs.db`. The `home-stores-not-backed-up` coverage row lists the ones that
+hold files; back them up yourself. A configured capsule store that is not there
+(an unmounted volume) is named by a `capsule-store-missing` row, and a `--tenant`
+with no run chain is named in the `object-store` row. The command still exits 0,
+so read the coverage table.
 
 **Capsule store outside the home (works today):** `nova backup create` finds
 capsules the way `nova capture` writes them — `$NOVAFABRIC_CAPSULE_DIR` when
@@ -544,6 +588,14 @@ validates too.
 PEMs) stay excluded by default. A full-DR set needs the **dual opt-in**:
 `nova backup create --include-keys` AND `nova restore --restore-keys`. Both
 commands print custody warnings; see `docs/novaseal-key-management.md`.
+
+What `--include-keys` takes (works today): the keyring, `novaseal.yaml`
+(`NOVAFABRIC_SEAL_CONFIG` when set, else the home's), and the `key_path` and
+`cert_path` files it names. When the two share a file name, the certificate is
+stored and restored with a `cert_path-` prefix. It does **not** take other files
+under `<home>/keys`, such as the evidence-signing key; the `keys` coverage row
+names them, and is `skipped` when a configured key or certificate file is not
+there. A manifest-only set holds no keys. Read the row before you rely on a set.
 
 **Automated pg restore (ADR-0217 — works today):** `nova restore` now
 restores `pg-dump` sets: a non-empty target DB is refused without `--force`

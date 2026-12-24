@@ -31,6 +31,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable, Iterable
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -42,8 +43,16 @@ from novafabric.pii.dek import (
     ErasureHeldReceipt,
     ErasureReceipt,
 )
-from novafabric.retention.derived import drop_derived_rows, not_erased, scrub
+from novafabric.retention.derived import (
+    RunIdDirs,
+    drop_derived_rows,
+    graph_entry,
+    not_erased,
+    scrub,
+)
+from novafabric.retention.holds import HoldLocations
 from novafabric.retention.models import (
+    PURGE_RESIDUE_REASON,
     Decision,
     PlannedDecision,
     RetentionAction,
@@ -98,7 +107,10 @@ class SweepExecutor:
     unified hold store, including *hold_roots*); a hit records ``skipped`` with
     the hold as the reason. A failing check fails closed (``skipped``,
     ``hold_check_failed``). A crypto-shred the DEK store refuses under a hold is
-    recorded ``skipped``, never ``applied``.
+    recorded ``skipped``, never ``applied``. *hold_roots* may be a
+    :class:`~novafabric.retention.holds.HoldLocations` made before the plan; the
+    locations are worked out again for each action, and one that is gone holds
+    every later action.
 
     An item whose manifest ``run_id`` is not its directory name is never acted on
     (``identity_mismatch``). A purge re-checks for a NovaSeal ``.seal/`` directory
@@ -128,7 +140,12 @@ class SweepExecutor:
         self._dek_store = dek_store
         self._receipt_dir = receipt_dir
         self._retention_months = retention_months
-        self._hold_roots = tuple(hold_roots)
+        #: Never a fixed list: storage lost during the sweep must refuse the rest.
+        self._hold_roots = (
+            hold_roots
+            if isinstance(hold_roots, HoldLocations)
+            else HoldLocations(roots=hold_roots)
+        )
         self._hold_check: HoldCheck = hold_check or self._registry_hold_check
         self._pepper = pepper
         self._include_sealed = include_sealed
@@ -138,6 +155,9 @@ class SweepExecutor:
         self._shredded_this_pass: dict[str, str] = {}
         self._purged = False
         self._refused = 0
+        #: The plan being applied, and the run ids of its stores, read at the first purge.
+        self._plan: list[PlannedDecision] = []
+        self._run_ids: RunIdDirs | None = None
         #: Databases the last pass could not scrub after a purge (see ``derived.scrub``).
         self.scrub_failures: list[str] = []
 
@@ -197,6 +217,7 @@ class SweepExecutor:
         self._refused = 0
         self._purged = False
         self.scrub_failures = []
+        self._plan, self._run_ids = plan, None
         for decision in plan:
             if decision.decision is Decision.DUE:
                 if limit is not None and applied_count >= limit:
@@ -343,9 +364,15 @@ class SweepExecutor:
             # Seals are left to the planner and _apply_purge, which make the same check
             # and keep the digest; here only this run's --include-sealed opts in.
             capsule_delete.check_deletable(
-                path.parent, path.name, allow_sealed=True, retention_window=False
+                path.parent,
+                path.name,
+                allow_sealed=True,
+                retention_window=False,
+                locations=self._hold_roots,
             )
-            policies = capsule_delete.registry_policies(path.parent)
+            policies = capsule_delete.registry_policies(
+                path.parent, locations=self._hold_roots
+            )
             # The window runs from the younger of the two ages: the on-disk manifest
             # the sweep read and the one the seal binds.
             created = decision.item.created_at
@@ -415,6 +442,9 @@ class SweepExecutor:
                     decision, SweepOutcome.SKIPPED, reason="seal_root_digest_unavailable"
                 )
         self._purged = True
+        graph = graph_entry(path)  # before the delete moves it
+        known = self._known_run_ids()
+        left: list[str] = []  # local stores that keep rows of the run
         # The other delete paths' core: moved aside first, and a failure to drop the
         # rows puts the capsule back for the next sweep.
         outcome = capsule_delete.execute_delete(
@@ -422,7 +452,9 @@ class SweepExecutor:
             path.name,
             None,
             actor=self._principal,
-            drop_rows=lambda: drop_derived_rows(decision.item.item_id, path),
+            drop_rows=lambda: drop_derived_rows(
+                decision.item.item_id, path, graph=graph, known=known, left=left
+            ),
             reap=False,  # no index connection here: it could erase another capsule
         )
         if outcome.residue is not None:
@@ -430,17 +462,29 @@ class SweepExecutor:
             return self._record(
                 decision,
                 SweepOutcome.ERROR,
-                reason=f"backend_error: capsule removed from the store but bytes remain "
-                f"at {outcome.residue}",
+                reason=f"{PURGE_RESIDUE_REASON} at {outcome.residue}",
                 seal_root_digest=seal_digest,
-                not_erased=not_erased(),
+                not_erased=not_erased(kept=left),
             )
         return self._record(
             decision,
             SweepOutcome.APPLIED,
             seal_root_digest=seal_digest,
-            not_erased=not_erased(),
+            not_erased=not_erased(kept=left),
         )
+
+    def _known_run_ids(self) -> RunIdDirs:
+        """The stores' run ids for every capsule this pass may purge, read once."""
+        if self._run_ids is None:
+            entries = []
+            for d in self._plan:
+                path = d.item.path
+                if d.action is RetentionAction.PURGE and path is not None and path.is_dir():
+                    entry = graph_entry(path)
+                    # ``item_id`` is the id the purge is asked for, too.
+                    entries += [entry, replace(entry, run_id=d.item.item_id)]
+            self._run_ids = RunIdDirs(entries)
+        return self._run_ids
 
     def _apply_crypto_shred(self, decision: PlannedDecision) -> RetentionActionRecord:
         """Destroy the DEK of the capsule's data subject (ADR-0069/ADR-0314, experimental).

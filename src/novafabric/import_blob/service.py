@@ -53,7 +53,12 @@ from novafabric._safe_path import (
 )
 from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
 from novafabric.capture._ulid import new_ulid
-from novafabric.export_blob.destinations import LocalDirDestination
+from novafabric.export_blob.destinations import (
+    FileTooLargeError,
+    LocalDirDestination,
+    blob_key,
+    read_bounded,
+)
 from novafabric.export_blob.digest import compute_batch_digest
 from novafabric.export_blob.models import MANIFEST_FILENAME, ExportManifest
 from novafabric.export_blob.packing import CapsulePackError, member_statement, pack_capsule
@@ -102,6 +107,12 @@ EXIT_COLLISION = 5
 EXIT_FAILED_MEMBERS = 6
 
 _ARCHIVE_SUFFIXES = (".tar", ".tar.gz", ".tgz")
+
+#: Largest ``export-manifest.json`` and member blob read. Both are read whole into
+#: memory, so an over-limit one refuses the import. The blob limit equals the
+#: unpack limit (``ExtractLimits.max_uncompressed_bytes``).
+MAX_MANIFEST_BYTES = 64 * 1024 * 1024
+MAX_BLOB_BYTES = 2 * 1024 * 1024 * 1024
 
 _Status = Literal["VALID", "INVALID", "INCOMPLETE"]
 
@@ -158,6 +169,21 @@ def _append_audit(receipt: ImportReceipt, audit_log_path: Path | None) -> None:
         log.warning("import %s: audit append failed: %s", receipt.import_id, exc)
 
 
+def _oversized_blob_errors(manifest: ExportManifest, src_dir: Path) -> list[str]:
+    """One problem per member blob over :data:`MAX_BLOB_BYTES`, found without reading it."""
+    errors: list[str] = []
+    for member in manifest.members:
+        try:
+            size = (src_dir / blob_key(member.content_hash)).stat().st_size
+        except OSError:
+            continue  # missing or unreadable: the member byte checks report it
+        if size > MAX_BLOB_BYTES:
+            errors.append(
+                f"member {member.capsule_id!r}: blob is over the {MAX_BLOB_BYTES} byte limit"
+            )
+    return errors
+
+
 def _verify_unsigned(manifest: ExportManifest, src_dir: Path) -> tuple[_Status, list[str]]:
     """Steps 4–5 without the signature: same primitives, same refusals (D2).
 
@@ -176,7 +202,7 @@ def _verify_unsigned(manifest: ExportManifest, src_dir: Path) -> tuple[_Status, 
     if problems:
         return "INVALID", problems
 
-    source = LocalDirDestination(src_dir)
+    source = LocalDirDestination(src_dir, max_blob_bytes=MAX_BLOB_BYTES)
     for member in manifest.members:
         try:
             data = source.get_blob(member.content_hash)
@@ -277,7 +303,12 @@ def _reindex_capsule(
     the store is the source of truth, indexes are derived.
     """
     from novafabric.lineage._importer import index_capsule_lineage  # noqa: PLC0415
-    from novafabric.registry.runs_cache import rival_holder, upsert_run  # noqa: PLC0415
+    from novafabric.lineage._store import remove_run_lineage  # noqa: PLC0415
+    from novafabric.registry.runs_cache import (  # noqa: PLC0415
+        drop_if_capsule_gone,
+        rival_holder,
+        upsert_run,
+    )
     from novafabric.serve.capsule_loader import load_capsule_manifest  # noqa: PLC0415
 
     capsule_id = capsule_dir.name
@@ -316,14 +347,25 @@ def _reindex_capsule(
             )
             return
         upsert_run(conn, summary)
+        gone = drop_if_capsule_gone(conn, str(summary["run_id"]), capsule_dir)
         # Commit per capsule: holding a write transaction open across the
         # next capsule's lineage indexing (a separate connection on the same
         # SQLite file) deadlocks WAL's single-writer lock for its 5 s busy
         # timeout. Per-capsule commits keep the two writers interleaved.
         conn.commit()
-        reindex_info.runs_cache_rows += 1
+        if not gone:
+            reindex_info.runs_cache_rows += 1
     except Exception as exc:  # noqa: BLE001 — indexes are derived, never fatal
         reindex_info.errors.append(f"runs_cache {capsule_id}: {exc}")
+    finally:
+        # A delete moves the capsule away before it removes the rows, so lineage
+        # written from it meanwhile is removed again. Checked after that commit.
+        if not capsule_dir.is_dir():
+            try:
+                remove_run_lineage(conn, capsule_id)
+                conn.commit()
+            except sqlite3.Error as exc:
+                reindex_info.errors.append(f"lineage cleanup {capsule_id}: {exc}")
 
 
 def _resolve_source(
@@ -477,7 +519,9 @@ def import_batch(
         # Step 1 — source layout: manifest present and parses.
         manifest_path = src_dir / MANIFEST_FILENAME
         try:
-            raw = json.loads(manifest_path.read_text())
+            raw = json.loads(read_bounded(manifest_path, MAX_MANIFEST_BYTES))
+        except FileTooLargeError as exc:
+            return _refuse("INVALID", [str(exc)], EXIT_INVALID)
         except (OSError, ValueError, RecursionError) as exc:
             return _refuse("INVALID", [f"manifest unreadable/invalid: {exc}"], EXIT_INVALID)
 
@@ -501,12 +545,19 @@ def import_batch(
         id_errors = _unsafe_capsule_id_errors(manifest, resolved_root)
         if id_errors:
             return _refuse("INVALID", id_errors, EXIT_INVALID, manifest)
+        size_errors = _oversized_blob_errors(manifest, src_dir)
+        if size_errors:
+            return _refuse("INVALID", size_errors, EXIT_INVALID, manifest)
 
         # Steps 3–5 — signature (signed mode: verify_export_manifest, whole —
         # not a reimplementation), internal consistency, member bytes.
         if public_key_pem is not None:
             report = verify_export_manifest(
-                manifest_path, public_key_pem, dest_override=str(src_dir)
+                manifest_path,
+                public_key_pem,
+                dest_override=str(src_dir),
+                max_manifest_bytes=MAX_MANIFEST_BYTES,
+                max_blob_bytes=MAX_BLOB_BYTES,
             )
             status: _Status
             if report.status is VerifyStatus.INVALID:
@@ -538,7 +589,9 @@ def import_batch(
                     if local_hash != member.content_hash:
                         # An export may add PAX headers (files left out, seal notes)
                         # that unpacking does not keep: re-pack with the member's own.
-                        data = LocalDirDestination(src_dir).get_blob(member.content_hash)
+                        data = LocalDirDestination(
+                            src_dir, max_blob_bytes=MAX_BLOB_BYTES
+                        ).get_blob(member.content_hash)
                         if data is not None and member.content_hash == "sha256:" + compute_sha256(
                             pack_capsule(target, headers=member_statement(data))
                         ):
@@ -579,7 +632,7 @@ def import_batch(
         # Step 7 — hardened staged unpack and member checks, then atomic move (D3).
         # A dry run unpacks and checks the same way, outside the store, and moves nothing.
         if to_import:
-            source_dest = LocalDirDestination(src_dir)
+            source_dest = LocalDirDestination(src_dir, max_blob_bytes=MAX_BLOB_BYTES)
             scratch = tempfile.TemporaryDirectory(prefix="nova-import-dry-") if dry_run else None
             lock: int | None = None
             if scratch is None:

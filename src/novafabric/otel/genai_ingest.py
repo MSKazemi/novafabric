@@ -1535,7 +1535,7 @@ def write_ingest_capsule_finalized(
 
     from novafabric.capture._ulid import new_span_id, new_ulid
     from novafabric.capture.capsule import CapsuleWriter
-    from novafabric.capture.env import capture_environment, host_info
+    from novafabric.capture.env import capture_environment, dump_env_lock, host_info
     from novafabric.capture.events import GuardrailEvent
     from novafabric.capture.finalize import finalize_in_process_capsule
     from novafabric.capture.orchestrator import _now
@@ -1609,7 +1609,7 @@ def write_ingest_capsule_finalized(
     env_lock = capture_environment(now, run_id)
     # The schema defines this one as the run's start, equal to the capsule's created_at.
     env_lock["runtime"]["wallclock_at_start"] = created_at
-    writer.write_text("env.lock", yaml.dump(env_lock, allow_unicode=True))
+    writer.write_text("env.lock", dump_env_lock(env_lock))
     writer.write_text("replay.yaml", yaml.dump(minimal_replay_policy(), allow_unicode=True))
 
     metadata = {

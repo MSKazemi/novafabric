@@ -51,8 +51,13 @@ from novafabric.runners._options import coerce_str_dict, directive_value
 from novafabric.runners._poll import (
     cancel_after_deadline,
     cancel_on_interrupt,
+    cancel_submit_on_interrupt,
+    cancel_unconfirmed,
     jittered_sleep,
+    lsf_walltime_s,
+    read_finished_logs,
     read_log_pair,
+    wait_timeout_s,
 )
 from novafabric.runners._sitecustomize import HOOK_LOADER as _HOOK_LOADER
 from novafabric.runners._types import RunnerJobResult, RunnerJobSpec
@@ -111,7 +116,7 @@ class LSFRunner:
     - ``walltime`` (str) — wall-clock limit in ``H:MM`` format (``-W``).
       Default ``"1:00"``. If ``spec.timeout_s`` is set and ``walltime`` is
       not explicitly provided, the timeout is converted to ``H:MM`` automatically.
-    - ``job_name`` (str) — LSF job name (``-J``). Default: ``"nova-{run_id[:8]}"``.
+    - ``job_name`` (str) — LSF job name (``-J``). Default: ``"nf-{run_id}"``.
     - ``resource_requirement`` (str | None) — LSF resource requirement string
       (``-R``), e.g. ``"rusage[mem=4096]"``. Default: not set.
     - ``poll_interval_s`` (float) — bjobs poll interval in seconds. Default 30.0.
@@ -180,11 +185,12 @@ class LSFRunner:
             walltime = "1:00"
 
         job_name_opt = opts.get("job_name")
-        job_name = (
-            str(job_name_opt)
-            if isinstance(job_name_opt, str) and job_name_opt
-            else f"nova-{spec.run_id[:8]}"
+        # A name only this run has, so a job whose id never came back can still be
+        # found. A name the user chose is kept, and never used to cancel.
+        own_name = (
+            None if isinstance(job_name_opt, str) and job_name_opt else f"nf-{spec.run_id}"
         )
+        job_name = own_name or str(job_name_opt)
 
         resource_req_opt = opts.get("resource_requirement")
         resource_line = (
@@ -201,6 +207,17 @@ class LSFRunner:
         )
         # Directive values cannot be shell-quoted; refuse one that the directive
         # line would cut or extend, before anything is created or submitted.
+        # One capture is one capsule. LSF reads ``name[1-5]`` as a job array, whose
+        # tasks would all write into it while only one task's state and logs are read.
+        if "[" in job_name:
+            return RunnerJobResult(
+                exit_code=127, runner_status="failed_setup",
+                runner_error=(
+                    f"job_name {job_name!r} holds '[', which makes bsub submit a job array "
+                    "and every task would write into one capsule. Remove the brackets, and "
+                    "run `nova capture` inside each array task to capture an array."
+                ),
+            )
         try:
             n_cores = _core_count(opts.get("n_cores"))
             for option, value in (
@@ -263,8 +280,8 @@ class LSFRunner:
             log_dir=str(output_dir),
             resource_line=resource_line,
             # Body lines are shell: quote every value, as SlurmRunner does.
-            sitecustomize_dir=_shell_quote(str(spec.capsule_dir)),
-            capsule_dir=_shell_quote(str(spec.capsule_dir)),
+            sitecustomize_dir=_shell_quote(str(spec.capsule_dir.absolute())),
+            capsule_dir=_shell_quote(str(spec.capsule_dir.absolute())),
             span_id=_shell_quote(span_id),
             extra_exports=extra_exports,
             command=command_str,
@@ -286,11 +303,17 @@ class LSFRunner:
                 ),
             )
         except subprocess.TimeoutExpired as exc:
+            # LSF may have taken the job all the same: not "never started".
+            cancelled = self._cancel_unconfirmed(own_name)
             return RunnerJobResult(
-                exit_code=127,
-                runner_status="failed_setup",
+                exit_code=124,
+                runner_status="timeout",
                 stderr=scrub(exc.stderr or b""),
-                runner_error=f"`bsub` timed out: {exc}",
+                runner_error=f"`bsub` timed out: {exc}; the job may have been submitted" + (
+                    "" if cancelled["cancelled"] else
+                    " and may still be running; check `bjobs`"
+                ),
+                runner_metadata={"queue": queue, **cancelled},
             )
         except OSError as exc:
             return RunnerJobResult(
@@ -298,6 +321,13 @@ class LSFRunner:
                 runner_status="failed_setup",
                 runner_error=f"LSF (bsub) not available on this system: {exc}",
             )
+        except (KeyboardInterrupt, SystemExit) as exc:
+            cancel_submit_on_interrupt(
+                exc, lambda: self._cancel_unconfirmed(own_name),
+                terminal=_LSF_TERMINAL_STATES,
+                runner_metadata={"queue": queue},
+            )
+            raise
 
         if sub.returncode != 0:
             return RunnerJobResult(
@@ -319,7 +349,10 @@ class LSFRunner:
             )
 
         # 4. Poll bjobs until terminal state.
-        timeout = spec.timeout_s if spec.timeout_s is not None else 3600.0
+        timeout = wait_timeout_s(
+            spec.timeout_s,
+            lsf_walltime_s(walltime_opt) if isinstance(walltime_opt, str) else None,
+        )
         deadline = time.monotonic() + timeout
         last_state = "PEND"
 
@@ -356,13 +389,22 @@ class LSFRunner:
 
         # 5. Read stdout/stderr from the log files LSF wrote.
         # LSF appends %J (job ID) to the log filenames.
-        stdout_bytes, stderr_bytes = self._read_log_files(output_dir, job_id)
+        log_metadata: dict[str, Any] = {}
+        if last_state in _LSF_TERMINAL_STATES:
+            # LSF always writes its job report to -o; -e is not relied on to exist.
+            stdout_bytes, stderr_bytes = read_finished_logs(
+                output_dir / f"stdout.{job_id}.log", output_dir / f"stderr.{job_id}.log",
+                poll_interval=poll_interval, metadata=log_metadata, require_stderr=False,
+            )
+        else:
+            stdout_bytes, stderr_bytes = self._read_log_files(output_dir, job_id)
 
         runner_metadata: dict[str, Any] = {
             "job_id": job_id,
             "queue": queue,
             "final_state": last_state,
             **cancel_outcome,
+            **log_metadata,
         }
 
         if last_state not in _LSF_TERMINAL_STATES:
@@ -421,6 +463,19 @@ class LSFRunner:
         if done.returncode != 0 or found is None or found[0] in _LSF_NOT_KILLS:
             return None
         return f"LSF terminated the job: {reason}"
+
+    def _cancel_unconfirmed(self, job_name: str | None) -> dict[str, Any]:
+        """Cancel the job an unfinished ``bsub`` may have submitted; the outcome."""
+        if job_name is None:
+            return {"cancelled": False, "cancel_error": "the job_name option may not be unique"}
+        return cancel_unconfirmed(
+            job_name,
+            find_argv=[self._bjobs, "-noheader", "-o", "jobid", "-J", job_name],
+            env=_client_env(),
+            cancel=self.cancel,
+            query=self._query_state,
+            terminal=_LSF_TERMINAL_STATES,
+        )
 
     def cancel(self, job_id: str) -> None:
         """Cancel a running LSF job via ``bkill``.

@@ -20,7 +20,7 @@ from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
 from novafabric._lines import split_lines
 from novafabric._paths import abbreviate_home
 from novafabric.capture.event_recorder import entered_scope
-from novafabric.capture.hooks._fail_open import note_capture_failure
+from novafabric.capture.hooks._fail_open import exception_text, note_capture_failure
 from novafabric.capture.hooks._lifecycle import finaliser_safe, guarded
 from novafabric.capture.process_invocation import attach_facet, begin_adapter_run
 from novafabric.capture.record import _error_message
@@ -104,9 +104,11 @@ def agent(
                     # Suspended between steps in the caller's context, so the
                     # capture's scope is entered for each step only (ADR-0224).
                     scope = None if capture is None else capture.detach_scope()
-                    agen = fn(*args, **kwargs)
                     failure: BaseException | None = None
                     try:
+                        # Inside the try: arguments that do not bind raise here,
+                        # and the capture still has to be finished.
+                        agen = fn(*args, **kwargs)
                         with _entered_step(scope, span):
                             value = await agen.__anext__()
                         while True:
@@ -161,7 +163,7 @@ def agent(
             span = _start_agent_span(name, version)
             handed_over = False
             try:
-                with trace.use_span(span):
+                with _in_span(span):
                     capture = _SdkCapture.start(name, version, store, tags)
                     if capture is None:
                         return fn(*args, **kwargs)
@@ -192,7 +194,7 @@ async def _awaited(
     coroutine: Any, capture: _SdkCapture, scope: Any, span: trace.Span
 ) -> Any:
     """Await *coroutine* inside *capture*, which records how it really ended."""
-    with trace.use_span(span, end_on_exit=True), entered_scope(scope):
+    with _in_span(span, end_on_exit=True), entered_scope(scope):
         try:
             result = await guarded(coroutine)
         except BaseException as exc:
@@ -244,7 +246,7 @@ def _start_agent_span(agent_name: str, agent_version: str) -> trace.Span:
 
 @contextlib.contextmanager
 def _agent_span(agent_name: str, agent_version: str) -> Iterator[None]:
-    with trace.use_span(_start_agent_span(agent_name, agent_version), end_on_exit=True):
+    with _in_span(_start_agent_span(agent_name, agent_version), end_on_exit=True):
         yield
 
 
@@ -259,11 +261,36 @@ def _ending(span: trace.Span) -> Iterator[trace.Span]:
     try:
         yield span
     except Exception as exc:
-        span.record_exception(exc)
-        span.set_status(trace.StatusCode.ERROR, f"{type(exc).__name__}: {exc}")
+        _mark_failed(span, exc)
         raise
     finally:
         span.end()
+
+
+@contextlib.contextmanager
+def _in_span(span: trace.Span, *, end_on_exit: bool = False) -> Iterator[None]:
+    """``trace.use_span`` whose failure marking cannot replace the workload's error.
+
+    ``use_span``'s own marking calls ``str(exc)`` unguarded, so a user exception
+    whose ``__str__`` raises would reach the caller as that second error.
+    """
+    with trace.use_span(
+        span, end_on_exit=end_on_exit, record_exception=False, set_status_on_exception=False
+    ):
+        try:
+            yield
+        except Exception as exc:
+            _mark_failed(span, exc)
+            raise
+
+
+def _mark_failed(span: trace.Span, exc: Exception) -> None:
+    """Put *exc* on *span*. Never raises."""
+    # Apart: the SDK's event needs a printable exception, the status does not.
+    with contextlib.suppress(Exception):
+        span.record_exception(exc)
+    with contextlib.suppress(Exception):
+        span.set_status(trace.StatusCode.ERROR, f"{type(exc).__name__}: {exception_text(exc)}")
 
 
 @dataclass(frozen=True)
@@ -296,7 +323,8 @@ def _outcome(exc: BaseException | None) -> tuple[int, dict[str, Any] | None]:
         exit_code = 130
     else:
         exit_code = 1
-    return exit_code, {"type": type(exc).__name__, "message": str(exc), "traceback_ref": None}
+    message = exception_text(exc)
+    return exit_code, {"type": type(exc).__name__, "message": message, "traceback_ref": None}
 
 
 @dataclass

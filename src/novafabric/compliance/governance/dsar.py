@@ -55,6 +55,21 @@ class DSARPackage(BaseModel):
     # Intentionally NO raw subject-id / direct-identifier field (ADR-0161 D1 invariant).
 
 
+_LIST_FIELDS = ("categories", "lineage_neighbours")
+
+
+def _merge(held: DSARCapsuleRecord, other: DSARCapsuleRecord) -> DSARCapsuleRecord:
+    """One record for two that name the same capsule; see :func:`assemble_dsar`."""
+    lists = set(_LIST_FIELDS)
+    if held.model_dump(exclude=lists) != other.model_dump(exclude=lists):
+        raise ValueError(f"records for capsule {held.capsule_id!r} disagree")
+    return held.model_copy(
+        update={
+            name: sorted({*getattr(held, name), *getattr(other, name)}) for name in _LIST_FIELDS
+        }
+    )
+
+
 def assemble_dsar(
     subject_hmac: str,
     records: Iterable[Mapping[str, Any] | DSARCapsuleRecord],
@@ -63,16 +78,22 @@ def assemble_dsar(
 ) -> DSARPackage:
     """Assemble a subject's cross-capsule DSAR package, deterministically.
 
-    Records may be mappings or :class:`DSARCapsuleRecord` objects. Duplicate ``capsule_id`` entries
-    are collapsed (first occurrence wins) and the result is ordered by ``capsule_id`` — a total
-    order that makes re-runs byte-identical. ``gaps`` are deduplicated and sorted for the same
-    reason.
+    Records may be mappings or :class:`DSARCapsuleRecord` objects. Records sharing a ``capsule_id``
+    are collapsed into one that holds every ``categories`` and ``lineage_neighbours`` entry of
+    each, and the result is ordered by ``capsule_id`` — a total order that makes re-runs
+    byte-identical. ``gaps`` are deduplicated and sorted for the same reason.
+
+    Raises:
+        ValueError: two records for one capsule disagree on any other field. Keeping one of
+            them would drop what the other says was processed.
     """
     by_id: dict[str, DSARCapsuleRecord] = {}
     for rec in records:
         record = (
             rec if isinstance(rec, DSARCapsuleRecord) else DSARCapsuleRecord.model_validate(rec)
         )
-        by_id.setdefault(record.capsule_id, record)
+        held = by_id.setdefault(record.capsule_id, record)
+        if held != record:
+            by_id[record.capsule_id] = _merge(held, record)
     capsules = [by_id[cid] for cid in sorted(by_id)]
     return DSARPackage(subject_hmac=subject_hmac, capsules=capsules, gaps=sorted(set(gaps)))

@@ -95,7 +95,7 @@ def export_rocrate_science_cmd(
     from novafabric.science.reproducibility import IN_MISSION_BOUNDARY
 
     if profile is not None and profile not in _PROFILES:
-        err_console.print(f"[red]--profile must be one of {', '.join(_PROFILES)}[/red]")
+        err_console.print(f"[red]--profile must be one of {safe(', '.join(_PROFILES))}[/red]")
         raise typer.Exit(2)
     try:
         capsule_dir = resolve_capsule_ref(capsule)
@@ -125,7 +125,7 @@ def export_rocrate_science_cmd(
         # CapsuleEntryError: the carrier refused the capsule (a symlink, a special
         # file, a reserved name); it used to escape as a traceback.
         err_console.print(f"[red]x[/red] {safe(exc)}")
-        console.print(f"[dim]{IN_MISSION_BOUNDARY}[/dim]", soft_wrap=True)
+        console.print(f"[dim]{safe(IN_MISSION_BOUNDARY)}[/dim]", soft_wrap=True)
         raise typer.Exit(1) from exc
 
     if json_out:
@@ -142,4 +142,4 @@ def export_rocrate_science_cmd(
     if binding.unbound:
         console.print(f"  unbound: {safe(', '.join(binding.unbound))}")
     console.print("  prov_alignment: w3c-prov   verdict: null")
-    console.print(f"[dim]{IN_MISSION_BOUNDARY}[/dim]", soft_wrap=True)
+    console.print(f"[dim]{safe(IN_MISSION_BOUNDARY)}[/dim]", soft_wrap=True)

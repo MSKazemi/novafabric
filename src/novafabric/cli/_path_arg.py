@@ -1,14 +1,84 @@
-"""Refuse an empty path option: ``Path("")`` is ``.``, so ``--home "$UNSET"`` meant "here"."""
+"""Refuse an unusable path option before a command reads or writes it.
+
+An empty value is ``.`` to ``Path``, so ``--home "$UNSET"`` meant "here".
+"""
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import typer
+
+from novafabric._paths import registry_db_path
+
+#: ``scheme:/``: ``Path`` folds the ``//`` of a URL into one slash. A one-letter
+#: scheme is a drive letter, not a URL.
+_URL = re.compile(r"\s*[A-Za-z][A-Za-z0-9+.\-]+:/")
+_NOT_A_URL = "must be a local path, not a URL (not shown: it may hold a password)"
 
 
 def non_empty_path(value: str | Path) -> Path:
     """Typer ``parser=`` for a path option whose empty value must not mean the cwd."""
     if not str(value).strip():
         raise typer.BadParameter("must not be empty")
+    if _URL.match(str(value)):
+        raise typer.BadParameter(_NOT_A_URL)
     return Path(value)
+
+
+def require_local_path(path: Path | None, what: str) -> None:
+    """Exit 2 when a URL was given as *what*. Taken for a path it would be created,
+    or printed, as a directory named after it, password included."""
+    if path is not None and _URL.match(str(path)):
+        typer.echo(f"error: {what} {_NOT_A_URL}.", err=True)
+        raise typer.Exit(code=2)
+
+
+def sqlite_file_problem(path: Path, what: str = "registry database") -> str | None:
+    """Why *path* cannot be the *what*, or None.
+
+    A missing or empty file is no problem: SQLite creates the database there.
+    """
+    if _URL.match(str(path)):
+        return f"the {what} {_NOT_A_URL}."
+    try:
+        with path.open("rb") as handle:
+            header = handle.read(16)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return f"the {what} {path} cannot be read ({exc.strerror})."
+    if header and header != b"SQLite format 3\x00":
+        return f"the {what} {path} is not a SQLite database."
+    return None
+
+
+def require_sqlite_database(
+    path: Path | None, *, named_by: str | None = None, what: str = "registry database"
+) -> None:
+    """Exit 2 when *path* (default: the registry) is something SQLite cannot open.
+
+    With *named_by* (what gave *path*), a missing file is refused too:
+    the command only reads it, and creating it would answer for a mistyped path.
+    """
+    require_local_path(path, f"the {what}")
+    if named_by is not None and path is not None and not path.exists():
+        typer.echo(f"error: {named_by} does not exist: {path}", err=True)
+        raise typer.Exit(code=2)
+    problem = sqlite_file_problem(path or registry_db_path(), what)
+    if problem is not None:
+        typer.echo(f"error: {problem}", err=True)
+        raise typer.Exit(code=2)
+
+
+def require_directory(path: Path | None, option: str, *, must_exist: bool = False) -> None:
+    """Exit 2 when the *option* value is not a directory.
+
+    Without *must_exist* a missing path passes: the command may create it.
+    """
+    require_local_path(path, option)
+    if path is None or path.is_dir() or (not must_exist and not path.exists()):
+        return
+    typer.echo(f"error: {option} is not a directory: {path}", err=True)
+    raise typer.Exit(code=2)

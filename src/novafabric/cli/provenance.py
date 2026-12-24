@@ -37,6 +37,7 @@ from rich.console import Console
 
 from novafabric import _bounded_yaml
 from novafabric.capsule._manifest_write import FORCE_UNSEAL_FLAG, FORCE_UNSEAL_HELP
+from novafabric.cli._capsule_check import require_readable_capsule
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
 from novafabric.trust.provenance._honesty import HONESTY_LINE
@@ -207,7 +208,8 @@ def bind(
     """Bind discoverable C2PA manifests to captured media hashes (NF-161/163).
 
     Fail-open: a capsule with no manifests produces no facet and exits 0 — absent
-    material is not an error (ADR-0148 I-3).
+    material is not an error (ADR-0148 I-3). A damaged or missing capsule.yaml is
+    not absent material: it exits 2.
 
     \b
     Examples:
@@ -219,6 +221,7 @@ def bind(
     from novafabric.trust.provenance.c2pa_bind import attach_facet, build_facet
 
     capsule_dir = _capsule_dir(capsule)
+    require_readable_capsule(capsule_dir, "nova provenance bind", code=2)
     documents = _load_manifest_documents(manifest)
 
     facet = build_facet(

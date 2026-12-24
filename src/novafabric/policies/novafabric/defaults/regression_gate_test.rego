@@ -50,3 +50,12 @@ test_reason_missing_report if {
         "resource": {}
     }
 }
+
+test_deny_not_comparable if {
+    not regression_gate.allow with input as {
+        "resource": {"regression_report": {"regression_detected": false, "comparable": false}}
+    }
+    regression_gate.reason == "eval results are not comparable" with input as {
+        "resource": {"regression_report": {"regression_detected": false, "comparable": false}}
+    }
+}

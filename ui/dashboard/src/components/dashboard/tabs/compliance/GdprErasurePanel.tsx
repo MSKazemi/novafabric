@@ -1,5 +1,6 @@
 import { useState, useCallback } from 'react';
 import { clsx } from 'clsx';
+import NotErasedNotice from '../../../ui/NotErasedNotice';
 import { api } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import ConfirmDialog from '../../../ui/ConfirmDialog';
@@ -18,13 +19,13 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
   // the subject is named in a confirmation first (review frontend-dashboard-13).
   const [confirming, setConfirming] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [result, setResult] = useState<{ state: string; erased: boolean; cap003_enabled: boolean; note: string } | null>(null);
+  const [result, setResult] = useState<{ state: string; erased: boolean; cap003_enabled: boolean; note: string; not_erased?: string[] } | null>(null);
   const [erasureSuggestions, pushErasureSubject] = useLocalMru('nova-erasure-subjects');
   const gate = useActionAvailability(FEATURE_CAPABILITY.erasureRequest);
 
   const [statusSubjectId, setStatusSubjectId] = useState('');
   const [statusLoading, setStatusLoading] = useState(false);
-  const [statusResult, setStatusResult] = useState<{ cap003_enabled: boolean; crypto_shred_available?: boolean; requests: Array<Record<string, unknown>> } | null>(null);
+  const [statusResult, setStatusResult] = useState<{ cap003_enabled: boolean; crypto_shred_available?: boolean; requests: Array<Record<string, unknown>>; not_erased?: string[] } | null>(null);
 
   const checkStatus = useCallback(async () => {
     setStatusLoading(true);
@@ -50,6 +51,7 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
       setResult({
         state: r.request.state,
         erased: r.erased,
+        not_erased: r.not_erased,
         cap003_enabled: r.cap003_enabled,
         // A FAILED request still carries a receipt hash; show *why* it failed first,
         // otherwise the reason (e.g. subject_not_found) is hidden behind a hash.
@@ -157,11 +159,12 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
         <div className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-3 py-2 space-y-1.5">
           <div className="flex items-center gap-2">
             <span className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-faint)]">state</span>
-            <span className={clsx('text-xs font-mono font-bold', stateColor[result.state] ?? 'text-[var(--color-text)]')}>{result.state}</span>
+            <span className={clsx('text-xs font-mono font-bold', result.not_erased?.length ? 'text-[var(--color-status-pending)]' : stateColor[result.state] ?? 'text-[var(--color-text)]')}>{result.state}</span>
           </div>
           {!result.erased && (
             <p className="text-[10px] text-[var(--color-status-pending)]">Not erased yet — the request is {result.state}.</p>
           )}
+          <NotErasedNotice what="The data key was destroyed" stores={result.not_erased} />
           <p className="text-[10px] text-[var(--color-text-muted)]">{result.note}</p>
         </div>
       )}
@@ -197,6 +200,10 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
             <div>crypto-shred: {statusResult.crypto_shred_available === false ? 'unavailable (DEK store cannot be loaded)' : 'available'}</div>
             <div className="text-[var(--color-text-faint)]">cap-003 dual-object split (separate capability, does not gate erasure): {statusResult.cap003_enabled ? 'enabled' : 'disabled'}</div>
             <div>Requests: {statusResult.requests.length}</div>
+            <NotErasedNotice
+              what="A request listed as COMPLETED destroyed its data key"
+              stores={statusResult.not_erased}
+            />
             {statusResult.requests.length > 0 && (
               <div className="space-y-0.5 mt-1">
                 {statusResult.requests.map((r, i) => (

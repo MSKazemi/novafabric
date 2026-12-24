@@ -10,6 +10,7 @@ from rich.table import Table
 
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
+from novafabric.cli._path_arg import require_directory
 from novafabric.policy._opa_engine import _get_bundle_default
 
 console = Console()
@@ -284,7 +285,13 @@ def policy_list(
     from novafabric.promote.policy_store import PolicyStore
 
     # ── Section 1: Rego bundle files ─────────────────────────────────────────
-    bundle_path = Path(bundle) if bundle else _get_bundle_default()
+    if bundle is not None:
+        # An empty value is "." to Path, which would list the working directory.
+        if not bundle.strip():
+            err_console.print("[red]Error:[/red] --bundle must not be empty")
+            raise typer.Exit(code=2)
+        require_directory(Path(bundle), "--bundle", must_exist=True)
+    bundle_path = Path(bundle) if bundle is not None else _get_bundle_default()
     rego_files = sorted(bundle_path.rglob("*.rego")) if bundle_path.exists() else []
 
     if rego_files:

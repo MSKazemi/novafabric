@@ -423,8 +423,10 @@ class ObjectCapsuleStore:
             chain is walked and every link is verified (OQ-027).  A corrupted
             chain, or one missing a commit before its newest, raises
             ``ChainIntegrityError``.  Removing the newest commit(s) is NOT
-            detected: nothing in the chain records its head.  This makes the
-            read O(N) in the number of commits.
+            detected: nothing in the chain records its head.  Commits are not
+            signed, so a rewrite of the commit files that recomputes the links
+            is not detected either.  This makes the read O(N) in the number of
+            commits.
 
         What is NOT verified here:
           - NovaSeal cryptographic signature (use nova verify for that).

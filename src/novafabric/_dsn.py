@@ -39,8 +39,11 @@ def redact_dsn(dsn: str) -> str:
     if "://" in dsn:
         try:
             parts = urlsplit(dsn)
-            host = parts.hostname or "unknown"
-            dbname = parts.path.lstrip("/") or "unknown"
+            # An "@" after the authority: an unescaped "/", "?" or "#" may have cut
+            # the user info short, so what follows can be part of the password.
+            if "@" not in parts.path + parts.query + parts.fragment:
+                host = parts.hostname or "unknown"
+                dbname = parts.path.lstrip("/") or "unknown"
         except ValueError:
             pass
     else:

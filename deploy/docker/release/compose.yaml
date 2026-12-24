@@ -68,8 +68,8 @@ services:
       # The store the dashboard serves. It is outside NOVAFABRIC_HOME, so without this
       # `nova backup create` in this container writes a set with no capsules in it.
       NOVAFABRIC_CAPSULE_DIR: /data/capsules
-      # Everything nova writes outside its volumes defaulted to the read-only root (and to
-      # /home/nova, which the image does not create): keep it on the data volume. TMPDIR
+      # Everything nova writes outside its volumes would default to the read-only root,
+      # /home/nova included: keep it on the data volume. TMPDIR
       # holds evidence bundles being verified (up to 1 GiB), too big for a RAM tmpfs.
       NOVAFABRIC_AUDIT_LOG_PATH: /data/nova/audit/audit.jsonl
       NOVAFABRIC_KEYRING_DIR: /data/nova/keyring

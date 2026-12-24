@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { clsx } from 'clsx';
-import { api, getConnection, type RunSummary } from '../../../lib/api';
+import { api, getConnection, type CostAggregate, type RunSummary } from '../../../lib/api';
 import { withBearer } from '../../../lib/bearer';
 import { relativeTime } from '../../../lib/time';
 import { usePolling } from '../../../lib/usePolling';
@@ -265,7 +265,7 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
   const [error, setError] = useState<string | null>(null);
   const [evidenceCount, setEvidenceCount] = useState<{ total: number; verified: number; examined: number } | null>(null);
   const [systemHealth, setSystemHealth] = useState<SystemHealth | null>(null);
-  const [costSummary, setCostSummary] = useState<{ cost_usd: number | null; calls: number | null; available: boolean; refusal: string | null } | null>(null);
+  const [costSummary, setCostSummary] = useState<{ cost_usd: number | null; calls: number | null; available: boolean; refusal: string | null; costAtLeast: boolean; callsAtLeast: boolean; unchecked: boolean } | null>(null);
 
   const load = useCallback(async () => {
     setError(null);
@@ -329,7 +329,7 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
     if (!token) return;
     fetch(`${base}/api/cost/report?days=7`, withBearer(token))
       .then(r => r.ok ? r.json() : Promise.reject())
-      .then((data: { ok?: boolean; totals?: { cost_usd: number | null } | null; by_model?: Array<{ calls: number }>; aggregate?: { computable: boolean; condition?: string; reason?: string } }) => {
+      .then((data: { ok?: boolean; totals?: { cost_usd: number | null } | null; by_model?: Array<{ calls: number }>; aggregate?: CostAggregate }) => {
         if (data.ok) {
           // Capsules left unread: no calls were counted, which is not zero calls.
           const calls = data.aggregate?.condition === 'truncated_source'
@@ -342,6 +342,10 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
             calls,
             available: true,
             refusal: refused ? (data.aggregate?.reason ?? 'cost not computable') : null,
+            // Runs that could not be read, or unpriced calls: the figures are not the whole.
+            costAtLeast: !!data.aggregate?.notes?.cost_is_lower_bound,
+            callsAtLeast: !!data.aggregate?.notes?.unreadable_runs,
+            unchecked: data.aggregate?.notes?.unreadable_runs_checked === false,
           });
         }
       })
@@ -471,8 +475,14 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
             title="Cost & Usage"
             description="LLM token spend, model call counts, and per-run cost breakdown — last 7 days."
             stats={[
-              { value: costSummary.calls ?? '—', label: 'model calls' },
-              { value: costSummary.cost_usd == null ? '—' : `$${costSummary.cost_usd.toFixed(4)}`, label: costSummary.refusal ? `7d spend — ${costSummary.refusal}` : '7d spend' },
+              { value: costSummary.calls == null ? '—' : costSummary.callsAtLeast ? `≥ ${costSummary.calls}` : costSummary.calls, label: 'model calls' },
+              {
+                value: costSummary.cost_usd == null ? '—' : `${costSummary.costAtLeast ? '≥ ' : ''}$${costSummary.cost_usd.toFixed(4)}`,
+                label: costSummary.refusal ? `7d spend — ${costSummary.refusal}`
+                  : costSummary.costAtLeast ? '7d spend — lower bound'
+                  : costSummary.unchecked ? '7d spend — may be incomplete'
+                  : '7d spend',
+              },
             ]}
             cta="Go to Cost"
             onClick={() => onNavigate('cost')}

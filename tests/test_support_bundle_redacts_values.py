@@ -39,6 +39,10 @@ def test_credentials_under_ordinary_keys_are_redacted() -> None:
     assert out["run_id"] == CONFIG["run_id"]
 
 
+# Built from two pieces so no scanner reads it as a real credential.
+_PW = "NOTREAL" + "pw0rd"
+
+
 @pytest.mark.parametrize("line", [
     "connecting to postgresql://nova:hunter2@db/nova failed",
     "export to https://otel:Sup3rS3cret@collector:4318 refused",
@@ -47,13 +51,34 @@ def test_log_lines_lose_url_passwords(line: str) -> None:
     assert "hunter2" not in redact_line(line) and "Sup3rS3cret" not in redact_line(line)
 
 
+@pytest.mark.parametrize("url", [
+    f"postgresql://us@er:{_PW}@db/nova",
+    f"redis://me@corp.example:{_PW}@cache:6379/0",
+    f"postgresql://nova:a/{_PW}@db/nova",
+    f"postgresql+psycopg://do/main:{_PW}@db/nova",
+    f"mysql://nova:a#{_PW}@db/nova",
+])
+def test_a_malformed_database_url_loses_its_password(url: str) -> None:
+    shown = redact_line(f"connecting to {url} failed")
+    assert _PW not in shown and shown.endswith(" failed")
+
+
+@pytest.mark.parametrize("url", [
+    "postgresql://me@db:5432/nova",
+    "postgresql://db:5432/nova?sslmode=require",
+    "http://us@er@host:8080/path",
+])
+def test_a_url_without_a_password_keeps_its_port(url: str) -> None:
+    assert redact_line(url) == url
+
+
 def test_a_url_without_a_password_is_unchanged() -> None:
     assert redact_line("https://user@host/path") == "https://user@host/path"
     assert redact_value({"u": "https://host:443/x"}) == {"u": "https://host:443/x"}
 
 
 def test_the_ruleset_version_says_so() -> None:
-    assert REDACTION_RULESET_VERSION == "v11"
+    assert REDACTION_RULESET_VERSION == "v13"
 
 
 @pytest.mark.parametrize(("line", "expected"), [

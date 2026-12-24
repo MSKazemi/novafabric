@@ -41,10 +41,16 @@ from novafabric.runners._env import (
 )
 from novafabric.runners._options import coerce_str_dict
 from novafabric.runners._poll import (
+    UNKNOWN_STATE_LIMIT_S,
     cancel_after_deadline,
     cancel_on_interrupt,
+    cancel_submit_on_interrupt,
+    cancel_unconfirmed,
     jittered_sleep,
+    read_finished_logs,
     read_log_pair,
+    slurm_time_s,
+    wait_timeout_s,
 )
 from novafabric.runners._types import RunnerJobResult, RunnerJobSpec
 
@@ -268,9 +274,11 @@ class SlurmRunner:
         sacct_bin: str = "sacct",
         scontrol_bin: str = "scontrol",
         scancel_bin: str = "scancel",
+        squeue_bin: str = "squeue",
     ) -> None:
         self._sbatch = sbatch_bin
         self._scancel = scancel_bin
+        self._squeue = squeue_bin
         self._sacct = sacct_bin
         # scontrol added in v0.6.10 (live-cluster validation finding):
         # `sacct` requires slurmdbd, which is NOT installed in many
@@ -301,6 +309,19 @@ class SlurmRunner:
         if proc.returncode != 0:
             return False, f"`{self._sbatch}` is not usable"
         return True, ""
+
+    def _cancel_unconfirmed(self, job_name: str | None) -> dict[str, Any]:
+        """Cancel the job an unfinished ``sbatch`` may have submitted; the outcome."""
+        if job_name is None:
+            return {"cancelled": False, "cancel_error": "SBATCH_JOB_NAME hides the job"}
+        return cancel_unconfirmed(
+            job_name,
+            find_argv=[self._squeue, "--noheader", f"--name={job_name}", "--format=%i"],
+            env=_client_env(),
+            cancel=self.cancel,
+            query=lambda j: self._query_state(j)[0],
+            terminal=_SACCT_TERMINAL_STATES,
+        )
 
     def _energy_counter_available(self, cluster: str | None = None) -> bool:
         """Whether SLURM actually has an energy-gathering plugin loaded.
@@ -469,6 +490,23 @@ class SlurmRunner:
             return RunnerJobResult(
                 exit_code=127, runner_status="failed_setup", runner_error=str(exc)
             )
+        # One capture is one capsule. SBATCH_ARRAY_INX makes sbatch run an array, whose
+        # tasks would all write into it while only one task's state and logs are read.
+        if extra_env.get("SBATCH_ARRAY_INX", os.environ.get("SBATCH_ARRAY_INX")):
+            return RunnerJobResult(
+                exit_code=127, runner_status="failed_setup",
+                runner_error=(
+                    "SBATCH_ARRAY_INX is set, so sbatch would submit a job array and "
+                    "every task would write into one capsule. Unset it, and run "
+                    "`nova capture` inside each array task to capture an array."
+                ),
+            )
+        # A name only this run has, so a job whose id never came back can still be
+        # found. A name the user chose is kept, and never used to cancel.
+        job_name: str | None = None
+        if not extra_env.get("SBATCH_JOB_NAME", os.environ.get("SBATCH_JOB_NAME")):
+            job_name = f"nf-{spec.run_id}"
+            argv.append(f"--job-name={job_name}")
         script = _build_batch_script(spec.command, spec.env, spec.capsule_dir, extra_env)
         scrub = functools.partial(scrub_client_output, command=spec.command, extra_env=extra_env)
 
@@ -488,16 +526,29 @@ class SlurmRunner:
                 ),
             )
         except subprocess.TimeoutExpired as exc:
+            # The controller may have taken the job all the same: not "never started".
+            cancelled = self._cancel_unconfirmed(job_name)
             return RunnerJobResult(
-                exit_code=127, runner_status="failed_setup",
+                exit_code=124, runner_status="timeout",
                 stderr=scrub(exc.stderr or b""),
-                runner_error=f"`sbatch` timed out: {exc}",
+                runner_error=f"`sbatch` timed out: {exc}; the job may have been submitted" + (
+                    "" if cancelled["cancelled"] else
+                    " and may still be running; check `squeue`"
+                ),
+                runner_metadata={"partition": partition, **cancelled},
             )
         except OSError as exc:
             return RunnerJobResult(
                 exit_code=127, runner_status="failed_setup",
                 runner_error=str(exc),
             )
+        except (KeyboardInterrupt, SystemExit) as exc:
+            cancel_submit_on_interrupt(
+                exc, lambda: self._cancel_unconfirmed(job_name),
+                terminal=_SACCT_TERMINAL_STATES,
+                runner_metadata={"partition": partition},
+            )
+            raise
         if sub.returncode != 0:
             return RunnerJobResult(
                 exit_code=125, runner_status="failed_setup",
@@ -530,7 +581,13 @@ class SlurmRunner:
         #     slurmctld forgets the job (~5 min after completion).
         #   - FALLBACK: `sacct` — needs slurmdbd. Available indefinitely
         #     when slurmdbd is configured.
-        timeout = spec.timeout_s if spec.timeout_s is not None else 3600.0
+        time_limit = (
+            time_opt if isinstance(time_opt, str) and time_opt
+            else extra_env.get("SBATCH_TIMELIMIT", os.environ.get("SBATCH_TIMELIMIT"))
+        )
+        timeout = wait_timeout_s(
+            spec.timeout_s, slurm_time_s(time_limit) if time_limit else None
+        )
         poll_interval = opts.get("poll_interval_s", 5.0)
         if not isinstance(poll_interval, (int, float)) or poll_interval <= 0:
             poll_interval = 5.0
@@ -538,13 +595,22 @@ class SlurmRunner:
         deadline = time.monotonic() + timeout
         last_state = "PENDING"
         exit_code_str = ""
+        state_read: str | None = None
+        unreadable_since: float | None = None
+        state_lost = False
         try:
-            while time.monotonic() < deadline:
+            while (now := time.monotonic()) < deadline:
                 state, exit_code_str_candidate = self._query_state(jobid, cluster=cluster)
                 if state is not None:
-                    last_state = state
+                    last_state = state_read = state
+                    unreadable_since = None
                     if exit_code_str_candidate:
                         exit_code_str = exit_code_str_candidate
+                elif unreadable_since is None:
+                    unreadable_since = now
+                elif now - unreadable_since >= UNKNOWN_STATE_LIMIT_S:
+                    state_lost = True
+                    break
                 if last_state in _SACCT_TERMINAL_STATES:
                     break
                 jittered_sleep(poll_interval)
@@ -579,7 +645,13 @@ class SlurmRunner:
         # 3. Read stdout/stderr files.
         stdout_path = output_dir / f"slurm-{jobid}.out"
         stderr_path = output_dir / f"slurm-{jobid}.err"
-        stdout_bytes, stderr_bytes = read_log_pair(stdout_path, stderr_path)
+        log_metadata: dict[str, Any] = {}
+        if last_state in _SACCT_TERMINAL_STATES:
+            stdout_bytes, stderr_bytes = read_finished_logs(
+                stdout_path, stderr_path, poll_interval=poll_interval, metadata=log_metadata
+            )
+        else:
+            stdout_bytes, stderr_bytes = read_log_pair(stdout_path, stderr_path)
 
         runner_metadata: dict[str, Any] = {
             "job_id": jobid,
@@ -593,13 +665,23 @@ class SlurmRunner:
             runner_metadata["cluster"] = parsable_cluster
 
         runner_metadata.update(cancel_outcome)
+        runner_metadata.update(log_metadata)
         if last_state not in _SACCT_TERMINAL_STATES:
+            error = f"sacct still reports state {last_state!r} after {timeout}s"
+            if state_lost:
+                # The last state read is not what the job is doing now.
+                runner_metadata.update(final_state="UNKNOWN", last_state_read=state_read)
+                error = (
+                    f"the state of job {jobid} could not be read for "
+                    f"{UNKNOWN_STATE_LIMIT_S:.0f}s (last state read: {state_read or 'none'}); "
+                    "its outcome is unknown"
+                )
+                if not cancel_outcome.get("cancelled"):
+                    error += " and it may still be running; check `squeue`"
             return RunnerJobResult(
                 exit_code=124, runner_status="timeout",
                 stdout=stdout_bytes, stderr=stderr_bytes,
-                runner_error=(
-                    f"sacct still reports state {last_state!r} after {timeout}s"
-                ),
+                runner_error=error,
                 runner_metadata=runner_metadata,
             )
 

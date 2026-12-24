@@ -308,30 +308,72 @@ def enqueue_item(
     try:
         _ensure_tables(conn)
         queue = _get_queue(conn, queue_ref)
-        selector_kind = queue.subject_selector.subject_kind
-        if selector_kind is not None and selector_kind != subject_kind:
-            raise SubjectMismatchError(
-                f"queue {queue.name!r} only accepts subject_kind={selector_kind!r} "
-                f"(got {subject_kind!r})"
-            )
-        item = QueueItem(
-            queue_id=queue.queue_id,
-            subject=subject,
-            subject_kind=subject_kind,
-            capsule_ref=capsule_ref,
-        )
-        conn.execute(
-            "INSERT INTO annotation_items (item_id, queue_id, state, item_json) "
-            "VALUES (?, ?, ?, ?)",
-            (
-                item.item_id,
-                item.queue_id,
-                item.state.value,
-                item.model_dump_json(exclude_none=True),
-            ),
-        )
+        item = _new_item(queue, subject, subject_kind, capsule_ref)
+        _insert_item(conn, item)
         conn.commit()
         return item
+    finally:
+        conn.close()
+
+
+def _new_item(
+    queue: AnnotationQueue, subject: str, subject_kind: str, capsule_ref: str | None
+) -> QueueItem:
+    """A ``pending`` item for *queue*, refusing a subject kind it does not accept."""
+    selector_kind = queue.subject_selector.subject_kind
+    if selector_kind is not None and selector_kind != subject_kind:
+        raise SubjectMismatchError(
+            f"queue {queue.name!r} only accepts subject_kind={selector_kind!r} "
+            f"(got {subject_kind!r})"
+        )
+    return QueueItem(
+        queue_id=queue.queue_id,
+        subject=subject,
+        subject_kind=subject_kind,
+        capsule_ref=capsule_ref,
+    )
+
+
+def _insert_item(conn: sqlite3.Connection, item: QueueItem) -> None:
+    """Insert *item*; the caller commits."""
+    conn.execute(
+        "INSERT INTO annotation_items (item_id, queue_id, state, item_json) "
+        "VALUES (?, ?, ?, ?)",
+        (
+            item.item_id,
+            item.queue_id,
+            item.state.value,
+            item.model_dump_json(exclude_none=True),
+        ),
+    )
+
+
+def _enqueue_absent(items: list[QueueItem], db_path: Path | None) -> int:
+    """Insert the *items* whose subject is not on their queue yet; return how many.
+
+    The queue is read and written under one write lock, so two populates running
+    at once cannot both add a subject.
+    """
+    if not items:
+        return 0
+    conn = get_connection(db_path)
+    try:
+        _ensure_tables(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        queued = {
+            _row_to_item(row).subject
+            for row in conn.execute(
+                "SELECT item_json FROM annotation_items WHERE queue_id = ?",
+                (items[0].queue_id,),
+            )
+        }
+        added = 0
+        for item in items:
+            if item.subject not in queued:
+                _insert_item(conn, item)
+                added += 1
+        conn.commit()
+        return added
     finally:
         conn.close()
 
@@ -451,52 +493,56 @@ def populate_queue(
     scanned = matched = added = 0
     skipped_existing = skipped_sample = 0
 
-    for child in sorted(Path(capsule_root).iterdir()) if Path(capsule_root).is_dir() else []:
-        # A scan never lists a linked entry (novafabric._capsule_fs); a capsule is
-        # a real directory holding a capsule.yaml entry of any kind.
-        if child.is_symlink() or not child.is_dir():
-            continue
-        if not os.path.lexists(child / "capsule.yaml"):
-            continue
-        scanned += 1
-        try:
-            run_id, tags, tool_names = _capsule_facts(child)
-        except CapsuleRequiredFileError as exc:
-            raise AnnotationError(
-                f"cannot populate queue {queue_ref!r}: capsule {child.name} is "
-                f"unreadable: {exc}"
-            ) from exc
-        if not _capsule_matches_selector(
-            selector, run_id=run_id, tags=tags, tool_names=tool_names
-        ):
-            continue
-        matched += 1
+    pending: list[QueueItem] = []
+    enqueued = 0
+    try:
+        for child in sorted(Path(capsule_root).iterdir()) if Path(capsule_root).is_dir() else []:
+            # A scan never lists a linked entry (novafabric._capsule_fs); a capsule is
+            # a real directory holding a capsule.yaml entry of any kind.
+            if child.is_symlink() or not child.is_dir():
+                continue
+            if not os.path.lexists(child / "capsule.yaml"):
+                continue
+            scanned += 1
+            try:
+                run_id, tags, tool_names = _capsule_facts(child)
+            except CapsuleRequiredFileError as exc:
+                raise AnnotationError(
+                    f"cannot populate queue {queue_ref!r}: capsule {child.name} is "
+                    f"unreadable: {exc}"
+                ) from exc
+            if not _capsule_matches_selector(
+                selector, run_id=run_id, tags=tags, tool_names=tool_names
+            ):
+                continue
+            matched += 1
 
-        try:
-            subject = annotation_subject_digest(child)
-        except CapsuleEntryError as exc:
-            # A link inside the capsule is never followed: no subject, no
-            # partial scan reported as complete.
-            raise AnnotationError(
-                f"cannot populate queue {queue_ref!r}: capsule {child.name} "
-                f"cannot be hashed: {exc}"
-            ) from exc
-        if selector.sample is not None and _selector_sample_hash(subject) >= selector.sample:
-            skipped_sample += 1
-            continue
-        if subject in existing:
-            skipped_existing += 1
-            continue
-        if not dry_run:
-            enqueue_item(
-                queue_ref,
-                subject=subject,
-                subject_kind="capsule",
-                capsule_ref=str(child),
-                db_path=db_path,
-            )
-        existing.add(subject)
-        added += 1
+            try:
+                subject = annotation_subject_digest(child)
+            except CapsuleEntryError as exc:
+                # A link inside the capsule is never followed: no subject, no
+                # partial scan reported as complete.
+                raise AnnotationError(
+                    f"cannot populate queue {queue_ref!r}: capsule {child.name} "
+                    f"cannot be hashed: {exc}"
+                ) from exc
+            if selector.sample is not None and _selector_sample_hash(subject) >= selector.sample:
+                skipped_sample += 1
+                continue
+            if subject in existing:
+                skipped_existing += 1
+                continue
+            if not dry_run:
+                pending.append(_new_item(queue, subject, "capsule", str(child)))
+            existing.add(subject)
+            added += 1
+    finally:
+        # A capsule that stops the scan leaves the earlier ones enqueued.
+        enqueued = _enqueue_absent(pending, db_path)
+    if not dry_run:
+        # Another populate may have added some of them since `existing` was read.
+        skipped_existing += added - enqueued
+        added = enqueued
 
     return {
         "queue": queue.name,

@@ -41,7 +41,7 @@ from enum import Enum
 
 from pydantic import BaseModel, Field
 
-from novafabric.compliance.export.nist_rmf import NISTRMFReport
+from novafabric.compliance.export.nist_rmf import CAPTURE_INCOMPLETE_MARK, NISTRMFReport
 from novafabric.compliance.export.provenance import EvidenceSource
 
 #: NIST GenAI Profile focus areas, each listed under a base RMF function, plus a fallback
@@ -102,7 +102,9 @@ _AREA_METRICS: dict[str, frozenset[str]] = {
 
 def _area_evidenced(report: NISTRMFReport, area_id: str) -> bool:
     """True when a metric that measures *area_id* is positive and read from a recorded
-    artifact."""
+    artifact. Never for a base report on an incomplete capsule."""
+    if CAPTURE_INCOMPLETE_MARK in report.missing_evidence:
+        return False
     metric_ids = _AREA_METRICS.get(area_id, frozenset())
     return any(
         m.metric_id in metric_ids

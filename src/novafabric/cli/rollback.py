@@ -15,6 +15,7 @@ from rich.console import Console
 from rich.table import Table
 
 from novafabric.cli._markup import safe
+from novafabric.cli._path_arg import require_sqlite_database
 from novafabric.registry.service import (
     AssetNotFoundError,
     InvalidLifecycleTransitionError,
@@ -77,6 +78,7 @@ def rollback_cmd(
       # Roll back as a named actor
       nova rollback my-agent --actor carol@example.com
     """
+    require_sqlite_database(db_path)
     try:
         result = rollback_asset(
             name=asset_name,

@@ -1843,6 +1843,21 @@ export interface CaptureLevelInfo {
   note: string;
 }
 
+/** How `/api/cost/report` qualifies its totals (ADR-0234). */
+export interface CostAggregate {
+  computable: boolean;
+  condition?: string;
+  reason?: string;
+  remedy?: string;
+  notes?: {
+    cost_is_lower_bound?: boolean;
+    /** Runs whose model calls could not be read, so they may be left out. */
+    unreadable_runs?: number;
+    /** False: the server could not count such runs. */
+    unreadable_runs_checked?: boolean;
+  };
+}
+
 export const api = {
   listRuns: (q: { limit?: number; offset?: number; since?: string; until?: string; status?: string; q?: string } = {}) =>
     request<{ count: number; total: number; has_more: boolean; limit: number; offset: number; capsule_dir: string; runs: RunSummary[] }>('/api/runs', q as Record<string, unknown>),
@@ -2307,11 +2322,11 @@ export const api = {
     // active legal hold kept the DEK, GDPR Art.17(3)(e)) is a 409 `legal_hold_active` of the same
     // shape, so postJson throws ServeApiError (shown by GdprErasurePanel). A resolved value is therefore ok:true; `erased` is true
     // only for COMPLETED (a DEFERRED retention-window request erases nothing yet).
-    postJson<{ ok: true; erased: boolean; cap003_enabled: boolean; crypto_shred_available?: boolean; reattached: boolean; request: { request_id: string; subject_sha256: string; state: string; reason: string; requested_at: string; executed_at: string | null; capsule_ids: string[]; receipt: Record<string, unknown> | null; receipt_sha256: string | null; error_class: string | null; error_detail: string | null } }>(
+    postJson<{ ok: true; erased: boolean; not_erased?: string[]; cap003_enabled: boolean; crypto_shred_available?: boolean; reattached: boolean; request: { request_id: string; subject_sha256: string; state: string; reason: string; requested_at: string; executed_at: string | null; capsule_ids: string[]; receipt: Record<string, unknown> | null; receipt_sha256: string | null; error_class: string | null; error_detail: string | null } }>(
       '/api/compliance/erasure/request', { subject_id, reason, confirmed }
     ),
   erasureStatus: (subject_id?: string) =>
-    request<{ cap003_enabled: boolean; crypto_shred_available?: boolean; requests: Array<Record<string, unknown>> }>(
+    request<{ cap003_enabled: boolean; crypto_shred_available?: boolean; requests: Array<Record<string, unknown>>; not_erased?: string[] }>(
       '/api/compliance/erasure/status', subject_id ? { subject_id } : {}
     ),
 
@@ -2347,8 +2362,11 @@ export const api = {
       clickhouse_url?: string;
       run_id: string | null;
       days: number;
-      totals: { input_tokens: number; completion_tokens: number; cost_usd: number };
+      /** `cost_usd`, or the whole block, is null when the server can state no total. */
+      totals: { input_tokens: number | null; completion_tokens: number | null; cost_usd: number | null; calls_without_tokens?: number; unreadable_runs?: number } | null;
       by_model: Array<Record<string, unknown>>;
+      unpriced_models?: string[];
+      aggregate?: CostAggregate;
       note: string;
     }>('/api/cost/report', params as Record<string, unknown>),
 
@@ -2572,7 +2590,7 @@ export const api = {
 
   // ---------- v0.27.0: capsule delete ----------
   deleteRun: (run_id: string, force = false) =>
-    deleteRequest<{ ok: boolean; run_id: string; note: string }>(
+    deleteRequest<{ ok: boolean; run_id: string; note: string; not_erased?: string[]; residue?: string }>(
       `/api/runs/${encodeURIComponent(run_id)}`,
       force ? { force: 'true' } : {},
     ),
@@ -2618,7 +2636,7 @@ export const api = {
       ok: boolean;
       suite_id?: string;
       regression_detected?: boolean;
-      /** False: different suites, or a baseline metric missing from the candidate. */
+      /** False: different suites, suite versions or images, a missing baseline metric, or a non-finite value. */
       comparable?: boolean;
       missing_metrics?: string[];
       summary?: string;
@@ -2724,7 +2742,7 @@ export const api = {
   piiErase: (subject_id: string, capsule_ids: string[] = [], retention_months = 6) =>
     postJson<{
       ok: boolean; subject_id: string; erased: boolean;
-      receipt: object; note: string; error?: string;
+      receipt: object; note: string; error?: string; not_erased?: string[];
     }>('/api/compliance/pii/erase', { subject_id, capsule_ids, retention_months }),
 
   // ---------- HIPAA Safe Harbor proof (nova export-hipaa-proof) ----------

@@ -3,18 +3,27 @@
  *
  * One instance serves one opening of the palette. Runs are searched per query;
  * assets and incidents are filtered here, so they are read once and reused. A failed
- * read is not kept: the next query tries again.
+ * read is not kept: the next query tries again. A search with a failed read rejects
+ * with what the other reads found, so it never reads as "no matches".
  */
 import { api } from '../../../lib/api';
 import type { Command } from '../../ui/CommandPalette';
 
-/** `load`, remembered; a rejection answers `[]` and is forgotten. */
+/** A search in which at least one read failed; `partial` holds what the rest found. */
+export class PaletteSearchError extends Error {
+  constructor(readonly partial: Command[]) {
+    super('search failed');
+    this.name = 'PaletteSearchError';
+  }
+}
+
+/** `load`, remembered; a rejection is forgotten. */
 function once<T>(load: () => Promise<T[]>): () => Promise<T[]> {
   let kept: Promise<T[]> | null = null;
   return () => {
-    kept ??= load().catch(() => {
+    kept ??= load().catch((e: unknown) => {
       kept = null;
-      return [];
+      throw e;
     });
     return kept;
   };
@@ -25,13 +34,19 @@ export function createPaletteSearch(
   openEntity: (tab: 'registry' | 'incidents', id: string) => void,
 ): (query: string) => Promise<Command[]> {
   const listAssets = once(() => api.listAssets({ limit: 100 }).then(r => r.assets));
-  const listIncidents = once(() => api.incidentList().then(r => r.incidents));
+  const listIncidents = once(() => api.incidentList().then(r => {
+    // A failed store read answers 200 `{ ok: false, incidents: [] }`.
+    if (r.ok === false) throw new Error(r.error || 'incidents could not be read');
+    return r.incidents;
+  }));
   return async (q) => {
     const ql = q.toLowerCase();
+    let failed = false;
+    const orNone = <T,>(read: Promise<T[]>) => read.catch((): T[] => { failed = true; return []; });
     const [runs, assets, incidents] = await Promise.all([
-      api.searchRuns({ q, limit: 6 }).then(r => r.items).catch(() => []),
-      listAssets(),
-      listIncidents(),
+      orNone(api.searchRuns({ q, limit: 6 }).then(r => r.items)),
+      orNone(listAssets()),
+      orNone(listIncidents()),
     ]);
     const out: Command[] = [];
     for (const r of runs) {
@@ -58,6 +73,7 @@ export function createPaletteSearch(
         run: () => openEntity('incidents', i.id),
       });
     }
+    if (failed) throw new PaletteSearchError(out);
     return out;
   };
 }
