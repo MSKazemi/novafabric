@@ -538,6 +538,14 @@ class S3CapsuleStore:
             raise self._damaged(run_id, "its commit is not readable") from exc
         if commit.run_id != run_id:
             raise self._damaged(run_id, "its commit names another run")
+        # Publishing lists every folder, so this is damage and not a store to retry.
+        folders = set(commit.directories)
+        for entry in commit.files:
+            folder = entry.path.rpartition("/")[0]
+            if folder and folder not in folders:
+                raise self._damaged(
+                    run_id, f"its commit does not list the folder of {entry.path!r}"
+                )
         return commit
 
     def _download(self, run_id: str, entry: _FileEntry, target: Path) -> None:

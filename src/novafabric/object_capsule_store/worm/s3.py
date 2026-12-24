@@ -18,6 +18,7 @@ Requires: ``pip install novafabric[worm-s3]``  (boto3 >=1.35, Apache-2.0)
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
@@ -85,7 +86,10 @@ class S3WormAdapter(WormAdapter):
         content_type: str = "application/octet-stream",
     ) -> WormPutResult:
         locked_until = datetime.now(tz=timezone.utc) + timedelta(days=retention_days)
-        checksum_b64 = sha256_to_base64(sha256_hex)
+        # S3 checks this against the SHA-256 of the body alone. *sha256_hex* is the content
+        # address, which also covers a header (cas.canonical_bytes): sent here, it would be
+        # refused as BadDigest on every put.
+        checksum_b64 = sha256_to_base64(hashlib.sha256(data).hexdigest())
         try:
             resp = self._client.put_object(
                 Bucket=self._bucket,

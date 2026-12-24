@@ -277,10 +277,7 @@ A failed check stops the promotion. A pass supports only the tested single-serve
 - **Writing to both stores, last writer wins:** no single authority.
 - **Routing the server through the OCS:** its append takes the next version number, so a retry is a
   second commit and not the same one; its commit log is not write-once; and it would add a second
-  commit protocol. Its S3 adapter also sends the OCS content digest, which covers a length header as
-  well as the bytes, as the S3 `ChecksumSHA256`. That is not the SHA-256 of the body, so a service
-  that validates the header is expected to refuse the write. This must be settled before the OCS is
-  considered for the server.
+  commit protocol.
 
 ## Prior art
 
