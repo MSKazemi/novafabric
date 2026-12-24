@@ -54,7 +54,8 @@ from novafabric.capture._url_params import NESTED_CREDENTIAL_PARAMS, innermost_n
 #: ``client_assertion``, and masks the value of each up to the next parameter, not
 #: only to a ``,``. It reads a parameter after ``#`` and a JSON-escaped ``&``
 #: (``\u0026``) too, and a nested one with percent-encoded brackets wherever it stands.
-REDACTION_RULESET_VERSION = "v15"
+#: v16 adds Together project and organization keys (``tgp_v1_``, ``tgo_v1_``).
+REDACTION_RULESET_VERSION = "v16"
 
 #: Placeholder written in place of any redacted value.
 REDACTED = "[REDACTED]"
@@ -278,6 +279,7 @@ _VALUE_SECRET_PATTERNS: tuple[tuple[str, str], ...] = (
     ("replicate-api-key", r"r8_[A-Za-z0-9]{37}"),
     ("groq-api-key", r"gsk_[A-Za-z0-9]{40,}"),
     ("perplexity-api-key", r"pplx-[A-Za-z0-9]{40,}"),
+    ("together-prefixed-key", r"tg[po]_v1_[A-Za-z0-9_\-]{40,}"),
     ("langfuse-key", r"[ps]k-lf-[A-Za-z0-9\-]{30,50}"),
     ("langsmith-key", r"ls__[A-Za-z0-9]{40,60}"),
     ("weaviate-api-key", r"wcs_[A-Za-z0-9]{30,50}"),
