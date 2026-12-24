@@ -143,12 +143,33 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _text_or_bytes(raw: bytes) -> str | bytes:
+    """The text of a column; the bytes themselves when they are not UTF-8.
+
+    By default sqlite3 refuses the whole row then, which looks like a store that is down.
+    Text is never written as bytes, so a column that reads as bytes is a damaged one.
+    """
+    try:
+        return raw.decode()
+    except UnicodeDecodeError:
+        return raw
+
+
+def _require_text(key_id: object, row: sqlite3.Row) -> None:
+    """Raise :class:`StoredRecordError` when a column of *row* is not UTF-8 text."""
+    with reading_stored_record("a stored API key", key_id):
+        for column in row.keys():  # noqa: SIM118 -- a Row iterates over its values
+            if isinstance(row[column], bytes):
+                raise ValueError(f"the stored {column} is not UTF-8 text")
+
+
 def _get_conn(db_path: Path | None, *, read: bool = False) -> sqlite3.Connection:
     from novafabric.registry.store import get_connection, get_db_path, get_read_connection
 
     resolved = db_path or get_db_path()
     conn = get_read_connection(resolved) if read else get_connection(resolved)
     conn.row_factory = sqlite3.Row
+    conn.text_factory = _text_or_bytes
     _ensure_schema(conn)
     return conn
 
@@ -488,7 +509,8 @@ def verify_key(
     None (never an exception) for: malformed keys, unknown key_ids, secret
     mismatch, revoked keys, expired keys, rotated predecessors whose
     overlap window has elapsed (ADR-0193 D3), and keys whose stored roles are
-    not a list of strings or whose stored end is not a time with a zone. The secret comparison is
+    not a list of strings, whose stored end is not a time with a zone or whose owner or
+    workspace is not UTF-8 text. The secret comparison is
     constant-time (``hmac.compare_digest`` over sha256 hex digests).
 
     On success, ``last_used_at`` is refreshed at most once per
@@ -529,6 +551,10 @@ def verify_key(
                 logger.warning("API key %s refused: its stored %s cannot be read", key_id, column)
                 return None
 
+        for column in ("owner", "workspace", "roles"):
+            if isinstance(row[column], bytes):
+                logger.warning("API key %s refused: its stored %s is not text", key_id, column)
+                return None
         try:
             roles = _stored_roles(key_id, row["roles"])
         except StoredRecordError:
@@ -576,6 +602,7 @@ def list_keys(
         conn.close()
     out: list[dict[str, Any]] = []
     for row in rows:
+        _require_text(row["key_id"], row)
         d = dict(row)
         d["roles"] = _stored_roles(d["key_id"], d["roles"])
         out.append(d)
@@ -597,7 +624,9 @@ def key_workspace(key_id: str, *, db_path: Path | None = None) -> str | None:
         conn.close()
     if row is None:
         raise UnknownKeyError(f"API key '{key_id}' not found")
-    workspace: str | None = row["workspace"]
+    workspace: str | bytes | None = row["workspace"]
+    if isinstance(workspace, bytes):  # shown escaped, so it is no workspace a caller is bound to
+        return workspace.decode(errors="backslashreplace")
     return workspace
 
 
@@ -685,6 +714,7 @@ def rotate_key(
         ).fetchone()
         if pred is None:
             raise UnknownKeyError(f"API key '{key_id}' not found")
+        _require_text(key_id, pred)
         if pred["revoked_at"] is not None:
             raise RevokedKeyError(f"API key '{key_id}' is revoked; cannot rotate")
         if pred["rotated_to"] is not None:

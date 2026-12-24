@@ -526,6 +526,11 @@ def _corrupt(registry: str, path: Path, why: str) -> HoldRecord:
     )
 
 
+def _encodable(text: str) -> str:
+    """*text* with a lone surrogate, which JSON can spell and UTF-8 cannot, as ``\\ud800``."""
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 def _parse_line(line: str, registry: str, path: Path) -> HoldRecord:
     try:
         raw = json.loads(line)
@@ -539,9 +544,9 @@ def _parse_line(line: str, registry: str, path: Path) -> HoldRecord:
         return HoldRecord(
             hold_id=hold_id,
             registry=registry,
-            reason=str(raw.get("reason", "")),
+            reason=_encodable(str(raw.get("reason", ""))),
             duration_days=duration if isinstance(duration, int) else None,
-            created_at=str(raw.get("created_at", "")),
+            created_at=_encodable(str(raw.get("created_at", ""))),
             released_at=None if released is None else str(released),
             source=path,
         )
@@ -849,11 +854,14 @@ def place_hold(
 
     Raises:
         InvalidRegistryNameError: *registry* is not a single safe path component.
-        ValueError: *reason* is blank or *duration_days* is negative.
+        ValueError: *reason* is blank or holds a lone surrogate, or *duration_days* is
+            negative.
     """
     validate_registry_name(registry)
     if not reason.strip():
         raise ValueError("reason must not be empty")
+    if _encodable(reason) != reason:  # no list of holds could carry it
+        raise ValueError("the reason holds a character that is not valid Unicode")
     if duration_days is not None and duration_days < 0:
         raise ValueError("duration_days must be >= 0")
     notice = credential_warning(

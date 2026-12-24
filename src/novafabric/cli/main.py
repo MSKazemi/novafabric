@@ -21,7 +21,7 @@ from novafabric._sqlite_util import (
     is_damaged_database,
     is_unusable_database,
 )
-from novafabric._stored_record import StoredRecordError
+from novafabric._stored_record import StoredRecordError, undecodable_column
 from novafabric._token_env import UnusableTokenError
 from novafabric.buildinfo import detect_build
 from novafabric.capsule._manifest_write import SealedCapsuleError
@@ -394,6 +394,13 @@ class _NovaGroup(TyperGroup):
                 typer.echo(message, err=True)
                 raise typer.Exit(code=1) from exc
             except sqlite3.OperationalError as exc:
+                if (column := undecodable_column(exc)) is not None:
+                    # A list or another read that does not know the record.
+                    typer.echo(
+                        f"error: a stored record cannot be read (its {column} is not UTF-8 text)",
+                        err=True,
+                    )
+                    raise typer.Exit(code=1) from None
                 # A store under a home (or at a path) this user may not write to.
                 if not is_unusable_database(exc):
                     raise

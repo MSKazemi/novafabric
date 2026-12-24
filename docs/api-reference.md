@@ -472,10 +472,10 @@ These writes read a stored record first. When it cannot be read they answer 422 
 | Server | Record | Routes |
 |---|---|---|
 | `nova serve` | the status of an asset | `POST /api/assets/{asset_id}/promote`, `POST /api/assets/{name}/{version}/promote`, `POST /api/assets/{name}/rollback`, `DELETE /api/assets/{name}/{version}` |
-| `nova serve` | an asset spec | `POST /api/assets/{asset_id}/eval`, `POST /api/assets/{name}/{version}/eval` |
+| `nova serve` | an asset spec | `POST /api/assets/{asset_id}/eval`, `POST /api/assets/{name}/{version}/eval`, both `promote` routes (also with `force`), and `rollback` to a version that was never in production. `DELETE` does remove such an asset |
 | `nova serve` | the creation time of a data subject's key | `POST /api/compliance/pii/erase`: the retention window cannot be checked, so the key is kept. The server log does not name the subject |
 | `nova serve` | a legal-hold ledger that is not UTF-8 text | `POST /api/holds/{hold_id}/release`, when no other ledger has the hold. The ledger stays an active hold, and holds in other registries can be released |
-| `nova server` | the status of an asset | `PUT /v0/assets/{asset_id}/promote` |
+| `nova server` | the status or the spec of an asset | `PUT /v0/assets/{asset_id}/promote` |
 | `nova server` | the event filter of a webhook | `PATCH /v0/webhooks/{hook_id}` without `event_types` |
 
 A line of the issued-token file that cannot be read, for example because of one byte that is not UTF-8
@@ -498,9 +498,9 @@ edge and the context of a review item read as empty, an erasure receipt reads as
 `{"kind": "unparseable_receipt"}`, and an evaluation score reads as `null`. `GET /api/admin/api-keys`
 reports a key store it cannot read in its `error` field.
 
-An API key whose stored roles are not a JSON list of strings, or whose expiry or rotation end is not a
-time with an offset, grants nothing: a request that uses it gets **401**, and the server log names the key
-id. A damaged `last_used_at` refuses nothing: the next request that uses the key writes a good time over it.
+An API key whose stored roles are not a JSON list of strings, whose expiry or rotation end is not a time
+with an offset, or whose owner or workspace is not UTF-8 text, grants nothing: a request that uses it gets
+**401**, not a 503, and the server log names the key id. A damaged `last_used_at` refuses nothing: the next request that uses the key writes a good time over it.
 
 ## Aggregates and the honest-degradation rule (ADR-0234, experimental)
 

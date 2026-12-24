@@ -6965,13 +6965,19 @@ def create_app(
                 t = token_store.record_of(raw.decode("utf-8"))
                 if t is None:
                     continue
+                # A field of another type reads as empty: nested deeply, it broke the list.
+                shown = {k: v if isinstance(v, str) else "" for k, v in t.items()}
                 # Never return the raw token value — only fingerprint + metadata
                 tokens.append({
-                    "label": t.get("label", ""),
-                    "fingerprint": t.get("fingerprint", ""),
-                    "created_at": t.get("created_at", ""),
-                    "revoked": t.get("revoked", False),
-                    **({"expires_at": t["expires_at"]} if "expires_at" in t else {}),
+                    "label": shown.get("label", ""),
+                    "fingerprint": shown.get("fingerprint", ""),
+                    "created_at": shown.get("created_at", ""),
+                    "revoked": bool(t.get("revoked", False)),
+                    **(
+                        {"expires_at": shown["expires_at"] if t["expires_at"] else None}
+                        if "expires_at" in t
+                        else {}
+                    ),
                     # Report what is *enforced*, not the raw field: a record
                     # predating ADR-0228 (no scope key) is admin, and one whose
                     # scope is not recognised holds nothing ("none").

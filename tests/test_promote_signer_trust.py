@@ -570,3 +570,18 @@ def test_approving_after_the_status_moved_on_exits_1_without_a_traceback(env: En
     assert isinstance(res.exception, SystemExit), res.exception
     assert "Cannot transition" in res.output
     assert env.status() == "staging"
+
+
+def test_an_approval_of_an_asset_whose_spec_cannot_be_read_takes_no_effect(env: Env) -> None:
+    conn = sqlite3.connect(env.db)
+    conn.execute("UPDATE assets SET spec_json = '[]'")
+    conn.commit()
+    conn.close()
+    assert _propose().exit_code == 0
+
+    for _attempt in range(2):  # the proposal stays open, so the second try says the same
+        res = _approve("bob")
+        assert res.exit_code == 1, res.output
+        assert isinstance(res.exception, SystemExit), repr(res.exception)
+        assert "error: a stored asset spec cannot be read" in res.stderr
+        assert env.status() == "validated"
