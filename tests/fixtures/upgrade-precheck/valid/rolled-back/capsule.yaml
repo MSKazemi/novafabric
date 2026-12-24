@@ -1,0 +1,31 @@
+run_id: synthetic-rolled-back
+extensions:
+  io.novafabric.upgrade_precheck:
+    schema_version: 0.1.0
+    advice:
+      source: synthetic-precheck
+      plan_digest: sha256:ec842962514807d65231ffc1334e9ebaee9ec0509b11a974dbe22464714f9e73
+      assessed_at: '2026-01-01T10:00:00Z'
+      from_version: 5.0.1
+      target_version: 5.0.2
+      conditions:
+      - kind: ClusterOperator
+        name: ingress
+        condition: Degraded
+    decision:
+      verdict: approved
+      plan_digest: sha256:ec842962514807d65231ffc1334e9ebaee9ec0509b11a974dbe22464714f9e73
+      decided_by: admin-a
+      decided_at: '2026-01-01T11:00:00Z'
+      proof:
+        source: change-tickets
+        reference: CHG-1
+    observations:
+    - source: clusterversion-export
+      observed_at: '2026-01-01T12:00:00Z'
+      version: 5.0.2
+      state: Partial
+    - source: clusterversion-export
+      observed_at: '2026-01-01T13:00:00Z'
+      version: 5.0.1
+      state: Completed
