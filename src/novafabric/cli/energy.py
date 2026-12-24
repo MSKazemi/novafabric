@@ -134,16 +134,19 @@ def attest(
     typer.echo(f"wrote {len(receipts)} energy receipt(s) to {path}")
 
 
-def _read_all_receipts(capsule_dir: Path, command: str) -> list[EnergyReceipt]:
-    """The capsule's receipts for ``verify`` and ``report``; exits when any is unreadable."""
+def _read_all_receipts(capsule_dir: Path, command: str) -> tuple[list[EnergyReceipt], bool]:
+    """The capsule's receipts for ``verify`` and ``report``; exits when any is unreadable.
+
+    The second is False when the capsule's seal does not verify, which stderr then says.
+    """
     if not capsule_dir.is_dir():
         typer.echo(f"error: not a capsule directory: {capsule_dir}", err=True)
         raise typer.Exit(code=2)
-    require_readable_capsule(
+    sound = require_readable_capsule(
         capsule_dir, command, code=2, records=("energy-receipts.jsonl",)
     )
     try:
-        return load_receipts_strict(capsule_dir)
+        return load_receipts_strict(capsule_dir), sound
     except (ValueError, CapsuleEntryError) as exc:
         # A line cut short or edited out of shape is an integrity failure.
         typer.echo(f"FAIL: receipt does not conform to the EnergyReceipt schema: {exc}")
@@ -157,9 +160,13 @@ def verify(
     """Verify receipt integrity + energy conservation (forgery-guard exit codes).
 
     Every non-blank line of energy-receipts.jsonl must be a readable receipt, or
-    the check fails (exit 3). A path that is not a directory exits 2.
+    the check fails (exit 3). A seal that does not verify fails it too. A path that
+    is not a directory exits 2.
     """
-    receipts = _read_all_receipts(capsule_dir, "nova energy verify")
+    receipts, sound = _read_all_receipts(capsule_dir, "nova energy verify")
+    if not sound:
+        typer.echo("FAIL: the capsule's seal does not verify; its receipts are not checked")
+        raise typer.Exit(_EXIT_INTEGRITY)
     if not receipts:
         typer.echo("no energy-receipts.jsonl found")
         raise typer.Exit(_EXIT_OK)
@@ -196,7 +203,7 @@ def report(
 
     Exits 3 when a line cannot be read, so the listing is never partial.
     """
-    receipts = _read_all_receipts(capsule_dir, "nova energy report")
+    receipts, _ = _read_all_receipts(capsule_dir, "nova energy report")
     if output_format == "json":
         typer.echo(json.dumps([r.to_record() for r in receipts], indent=2))
         return

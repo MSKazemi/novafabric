@@ -17,6 +17,8 @@ from novafabric.cli._capsule_check import (
     capsule_problem,
     echo_skipped_lines,
     require_readable_capsule,
+    say_broken_seal,
+    unusable_seal_problem,
     warn_skipped_lines,
 )
 from novafabric.cli._lineage_args import check_node_kind
@@ -414,6 +416,9 @@ def import_cmd(
         _refuse_capsule_without_manifest(path, "nova lineage import")
         console.print("[yellow]![/yellow] No capsule directories found.")
         return
+    from novafabric.trust.novaseal.removed_seal import ConfiguredLog  # noqa: PLC0415
+
+    seal_log = ConfiguredLog()
     failed = False
     for capsule_dir in capsule_dirs:
         problem = capsule_problem(capsule_dir, "nova lineage import")
@@ -421,6 +426,7 @@ def import_cmd(
             typer.echo(f"error: {problem}", err=True)
             failed = True
             continue
+        say_broken_seal(capsule_dir, run_log=seal_log)
         result = index_capsule_lineage(capsule_dir)
         _print_import_result(result)
         failed = failed or result.invalid
@@ -610,8 +616,16 @@ def emit_openlineage_cmd(
     damaged = [(d, why) for d in capsule_dirs if (why := unexportable_reason(d))]
     for capsule_dir, why in damaged:
         typer.echo(f"error: damaged capsule: {why}: {capsule_dir}", err=True)
-    if damaged:
+    unread = [why for d in capsule_dirs if (why := unusable_seal_problem(d))]
+    for why in unread:
+        typer.echo(f"error: {why}", err=True)
+    if damaged or unread:
         raise typer.Exit(code=1)
+    from novafabric.trust.novaseal.removed_seal import ConfiguredLog  # noqa: PLC0415
+
+    seal_log = ConfiguredLog()
+    for capsule_dir in capsule_dirs:
+        say_broken_seal(capsule_dir, run_log=seal_log)
 
     # Resolve effective target
     if output is not None:

@@ -343,10 +343,26 @@ These commands write or print nothing and exit non-zero, with one `error:` line,
 
 `pii status` exits 1 on a damaged manifest only; with no `capsule.yaml` it reports that it found
 no manifest and exits 0. `evidence completeness --coverage` reports what is missing, so it still
-runs on a damaged capsule. A sealed capsule is judged by the seal check, not by this one. When
-`.seal` itself cannot be read (a file or a link in its place, or no permission), the commands above
-that do not verify the seal refuse with the exit code in the table and name `nova verify`; so does
-`pii status` (`1`), and `kg` commands and `eval inter-rater` (`2`).
+runs on a damaged capsule.
+
+The commands above that do not verify the seal themselves, and `pii status`, the `kg` commands that
+take a capsule, `energy attest`, `eval inter-rater`, `eval contamination-check`, `eval offline`,
+`comment list`, `comment thread` and the reading `provenance` commands, treat a broken seal like this:
+
+- **The signed manifest cannot be read** (a file or a link at `.seal`, no permission, or a damaged
+  `.seal/manifest.dsse`): refused with the exit code in the table and the name of `nova verify`.
+  `pii status` exits `1`; the others that are not in the table exit `2`.
+- **The seal does not verify** (for example a file edited after sealing, or `.seal/` deleted when this
+  host's NovaSeal log holds the seal): stderr says `Finding: the seal of … does not verify` with the
+  reason code. The report is still written and its exit code does not change; the finding is not in
+  the JSON on stdout. Commands whose exit code is a verdict do not pass such a capsule:
+  `energy verify` exits `3`, `eval contamination-check` exits `4` and `provenance verify --strict`
+  exits `1`.
+- **`.seal/` holds no signed manifest**: `capsule.yaml` is read, a warning says that no seal vouches
+  for it, and the finding above follows. `nova query` and the other readers of the manifest log the
+  same warning once for each capsule.
+
+To know this the command reads every sealed file, so it takes longer on a large sealed capsule.
 
 `lineage emit-openlineage` also refuses a manifest with no `run_id`, and checks every capsule of a
 `runs/` directory before it emits any. `lineage import` indexes the other capsules of a `runs/`
@@ -3701,7 +3717,7 @@ Key options:
 - `--write` changes nothing while a legal hold or WORM lock covers the capsule (exit `1`,
   experimental), and leaves one audit entry; see
   [Commands that rewrite `capsule.yaml`](#commands-that-rewrite-capsuleyaml)
-- `--strict` (`verify` only) — exit `1` when any binding is not established
+- `--strict` (`verify` only) — exit `1` when any binding is not established or the capsule's seal does not verify
 - `--json` — emit as JSON, including on the empty path
 
 **`cert_chain_ok` is always `unknown`, and never inferred from a signature.** The signer's
@@ -9715,8 +9731,8 @@ facet with a duplicate JSON key, a subdirectory in the namespace (the namespace 
 would never be checked), a facet that is a symlink, a FIFO or a device, a facet over 1 MiB, and a namespace or
 `extensions/` directory that is a symlink. Facet files match `*.json` case-insensitively (`m.JSON` is read).
 
-**Exit codes:** `4` when any dataset is contaminated, superseded, or `invalid` (CI-gateable), `0` when all are
-current/unknown, `2` on a usage error. A `--registry` file with neither a `contaminated` nor a `superseded`
+**Exit codes:** `4` when any dataset is contaminated, superseded, or `invalid`, or when the capsule's seal does
+not verify (CI-gateable), `0` when all are current/unknown, `2` on a usage error or a seal that cannot be read. A `--registry` file with neither a `contaminated` nor a `superseded`
 key is a usage error (experimental): a misspelled key would otherwise load as an empty registry and report
 every dataset clean. One list on its own, empty or not, is enough.
 
@@ -15075,7 +15091,8 @@ digests, leaves the seal itself verifying, so such a capsule appears only in
 a linked `.seal` included. `nova kg ingest` itself takes its verified flag from the
 command line and does not verify the seal. It refuses a capsule whose `.seal` is a file, a link or
 cannot be read (exit `2`, nothing written); `--all` names such a capsule on stderr, counts it as
-failed and ingests the others (exit `0`).
+failed and ingests the others (exit `0`). A capsule whose seal does not verify is ingested and
+[named on stderr](#empty-or-damaged-capsules-works-today).
 
 ```bash
 # Single capsule
@@ -16481,7 +16498,8 @@ as for `nova energy probe`; `--output, -o PATH` — where to write the receipts 
 ### nova energy verify
 
 Re-check receipt integrity (payload-hash) and honesty/forgery consistency, then report the
-energy conservation status. Forgery-guard exit codes: `3` integrity failure, `0` OK.
+energy conservation status. Forgery-guard exit codes: `3` integrity failure, `0` OK. A capsule
+whose seal does not verify is an integrity failure too (works today).
 
 Each receipt must name a counter it could have read. Each of these is a consistency error,
 exit `3`:

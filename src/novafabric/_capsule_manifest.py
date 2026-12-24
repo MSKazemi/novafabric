@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import errno
 import json
+import logging
 import os
 import stat
 from dataclasses import dataclass
@@ -33,6 +34,9 @@ import yaml
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file
 from novafabric._decode_error import decode_utf8, without_document
+from novafabric._oneline import visible
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
     "MANIFEST_NAMES",
@@ -59,6 +63,10 @@ SEALED_ENVELOPE = ".seal/manifest.dsse"
 #: Member of the reserved ``_novaseal`` payload block naming the manifest file the
 #: capsule was sealed with (written by ``capture.finalize.seal_capsule``).
 SEAL_MANIFEST_NAME_KEY = "manifest"
+
+#: Capsules already warned about, so a reader that comes back does not repeat it.
+_WARNED_EMPTY_SEAL: set[str] = set()
+_WARNED_EMPTY_SEAL_MAX = 4096
 
 _MAX_ENVELOPE_BYTES = 16 * 1024 * 1024
 _MAX_MANIFEST_BYTES = 16 * 1024 * 1024
@@ -198,6 +206,24 @@ def _seal_applies(capsule_dir: Path) -> bool:
     return True
 
 
+def _say_empty_seal(capsule_dir: Path) -> None:
+    """Warn, once for each capsule, that the manifest read is not one a seal vouches for."""
+    if not os.path.lexists(capsule_dir / ".seal"):
+        return
+    path = os.path.abspath(capsule_dir)
+    if path in _WARNED_EMPTY_SEAL:
+        return
+    if len(_WARNED_EMPTY_SEAL) >= _WARNED_EMPTY_SEAL_MAX:
+        _WARNED_EMPTY_SEAL.clear()
+    _WARNED_EMPTY_SEAL.add(path)
+    # The directory name only, never the full path.
+    logger.warning(
+        "%s: .seal holds no signed manifest, so the manifest beside it is read; "
+        "no seal vouches for that one (`nova verify` fails this capsule)",
+        visible(os.path.basename(path)),
+    )
+
+
 def _read_sealed(capsule_dir: Path, operation: str) -> CapsuleManifest:
     try:
         raw = read_capsule_file(
@@ -233,7 +259,8 @@ def read_capsule_manifest(
     when its envelope is unusable or ``.seal`` is not a directory that can be read:
     that raises instead. A caller that marks such a capsule as tampered in its own
     answer sets *flags_unusable_seal*, and then gets the on-disk copy when a ``.seal``
-    that is a file or a link holds no envelope.
+    that is a file or a link holds no envelope. The on-disk manifest beside a ``.seal``
+    directory that holds no envelope is read, and that is logged unless the flag is set.
 
     Raises:
         CapsuleManifestError: the manifest that applies is present but unusable.
@@ -244,6 +271,8 @@ def read_capsule_manifest(
         sealed = _seal_applies(capsule_dir)
     if sealed:
         return _read_sealed(capsule_dir, operation)
+    if not flags_unusable_seal:
+        _say_empty_seal(capsule_dir)
     for name in MANIFEST_NAMES:
         if entry_exists(capsule_dir, name):
             return _read_on_disk(capsule_dir, name, operation)

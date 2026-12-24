@@ -37,7 +37,7 @@ from rich.console import Console
 
 from novafabric import _bounded_yaml
 from novafabric.capsule._manifest_write import FORCE_UNSEAL_FLAG, FORCE_UNSEAL_HELP
-from novafabric.cli._capsule_check import require_readable_capsule
+from novafabric.cli._capsule_check import require_readable_capsule, require_readable_seal
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
 from novafabric.trust.provenance._honesty import HONESTY_LINE
@@ -297,6 +297,7 @@ def show(
     from novafabric.trust.provenance.c2pa_bind import facet_from_capsule
 
     capsule_dir = _capsule_dir(capsule)
+    require_readable_seal(capsule_dir, code=2)
     facet = facet_from_capsule(_read_manifest(capsule_dir))
 
     if facet is None:
@@ -334,8 +335,8 @@ def verify(
         bool,
         typer.Option(
             "--strict",
-            help="Exit 1 when any binding is not established. Off by default: this "
-            "command reports, it does not gate.",
+            help="Exit 1 when any binding is not established or the capsule's seal does "
+            "not verify. Off by default: this command reports, it does not gate.",
         ),
     ] = False,
     json_out: Annotated[
@@ -375,6 +376,7 @@ def verify(
     )
 
     capsule_dir = _capsule_dir(capsule)
+    sound = require_readable_seal(capsule_dir, code=2)
     facet = facet_from_capsule(_read_manifest(capsule_dir))
 
     if facet is None:
@@ -383,7 +385,7 @@ def verify(
         else:
             console.print("No media_provenance facet to verify.")
             console.print(f"[dim]{safe(HONESTY_LINE)}[/dim]")
-        raise typer.Exit(0)
+        raise typer.Exit(1 if (strict and not sound) else 0)
 
     facet, not_rechecked = recheck_facet(
         capsule_dir, facet, manifests=_load_manifest_documents(manifest)
@@ -410,7 +412,7 @@ def verify(
                 indent=2,
             )
         )
-        raise typer.Exit(1 if (strict and unestablished) else 0)
+        raise typer.Exit(1 if (strict and (unestablished or not sound)) else 0)
 
     for entry, why in zip(facet.entries, not_rechecked, strict=True):
         hard = entry.verified.hard_binding_ok
@@ -431,7 +433,7 @@ def verify(
         f"{len(facet.entries)} entry(ies), {len(unestablished)} with no established binding."
     )
     console.print(f"[dim]{safe(HONESTY_LINE)}[/dim]")
-    raise typer.Exit(1 if (strict and unestablished) else 0)
+    raise typer.Exit(1 if (strict and (unestablished or not sound)) else 0)
 
 
 watermark_app = typer.Typer(
@@ -480,6 +482,7 @@ def watermark_show(
     )
 
     capsule_dir = _capsule_dir(capsule)
+    require_readable_seal(capsule_dir, code=2)
     if bind_now:
         facet = build_facet(capsule_dir)
         if facet is not None and write:
@@ -538,6 +541,7 @@ def output(
     from novafabric.trust.provenance.c2pa_bind import facet_from_capsule, output_entries
 
     capsule_dir = _capsule_dir(capsule)
+    require_readable_seal(capsule_dir, code=2)
     facet = facet_from_capsule(_read_manifest(capsule_dir))
     entries = output_entries(facet) if facet is not None else []
 
