@@ -46,6 +46,24 @@ components:
             $ref: '#/components/schemas/ErrorEnvelope'
       description: The request body, or a capsule file the route reads, exceeds a
         size limit.
+    ScimDisabled:
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/DetailError'
+      description: SCIM is not enabled on this server.
+    ScimUnauthenticated:
+      content:
+        application/scim+json:
+          schema:
+            $ref: '#/components/schemas/ScimErrorBody'
+      description: Missing or invalid provisioning token.
+      headers:
+        WWW-Authenticate:
+          description: A `Bearer` challenge (RFC 9110, section 11.6.1), with `error`
+            when a credential was sent and refused.
+          schema:
+            type: string
     TooManyRequests:
       content:
         application/json:
@@ -77,6 +95,12 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorEnvelope'
       description: Missing or invalid bearer token.
+      headers:
+        WWW-Authenticate:
+          description: A `Bearer` challenge (RFC 9110, section 11.6.1), with `error`
+            when a credential was sent and refused.
+          schema:
+            type: string
     UnauthenticatedOrStale:
       content:
         application/json:
@@ -86,6 +110,12 @@ components:
             - $ref: '#/components/schemas/StepUpError'
       description: Missing or invalid bearer token; or, with step-up authentication
         on, a sign-in older than its limit (`detail.code` is `step_up_required`).
+      headers:
+        WWW-Authenticate:
+          description: A `Bearer` challenge (RFC 9110, section 11.6.1), with `error`
+            when a credential was sent and refused.
+          schema:
+            type: string
     Unavailable:
       content:
         application/json:
@@ -1631,6 +1661,489 @@ components:
       - rotate_expires_at
       title: RotatedApiKeyRecord
       type: object
+    ScimAttribute:
+      properties:
+        multiValued:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Multivalued
+        name:
+          title: Name
+          type: string
+        required:
+          title: Required
+          type: boolean
+        type:
+          title: Type
+          type: string
+        uniqueness:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Uniqueness
+      required:
+      - name
+      - type
+      - required
+      title: ScimAttribute
+      type: object
+    ScimAuthenticationScheme:
+      properties:
+        description:
+          title: Description
+          type: string
+        name:
+          title: Name
+          type: string
+        type:
+          title: Type
+          type: string
+      required:
+      - type
+      - name
+      - description
+      title: ScimAuthenticationScheme
+      type: object
+    ScimBulk:
+      properties:
+        maxOperations:
+          title: Maxoperations
+          type: integer
+        maxPayloadSize:
+          title: Maxpayloadsize
+          type: integer
+        supported:
+          title: Supported
+          type: boolean
+      required:
+      - supported
+      - maxOperations
+      - maxPayloadSize
+      title: ScimBulk
+      type: object
+    ScimEmail:
+      properties:
+        primary:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Primary
+        value:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Value
+      title: ScimEmail
+      type: object
+    ScimErrorBody:
+      description: The SCIM error body (RFC 7644, section 3.12).
+      properties:
+        detail:
+          title: Detail
+          type: string
+        schemas:
+          examples:
+          - - urn:ietf:params:scim:api:messages:2.0:Error
+          items:
+            type: string
+          title: Schemas
+          type: array
+        scimType:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Present on 400, 404 and 409 answers.
+          examples:
+          - invalidFilter
+          - invalidPath
+          - invalidSyntax
+          - invalidValue
+          - uniqueness
+          title: Scimtype
+        status:
+          description: The HTTP status code, as a string.
+          examples:
+          - '404'
+          title: Status
+          type: string
+      required:
+      - schemas
+      - status
+      - detail
+      title: ScimErrorBody
+      type: object
+    ScimFilter:
+      properties:
+        maxResults:
+          title: Maxresults
+          type: integer
+        supported:
+          title: Supported
+          type: boolean
+      required:
+      - supported
+      - maxResults
+      title: ScimFilter
+      type: object
+    ScimGroupList:
+      description: One page of groups.
+      properties:
+        Resources:
+          items:
+            $ref: '#/components/schemas/ScimGroupResource'
+          title: Resources
+          type: array
+        itemsPerPage:
+          description: The next page starts at `startIndex` plus this.
+          title: Itemsperpage
+          type: integer
+        schemas:
+          items:
+            type: string
+          title: Schemas
+          type: array
+        startIndex:
+          title: Startindex
+          type: integer
+        totalResults:
+          description: All matches, not only those of this page.
+          title: Totalresults
+          type: integer
+      required:
+      - schemas
+      - totalResults
+      - startIndex
+      - itemsPerPage
+      - Resources
+      title: ScimGroupList
+      type: object
+    ScimGroupResource:
+      description: A group, with all its members.
+      properties:
+        displayName:
+          title: Displayname
+          type: string
+        externalId:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Externalid
+        id:
+          title: Id
+          type: string
+        members:
+          items:
+            $ref: '#/components/schemas/ScimMember'
+          title: Members
+          type: array
+        meta:
+          $ref: '#/components/schemas/ScimMeta'
+        schemas:
+          items:
+            type: string
+          title: Schemas
+          type: array
+      required:
+      - schemas
+      - id
+      - displayName
+      - members
+      - meta
+      title: ScimGroupResource
+      type: object
+    ScimLocation:
+      properties:
+        location:
+          title: Location
+          type: string
+        resourceType:
+          title: Resourcetype
+          type: string
+      required:
+      - resourceType
+      - location
+      title: ScimLocation
+      type: object
+    ScimMember:
+      properties:
+        value:
+          description: The `id` of a user.
+          title: Value
+          type: string
+      required:
+      - value
+      title: ScimMember
+      type: object
+    ScimMeta:
+      properties:
+        created:
+          title: Created
+          type: string
+        lastModified:
+          title: Lastmodified
+          type: string
+        location:
+          title: Location
+          type: string
+        resourceType:
+          title: Resourcetype
+          type: string
+      required:
+      - resourceType
+      - location
+      - created
+      - lastModified
+      title: ScimMeta
+      type: object
+    ScimResourceType:
+      properties:
+        endpoint:
+          title: Endpoint
+          type: string
+        id:
+          title: Id
+          type: string
+        meta:
+          $ref: '#/components/schemas/ScimLocation'
+        name:
+          title: Name
+          type: string
+        schema:
+          title: Schema
+          type: string
+        schemas:
+          items:
+            type: string
+          title: Schemas
+          type: array
+      required:
+      - schemas
+      - id
+      - name
+      - endpoint
+      - schema
+      - meta
+      title: ScimResourceType
+      type: object
+    ScimResourceTypeList:
+      description: '``GET /scim/v2/ResourceTypes``.'
+      properties:
+        Resources:
+          items:
+            $ref: '#/components/schemas/ScimResourceType'
+          title: Resources
+          type: array
+        itemsPerPage:
+          description: The next page starts at `startIndex` plus this.
+          title: Itemsperpage
+          type: integer
+        schemas:
+          items:
+            type: string
+          title: Schemas
+          type: array
+        startIndex:
+          title: Startindex
+          type: integer
+        totalResults:
+          description: All matches, not only those of this page.
+          title: Totalresults
+          type: integer
+      required:
+      - schemas
+      - totalResults
+      - startIndex
+      - itemsPerPage
+      - Resources
+      title: ScimResourceTypeList
+      type: object
+    ScimSchemaDefinition:
+      properties:
+        attributes:
+          items:
+            $ref: '#/components/schemas/ScimAttribute'
+          title: Attributes
+          type: array
+        description:
+          title: Description
+          type: string
+        id:
+          title: Id
+          type: string
+        meta:
+          $ref: '#/components/schemas/ScimLocation'
+        name:
+          title: Name
+          type: string
+      required:
+      - id
+      - name
+      - description
+      - attributes
+      - meta
+      title: ScimSchemaDefinition
+      type: object
+    ScimSchemaList:
+      description: '``GET /scim/v2/Schemas``.'
+      properties:
+        Resources:
+          items:
+            $ref: '#/components/schemas/ScimSchemaDefinition'
+          title: Resources
+          type: array
+        itemsPerPage:
+          description: The next page starts at `startIndex` plus this.
+          title: Itemsperpage
+          type: integer
+        schemas:
+          items:
+            type: string
+          title: Schemas
+          type: array
+        startIndex:
+          title: Startindex
+          type: integer
+        totalResults:
+          description: All matches, not only those of this page.
+          title: Totalresults
+          type: integer
+      required:
+      - schemas
+      - totalResults
+      - startIndex
+      - itemsPerPage
+      - Resources
+      title: ScimSchemaList
+      type: object
+    ScimServiceProviderConfig:
+      description: '``GET /scim/v2/ServiceProviderConfig``.'
+      properties:
+        authenticationSchemes:
+          items:
+            $ref: '#/components/schemas/ScimAuthenticationScheme'
+          title: Authenticationschemes
+          type: array
+        bulk:
+          $ref: '#/components/schemas/ScimBulk'
+        changePassword:
+          $ref: '#/components/schemas/ScimSupported'
+        documentationUri:
+          title: Documentationuri
+          type: string
+        etag:
+          $ref: '#/components/schemas/ScimSupported'
+        filter:
+          $ref: '#/components/schemas/ScimFilter'
+        meta:
+          $ref: '#/components/schemas/ScimLocation'
+        patch:
+          $ref: '#/components/schemas/ScimSupported'
+        schemas:
+          items:
+            type: string
+          title: Schemas
+          type: array
+        sort:
+          $ref: '#/components/schemas/ScimSupported'
+      required:
+      - schemas
+      - documentationUri
+      - patch
+      - bulk
+      - filter
+      - changePassword
+      - sort
+      - etag
+      - authenticationSchemes
+      - meta
+      title: ScimServiceProviderConfig
+      type: object
+    ScimSupported:
+      properties:
+        supported:
+          title: Supported
+          type: boolean
+      required:
+      - supported
+      title: ScimSupported
+      type: object
+    ScimUserList:
+      description: One page of users.
+      properties:
+        Resources:
+          items:
+            $ref: '#/components/schemas/ScimUserResource'
+          title: Resources
+          type: array
+        itemsPerPage:
+          description: The next page starts at `startIndex` plus this.
+          title: Itemsperpage
+          type: integer
+        schemas:
+          items:
+            type: string
+          title: Schemas
+          type: array
+        startIndex:
+          title: Startindex
+          type: integer
+        totalResults:
+          description: All matches, not only those of this page.
+          title: Totalresults
+          type: integer
+      required:
+      - schemas
+      - totalResults
+      - startIndex
+      - itemsPerPage
+      - Resources
+      title: ScimUserList
+      type: object
+    ScimUserResource:
+      description: A user. An attribute that was never set is absent.
+      properties:
+        active:
+          title: Active
+          type: boolean
+        displayName:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Displayname
+        emails:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/ScimEmail'
+            type: array
+          - type: 'null'
+          title: Emails
+        externalId:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Externalid
+        id:
+          title: Id
+          type: string
+        meta:
+          $ref: '#/components/schemas/ScimMeta'
+        schemas:
+          items:
+            type: string
+          title: Schemas
+          type: array
+        userName:
+          title: Username
+          type: string
+      required:
+      - schemas
+      - id
+      - userName
+      - active
+      - meta
+      title: ScimUserResource
+      type: object
     ScoreSubmissionResult:
       description: '``POST /v0/capsules/{run_id}/scores``.
 
@@ -2325,6 +2838,11 @@ components:
       description: An OIDC token, an API key, an offline token or the local token.
       scheme: bearer
       type: http
+    scim:
+      description: The SCIM provisioning token (`NOVAFABRIC_SCIM_TOKEN`). It opens
+        no other route.
+      scheme: bearer
+      type: http
 info:
   description: 'Multi-user REST API for the NovaFabric AI Asset Registry (ADR-0017
     / ADR-0029).
@@ -2404,23 +2922,171 @@ paths:
 
         one starts at ``startIndex`` + ``itemsPerPage``.'
       operationId: list_groups_scim_v2_Groups_get
+      parameters:
+      - description: '`<attribute> eq <value>`, on displayName, externalId.'
+        in: query
+        name: filter
+        required: false
+        schema:
+          type: string
+      - description: The first resource of the page, from 1.
+        in: query
+        name: startIndex
+        required: false
+        schema:
+          type: integer
+      - description: The most resources to answer; at most, and by default, 200.
+        in: query
+        name: count
+        required: false
+        schema:
+          type: integer
       responses:
         '200':
           content:
-            application/json:
-              schema: {}
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimGroupList'
           description: Successful Response
+        '400':
+          content:
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimErrorBody'
+          description: The body, the filter or the page is not valid SCIM.
+        '401':
+          $ref: '#/components/responses/ScimUnauthenticated'
+        '404':
+          $ref: '#/components/responses/ScimDisabled'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+      - scim: []
       summary: List Groups
       tags:
       - scim
     post:
       operationId: create_group_scim_v2_Groups_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: true
+              description: Other attributes are accepted and not stored.
+              properties:
+                displayName:
+                  minLength: 1
+                  title: Displayname
+                  type: string
+                externalId:
+                  anyOf:
+                  - type: string
+                  - type: 'null'
+                  title: Externalid
+                members:
+                  anyOf:
+                  - items:
+                      properties:
+                        value:
+                          description: The `id` of a user.
+                          title: Value
+                          type: string
+                      required:
+                      - value
+                      title: ScimMember
+                      type: object
+                    type: array
+                  - type: 'null'
+                  title: Members
+                schemas:
+                  description: Must contain `urn:ietf:params:scim:schemas:core:2.0:Group`.
+                  items:
+                    type: string
+                  title: Schemas
+                  type: array
+              required:
+              - schemas
+              - displayName
+              title: ScimGroupRequest
+              type: object
+          application/scim+json:
+            schema:
+              additionalProperties: true
+              description: Other attributes are accepted and not stored.
+              properties:
+                displayName:
+                  minLength: 1
+                  title: Displayname
+                  type: string
+                externalId:
+                  anyOf:
+                  - type: string
+                  - type: 'null'
+                  title: Externalid
+                members:
+                  anyOf:
+                  - items:
+                      properties:
+                        value:
+                          description: The `id` of a user.
+                          title: Value
+                          type: string
+                      required:
+                      - value
+                      title: ScimMember
+                      type: object
+                    type: array
+                  - type: 'null'
+                  title: Members
+                schemas:
+                  description: Must contain `urn:ietf:params:scim:schemas:core:2.0:Group`.
+                  items:
+                    type: string
+                  title: Schemas
+                  type: array
+              required:
+              - schemas
+              - displayName
+              title: ScimGroupRequest
+              type: object
+        required: true
       responses:
         '200':
           content:
-            application/json:
+            application/scim+json:
               schema: {}
-          description: Successful Response
+          description: 'Never answered: a created resource is the 201.'
+        '201':
+          content:
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimGroupResource'
+          description: Created
+        '400':
+          content:
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimErrorBody'
+          description: The body, the filter or the page is not valid SCIM.
+        '401':
+          $ref: '#/components/responses/ScimUnauthenticated'
+        '404':
+          $ref: '#/components/responses/ScimDisabled'
+        '409':
+          content:
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimErrorBody'
+          description: The `userName` is taken (`uniqueness`), or the change would
+            remove the last admin (`mutability`).
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - scim: []
       summary: Create Group
       tags:
       - scim
@@ -2437,12 +3103,34 @@ paths:
       responses:
         '204':
           description: Successful Response
+        '401':
+          $ref: '#/components/responses/ScimUnauthenticated'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetailError'
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimErrorBody'
+          description: 'No such user or group. Or: SCIM is not enabled on this server.'
+        '409':
+          content:
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimErrorBody'
+          description: The `userName` is taken (`uniqueness`), or the change would
+            remove the last admin (`mutability`).
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+      - scim: []
       summary: Delete Group
       tags:
       - scim
@@ -2458,15 +3146,31 @@ paths:
       responses:
         '200':
           content:
-            application/json:
-              schema: {}
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimGroupResource'
           description: Successful Response
+        '401':
+          $ref: '#/components/responses/ScimUnauthenticated'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetailError'
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimErrorBody'
+          description: 'No such user or group. Or: SCIM is not enabled on this server.'
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+      - scim: []
       summary: Get Group
       tags:
       - scim
@@ -2479,18 +3183,152 @@ paths:
         schema:
           title: Group Id
           type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              description: 'A change to a user or a group.
+
+
+                A user takes `add` and `replace` of `active`, `displayName` and `externalId`,
+                by `path` or
+
+                as an object `value`. A group takes `add` with the path `members`,
+                and `remove` with the
+
+                path `members[value eq "<id>"]`.'
+              properties:
+                Operations:
+                  items:
+                    properties:
+                      op:
+                        description: In any letter case.
+                        enum:
+                        - add
+                        - replace
+                        - remove
+                        title: Op
+                        type: string
+                      path:
+                        anyOf:
+                        - type: string
+                        - type: 'null'
+                        title: Path
+                      value:
+                        title: Value
+                    required:
+                    - op
+                    title: ScimPatchOperation
+                    type: object
+                  minItems: 1
+                  title: Operations
+                  type: array
+                schemas:
+                  description: Must contain `urn:ietf:params:scim:api:messages:2.0:PatchOp`.
+                  items:
+                    type: string
+                  title: Schemas
+                  type: array
+              required:
+              - schemas
+              - Operations
+              title: ScimPatchRequest
+              type: object
+          application/scim+json:
+            schema:
+              description: 'A change to a user or a group.
+
+
+                A user takes `add` and `replace` of `active`, `displayName` and `externalId`,
+                by `path` or
+
+                as an object `value`. A group takes `add` with the path `members`,
+                and `remove` with the
+
+                path `members[value eq "<id>"]`.'
+              properties:
+                Operations:
+                  items:
+                    properties:
+                      op:
+                        description: In any letter case.
+                        enum:
+                        - add
+                        - replace
+                        - remove
+                        title: Op
+                        type: string
+                      path:
+                        anyOf:
+                        - type: string
+                        - type: 'null'
+                        title: Path
+                      value:
+                        title: Value
+                    required:
+                    - op
+                    title: ScimPatchOperation
+                    type: object
+                  minItems: 1
+                  title: Operations
+                  type: array
+                schemas:
+                  description: Must contain `urn:ietf:params:scim:api:messages:2.0:PatchOp`.
+                  items:
+                    type: string
+                  title: Schemas
+                  type: array
+              required:
+              - schemas
+              - Operations
+              title: ScimPatchRequest
+              type: object
+        required: true
       responses:
         '200':
           content:
-            application/json:
-              schema: {}
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimGroupResource'
           description: Successful Response
+        '400':
+          content:
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimErrorBody'
+          description: The body, the filter or the page is not valid SCIM.
+        '401':
+          $ref: '#/components/responses/ScimUnauthenticated'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetailError'
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimErrorBody'
+          description: 'No such user or group. Or: SCIM is not enabled on this server.'
+        '409':
+          content:
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimErrorBody'
+          description: The `userName` is taken (`uniqueness`), or the change would
+            remove the last admin (`mutability`).
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - scim: []
       summary: Patch Group
       tags:
       - scim
@@ -2515,18 +3353,134 @@ paths:
         schema:
           title: Group Id
           type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: true
+              description: Other attributes are accepted and not stored.
+              properties:
+                displayName:
+                  minLength: 1
+                  title: Displayname
+                  type: string
+                externalId:
+                  anyOf:
+                  - type: string
+                  - type: 'null'
+                  title: Externalid
+                members:
+                  anyOf:
+                  - items:
+                      properties:
+                        value:
+                          description: The `id` of a user.
+                          title: Value
+                          type: string
+                      required:
+                      - value
+                      title: ScimMember
+                      type: object
+                    type: array
+                  - type: 'null'
+                  title: Members
+                schemas:
+                  description: Must contain `urn:ietf:params:scim:schemas:core:2.0:Group`.
+                  items:
+                    type: string
+                  title: Schemas
+                  type: array
+              required:
+              - schemas
+              - displayName
+              title: ScimGroupRequest
+              type: object
+          application/scim+json:
+            schema:
+              additionalProperties: true
+              description: Other attributes are accepted and not stored.
+              properties:
+                displayName:
+                  minLength: 1
+                  title: Displayname
+                  type: string
+                externalId:
+                  anyOf:
+                  - type: string
+                  - type: 'null'
+                  title: Externalid
+                members:
+                  anyOf:
+                  - items:
+                      properties:
+                        value:
+                          description: The `id` of a user.
+                          title: Value
+                          type: string
+                      required:
+                      - value
+                      title: ScimMember
+                      type: object
+                    type: array
+                  - type: 'null'
+                  title: Members
+                schemas:
+                  description: Must contain `urn:ietf:params:scim:schemas:core:2.0:Group`.
+                  items:
+                    type: string
+                  title: Schemas
+                  type: array
+              required:
+              - schemas
+              - displayName
+              title: ScimGroupRequest
+              type: object
+        required: true
       responses:
         '200':
           content:
-            application/json:
-              schema: {}
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimGroupResource'
           description: Successful Response
+        '400':
+          content:
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimErrorBody'
+          description: The body, the filter or the page is not valid SCIM.
+        '401':
+          $ref: '#/components/responses/ScimUnauthenticated'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetailError'
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimErrorBody'
+          description: 'No such user or group. Or: SCIM is not enabled on this server.'
+        '409':
+          content:
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimErrorBody'
+          description: The `userName` is taken (`uniqueness`), or the change would
+            remove the last admin (`mutability`).
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - scim: []
       summary: Put Group
       tags:
       - scim
@@ -2536,9 +3490,18 @@ paths:
       responses:
         '200':
           content:
-            application/json:
-              schema: {}
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimResourceTypeList'
           description: Successful Response
+        '401':
+          $ref: '#/components/responses/ScimUnauthenticated'
+        '404':
+          $ref: '#/components/responses/ScimDisabled'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+      - scim: []
       summary: Resource Types
       tags:
       - scim
@@ -2548,9 +3511,18 @@ paths:
       responses:
         '200':
           content:
-            application/json:
-              schema: {}
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimSchemaList'
           description: Successful Response
+        '401':
+          $ref: '#/components/responses/ScimUnauthenticated'
+        '404':
+          $ref: '#/components/responses/ScimDisabled'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+      - scim: []
       summary: Schemas
       tags:
       - scim
@@ -2560,32 +3532,215 @@ paths:
       responses:
         '200':
           content:
-            application/json:
-              schema: {}
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimServiceProviderConfig'
           description: Successful Response
+        '401':
+          $ref: '#/components/responses/ScimUnauthenticated'
+        '404':
+          $ref: '#/components/responses/ScimDisabled'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+      - scim: []
       summary: Service Provider Config
       tags:
       - scim
   /scim/v2/Users:
     get:
       operationId: list_users_scim_v2_Users_get
+      parameters:
+      - description: '`<attribute> eq <value>`, on userName, externalId, active.'
+        in: query
+        name: filter
+        required: false
+        schema:
+          type: string
+      - description: The first resource of the page, from 1.
+        in: query
+        name: startIndex
+        required: false
+        schema:
+          type: integer
+      - description: The most resources to answer; at most, and by default, 200.
+        in: query
+        name: count
+        required: false
+        schema:
+          type: integer
       responses:
         '200':
           content:
-            application/json:
-              schema: {}
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimUserList'
           description: Successful Response
+        '400':
+          content:
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimErrorBody'
+          description: The body, the filter or the page is not valid SCIM.
+        '401':
+          $ref: '#/components/responses/ScimUnauthenticated'
+        '404':
+          $ref: '#/components/responses/ScimDisabled'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+      - scim: []
       summary: List Users
       tags:
       - scim
     post:
       operationId: create_user_scim_v2_Users_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: true
+              description: Other attributes are accepted and not stored.
+              properties:
+                active:
+                  default: true
+                  title: Active
+                  type: boolean
+                displayName:
+                  anyOf:
+                  - type: string
+                  - type: 'null'
+                  title: Displayname
+                emails:
+                  anyOf:
+                  - items:
+                      properties:
+                        primary:
+                          anyOf:
+                          - type: boolean
+                          - type: 'null'
+                          title: Primary
+                        value:
+                          anyOf:
+                          - type: string
+                          - type: 'null'
+                          title: Value
+                      title: ScimEmail
+                      type: object
+                    type: array
+                  - type: 'null'
+                  title: Emails
+                externalId:
+                  anyOf:
+                  - type: string
+                  - type: 'null'
+                  title: Externalid
+                schemas:
+                  description: Must contain `urn:ietf:params:scim:schemas:core:2.0:User`.
+                  items:
+                    type: string
+                  title: Schemas
+                  type: array
+                userName:
+                  minLength: 1
+                  title: Username
+                  type: string
+              required:
+              - schemas
+              - userName
+              title: ScimUserRequest
+              type: object
+          application/scim+json:
+            schema:
+              additionalProperties: true
+              description: Other attributes are accepted and not stored.
+              properties:
+                active:
+                  default: true
+                  title: Active
+                  type: boolean
+                displayName:
+                  anyOf:
+                  - type: string
+                  - type: 'null'
+                  title: Displayname
+                emails:
+                  anyOf:
+                  - items:
+                      properties:
+                        primary:
+                          anyOf:
+                          - type: boolean
+                          - type: 'null'
+                          title: Primary
+                        value:
+                          anyOf:
+                          - type: string
+                          - type: 'null'
+                          title: Value
+                      title: ScimEmail
+                      type: object
+                    type: array
+                  - type: 'null'
+                  title: Emails
+                externalId:
+                  anyOf:
+                  - type: string
+                  - type: 'null'
+                  title: Externalid
+                schemas:
+                  description: Must contain `urn:ietf:params:scim:schemas:core:2.0:User`.
+                  items:
+                    type: string
+                  title: Schemas
+                  type: array
+                userName:
+                  minLength: 1
+                  title: Username
+                  type: string
+              required:
+              - schemas
+              - userName
+              title: ScimUserRequest
+              type: object
+        required: true
       responses:
         '200':
           content:
-            application/json:
+            application/scim+json:
               schema: {}
-          description: Successful Response
+          description: 'Never answered: a created resource is the 201.'
+        '201':
+          content:
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimUserResource'
+          description: Created
+        '400':
+          content:
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimErrorBody'
+          description: The body, the filter or the page is not valid SCIM.
+        '401':
+          $ref: '#/components/responses/ScimUnauthenticated'
+        '404':
+          $ref: '#/components/responses/ScimDisabled'
+        '409':
+          content:
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimErrorBody'
+          description: The `userName` is taken (`uniqueness`), or the change would
+            remove the last admin (`mutability`).
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - scim: []
       summary: Create User
       tags:
       - scim
@@ -2602,12 +3757,34 @@ paths:
       responses:
         '204':
           description: Successful Response
+        '401':
+          $ref: '#/components/responses/ScimUnauthenticated'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetailError'
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimErrorBody'
+          description: 'No such user or group. Or: SCIM is not enabled on this server.'
+        '409':
+          content:
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimErrorBody'
+          description: The `userName` is taken (`uniqueness`), or the change would
+            remove the last admin (`mutability`).
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+      - scim: []
       summary: Delete User
       tags:
       - scim
@@ -2623,15 +3800,31 @@ paths:
       responses:
         '200':
           content:
-            application/json:
-              schema: {}
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimUserResource'
           description: Successful Response
+        '401':
+          $ref: '#/components/responses/ScimUnauthenticated'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetailError'
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimErrorBody'
+          description: 'No such user or group. Or: SCIM is not enabled on this server.'
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+      - scim: []
       summary: Get User
       tags:
       - scim
@@ -2644,18 +3837,152 @@ paths:
         schema:
           title: User Id
           type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              description: 'A change to a user or a group.
+
+
+                A user takes `add` and `replace` of `active`, `displayName` and `externalId`,
+                by `path` or
+
+                as an object `value`. A group takes `add` with the path `members`,
+                and `remove` with the
+
+                path `members[value eq "<id>"]`.'
+              properties:
+                Operations:
+                  items:
+                    properties:
+                      op:
+                        description: In any letter case.
+                        enum:
+                        - add
+                        - replace
+                        - remove
+                        title: Op
+                        type: string
+                      path:
+                        anyOf:
+                        - type: string
+                        - type: 'null'
+                        title: Path
+                      value:
+                        title: Value
+                    required:
+                    - op
+                    title: ScimPatchOperation
+                    type: object
+                  minItems: 1
+                  title: Operations
+                  type: array
+                schemas:
+                  description: Must contain `urn:ietf:params:scim:api:messages:2.0:PatchOp`.
+                  items:
+                    type: string
+                  title: Schemas
+                  type: array
+              required:
+              - schemas
+              - Operations
+              title: ScimPatchRequest
+              type: object
+          application/scim+json:
+            schema:
+              description: 'A change to a user or a group.
+
+
+                A user takes `add` and `replace` of `active`, `displayName` and `externalId`,
+                by `path` or
+
+                as an object `value`. A group takes `add` with the path `members`,
+                and `remove` with the
+
+                path `members[value eq "<id>"]`.'
+              properties:
+                Operations:
+                  items:
+                    properties:
+                      op:
+                        description: In any letter case.
+                        enum:
+                        - add
+                        - replace
+                        - remove
+                        title: Op
+                        type: string
+                      path:
+                        anyOf:
+                        - type: string
+                        - type: 'null'
+                        title: Path
+                      value:
+                        title: Value
+                    required:
+                    - op
+                    title: ScimPatchOperation
+                    type: object
+                  minItems: 1
+                  title: Operations
+                  type: array
+                schemas:
+                  description: Must contain `urn:ietf:params:scim:api:messages:2.0:PatchOp`.
+                  items:
+                    type: string
+                  title: Schemas
+                  type: array
+              required:
+              - schemas
+              - Operations
+              title: ScimPatchRequest
+              type: object
+        required: true
       responses:
         '200':
           content:
-            application/json:
-              schema: {}
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimUserResource'
           description: Successful Response
+        '400':
+          content:
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimErrorBody'
+          description: The body, the filter or the page is not valid SCIM.
+        '401':
+          $ref: '#/components/responses/ScimUnauthenticated'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetailError'
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimErrorBody'
+          description: 'No such user or group. Or: SCIM is not enabled on this server.'
+        '409':
+          content:
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimErrorBody'
+          description: The `userName` is taken (`uniqueness`), or the change would
+            remove the last admin (`mutability`).
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - scim: []
       summary: Patch User
       tags:
       - scim
@@ -3134,6 +4461,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
           description: Missing or invalid bearer token.
+          headers:
+            WWW-Authenticate:
+              description: A `Bearer` challenge (RFC 9110, section 11.6.1), with `error`
+                when a credential was sent and refused.
+              schema:
+                type: string
         '403':
           content:
             application/json:
@@ -3201,6 +4534,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
           description: Missing or invalid bearer token.
+          headers:
+            WWW-Authenticate:
+              description: A `Bearer` challenge (RFC 9110, section 11.6.1), with `error`
+                when a credential was sent and refused.
+              schema:
+                type: string
         '403':
           content:
             application/json:
@@ -3257,6 +4596,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
           description: Missing or invalid bearer token.
+          headers:
+            WWW-Authenticate:
+              description: A `Bearer` challenge (RFC 9110, section 11.6.1), with `error`
+                when a credential was sent and refused.
+              schema:
+                type: string
         '403':
           content:
             application/json:
@@ -3350,6 +4695,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
           description: Missing or invalid bearer token.
+          headers:
+            WWW-Authenticate:
+              description: A `Bearer` challenge (RFC 9110, section 11.6.1), with `error`
+                when a credential was sent and refused.
+              schema:
+                type: string
         '403':
           content:
             application/json:
@@ -3444,6 +4795,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
           description: The assertion was rejected.
+          headers:
+            WWW-Authenticate:
+              description: A `Bearer` challenge (RFC 9110, section 11.6.1), with `error`
+                when a credential was sent and refused.
+              schema:
+                type: string
         '404':
           content:
             application/json:
@@ -3603,6 +4960,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
           description: Missing or invalid bearer token.
+          headers:
+            WWW-Authenticate:
+              description: A `Bearer` challenge (RFC 9110, section 11.6.1), with `error`
+                when a credential was sent and refused.
+              schema:
+                type: string
         '403':
           content:
             application/json:
@@ -3677,6 +5040,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
           description: Missing or invalid bearer token.
+          headers:
+            WWW-Authenticate:
+              description: A `Bearer` challenge (RFC 9110, section 11.6.1), with `error`
+                when a credential was sent and refused.
+              schema:
+                type: string
         '403':
           content:
             application/json:
@@ -3903,6 +5272,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
           description: Missing or invalid bearer token.
+          headers:
+            WWW-Authenticate:
+              description: A `Bearer` challenge (RFC 9110, section 11.6.1), with `error`
+                when a credential was sent and refused.
+              schema:
+                type: string
         '403':
           content:
             application/json:
@@ -4155,6 +5530,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
           description: Missing or invalid bearer token.
+          headers:
+            WWW-Authenticate:
+              description: A `Bearer` challenge (RFC 9110, section 11.6.1), with `error`
+                when a credential was sent and refused.
+              schema:
+                type: string
         '403':
           content:
             application/json:
@@ -4258,6 +5639,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
           description: Missing or invalid bearer token.
+          headers:
+            WWW-Authenticate:
+              description: A `Bearer` challenge (RFC 9110, section 11.6.1), with `error`
+                when a credential was sent and refused.
+              schema:
+                type: string
         '403':
           content:
             application/json:
@@ -4327,6 +5714,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
           description: Missing or invalid bearer token.
+          headers:
+            WWW-Authenticate:
+              description: A `Bearer` challenge (RFC 9110, section 11.6.1), with `error`
+                when a credential was sent and refused.
+              schema:
+                type: string
         '403':
           content:
             application/json:
@@ -4381,6 +5774,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
           description: Missing or invalid bearer token.
+          headers:
+            WWW-Authenticate:
+              description: A `Bearer` challenge (RFC 9110, section 11.6.1), with `error`
+                when a credential was sent and refused.
+              schema:
+                type: string
         '403':
           content:
             application/json:
@@ -5047,8 +6446,16 @@ paths:
       - replays
   /v0/replays/{replay_id}/events:
     get:
-      description: Replay progress. The stream ends if the credential stops being
+      description: 'Replay progress. The stream ends if the credential stops being
         accepted.
+
+
+        Progress events are numbered with `id`. The last event names the final state
+
+        (`completed`, `failed` or `cancelled`) and has no `id`: close the client on
+        it,
+
+        because a standard one reconnects whenever a stream ends.'
       operationId: replay_events_v0_replays__replay_id__events_get
       parameters:
       - in: path
@@ -5057,7 +6464,8 @@ paths:
         schema:
           title: Replay Id
           type: string
-      - description: Resume after this event id. Read from the query, not from a header.
+      - description: Resume after this event id. It wins over the header of the same
+          name.
         in: query
         name: Last-Event-ID
         required: false
@@ -5065,8 +6473,22 @@ paths:
           anyOf:
           - type: string
           - type: 'null'
-          description: Resume after this event id. Read from the query, not from a
-            header.
+          description: Resume after this event id. It wins over the header of the
+            same name.
+          title: Last-Event-Id
+      - description: Resume after this event id; a standard event-stream client sends
+          it when it reconnects. An id this stream did not send starts it from the
+          first event.
+        in: header
+        name: Last-Event-ID
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Resume after this event id; a standard event-stream client
+            sends it when it reconnects. An id this stream did not send starts it
+            from the first event.
           title: Last-Event-Id
       - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:

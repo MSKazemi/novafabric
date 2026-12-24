@@ -149,6 +149,7 @@ from novafabric.serve.download_tickets import (
     TicketBundleMismatchError,
     TicketInvalidError,
 )
+from novafabric.serve.event_ids import next_event_index
 from novafabric.serve.http_cache import conditional_json
 from novafabric.serve.inflight_bodies import install_body_budget
 from novafabric.serve.inflight_bodies import (
@@ -12900,11 +12901,8 @@ def create_app(
             """SSE metrics stream (FR-21: Last-Event-ID reconnect support)."""
             import time as _t
 
-            last_event_id_hdr = request.headers.get("last-event-id", "0")
-            try:
-                _event_id = int(last_event_id_hdr) + 1
-            except ValueError:
-                _event_id = 1
+            # A summary replaces the one before it, so only the numbering goes on.
+            _event_id = max(next_event_index(request.headers.get("last-event-id")), 1)
 
             async def _generate():  # type: ignore[no-untyped-def]
                 nonlocal _event_id

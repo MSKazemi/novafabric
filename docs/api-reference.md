@@ -373,6 +373,12 @@ resets a connection whose response makes no progress (**experimental**). See
 missing or invalid credential is answered **401** whatever the body holds, and a body with a declared
 length is not read for it. Role and scope checks (**403**) apply as usual within the limit.
 
+On `nova server` every **401** of `/v0` and `/scim/v2` carries `WWW-Authenticate` *(works today)*:
+`Bearer realm="nova-server"` (`nova-server-scim` for SCIM), with `error="invalid_token"` when a
+bearer token was sent and refused, or `error="insufficient_user_authentication", max_age="<seconds>"`
+when step-up authentication wants a fresher sign-in. The scheme is always `Bearer`, for which
+browsers open no sign-in window of their own.
+
 `nova server` answers **503** `registry_unavailable`, with `Retry-After: 5`, when its registry
 cannot be read while it checks a credential or a role (API keys, SCIM de-provisioning, workspace
 bindings, offline-token revocation, service accounts, role bindings), or the caller's memberships
@@ -631,6 +637,14 @@ of organizations, workspaces, service accounts, roles, API keys and webhooks ret
 at most 10,000 rows and say so in `truncated`; `total`, where present, counts the rows returned.
 `GET /v0/workspaces/{ws_id}` returns at most 10,000 `memberships` and says so in
 `memberships_truncated`.
+
+**Replay events** *(experimental)*. `GET /v0/replays/{replay_id}/events` numbers its progress events
+with `id`. After a lost connection a standard event-stream client sends the last one in the
+`Last-Event-ID` header and gets only what it missed. The query parameter of the same name does the
+same, and wins when both are sent. An id the stream did not send (not a number, or past its last
+event) starts it from the first event. The last event names the final state (`completed`, `failed` or
+`cancelled`) and has no `id`: close the client when it arrives, because a standard one reconnects
+whenever a stream ends.
 
 **SCIM lists** *(works today)*. `GET /scim/v2/Users` and `/scim/v2/Groups` are paged with `startIndex`
 (from 1) and `count` (RFC 7644, section 3.4.2.4). One answer holds at most 200 resources, also when
@@ -1554,8 +1568,8 @@ document omits `GET /livez`, `GET /readyz` and `GET /metrics` (registered with
   always mounted (the resource routers under `/v0` plus the `/scim/v2/*` surface). For each
   `/v0` operation it states the status codes, response bodies, error bodies, headers and
   accepted parameters, and `tests/server/test_openapi_matches_server.py` compares them with
-  what the running app answers. The `/scim/v2/*` operations are listed, but their error
-  answers and their `application/scim+json` media type are not documented yet. One group is
+  what the running app answers. The `/scim/v2/*` operations are described and compared the
+  same way, with the SCIM error body and the `application/scim+json` media type. One group is
   absent: the RFC 8628 device-authorization-grant demo
   trio (`POST /v0/auth/device/code`, `POST /v0/auth/token`, `POST /v0/auth/approve`,
   `src/novafabric/server/routes/auth.py`) is absent from the spec. That's arguably correct

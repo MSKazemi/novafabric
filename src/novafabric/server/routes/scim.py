@@ -27,6 +27,7 @@ Every mutation appends an event to the append-only provisioning audit log
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import secrets
 from pathlib import Path
@@ -34,18 +35,41 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel
 
 from novafabric.serve import audit
 from novafabric.serve.safe_errors import client_error_text
 from novafabric.server import rbac_store, scim_store, workspace_store
+from novafabric.server.challenge import SCIM_REALM, bearer_challenge
 from novafabric.server.config import ServerConfig
 from novafabric.server.deps import DbPath
 from novafabric.server.rbac_store import LastAdminError
+from novafabric.server.schemas import request_body
+from novafabric.server.scim_schemas import (
+    ScimErrorBody,
+    ScimGroupList,
+    ScimGroupRequest,
+    ScimGroupResource,
+    ScimPatchRequest,
+    ScimResourceTypeList,
+    ScimSchemaList,
+    ScimServiceProviderConfig,
+    ScimUserList,
+    ScimUserRequest,
+    ScimUserResource,
+)
 from novafabric.server.scim_store import DuplicateUserNameError, ScimUser
 
-router = APIRouter(prefix="/scim/v2", tags=["scim"])
-
 SCIM_MEDIA_TYPE = "application/scim+json"
+
+
+class ScimResponse(JSONResponse):
+    """JSON under the SCIM media type; as the router's class, also in the OpenAPI document."""
+
+    media_type = SCIM_MEDIA_TYPE
+
+
+router = APIRouter(prefix="/scim/v2", tags=["scim"], default_response_class=ScimResponse)
 
 USER_URN = "urn:ietf:params:scim:schemas:core:2.0:User"
 GROUP_URN = "urn:ietf:params:scim:schemas:core:2.0:Group"
@@ -92,19 +116,75 @@ def _scim_error_response(exc: _ScimError) -> JSONResponse:
     }
     if exc.scim_type:
         body["scimType"] = exc.scim_type
-    return JSONResponse(
-        status_code=exc.status_code, content=body, media_type=SCIM_MEDIA_TYPE
-    )
+    return ScimResponse(status_code=exc.status_code, content=body)
 
 
 async def scim_error_handler(request: Request, exc: _ScimError) -> JSONResponse:
-    return _scim_error_response(exc)
+    answer = _scim_error_response(exc)
+    if exc.status_code == 401:
+        answer.headers.update(bearer_challenge(request, realm=SCIM_REALM))
+    return answer
 
 
 def _scim_response(content: dict[str, Any], status_code: int = 200) -> JSONResponse:
-    return JSONResponse(
-        status_code=status_code, content=content, media_type=SCIM_MEDIA_TYPE
-    )
+    return ScimResponse(status_code=status_code, content=content)
+
+
+# ---------------------------------------------------------------------------
+# OpenAPI declarations (documentation only)
+# ---------------------------------------------------------------------------
+
+_ERROR_DESCRIPTIONS: dict[int, str] = {
+    400: "The body, the filter or the page is not valid SCIM.",
+    404: "No such user or group.",
+    409: "The `userName` is taken (`uniqueness`), or the change would remove the last admin "
+    "(`mutability`).",
+}
+
+
+def _answers(status: int, model: type[BaseModel] | None, *errors: int) -> dict[int | str, Any]:
+    """A route's success body and its own refusals; the shared ones are added to the document."""
+    declared: dict[int | str, Any] = {
+        code: {"model": ScimErrorBody, "description": _ERROR_DESCRIPTIONS[code]}
+        for code in errors
+    }
+    if model is not None:
+        declared[status] = {"model": model}
+    return declared
+
+
+def _creates(model: type[BaseModel]) -> dict[int | str, Any]:
+    return {
+        200: {"description": "Never answered: a created resource is the 201."},
+        **_answers(201, model, 400, 409),
+    }
+
+
+def _takes(model: type[BaseModel]) -> dict[str, Any]:
+    return request_body(model, media_types=(SCIM_MEDIA_TYPE, "application/json"))
+
+
+def _list_parameters(attributes: tuple[str, ...]) -> dict[str, Any]:
+    described = {
+        "filter": ("string", f"`<attribute> eq <value>`, on {', '.join(attributes)}."),
+        "startIndex": ("integer", "The first resource of the page, from 1."),
+        "count": (
+            "integer",
+            f"The most resources to answer; at most, and by default, {MAX_PAGE_SIZE}.",
+        ),
+    }
+    return {
+        "parameters": [
+            {
+                "name": name,
+                "in": "query",
+                "required": False,
+                "schema": {"type": kind},
+                "description": text,
+            }
+            for name, (kind, text) in described.items()
+        ]
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -142,6 +222,21 @@ async def require_scim_token(request: Request) -> str:
 
 
 _Actor = Annotated[str, Depends(require_scim_token)]
+
+
+async def _json_body(request: Request) -> Any:
+    """The decoded body, or a SCIM 400."""
+    try:
+        payload = await request.json()
+        # JSON can spell a lone surrogate. One stored in a user made every later
+        # listing fail, because no answer can be encoded with it.
+        json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001 — malformed JSON body
+        detail = client_error_text(exc, where="SCIM request", message="Malformed JSON body")
+        raise _ScimError(400, detail, "invalidSyntax") from exc
+    return payload
 
 
 # ---------------------------------------------------------------------------
@@ -286,7 +381,9 @@ def _get_user_or_404(user_id: str, *, db_path: Path | None) -> ScimUser:
 # ---------------------------------------------------------------------------
 
 
-@router.get("/ServiceProviderConfig")
+@router.get(
+    "/ServiceProviderConfig", responses=_answers(200, ScimServiceProviderConfig)
+)
 async def service_provider_config(_actor: _Actor) -> JSONResponse:
     return _scim_response(
         {
@@ -318,7 +415,7 @@ async def service_provider_config(_actor: _Actor) -> JSONResponse:
     )
 
 
-@router.get("/ResourceTypes")
+@router.get("/ResourceTypes", responses=_answers(200, ScimResourceTypeList))
 async def resource_types(_actor: _Actor) -> JSONResponse:
     return _scim_response(
         {
@@ -345,7 +442,7 @@ async def resource_types(_actor: _Actor) -> JSONResponse:
     )
 
 
-@router.get("/Schemas")
+@router.get("/Schemas", responses=_answers(200, ScimSchemaList))
 async def schemas(_actor: _Actor) -> JSONResponse:
     return _scim_response(
         {
@@ -438,15 +535,11 @@ def _list_response(
 # ---------------------------------------------------------------------------
 
 
-@router.post("/Users")
+@router.post(
+    "/Users", responses=_creates(ScimUserResource), openapi_extra=_takes(ScimUserRequest)
+)
 async def create_user(request: Request, actor: _Actor, db_path: DbPath) -> JSONResponse:
-    try:
-        payload = await request.json()
-    except HTTPException:
-        raise
-    except Exception as exc:  # noqa: BLE001 — malformed JSON body
-        detail = client_error_text(exc, where="SCIM request", message="Malformed JSON body")
-        raise _ScimError(400, detail, "invalidSyntax") from exc
+    payload = await _json_body(request)
     fields = _parse_user_payload(payload)
     try:
         user = scim_store.create_user(
@@ -472,7 +565,11 @@ async def create_user(request: Request, actor: _Actor, db_path: DbPath) -> JSONR
     return _scim_response(_user_resource(user), status_code=201)
 
 
-@router.get("/Users")
+@router.get(
+    "/Users",
+    responses=_answers(200, ScimUserList, 400),
+    openapi_extra=_list_parameters(scim_store.FILTERABLE_ATTRIBUTES),
+)
 async def list_users(request: Request, _actor: _Actor, db_path: DbPath) -> JSONResponse:
     where = _list_filter(request, scim_store.FILTERABLE_ATTRIBUTES)
     if where is not None and where[0] == "active" and not isinstance(where[1], bool):
@@ -488,7 +585,7 @@ async def list_users(request: Request, _actor: _Actor, db_path: DbPath) -> JSONR
     return _list_response(total, start_index, [_user_resource(u) for u in users])
 
 
-@router.get("/Users/{user_id}")
+@router.get("/Users/{user_id}", responses=_answers(200, ScimUserResource, 404))
 async def get_user(user_id: str, _actor: _Actor, db_path: DbPath) -> JSONResponse:
     return _scim_response(_user_resource(_get_user_or_404(user_id, db_path=db_path)))
 
@@ -542,7 +639,7 @@ def _parse_patch_operations(payload: Any) -> dict[str, Any]:
                     )
                 changes[key] = val
         else:
-            if path not in supported:
+            if not isinstance(path, str) or path not in supported:
                 raise _ScimError(400, f"Unsupported PATCH path {path!r}", "invalidPath")
             changes[path] = value
 
@@ -554,18 +651,16 @@ def _parse_patch_operations(payload: Any) -> dict[str, Any]:
     return changes
 
 
-@router.patch("/Users/{user_id}")
+@router.patch(
+    "/Users/{user_id}",
+    responses=_answers(200, ScimUserResource, 400, 404, 409),
+    openapi_extra=_takes(ScimPatchRequest),
+)
 async def patch_user(
     user_id: str, request: Request, actor: _Actor, db_path: DbPath
 ) -> JSONResponse:
     user = _get_user_or_404(user_id, db_path=db_path)
-    try:
-        payload = await request.json()
-    except HTTPException:
-        raise
-    except Exception as exc:  # noqa: BLE001 — malformed JSON body
-        detail = client_error_text(exc, where="SCIM request", message="Malformed JSON body")
-        raise _ScimError(400, detail, "invalidSyntax") from exc
+    payload = await _json_body(request)
     changes = _parse_patch_operations(payload)
 
     deactivating = changes.get("active") is False and user.active
@@ -610,7 +705,7 @@ async def patch_user(
     return _scim_response(_user_resource(updated))
 
 
-@router.delete("/Users/{user_id}", status_code=204)
+@router.delete("/Users/{user_id}", status_code=204, responses=_answers(204, None, 404, 409))
 async def delete_user(user_id: str, request: Request, actor: _Actor, db_path: DbPath) -> Response:
     user = _get_user_or_404(user_id, db_path=db_path)
     # De-provision before deleting: the last-admin guard can still refuse,
@@ -749,15 +844,11 @@ def _refuse_stranding_the_last_admin(
         )
 
 
-@router.post("/Groups")
+@router.post(
+    "/Groups", responses=_creates(ScimGroupResource), openapi_extra=_takes(ScimGroupRequest)
+)
 async def create_group(request: Request, actor: _Actor, db_path: DbPath) -> JSONResponse:
-    try:
-        payload = await request.json()
-    except HTTPException:
-        raise
-    except Exception as exc:  # noqa: BLE001 — malformed JSON body
-        detail = client_error_text(exc, where="SCIM request", message="Malformed JSON body")
-        raise _ScimError(400, detail, "invalidSyntax") from exc
+    payload = await _json_body(request)
     fields = _parse_group_payload(payload)
     group = scim_store.create_group(
         fields["display_name"],
@@ -770,7 +861,11 @@ async def create_group(request: Request, actor: _Actor, db_path: DbPath) -> JSON
     return _scim_response(_group_resource(group), status_code=201)
 
 
-@router.get("/Groups")
+@router.get(
+    "/Groups",
+    responses=_answers(200, ScimGroupList, 400),
+    openapi_extra=_list_parameters(scim_store.GROUP_FILTERABLE_ATTRIBUTES),
+)
 async def list_groups(request: Request, _actor: _Actor, db_path: DbPath) -> JSONResponse:
     """One page of groups, by displayName.
 
@@ -789,7 +884,7 @@ async def list_groups(request: Request, _actor: _Actor, db_path: DbPath) -> JSON
     return _list_response(total, start_index, [_group_resource(g) for g in groups])
 
 
-@router.get("/Groups/{group_id}")
+@router.get("/Groups/{group_id}", responses=_answers(200, ScimGroupResource, 404))
 async def get_group(group_id: str, _actor: _Actor, db_path: DbPath) -> JSONResponse:
     group = scim_store.get_group(group_id, db_path=db_path)
     if group is None:
@@ -797,21 +892,20 @@ async def get_group(group_id: str, _actor: _Actor, db_path: DbPath) -> JSONRespo
     return _scim_response(_group_resource(group))
 
 
-@router.patch("/Groups/{group_id}")
+@router.patch(
+    "/Groups/{group_id}",
+    responses=_answers(200, ScimGroupResource, 400, 404, 409),
+    openapi_extra=_takes(ScimPatchRequest),
+)
 async def patch_group(
     group_id: str, request: Request, actor: _Actor, db_path: DbPath
 ) -> JSONResponse:
     group = scim_store.get_group(group_id, db_path=db_path)
     if group is None:
         raise _ScimError(404, f"Group {group_id} not found", "invalidValue")
-    try:
-        payload = await request.json()
-    except HTTPException:
-        raise
-    except Exception as exc:  # noqa: BLE001 — malformed JSON body
-        detail = client_error_text(exc, where="SCIM request", message="Malformed JSON body")
-        raise _ScimError(400, detail, "invalidSyntax") from exc
-    if not isinstance(payload, dict) or PATCH_OP_URN not in (payload.get("schemas") or []):
+    payload = await _json_body(request)
+    named = payload.get("schemas") if isinstance(payload, dict) else None
+    if not isinstance(named, list) or PATCH_OP_URN not in named:
         raise _ScimError(400, f"schemas must contain {PATCH_OP_URN!r}", "invalidValue")
     operations = payload.get("Operations")
     if not isinstance(operations, list) or not operations:
@@ -826,7 +920,10 @@ async def patch_group(
         verb = str(op.get("op", "")).lower()
         path = op.get("path")
         if verb == "add" and path == "members":
-            for entry in op.get("value") or []:
+            added = op.get("value") or []
+            if not isinstance(added, (list, dict, str)):
+                raise _ScimError(400, "members must be an array", "invalidValue")
+            for entry in added:
                 if isinstance(entry, dict) and isinstance(entry.get("value"), str):
                     changes.append(("add", entry["value"]))
         elif verb == "remove" and isinstance(path, str):
@@ -864,7 +961,11 @@ async def patch_group(
     return _scim_response(_group_resource(updated))
 
 
-@router.put("/Groups/{group_id}")
+@router.put(
+    "/Groups/{group_id}",
+    responses=_answers(200, ScimGroupResource, 400, 404, 409),
+    openapi_extra=_takes(ScimGroupRequest),
+)
 async def put_group(
     group_id: str, request: Request, actor: _Actor, db_path: DbPath
 ) -> JSONResponse:
@@ -879,13 +980,7 @@ async def put_group(
     group = scim_store.get_group(group_id, db_path=db_path)
     if group is None:
         raise _ScimError(404, f"Group {group_id} not found", "invalidValue")
-    try:
-        payload = await request.json()
-    except HTTPException:
-        raise
-    except Exception as exc:  # noqa: BLE001 — malformed JSON body
-        detail = client_error_text(exc, where="SCIM request", message="Malformed JSON body")
-        raise _ScimError(400, detail, "invalidSyntax") from exc
+    payload = await _json_body(request)
     fields = _parse_group_payload(payload)
 
     old_members = set(group.members)
@@ -918,7 +1013,7 @@ async def put_group(
     return _scim_response(_group_resource(updated))
 
 
-@router.delete("/Groups/{group_id}", status_code=204)
+@router.delete("/Groups/{group_id}", status_code=204, responses=_answers(204, None, 404, 409))
 async def delete_group(group_id: str, request: Request, actor: _Actor, db_path: DbPath) -> Response:
     group = scim_store.get_group(group_id, db_path=db_path)
     if group is None:

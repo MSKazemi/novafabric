@@ -33,12 +33,13 @@ from collections import deque
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError, safe_child
 from novafabric.jobs import Job, JobNotFoundError, JobState, JobStore, StaleWorkerError
+from novafabric.serve.event_ids import next_event_index
 from novafabric.serve.refusal_text import path_refusal
 from novafabric.serve.safe_errors import client_error_text
 from novafabric.server.auth import AuthContext
@@ -269,21 +270,29 @@ async def replay_events(
     last_event_id: str | None = Query(
         default=None,
         alias="Last-Event-ID",
-        description="Resume after this event id. Read from the query, not from a header.",
+        description="Resume after this event id. It wins over the header of the same name.",
+    ),
+    last_event_id_header: str | None = Header(
+        default=None,
+        alias="Last-Event-ID",
+        description="Resume after this event id; a standard event-stream client sends it when "
+        "it reconnects. An id this stream did not send starts it from the first event.",
     ),
     _auth: Annotated[AuthContext, Depends(require_role(Role.reader))] = None,  # type: ignore[assignment]
 ) -> StreamingResponse:
-    """Replay progress. The stream ends if the credential stops being accepted."""
+    """Replay progress. The stream ends if the credential stops being accepted.
+
+    Progress events are numbered with `id`. The last event names the final state
+    (`completed`, `failed` or `cancelled`) and has no `id`: close the client on it,
+    because a standard one reconnects whenever a stream ends.
+    """
     _get_job(replay_id)  # validates existence
 
     async def event_generator() -> Any:
-        from_idx = 0
-        if last_event_id is not None:
-            try:
-                from_idx = int(last_event_id) + 1
-            except ValueError:
-                from_idx = 0
-
+        from_idx = next_event_index(
+            last_event_id if last_event_id is not None else last_event_id_header
+        )
+        resuming = True
         max_polls = 300  # safety bound (~30 s at 100 ms intervals)
         polls = 0
         while polls < max_polls:
@@ -307,6 +316,10 @@ async def replay_events(
 
             with _EVENTS_LOCK:
                 events = list(_EVENTS.get(replay_id, ()))
+            if resuming and from_idx > len(events):
+                # Not an id of this log: a restarted server, or another one, sent it.
+                from_idx = 0
+            resuming = False
             for i, event in enumerate(events[from_idx:], start=from_idx):
                 data = json.dumps(event)
                 yield f"id: {i}\ndata: {data}\n\n"

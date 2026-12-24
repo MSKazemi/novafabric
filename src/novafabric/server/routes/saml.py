@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
+from novafabric.server.challenge import bearer_challenge
 from novafabric.server.config import ServerConfig
 from novafabric.server.errors import NotFoundError, error_response
 from novafabric.server.saml import (
@@ -33,7 +34,7 @@ from novafabric.server.saml import (
     render_sp_metadata,
     require_signature_verifier,
 )
-from novafabric.server.schemas import ErrorEnvelope, error_responses
+from novafabric.server.schemas import CHALLENGE_HEADERS, ErrorEnvelope, error_responses
 
 if TYPE_CHECKING:
     from novafabric.server.saml import AssertionReplayStore, PendingAuthnRequests
@@ -184,7 +185,11 @@ async def sp_initiated_login(request: Request) -> Response:
             "SAML sign-in, so a verified assertion is answered with 501."
         },
         **error_responses(400, 404, 500),
-        401: {"model": ErrorEnvelope, "description": "The assertion was rejected."},
+        401: {
+            "model": ErrorEnvelope,
+            "description": "The assertion was rejected.",
+            "headers": CHALLENGE_HEADERS,
+        },
         501: {
             "model": ErrorEnvelope,
             "description": "SAML sign-in is not enabled (`saml_not_available`), or the "
@@ -251,9 +256,12 @@ async def assertion_consumer_service(request: Request) -> Response:
             roles = map_attributes_to_roles(saml.attribute_role_map, parsed.attributes)
     except SamlValidationError as exc:
         # exc.reason is the redaction-safe machine code (never assertion contents).
-        return error_response(
+        answer = error_response(
             401, "saml_assertion_rejected", f"SAML assertion rejected: {exc.reason}"
         )
+        # No scheme is registered for an assertion: this names what the API itself takes.
+        answer.headers.update(bearer_challenge(request))
+        return answer
 
     if parsed.in_response_to:
         pending.discard(parsed.in_response_to)

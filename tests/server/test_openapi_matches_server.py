@@ -1,6 +1,6 @@
 """``nova server`` answers what ``api/openapi.yaml`` says.
 
-Every ``/v0`` operation is called for real, in-process, and each answer is compared
+Every ``/v0`` and ``/scim/v2`` operation is called for real, in-process, and each answer is compared
 with the operation's entry in the generated document: status code, media type, the
 top-level fields of a JSON object, and the headers a client acts on. The document's
 parameters are compared with the ones the routes read.
@@ -59,9 +59,16 @@ CLIENT_HEADERS = (
     "Content-Disposition",
     "X-Nova-Admission",
     "X-NovaFabric-Quota-Warning",
+    "WWW-Authenticate",
 )
 #: Documented, and never answered; the document says so. Removing them is a contract change.
-NEVER_ANSWERED = {("GET", "/v0/auth/saml/login", 200), ("POST", "/v0/auth/saml/acs", 200)}
+NEVER_ANSWERED = {
+    ("GET", "/v0/auth/saml/login", 200),
+    ("POST", "/v0/auth/saml/acs", 200),
+    ("POST", "/scim/v2/Users", 200),
+    ("POST", "/scim/v2/Groups", 200),
+}
+SCIM_TOKEN = "scim-" + "token-for-tests-0123456789"
 JSON_BODY = {"Content-Type": "application/json"}
 #: A lone surrogate, as JSON spells it: valid JSON, but not text that UTF-8 can hold.
 SURROGATE = r'"\ud800"'
@@ -138,13 +145,18 @@ def _problem(document: dict[str, Any], method: str, template: str, response: Any
     for header in CLIENT_HEADERS:
         if header in response.headers and header.lower() not in named:
             return f"header {header} not documented"
+    # Bearer only: a browser opens its own sign-in window for Basic, Digest and the like.
+    if response.status_code == 401 and not re.fullmatch(
+        r'Bearer( \w+="[^"]*",?)+', response.headers.get("WWW-Authenticate", "")
+    ):
+        return f"challenge {response.headers.get('WWW-Authenticate')!r}"
     if not response.content:
         return None
     media = response.headers.get("content-type", "").partition(";")[0]
     entry = documented.get("content", {}).get(media)
     if entry is None:
         return f"media type {media!r}, documented {sorted(documented.get('content', {}))}"
-    if media != "application/json":
+    if media not in ("application/json", "application/scim+json"):
         return None
     return _body_problem(document, entry.get("schema", {}), response.json())
 
@@ -176,6 +188,7 @@ class Api:
             )[0]
             for role in ("admin", "writer", "reader", "auditor")
         }
+        self.keys["scim"] = SCIM_TOKEN
         self.problems: list[str] = []
         self.answered: set[tuple[str, str, int]] = set()
 
@@ -204,7 +217,7 @@ class Api:
         return [
             (method.upper(), template, operation)
             for template, item in self.document["paths"].items()
-            if template.startswith("/v0/")
+            if template.startswith(("/v0/", "/scim/v2/"))
             for method, operation in item.items()
             if method in METHODS
         ]
@@ -578,6 +591,78 @@ def _walk_saml(api: Api) -> None:
     api.call("POST", acs, 500, caller=None, data={"SAMLResponse": "eA=="})  # no IdP certificate
 
 
+def _enable_scim(api: Api) -> None:
+    api.app.state.config.scim.enabled = True
+    api.app.state.config.scim_token = SCIM_TOKEN
+
+
+def _walk_scim(api: Api) -> None:
+    urn = "urn:ietf:params:scim:"
+    users, user = "/scim/v2/Users", "/scim/v2/Users/{user_id}"
+    groups, group = "/scim/v2/Groups", "/scim/v2/Groups/{group_id}"
+    for method, template, _ in api.operations():
+        if template.startswith("/scim/"):
+            api.call(method, template, 404, caller="scim")  # not enabled
+    _enable_scim(api)
+    for name in ("ServiceProviderConfig", "ResourceTypes", "Schemas"):
+        api.call("GET", f"/scim/v2/{name}", 200, caller="scim")
+
+    ann = {
+        "schemas": [f"{urn}schemas:core:2.0:User"],
+        "userName": "ann",
+        "externalId": "x-1",
+        "displayName": "Ann",
+        "emails": [{"value": "ann@example.test", "primary": True}],
+    }
+    ann_id = api.call("POST", users, 201, caller="scim", json=ann).json()["id"]
+    api.call("POST", users, 409, caller="scim", json=ann)
+    api.call("POST", users, 400, caller="scim", json={})
+    api.call("GET", users, 200, caller="scim", params={"filter": 'userName eq "ann"'})
+    api.call("GET", users, 200, caller="scim", params={"startIndex": 1, "count": 0})
+    api.call("GET", users, 400, caller="scim", params={"filter": "userName sw a"})
+    api.call("GET", users, 400, caller="scim", params={"count": "many"})
+    api.call("GET", user, 200, caller="scim", user_id=ann_id)
+
+    staff = {
+        "schemas": [f"{urn}schemas:core:2.0:Group"],
+        "displayName": "staff",
+        "externalId": "g-1",
+        "members": [{"value": ann_id}],
+    }
+    staff_id = api.call("POST", groups, 201, caller="scim", json=staff).json()["id"]
+    api.call("POST", groups, 400, caller="scim", json={})
+    api.call("GET", groups, 200, caller="scim")
+    api.call("GET", groups, 400, caller="scim", params={"filter": "x"})
+    api.call("GET", group, 200, caller="scim", group_id=staff_id)
+    api.call("PUT", group, 200, caller="scim", group_id=staff_id, json=staff)
+    api.call("PUT", group, 400, caller="scim", group_id=staff_id, json={})
+
+    def patch(op: str, path: str, value: Any = None) -> dict[str, Any]:
+        operation = {"op": op, "path": path, "value": value}
+        return {"schemas": [f"{urn}api:messages:2.0:PatchOp"], "Operations": [operation]}
+
+    join = patch("add", "members", [{"value": ann_id}])
+    api.call("PATCH", group, 200, caller="scim", group_id=staff_id, json=join)
+    api.call("PATCH", group, 400, caller="scim", group_id=staff_id, json={})
+    rename = patch("replace", "displayName", "Ann B.")
+    api.call("PATCH", user, 200, caller="scim", user_id=ann_id, json=rename)
+    api.call("PATCH", user, 400, caller="scim", user_id=ann_id, json={})
+    for template in (user, group):
+        for method in ("GET", "PATCH", "DELETE"):
+            api.call(method, template, 404, caller="scim", json=None if method != "PATCH" else {})
+    api.call("PUT", group, 404, caller="scim", json={})
+
+    from novafabric.server import rbac_store
+
+    rbac_store.assign_role("ann", "admin", assigned_by="test", db_path=api.db_path)
+    api.call("DELETE", user, 409, caller="scim", user_id=ann_id)  # the last admin
+    leave = patch("replace", "active", False)
+    api.call("PATCH", user, 409, caller="scim", user_id=ann_id, json=leave)
+    rbac_store.assign_role("bob", "admin", assigned_by="test", db_path=api.db_path)
+    api.call("DELETE", user, 204, caller="scim", user_id=ann_id)
+    api.call("DELETE", group, 204, caller="scim", group_id=staff_id)
+
+
 #: Each walk, and the paths whose every documented success it must have seen.
 WALKS: list[tuple[Callable[[Api], None], str]] = [
     (_walk_assets, r"/v0/assets"),
@@ -591,6 +676,7 @@ WALKS: list[tuple[Callable[[Api], None], str]] = [
     (_walk_reports, r"/v0/(usage|version|runs)"),
     (_walk_seal, r"/v0/seal"),
     (_walk_saml, r"/v0/auth/saml"),
+    (_walk_scim, r"/scim/v2"),
 ]
 
 
@@ -633,17 +719,34 @@ def _answer_everywhere(
 
 
 def _takes_credential(operation: dict[str, Any]) -> bool:
-    return "security" in operation
+    return operation.get("security") == [{"bearer": []}]
+
+
+def _takes_scim_token(operation: dict[str, Any]) -> bool:
+    return operation.get("security") == [{"scim": []}]
 
 
 def _takes_json(operation: dict[str, Any]) -> bool:
     return "application/json" in operation.get("requestBody", {}).get("content", {})
 
 
+def _enable_and_answer_scim(api: Api, status: int, *, bodies_only: bool, **kwargs: Any) -> None:
+    _enable_scim(api)
+    _answer_everywhere(
+        api,
+        status,
+        among=lambda operation: _takes_scim_token(operation)
+        and (_takes_json(operation) or not bodies_only),
+        **kwargs,
+    )
+
+
 def test_a_request_without_a_credential(home: Path) -> None:
     api = Api(home)
     _answer_everywhere(api, 401, among=_takes_credential, caller=None)
-    public = {path for _, path, operation in api.operations() if not _takes_credential(operation)}
+    _enable_and_answer_scim(api, 401, bodies_only=False, caller=None)
+    _enable_and_answer_scim(api, 401, bodies_only=False, caller="admin")
+    public = {path for _, path, operation in api.operations() if "security" not in operation}
     assert public == {f"/v0/auth/saml/{name}" for name in ("metadata", "login", "acs")}
 
 
@@ -677,12 +780,29 @@ def test_a_sign_in_that_is_too_old(home: Path) -> None:
 
 def test_a_body_that_cannot_be_decoded(home: Path) -> None:
     api = Api(home)
-    _answer_everywhere(api, 400, among=_takes_json, content=b"\xff", headers=JSON_BODY)
+    _answer_everywhere(
+        api,
+        400,
+        among=lambda operation: _takes_credential(operation) and _takes_json(operation),
+        content=b"\xff",
+        headers=JSON_BODY,
+    )
+    _enable_scim(api)
+    for path in ("/scim/v2/Users", "/scim/v2/Groups"):
+        api.call("POST", path, 400, caller="scim", content=b"\xff")
+    api.check()
 
 
 def test_a_body_over_the_limit(home: Path) -> None:
     api = Api(home, max_body_bytes=1, ingest={"max_upload_bytes": 1})
-    _answer_everywhere(api, 413, among=_takes_json, content=b"{ }", headers=JSON_BODY)
+    _answer_everywhere(
+        api,
+        413,
+        among=lambda operation: _takes_credential(operation) and _takes_json(operation),
+        content=b"{ }",
+        headers=JSON_BODY,
+    )
+    _enable_and_answer_scim(api, 413, bodies_only=True, caller="scim", content=b"{ }")
     api.call("POST", "/v0/auth/saml/acs", 413, caller=None, data={"SAMLResponse": "eA=="})
     upload = {"capsule": ("c.zip", b"0" * (2 * 1024 * 1024))}
     api.call("POST", "/v0/capsules", 413, files=upload)
@@ -783,6 +903,9 @@ def test_an_undocumented_answer_is_noticed(home: Path) -> None:
     """The comparison itself: each kind of difference is reported."""
     api = Api(home)
     api.document = deepcopy(api.document)
+    unchallenged = api.client.get("/v0/orgs")
+    del unchallenged.headers["WWW-Authenticate"]
+    assert "challenge" in str(_problem(api.document, "GET", "/v0/orgs", unchallenged))
     operation = api.document["paths"]["/v0/orgs"]["get"]
     schema = api.document["components"]["schemas"]["OrgListResponse"]
     del schema["properties"]["truncated"]

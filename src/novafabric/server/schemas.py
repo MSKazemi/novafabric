@@ -76,6 +76,15 @@ LEGACY_CURSOR_HEADERS: dict[str, Any] = {
     }
 }
 
+#: On every 401.
+CHALLENGE_HEADERS: dict[str, Any] = {
+    "WWW-Authenticate": {
+        "description": "A `Bearer` challenge (RFC 9110, section 11.6.1), with `error` when a "
+        "credential was sent and refused.",
+        "schema": {"type": "string"},
+    }
+}
+
 #: On the answer of a route that serves a file.
 ATTACHMENT_HEADERS: dict[str, Any] = {
     "Content-Disposition": {
@@ -144,7 +153,11 @@ def _inline_defs(node: Any, defs: dict[str, Any], chain: tuple[str, ...] = ()) -
 
 
 def request_body(
-    model: type[BaseModel], *, description: str | None = None, required: bool = True
+    model: type[BaseModel],
+    *,
+    description: str | None = None,
+    required: bool = True,
+    media_types: tuple[str, ...] = ("application/json",),
 ) -> dict[str, Any]:
     """Build an ``openapi_extra`` fragment describing a route's request body.
 
@@ -159,7 +172,7 @@ def request_body(
     defs = schema.pop("$defs", {})
     body: dict[str, Any] = {
         "required": required,
-        "content": {"application/json": {"schema": _inline_defs(schema, defs)}},
+        "content": {media: {"schema": _inline_defs(schema, defs)} for media in media_types},
     }
     if description is not None:
         body["description"] = description

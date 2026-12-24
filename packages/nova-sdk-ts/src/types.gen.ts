@@ -871,6 +871,10 @@ export interface paths {
         /**
          * Replay Events
          * @description Replay progress. The stream ends if the credential stops being accepted.
+         *
+         *     Progress events are numbered with `id`. The last event names the final state
+         *     (`completed`, `failed` or `cancelled`) and has no `id`: close the client on it,
+         *     because a standard one reconnects whenever a stream ends.
          */
         get: operations["replay_events_v0_replays__replay_id__events_get"];
         put?: never;
@@ -2159,6 +2163,284 @@ export interface components {
             /** Workspace */
             workspace: string | null;
         };
+        /** ScimAttribute */
+        ScimAttribute: {
+            /** Multivalued */
+            multiValued?: boolean | null;
+            /** Name */
+            name: string;
+            /** Required */
+            required: boolean;
+            /** Type */
+            type: string;
+            /** Uniqueness */
+            uniqueness?: string | null;
+        };
+        /** ScimAuthenticationScheme */
+        ScimAuthenticationScheme: {
+            /** Description */
+            description: string;
+            /** Name */
+            name: string;
+            /** Type */
+            type: string;
+        };
+        /** ScimBulk */
+        ScimBulk: {
+            /** Maxoperations */
+            maxOperations: number;
+            /** Maxpayloadsize */
+            maxPayloadSize: number;
+            /** Supported */
+            supported: boolean;
+        };
+        /** ScimEmail */
+        ScimEmail: {
+            /** Primary */
+            primary?: boolean | null;
+            /** Value */
+            value?: string | null;
+        };
+        /**
+         * ScimErrorBody
+         * @description The SCIM error body (RFC 7644, section 3.12).
+         */
+        ScimErrorBody: {
+            /** Detail */
+            detail: string;
+            /**
+             * Schemas
+             * @example [
+             *       "urn:ietf:params:scim:api:messages:2.0:Error"
+             *     ]
+             */
+            schemas: string[];
+            /**
+             * Scimtype
+             * @description Present on 400, 404 and 409 answers.
+             * @example invalidFilter
+             * @example invalidPath
+             * @example invalidSyntax
+             * @example invalidValue
+             * @example uniqueness
+             */
+            scimType?: string | null;
+            /**
+             * Status
+             * @description The HTTP status code, as a string.
+             * @example 404
+             */
+            status: string;
+        };
+        /** ScimFilter */
+        ScimFilter: {
+            /** Maxresults */
+            maxResults: number;
+            /** Supported */
+            supported: boolean;
+        };
+        /**
+         * ScimGroupList
+         * @description One page of groups.
+         */
+        ScimGroupList: {
+            /** Resources */
+            Resources: components["schemas"]["ScimGroupResource"][];
+            /**
+             * Itemsperpage
+             * @description The next page starts at `startIndex` plus this.
+             */
+            itemsPerPage: number;
+            /** Schemas */
+            schemas: string[];
+            /** Startindex */
+            startIndex: number;
+            /**
+             * Totalresults
+             * @description All matches, not only those of this page.
+             */
+            totalResults: number;
+        };
+        /**
+         * ScimGroupResource
+         * @description A group, with all its members.
+         */
+        ScimGroupResource: {
+            /** Displayname */
+            displayName: string;
+            /** Externalid */
+            externalId?: string | null;
+            /** Id */
+            id: string;
+            /** Members */
+            members: components["schemas"]["ScimMember"][];
+            meta: components["schemas"]["ScimMeta"];
+            /** Schemas */
+            schemas: string[];
+        };
+        /** ScimLocation */
+        ScimLocation: {
+            /** Location */
+            location: string;
+            /** Resourcetype */
+            resourceType: string;
+        };
+        /** ScimMember */
+        ScimMember: {
+            /**
+             * Value
+             * @description The `id` of a user.
+             */
+            value: string;
+        };
+        /** ScimMeta */
+        ScimMeta: {
+            /** Created */
+            created: string;
+            /** Lastmodified */
+            lastModified: string;
+            /** Location */
+            location: string;
+            /** Resourcetype */
+            resourceType: string;
+        };
+        /** ScimResourceType */
+        ScimResourceType: {
+            /** Endpoint */
+            endpoint: string;
+            /** Id */
+            id: string;
+            meta: components["schemas"]["ScimLocation"];
+            /** Name */
+            name: string;
+            /** Schema */
+            schema: string;
+            /** Schemas */
+            schemas: string[];
+        };
+        /**
+         * ScimResourceTypeList
+         * @description ``GET /scim/v2/ResourceTypes``.
+         */
+        ScimResourceTypeList: {
+            /** Resources */
+            Resources: components["schemas"]["ScimResourceType"][];
+            /**
+             * Itemsperpage
+             * @description The next page starts at `startIndex` plus this.
+             */
+            itemsPerPage: number;
+            /** Schemas */
+            schemas: string[];
+            /** Startindex */
+            startIndex: number;
+            /**
+             * Totalresults
+             * @description All matches, not only those of this page.
+             */
+            totalResults: number;
+        };
+        /** ScimSchemaDefinition */
+        ScimSchemaDefinition: {
+            /** Attributes */
+            attributes: components["schemas"]["ScimAttribute"][];
+            /** Description */
+            description: string;
+            /** Id */
+            id: string;
+            meta: components["schemas"]["ScimLocation"];
+            /** Name */
+            name: string;
+        };
+        /**
+         * ScimSchemaList
+         * @description ``GET /scim/v2/Schemas``.
+         */
+        ScimSchemaList: {
+            /** Resources */
+            Resources: components["schemas"]["ScimSchemaDefinition"][];
+            /**
+             * Itemsperpage
+             * @description The next page starts at `startIndex` plus this.
+             */
+            itemsPerPage: number;
+            /** Schemas */
+            schemas: string[];
+            /** Startindex */
+            startIndex: number;
+            /**
+             * Totalresults
+             * @description All matches, not only those of this page.
+             */
+            totalResults: number;
+        };
+        /**
+         * ScimServiceProviderConfig
+         * @description ``GET /scim/v2/ServiceProviderConfig``.
+         */
+        ScimServiceProviderConfig: {
+            /** Authenticationschemes */
+            authenticationSchemes: components["schemas"]["ScimAuthenticationScheme"][];
+            bulk: components["schemas"]["ScimBulk"];
+            changePassword: components["schemas"]["ScimSupported"];
+            /** Documentationuri */
+            documentationUri: string;
+            etag: components["schemas"]["ScimSupported"];
+            filter: components["schemas"]["ScimFilter"];
+            meta: components["schemas"]["ScimLocation"];
+            patch: components["schemas"]["ScimSupported"];
+            /** Schemas */
+            schemas: string[];
+            sort: components["schemas"]["ScimSupported"];
+        };
+        /** ScimSupported */
+        ScimSupported: {
+            /** Supported */
+            supported: boolean;
+        };
+        /**
+         * ScimUserList
+         * @description One page of users.
+         */
+        ScimUserList: {
+            /** Resources */
+            Resources: components["schemas"]["ScimUserResource"][];
+            /**
+             * Itemsperpage
+             * @description The next page starts at `startIndex` plus this.
+             */
+            itemsPerPage: number;
+            /** Schemas */
+            schemas: string[];
+            /** Startindex */
+            startIndex: number;
+            /**
+             * Totalresults
+             * @description All matches, not only those of this page.
+             */
+            totalResults: number;
+        };
+        /**
+         * ScimUserResource
+         * @description A user. An attribute that was never set is absent.
+         */
+        ScimUserResource: {
+            /** Active */
+            active: boolean;
+            /** Displayname */
+            displayName?: string | null;
+            /** Emails */
+            emails?: components["schemas"]["ScimEmail"][] | null;
+            /** Externalid */
+            externalId?: string | null;
+            /** Id */
+            id: string;
+            meta: components["schemas"]["ScimMeta"];
+            /** Schemas */
+            schemas: string[];
+            /** Username */
+            userName: string;
+        };
         /**
          * ScoreSubmissionResult
          * @description ``POST /v0/capsules/{run_id}/scores``.
@@ -2588,6 +2870,26 @@ export interface components {
                 "application/json": components["schemas"]["ErrorEnvelope"];
             };
         };
+        /** @description SCIM is not enabled on this server. */
+        ScimDisabled: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["DetailError"];
+            };
+        };
+        /** @description Missing or invalid provisioning token. */
+        ScimUnauthenticated: {
+            headers: {
+                /** @description A `Bearer` challenge (RFC 9110, section 11.6.1), with `error` when a credential was sent and refused. */
+                "WWW-Authenticate"?: string;
+                [name: string]: unknown;
+            };
+            content: {
+                "application/scim+json": components["schemas"]["ScimErrorBody"];
+            };
+        };
         /** @description `rate_limited`, with `Retry-After` and the `X-RateLimit-*` headers, when rate limiting is on; or `quota_exceeded`, without them, when a hard storage quota is reached. */
         TooManyRequests: {
             headers: {
@@ -2608,6 +2910,8 @@ export interface components {
         /** @description Missing or invalid bearer token. */
         Unauthenticated: {
             headers: {
+                /** @description A `Bearer` challenge (RFC 9110, section 11.6.1), with `error` when a credential was sent and refused. */
+                "WWW-Authenticate"?: string;
                 [name: string]: unknown;
             };
             content: {
@@ -2617,6 +2921,8 @@ export interface components {
         /** @description Missing or invalid bearer token; or, with step-up authentication on, a sign-in older than its limit (`detail.code` is `step_up_required`). */
         UnauthenticatedOrStale: {
             headers: {
+                /** @description A `Bearer` challenge (RFC 9110, section 11.6.1), with `error` when a credential was sent and refused. */
+                "WWW-Authenticate"?: string;
                 [name: string]: unknown;
             };
             content: {
@@ -2693,7 +2999,14 @@ export interface operations {
     };
     list_groups_scim_v2_Groups_get: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description `<attribute> eq <value>`, on displayName, externalId. */
+                filter?: string;
+                /** @description The first resource of the page, from 1. */
+                startIndex?: number;
+                /** @description The most resources to answer; at most, and by default, 200. */
+                count?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -2706,9 +3019,21 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/scim+json": components["schemas"]["ScimGroupList"];
                 };
             };
+            /** @description The body, the filter or the page is not valid SCIM. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/scim+json": components["schemas"]["ScimErrorBody"];
+                };
+            };
+            401: components["responses"]["ScimUnauthenticated"];
+            404: components["responses"]["ScimDisabled"];
+            429: components["responses"]["TooManyRequests"];
         };
     };
     create_group_scim_v2_Groups_post: {
@@ -2718,17 +3043,94 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Displayname */
+                    displayName: string;
+                    /** Externalid */
+                    externalId?: string | null;
+                    /** Members */
+                    members?: {
+                        /**
+                         * Value
+                         * @description The `id` of a user.
+                         */
+                        value: string;
+                    }[] | null;
+                    /**
+                     * Schemas
+                     * @description Must contain `urn:ietf:params:scim:schemas:core:2.0:Group`.
+                     */
+                    schemas: string[];
+                } & {
+                    [key: string]: unknown;
+                };
+                "application/scim+json": {
+                    /** Displayname */
+                    displayName: string;
+                    /** Externalid */
+                    externalId?: string | null;
+                    /** Members */
+                    members?: {
+                        /**
+                         * Value
+                         * @description The `id` of a user.
+                         */
+                        value: string;
+                    }[] | null;
+                    /**
+                     * Schemas
+                     * @description Must contain `urn:ietf:params:scim:schemas:core:2.0:Group`.
+                     */
+                    schemas: string[];
+                } & {
+                    [key: string]: unknown;
+                };
+            };
+        };
         responses: {
-            /** @description Successful Response */
+            /** @description Never answered: a created resource is the 201. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/scim+json": unknown;
                 };
             };
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/scim+json": components["schemas"]["ScimGroupResource"];
+                };
+            };
+            /** @description The body, the filter or the page is not valid SCIM. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/scim+json": components["schemas"]["ScimErrorBody"];
+                };
+            };
+            401: components["responses"]["ScimUnauthenticated"];
+            404: components["responses"]["ScimDisabled"];
+            /** @description The `userName` is taken (`uniqueness`), or the change would remove the last admin (`mutability`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/scim+json": components["schemas"]["ScimErrorBody"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     get_group_scim_v2_Groups__group_id__get: {
@@ -2748,7 +3150,18 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/scim+json": components["schemas"]["ScimGroupResource"];
+                };
+            };
+            401: components["responses"]["ScimUnauthenticated"];
+            /** @description No such user or group. Or: SCIM is not enabled on this server. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DetailError"];
+                    "application/scim+json": components["schemas"]["ScimErrorBody"];
                 };
             };
             /** @description Validation Error */
@@ -2760,6 +3173,7 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
         };
     };
     put_group_scim_v2_Groups__group_id__put: {
@@ -2771,7 +3185,52 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Displayname */
+                    displayName: string;
+                    /** Externalid */
+                    externalId?: string | null;
+                    /** Members */
+                    members?: {
+                        /**
+                         * Value
+                         * @description The `id` of a user.
+                         */
+                        value: string;
+                    }[] | null;
+                    /**
+                     * Schemas
+                     * @description Must contain `urn:ietf:params:scim:schemas:core:2.0:Group`.
+                     */
+                    schemas: string[];
+                } & {
+                    [key: string]: unknown;
+                };
+                "application/scim+json": {
+                    /** Displayname */
+                    displayName: string;
+                    /** Externalid */
+                    externalId?: string | null;
+                    /** Members */
+                    members?: {
+                        /**
+                         * Value
+                         * @description The `id` of a user.
+                         */
+                        value: string;
+                    }[] | null;
+                    /**
+                     * Schemas
+                     * @description Must contain `urn:ietf:params:scim:schemas:core:2.0:Group`.
+                     */
+                    schemas: string[];
+                } & {
+                    [key: string]: unknown;
+                };
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -2779,9 +3238,39 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/scim+json": components["schemas"]["ScimGroupResource"];
                 };
             };
+            /** @description The body, the filter or the page is not valid SCIM. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/scim+json": components["schemas"]["ScimErrorBody"];
+                };
+            };
+            401: components["responses"]["ScimUnauthenticated"];
+            /** @description No such user or group. Or: SCIM is not enabled on this server. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DetailError"];
+                    "application/scim+json": components["schemas"]["ScimErrorBody"];
+                };
+            };
+            /** @description The `userName` is taken (`uniqueness`), or the change would remove the last admin (`mutability`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/scim+json": components["schemas"]["ScimErrorBody"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
             /** @description Validation Error */
             422: {
                 headers: {
@@ -2791,6 +3280,8 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     delete_group_scim_v2_Groups__group_id__delete: {
@@ -2811,6 +3302,26 @@ export interface operations {
                 };
                 content?: never;
             };
+            401: components["responses"]["ScimUnauthenticated"];
+            /** @description No such user or group. Or: SCIM is not enabled on this server. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DetailError"];
+                    "application/scim+json": components["schemas"]["ScimErrorBody"];
+                };
+            };
+            /** @description The `userName` is taken (`uniqueness`), or the change would remove the last admin (`mutability`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/scim+json": components["schemas"]["ScimErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -2820,6 +3331,7 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
         };
     };
     patch_group_scim_v2_Groups__group_id__patch: {
@@ -2831,7 +3343,50 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Operations */
+                    Operations: {
+                        /**
+                         * Op
+                         * @description In any letter case.
+                         * @enum {string}
+                         */
+                        op: "add" | "replace" | "remove";
+                        /** Path */
+                        path?: string | null;
+                        /** Value */
+                        value?: unknown;
+                    }[];
+                    /**
+                     * Schemas
+                     * @description Must contain `urn:ietf:params:scim:api:messages:2.0:PatchOp`.
+                     */
+                    schemas: string[];
+                };
+                "application/scim+json": {
+                    /** Operations */
+                    Operations: {
+                        /**
+                         * Op
+                         * @description In any letter case.
+                         * @enum {string}
+                         */
+                        op: "add" | "replace" | "remove";
+                        /** Path */
+                        path?: string | null;
+                        /** Value */
+                        value?: unknown;
+                    }[];
+                    /**
+                     * Schemas
+                     * @description Must contain `urn:ietf:params:scim:api:messages:2.0:PatchOp`.
+                     */
+                    schemas: string[];
+                };
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -2839,9 +3394,39 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/scim+json": components["schemas"]["ScimGroupResource"];
                 };
             };
+            /** @description The body, the filter or the page is not valid SCIM. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/scim+json": components["schemas"]["ScimErrorBody"];
+                };
+            };
+            401: components["responses"]["ScimUnauthenticated"];
+            /** @description No such user or group. Or: SCIM is not enabled on this server. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DetailError"];
+                    "application/scim+json": components["schemas"]["ScimErrorBody"];
+                };
+            };
+            /** @description The `userName` is taken (`uniqueness`), or the change would remove the last admin (`mutability`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/scim+json": components["schemas"]["ScimErrorBody"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
             /** @description Validation Error */
             422: {
                 headers: {
@@ -2851,6 +3436,8 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     resource_types_scim_v2_ResourceTypes_get: {
@@ -2868,9 +3455,12 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/scim+json": components["schemas"]["ScimResourceTypeList"];
                 };
             };
+            401: components["responses"]["ScimUnauthenticated"];
+            404: components["responses"]["ScimDisabled"];
+            429: components["responses"]["TooManyRequests"];
         };
     };
     schemas_scim_v2_Schemas_get: {
@@ -2888,9 +3478,12 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/scim+json": components["schemas"]["ScimSchemaList"];
                 };
             };
+            401: components["responses"]["ScimUnauthenticated"];
+            404: components["responses"]["ScimDisabled"];
+            429: components["responses"]["TooManyRequests"];
         };
     };
     service_provider_config_scim_v2_ServiceProviderConfig_get: {
@@ -2908,14 +3501,24 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/scim+json": components["schemas"]["ScimServiceProviderConfig"];
                 };
             };
+            401: components["responses"]["ScimUnauthenticated"];
+            404: components["responses"]["ScimDisabled"];
+            429: components["responses"]["TooManyRequests"];
         };
     };
     list_users_scim_v2_Users_get: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description `<attribute> eq <value>`, on userName, externalId, active. */
+                filter?: string;
+                /** @description The first resource of the page, from 1. */
+                startIndex?: number;
+                /** @description The most resources to answer; at most, and by default, 200. */
+                count?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -2928,9 +3531,21 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/scim+json": components["schemas"]["ScimUserList"];
                 };
             };
+            /** @description The body, the filter or the page is not valid SCIM. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/scim+json": components["schemas"]["ScimErrorBody"];
+                };
+            };
+            401: components["responses"]["ScimUnauthenticated"];
+            404: components["responses"]["ScimDisabled"];
+            429: components["responses"]["TooManyRequests"];
         };
     };
     create_user_scim_v2_Users_post: {
@@ -2940,17 +3555,106 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": {
+                    /**
+                     * Active
+                     * @default true
+                     */
+                    active?: boolean;
+                    /** Displayname */
+                    displayName?: string | null;
+                    /** Emails */
+                    emails?: {
+                        /** Primary */
+                        primary?: boolean | null;
+                        /** Value */
+                        value?: string | null;
+                    }[] | null;
+                    /** Externalid */
+                    externalId?: string | null;
+                    /**
+                     * Schemas
+                     * @description Must contain `urn:ietf:params:scim:schemas:core:2.0:User`.
+                     */
+                    schemas: string[];
+                    /** Username */
+                    userName: string;
+                } & {
+                    [key: string]: unknown;
+                };
+                "application/scim+json": {
+                    /**
+                     * Active
+                     * @default true
+                     */
+                    active?: boolean;
+                    /** Displayname */
+                    displayName?: string | null;
+                    /** Emails */
+                    emails?: {
+                        /** Primary */
+                        primary?: boolean | null;
+                        /** Value */
+                        value?: string | null;
+                    }[] | null;
+                    /** Externalid */
+                    externalId?: string | null;
+                    /**
+                     * Schemas
+                     * @description Must contain `urn:ietf:params:scim:schemas:core:2.0:User`.
+                     */
+                    schemas: string[];
+                    /** Username */
+                    userName: string;
+                } & {
+                    [key: string]: unknown;
+                };
+            };
+        };
         responses: {
-            /** @description Successful Response */
+            /** @description Never answered: a created resource is the 201. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/scim+json": unknown;
                 };
             };
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/scim+json": components["schemas"]["ScimUserResource"];
+                };
+            };
+            /** @description The body, the filter or the page is not valid SCIM. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/scim+json": components["schemas"]["ScimErrorBody"];
+                };
+            };
+            401: components["responses"]["ScimUnauthenticated"];
+            404: components["responses"]["ScimDisabled"];
+            /** @description The `userName` is taken (`uniqueness`), or the change would remove the last admin (`mutability`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/scim+json": components["schemas"]["ScimErrorBody"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     get_user_scim_v2_Users__user_id__get: {
@@ -2970,7 +3674,18 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/scim+json": components["schemas"]["ScimUserResource"];
+                };
+            };
+            401: components["responses"]["ScimUnauthenticated"];
+            /** @description No such user or group. Or: SCIM is not enabled on this server. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DetailError"];
+                    "application/scim+json": components["schemas"]["ScimErrorBody"];
                 };
             };
             /** @description Validation Error */
@@ -2982,6 +3697,7 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
         };
     };
     delete_user_scim_v2_Users__user_id__delete: {
@@ -3002,6 +3718,26 @@ export interface operations {
                 };
                 content?: never;
             };
+            401: components["responses"]["ScimUnauthenticated"];
+            /** @description No such user or group. Or: SCIM is not enabled on this server. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DetailError"];
+                    "application/scim+json": components["schemas"]["ScimErrorBody"];
+                };
+            };
+            /** @description The `userName` is taken (`uniqueness`), or the change would remove the last admin (`mutability`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/scim+json": components["schemas"]["ScimErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -3011,6 +3747,7 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
         };
     };
     patch_user_scim_v2_Users__user_id__patch: {
@@ -3022,7 +3759,50 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Operations */
+                    Operations: {
+                        /**
+                         * Op
+                         * @description In any letter case.
+                         * @enum {string}
+                         */
+                        op: "add" | "replace" | "remove";
+                        /** Path */
+                        path?: string | null;
+                        /** Value */
+                        value?: unknown;
+                    }[];
+                    /**
+                     * Schemas
+                     * @description Must contain `urn:ietf:params:scim:api:messages:2.0:PatchOp`.
+                     */
+                    schemas: string[];
+                };
+                "application/scim+json": {
+                    /** Operations */
+                    Operations: {
+                        /**
+                         * Op
+                         * @description In any letter case.
+                         * @enum {string}
+                         */
+                        op: "add" | "replace" | "remove";
+                        /** Path */
+                        path?: string | null;
+                        /** Value */
+                        value?: unknown;
+                    }[];
+                    /**
+                     * Schemas
+                     * @description Must contain `urn:ietf:params:scim:api:messages:2.0:PatchOp`.
+                     */
+                    schemas: string[];
+                };
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -3030,9 +3810,39 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/scim+json": components["schemas"]["ScimUserResource"];
                 };
             };
+            /** @description The body, the filter or the page is not valid SCIM. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/scim+json": components["schemas"]["ScimErrorBody"];
+                };
+            };
+            401: components["responses"]["ScimUnauthenticated"];
+            /** @description No such user or group. Or: SCIM is not enabled on this server. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DetailError"];
+                    "application/scim+json": components["schemas"]["ScimErrorBody"];
+                };
+            };
+            /** @description The `userName` is taken (`uniqueness`), or the change would remove the last admin (`mutability`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/scim+json": components["schemas"]["ScimErrorBody"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
             /** @description Validation Error */
             422: {
                 headers: {
@@ -3042,6 +3852,8 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     flush_jwks_v0_admin_flush_jwks_post: {
@@ -3461,6 +4273,8 @@ export interface operations {
             /** @description Missing or invalid bearer token. */
             401: {
                 headers: {
+                    /** @description A `Bearer` challenge (RFC 9110, section 11.6.1), with `error` when a credential was sent and refused. */
+                    "WWW-Authenticate"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -3534,6 +4348,8 @@ export interface operations {
             /** @description Missing or invalid bearer token. */
             401: {
                 headers: {
+                    /** @description A `Bearer` challenge (RFC 9110, section 11.6.1), with `error` when a credential was sent and refused. */
+                    "WWW-Authenticate"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -3598,6 +4414,8 @@ export interface operations {
             /** @description Missing or invalid bearer token. */
             401: {
                 headers: {
+                    /** @description A `Bearer` challenge (RFC 9110, section 11.6.1), with `error` when a credential was sent and refused. */
+                    "WWW-Authenticate"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -3688,6 +4506,8 @@ export interface operations {
             /** @description Missing or invalid bearer token. */
             401: {
                 headers: {
+                    /** @description A `Bearer` challenge (RFC 9110, section 11.6.1), with `error` when a credential was sent and refused. */
+                    "WWW-Authenticate"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -3781,6 +4601,8 @@ export interface operations {
             /** @description The assertion was rejected. */
             401: {
                 headers: {
+                    /** @description A `Bearer` challenge (RFC 9110, section 11.6.1), with `error` when a credential was sent and refused. */
+                    "WWW-Authenticate"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -3934,6 +4756,8 @@ export interface operations {
             /** @description Missing or invalid bearer token. */
             401: {
                 headers: {
+                    /** @description A `Bearer` challenge (RFC 9110, section 11.6.1), with `error` when a credential was sent and refused. */
+                    "WWW-Authenticate"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -4002,6 +4826,8 @@ export interface operations {
             /** @description Missing or invalid bearer token. */
             401: {
                 headers: {
+                    /** @description A `Bearer` challenge (RFC 9110, section 11.6.1), with `error` when a credential was sent and refused. */
+                    "WWW-Authenticate"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -4135,6 +4961,8 @@ export interface operations {
             /** @description Missing or invalid bearer token. */
             401: {
                 headers: {
+                    /** @description A `Bearer` challenge (RFC 9110, section 11.6.1), with `error` when a credential was sent and refused. */
+                    "WWW-Authenticate"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -4368,6 +5196,8 @@ export interface operations {
             /** @description Missing or invalid bearer token. */
             401: {
                 headers: {
+                    /** @description A `Bearer` challenge (RFC 9110, section 11.6.1), with `error` when a credential was sent and refused. */
+                    "WWW-Authenticate"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -4481,6 +5311,8 @@ export interface operations {
             /** @description Missing or invalid bearer token. */
             401: {
                 headers: {
+                    /** @description A `Bearer` challenge (RFC 9110, section 11.6.1), with `error` when a credential was sent and refused. */
+                    "WWW-Authenticate"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -4563,6 +5395,8 @@ export interface operations {
             /** @description Missing or invalid bearer token. */
             401: {
                 headers: {
+                    /** @description A `Bearer` challenge (RFC 9110, section 11.6.1), with `error` when a credential was sent and refused. */
+                    "WWW-Authenticate"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -4628,6 +5462,8 @@ export interface operations {
             /** @description Missing or invalid bearer token. */
             401: {
                 headers: {
+                    /** @description A `Bearer` challenge (RFC 9110, section 11.6.1), with `error` when a credential was sent and refused. */
+                    "WWW-Authenticate"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -5248,10 +6084,12 @@ export interface operations {
     replay_events_v0_replays__replay_id__events_get: {
         parameters: {
             query?: {
-                /** @description Resume after this event id. Read from the query, not from a header. */
+                /** @description Resume after this event id. It wins over the header of the same name. */
                 "Last-Event-ID"?: string | null;
             };
             header?: {
+                /** @description Resume after this event id; a standard event-stream client sends it when it reconnects. An id this stream did not send starts it from the first event. */
+                "Last-Event-ID"?: string | null;
                 /** @description The workspace slug the caller means to act in. Read only for a workspace-bound API key while binding is enforced: another workspace is refused with 403. A `workspace` query parameter is checked the same way. */
                 "X-NovaFabric-Workspace"?: components["parameters"]["X-NovaFabric-Workspace"];
             };
