@@ -7,5 +7,5 @@ section: Added
   makes a model call and an MCP tool call against stand-ins; the other is not Python, and its
   capsule says `wire_capture: not-reported`. An offline check reads the exported capsules and
   lists what it does not cover. It ran once, on 2026-12-24, on a kind cluster with one node on one
-  virtual machine (commit `29283d0c530`), and the check passed. The reason text of `not-reported`
+  virtual machine, and the check passed. The reason text of `not-reported`
   now also names a hooks report that could not be read.

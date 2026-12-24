@@ -707,7 +707,7 @@ Not covered:
 - With `--fast-emit`, a process that is killed or ends with `os._exit` lists no hook that was
   installed after it started.
 - Any cluster other than the one it ran on: once, on 2026-12-24, on a kind cluster with one node on one
-  virtual machine (commit `29283d0c530`), with stand-ins for the model and the MCP server. The example
+  virtual machine, with stand-ins for the model and the MCP server. The example
   [`k8s-in-pod-capture`](../examples/k8s-in-pod-capture/README.md) has the Jobs, the script, an offline
   check and the list of what that run does not cover.
 - A pod that is killed half way leaves a capsule directory without a `capsule.yaml`. The next

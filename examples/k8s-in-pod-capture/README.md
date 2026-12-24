@@ -11,7 +11,7 @@ It needs Docker, [kind](https://kind.sigs.k8s.io/) v0.33.0 and `kubectl`, and ab
 It creates a throwaway cluster and always deletes it.
 
 **Status: run once, on 2026-12-24**, on a kind cluster with one node (kind v0.33.0, Kubernetes v1.37.0) on
-one virtual machine, from commit `29283d0c530`. Both Jobs completed, all 32 files copied from the volume
+one virtual machine. Both Jobs completed, all 32 files copied from the volume
 matched the SHA-256 computed in the cluster, and the offline check passed. What that does not show is under
 [Not covered](#not-covered). The tests in this repository run the Jobs' own commands as local processes.
 
