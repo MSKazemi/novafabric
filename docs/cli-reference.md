@@ -1864,6 +1864,12 @@ Besides the served model surfaces, this covers a `POST` that replay does not ser
   `:generateContent`, `:streamGenerateContent`, `/api/chat`, `/api/generate` or `/v2/chat`, or is
   a Bedrock runtime `/model/<modelId>/converse` or `invoke` route (streamed ones included), on
   **any** host, loopback and through `HTTP_PROXY` included; or
+- its body is a JSON object that names a model and holds its input, on any host and path (Cohere
+  `/v1/chat`, Ollama `/api/embed`): `model` with `messages`, `prompt`, `input`, `inputs`,
+  `contents`, `texts`, `query` and `documents`, or Cohere v1's `message`; or Bedrock's `modelId`
+  with `modelInput`
+  ([exact rule](architecture/replay-modes.md#the-mocked-replay-contract-adr-0300-adr-0304)).
+  A `model` field alone does not count; or
 - it goes to a `host:port` the capsule recorded a model call to or names in a network event (the
   target of a redirect at capture, for example), or to a host the URL registry
   classifies as a provider the capsule recorded calls for, on any path except metadata and
@@ -1878,12 +1884,13 @@ and whatever it really sends underneath (an in-process app, a rewritten URL).
 
 The path alone decides the first rule, so a `POST` to such a path that runs no model (an
 application's own `/messages`, `/api/chat`, `/api/generate` or `/v2/chat` endpoint, or a call
-into an `httpx.MockTransport` or a `TestClient`) is refused too; `--permissive` sends it.
+into an `httpx.MockTransport` or a `TestClient`) is refused too, and so is a model-request body sent
+to an application's own API; `--permissive` sends it.
 
 **What is not detected** — these still leave the process:
 
-- a `POST` to any other path on a host the capsule recorded no call to (for example Ollama
-  `/api/embed`, a Bedrock `/async-invoke`, Cohere `/v1/chat`);
+- a `POST` to any other path on a host the capsule recorded no call to, whose body is a stream, a
+  file, a form, compressed, over 16 MiB, or JSON that does not name the model beside its input;
 - `GET` requests and WebSockets;
 - clients other than those above: `urllib.request`, `http.client`, `urllib3`'s
   `HTTPConnection.request` without a pool, `pycurl`, `grpcio` and other native transports;

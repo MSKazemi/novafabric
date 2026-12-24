@@ -76,8 +76,9 @@ Use something else if:
   serve; under `--permissive` such a call runs live and is counted in `model_calls_live`
   when it goes through `httpx`, `requests` or `urllib3`. A model request the capture never
   recorded is refused before it is sent when it goes through `httpx`, `aiohttp`, `requests`
-  or `urllib3` to a known model-API path on any host (experimental). Others
-  (a raw socket, `urllib.request`, another path on a host with no recorded call:
+  or `urllib3` to a known model-API path, or with a JSON body that names a model and its input,
+  on any host (experimental). Others
+  (a raw socket, `urllib.request`, a streamed body to another path on a host with no recorded call:
   [what is not detected](architecture/replay-modes.md#the-mocked-replay-contract-adr-0300-adr-0304))
   in the replayed Python process or a Python child are seen only as a network connection: past
   loopback it fails a strict replay (`unserved_network`), to loopback it is only counted. Only IPv4/IPv6

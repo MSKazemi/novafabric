@@ -604,7 +604,7 @@ method before the network — `httpx`/`httpx2` transports, `aiohttp`
 through). A `POST` there is the divergence `unrecorded_model_call`, is refused
 (`ReplayUnrecordedModelCallError`, naming host and matched path suffix only) and, under
 `--permissive`, is counted in `model_calls_live` (or `model_calls_blocked`, below) and listed in the replay capsule, when
-either holds:
+any of these holds:
 
 - its path ends in `/chat/completions`, `/completions`, `/responses`, `/embeddings`,
   `/messages`, `:generateContent`, `:streamGenerateContent`, `/api/chat` or `/api/generate`
@@ -613,6 +613,13 @@ either holds:
   or `/invoke-with-bidirectional-stream` (case, percent-encoding, `.` and `..` segments, a `;`
   parameter and a trailing slash do not matter), on **any** host: loopback, a proxy, a base URL
   the URL registry does not list. An action name alone, such as `/invoke`, is not a match;
+- its body is a JSON object that names a model and holds its input, on any host and path
+  (Cohere `/v1/chat`, Ollama `/api/embed`, a local gateway's own route): a `model` string with
+  `messages`, `contents` or `texts` (a list), `prompt`, `input` or `inputs` (text or a list;
+  `input` may also be an object holding `messages` or `prompt`), `query` with `documents`, or
+  Cohere v1's `message` with `stream`, `chat_history` or `preamble`; or `modelId` with
+  `modelInput` (Bedrock `/async-invoke`). A `model` field alone is not a match, so an ordinary
+  local API that has one is still reached;
 - it goes to a `host:port` the capsule recorded a model call to (the records' `endpoint`),
   or to a host the URL registry classifies as a provider the capsule recorded calls for (the
   Anthropic hook records no `endpoint`, so `api.anthropic.com` is known only this way), on any
@@ -627,7 +634,8 @@ Before this the request ran, and one to a host the engine did not know read `suc
 first rule is a fail-closed choice: a `POST` to such a path that runs no model (an
 application's own `/messages`, `/api/chat`, `/api/generate`, `/v2/chat` or
 `/model/<id>/invoke` route, an `httpx.MockTransport`, a `TestClient`) is refused as well, and
-`--permissive` is the way to send it. Hosts are compared exactly, as `host:port`
+`--permissive` is the way to send it. So is a `POST` of a model-request body to an
+application's own API, on any path. Hosts are compared exactly, as `host:port`
 with case, a trailing dot and punycode normalised; a registry entry must be the request's
 host, never a substring of the URL, so a look-alike host (`api.anthropic.com.proxy.example`)
 or a host in the query string does not count. A user URL-registry entry is used as a host
@@ -637,8 +645,14 @@ only: a `substring` entry with a path (`proxy.example/openai`) or a leading dot
 
 **What is not detected**, and still leaves the process:
 
-- a `POST` to any other path on a host the capsule recorded no call to (Ollama `/api/embed`;
-  Bedrock `/async-invoke`; Cohere `/v1/chat` and `/v2/embed`; rerank and image endpoints);
+- a `POST` to any other path on a host the capsule recorded no call to, when its body is not
+  recognised: a stream, a file or a form (never read to look), a compressed body, one over
+  16 MiB, or JSON that does not name the model beside its input (the model is in the URL or is
+  a server default). Past loopback, a connection replay observes still fails a strict replay
+  (`unserved_network`). **Over loopback it is only counted**, so the replay can end
+  `status: success`, exit 0, with a `diverged` verdict; replay cannot tell such a request from
+  one to a local database, which is meant to work. `--require-faithful` exits 4 for it and
+  `--hermetic` blocks it;
 - `GET` requests and WebSockets;
 - `urllib.request`, `http.client`, `urllib3`'s `HTTPConnection.request` without a pool,
   `pycurl`, `grpcio` and other native transports;
