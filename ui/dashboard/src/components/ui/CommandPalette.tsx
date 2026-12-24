@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useFocusTrap } from './primitives/Modal';
+import { QUIET_TEXT_ON_TINT } from '../../lib/quietText';
 
 export interface Command {
   id: string;
@@ -178,7 +179,7 @@ export default function CommandPalette({ commands, onClose, search }: Props) {
                 className={[
                   'w-full flex items-center justify-between gap-3 px-4 py-2 text-left text-sm transition-colors',
                   i === active
-                    ? 'bg-[color-mix(in_oklab,var(--color-accent)_14%,transparent)] text-[var(--color-text)]'
+                    ? `${QUIET_TEXT_ON_TINT} bg-[color-mix(in_oklab,var(--color-accent)_14%,transparent)] text-[var(--color-text)]`
                     : 'text-[var(--color-text-muted)] hover:text-[var(--color-text)]',
                 ].join(' ')}
               >

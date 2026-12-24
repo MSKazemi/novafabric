@@ -184,7 +184,7 @@ export function TimeSlider({
           title="Resume live feed"
           style={{
             background: "#334155",
-            color: "#94a3b8",
+            color: "#cbd5e1",
             fontSize: 10,
             fontWeight: 700,
             padding: "2px 6px",
@@ -245,7 +245,7 @@ export function TimeSlider({
           <span
             style={{
               fontSize: 10,
-              color: "#64748b",
+              color: "#94a3b8",
               textAlign: "center",
               whiteSpace: "nowrap",
               overflow: "hidden",
@@ -281,7 +281,7 @@ export function TimeSlider({
         disabled={allWindows.length === 0}
         aria-label={isPlaying ? "Pause" : "Play"}
         style={{
-          background: isPlaying ? "#3b82f6" : "#1e293b",
+          background: isPlaying ? "#2563eb" : "#1e293b",
           border: "1px solid #334155",
           color: isPlaying ? "#fff" : "#94a3b8",
           fontSize: 11,

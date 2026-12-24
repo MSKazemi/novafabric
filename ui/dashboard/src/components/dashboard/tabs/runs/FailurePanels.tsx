@@ -21,6 +21,7 @@ import { endOfDay } from './useRunSearch';
 import { STREAM_LABEL, firstObservedFailure, runEventsFor, runFailure, unreadCallsCaveat } from './eventModel';
 import { isWithheldText } from './eventContent';
 import { unloadedCalls } from './runPages';
+import { QUIET_TEXT_ON_TINT } from '../../../../lib/quietText';
 
 const WITHHELD_MESSAGE = "message withheld by the run's content policy";
 
@@ -189,6 +190,7 @@ export function FailedRunsStrip({
                 aria-current={selectedId === r.run_id ? 'true' : undefined}
                 className={clsx(
                   'w-full min-h-6 flex items-center gap-2 rounded px-1.5 py-0.5 text-left text-[10px] min-w-0',
+                  selectedId === r.run_id && QUIET_TEXT_ON_TINT,
                   selectedId === r.run_id
                     ? 'bg-[color-mix(in_oklab,var(--color-accent)_12%,transparent)]'
                     : 'hover:bg-[var(--color-surface-hover)]',

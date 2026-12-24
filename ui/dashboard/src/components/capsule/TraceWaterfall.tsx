@@ -4,6 +4,7 @@ import {
   type RawSpan,
   spanStatusOk,
   buildSpanAgentMap,
+  agentTextColor,
   buildAgentColors,
   agentInitial,
   parseTs,
@@ -12,6 +13,7 @@ import {
   propagateAgents,
   minOf,
 } from '../../lib/traceUtils';
+import { QUIET_TEXT_ON_TINT } from '../../lib/quietText';
 import { WINDOW_ABOVE } from './rowFind';
 import WindowedRows from './WindowedRows';
 import { callOutcome, durationText, recordedDuration } from './callFacts';
@@ -315,13 +317,13 @@ function SpanRow({
   const isSelected = selectable && sync!.selectedKey === node.event!.key;
   const isSelectedParent = !node.event && !!sync?.selectedParentSpanId && sync.selectedParentSpanId === node.id;
 
-  // Bar colour: model calls use accent purple; tool calls use teal; spans use outcome colour
+  // Bar colour: model calls are violet; tool calls are teal; spans use outcome colour
   const barColor = unknown
     ? 'bg-[var(--color-text-faint)]'
     : node.kind === 'model'
-    ? (ok ? 'bg-purple-500' : 'bg-[var(--color-status-failure)]')
+    ? (ok ? 'bg-[var(--color-edge-attested-by)]' : 'bg-[var(--color-status-failure)]')
     : node.kind === 'tool'
-    ? (ok ? 'bg-teal-500' : 'bg-[var(--color-status-failure)]')
+    ? (ok ? 'bg-[var(--color-edge-contains)]' : 'bg-[var(--color-status-failure)]')
     : (ok ? 'bg-[var(--color-status-success)]' : 'bg-[var(--color-status-failure)]');
 
   // Name prefix icon for synthetic rows
@@ -336,6 +338,7 @@ function SpanRow({
       data-selected={isSelected ? 'true' : undefined}
       className={clsx(
         'flex items-center group transition-colors min-h-[28px]',
+        isSelected && QUIET_TEXT_ON_TINT,
         isSelected
           ? 'bg-[color-mix(in_oklab,var(--color-accent)_14%,transparent)] outline outline-1 outline-[var(--color-accent)]'
           : 'hover:bg-[var(--color-bg-sunken)]',
@@ -406,7 +409,7 @@ function SpanRow({
         {node.agent && node.depth > 0 && (
           <span
             className="text-[9px] font-mono truncate"
-            style={{ color: agentColor }}
+            style={{ color: agentTextColor(agentColor) }}
             title={node.agent}
           >
             {node.agent}
@@ -626,16 +629,16 @@ export default function TraceWaterfall({ trace, modelCalls, toolCalls, sync }: T
         </span>
         {modelCalls.length > 0 && (
           <span className="flex items-center gap-1 text-[9px] text-[var(--color-text-faint)]">
-            <span className="w-3 h-2 rounded-sm bg-purple-500 inline-block" /> ◈ model call
+            <span className="w-3 h-2 rounded-sm bg-[var(--color-edge-attested-by)] inline-block" /> ◈ model call
           </span>
         )}
         {toolCalls.length > 0 && (
           <span className="flex items-center gap-1 text-[9px] text-[var(--color-text-faint)]">
-            <span className="w-3 h-2 rounded-sm bg-teal-500 inline-block" /> ⚙ tool call
+            <span className="w-3 h-2 rounded-sm bg-[var(--color-edge-contains)] inline-block" /> ⚙ tool call
           </span>
         )}
         {agentEntries.map(([name, color]) => (
-          <span key={name} className="flex items-center gap-1 text-[9px]" style={{ color }}>
+          <span key={name} className="flex items-center gap-1 text-[9px]" style={{ color: agentTextColor(color) }}>
             <span className="w-2 h-2 rounded-full inline-block" style={{ backgroundColor: color }} />
             {name}
           </span>

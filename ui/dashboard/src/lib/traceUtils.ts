@@ -28,6 +28,16 @@ export function buildAgentColors(agentNames: string[]): Map<string, string> {
   return map;
 }
 
+/**
+ * An agent's colour for TEXT (its name, its initials). The palette above is one set
+ * for both themes and is too pale for text on a light page (1.6:1 at worst), so text
+ * takes the hue mixed toward the theme's body-text colour. Dots, borders and tints
+ * keep the plain colour. Measured by tests/unit/design-token-contrast.test.ts.
+ */
+export function agentTextColor(color: string): string {
+  return `color-mix(in srgb, ${color} 45%, var(--color-text))`;
+}
+
 export function agentInitial(name: string): string {
   const words = name.replace(/_/g, ' ').trim().split(/\s+/);
   if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();

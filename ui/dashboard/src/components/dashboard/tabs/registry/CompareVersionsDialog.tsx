@@ -113,7 +113,7 @@ export default function CompareVersionsDialog({
                         <td className="px-3 py-1.5 text-[var(--color-text-muted)]">
                           <span className="text-[var(--color-status-pending)] mr-1">~</span>{r.key}
                         </td>
-                        <td className="px-3 py-1.5 text-[var(--color-status-failure)] line-through opacity-70">{JSON.stringify(r.from)}</td>
+                        <td className="px-3 py-1.5 text-[var(--color-status-failure)] line-through">{JSON.stringify(r.from)}</td>
                         <td className="px-3 py-1.5 text-[var(--color-status-success)]">{JSON.stringify(r.to)}</td>
                       </tr>
                     ))}
