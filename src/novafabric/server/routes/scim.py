@@ -122,6 +122,11 @@ def _scim_error_response(exc: _ScimError) -> JSONResponse:
     return ScimResponse(status_code=exc.status_code, content=body)
 
 
+def scim_refusal(status_code: int, detail: str) -> JSONResponse:
+    """An error in the RFC 7644 envelope, for a handler outside this module."""
+    return _scim_error_response(_ScimError(status_code, detail))
+
+
 async def scim_error_handler(request: Request, exc: _ScimError) -> JSONResponse:
     answer = _scim_error_response(exc)
     if exc.status_code == 401:
@@ -144,6 +149,7 @@ _ERROR_DESCRIPTIONS: dict[int, str] = {
     "(`mutability`).",
     413: "The request body is too large, or the group would have more members than one "
     "group holds.",
+    422: "The stored user cannot be read; the server log names it.",
 }
 
 
@@ -572,7 +578,7 @@ async def create_user(request: Request, actor: _Actor, db_path: DbPath) -> JSONR
 
 @router.get(
     "/Users",
-    responses=_answers(200, ScimUserList, 400),
+    responses=_answers(200, ScimUserList, 400, 422),
     openapi_extra=_list_parameters(scim_store.FILTERABLE_ATTRIBUTES),
 )
 async def list_users(request: Request, _actor: _Actor, db_path: DbPath) -> JSONResponse:
@@ -590,7 +596,7 @@ async def list_users(request: Request, _actor: _Actor, db_path: DbPath) -> JSONR
     return _list_response(total, start_index, [_user_resource(u) for u in users])
 
 
-@router.get("/Users/{user_id}", responses=_answers(200, ScimUserResource, 404))
+@router.get("/Users/{user_id}", responses=_answers(200, ScimUserResource, 404, 422))
 async def get_user(user_id: str, _actor: _Actor, db_path: DbPath) -> JSONResponse:
     return _scim_response(_user_resource(_get_user_or_404(user_id, db_path=db_path)))
 
@@ -658,7 +664,7 @@ def _parse_patch_operations(payload: Any) -> dict[str, Any]:
 
 @router.patch(
     "/Users/{user_id}",
-    responses=_answers(200, ScimUserResource, 400, 404, 409),
+    responses=_answers(200, ScimUserResource, 400, 404, 409, 422),
     openapi_extra=_takes(ScimPatchRequest),
 )
 async def patch_user(
@@ -710,7 +716,7 @@ async def patch_user(
     return _scim_response(_user_resource(updated))
 
 
-@router.delete("/Users/{user_id}", status_code=204, responses=_answers(204, None, 404, 409))
+@router.delete("/Users/{user_id}", status_code=204, responses=_answers(204, None, 404, 409, 422))
 async def delete_user(user_id: str, request: Request, actor: _Actor, db_path: DbPath) -> Response:
     user = _get_user_or_404(user_id, db_path=db_path)
     # De-provision before deleting: the last-admin guard can still refuse,

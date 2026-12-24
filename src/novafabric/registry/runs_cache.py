@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from novafabric._stored_record import reading_stored_record
 from novafabric._time_bounds import lower_bound, stored_time, upper_bound
 from novafabric.registry._index_stamp import StampedRead, current_stamp, stamped_size
 
@@ -585,13 +586,16 @@ def query_runs_page(
             rows = fetch(" AND (created_at, run_id) < (?, ?)", [created_at, run_id], limit)
         if len(rows) < limit:
             rows += fetch(tail, tail_params, limit - len(rows))
-    out = []
-    for row in rows:
-        d = dict(row)
-        cmd = d.pop("command_json", None)
+    return [_row_summary(row) for row in rows]
+
+
+def _row_summary(row: sqlite3.Row) -> dict[str, Any]:
+    """The summary a row holds. Raises ``StoredRecordError`` when its command is not JSON."""
+    d = dict(row)
+    cmd = d.pop("command_json", None)
+    with reading_stored_record("a run in the runs index", d.get("run_id")):
         d["command"] = json.loads(cmd) if cmd else []
-        out.append(d)
-    return out
+    return d
 
 
 def _run_filters(
@@ -746,7 +750,8 @@ def durations_by_bucket(
         """,
         [prefix_len, *params],
     ).fetchall()
-    return [(r[0], float(r[1])) for r in rows]
+    with reading_stored_record("a run in the runs index"):
+        return [(r[0], float(r[1])) for r in rows]
 
 
 def aggregate_runs_windowed(
@@ -855,10 +860,7 @@ def get_run_summary(
     ).fetchone()
     if row is None:
         return None
-    d = dict(row)
-    cmd = d.pop("command_json", None)
-    d["command"] = json.loads(cmd) if cmd else []
-    return d
+    return _row_summary(row)
 
 
 def count_cached_runs(conn: sqlite3.Connection) -> int:

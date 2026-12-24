@@ -18,6 +18,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from novafabric._bounded_yaml import YamlLimitError
 from novafabric._storage_full import is_full_volume
+from novafabric._stored_record import StoredRecordError
 from novafabric.capsule._manifest_write import SEALED_DIRECTORY_REFUSAL, SealedCapsuleError
 
 _log = logging.getLogger(__name__)
@@ -272,6 +273,18 @@ async def yaml_limit_handler(request: Request, exc: YamlLimitError) -> JSONRespo
     return error_response(422, "yaml_document_refused", str(exc))
 
 
+async def stored_record_handler(request: Request, exc: StoredRecordError) -> JSONResponse:
+    """422 with a fixed text. The parser's error, and which record it is, are logged only."""
+    from novafabric.serve.safe_errors import client_error_text  # noqa: PLC0415
+
+    message = client_error_text(exc, where="reading a stored record", message=str(exc))
+    if request.url.path.startswith("/scim/"):
+        from novafabric.server.routes.scim import scim_refusal  # noqa: PLC0415
+
+        return scim_refusal(422, message)
+    return error_response(422, "validation_error", message)
+
+
 async def sealed_capsule_handler(request: Request, exc: SealedCapsuleError) -> JSONResponse:
     # The message names server paths: logged, never returned.
     _log.warning("refused: %s", exc)
@@ -289,5 +302,6 @@ def register_handlers(app: Any) -> None:
     app.add_exception_handler(PreconditionFailedError, precondition_failed_handler)
     app.add_exception_handler(BadRequestError, bad_request_handler)
     app.add_exception_handler(ForbiddenError, forbidden_error_handler)
+    app.add_exception_handler(StoredRecordError, stored_record_handler)
     app.add_exception_handler(YamlLimitError, yaml_limit_handler)
     app.add_exception_handler(SealedCapsuleError, sealed_capsule_handler)

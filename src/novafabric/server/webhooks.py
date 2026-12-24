@@ -41,6 +41,7 @@ from typing import Any
 from urllib.parse import urlparse, urlsplit, urlunsplit
 
 from novafabric._decode_error import without_document
+from novafabric._stored_record import reading_stored_record, stored_json
 from novafabric.capture._ulid import new_ulid
 from novafabric.events.hygiene import redact_url, sanitize_stored_error
 from novafabric.events.model import EventType
@@ -654,7 +655,8 @@ def _row_to_record(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
     d["secret_at_rest"] = "wrapped" if kek_ref else "plaintext"
     d["disabled"] = bool(d["disabled"])
     raw_types = d.get("event_types")
-    d["event_types"] = json.loads(raw_types) if raw_types else None
+    with reading_stored_record("a stored webhook", d.get("hook_id")):
+        d["event_types"] = stored_json(raw_types, list) if raw_types else None
     return d
 
 

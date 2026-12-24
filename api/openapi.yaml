@@ -3610,6 +3610,12 @@ paths:
           $ref: '#/components/responses/ScimUnauthenticated'
         '404':
           $ref: '#/components/responses/ScimDisabled'
+        '422':
+          content:
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimErrorBody'
+          description: The stored user cannot be read; the server log names it.
         '429':
           $ref: '#/components/responses/TooManyRequests'
       security:
@@ -3801,10 +3807,10 @@ paths:
             remove the last admin (`mutability`).
         '422':
           content:
-            application/json:
+            application/scim+json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                $ref: '#/components/schemas/ScimErrorBody'
+          description: The stored user cannot be read; the server log names it.
         '429':
           $ref: '#/components/responses/TooManyRequests'
       security:
@@ -3841,10 +3847,10 @@ paths:
           description: 'No such user or group. Or: SCIM is not enabled on this server.'
         '422':
           content:
-            application/json:
+            application/scim+json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                $ref: '#/components/schemas/ScimErrorBody'
+          description: The stored user cannot be read; the server log names it.
         '429':
           $ref: '#/components/responses/TooManyRequests'
       security:
@@ -3997,10 +4003,10 @@ paths:
           $ref: '#/components/responses/PayloadTooLarge'
         '422':
           content:
-            application/json:
+            application/scim+json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                $ref: '#/components/schemas/ScimErrorBody'
+          description: The stored user cannot be read; the server log names it.
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '503':
@@ -4246,6 +4252,15 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '422':
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request does not match its schema (`detail`), or its content
+            is refused.
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '503':
@@ -4337,8 +4352,11 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request does not match its schema (`detail`), or its content
+            is refused.
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '503':
@@ -4392,8 +4410,11 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request does not match its schema (`detail`), or its content
+            is refused.
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '503':
@@ -5000,8 +5021,11 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request does not match its schema (`detail`), or its content
+            is refused.
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '500':
@@ -6431,8 +6455,11 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request does not match its schema (`detail`), or its content
+            is refused.
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '501':
@@ -6475,8 +6502,11 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request does not match its schema (`detail`), or its content
+            is refused.
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '501':
@@ -6560,8 +6590,11 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request does not match its schema (`detail`), or its content
+            is refused.
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '501':
@@ -7198,6 +7231,15 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '422':
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request does not match its schema (`detail`), or its content
+            is refused.
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '503':
@@ -7289,8 +7331,11 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request does not match its schema (`detail`), or its content
+            is refused.
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '503':
@@ -7332,8 +7377,11 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request does not match its schema (`detail`), or its content
+            is refused.
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '503':
@@ -7394,8 +7442,11 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request does not match its schema (`detail`), or its content
+            is refused.
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '503':
@@ -7480,8 +7531,11 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request does not match its schema (`detail`), or its content
+            is refused.
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '503':
@@ -7536,8 +7590,11 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request does not match its schema (`detail`), or its content
+            is refused.
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '503':
@@ -7587,8 +7644,11 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request does not match its schema (`detail`), or its content
+            is refused.
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '503':

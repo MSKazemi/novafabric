@@ -51,6 +51,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from novafabric._stored_record import reading_stored_record, stored_json
 from novafabric.capture._ulid import new_ulid
 
 logger = logging.getLogger(__name__)
@@ -150,9 +151,10 @@ def _stored_emails(user_id: str, stored: str | None) -> list[dict[str, Any]]:
     """
     if not stored:
         return []
-    text, damaged = _LONE_SURROGATE.subn(
-        "\ufffd", json.dumps(json.loads(stored), ensure_ascii=False)
-    )
+    with reading_stored_record("a stored user", user_id):
+        text, damaged = _LONE_SURROGATE.subn(
+            "\ufffd", json.dumps(stored_json(stored, list), ensure_ascii=False)
+        )
     if damaged:
         logger.warning(
             "SCIM user %s: an email holds a character that cannot be encoded; "

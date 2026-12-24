@@ -51,6 +51,7 @@ from pydantic import BaseModel, Field
 from novafabric import _paths as _nf_paths
 from novafabric._safe_path import atomic_write_bytes
 from novafabric._sqlite_util import ensure_wal, refuse_database_in_sealed_capsule
+from novafabric._stored_record import reading_stored_record, stored_json
 from novafabric.audit import resolve_audit_log_path
 from novafabric.capture._ulid import new_ulid
 from novafabric.pii._private_sqlite import prepare_private_database
@@ -460,24 +461,25 @@ class ErasureQueue:
         receipt: dict[str, Any] | None = None
         if receipt_raw:
             try:
-                receipt = json.loads(receipt_raw)
-            except json.JSONDecodeError:  # pragma: no cover - defensive
+                receipt = stored_json(receipt_raw, dict)
+            except (ValueError, TypeError, RecursionError):
                 receipt = {"kind": "unparseable_receipt"}
-        return ErasureRequestRecord(
-            request_id=row[0],
-            subject_id=row[1],
-            subject_sha256=row[2],
-            capsule_ids=json.loads(row[3]) if row[3] else [],
-            reason=row[4],
-            state=row[5],
-            requested_at=row[6],
-            requested_by=row[7] or "",
-            executed_at=row[8],
-            receipt=receipt,
-            receipt_sha256=row[10],
-            error_class=row[11],
-            error_detail=row[12],
-        )
+        with reading_stored_record("a stored erasure request", row[0]):
+            return ErasureRequestRecord(
+                request_id=row[0],
+                subject_id=row[1],
+                subject_sha256=row[2],
+                capsule_ids=stored_json(row[3], list) if row[3] else [],
+                reason=row[4],
+                state=row[5],
+                requested_at=row[6],
+                requested_by=row[7] or "",
+                executed_at=row[8],
+                receipt=receipt,
+                receipt_sha256=row[10],
+                error_class=row[11],
+                error_detail=row[12],
+            )
 
 
 # ---------------------------------------------------------------------------

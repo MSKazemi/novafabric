@@ -31,8 +31,8 @@ _REFUSALS: Final[dict[int, tuple[str, dict[str, Any]]]] = {
     409: ("The request would write into a sealed capsule.", _TEXT),
     413: ("The request body is over the size limit.", _TEXT),
     422: (
-        "The request does not match its schema (`detail` is a list), or its content or the "
-        "promotion-policy store cannot be used (`detail` is a text).",
+        "The request does not match its schema (`detail` is a list), or its content or a stored "
+        "record that the route reads cannot be used (`detail` is a text).",
         {"anyOf": [_FRAMEWORK_422, _TEXT]},
     ),
 }
