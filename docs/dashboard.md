@@ -1557,8 +1557,12 @@ A short list, for completeness — the dashboard is not strictly a subset:
   or **DEK Crypto-Shredding** succeeds while a configured store may still hold data, the response
   carries `not_erased` and the dashboard shows "Erasure is incomplete" with the store names until
   you leave the view or dismiss it. A key destruction removes nothing from those stores. The
-  erasure status table does not show it. Store names:
+  erasure status view shows the same notice when the server sends `not_erased`. A capsule delete
+  that left bytes on the server's disk (`residue`) is shown the same way. Store names:
   [what is not erased](cli-reference.md#nova-capsule-delete-capsule-id).
+- **Partial totals and comparisons are marked** *(experimental).* A cost total that may leave
+  runs out, or that has unpriced calls, is shown with `≥` or a "may be incomplete" note. An eval
+  pair the server cannot compare shows "not judged" instead of a per-metric verdict.
 - **Scope-based authorization** *(experimental, v0.102.0, ADR-0228).* Authentication alone used to grant every endpoint: one token, and `DELETE /api/runs/{run_id}`, `POST /api/compliance/pii/erase` and `POST /api/admin/roles` were all reachable with it. Each route now carries one of four scopes and a credential is checked against it:
 
   | Scope | Covers | ADR-0027 layer |

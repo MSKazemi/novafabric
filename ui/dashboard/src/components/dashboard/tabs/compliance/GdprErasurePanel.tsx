@@ -25,7 +25,7 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
 
   const [statusSubjectId, setStatusSubjectId] = useState('');
   const [statusLoading, setStatusLoading] = useState(false);
-  const [statusResult, setStatusResult] = useState<{ cap003_enabled: boolean; crypto_shred_available?: boolean; requests: Array<Record<string, unknown>> } | null>(null);
+  const [statusResult, setStatusResult] = useState<{ cap003_enabled: boolean; crypto_shred_available?: boolean; requests: Array<Record<string, unknown>>; not_erased?: string[] } | null>(null);
 
   const checkStatus = useCallback(async () => {
     setStatusLoading(true);
@@ -200,6 +200,10 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
             <div>crypto-shred: {statusResult.crypto_shred_available === false ? 'unavailable (DEK store cannot be loaded)' : 'available'}</div>
             <div className="text-[var(--color-text-faint)]">cap-003 dual-object split (separate capability, does not gate erasure): {statusResult.cap003_enabled ? 'enabled' : 'disabled'}</div>
             <div>Requests: {statusResult.requests.length}</div>
+            <NotErasedNotice
+              what="A request listed as COMPLETED destroyed its data key"
+              stores={statusResult.not_erased}
+            />
             {statusResult.requests.length > 0 && (
               <div className="space-y-0.5 mt-1">
                 {statusResult.requests.map((r, i) => (
