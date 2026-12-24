@@ -234,6 +234,9 @@ class VerificationResult:
     # key"): identity verification fails, no subject is reported, ``valid`` is False
     # and no CA bundle can raise ``identity_trust`` (additive).
     certificate_bound: bool = True
+    # SHA-256 (hex) of the payload whose signature verified, from the same read of the
+    # envelope: the seal's ``capsule_id``. None when the signature did not verify.
+    signed_payload_sha256: str | None = None
 
     def __str__(self) -> str:
         parts = [
@@ -732,6 +735,7 @@ def verify_seal_dir(
         signer_subject=signer.subject if signer else None,
         local_seal_identity=bool(signer and signer.local_seal_identity),
         certificate_bound=certificate_bound,
+        signed_payload_sha256=payload_capsule_id,
     )
 
 

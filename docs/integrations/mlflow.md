@@ -135,9 +135,10 @@ A coding agent that can read MLflow runs can also check the linked capsule throu
 2. Call `list_capsules`, then `get_capsule_summary` until its `fields.run_id` equals the tag.
 3. Call `verify_capsule` for that capsule and report `valid` together with `errors`.
 
-The evidence server never contacts MLflow and writes nothing. None of its tools returns the capsule
-digest, so these steps do not compare the `novafabric.capsule.digest` tag: use `check_link` above for
-that. A valid capsule does not show that the MLflow run is the execution it recorded.
+The evidence server never contacts MLflow and writes nothing. None of its tools returns the digest
+in the `novafabric.capsule.digest` tag, so these steps do not compare it: use `check_link` above for
+that. The `sealed_manifest_digest` the server returns is
+[a different value](mcp-evidence-server.md#the-digest-to-quote). A valid capsule does not show that the MLflow run is the execution it recorded.
 
 ### Limits
 

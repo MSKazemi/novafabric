@@ -717,6 +717,31 @@ def _tampered_flag(directory: Path) -> dict[str, Any]:
     return flags
 
 
+@dataclass(frozen=True)
+class _SignedManifest(CapsuleManifest):
+    """A sealed manifest, with the SHA-256 of the signed payload it was parsed from."""
+
+    payload_sha256: str = ""
+
+
+def _digest_fields(
+    directory: Path, payload_sha256: str | None, *, removed: bool = False
+) -> dict[str, Any]:
+    """The seal's digest of the signed manifest, or why there is none.
+
+    *payload_sha256* must come from the read whose signature verified. The algorithm
+    prefix is needed: the redaction rules read a bare 64-character hex string as a key.
+    """
+    digest: str | None = None
+    if payload_sha256:
+        digest, status = f"sha256:{payload_sha256}", "signed"
+    elif os.path.lexists(directory / ".seal"):
+        status = "seal_invalid"
+    else:
+        status = "seal_removed" if removed else "not_sealed"
+    return {"sealed_manifest_digest": digest, "sealed_manifest_digest_status": status}
+
+
 def _capture_flags(manifest: dict[str, Any]) -> dict[str, bool]:
     """Whether capture stopped part way, or recorded tampering by the workload.
 
@@ -1249,6 +1274,8 @@ class EvidenceScope:
         index, directory = self.resolve(capsule, root)
         manifest = self._read_manifest(directory)
         data = manifest.data
+        marks = _tampered_flag(directory)
+        signed = manifest.payload_sha256 if isinstance(manifest, _SignedManifest) else None
         fields = {key: _bounded(data[key]) for key in SUMMARY_FIELDS if key in data}
         withheld = sorted(
             _text(key) for key in data if key not in SUMMARY_FIELDS and key != "evidence_digests"
@@ -1269,8 +1296,9 @@ class EvidenceScope:
                 "manifest_source": manifest.source,
                 "sealed": manifest.sealed,
                 "signature_checked": False,
+                **_digest_fields(directory, signed, removed="tampered" in marks),
                 **_capture_flags(data),
-                **_tampered_flag(directory),
+                **marks,
                 "fields": fields,
                 "withheld_fields": _bounded(withheld),
                 "evidence_files": _bounded(evidence_files),
@@ -1303,6 +1331,9 @@ class EvidenceScope:
     @staticmethod
     def _signed_manifest(directory: Path) -> CapsuleManifest:
         """The payload of one read of the envelope, after its signature verified."""
+        from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
+            derive_capsule_id,
+        )
         from novafabric.trust.novaseal.envelope import (  # noqa: PLC0415
             verify_envelope_encoding,
         )
@@ -1320,7 +1351,11 @@ class EvidenceScope:
                 CAPSULE_UNREADABLE,
                 "the sealed manifest's signature does not verify; run verify_capsule",
             ) from None
-        return CapsuleManifest(manifest_view(signed_payload(raw)), SEALED_ENVELOPE)
+        return _SignedManifest(
+            manifest_view(signed_payload(raw)),
+            SEALED_ENVELOPE,
+            payload_sha256=derive_capsule_id(raw),
+        )
 
     def diff_capsules(
         self,
@@ -1588,6 +1623,7 @@ class EvidenceScope:
                     **flags,
                     **_tampered_flag(directory),
                     "sealed": False,
+                    **_digest_fields(directory, None, removed=removed is not None),
                     "valid": False,
                     # First line only, as below: a finding can quote a record's parser error.
                     "errors": [why.split("\n", 1)[0], *incomplete],
@@ -1602,17 +1638,28 @@ class EvidenceScope:
                     **flags,
                     **_tampered_flag(directory),
                     "sealed": True,
+                    **_digest_fields(directory, None),
                     "valid": False,
                     "errors": [".seal is a link or not a directory; it is not followed"],
                 }
             )
-        from novafabric.trust.novaseal.capsule_verify import verify_capsule  # noqa: PLC0415
+        from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
+            SEAL_CHANGED_ERROR,
+            verify_capsule,
+        )
 
         report = verify_capsule(directory, None)
         result = report.result
         errors = list(report.all_errors())
         errors.extend(line for line in incomplete if line not in errors)
         flags["capture_tampered"] = report.capture_tampered is not None
+        # Taken from the report, not read again: the payload whose signature was checked.
+        digest = _digest_fields(directory, result.signed_payload_sha256)
+        if SEAL_CHANGED_ERROR in report.errors:
+            digest = {
+                "sealed_manifest_digest": None,
+                "sealed_manifest_digest_status": "changed_during_check",
+            }
         uncovered = (
             _name_list(list(report.binding.unlisted)) if report.binding.digests_present else None
         )
@@ -1623,6 +1670,7 @@ class EvidenceScope:
                 **_tampered_flag(directory),
                 "not_covered_by_seal": uncovered,
                 "sealed": True,
+                **digest,
                 "valid": bool(report.valid) and not incomplete,
                 "signature_ok": bool(result.signature_ok),
                 "capsule_binding_ok": bool(report.binding.ok),

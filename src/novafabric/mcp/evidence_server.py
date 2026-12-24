@@ -301,7 +301,8 @@ TOOLS: Final[list[dict[str, Any]]] = [
         "description": (
             "Verify one capsule's NovaSeal seal. Scope of the check: "
             + VERIFICATION_LEVEL
-            + ". valid is true only when every check passed."
+            + ". valid is true only when every check passed. sealed_manifest_digest names "
+            "the sealed manifest that was checked; quote it together with valid."
         ),
         "inputSchema": {
             "type": "object",
