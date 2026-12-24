@@ -2402,7 +2402,7 @@ export const api = {
 
   // ---------- DB-KG-1: Capsule Knowledge Graph (v0.18.0 — ADR-0067) ----------
   kgStatus: () =>
-    request<{ store: string; store_health: string; db_path: string; edge_count: number; node_counts?: Record<string, number>; note?: string }>(
+    request<{ store: string; store_health: string; db_path: string; edge_count: number; node_counts?: Record<string, number>; note?: string; left_out_count?: number; left_out?: Array<{ capsule: string; reason: string; since: string }> }>(
       '/api/kg/status'
     ),
   kgTopology: (max_nodes = 500) =>

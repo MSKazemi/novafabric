@@ -14,6 +14,11 @@ restarts. A call that returns a result ends the streak. A store locked by anothe
 process is only busy, and an operation that raises inside the worker fails only
 that call; neither counts as a failure.
 
+A worker that dies, hangs or takes too much memory while it ingests one capsule says
+something about that capsule, not about the graph, if a new worker can still write to the
+store. The capsule is then left out and nothing is counted, so no capsule can turn the
+graph off for the others. If the new worker cannot write, it is a failure like any other.
+
 One death is not a failure: a write that had finished when closing the store
 crashed, or took too much memory. A store damaged by two ``Database`` objects in
 one process (as before 0.115.0) can do that on every write, in the checkpoint Kuzu
@@ -99,6 +104,14 @@ class KGOpError(KGWorkerError):
     """The operation raised inside the worker. The text may quote the exception."""
 
 
+class KGCapsuleError(KGWorkerError):
+    """Ingesting :attr:`capsule` ended the worker; the graph is fine. Caller-safe text."""
+
+    def __init__(self, capsule: str, why: str) -> None:
+        super().__init__(why)
+        self.capsule = capsule
+
+
 def _describe_exit(code: int) -> str:
     if code < 0:
         try:
@@ -127,18 +140,30 @@ class _Exchange:
     reply: dict[str, Any] | None  # its ``result`` or ``error``
     closing: dict[str, Any] | None  # its ``closing`` message
     during: str
+    capsule: str | None  # the directory it was ingesting when it ended
+    items: list[dict[str, Any]]  # the outcomes of the capsules before that one
     code: int
     timed_out: bool
+    idle_timeout: float
     over_memory_mb: int | None  # the limit it was stopped for, if it was
 
     @property
     def died(self) -> str:
+        return self.end(self.during)
+
+    def end(self, during: str = "") -> str:
+        """How it ended, in caller-safe words."""
         if self.over_memory_mb is not None:
             return (
                 f"the worker used more than {self.over_memory_mb} MiB of memory "
-                f"({MAX_MEMORY_ENV}){self.during} and was stopped"
+                f"({MAX_MEMORY_ENV}){during} and was stopped"
             )
-        return f"the worker {_describe_exit(self.code)}{self.during}"
+        if self.timed_out:
+            return (
+                f"the worker did not respond for {self.idle_timeout:g}s{during} "
+                "and was stopped"
+            )
+        return f"the worker {_describe_exit(self.code)}{during}"
 
 
 class IsolatedKG:
@@ -218,12 +243,15 @@ class IsolatedKG:
         """Run *op* on the store at *db_path* in a worker and return its result.
 
         Blocking: call it off an event loop. An ``ingest`` can answer for only the
-        first of its ``dirs``, to free its memory: ask again for the rest.
+        first of its ``dirs``, to free its memory: ask again for the rest. If one of them
+        ended the worker, the last item is about that one: it has ``left_out`` set and
+        the reason as ``error``.
 
         Raises:
             KGUnavailableError: the knowledge graph is disabled, now or before.
             KGBusyError: the store is locked, or another operation is running.
             KGOpError: the operation failed; the worker and store are fine.
+            KGCapsuleError: the capsule of an ``ingest_capsule`` ended the worker.
             ImportError: Kuzu is not installed.
         """
         self._check_available()
@@ -283,6 +311,8 @@ class IsolatedKG:
         reply: dict[str, Any] | None = None
         closing: dict[str, Any] | None = None
         during = ""
+        capsule: str | None = None
+        items: list[dict[str, Any]] = []
         try:
             try:
                 proc.stdin.write(json.dumps(request).encode() + b"\n")
@@ -302,8 +332,12 @@ class IsolatedKG:
                     _relay(message)
                 elif kind == "progress":
                     during = f" while ingesting capsule {message['item']}"
+                    capsule = message.get("dir")
+                elif kind == "item":
+                    items.append(message["item"])
+                    during, capsule = "", None
                 elif kind == "closing":
-                    closing, during = message, " while closing the store"
+                    closing, during, capsule = message, " while closing the store", None
                 else:
                     reply = message
             code = proc.wait()
@@ -318,7 +352,8 @@ class IsolatedKG:
                 except OSError:
                     pass
         return _Exchange(
-            reply, closing, during, code, timed_out.is_set(),
+            reply, closing, during, capsule, items, code, timed_out.is_set(),
+            self._idle_timeout,
             self._max_memory_mb if over_memory.is_set() else None,
         )
 
@@ -340,18 +375,48 @@ class IsolatedKG:
             if error == "open":
                 self._pause(db_path, "the store could not be opened", detail)
             raise KGOpError(detail)
+        if done.capsule is not None and not self._stopping:
+            self._check_after_capsule(db_path, request, done.died)
+            self._reason, self._retry_at, self._failures = None, None, 0
+            if request["op"] != "ingest":
+                raise KGCapsuleError(done.capsule, done.end())
+            left_out = {"dir": done.capsule, "error": done.end(), "left_out": True}
+            return {"items": [*done.items, left_out], "stopped": False}
         if done.timed_out:
-            self._pause(
-                db_path,
-                f"the worker did not respond for {self._idle_timeout:g}s{done.during} "
-                "and was stopped",
-            )
+            self._pause(db_path, done.died)
         crashed = done.code < 0 and not self._stopping  # stop() kills a slow worker itself
         if crashed and done.closing is not None and "value" in done.closing:
             self._check_after_close_crash(db_path, done.died)
             self._reason, self._retry_at, self._failures = None, None, 0
             return done.closing["value"]
         self._pause(db_path, done.died)
+
+    def _check_after_capsule(self, db_path: Path, request: dict[str, Any], died: str) -> None:
+        """Return if a new worker can write to the store; raise if not.
+
+        A worker also dies in a capsule because of a damaged store or a machine without
+        memory. Then no capsule is to blame, and leaving out one after the other would
+        empty the graph.
+        """
+        try:
+            check = self._exchange({**request, "op": "check_writable", "args": {}})
+        except OSError as exc:
+            self._pause(db_path, "the worker process could not be started", str(exc))
+        reply = check.reply or {}
+        if reply.get("type") == "result":
+            return
+        if reply.get("kind") == "busy":
+            raise KGBusyError("the store is locked by another process")
+        if self._stopping:
+            raise KGBusyError("the server is shutting down")
+        if not reply and check.closing is not None and "value" in check.closing:
+            self._check_after_close_crash(db_path, check.died)
+            return
+        self._pause(
+            db_path,
+            f"{died}, and a new worker could not write to the store",
+            str(reply.get("message") or check.died),
+        )
 
     def _check_after_close_crash(self, db_path: Path, died: str) -> None:
         """Return if a new worker can read the store; raise if none can.

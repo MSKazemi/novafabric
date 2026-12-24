@@ -486,8 +486,13 @@ class KGIngestionPipeline:
         if not deltas:
             return written
 
+        together = (
+            None if contribution_key is None
+            else self._write_together(deltas, contribution_key)
+        )
+        written += together or 0
         failed: list[dict[str, Any]] = []
-        for delta in deltas:
+        for delta in deltas if together is None else []:
             outcome = self._write_delta(delta, contribution_key=contribution_key)
             if outcome is None:
                 if contribution_key is None:
@@ -505,87 +510,26 @@ class KGIngestionPipeline:
 
         return written
 
+    def _write_together(self, deltas: list[dict[str, Any]], key: str) -> int | None:
+        """Write one capsule's deltas in one transaction; the edges written.
+
+        A process that dies on the way leaves none of the capsule in the store. Kuzu also
+        holds about a third of the memory that single commits cost it. ``None``: a delta
+        was refused, so nothing was written; one by one, only that delta is lost.
+        """
+        try:
+            with self._store.transaction():
+                return sum(self._store_delta(delta, contribution_key=key) for delta in deltas)
+        except Exception as exc:  # noqa: BLE001 — each is tried again, and reported, alone
+            logger.info("KG: the edges of %s are written one by one: %s", key, exc)
+            return None
+
     def _write_delta(
         self, delta: dict[str, Any], *, contribution_key: str | None
     ) -> bool | None:
-        """Write one delta: True written, False not counted, None refused.
-
-        Not counted: an unknown type (skipped), or an attribution edge (written,
-        but bookkeeping rather than one of the graph's edges).
-        """
+        """:meth:`_store_delta`, or None when the store refused the delta."""
         try:
-            edge_type = str(delta["edge_type"])
-            src = str(delta["src"])
-            dst = str(delta["dst"])
-            cc = int(delta["call_count"])
-            vc = int(delta["verified_count"])
-            conf = float(delta["confidence"])
-            cid = str(delta["representative_capsule_id"])
-
-            if edge_type == "CALLS":
-                self._store.upsert_calls_edge(
-                    agent_id=src,
-                    model_id=dst,
-                    call_count=cc,
-                    verified_count=vc,
-                    confidence=conf,
-                    capsule_id=cid,
-                    contribution_key=contribution_key,
-                )
-            elif edge_type == "USES_TOOL":
-                self._store.upsert_uses_tool_edge(
-                    agent_id=src,
-                    tool_id=dst,
-                    call_count=cc,
-                    verified_count=vc,
-                    confidence=conf,
-                    capsule_id=cid,
-                    contribution_key=contribution_key,
-                )
-            elif edge_type == "ROUTES_TO":
-                self._store.upsert_routes_to_edge(
-                    agent_id=src,
-                    endpoint_id=dst,
-                    call_count=cc,
-                    verified_count=vc,
-                    confidence=conf,
-                    capsule_id=cid,
-                    contribution_key=contribution_key,
-                )
-            elif edge_type == "SERVED_BY":
-                self._store.upsert_served_by_edge(
-                    tool_id=src,
-                    server_id=dst,
-                    call_count=cc,
-                    verified_count=vc,
-                    confidence=conf,
-                    capsule_id=cid,
-                    contribution_key=contribution_key,
-                )
-            elif edge_type == "USES_SERVER":
-                self._store.upsert_uses_server_edge(
-                    agent_id=src,
-                    server_id=dst,
-                    call_count=cc,
-                    verified_count=vc,
-                    capsule_id=cid,
-                    contribution_key=contribution_key,
-                )
-                return False
-            elif edge_type == "ATTRIBUTED_TOOL":
-                self._store.upsert_attributed_tool_edge(
-                    agent_id=src,
-                    tool_id=dst,
-                    call_count=cc,
-                    verified_count=vc,
-                    capsule_id=cid,
-                    contribution_key=contribution_key,
-                )
-                return False
-            else:
-                logger.warning("Unknown edge_type %r — skipping delta", edge_type)
-                return False
-            return True
+            return self._store_delta(delta, contribution_key=contribution_key)
         except Exception as exc:
             _incr_merge_errors()
             logger.warning(
@@ -595,6 +539,85 @@ class KGIngestionPipeline:
                 exc,
             )
             return None
+
+    def _store_delta(self, delta: dict[str, Any], *, contribution_key: str | None) -> bool:
+        """Write one delta: True written, False not counted.
+
+        Not counted: an unknown type (skipped), or an attribution edge (written,
+        but bookkeeping rather than one of the graph's edges).
+        """
+        edge_type = str(delta["edge_type"])
+        src = str(delta["src"])
+        dst = str(delta["dst"])
+        cc = int(delta["call_count"])
+        vc = int(delta["verified_count"])
+        conf = float(delta["confidence"])
+        cid = str(delta["representative_capsule_id"])
+
+        if edge_type == "CALLS":
+            self._store.upsert_calls_edge(
+                agent_id=src,
+                model_id=dst,
+                call_count=cc,
+                verified_count=vc,
+                confidence=conf,
+                capsule_id=cid,
+                contribution_key=contribution_key,
+            )
+        elif edge_type == "USES_TOOL":
+            self._store.upsert_uses_tool_edge(
+                agent_id=src,
+                tool_id=dst,
+                call_count=cc,
+                verified_count=vc,
+                confidence=conf,
+                capsule_id=cid,
+                contribution_key=contribution_key,
+            )
+        elif edge_type == "ROUTES_TO":
+            self._store.upsert_routes_to_edge(
+                agent_id=src,
+                endpoint_id=dst,
+                call_count=cc,
+                verified_count=vc,
+                confidence=conf,
+                capsule_id=cid,
+                contribution_key=contribution_key,
+            )
+        elif edge_type == "SERVED_BY":
+            self._store.upsert_served_by_edge(
+                tool_id=src,
+                server_id=dst,
+                call_count=cc,
+                verified_count=vc,
+                confidence=conf,
+                capsule_id=cid,
+                contribution_key=contribution_key,
+            )
+        elif edge_type == "USES_SERVER":
+            self._store.upsert_uses_server_edge(
+                agent_id=src,
+                server_id=dst,
+                call_count=cc,
+                verified_count=vc,
+                capsule_id=cid,
+                contribution_key=contribution_key,
+            )
+            return False
+        elif edge_type == "ATTRIBUTED_TOOL":
+            self._store.upsert_attributed_tool_edge(
+                agent_id=src,
+                tool_id=dst,
+                call_count=cc,
+                verified_count=vc,
+                capsule_id=cid,
+                contribution_key=contribution_key,
+            )
+            return False
+        else:
+            logger.warning("Unknown edge_type %r — skipping delta", edge_type)
+            return False
+        return True
 
     # ------------------------------------------------------------------
     # Convenience property

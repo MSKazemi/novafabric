@@ -15,6 +15,9 @@ export interface KGStatus {
   edge_count: number;
   node_counts?: Record<string, number>;
   note?: string;
+  /** Capsules missing from the graph: ingesting one ended the worker process. */
+  left_out_count?: number;
+  left_out?: Array<{ capsule: string; reason: string; since: string }>;
 }
 
 export interface KGTopology {

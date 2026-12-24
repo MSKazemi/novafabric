@@ -115,6 +115,10 @@ class InvalidLifecycleTransitionError(Exception):
     """The lifecycle state machine does not allow the requested transition."""
 
 
+class ApprovalNoteTooLongError(ValueError):
+    """An approval note is longer than :data:`MAX_NOTE_CHARS`; no approval was recorded."""
+
+
 class DirectPromotionDeniedError(PromotionBlockedError):
     """Single-actor promotion into a protected stage lacks an explicit policy allow."""
 
@@ -1362,6 +1366,10 @@ def _require_direct_allow(
         raise DirectPromotionDeniedError(head + why + tail, public_message=head + public_why + tail)
 
 
+#: The longest approval note, in characters. As long as a legal-hold reason may be.
+MAX_NOTE_CHARS = 4_000
+
+
 def approve_asset(
     name: str,
     version: str,
@@ -1385,8 +1393,15 @@ def approve_asset(
 
     Returns a dict with keys: asset_name, asset_version, approver,
     approved_at, approval_id.
-    Raises AssetNotFoundError if the asset doesn't exist.
+    Raises AssetNotFoundError if the asset doesn't exist, and ApprovalNoteTooLongError
+    for a *note* over MAX_NOTE_CHARS characters.
     """
+    if len(note) > MAX_NOTE_CHARS:
+        raise ApprovalNoteTooLongError(
+            f"an approval note may be at most {MAX_NOTE_CHARS:,} characters, not "
+            f"{len(note):,}; no approval was recorded. Keep a longer text elsewhere and name "
+            "it here"
+        )
     notice = credential_warning(
         {"note": note}, kept_in="the registry and the audit log"
     )

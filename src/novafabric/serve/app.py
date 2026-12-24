@@ -5935,6 +5935,7 @@ def create_app(
                 detail="confirmation required (set confirmed=true)",
             )
         from novafabric.registry.service import (
+            ApprovalNoteTooLongError,
             AssetNotFoundError,
             InvalidLifecycleTransitionError,
             approve_asset,
@@ -5984,6 +5985,8 @@ def create_app(
             raise refused(404, str(e), f"{name}@{version}") from e
         except InvalidLifecycleTransitionError as e:
             raise refused(409, str(e), f"{name}@{version}") from e
+        except ApprovalNoteTooLongError as e:
+            raise refused(400, str(e), f"{name}@{version}") from e
 
         audit.append(
             action="approve_asset",
@@ -8604,6 +8607,7 @@ def create_app(
         IsolatedGraphQuery,
         IsolatedKG,
         KGBusyError,
+        KGCapsuleError,
         KGOpError,
         KGUnavailableError,
     )
@@ -8615,6 +8619,8 @@ def create_app(
     app.state.spkg_worker = _spkg
     #: Capsules per worker process, so requests get a turn during a long ingest.
     _KG_INGEST_BATCH = 200
+    #: Capsules left out of the graph that one answer names; it always counts them all.
+    _KG_LEFT_OUT_SHOWN = 100
 
     async def _kg_call(op: str, args: dict[str, Any] | None = None) -> Any:
         return await asyncio.to_thread(_kg.call, _kg_db_path(), op, args)
@@ -8626,6 +8632,31 @@ def create_app(
     app.add_exception_handler(KGUnavailableError, _kg_unavailable)
     app.add_exception_handler(KGBusyError, _kg_unavailable)
 
+    def _kg_leave_out(tracker: Any, cdir: Path, reason: str) -> None:
+        """Record and name a capsule whose ingest ended the worker: it is not tried again."""
+        tracker.leave_out(str(cdir.resolve()), reason)
+        logger.warning(
+            "KG ingest: %s is left out of the graph: %s while ingesting it. The other "
+            "capsules are not affected. To try it again, run `nova kg ingest %s --path %s`, "
+            "which has no memory or time limit.",
+            cdir.name, reason, cdir, _kg_db_path(),
+        )
+
+    def _kg_left_out_fields() -> dict[str, Any]:
+        """The capsules missing from the graph for that reason; empty when there are none."""
+        from novafabric.kg.ingest_tracker import read_left_out  # noqa: PLC0415
+
+        rows = read_left_out(_kg_db_path())
+        if not rows:
+            return {}
+        return {
+            "left_out_count": len(rows),
+            "left_out": [
+                {"capsule": Path(r.capsule_path).name, "reason": r.reason, "since": r.since}
+                for r in rows[:_KG_LEFT_OUT_SHOWN]
+            ],
+        }
+
     async def _kg_ingest_dirs(
         dirs: list[Path],
         tracker: Any,
@@ -8636,7 +8667,8 @@ def create_app(
         Returns False when the worker was told to stop before the end.
 
         A batch is marked in *tracker* only after its worker closed the store
-        cleanly. A failed batch raises with the earlier outcomes kept.
+        cleanly, or a new one could write to it. A failed batch raises with the earlier
+        outcomes kept. A capsule that ended its worker is left out, and the rest goes on.
         """
         pending = dirs
         while True:
@@ -8644,7 +8676,9 @@ def create_app(
             reply = await _kg_call("ingest", {"dirs": list(batch)})
             for item in reply["items"]:
                 cdir = batch[item["dir"]]
-                if "error" not in item:
+                if item.get("left_out"):
+                    _kg_leave_out(tracker, cdir, item["error"])
+                elif "error" not in item:
                     tracker.mark(str(cdir.resolve()))
                     if item["result"]["tampered"]:
                         # Ingested as unverified (like an unsealed capsule) but not
@@ -8668,6 +8702,8 @@ def create_app(
 
     def _log_kg_outcomes(outcomes: list[tuple[Path, dict[str, Any]]]) -> None:
         for cdir, item in outcomes:
+            if item.get("left_out"):
+                continue  # logged when it happened
             if "error" in item:
                 logger.warning(
                     "KG auto-ingest: failed to ingest %s — %s", cdir.name, item["error"]
@@ -8686,7 +8722,10 @@ def create_app(
         from novafabric.kg.capsule_ingest import files_read_whole  # noqa: PLC0415
 
         pending = await asyncio.to_thread(
-            lambda: [d for d in dirs if not tracker.contains(str(d.resolve()))]
+            lambda: [
+                d for d in dirs
+                if not tracker.contains(p := str(d.resolve())) and not tracker.is_left_out(p)
+            ]
         )
         # The limits of a request that no proxy forwarded: none on a local server.
         bounds = read_bounds(diff_configured, shared=diff_shared, headers={})
@@ -8761,7 +8800,7 @@ def create_app(
             }
         try:
             public = _kg_status_public(await _kg_call("status"))
-            return _shown_db_path(public, full=full_paths(request))
+            return {**_shown_db_path(public, full=full_paths(request)), **_kg_left_out_fields()}
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
@@ -9749,6 +9788,7 @@ def create_app(
         from novafabric.compliance.export._seal_guard import seal_verdict
         from novafabric.kg.capsule_ingest import capsule_event_files as _event_files
         from novafabric.kg.capsule_ingest import files_read_whole
+        from novafabric.kg.ingest_tracker import note_ingested
         from novafabric.trust.novaseal.capsule_verify import seal_status_of
 
         await _hold_files_to_limits(
@@ -9790,6 +9830,7 @@ def create_app(
                     "or directory); nothing was ingested",
                     "note": "",
                 }
+            note_ingested(_kg_db_path(), str(target.resolve()))
             notes = [flag_note] if flag_note else []
             if result["tampered"]:
                 notes.append(
@@ -9819,6 +9860,12 @@ def create_app(
             }
         except (KGUnavailableError, KGBusyError):
             raise
+        except KGCapsuleError as exc:
+            _kg_leave_out(_get_kg_ingest_tracker(), target, str(exc))
+            return {
+                "ok": False, "ingested": 0, "written": 0, "error": str(exc),
+                "note": "This capsule is left out of the graph; the others are not affected.",
+            }
         except Exception as exc:  # noqa: BLE001
             return {
                 "ok": False, "ingested": 0, "written": 0,
@@ -10030,7 +10077,8 @@ def create_app(
 
         Scans *capsule_base* (defaults to the server's capsule_dir) for
         subdirectories and ingests each one.  Already-ingested directories
-        tracked in the IngestTracker are skipped.
+        tracked in the IngestTracker are skipped. One that ended its worker is left out,
+        now and on later calls: it counts as failed, and ``left_out`` names it.
 
         Returns ``{ok, total, newly_ingested, skipped, failed, capsule_base, kg_path}``.
         ``seal_invalid_runs`` names the directories, skipped ones included, whose
@@ -10054,7 +10102,12 @@ def create_app(
         tracker = _get_kg_ingest_tracker()
         # No store: what the tracker lists was ingested into one that is gone.
         new_store = not _kg_db_path().exists()
-        pending = [d for d in dirs if new_store or not tracker.contains(str(d.resolve()))]
+        paths = {d: str(d.resolve()) for d in dirs}
+        left_before = [d for d in dirs if not new_store and tracker.is_left_out(paths[d])]
+        pending = [
+            d for d in dirs
+            if new_store or not (tracker.contains(paths[d]) or tracker.is_left_out(paths[d]))
+        ]
         outcomes: list[tuple[Path, dict[str, Any]]] = []
         failure: dict[str, str] = {}
         readable: list[Path] = []
@@ -10078,11 +10131,13 @@ def create_app(
         except Exception as exc:  # noqa: BLE001
             failure = {"error": client_error_text(exc, where="KG ingest-all")}
 
-        newly_ingested, skipped, failed = 0, len(dirs) - len(pending), 0
+        newly_ingested, failed = 0, len(left_before)
+        skipped = len(dirs) - len(pending) - failed
         tampered: list[str] = []
         for cdir, item in outcomes:
             if "error" in item:
-                logger.warning("kg ingest-all: failed %s — %s", cdir.name, item["error"])
+                if not item.get("left_out"):  # logged when it happened
+                    logger.warning("kg ingest-all: failed %s — %s", cdir.name, item["error"])
                 failed += 1
                 continue
             if item["result"]["tampered"]:
@@ -10093,6 +10148,7 @@ def create_app(
                 skipped += 1
         # Over every directory: a skipped one is not in outcomes.
         seal_fields = await asyncio.to_thread(_seal_run_fields, dirs)
+        left_out_fields = _kg_left_out_fields()
         if failure:
             return {
                 "ok": False,
@@ -10101,6 +10157,7 @@ def create_app(
                 "newly_ingested": newly_ingested,
                 "skipped": len(dirs) - newly_ingested - failed,
                 "failed": failed,
+                **left_out_fields,
                 **seal_fields,
             }
 
@@ -10113,6 +10170,7 @@ def create_app(
             # Additive: capsules whose .seal exists but failed verification (ingested as
             # unverified, like an unsealed one, but not the same thing).
             "tampered_capsules": tampered,
+            **left_out_fields,
             **seal_fields,
             "capsule_base": shown_path(base, full=full_paths(request)),
             "kg_path": shown_path(kg_path, full=full_paths(request)),
@@ -10132,7 +10190,11 @@ def create_app(
             }
         try:
             public = _kg_status_public(await _kg_call("status"))
-            return {"ok": True, **_shown_db_path(public, full=full_paths(request))}
+            return {
+                "ok": True,
+                **_shown_db_path(public, full=full_paths(request)),
+                **_kg_left_out_fields(),
+            }
         except (KGUnavailableError, KGBusyError):
             raise
         except Exception as exc:  # noqa: BLE001
@@ -10855,10 +10917,12 @@ def create_app(
                 status = await _kg_call("status")
                 store_health = status.get("store_health", "unknown")
                 edge_count_kg = status.get("edge_count", 0)
+                left_out = _kg_left_out_fields().get("left_out_count", 0)
                 checks.append({
                     "name": "kg_store",
                     "ok": store_health == "ok",
-                    "detail": f"{store_health} · {edge_count_kg} edges",
+                    "detail": f"{store_health} · {edge_count_kg} edges"
+                    + (f" · {left_out} capsule(s) left out" if left_out else ""),
                 })
             except Exception as exc:  # noqa: BLE001
                 detail = client_error_text(exc, where="the knowledge graph check")

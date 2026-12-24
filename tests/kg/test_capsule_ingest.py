@@ -201,7 +201,7 @@ def test_a_refused_capsule_is_counted_once_after_a_re_ingest(
     # key, so ingesting A again replaces it. Folded into B's key, the re-ingest
     # would add A's calls a second time (7 instead of 5).
     real = store.upsert_calls_edge
-    failures = {"left": 2}
+    failures = {"left": 3}  # A's edges together, then alone, then B's pre-flush
 
     def flaky(*args: Any, **kwargs: Any) -> None:
         if failures["left"] > 0:

@@ -2301,7 +2301,9 @@ control its behaviour:
 
 The set of already-ingested capsule directories is persisted in a SQLite sidecar
 (`ingest_tracker.db`) so restarts don't re-process the entire history.  The tracker
-is implemented in `src/novafabric/kg/ingest_tracker.py` (`IngestTracker` class).
+is implemented in `src/novafabric/kg/ingest_tracker.py` (`IngestTracker` class).  Its
+`left_out` table names the capsules whose ingest ended the worker; they are not retried by
+themselves ([the rules](cli-reference.md#the-graph-in-nova-serve-isolation-and-recovery)).
 
 ### Topology cache
 

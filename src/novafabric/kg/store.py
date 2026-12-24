@@ -17,7 +17,8 @@ import logging
 import os
 import threading
 import weakref
-from contextlib import suppress
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -285,6 +286,10 @@ def _open_database(kuzu: Any, db_path: Path, *, read_only: bool) -> Any:
     return kuzu.Database(str(db_path))
 
 
+class _TakeBackError(Exception):
+    """Ends the transaction of :meth:`KGStore.check_writable`."""
+
+
 class KGStore:
     """KuzuDB-backed capsule knowledge graph.
 
@@ -378,6 +383,32 @@ class KGStore:
                 self._conn.execute(ddl)
         self._initialized = True
         logger.info("KG schema initialised at %s", self.db_path)
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """Keep all that is written inside, or none of it.
+
+        Also after a crash: the store's log gets nothing before the commit. Only for a
+        store that one thread writes to. Raises RuntimeError if the commit fails, as it
+        does after a write inside failed.
+        """
+        with self._write_lock:
+            self._conn.execute("BEGIN TRANSACTION")
+        try:
+            yield
+        except BaseException:
+            with self._write_lock, suppress(RuntimeError):  # Kuzu may have done it already
+                self._conn.execute("ROLLBACK")
+            raise
+        with self._write_lock:
+            self._conn.execute("COMMIT")
+
+    def check_writable(self) -> None:
+        """Write an edge and take it back. Raises if the store cannot take one."""
+        self.init_schema()
+        with suppress(_TakeBackError), self.transaction():
+            self.upsert_calls_edge("nova-check", "nova-check", 1, 0, 0.0, "")
+            raise _TakeBackError
 
     # ------------------------------------------------------------------
     # Internal helpers (lock must be held by caller)

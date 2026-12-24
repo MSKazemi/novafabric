@@ -12807,9 +12807,10 @@ nova approve my-model@v2 --approver alice --note "Reviewed eval results"
 
 Options:
 - `--approver TEXT` — name or ID of the approver (default: current OS user)
-- `--note TEXT` — optional approval note recorded in the audit log
+- `--note TEXT` — optional approval note recorded in the audit log, at most 4,000 characters
 
-Exits with code 1 if the asset is not found or not in `pending_approval` state.
+Exits with code 1 if the asset is not found or not in `pending_approval` state, or if the note is
+too long; then no approval is recorded.
 
 ---
 
@@ -14931,7 +14932,9 @@ nova kg init --path /data/nova/kg/nova_kg.kuzu
 
 Show KG store health, total edge count, and **per-type node counts** in a Rich text
 panel. A store whose counts cannot be read (for example one with no schema) is reported
-as `error` with the reason, and the command exits 1.
+as `error` with the reason, and the command exits 1. Capsules that `nova serve`
+[left out of the graph](#the-graph-in-nova-serve-isolation-and-recovery) are listed with
+the cause (works today); the counts do not hold them, and the exit code stays 0.
 
 `nova kg status`, `nova kg query` and `nova kg audit` open an existing store
 read-only, so they leave its files unchanged. If Kuzu refuses a read-only open for
@@ -15100,7 +15103,24 @@ The dashboard's KG reads open the store read-only, with the same fallback as
 for writing: if one of them ends the worker, the graph is off for reads too (see
 below for how long).
 
-If a worker dies (except as described next for closing the store), stops responding for
+**One capsule that ends the worker is left out, and the graph stays on** (works today).
+If a worker dies, stops responding or takes too much memory while it ingests a capsule,
+the server starts a new worker that writes to the store and takes it back. If that
+succeeds, the capsule is to blame: it is left out, it does not count as a failure, and
+the ingest goes on with the next one. None of its edges are in the graph, because the
+edges of one capsule are written together or not at all. (If the store refuses one of them,
+they are written one by one, and a worker that then dies can leave a part.) The server logs
+one warning with the capsule's name and the cause and does not try it again by itself, also
+after a restart. `GET /api/kg/status` and `GET /v1/kg/status` add `left_out_count` and
+`left_out` (`capsule`, `reason` and `since` of the first 100), and so does
+`POST /api/kg/ingest-all`, which counts such a capsule under `failed` on every call.
+`nova kg status` lists them too. To try one again, run `nova kg ingest CAPSULE_DIR --path
+STORE`, which has no memory or time limit, or send it to `POST /api/kg/ingest`; a
+successful ingest ends the record. A capsule can be left out through no fault of its own,
+for example when the system kills the worker because the machine is out of memory.
+
+If a worker dies (except as described above for one capsule and below for closing the
+store), stops responding for
 five minutes, takes too much memory (below), cannot be started, or cannot open the
 store, the server pauses the graph, logs one `Knowledge graph paused` error and keeps serving. The KG routes
 answer `503` with `KG unavailable: <reason>`, which says when the next try is. The
@@ -15123,13 +15143,14 @@ A purge is never reported as done after such a crash.
 **A memory limit** stops a worker that uses more than 4096 MiB of resident memory (works
 today; on Linux only, because the server reads it from `/proc`). KuzuDB can take over
 1 GB in a few seconds while it closes a damaged store. Such a stop counts like a crash
-at the same point, with the same rules and the same advice: rebuild the store. The error
+at the same point, with the same rules: a capsule that needs more is left out, and a store
+that needs more to close is to be rebuilt. The error
 says `the worker used more than 4096 MiB of memory`. The memory is checked ten times a
 second, so a worker can pass the limit for a moment.
 [`NOVAFABRIC_KG_WORKER_MAX_MB`](#environment-variables) changes the limit: set it lower on
 a machine with little memory, or higher if one capsule with thousands of new edges needs
 more. A healthy worker used about 170 MB to read a store of 73 or 301 MB, and about
-0.9 MB more for each edge it created (synthetic stores, one laptop). A long ingest
+0.3 MB more for each edge of a capsule it wrote (synthetic stores, one laptop). A long ingest
 therefore goes on in a new worker once it has passed a quarter of the limit. The limit
 does not cover the `nova kg` commands, which open the store themselves.
 
