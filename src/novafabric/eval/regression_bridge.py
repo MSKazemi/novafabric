@@ -22,7 +22,9 @@ nothing is uploaded.
 
 A case that cannot be used is returned as ``excluded`` with its reasons and the
 dataset is left as it was. The secret and e-mail checks are pattern matches, not
-proof of redaction; the reviewer's attestation is required as well.
+proof of redaction; the reviewer's attestation is required as well. An input that is
+unchanged text from the capsule contradicts that attestation and is excluded, unless
+the reviewer approves the captured text itself.
 
 Output is deterministic: items sorted by ``item_id``, canonical JSON, no
 timestamps. The same reviewed cases give the same dataset hash.
@@ -35,13 +37,15 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, Sequence
+from typing import Any, Iterator, Literal, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from novafabric._capsule_fs import CapsuleEntryError
+from novafabric._capsule_fs import CapsuleEntryError, list_capsule, read_capsule_file
 from novafabric._capsule_incomplete import incomplete_capsule_kind
 from novafabric._capsule_manifest import CapsuleManifestError, read_capsule_manifest
+from novafabric._lines import split_lines
+from novafabric._record_limit import check_record_count
 from novafabric._safe_path import atomic_write_bytes
 from novafabric.capture.secrets import scan_text_rule_ids
 from novafabric.eval.experiment_dataset import DatasetError, DatasetItem, load_dataset
@@ -56,6 +60,14 @@ _EMAIL_RE = re.compile(
     r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24}"
 )
 _MAX_FIELD_CHARS = 20_000
+#: Largest capsule file compared with a case. A larger one is never read in part: the
+#: case is excluded as ``capture_not_checked``.
+_MAX_COMPARED_BYTES = 64 * 1024 * 1024
+#: An input this long is also searched for inside a longer captured text. A shorter one
+#: must equal a whole captured string: common short phrases occur in any long prompt.
+_MIN_CONTAINED_CHARS = 40
+#: JSON held as a string inside JSON (a tool call's arguments) is parsed this deep.
+_MAX_EMBEDDED_JSON = 4
 
 ExclusionReason = Literal[
     "capsule_unreadable",
@@ -68,6 +80,8 @@ ExclusionReason = Literal[
     "email_detected",
     "answer_in_input",
     "holdout_overlap",
+    "unchanged_captured_text",
+    "capture_not_checked",
 ]
 
 
@@ -90,6 +104,9 @@ class ReviewedCase(BaseModel):
     trace_id: str | None = Field(default=None, max_length=256)
     synthetic_or_redacted: bool = False
     pii_reviewed: bool = False
+    #: The reviewer approves an input that is unchanged text from the capsule. The
+    #: comparison is then not made, and the item's provenance says so.
+    captured_text_approved: bool = False
     #: False when the failure cannot be reproduced by running a command on ``input``.
     reproducible: bool = True
 
@@ -141,6 +158,68 @@ def _source(capsule_dir: Path) -> tuple[dict[str, object], list[ExclusionReason]
     return source, []
 
 
+def _strings(document: Any) -> Iterator[str]:
+    """Every string in parsed JSON or YAML, also in JSON held as a string."""
+    stack, seen = [(document, 0)], set()
+    while stack:
+        node, embedded = stack.pop()
+        if isinstance(node, str):
+            yield node
+            if embedded < _MAX_EMBEDDED_JSON and node.lstrip()[:1] in ("{", "["):
+                try:
+                    stack.append((json.loads(node), embedded + 1))
+                except (ValueError, RecursionError):
+                    pass  # not JSON: already yielded as text
+        elif isinstance(node, (dict, list)) and id(node) not in seen:
+            seen.add(id(node))  # YAML aliases share one object
+            children = node.values() if isinstance(node, dict) else node
+            stack.extend((child, embedded) for child in children)
+
+
+def _captured_texts(capsule_dir: Path) -> Iterator[str]:
+    """The text the capsule holds: each file, and each string of its JSON records."""
+    manifest = read_capsule_manifest(capsule_dir, operation="regression-bridge")
+    if manifest is not None:
+        yield from _strings(manifest.data)
+    for rel in list_capsule(capsule_dir, operation="regression-bridge").files:
+        if rel in _ANNOTATION_FILES:
+            continue
+        raw = read_capsule_file(
+            capsule_dir, rel, operation="regression-bridge", max_bytes=_MAX_COMPARED_BYTES
+        )
+        text = raw.decode("utf-8", errors="replace")
+        yield text
+        if rel.endswith(".jsonl"):
+            documents = split_lines(text)
+            check_record_count(documents, capsule_dir / rel)
+        elif rel.endswith(".json"):
+            documents = [text]
+        else:
+            continue
+        for document in documents:
+            try:
+                parsed = json.loads(document)
+            except (ValueError, RecursionError):
+                continue  # compared as text above
+            yield from _strings(parsed)
+
+
+def _captured_text_problems(case: ReviewedCase, capsule_dir: Path) -> list[ExclusionReason]:
+    """Whether the case's input is text the capsule holds, unchanged."""
+    if case.captured_text_approved:
+        return []
+    wanted = _normalise(case.input)
+    contained = len(wanted) >= _MIN_CONTAINED_CHARS
+    try:
+        for text in _captured_texts(capsule_dir):
+            found = _normalise(text)
+            if found == wanted or (contained and wanted in found):
+                return ["unchanged_captured_text"]
+    except (OSError, CapsuleEntryError, CapsuleManifestError):
+        return ["capture_not_checked"]
+    return []
+
+
 def _review_problems(case: ReviewedCase) -> tuple[list[ExclusionReason], tuple[str, ...]]:
     reasons: list[ExclusionReason] = []
     if not (case.synthetic_or_redacted and case.pii_reviewed):
@@ -157,7 +236,6 @@ def _review_problems(case: ReviewedCase) -> tuple[list[ExclusionReason], tuple[s
         for value in (
             case.input,
             case.expected,
-            case.reviewer,
             case.data_license,
             case.rubric,
             case.group,
@@ -165,19 +243,29 @@ def _review_problems(case: ReviewedCase) -> tuple[list[ExclusionReason], tuple[s
         )
         if value
     ]
-    rules = tuple(sorted({rule for text in texts for rule in scan_text_rule_ids(text)}))
+    rules = tuple(
+        sorted({rule for text in [*texts, case.reviewer] for rule in scan_text_rule_ids(text)})
+    )
     if rules:
         reasons.append("secret_detected")
-    # The reviewer field is an identity and may be an address; the case may not.
-    if any(_EMAIL_RE.search(text) for text in (case.input, case.expected or "", case.rubric)):
+    # The reviewer field is an identity and may be an address; nothing else may.
+    if any(_EMAIL_RE.search(text) for text in texts):
         reasons.append("email_detected")
     return reasons, rules
 
 
-def _group_of(item: DatasetItem) -> str | None:
-    provenance = (item.metadata or {}).get(PROVENANCE_KEY)
-    group = provenance.get("group") if isinstance(provenance, dict) else None
-    return group if isinstance(group, str) else None
+def _origins(provenance: object) -> set[tuple[str, str]]:
+    """What ties a case to its incident: the group, trace, run and capsule digest.
+
+    The group is typed by hand, so two cases of one run can carry different ones.
+    """
+    if not isinstance(provenance, dict):
+        return set()
+    source = provenance.get("source")
+    named = [(key, provenance.get(key)) for key in ("group", "trace_id")]
+    if isinstance(source, dict):
+        named += [(key, source.get(key)) for key in ("run_id", "capsule_digest")]
+    return {(key, value) for key, value in named if isinstance(value, str)}
 
 
 def _load_items(path: Path) -> list[DatasetItem]:
@@ -187,11 +275,16 @@ def _load_items(path: Path) -> list[DatasetItem]:
         raise RegressionBridgeError(str(exc)) from exc
 
 
-def _overlaps_holdout(case: ReviewedCase, holdouts: Sequence[Path]) -> bool:
+def _overlaps_holdout(
+    case: ReviewedCase, source: dict[str, object], holdouts: Sequence[Path]
+) -> bool:
     wanted = _normalise(case.input)
+    origins = _origins({"group": case.group, "trace_id": case.trace_id, "source": source})
     for path in holdouts:
         for item in _load_items(path):
-            if _normalise(item.input_text()) == wanted or _group_of(item) == case.group:
+            if _normalise(item.input_text()) == wanted:
+                return True
+            if origins & _origins((item.metadata or {}).get(PROVENANCE_KEY)):
                 return True
     return False
 
@@ -240,7 +333,9 @@ def promote_failure(
     source, reasons = _source(capsule)
     problems, rules = _review_problems(case)
     reasons += problems
-    if _overlaps_holdout(case, holdouts):
+    if source:  # else the capsule could not be used, and the reason is given
+        reasons += _captured_text_problems(case, capsule)
+    if _overlaps_holdout(case, source, holdouts):
         reasons.append("holdout_overlap")
     if reasons:
         return PromotionResult("excluded", item_id, tuple(reasons), rules)
@@ -255,6 +350,8 @@ def promote_failure(
     }
     if case.trace_id is not None:  # a null would not survive the round trip
         provenance["trace_id"] = case.trace_id
+    if case.captured_text_approved:
+        provenance["captured_text_approved"] = True
     item = DatasetItem(
         item_id=item_id,
         input=case.input,
