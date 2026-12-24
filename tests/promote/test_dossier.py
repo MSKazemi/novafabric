@@ -13,6 +13,7 @@ import pytest
 import yaml
 
 from novafabric.capture.finalize import evidence_digests
+from novafabric.eval.annotation_store import annotation_subject_digest
 from novafabric.eval.experiment import (
     DatasetRef,
     Experiment,
@@ -31,6 +32,11 @@ from novafabric.eval.scores import (
     append_score,
 )
 from novafabric.evidence.signing import LocalSigner, generate_keypair
+from novafabric.interop.langfuse_scores import (
+    EvaluatorBinding,
+    import_langfuse_scores,
+    map_langfuse_scores,
+)
 from novafabric.interop.mlflow_registry_attest import attest_model_version
 from novafabric.lineage._store import LineageStore
 from novafabric.lineage._types import LineageEdge
@@ -424,6 +430,60 @@ def test_a_human_objection_is_shown_and_is_not_an_approval(tmp_path: Path) -> No
     unreadable = build_dossier(candidate, trust=TRUST, data_dir=tmp_path / "scores")
     assert unreadable.human_review.status == "unreadable"
     assert "human review scores" in unreadable.not_assessed
+
+
+def _langfuse_annotation(capsule: Path, scores: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Import one Langfuse annotation of *capsule* the way a user does."""
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(scores))
+    record = {
+        "id": "s1",
+        "name": "safe_to_release",
+        "source": "ANNOTATION",
+        "dataType": "BOOLEAN",
+        "value": 1,
+        "timestamp": "2026-01-02T03:04:05.000Z",
+        "traceId": "tr-1",
+    }
+    mapped = map_langfuse_scores(
+        json.dumps([record]).encode(),
+        subjects={("trace", "tr-1"): annotation_subject_digest(capsule)},
+        evaluators={("safe_to_release", "ANNOTATION"): EvaluatorBinding("reviewers", DIGEST)},
+    )
+    (imported,) = import_langfuse_scores(capsule, mapped)
+    assert imported.status == "imported"
+
+
+def test_an_imported_annotation_is_shown_but_is_no_recorded_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    candidate = _sealed(tmp_path, "01HZY0000000000000000000AA", "m2")
+    _langfuse_annotation(candidate, tmp_path / "home", monkeypatch)
+
+    dossier = build_dossier(candidate, trust=TRUST)
+
+    assert dossier.human_review.status == "imported"
+    (shown,) = dossier.human_review.scores
+    assert (shown["metric"], shown["value"], shown["imported"]) == ("safe_to_release", True, True)
+    assert "human review scores" in dossier.not_assessed
+    assert (
+        "human review: 1 human score(s) were imported from another tool; nothing shows that a "
+        "person gave them" in dossier.gaps
+    )
+
+
+def test_a_review_recorded_here_counts_next_to_an_imported_one(tmp_path: Path) -> None:
+    own = _score(True, ScoreSource.HUMAN, "reviewer:a")
+    other = _score(True, ScoreSource.HUMAN, "mlflow:human:x").model_copy(
+        update={"external_ref": "mlflow:tr-1/a-1"}
+    )
+    candidate = _sealed(tmp_path, "run-cand", "m2", (own, other))
+
+    dossier = build_dossier(candidate, trust=TRUST, data_dir=tmp_path / "scores")
+
+    assert dossier.human_review.status == "recorded"
+    assert [s["imported"] for s in dossier.human_review.scores] == [False, True]
+    assert "human review scores" not in dossier.not_assessed
+    assert any("1 human score(s) were imported" in gap for gap in dossier.gaps)
 
 
 def test_a_signed_rejection_names_no_approver(tmp_path: Path) -> None:

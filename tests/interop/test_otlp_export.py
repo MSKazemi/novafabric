@@ -22,6 +22,7 @@ from novafabric.interop.otlp_export import (
     build_trace_request,
     export_capsule,
 )
+from novafabric.otel.genai_ingest import ingest_otlp_json, write_ingest_capsule_finalized
 
 PROMPT = "PROMPT-TEXT-MUST-STAY-LOCAL"
 REPLY = "REPLY-TEXT-MUST-STAY-LOCAL"
@@ -195,6 +196,41 @@ def test_no_content_leaves_at_any_capture_level(
     ((_, _, body),) = receiver.requests
     for text in CONTENT:
         assert text.encode() not in body
+
+
+def test_every_span_of_an_imported_capsule_says_it_was_imported(tmp_path: Path) -> None:
+    native = build_trace_request(_capsule(tmp_path))
+    assert "novafabric.capture_mode" not in json.dumps(native)
+
+    imported, _ = write_ingest_capsule_finalized(ingest_otlp_json(native), tmp_path / "in")
+    spans = _spans(build_trace_request(imported))
+
+    assert len(spans) == 3
+    for span in spans:
+        assert _attributes(span)["novafabric.capture_mode"] == {"stringValue": "otel-import"}
+
+
+def test_the_import_mark_is_known_when_it_comes_back(tmp_path: Path) -> None:
+    first, _ = write_ingest_capsule_finalized(
+        ingest_otlp_json(build_trace_request(_capsule(tmp_path))), tmp_path / "one"
+    )
+
+    result = ingest_otlp_json(build_trace_request(first))
+
+    assert "novafabric.capture_mode" not in json.dumps([result.model_calls, result.tool_calls])
+    assert "novafabric.capture_mode" not in result.dropped_keys
+
+
+@pytest.mark.parametrize("mode", ["manual", "cli-wrapper", "sdk-decorator"])
+def test_only_a_capsule_novafabric_did_not_capture_is_marked(tmp_path: Path, mode: str) -> None:
+    capsule = _capsule(tmp_path)
+    manifest = yaml.safe_load((capsule / "capsule.yaml").read_text())
+    (capsule / "capsule.yaml").write_text(yaml.safe_dump({**manifest, "capture_mode": mode}))
+
+    marks = [_attributes(span).get("novafabric.capture_mode")
+             for span in _spans(build_trace_request(capsule))]
+
+    assert marks == [{"stringValue": "manual"} if mode == "manual" else None] * 3
 
 
 def test_content_in_a_metadata_field_of_the_wrong_type_is_dropped(tmp_path: Path) -> None:

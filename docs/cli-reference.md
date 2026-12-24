@@ -8907,7 +8907,7 @@ print(json.dumps(dossier.as_dict(), indent=2))
 | `tool_schemas` | The [schema verdict](#nova-validate-path) capture recorded for each tool call | Every call has a verdict for its arguments and its result, under a verified seal |
 | `tool_permissions` | `tool-permission-events.jsonl` of the candidate, which only your own code writes | Never |
 | `lineage` | The inputs in `assets.jsonl`, compared with `lineage_store=LineageStore(read=True)` (from `novafabric.lineage`) | Never |
-| `human_review` | Human scores of the candidate, such as those from [`nova annotate`](#nova-annotate-experimental-adr-0118) | At least one is recorded, favourable or not |
+| `human_review` | Human scores of the candidate, such as those from [`nova annotate`](#nova-annotate-experimental-adr-0118) | At least one is recorded here, favourable or not. Scores imported from MLflow or Langfuse are shown with `"imported": true`; alone they give the status `imported`, which does not count |
 
 Prompt and model lineage, and risk policy and tool behaviour rules, are always in `not_assessed`,
 however good the scores are. Lineage records only the inputs a run declared, so a prompt or model that
@@ -9240,6 +9240,9 @@ bands: alpha >= 0.80 `reliable`, 0.67 to under 0.80 `tentative`, below 0.67 `unr
   the report, not from someone who can guess it.
 - When one rater scored the same item twice without a correction, the later record counts
   and the repeat is counted in `duplicate_ratings_ignored`.
+- **Imported scores are named.** A human score imported from MLflow or Langfuse is used, but nothing
+  shows that a person gave it. The text says how many there are; the JSON has
+  `imported_human_scores`, and `imported_ratings` for each criterion.
 - Both output modes carry the evaluation-integrity honesty line (`honesty_line` in JSON).
 
 Exit codes: `0` report produced (including a capsule with no human scores); `2` the

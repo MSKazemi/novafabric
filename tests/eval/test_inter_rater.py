@@ -286,6 +286,22 @@ class TestReport:
         assert report.human_scores == 0
         assert report.criteria == []
 
+    def test_imported_ratings_are_counted_apart(self) -> None:
+        imported = [
+            _score(n, subject, "mlflow:human:x", value).model_copy(
+                update={"external_ref": f"mlflow:tr-1/{n}"}
+            )
+            for n, subject, value in ((3, 1, True), (4, 2, False))
+        ]
+        own = [_score(1, 1, "a", True), _score(2, 2, "a", False)]
+
+        report = build_inter_rater_report([*own, *imported])
+
+        assert (report.human_scores, report.imported_human_scores) == (4, 2)
+        assert (report.criteria[0].n_ratings, report.criteria[0].imported_ratings) == (4, 2)
+        alone = build_inter_rater_report(own)
+        assert (alone.imported_human_scores, alone.criteria[0].imported_ratings) == (0, 0)
+
     def test_report_carries_the_honesty_line(self) -> None:
         dumped = build_inter_rater_report([]).model_dump(mode="json")
         assert dumped["honesty_line"] == HONESTY_LINE

@@ -357,7 +357,8 @@ Older NovaFabric versions reject a `scores.jsonl` that holds `reviewer_role`, `e
 - MLflow does not say that the trace and the capsule describe the same execution; you assert it.
 - A score is not signed by the reviewer, and an imported review is a claim read from MLflow, not
   proof of who reviewed what: a program that can write to the server can call itself human. For
-  signed human review use `nova annotate`.
+  signed human review use `nova annotate`. The promotion dossier shows an imported review as
+  imported and does not count it as a recorded one.
 - `revised` and the import of judges and code were tested with a stand-in client, not yet against a
   real MLflow server.
 - Changes between two imports are not seen; only the state at each import is recorded.

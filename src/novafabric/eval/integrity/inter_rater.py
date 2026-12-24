@@ -81,6 +81,8 @@ class CriterionAgreement(BaseModel):
     n_ratings: int = Field(ge=0)
     single_rated_items: int = Field(ge=0)
     duplicate_ratings_ignored: int = Field(ge=0)
+    #: Records of this criterion that were imported from another tool.
+    imported_ratings: int = Field(default=0, ge=0)
     reason: str | None = None
 
 
@@ -91,6 +93,8 @@ class InterRaterReport(BaseModel):
     human_scores: int = Field(ge=0)
     other_scores_ignored: int = Field(ge=0)
     superseded_ignored: int = Field(ge=0)
+    #: Of ``human_scores``: imported, so ``human`` is another tool's word.
+    imported_human_scores: int = Field(default=0, ge=0)
     criteria: list[CriterionAgreement]
     honesty_line: str = HONESTY_LINE
 
@@ -207,6 +211,7 @@ def _criterion(name: str, scores: Sequence[Score]) -> CriterionAgreement:
             n_ratings=sum(len(unit) for unit in pairable),
             single_rated_items=len(units) - len(pairable),
             duplicate_ratings_ignored=duplicates,
+            imported_ratings=sum(score.imported for score in scores),
             reason=reason,
         )
 
@@ -258,5 +263,6 @@ def build_inter_rater_report(
         human_scores=len(humans),
         other_scores_ignored=len(scores) - len(humans),
         superseded_ignored=len(humans) - len(effective),
+        imported_human_scores=sum(s.imported for s in humans),
         criteria=[_criterion(n, by_name[n]) for n in names],
     )
