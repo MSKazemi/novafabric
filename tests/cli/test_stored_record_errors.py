@@ -334,6 +334,13 @@ def test_a_rollback_never_restores_or_silently_passes_over_a_damaged_version(
     assert _rows(released) == before
 
 
+#: No command can name such a registration, so the refusal says what can be done.
+_REPAIR = (
+    "no command can repair its name or version: restore the registry from a backup set "
+    "with 'nova restore', or correct the row in the registry database"
+)
+
+
 @pytest.mark.parametrize("extra", [[], ["--to", "1.0.0"]])
 @pytest.mark.parametrize("damaged", ["2.0.0", "3.0.0", "4.0.0"])
 def test_a_rollback_refuses_beside_a_version_text_that_cannot_be_read(
@@ -349,7 +356,10 @@ def test_a_rollback_refuses_beside_a_version_text_that_cannot_be_read(
     assert result.exit_code == 1, result.output
     # The status history still knows the version; 4.0.0 has none.
     record = "damaged-asset" if damaged == "4.0.0" else f"damaged-asset@{damaged}"
-    assert f"error: a stored asset cannot be read (the record is '{record}')\n" in result.stderr
+    assert (
+        f"error: a stored asset cannot be read (the record is '{record}'; {_REPAIR})\n"
+        in result.stderr
+    )
     assert _rows(released) == before
 
 
@@ -364,8 +374,44 @@ def test_a_rollback_refuses_when_a_registration_is_not_what_its_history_names(
     result = runner.invoke(app, ["rollback", "damaged-asset", "--to", "1.0.0"])
 
     assert result.exit_code == 1, result.output
-    assert "(the record is 'damaged-asset@3.0.0')\n" in result.stderr
+    assert f"(the record is 'damaged-asset@3.0.0'; {_REPAIR})\n" in result.stderr
     assert _rows(released) == before
+
+
+@pytest.mark.parametrize("extra", [[], ["--to", "1.0.0"]])
+@pytest.mark.parametrize("stored", [_STORED.encode(), b"production\xff"])
+@pytest.mark.parametrize("spec", [None, '{"edited": true}'])
+def test_a_rollback_refuses_when_the_newest_production_version_has_an_unknown_status(
+    released: Path, stored: bytes, extra: list[str], spec: str | None
+) -> None:
+    """It may be in production, and then it is the one to withdraw, not 2.0.0."""
+    _set(released, "status", "production", "2.0.0")
+    _set(released, "status", stored, "3.0.0")
+    if spec is not None:
+        _set(released, "spec_json", spec, "3.0.0")
+    before = _rows(released)
+
+    result = runner.invoke(app, ["rollback", "damaged-asset", *extra])
+
+    assert result.exit_code == 1, result.output
+    assert (
+        "error: a stored asset cannot be read (the record is 'damaged-asset@3.0.0')\n"
+        in result.stderr
+    )
+    assert _STORED not in result.output
+    assert _rows(released) == before
+
+
+def test_an_unknown_status_of_an_older_version_does_not_block_a_rollback(
+    released: Path,
+) -> None:
+    """3.0.0 entered production after it, so 3.0.0 is the one to withdraw either way."""
+    _set(released, "status", _STORED, "1.0.0")
+
+    result = runner.invoke(app, ["rollback", "damaged-asset", "--to", "2.0.0"])
+
+    assert result.exit_code == 0, result.output
+    assert _statuses(released)[1:] == [b"production", b"archived", b"development"]
 
 
 def test_a_rollback_passes_over_a_version_that_was_unregistered(released: Path) -> None:

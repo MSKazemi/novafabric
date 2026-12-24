@@ -41,7 +41,9 @@ section: Fixed
   every rollback of the asset fail, and `latest` too. A rollback to a healthy version now works, also when the version it
   withdraws is the damaged one. It is refused when the version text of a registration is damaged, or is not what the
   status history gives for it, because that may be the version in production, and when the status or spec of the version
-  to restore cannot be read, also if that version was in production before. An asset whose type is not UTF-8 text is
+  to restore cannot be read, also if that version was in production before. It is also refused when a version that
+  entered production after the one it would withdraw has an unknown status. For a damaged version text, which no command
+  can repair, the refusal says how to get out. An asset whose type is not UTF-8 text is
   not archived, because the policy can judge by type, and a promotion is refused when the spec changes after its gates
   ran. Reading the damaged asset itself, or a list with it, was a 500 on
   `/api/assets`, `/api/assets/{asset_id}`, `/api/assets/{name}/{version}`, `/v0/assets` and `/v0/assets/{asset_id}`, and is
