@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 from pathlib import Path
 
@@ -132,3 +133,45 @@ def test_a_cut_off_export_is_refused_and_writes_nothing(client: TestClient, base
     assert status == 400
     assert "CANARY" not in json.dumps(answer)
     assert list(base.iterdir()) == []
+
+
+_LIMIT = 16 * 1024 * 1024  # the documented one, not the constant the route reads
+
+
+def _padded(size: int) -> bytes:
+    """The recorded export at *size* bytes, with one field that OTLP does not define."""
+    body = (FIXTURES / "genai-semconv.pb").read_bytes()
+    room = size - len(body) - 6  # field 1000 as bytes: two bytes of tag, four of length
+    length = bytes(((room >> shift) & 0x7F) | (0x80 if shift < 21 else 0) for shift in (0, 7, 14, 21))
+    padded = body + b"\xc2\x3e" + length + b"x" * room
+    assert len(padded) == size
+    return padded
+
+
+@pytest.mark.parametrize("sent", ["plain", "without a length", "gzip"])
+def test_an_export_over_16_mib_is_refused_and_writes_nothing(
+    client: TestClient, base: Path, sent: str
+) -> None:
+    body = _padded(_LIMIT + 1)
+    headers = {
+        "host": "127.0.0.1:4321",
+        "content-type": "application/x-protobuf",
+        "authorization": f"Bearer {TOKEN}",
+    }
+    if sent == "gzip":
+        headers["content-encoding"] = "gzip"
+        body = gzip.compress(body)
+        assert len(body) < _LIMIT // 100, "small on the wire, so only the unpacked size is over"
+    content = iter([body]) if sent == "without a length" else body
+    answer = client.post("/api/otlp/v1/traces", content=content, headers=headers)
+
+    assert answer.status_code == 413
+    assert "CANARY" not in answer.text
+    assert list(base.iterdir()) == []
+
+
+def test_an_export_of_exactly_16_mib_is_imported(client: TestClient, base: Path) -> None:
+    status, answer = _post(client, _padded(_LIMIT))
+
+    assert (status, answer["model_call_count"], answer["tool_call_count"]) == (200, 1, 1)
+    assert (base / answer["capsule_id"] / "capsule.yaml").is_file()
