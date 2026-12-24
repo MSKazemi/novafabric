@@ -47,7 +47,7 @@ import importlib
 import json
 import time
 from collections.abc import AsyncIterator, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -137,7 +137,8 @@ def _owning_send(request: Any, trail: HopTrail) -> Iterator[None]:
         with claim_request(str(request.url)):
             yield
     finally:
-        _recording_send.reset(token)
+        with suppress(ValueError):  # closed from another context
+            _recording_send.reset(token)
 
 
 @contextmanager
@@ -153,7 +154,8 @@ def _passing_through(request: Any) -> Iterator[None]:
     try:
         yield
     finally:
-        _recording_send.reset(token)
+        with suppress(ValueError):  # closed from another context
+            _recording_send.reset(token)
 
 
 def _note_redirect(request: Any) -> None:
