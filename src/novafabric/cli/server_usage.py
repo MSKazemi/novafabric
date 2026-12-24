@@ -49,7 +49,9 @@ def _load(
         typer.echo(f"Invalid server config: {exc}", err=True)
         raise typer.Exit(code=2) from exc
     resolved = db_path or (Path(cfg.db_path) if cfg.db_path else None)
-    require_sqlite_database(resolved)
+    require_sqlite_database(
+        resolved, named_by="--db-path" if db_path else "the configured db_path"
+    )
     return cfg, resolved
 
 

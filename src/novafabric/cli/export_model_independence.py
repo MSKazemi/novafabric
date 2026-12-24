@@ -22,6 +22,7 @@ import typer
 from rich.console import Console
 
 from novafabric.cli._markup import safe as escape
+from novafabric.cli._path_arg import require_directory, require_sqlite_database
 
 if TYPE_CHECKING:
     from novafabric.compliance.export.finance.model_independence import MakerCheckerRecord
@@ -112,9 +113,10 @@ def export_model_independence_cmd(
             err_console.print(f"[red]Error:[/red] {escape(str(exc))} (--policy-db)")
             raise typer.Exit(2) from exc
 
-    # Read only for --capsule-id, where a mistyped directory looks like "no approval".
-    if capsule_ids and data_dir is not None and not data_dir.is_dir():
-        raise typer.BadParameter(f"--data-dir is not a directory: {data_dir}")
+    # A mistyped --data-dir or --policy-db looks like "no approval".
+    require_directory(data_dir, "--data-dir", must_exist=True)
+    if policy_db is not None:
+        require_sqlite_database(policy_db, named_by="--policy-db", what="policy database")
 
     seal_dir = data_dir or seal_data_dir()
     # A named --data-dir is read on its own.

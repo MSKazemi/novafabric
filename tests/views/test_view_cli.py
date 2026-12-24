@@ -289,6 +289,7 @@ def test_run_csv_format(
 
 
 def test_list_empty_exits_zero(views_dir: Path) -> None:
+    views_dir.mkdir()
     result = runner.invoke(app, ["view", "list", "--views-dir", str(views_dir)])
     assert result.exit_code == 0
     assert "(no views)" in result.output

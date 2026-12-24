@@ -834,7 +834,7 @@ def list_scim_events_cmd(
     """
     from novafabric.server.scim_store import list_audit_events
 
-    require_sqlite_database(db_path)
+    require_sqlite_database(db_path, named_by="--db-path")
     events = list_audit_events(subject=subject, db_path=db_path)
 
     if as_json:
@@ -1316,7 +1316,7 @@ def api_key_list_cmd(
     """
     from novafabric.server.api_keys import list_keys
 
-    require_sqlite_database(db_path)
+    require_sqlite_database(db_path, named_by="--db-path")
     keys = list_keys(db_path=db_path)
 
     if as_json:

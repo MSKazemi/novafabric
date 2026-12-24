@@ -180,6 +180,29 @@ def _cost_from_payloads(
     return costed[:_COST_HOTSPOT_CAP], "cost read from lineage node payloads"
 
 
+def cost_source_problem(path: Path) -> str | None:
+    """Why *path* cannot be read as an evidence-fabric accumulator, or None.
+
+    For a caller that was told to read this file: :func:`build_insights_report`
+    reports an unreadable source as unavailable and carries on.
+    """
+    try:
+        import duckdb
+    except ImportError:
+        return f"cost source {path} needs the duckdb extra"
+    if not path.is_file():
+        return f"cost source {path} is not a file"
+    try:
+        conn = duckdb.connect(str(path), read_only=True)
+        try:
+            conn.execute("DESCRIBE capsule_events")
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001 - duckdb raises several unrelated types
+        return f"cost source {path} unreadable ({type(exc).__name__})"
+    return None
+
+
 def _cost_from_duckdb(path: Path) -> tuple[list[dict[str, Any]] | None, str]:
     """Best-effort per-model aggregate from an evidence-fabric accumulator DB."""
     try:
