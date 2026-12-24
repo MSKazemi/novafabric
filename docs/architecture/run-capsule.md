@@ -527,7 +527,9 @@ before a `(`, `[` or `{`, which reads as code. When another rule knows the value
 it. Kept, because they are usually no secret: `token=None`, `max_tokens: 100`, a call or an attribute
 (`token=make_token2(x)`), a URL or a path, a digest (`sha256:…`), a reference (`vault:…`, `env:…`), a
 placeholder (`your-…`, `xxxx…`, `${VAR}`, `<token>`), and a Helm `existingSecret`. Something else in this form is masked
-although it is no secret, such as the name of a Kubernetes object in `secret=web-tls-1`. A recorded command
+although it is no secret, such as the name of a Kubernetes object in `secret=web-tls-1`; a replay then
+[cannot tell two such values apart](replay-modes.md#masked-values). A value in quotes is also found in JSON text
+that is itself a JSON string, at any depth. A recorded command
 argument such as `API_KEY=…` is masked too, and a replay that would re-run that command is refused.
 
 **Masked although it is no password:** when a URL can be read both ways, the `url-password`
@@ -559,6 +561,9 @@ it is a placeholder (`https://user:$PASSWORD@host`).
   ` = ` without quotes that reads as code (lower-case words joined by `_` or `.`); one after a quoted name,
   as in JSON (`"password": "…"`); one after a name of a place in a list (`next_token`, `page_token`,
   `continuation_token`); and one after any other name (`DB_PASS=…`, `pwd=…`);
+- the rest of a value after a name when it is split: over two chunks of a streamed answer, two events or two
+  lines, each part is read alone, so the part that follows the name is masked only when it is long enough by
+  itself, and the part without the name is kept;
 - any other password outside a URL, and a user name given as the only credential
   (`https://token@host`); also a nested name with plain brackets and no `?`, `&` or `#`
   before it (`user[password]=…`), which reads as an assignment in code;

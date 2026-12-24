@@ -472,6 +472,7 @@ def assess(
     unrecorded_tool_calls: int = 0,
     uncertain_tool_calls: int = 0,
     unreadable: Mapping[str, int] | None = None,
+    pack: str | None = None,
 ) -> ReplayabilitySummary:
     """Classify a capsule's recorded calls as a strict mocked replay would.
 
@@ -480,7 +481,8 @@ def assess(
     *unrecorded_model_calls*, *uncertain_model_calls* may be recorded after all;
     the same for the tool calls.
     *unreadable* counts, per capsule file, the lines that are not in the records
-    (:func:`parse_jsonl`).
+    (:func:`parse_jsonl`). *pack* is the version of the secret rules the records were
+    masked with, when it is older than the current one (``_recorded_pack``).
     """
     from novafabric.mcp.exchanges import is_exchange_leg
     from novafabric.replay._echo_recovery import recover_tool_results_from_echo
@@ -498,6 +500,7 @@ def assess(
     tool_calls = recover_tool_results_from_echo(
         [r for r in tool_calls if isinstance(r, dict) and not is_exchange_leg(r)],
         [r for r in model_records if isinstance(r, dict)],
+        pack=pack,
     )
     # The coverage a strict mocked replay computes (ADR-0306 r3c), from the same
     # evaluator the engine and --dry-run use.
@@ -671,12 +674,17 @@ def assess_streams(
     The one place that says which members count, for capture and the server.
     """
     from novafabric import _bounded_yaml  # noqa: PLC0415
+    from novafabric.replay._recorded_pack import recorded_pack_of_text  # noqa: PLC0415
 
     policy_text = read("replay.yaml")
     policy = _bounded_yaml.safe_load(policy_text) if policy_text else None
     models, bad_models = parse_jsonl(read(_MODEL_CALLS))
     tools, bad_tools = parse_jsonl(read(_TOOL_CALLS))
     dropped, uncertain, health_readable = health_counts(read(_HEALTH))
+    try:
+        proof = read("redaction-proof.json")
+    except Exception:  # noqa: BLE001 -- absent, unusable or too large: it states no version
+        proof = None
     return assess(
         manifest, models, tools,
         replay_policy=policy if isinstance(policy, dict) else None,
@@ -687,6 +695,7 @@ def assess_streams(
         unreadable={
             _MODEL_CALLS: bad_models, _TOOL_CALLS: bad_tools, _HEALTH: int(not health_readable),
         },
+        pack=recorded_pack_of_text(proof, models, tools),
     )
 
 
