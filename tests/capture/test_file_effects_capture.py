@@ -284,6 +284,84 @@ def test_a_non_python_workload_records_nothing_and_cannot_forge_a_record(
     assert not (capsule / "file-effects.json").exists()
 
 
+# ── a time limit of the workload's own that ends while the observer runs ──────
+
+_LIMIT_CHILD = textwrap.dedent("""
+    import os, pathlib, signal, sys
+    from novafabric.capture import file_effects
+    work, form, where = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+    (work / "from").write_text("")
+    observer = file_effects.FileWriteObserver([])
+    assert observer.install()
+
+    class Limit(Exception):
+        pass
+
+    def named(number, frame):
+        raise Limit
+
+    def os_error(number, frame):
+        raise TimeoutError
+
+    def any_arguments(*_):
+        raise Limit
+
+    signal.signal(signal.SIGALRM, globals()[form])
+    # What the observer calls is replaced, so the signal arrives there every time.
+    owner, name = {
+        "hook": (file_effects, "code_rule"),
+        "method": (observer, "_keep"),
+        "directory": (file_effects.os, "readlink"),
+        "rename": (file_effects.os, "stat"),
+        "own_error": (file_effects, "code_rule"),
+    }[where]
+    real = getattr(owner, name)
+
+    def interrupted(*args, **kwargs):
+        setattr(owner, name, real)
+        if where == "own_error":
+            raise ValueError("a defect of the observer")
+        signal.raise_signal(signal.SIGALRM)
+        return real(*args, **kwargs)
+
+    folder = os.open(work, os.O_RDONLY)
+    setattr(owner, name, interrupted)
+    try:
+        if where in ("directory", "rename"):
+            os.rename("from", "to", src_dir_fd=folder, dst_dir_fd=folder)
+        else:
+            open(work / "out", "w").close()
+    except (Limit, TimeoutError):
+        print("limit", (work / "out").exists() or (work / "to").exists())
+    else:
+        print("nothing")
+    open(work / "after", "w").close()
+    print("after" in "".join(observer.paths))
+""")
+
+
+def _limit_child(work: Path, form: str, where: str) -> list[str]:
+    proc = subprocess.run(
+        [sys.executable, "-c", _LIMIT_CHILD, str(work), form, where],
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return proc.stdout.split("\n")[:2]
+
+
+@pytest.mark.parametrize("form", ["named", "os_error", "any_arguments"])
+@pytest.mark.parametrize("where", ["hook", "method", "directory", "rename"])
+def test_a_time_limit_that_ends_in_the_observer_reaches_the_workload(
+    tmp_path: Path, form: str, where: str
+) -> None:
+    """As without capture: it is raised, the operation is not done, observing goes on."""
+    assert _limit_child(tmp_path, form, where) == ["limit False", "True"]
+
+
+def test_an_error_of_the_observers_own_does_not_reach_the_workload(tmp_path: Path) -> None:
+    assert _limit_child(tmp_path, "named", "own_error") == ["nothing", "True"]
+
+
 # ── renames and removals: what became of a written path (ADR-0321 amendment) ─
 
 _MOVES_CHILD = textwrap.dedent("""
