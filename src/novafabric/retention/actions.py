@@ -50,6 +50,7 @@ from novafabric.retention.derived import (
     not_erased,
     scrub,
 )
+from novafabric.retention.holds import HoldLocations
 from novafabric.retention.models import (
     PURGE_RESIDUE_REASON,
     Decision,
@@ -106,7 +107,10 @@ class SweepExecutor:
     unified hold store, including *hold_roots*); a hit records ``skipped`` with
     the hold as the reason. A failing check fails closed (``skipped``,
     ``hold_check_failed``). A crypto-shred the DEK store refuses under a hold is
-    recorded ``skipped``, never ``applied``.
+    recorded ``skipped``, never ``applied``. *hold_roots* may be a
+    :class:`~novafabric.retention.holds.HoldLocations` made before the plan; the
+    locations are worked out again for each action, and one that is gone holds
+    every later action.
 
     An item whose manifest ``run_id`` is not its directory name is never acted on
     (``identity_mismatch``). A purge re-checks for a NovaSeal ``.seal/`` directory
@@ -136,7 +140,12 @@ class SweepExecutor:
         self._dek_store = dek_store
         self._receipt_dir = receipt_dir
         self._retention_months = retention_months
-        self._hold_roots = tuple(hold_roots)
+        #: Never a fixed list: storage lost during the sweep must refuse the rest.
+        self._hold_roots = (
+            hold_roots
+            if isinstance(hold_roots, HoldLocations)
+            else HoldLocations(roots=hold_roots)
+        )
         self._hold_check: HoldCheck = hold_check or self._registry_hold_check
         self._pepper = pepper
         self._include_sealed = include_sealed
@@ -355,9 +364,15 @@ class SweepExecutor:
             # Seals are left to the planner and _apply_purge, which make the same check
             # and keep the digest; here only this run's --include-sealed opts in.
             capsule_delete.check_deletable(
-                path.parent, path.name, allow_sealed=True, retention_window=False
+                path.parent,
+                path.name,
+                allow_sealed=True,
+                retention_window=False,
+                locations=self._hold_roots,
             )
-            policies = capsule_delete.registry_policies(path.parent)
+            policies = capsule_delete.registry_policies(
+                path.parent, locations=self._hold_roots
+            )
             # The window runs from the younger of the two ages: the on-disk manifest
             # the sweep read and the one the seal binds.
             created = decision.item.created_at

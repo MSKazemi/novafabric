@@ -54,6 +54,7 @@ from novafabric.retention.derived import (
     not_erased,
     set_ingest_tracked,
 )
+from novafabric.retention.holds import HoldLocations
 from novafabric.serve.refusal_text import delete_refusal, path_refusal, score_refusal
 from novafabric.serve.safe_errors import client_error_text, withheld_text
 from novafabric.serve.seal_listing import SealListing
@@ -857,7 +858,9 @@ async def bulk_delete_capsules(
     )
 
 
-def _deletable_now(capsule_dir: Path, run_ids: list[str]) -> dict[str, GraphEntry]:
+def _deletable_now(
+    capsule_dir: Path, run_ids: list[str], locations: HoldLocations
+) -> dict[str, GraphEntry]:
     """The batch's capsules that pass the delete checks, with their graph entries.
 
     Changes nothing and reports nothing: the delete loop checks each one again.
@@ -871,7 +874,7 @@ def _deletable_now(capsule_dir: Path, run_ids: list[str]) -> dict[str, GraphEntr
                 continue
             if capsule_delete.inconsistent_tombstones(capsule_dir, run_id):
                 continue  # its delete is refused
-            capsule_delete.check_deletable(capsule_dir, run_id)
+            capsule_delete.check_deletable(capsule_dir, run_id, locations=locations)
             ready[run_id] = graph_entry(capsule_dir / run_id)
         except (OSError, capsule_delete.DeleteBlockedError):
             continue
@@ -907,11 +910,13 @@ def _bulk_delete(
 
     store, tenant_id = _index_store(auth)
     refusals: list[dict[str, Any]] = []
+    # One for the batch: storage that goes away part-way refuses the rest.
+    locations = HoldLocations(capsule_dir)
     # One knowledge-graph purge for the whole batch, not one worker per capsule.
     # It comes first, so a graph that cannot be written keeps the capsules; a
     # capsule that is then refused or fails can be out of the graph while still
     # stored, and ingest adds it again.
-    ready = {} if body.dry_run else _deletable_now(capsule_dir, body.run_ids)
+    ready = {} if body.dry_run else _deletable_now(capsule_dir, body.run_ids, locations)
     batch = list(ready.values())
     gone: dict[str, GraphEntry] = {}
     known: RunIdDirs | None = None
@@ -968,7 +973,9 @@ def _bulk_delete(
                 ):
                     found = capsule_delete.capsule_exists(capsule_dir, run_id)
                     if found:
-                        capsule_delete.check_deletable(capsule_dir, run_id)
+                        capsule_delete.check_deletable(
+                            capsule_dir, run_id, locations=locations
+                        )
             except OSError as exc:
                 results.append({
                     "run_id": run_id, "outcome": "error", "code": "delete_failed",

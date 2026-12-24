@@ -21,16 +21,15 @@ still be released, and every deletion gate keeps honouring them.
 from __future__ import annotations
 
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import BaseModel
 
 from novafabric.retention.holds import (
+    HoldLocations,
     HoldNotFoundError,
     InvalidRegistryNameError,
-    capsule_base_holds_roots,
     place_hold,
     read_holds,
 )
@@ -95,17 +94,17 @@ class HoldReleasedResponse(BaseModel):
 def build_holds_router(
     verify_token: Callable[..., Any],
     *,
-    capsule_dir: Path,
+    locations: HoldLocations,
 ) -> APIRouter:
     """Build the legal-holds router.
 
     ``verify_token`` is the auth dependency guarding every route. New holds go
-    to the shared store (``$NOVAFABRIC_HOME/registries``); ``capsule_dir`` names
-    the pre-unification location ``<capsule_dir>/../registries`` that is still
-    read and released from.
+    to the shared store (``$NOVAFABRIC_HOME/registries``); ``locations``
+    are the pre-unification ones beside the capsule store, still read and released
+    from. They are worked out on every request, so a hold whose storage goes away is
+    listed as unreadable (``__corrupt__:<registry>``), never dropped from the list.
     """
     router = APIRouter(dependencies=[Depends(verify_token)], tags=["holds"])
-    legacy_roots = capsule_base_holds_roots(capsule_dir)
 
     @router.get(
         "/api/holds",
@@ -115,7 +114,7 @@ def build_holds_router(
     )
     async def list_holds() -> dict[str, Any]:
         by_registry: dict[str, list[dict[str, Any]]] = {}
-        for hold in read_holds(extra_roots=legacy_roots):
+        for hold in read_holds(extra_roots=locations):
             bucket = by_registry.setdefault(hold.registry, [])
             if hold.active:
                 bucket.append(hold.as_dict())
@@ -176,7 +175,7 @@ def build_holds_router(
             registries = _store_release_hold(
                 hold_id,
                 actor=_actor(str(credential_fp or "")),
-                extra_roots=legacy_roots,
+                extra_roots=locations,
             )
         except InvalidRegistryNameError:
             raise HTTPException(status_code=400, detail="invalid hold_id") from None

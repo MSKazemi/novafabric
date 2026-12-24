@@ -12130,6 +12130,7 @@ capsule store's `../registries/*/`), the same files `nova retention` reads. What
 | A readable `worm.db` whose row for the capsule carries a legal hold (`LocalWormAdapter.lock`), whatever its retention date | Refused, `worm_hold` (`locked_until` reads `9999-12-31T23:59:59.999999+00:00`: a hold has no expiry) |
 | A `worm.db` entry that cannot be read: not SQLite, empty, no `worm_capsules` table, a `locked_until` that does not parse, a directory, a dangling symbolic link, permission denied, or locked by another writer for 2 s | Refused, `worm_state_unavailable`; nothing is deleted. There is no override (`--force` included) |
 | A registry directory, a whole `registries` location, or a folder above it (such as `$NOVAFABRIC_HOME`) that is a symbolic link which does not resolve, for example to unmounted storage | Refused. Holds are checked first, so `nova capsule delete` and the delete routes refuse as an active legal hold `__corrupt__:<registry>` (`__corrupt__:*` when the whole location is unreachable); `nova retention` refuses with `retention_policy_unavailable`; a WORM-only check reports `worm_state_unavailable` naming the link. Releases up to this one read such a registry as absent, so its holds and locks did not apply |
+| A `registries` location, a registry in it or the capsule store that `nova serve`, `nova retention apply`, `nova pii erase` or a bulk delete saw earlier in the same run and that is gone now (storage unmounted, with or without a link) | Refused as an active legal hold `__corrupt__:<registry>` (`__corrupt__:*` for the store itself) until it is back. If you moved or removed it on purpose, restart `nova serve` or run the command again. A single `nova capsule delete` has no earlier look to compare with |
 
 A damaged `worm.db` therefore blocks every delete until it is repaired or restored; see
 [Backup & Restore — unreadable WORM or retention-policy files](ops/backup-restore.md#unreadable-worm-or-retention-policy-files).
@@ -12206,6 +12207,10 @@ or wire `nova retention apply --yes` into `cron`/`systemd`.
   `apply`, `status` and `explain` with exit 1 before anything is acted on, naming the file and
   the code (`worm_state_unavailable` or `retention_policy_unavailable`). No `worm.db` anywhere
   means no local WORM is configured, and the sweep runs as before.
+- **Storage lost during a sweep** — `apply` looks for holds, WORM locks and policies again before
+  each action. If a location it saw earlier in the run is gone, every action left is recorded
+  `skipped: legal_hold_active: __corrupt__:<registry>`; no capsule is purged and no key is
+  destroyed.
 - **Unknown keys** — a top-level key that is not a policy field (`version`, `registry`,
   `jurisdiction`, `retention_days`, `deletion_mode`, `legal_hold_ids`), `bindings` or
   `include_capture_capsules` (a misspelling such as `deletion_mod:`) makes the policy
@@ -12483,7 +12488,7 @@ Start the experimental local dashboard. Read-only browsing of capsules, registry
 | `POST /api/runs/{run_id}/validate` | Capsule schema + required-file check. Returns `{valid, errors[], run_id}`. |
 | `GET /api/runs/{run_id}/redaction-proof` | Returns the full `redaction-proof.json` for a capsule (404 if not yet scanned). |
 | `GET /api/assets/{name}/diff` | Field-by-field diff of two asset spec versions (`?from_version=&to_version=`). Returns `{added, removed, changed, identical}`. |
-| `GET /api/holds` | List all active legal holds across all registries, from the hold store shared with `nova hold` (plus pre-unification locations). Returns `{total_active, registries[{name, holds[]}]}`. |
+| `GET /api/holds` | List all active legal holds across all registries, from the hold store shared with `nova hold` (plus pre-unification locations). A location that cannot be read, or that was there when the server last looked and is gone, is listed as an active hold `__corrupt__:<registry>`, never left out. Returns `{total_active, registries[{name, holds[]}]}`. |
 | `POST /api/holds` | Place a new hold in the shared store (`$NOVAFABRIC_HOME/registries/<registry>/holds.jsonl`), so `nova retention` and `nova capsule delete` honour it. Body: `{registry, reason, duration_days?}`. Path-traversal guard on registry name. Audited as `hold.create` with actor `serve-api:<fingerprint>`, the fingerprint of the credential that placed it (never the token). |
 | `POST /api/holds/{hold_id}/release` | Release a hold by ID wherever it is stored (CLI- or API-placed). Needs the **`admin`** scope (ADR-0031); placing a hold needs `operate`. Returns `{released, hold_id, registry}`. 404 if unknown or already released. Audited as `hold.release` with actor `serve-api:<fingerprint>` of the releasing credential. |
 | `POST /api/runs/{run_id}/replay/semantic` | Semantic similarity analysis: computes pairwise difflib similarity across model call responses. Returns `{similarity_score, matched_run_id, …}`. Read-only. |

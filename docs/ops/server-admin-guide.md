@@ -478,7 +478,9 @@ registry schema change with no ROADMAP target).
   `<capsule-dir>/../registries/` and `./.novafabric/registries/` — refuses deletion (409 `legal_hold_active` / per-item
   `held`) and there is **no force override**. Honest limit: holds are
   registry-global today — one active hold freezes the whole delete
-  surface. Unexpired WORM locks refuse with 409 `worm_hold`, and so does a
+  surface. When `nova serve` is given a store that is a link, it reads the locations beside the
+  link and beside its target; a location that was there and is gone (storage unmounted) refuses
+  as `__corrupt__:<registry>` until it is back or the server is restarted. Unexpired WORM locks refuse with 409 `worm_hold`, and so does a
   `worm.db` row carrying a legal hold (`LocalWormAdapter.lock`) after its retention date. A
   `retention-policy.yaml` that sets `deletion_mode: prohibited` in **any** registry (same
   locations as holds) refuses with 409 `deletion_prohibited` (bulk: per-item `held`), and one

@@ -180,6 +180,11 @@ def erase_cmd(
     if capsule_dir is None:
         capsule_dir = _nf_paths.capsule_dir_for_home(nova_home)
 
+    from novafabric.retention.holds import HoldLocations
+
+    # Before the scan below, which can take long: storage lost meanwhile must refuse.
+    locations = HoldLocations(capsule_dir)
+
     # Find capsule IDs associated with this subject (needs the HMAC pepper).
     found = _find_capsule_ids_for_subject(subject_id, capsule_dir)
     if found is None:
@@ -200,7 +205,6 @@ def erase_cmd(
         raise typer.Exit(code=1) from exc
 
     from novafabric.pii.erasure_queue import retention_months_from_env
-    from novafabric.retention.holds import capsule_base_holds_roots
 
     if retention_months is None:
         try:
@@ -215,7 +219,7 @@ def erase_cmd(
             subject_id=subject_id,
             capsule_ids=capsule_ids,
             retention_months=retention_months,
-            hold_roots=capsule_base_holds_roots(capsule_dir),
+            hold_roots=locations,
         )
     except KeyError as exc:
         err_console.print(f"[red]✗[/red] {exc}")
