@@ -989,7 +989,12 @@ def _pieces(text: str) -> Iterator[tuple[int, int, bool]]:
     follows a key name after a gap too long to match is a piece of its own, refused.
     """
     pos = 0
-    for gap in _long_gaps(text):
+    try:
+        gaps = _long_gaps(text)
+    except RecursionError:  # too deep in the caller's stack to compile the pattern
+        yield 0, len(text), True  # not searched, so refused whole; the next call may compile it
+        return
+    for gap in gaps:
         yield from _cut(text, pos, gap.start(1))
         yield gap.start(1), gap.end(), True
         pos = gap.end()

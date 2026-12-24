@@ -10,6 +10,7 @@ real limits are tested by size, on texts that are cheap to refuse.
 
 from __future__ import annotations
 
+import contextlib
 import itertools
 import json
 import os
@@ -721,3 +722,23 @@ def test_the_long_gap_pattern_is_not_compiled_for_a_text_that_cannot_match() -> 
         "assert secrets._aws_long_gap.cache_info().currsize == 1\n"
     )
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_a_text_met_too_deep_in_the_stack_is_refused_whole() -> None:
+    """With no room left to compile the long-gap pattern nothing passes unsearched."""
+    text = "AWS_SECRET_ACCESS_KEY" + "=" * 5000 + "A" * 40
+    pieces: list[tuple[int, int, bool]] = []
+
+    def descend() -> None:
+        secrets._aws_long_gap.cache_clear()
+        try:
+            descend()
+        finally:
+            if not pieces:
+                with contextlib.suppress(RecursionError):
+                    pieces.extend(secrets._pieces(text))
+
+    with pytest.raises(RecursionError):
+        descend()
+    assert pieces == [(0, len(text), True)]
+    assert [m.span() for m in secrets._long_gaps(text)] == [(0, len(text))]
