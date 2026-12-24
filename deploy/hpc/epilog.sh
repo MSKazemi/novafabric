@@ -33,7 +33,7 @@
 #                                    the leaf takes up to 5 s more. The name is
 #                                    historical: nothing is flushed.
 #   NOVAFABRIC_SPOOL_BASE            Base directory for per-job spools (default:
-#                                    /var/spool/novafabric-jobs; up to v0.123.0 /tmp/novafabric).
+#                                    /var/spool/novafabric-jobs; up to v0.122.0 /tmp/novafabric).
 #                                    Keep it local to the node: the path below it holds no
 #                                    node name.
 #   NOVAFABRIC_HPC_STORAGE           Set to "lustre" to use Lustre-based spool path
@@ -314,7 +314,7 @@ else
     rc=$?
     case "${rc}" in
         0) log "spool ${SPOOL_DIR} drained"
-           # A forwarder up to v0.123.0 exits 0 without a word about these. (One that knows
+           # A forwarder up to v0.122.0 exits 0 without a word about these. (One that knows
            # --run-as exits 3, and the user's directory is not for root to list.)
            [ -z "${AS_USER}" ] && ls "${JOB}" |
                grep -Eq '\.jsonl\.(staged|tmp)$' &&

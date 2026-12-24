@@ -11970,7 +11970,7 @@ create`, for example) also exit `1`.
 | `NOVASEAL_KMS_ENDPOINT` | — | NovaSeal KMS endpoint URL for collector batch signing |
 | `NOVAFABRIC_KMS_LOCAL_WAL` | `0` | Set to `1` to use local dev key (dev only; never in production) |
 | `NOVAFABRIC_ENV` | — | Go collector only. `production` or `prod` (any case) blocks the LocalWAL dev key |
-| `NOVAFABRIC_SPOOL_BASE` | `/var/spool/novafabric-jobs` | Base directory for per-job HPC spools (Slurm Prolog and Epilog). Only root may be able to write to it; keep it outside `/tmp`, where it was up to v0.123.0 (`deploy/hpc/README.md`) |
+| `NOVAFABRIC_SPOOL_BASE` | `/var/spool/novafabric-jobs` | Base directory for per-job HPC spools (Slurm Prolog and Epilog). Only root may be able to write to it; keep it outside `/tmp`, where it was up to v0.122.0 (`deploy/hpc/README.md`) |
 | `NOVAFABRIC_SPOOL_DIR` | `$NOVAFABRIC_HOME/spool` | Local event spool drained by `novafabric-spool-forwarder`; written by `nova capture --emit-spool` (ADR-0092 slice C, experimental). Inside a sealed capsule it is skipped with a warning and the run goes on |
 | `NOVAFABRIC_SPOOL_MAX_MB` | `256` | Byte bound (MiB, minimum 16) on the spool `nova capture --emit-spool` writes; full of unforwarded events → the new event is dropped, counted and logged, never blocking (experimental, see `--emit-spool`) |
 | `NOVAFABRIC_SPOOL_STREAM` | `NOVA_EVIDENCE` | JetStream stream the spool forwarder publishes to (`novafabric-spool-forwarder --stream`) |
@@ -13302,16 +13302,23 @@ stream and stop the leaf process.
 
 **Installation** (run on all Slurm compute nodes):
 ```bash
-# 1. Copy scripts to compute nodes
-cp deploy/hpc/prolog.sh /etc/novafabric/prolog.sh
-cp deploy/hpc/epilog.sh /etc/novafabric/epilog.sh
-chmod 755 /etc/novafabric/prolog.sh /etc/novafabric/epilog.sh
+# As root, from a checkout
+mkdir -p /opt/novafabric/bin
+cp deploy/hpc/prolog.sh deploy/hpc/epilog.sh /opt/novafabric/bin/
+chmod 755 /opt/novafabric/bin/prolog.sh /opt/novafabric/bin/epilog.sh
+```
 
-# 2. Add to slurm.conf (requires Slurm admin)
-Prolog=/etc/novafabric/prolog.sh
-Epilog=/etc/novafabric/epilog.sh
+Then add these lines to `slurm.conf` on the controller and every compute node, and run
+`scontrol reconfigure`:
+
+```
+Prolog=/opt/novafabric/bin/prolog.sh
+Epilog=/opt/novafabric/bin/epilog.sh
 PrologFlags=Alloc
 ```
+
+With only this, spools are kept and nothing is forwarded: Slurm gives the epilog no server address or
+password. `deploy/hpc/README.md` §2d has the wrapper that does, and that `Epilog=` then names.
 
 **Per-job lifecycle:**
 1. **Prolog** — creates `$NOVAFABRIC_SPOOL_BASE/$SLURM_JOB_ID/` for the job's user (mode `0700`, experimental) and, if a `novafabric-hpc-hub` binary is on `PATH`, starts it. **future design:** that binary is a stub that exits `1` as not implemented, so no leaf NATS instance is started by it today. Its own files (`$SLURM_JOB_ID.conf`, `.hub.log`, `.hub.pid`) are next to that directory, in a base that only root can write to; with any other base the job runs without a spool. Always exits 0.
