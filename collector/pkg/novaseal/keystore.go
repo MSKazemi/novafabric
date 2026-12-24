@@ -227,7 +227,7 @@ func (ks *Keystore) PreviousSigner() Signer {
 }
 
 // fetchActive retrieves the current active key from the KMS and updates the
-// cache. Caller must not hold ks.mu.
+// cache, keeping a replaced key as previous. Caller must not hold ks.mu.
 func (ks *Keystore) fetchActive(ctx context.Context) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ks.cfg.Endpoint+"/v1/keys/active", nil)
 	if err != nil {
@@ -257,6 +257,12 @@ func (ks *Keystore) fetchActive(ctx context.Context) error {
 	}
 
 	ks.mu.Lock()
+	// A refresh usually sees a new key before the rotation timer does. The old key
+	// is kept in the same critical section, so no concurrent fetch can lose it.
+	if old := ks.active; old != nil && (old.keyID != signer.keyID || !old.publicKey.Equal(signer.publicKey)) {
+		ks.previous = old
+		ks.rotatedAt = time.Now()
+	}
 	ks.active = signer
 	ks.fetchedAt = time.Now()
 	ks.mu.Unlock()
@@ -265,8 +271,8 @@ func (ks *Keystore) fetchActive(ctx context.Context) error {
 	return nil
 }
 
-// rotate fetches a new key and moves the current active to previous with a
-// 30-second expiry.
+// rotate fetches the active key now. fetchActive moves a replaced key to previous
+// with a 30-second expiry.
 func (ks *Keystore) rotate(ctx context.Context) error {
 	ks.mu.RLock()
 	oldActive := ks.active
@@ -277,12 +283,13 @@ func (ks *Keystore) rotate(ctx context.Context) error {
 	}
 
 	ks.mu.Lock()
-	// Preserve the old key as previous for the 30-second overlap window.
-	if oldActive != nil {
-		ks.previous = oldActive
-	}
 	rotatedAt := time.Now()
-	ks.rotatedAt = rotatedAt
+	// With no replaced key on record, previous is the key that was active. A
+	// recorded one stays: the KMS may have answered with an unchanged key.
+	if ks.previous == nil {
+		ks.previous = oldActive
+		ks.rotatedAt = rotatedAt
+	}
 	ks.mu.Unlock()
 
 	// Log the local copy: reading ks.rotatedAt after Unlock raced with a
