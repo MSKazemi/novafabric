@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import shlex
 import sys
 from pathlib import Path
 
+import pytest
 import yaml
 from typer.testing import CliRunner
 
@@ -87,3 +89,36 @@ def test_mocked_mode_exit_zero(tmp_path: Path) -> None:
     result = runner.invoke(app, ["replay", str(cap), "--mode", "mocked",
                                  "--output-dir", str(tmp_path / "replays")])
     assert result.exit_code == 0
+
+
+def _compare_command(output: str) -> list[str]:
+    (line,) = [x for x in output.splitlines() if "compare with the recorded run:" in x]
+    return shlex.split(line.split("recorded run:", 1)[1])
+
+
+def test_mocked_replay_prints_a_diff_command_that_works(tmp_path: Path) -> None:
+    capsule = _make_capsule(tmp_path, [sys.executable, "-c", "print('hi')"])
+    out = tmp_path / "my replays"  # a space: the command must be quoted
+    result = runner.invoke(app, ["replay", str(capsule), "--output-dir", str(out)])
+    nova, *args = _compare_command(result.output)
+    assert (nova, args[0], args[1]) == ("nova", "diff", str(capsule))
+    assert Path(args[2]).parent == out
+    compared = runner.invoke(app, args)
+    assert compared.exit_code == 0, compared.output
+
+
+def test_a_failed_replay_with_a_capsule_prints_the_diff_command(tmp_path: Path) -> None:
+    capsule = _make_capsule(tmp_path, [sys.executable, "-c", "raise SystemExit(3)"])
+    result = runner.invoke(app, ["replay", str(capsule), "--output-dir", str(tmp_path / "r")])
+    assert result.exit_code == 3
+    assert _compare_command(result.output)[1] == "diff"
+
+
+@pytest.mark.parametrize("options", [["--mode", "forensic"], ["--dry-run"]])
+def test_a_replay_without_a_capsule_prints_no_diff_command(
+    tmp_path: Path, options: list[str]
+) -> None:
+    capsule = _make_capsule(tmp_path)
+    out = str(tmp_path / "r")
+    result = runner.invoke(app, ["replay", str(capsule), *options, "--output-dir", out])
+    assert "nova diff" not in result.output

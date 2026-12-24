@@ -222,7 +222,8 @@ test.describe('one release\'s dashboard with another release\'s server', () => {
         await useDashboardOf(page, pair.ui, api);
         await open(page, api, 'tab=home');
         const card = page.getByRole('button', { name: /Debug & Investigate/ });
-        const stat = (label: string) => card.locator('div', { has: page.getByText(label, { exact: true }) }).last();
+        // The number and its label are siblings: the label's parent holds both.
+        const stat = (label: string) => card.getByText(label, { exact: true }).locator('..');
         await expect(stat('total runs')).toHaveText(`${api.runs}total runs`);
         await expect(stat('failed')).toHaveText(`${api.failed}failed`);
         await expect(stat('recorded success')).toHaveText(`${api.runs - api.failed}recorded success`);

@@ -574,11 +574,22 @@ URL (`view=replay-modes`), so a link opens on the same report.
   that nothing reached the network), and, for a mocked replay, **one row
   per call** from the replay capsule beside the result: *served from capsule*, *ran live*,
   *refused* or *not served (unmatched)*, with the tool or model name, provider, mutation
-  class and surface — never a prompt, response or tool argument. Mocked and intervention
-  results also show the `nova diff` command that compares the run with its replay. The
+  class and surface — never a prompt, response or tool argument. A result with a replay
+  capsule also shows the `nova diff` command that compares the run with its replay. The
   server reads each result up to 1 MiB and each call stream up to 4 MiB and lists up to
   200 calls; a stream over the bound lists no call and says why. This list is read-only:
   it starts, repeats and deletes nothing. *(Experimental.)*
+- **From a replay to its comparison** — a mocked or intervention result has **Compare this
+  replay with the recorded run**, a link that opens the Diff tab with both runs filled in
+  (`tab=diff&run_a=<run>&run_b=<replay>`, the two IDs and nothing else). It starts no replay,
+  opens in a new tab like any link, and Back returns to the same recorded replay. When there
+  is no comparison to open, the view says why instead: the replay was refused or failed
+  and kept no capsule, it was a dry run or a mode that does not run the command again
+  (forensic, semantic, exact), its capsule is damaged or outside the directories this server
+  reads, or an older server does not say. A replay that is still running is listed when it
+  ends. If the recorded run is deleted later, a saved link says that it is not in the store.
+  In the Diff tab, **Copy command** names the replay by its path, because `nova diff` looks
+  an ID up among captured runs only. *(Experimental.)*
 - **From a served call to its recorded event** — in the per-call table, a call *served
   from capsule* has **Open in Events**, which opens this run's Events view on the recorded
   event it was served from (`view=events&event=<stream>:<record id>`, the shared

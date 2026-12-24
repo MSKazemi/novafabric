@@ -1822,6 +1822,13 @@ export interface ReplayFidelity {
   reason?: string;
   [extra: string]: unknown;
 }
+/** Whether `GET /api/diff` can compare a recorded replay with its run, and why not. */
+export interface ReplayComparison {
+  /** `no_capsule`: nothing to compare. `not_openable`: `nova diff` with the path still works. */
+  state: 'available' | 'not_openable' | 'no_capsule';
+  reason: string | null;
+}
+
 export interface RecordedReplay {
   replay_id: string;
   replay_dir: string;
@@ -1841,6 +1848,8 @@ export interface RecordedReplay {
   calls_state: 'present' | 'absent' | 'invalid' | 'over_limit';
   calls_not_listed: number;
   calls_error: string | null;
+  /** Absent from an older server, which does not say whether it can open the comparison. */
+  comparison?: ReplayComparison | null;
 }
 
 // Trust surfaces (ADR-0173 radar / ADR-0174 redaction x-ray), read-only.

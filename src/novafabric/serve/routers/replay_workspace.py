@@ -50,6 +50,7 @@ FastAPI runs it in its threadpool, so the file reads never block the event loop.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import stat
@@ -58,12 +59,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final, Literal
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from novafabric._bounded_yaml import YamlLimitError
 from novafabric.serve.capsule_loader import load_capsule_manifest
 from novafabric.serve.safe_errors import client_error_text
+
+logger = logging.getLogger(__name__)
 
 #: Replay modes the dashboard can start, by the name the workspace uses. ``True``
 #: only for modes with a ``POST /api/runs/{run_id}/replay/<route>`` endpoint, none
@@ -176,6 +179,7 @@ _NETWORK_COUNTERS: Final[tuple[str, ...]] = (
 
 CallProvenanceKind = Literal["served", "live", "refused", "unmatched", "unknown"]
 CallsState = Literal["present", "absent", "invalid", "over_limit"]
+ComparisonState = Literal["available", "not_openable", "no_capsule"]
 
 
 class CallProvenance(BaseModel):
@@ -193,6 +197,16 @@ class CallProvenance(BaseModel):
     provider: str | None = None
     surface: str | None = None
     mutation_class: str | None = None
+
+
+class ReplayComparison(BaseModel):
+    """Whether ``GET /api/diff`` answers for the run and this replay, and if not, why."""
+
+    #: ``not_openable``: the capsule exists, so ``nova diff`` with its path still works.
+    #: ``no_capsule``: there is nothing to compare.
+    state: ComparisonState
+    #: A sentence for the user; ``None`` when ``available``.
+    reason: str | None = None
 
 
 class RecordedReplay(BaseModel):
@@ -219,6 +233,8 @@ class RecordedReplay(BaseModel):
     calls_state: CallsState = "absent"
     calls_not_listed: int = 0
     calls_error: str | None = None
+    #: ``None`` when it was not determined (:func:`replayability_view` without a resolver).
+    comparison: ReplayComparison | None = None
 
 
 def replays_root() -> Path:
@@ -226,6 +242,82 @@ def replays_root() -> Path:
     from novafabric._paths import default_replays_dir  # noqa: PLC0415
 
     return default_replays_dir()
+
+
+#: Modes that run the command again and write a capsule beside their result.
+_CAPSULE_MODES: Final[frozenset[str]] = frozenset({"mocked", "intervention"})
+
+
+def replay_capsule(replay_id: str) -> tuple[Path, str] | None:
+    """``(directory, source run id)`` of the replay capsule *replay_id*, or ``None``.
+
+    Only a real directory of that name directly under :func:`replays_root`, whose
+    manifest carries the same ``run_id`` and names the run it replayed. The caller
+    decides whether that run is one it may show.
+    """
+    from novafabric import _bounded_yaml  # noqa: PLC0415
+    from novafabric._safe_path import is_safe_path_segment  # noqa: PLC0415
+
+    if not is_safe_path_segment(replay_id):
+        return None
+    cdir = replays_root() / replay_id
+    if cdir.is_symlink() or not cdir.is_dir():
+        return None
+    try:
+        text = _read_bounded(cdir / _REPLAY_CAPSULE_FILE, MAX_RESULT_BYTES)
+        manifest = None if text is None else _bounded_yaml.safe_load(text)
+    except Exception:  # noqa: BLE001 -- an unusable manifest names no replay
+        logger.debug("unusable replay capsule %r", replay_id, exc_info=True)
+        return None
+    if not isinstance(manifest, dict) or manifest.get("run_id") != replay_id:
+        return None
+    source = manifest.get("replay_of_run_id")
+    if manifest.get("replay_mode") not in _CAPSULE_MODES or not isinstance(source, str):
+        return None
+    return cdir, source
+
+
+def _no_capsule_reason(doc: dict[str, Any]) -> str:
+    """Why the replay result *doc* has no capsule beside it."""
+    mode, status = doc.get("mode"), doc.get("status")
+    if status == "dry_run":
+        return "a dry run executes nothing, so there is no replay to compare"
+    if mode not in _CAPSULE_MODES:
+        named = f"a {mode} replay" if mode in MODE_ROUTE else "this kind of replay"
+        return f"{named} does not run the command again, so there is no replay to compare"
+    if status == "aborted":
+        return "the replay was refused and kept no replay capsule"
+    if status == "failure":
+        return "the replay failed and kept no replay capsule"
+    return (
+        "there is no replay capsule beside this result: it is still being written, was "
+        "removed, or the result is from an earlier release"
+    )
+
+
+def _comparison(
+    replay_dir: Path, doc: dict[str, Any], opens: Callable[[str], Path]
+) -> ReplayComparison:
+    """Whether *opens*, the lookup ``GET /api/diff`` uses, finds this replay's capsule."""
+    capsule = replay_dir / _REPLAY_CAPSULE_FILE
+    if not (capsule.is_file() or capsule.is_symlink()):
+        return ReplayComparison(state="no_capsule", reason=_no_capsule_reason(doc))
+    try:
+        # The same directory, not another capsule with that id.
+        if opens(replay_dir.name).samefile(replay_dir):
+            return ReplayComparison(state="available")
+        reason = "another capsule in this server's store has the same id"
+    except HTTPException as exc:
+        reason = (
+            "its replay capsule holds a link or a special file"
+            if exc.status_code == 403
+            else "its replay capsule is damaged, or is outside the directories this server reads"
+        )
+    except OSError:
+        reason = "its replay capsule cannot be read"
+    return ReplayComparison(
+        state="not_openable", reason=f"this server cannot open the comparison: {reason}"
+    )
 
 
 def _candidate_dirs(root: Path) -> tuple[list[Path], int]:
@@ -442,7 +534,9 @@ def _parse_result(path: Path, run_id: str) -> dict[str, Any] | None:
     return doc
 
 
-def _recorded_replay(replay_dir: Path, doc: dict[str, Any]) -> RecordedReplay:
+def _recorded_replay(
+    replay_dir: Path, doc: dict[str, Any], opens: Callable[[str], Path] | None = None
+) -> RecordedReplay:
     from novafabric.capture.secrets import redact_secrets_in_text  # noqa: PLC0415
 
     calls, calls_state, not_listed, calls_error = _calls(replay_dir)
@@ -471,6 +565,7 @@ def _recorded_replay(replay_dir: Path, doc: dict[str, Any]) -> RecordedReplay:
         calls_state=calls_state,
         calls_not_listed=not_listed,
         calls_error=calls_error,
+        comparison=None if opens is None else _comparison(replay_dir, doc, opens),
     )
 
 
@@ -486,8 +581,14 @@ class RecordedReplays:
     error: str | None = None
 
 
-def recorded_replays(run_id: str, roots: list[Path]) -> RecordedReplays:
-    """Replay results of *run_id* under *roots*, newest first."""
+def recorded_replays(
+    run_id: str, roots: list[Path], opens: Callable[[str], Path] | None = None
+) -> RecordedReplays:
+    """Replay results of *run_id* under *roots*, newest first.
+
+    *opens* is the lookup ``GET /api/diff`` uses; with it each result says whether
+    that route can compare it with the run.
+    """
     try:
         seen: set[Path] = set()
         found: list[tuple[str, Path, dict[str, Any]]] = []
@@ -508,7 +609,9 @@ def recorded_replays(run_id: str, roots: list[Path]) -> RecordedReplays:
                     found.append((str(doc.get("start_time") or ""), child, doc))
         found.sort(key=lambda item: (item[0], item[1].name), reverse=True)
         return RecordedReplays(
-            listed=[_recorded_replay(d, doc) for _, d, doc in found[:MAX_LISTED_REPLAYS]],
+            listed=[
+                _recorded_replay(d, doc, opens) for _, d, doc in found[:MAX_LISTED_REPLAYS]
+            ],
             not_listed=max(0, len(found) - MAX_LISTED_REPLAYS),
             dirs_not_scanned=not_scanned,
         )
@@ -690,11 +793,13 @@ def replayability_view(
     *,
     held_scope: Any = None,
     replay_roots: list[Path] | None = None,
+    opens: Callable[[str], Path] | None = None,
 ) -> dict[str, Any]:
     """The response body for *run_id*, whose capsule is *cdir* (pure read).
 
     *replay_roots* are the directories searched for this run's replay results;
     by default ``$NOVAFABRIC_HOME/replays`` and the capsule's parent directory.
+    *opens* is passed to :func:`recorded_replays`.
     """
     from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
 
@@ -707,7 +812,7 @@ def replayability_view(
             recorded, recorded_state = None, "invalid"
             recorded_error = "not shown: the capsule's seal does not verify"
     roots = replay_roots if replay_roots is not None else [replays_root(), cdir.parent]
-    replays = recorded_replays(_capsule_run_id(run_id, cdir), roots)
+    replays = recorded_replays(_capsule_run_id(run_id, cdir), roots, opens)
     body = ReplayabilityResponse(
         run_id=run_id,
         current=current,
@@ -753,8 +858,11 @@ def build_replay_workspace_router(
     *,
     capsule_dir: Path,
     resolve_capsule: Callable[[str, Path], Path],
+    resolve_run_or_replay: Callable[[str, Path], Path] | None = None,
 ) -> APIRouter:
     """Router for ``GET /api/runs/{run_id}/replayability``.
+
+    *resolve_run_or_replay* is the lookup of ``GET /api/diff``.
 
     *resolve_capsule* is injected so this module does not import ``serve.app``
     (which imports this one) -- the ``forensics`` / ``trust_surfaces`` pattern.
@@ -774,7 +882,13 @@ def build_replay_workspace_router(
 
         cdir = resolve_capsule(run_id, capsule_dir)
         held = held_credential(request)
-        view = replayability_view(run_id, cdir, held_scope=None if held is None else held.scope)
+        find = resolve_run_or_replay
+        view = replayability_view(
+            run_id,
+            cdir,
+            held_scope=None if held is None else held.scope,
+            opens=None if find is None else lambda replay_id: find(replay_id, capsule_dir),
+        )
         full = full_paths(request)
         view["recorded_replays"] = [
             shown_fields(replay, "replay_dir", full=full) for replay in view["recorded_replays"]

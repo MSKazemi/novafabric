@@ -10,17 +10,21 @@
  * from, in this run's Events view (the shared `?run=`/`?event=` investigation context,
  * #255). A call the replay did not serve is a placeholder the run never recorded, so it
  * gets no link.
+ *
+ * Each result links to the comparison of the run and that replay in the Diff tab when the
+ * server says it can open it, and says why not otherwise.
  */
 import { useId, useState, type MouseEvent } from 'react';
 import Badge from '../ui/primitives/Badge';
 import type { RecordedReplay, ReplayCallProvenance, ReplayabilityView } from '../../lib/api';
 import { applyInvestigation, isValidRunId } from '../../lib/investigationContext';
+import { diffHref, type DiffPair } from '../../lib/diffUrlState';
 import { notifyUrlStateChanged } from '../../lib/useUrlState';
 import { shellQuote } from './modes';
 import BoundaryList from './BoundaryList';
 import { appliedBoundary } from './boundary';
 import {
-  callsOf, checkOutcome, faithfulCaveats, incompleteCoverage, notServedRows, provenanceLabel, missingComparisons, recordedEventKey, uncheckedOf, uncomparedFiles, verdictView,
+  callsOf, checkOutcome, comparisonView, faithfulCaveats, incompleteCoverage, notServedRows, provenanceLabel, missingComparisons, recordedEventKey, uncheckedOf, uncomparedFiles, verdictView,
 } from './provenance';
 
 const LABEL = 'text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] font-mono';
@@ -45,6 +49,13 @@ export function readReplayReturn(): string | null {
   if (!state || typeof state !== 'object') return null;
   const value = (state as Record<string, unknown>)[REPLAY_RETURN_STATE_KEY];
   return typeof value === 'string' && value !== '' ? value : null;
+}
+
+/** Note in the current history entry that Back to it reopens the entry of *replayDir*. */
+function rememberReplayReturn(replayDir: string): void {
+  const prior: unknown = window.history.state;
+  const base = prior && typeof prior === 'object' ? (prior as Record<string, unknown>) : {};
+  window.history.replaceState({ ...base, [REPLAY_RETURN_STATE_KEY]: replayDir }, '', window.location.href);
 }
 
 /**
@@ -117,11 +128,7 @@ export function openRecordedEvent(runId: string, eventKey: string, replayDir?: s
   const href = recordedEventHref(runId, eventKey);
   if (href === null) return false;
   const origin = document.activeElement;
-  if (replayDir) {
-    const prior: unknown = window.history.state;
-    const base = prior && typeof prior === 'object' ? (prior as Record<string, unknown>) : {};
-    window.history.replaceState({ ...base, [REPLAY_RETURN_STATE_KEY]: replayDir }, '', window.location.href);
-  }
+  if (replayDir) rememberReplayReturn(replayDir);
   window.history.pushState({}, '', `${href}${window.location.hash}`);
   // pushState does not fire popstate; the Runs tab reads `view` and `event` on this event.
   notifyUrlStateChanged();
@@ -235,8 +242,44 @@ function CallsTable({ replay, runId }: { replay: RecordedReplay; runId: string }
   );
 }
 
-function ReplayEntry({ replay, capsuleRef, runId, open }: {
+/** The link to the comparison of the run and *replay*, or why there is none. */
+function CompareLink({ replay, runId, onCompare }: {
+  replay: RecordedReplay; runId: string; onCompare?: (pair: DiffPair) => void;
+}) {
+  const { openable, reason } = comparisonView(replay);
+  const pair = { a: runId, b: replay.replay_id };
+  const href = openable ? diffHref(pair) : null;
+  if (href === null) {
+    return (
+      <p className="text-xs text-[var(--color-text-muted)]" data-testid="replay-compare-reason">
+        No comparison to open: {reason ?? 'the ID of the run or of the replay cannot be used in a link'}.
+      </p>
+    );
+  }
+  return (
+    <p className="text-xs">
+      <a
+        href={href}
+        className={LINK}
+        data-testid="replay-compare-link"
+        onClick={e => {
+          // Without a handler, or with a modified click, the browser follows the link.
+          if (!onCompare || !isPlainLeftClick(e)) return;
+          e.preventDefault();
+          rememberReplayReturn(replay.replay_dir);
+          onCompare(pair);
+        }}
+      >
+        Compare this replay with the recorded run
+        <span className="sr-only">{`: replay ${replay.replay_id}, opens the Diff view`}</span>
+      </a>
+    </p>
+  );
+}
+
+function ReplayEntry({ replay, capsuleRef, runId, open, onCompare }: {
   replay: RecordedReplay; capsuleRef: string; runId: string; open: boolean;
+  onCompare?: (pair: DiffPair) => void;
 }) {
   const verdict = verdictView(replay);
   const caveats = faithfulCaveats(replay);
@@ -249,7 +292,8 @@ function ReplayEntry({ replay, capsuleRef, runId, open }: {
   // Null for a re-run: its per-call rows below say what was served, live or refused.
   const boundary = appliedBoundary(replay.mode, replay.status);
   // Mocked and intervention replays write a capsule beside the result (`nova diff` input).
-  const canCompare = capsuleRef !== '' && (replay.mode === 'mocked' || replay.mode === 'intervention');
+  const canCompare = capsuleRef !== '' && (replay.mode === 'mocked' || replay.mode === 'intervention')
+    && replay.comparison?.state !== 'no_capsule';
   return (
     <li className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)]">
       <details open={open}>
@@ -272,6 +316,7 @@ function ReplayEntry({ replay, capsuleRef, runId, open }: {
             {' '}The process status (<code className="font-mono">{replay.status ?? '?'}</code>) is how the replayed
             command ended; the verdict is whether it reproduced the recorded run.
           </p>
+          {runId !== '' && <CompareLink replay={replay} runId={runId} onCompare={onCompare} />}
           {boundary && <BoundaryList boundary={boundary} label="What this replay ran" />}
           {replay.fidelity?.reason && (
             <p className="text-xs text-[var(--color-text-muted)]">Reason: {replay.fidelity.reason}</p>
@@ -366,11 +411,13 @@ export interface ReplayProvenanceProps {
   loading: boolean;
   /** The original capsule's directory, for the compare command; '' hides that command. */
   capsuleRef: string;
-  /** The source run, for links from a served call to its recorded event; omitted = no links. */
+  /** The source run, for links to its recorded events and comparisons; omitted = no links. */
   runId?: string;
+  /** Opens the comparison in the app; without it the link navigates as a page load. */
+  onCompare?: (pair: DiffPair) => void;
 }
 
-export default function ReplayProvenance({ view, loading, capsuleRef, runId = '' }: ReplayProvenanceProps) {
+export default function ReplayProvenance({ view, loading, capsuleRef, runId = '', onCompare }: ReplayProvenanceProps) {
   const headingId = useId();
   const replays = Array.isArray(view?.recorded_replays) ? view.recorded_replays : undefined;
   // Directories past the server's scan bound were never examined: an older replay may exist.
@@ -384,7 +431,7 @@ export default function ReplayProvenance({ view, loading, capsuleRef, runId = ''
       <p className="text-xs text-[var(--color-text-muted)] max-w-prose">
         Replay results already written for this run (in <code className="font-mono">$NOVAFABRIC_HOME/replays</code> or
         beside the capsule), newest first. Each verdict is shown as the replay recorded it, except that one lacking a
-        required comparison reads not_compared; nothing is re-run.
+        required comparison reads not_compared; nothing is re-run. A replay that is still running is listed when it ends.
       </p>
       {loading && <p className="text-xs text-[var(--color-text-muted)]">Looking for recorded replays…</p>}
       {/* A failed read (server unreachable after a reload, refused) must not look like "none". */}
@@ -409,7 +456,7 @@ export default function ReplayProvenance({ view, loading, capsuleRef, runId = ''
       )}
       {!loading && replays && replays.length > 0 && (
         <ul aria-label="Recorded replays" className="space-y-2">
-          {replays.map((r, i) => <ReplayEntry key={`${r.replay_dir}`} replay={r} capsuleRef={capsuleRef} runId={runId} open={reopen === null ? i === 0 : r.replay_dir === reopen} />)}
+          {replays.map((r, i) => <ReplayEntry key={`${r.replay_dir}`} replay={r} capsuleRef={capsuleRef} runId={runId} onCompare={onCompare} open={reopen === null ? i === 0 : r.replay_dir === reopen} />)}
         </ul>
       )}
       {!loading && (view?.recorded_replays_not_listed ?? 0) > 0 && (
