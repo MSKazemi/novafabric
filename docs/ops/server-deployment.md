@@ -907,7 +907,7 @@ to the `/v0/` API, capsules, assets, lineage, or evidence.
 
 | Method | Path | Purpose |
 |---|---|---|
-| `POST` | `/scim/v2/Users` | Provision a user (409 `uniqueness` on duplicate `userName`). |
+| `POST` | `/scim/v2/Users` | Provision a user (409 `uniqueness` on duplicate `userName`). Here and in a `PATCH`, the letter case of attribute names does not count (`Active`); one given in two spellings is a 400, and so is a create without `active` but with an unknown key that ends in it (`isActive`, `urn:…:User:active`). |
 | `GET` | `/scim/v2/Users/{id}` | Read one user. |
 | `GET` | `/scim/v2/Users?filter=…` | List; `eq` filter on `userName`/`externalId`/`active`; `startIndex`/`count` paging, at most 200 per page. |
 | `PATCH` | `/scim/v2/Users/{id}` | Partial update — `active: false` **de-provisions** (Okta and Entra ID PATCH dialects accepted). |
@@ -916,7 +916,7 @@ to the `/v0/` API, capsules, assets, lineage, or evidence.
 | `GET` | `/scim/v2/Groups/{id}` | Read one group. |
 | `GET` | `/scim/v2/Groups?filter=…` | List; `eq` filter on `displayName`/`externalId`; paged like Users. |
 | `PATCH` | `/scim/v2/Groups/{id}` | Membership change: `add` or `remove` with path `members` and the members in `value` (the Entra ID form), or `remove` with path `members[value eq "<id>"]`. `remove` with path `members` and no `value` empties the group. A `value` of `null`, a member entry without a `value`, an `add` without a `value`, or a `remove` with an unknown key in place of `value` (`Value`) is a 400, and `replace` is refused: use `PUT`. |
-| `PUT` | `/scim/v2/Groups/{id}` | Full-replace update: without `members` it empties the group. Here and in a create, the letter case of `members`, `displayName`, `externalId` and `schemas` does not count (`Members`); one given in two spellings is a 400. |
+| `PUT` | `/scim/v2/Groups/{id}` | Full-replace update: without `members` it empties the group. Here and in a create, the letter case of `members`, `displayName`, `externalId` and `schemas` does not count (`Members`); one given in two spellings is a 400, and so is a body without `members` but with an unknown key that ends in it (`urn:…:Group:members`). |
 | `DELETE` | `/scim/v2/Groups/{id}` | Delete a group. |
 | `GET` | `/scim/v2/ServiceProviderConfig`, `/ResourceTypes`, `/Schemas` | SCIM capability discovery. |
 

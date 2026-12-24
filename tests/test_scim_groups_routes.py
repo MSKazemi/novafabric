@@ -587,3 +587,47 @@ def test_put_refuses_members_in_two_spellings(client: TestClient) -> None:
     stored = client.get(f"/scim/v2/Groups/{group['id']}", headers=_hdrs()).json()
     assert [m["value"] for m in stored["members"]] == [alice["id"]]
     assert "writer" in rbac_store.get_roles("alice@example.com")
+
+
+@pytest.mark.parametrize("key", [f"{GROUP_URN}:members", "members ", "\u00a0Members", "groupMembers"])
+def test_a_misspelt_members_key_is_refused(client: TestClient, key: str) -> None:
+    """It was ignored: a PUT then emptied the group, a create left it empty."""
+    alice = _create_user(client, "alice@example.com")
+    group = _create_group(client, "Engineering", [alice["id"]])
+    named = {key: [{"value": alice["id"]}]}
+
+    put = _put_raw(client, group["id"], displayName="Renamed", **named)
+    created = client.post(
+        "/scim/v2/Groups",
+        json={"schemas": [GROUP_URN], "displayName": "Second", **named},
+        headers=_hdrs(),
+    )
+
+    for resp in (put, created):
+        assert (resp.status_code, resp.json()["scimType"]) == (400, "invalidSyntax"), resp.text
+        assert repr(key[:64]) in resp.json()["detail"]
+    stored = client.get("/scim/v2/Groups", headers=_hdrs()).json()["Resources"]
+    assert [(g["displayName"], len(g["members"])) for g in stored] == [("Engineering", 1)]
+    assert "writer" in rbac_store.get_roles("alice@example.com")
+
+
+def test_an_extension_beside_members_is_still_ignored(client: TestClient) -> None:
+    alice = _create_user(client, "alice@example.com")
+    group = _create_group(client, "Engineering", [])
+
+    resp = _put_raw(
+        client, group["id"], displayName="Engineering", members=[{"value": alice["id"]}],
+        **{"urn:example:2.0:Group:externalMembers": []},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert [m["value"] for m in resp.json()["members"]] == [alice["id"]]
+
+
+def test_put_without_any_members_key_empties_the_group(client: TestClient) -> None:
+    alice = _create_user(client, "alice@example.com")
+    group = _create_group(client, "Engineering", [alice["id"]])
+
+    resp = _put_raw(client, group["id"], displayName="Engineering", externalId="e-1")
+
+    assert (resp.status_code, resp.json()["members"]) == (200, []), resp.text

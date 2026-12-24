@@ -255,6 +255,49 @@ async def _json_body(request: Request) -> Any:
 # ---------------------------------------------------------------------------
 
 
+def _spellings(*names: str) -> dict[str, str]:
+    return {name.lower(): name for name in names}
+
+
+_USER_ATTRIBUTES = _spellings(
+    "schemas", "userName", "active", "externalId", "displayName", "emails"
+)
+_EMAIL_ATTRIBUTES = _spellings("value", "primary")
+_PATCHABLE_ATTRIBUTES = _spellings("active", "displayName", "externalId")
+_GROUP_ATTRIBUTES = _spellings("schemas", "displayName", "externalId", "members")
+
+
+def _in_schema_case(payload: dict[str, Any], attributes: dict[str, str]) -> dict[str, Any]:
+    """*payload* with its attribute names as the schema spells them.
+
+    RFC 7643 §2.1 ignores their letter case, and a name that is not known is dropped: an
+    unread ``Active: false`` would create an active user, and an unread ``Members`` in a
+    ``PUT`` would revoke the role of the whole group. One given in two spellings is refused,
+    because which of them counts would be a guess.
+    """
+    read: dict[str, Any] = {}
+    for key, value in payload.items():
+        name = attributes.get(key.lower(), key)
+        if name in read:
+            raise _ScimError(400, f"{name!r} is given in more than one spelling", "invalidSyntax")
+        read[name] = value
+    return read
+
+
+def _refuse_misspelt(payload: dict[str, Any], name: str) -> None:
+    """400 when *name* is absent and an unknown key ends in it (``urn:…:members``, ``"active "``).
+
+    Dropping such a key would empty the group, or make the user active, and answer 2xx.
+    """
+    if name in payload:
+        return
+    for key in payload:
+        if key.strip().lower().endswith(name):
+            raise _ScimError(
+                400, f"unknown attribute {key[:64]!r}: write it as {name!r}", "invalidSyntax"
+            )
+
+
 def _parse_user_payload(payload: Any) -> dict[str, Any]:
     """Extract the stored SCIM User subset from an inbound wire payload.
 
@@ -265,6 +308,8 @@ def _parse_user_payload(payload: Any) -> dict[str, Any]:
     """
     if not isinstance(payload, dict):
         raise _ScimError(400, "Request body must be a SCIM User object", "invalidSyntax")
+    payload = _in_schema_case(payload, _USER_ATTRIBUTES)
+    _refuse_misspelt(payload, "active")
     schemas = payload.get("schemas")
     if not isinstance(schemas, list) or USER_URN not in schemas:
         raise _ScimError(
@@ -292,7 +337,8 @@ def _parse_user_payload(payload: Any) -> dict[str, Any]:
         for entry in raw_emails:
             if not isinstance(entry, dict):
                 raise _ScimError(400, "emails entries must be objects", "invalidValue")
-            kept = {k: entry[k] for k in ("value", "primary") if k in entry}
+            entry = _in_schema_case(entry, _EMAIL_ATTRIBUTES)
+            kept: dict[str, Any] = {k: entry[k] for k in ("value", "primary") if k in entry}
             if kept:
                 emails.append(kept)
 
@@ -628,7 +674,6 @@ def _parse_patch_operations(payload: Any) -> dict[str, Any]:
     if not isinstance(operations, list) or not operations:
         raise _ScimError(400, "Operations must be a non-empty array", "invalidValue")
 
-    supported = {"active", "displayName", "externalId"}
     changes: dict[str, Any] = {}
     for op in operations:
         if not isinstance(op, dict):
@@ -645,16 +690,17 @@ def _parse_patch_operations(payload: Any) -> dict[str, Any]:
                 raise _ScimError(
                     400, "PATCH without path requires an object value", "invalidValue"
                 )
-            for key, val in value.items():
-                if key not in supported:
+            for key, val in _in_schema_case(value, _PATCHABLE_ATTRIBUTES).items():
+                if key.lower() not in _PATCHABLE_ATTRIBUTES:
                     raise _ScimError(
                         400, f"Unsupported PATCH attribute {key!r}", "invalidPath"
                     )
                 changes[key] = val
         else:
-            if not isinstance(path, str) or path not in supported:
+            name = _PATCHABLE_ATTRIBUTES.get(path.lower()) if isinstance(path, str) else None
+            if name is None:
                 raise _ScimError(400, f"Unsupported PATCH path {path!r}", "invalidPath")
-            changes[path] = value
+            changes[name] = value
 
     if "active" in changes:
         changes["active"] = _coerce_active(changes["active"])
@@ -769,31 +815,11 @@ def _member_ids(value: Any) -> list[str]:
     return ids
 
 
-_GROUP_ATTRIBUTES = {
-    name.lower(): name for name in ("schemas", "displayName", "externalId", "members")
-}
-
-
-def _in_schema_case(payload: dict[str, Any], attributes: dict[str, str]) -> dict[str, Any]:
-    """*payload* with its attribute names as the schema spells them.
-
-    RFC 7643 §2.1 ignores their letter case, and an attribute that is missing from a ``PUT``
-    is cleared: an unread ``Members`` would revoke the role of the whole group. One given in
-    two spellings is refused, because which of them counts would be a guess.
-    """
-    read: dict[str, Any] = {}
-    for key, value in payload.items():
-        name = attributes.get(key.lower(), key)
-        if name in read:
-            raise _ScimError(400, f"{name!r} is given in more than one spelling", "invalidSyntax")
-        read[name] = value
-    return read
-
-
 def _parse_group_payload(payload: Any) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise _ScimError(400, "Request body must be a SCIM Group object", "invalidSyntax")
     payload = _in_schema_case(payload, _GROUP_ATTRIBUTES)
+    _refuse_misspelt(payload, "members")
     schemas = payload.get("schemas")
     if not isinstance(schemas, list) or GROUP_URN not in schemas:
         raise _ScimError(400, f"schemas must contain {GROUP_URN!r}", "invalidValue")

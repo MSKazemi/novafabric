@@ -535,3 +535,104 @@ class TestScimStore:
         assert events[0]["subject"] == "a@example.com"
         all_events = scim_store.list_audit_events(db_path=db)
         assert len(all_events) == 2
+
+
+class TestAttributeNamesInAnyLetterCase:
+    """RFC 7643 §2.1: attribute names are case insensitive. ``Active: false`` was not read."""
+
+    @pytest.mark.parametrize("key", ["Active", "ACTIVE"])
+    def test_create_keeps_an_inactive_user_inactive(self, client: TestClient, key: str) -> None:
+        resp = client.post(
+            "/scim/v2/Users",
+            json={"schemas": [USER_URN], "userName": "alice@example.com", key: False},
+            headers=_hdrs(),
+        )
+
+        assert resp.status_code == 201, resp.text
+        assert resp.json()["active"] is False
+        stored = client.get(f"/scim/v2/Users/{resp.json()['id']}", headers=_hdrs()).json()
+        assert stored["active"] is False
+
+    def test_create_reads_every_stored_attribute(self, client: TestClient) -> None:
+        resp = client.post(
+            "/scim/v2/Users",
+            json={"Schemas": [USER_URN], "UserName": "alice@example.com", "ExternalID": "e-1",
+                  "DisplayName": "Alice", "Emails": [{"Value": "a@example.com", "Primary": True}]},
+            headers=_hdrs(),
+        )
+
+        assert resp.status_code == 201, resp.text
+        user = resp.json()
+        assert (user["userName"], user["externalId"], user["displayName"], user["emails"]) == (
+            "alice@example.com", "e-1", "Alice", [{"value": "a@example.com", "primary": True}],
+        )
+
+    @pytest.mark.parametrize("operation", [
+        {"op": "replace", "path": "Active", "value": False},
+        {"op": "Replace", "value": {"ACTIVE": "False"}},
+    ], ids=["path", "no-path"])
+    def test_patch_deactivates_and_revokes(
+        self, client: TestClient, operation: dict[str, Any]
+    ) -> None:
+        user = _create_user(client)
+        rbac_store.assign_role("alice@example.com", "writer", "test")
+
+        resp = client.patch(
+            f"/scim/v2/Users/{user['id']}",
+            json={"schemas": [PATCH_OP_URN], "Operations": [operation]},
+            headers=_hdrs(),
+        )
+
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["active"] is False
+        assert rbac_store.get_roles("alice@example.com") == []
+
+    def test_patch_reads_the_other_attributes(self, client: TestClient) -> None:
+        user = _create_user(client)
+        operations = [
+            {"op": "replace", "path": "displayname", "value": "Alice"},
+            {"op": "add", "value": {"ExternalId": "e-2"}},
+        ]
+
+        resp = client.patch(
+            f"/scim/v2/Users/{user['id']}",
+            json={"schemas": [PATCH_OP_URN], "Operations": operations},
+            headers=_hdrs(),
+        )
+
+        assert resp.status_code == 200, resp.text
+        assert (resp.json()["displayName"], resp.json()["externalId"]) == ("Alice", "e-2")
+
+    @pytest.mark.parametrize("key", [f"{USER_URN}:active", "active ", "isActive"])
+    def test_create_refuses_a_misspelt_active(self, client: TestClient, key: str) -> None:
+        """It was ignored, and the user was active."""
+        resp = client.post(
+            "/scim/v2/Users",
+            json={"schemas": [USER_URN], "userName": "alice@example.com", key: False},
+            headers=_hdrs(),
+        )
+
+        assert (resp.status_code, resp.json()["scimType"]) == (400, "invalidSyntax"), resp.text
+        assert repr(key) in resp.json()["detail"]
+        assert client.get("/scim/v2/Users", headers=_hdrs()).json()["totalResults"] == 0
+
+    def test_active_in_two_spellings_is_refused(self, client: TestClient) -> None:
+        """Taking either one could ignore a deactivation."""
+        both = {"Active": False, "active": True}
+        created = client.post(
+            "/scim/v2/Users",
+            json={"schemas": [USER_URN], "userName": "bob@example.com", **both},
+            headers=_hdrs(),
+        )
+        user = _create_user(client)
+        patched = client.patch(
+            f"/scim/v2/Users/{user['id']}",
+            json={"schemas": [PATCH_OP_URN], "Operations": [{"op": "replace", "value": both}]},
+            headers=_hdrs(),
+        )
+
+        for resp in (created, patched):
+            assert (resp.status_code, resp.json()["scimType"]) == (400, "invalidSyntax"), resp.text
+            assert "'active'" in resp.json()["detail"]
+        listed = client.get("/scim/v2/Users", headers=_hdrs()).json()["Resources"]
+        assert [u["userName"] for u in listed] == ["alice@example.com"]
