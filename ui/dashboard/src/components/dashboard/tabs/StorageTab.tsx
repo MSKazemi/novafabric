@@ -185,6 +185,7 @@ export default function StorageTab() {
           error={chainError}
           onRetry={load}
           maxHeight={260}
+          minWidth={720}
         />
       </section>
 

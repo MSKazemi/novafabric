@@ -94,12 +94,12 @@ export default function RunFilters({
   return (
     <header className="px-3 py-2 border-b border-[var(--color-border)] space-y-2 shrink-0">
       <div className="flex items-center justify-between">
-        <h3 className="text-xs font-medium text-[var(--color-text)]">
+        <h2 className="text-xs font-medium text-[var(--color-text)]">
           Runs
           <span className="text-[var(--color-text-faint)] font-mono ml-1.5">
             ({visibleCount}{totalApprox > visibleCount ? ` of ~${totalApprox}` : ''})
           </span>
-        </h3>
+        </h2>
         <div className="flex items-center gap-2">
           {/* The filter bar's results come from a one-shot query, not the stream: no freshness claim. */}
           {liveTracker && !filterActive && !noticeOnly && (

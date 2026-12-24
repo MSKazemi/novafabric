@@ -26,7 +26,7 @@ describe('evidence list', () => {
   it('shows no truncation notice for a complete list', async () => {
     vi.spyOn(api, 'listEvidence').mockResolvedValue({ bundles: [bundle], count: 1, total: 1, truncated: false });
     render(<EvidenceTab />);
-    await screen.findByRole('button', { name: 'Show details for run r1' });
+    await screen.findByRole('button', { name: 'r1: show details for run r1' });
     expect(screen.queryByText(/Showing 1 of/)).not.toBeInTheDocument();
   });
 

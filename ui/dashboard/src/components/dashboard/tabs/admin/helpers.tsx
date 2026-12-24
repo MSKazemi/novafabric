@@ -41,8 +41,8 @@ export function ConfirmDialog({
   danger?: boolean;
 }) {
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
-      <div className="w-full max-w-sm rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-5 shadow-xl">
+    <div className="fixed inset-0 z-50 flex overflow-y-auto bg-black/40">
+      <div className="m-auto w-full max-w-sm rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-5 shadow-xl">
         <h3 className="text-sm font-semibold text-[var(--color-text)] mb-2">{title}</h3>
         <p className="text-xs text-[var(--color-text-muted)] mb-5">{message}</p>
         <div className="flex gap-2 justify-end">
@@ -73,7 +73,7 @@ export function CliRefRow({ cmd, label }: { cmd: string; label: string }) {
   return (
     <div className="space-y-1">
       <p className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-faint)]">{label}</p>
-      <div className="relative rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-3 py-2 pr-16">
+      <div className="relative rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] pl-3 py-2 pr-24">
         <code className="text-[11px] font-mono text-[var(--color-text-muted)] break-all">{cmd}</code>
         <div className="absolute top-1.5 right-1.5">
           <CopyButton text={cmd} label="copy" />

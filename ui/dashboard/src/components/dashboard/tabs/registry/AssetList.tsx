@@ -89,7 +89,9 @@ export default function AssetList({
       <ActionGateNotes gates={[promoteGate, evalGate, rollbackGate, deleteGate]} />
       {/* Lifecycle action table — BL-5: virtual scroll to collapse DOM at 10K rows */}
       {visibleAssets.length > 0 && (
-        <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] overflow-hidden">
+        <div className="relative rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] overflow-x-auto">
+          {/* Both tables share these widths. On a narrow screen they scroll sideways together. */}
+          <div className="min-w-[800px]">
           <table className="w-full text-xs" style={{ tableLayout: 'fixed' }}>
             <thead className="border-b border-[var(--color-border)] bg-[var(--color-bg-sunken)]">
               <tr>
@@ -106,10 +108,10 @@ export default function AssetList({
                   />
                 </th>
                 <th className="text-left px-4 py-2 text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] font-medium">Asset</th>
-                <th className="text-left px-3 py-2 text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] font-medium">Type</th>
-                <th className="text-left px-3 py-2 text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] font-medium">Status</th>
-                <th className="text-left px-3 py-2 text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] font-medium">Trend</th>
-                <th className="text-right px-4 py-2 text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] font-medium">Actions</th>
+                <th className="text-left px-3 py-2 text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] font-medium w-20">Type</th>
+                <th className="text-left px-3 py-2 text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] font-medium w-32">Status</th>
+                <th className="text-left px-3 py-2 text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] font-medium w-24">Trend</th>
+                <th className="text-right px-4 py-2 text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] font-medium w-80">Actions</th>
               </tr>
             </thead>
           </table>
@@ -147,12 +149,12 @@ export default function AssetList({
                         <span className="text-[var(--color-text)]">{a.name}</span>
                         <span className="text-[var(--color-text-faint)]">@{a.version}</span>
                       </td>
-                      <td className="px-3 py-2.5 text-[var(--color-text-muted)] font-mono text-[10px]">{a.asset_type}</td>
-                      <td className="px-3 py-2.5">
+                      <td className="w-20 px-3 py-2.5 text-[var(--color-text-muted)] font-mono text-[10px]">{a.asset_type}</td>
+                      <td className="w-32 px-3 py-2.5">
                         <StatusBadge status={a.status} />
                       </td>
                       <td
-                        className="px-3 py-2.5"
+                        className="w-24 px-3 py-2.5"
                         ref={(el) => rowRefCallback(el, a.id)}
                       >
                         <EvalSparkline history={sparklineHistory[a.id] ?? []} maxBars={10} />
@@ -168,8 +170,8 @@ export default function AssetList({
                           </button>
                         )}
                       </td>
-                      <td className="px-4 py-2.5 text-right">
-                        <div className="inline-flex items-center gap-1">
+                      <td className="w-80 px-4 py-2.5 text-right">
+                        <div className="inline-flex items-center gap-1 whitespace-nowrap">
                           <button
                             onClick={() => {
                               onEval(a);
@@ -227,6 +229,7 @@ export default function AssetList({
                 })}
               </tbody>
             </table>
+          </div>
           </div>
         </div>
       )}

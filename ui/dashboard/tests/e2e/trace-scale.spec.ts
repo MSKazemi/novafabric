@@ -138,8 +138,8 @@ test('a link to a call far down opens the Waterfall on it', async ({ page }) => 
 test('the ruler lines up with the bars beside the scroll bar', async ({ page }) => {
   await openTrace(page);
   const bar = (await rows(page).first().locator('div[title^="nova.capture"]').boundingBox())!;
-  const start = (await page.getByText('0ms', { exact: true }).first().boundingBox())!;
-  const end = (await page.getByText(`${CALLS * 1_500}ms`, { exact: true }).last().boundingBox())!;
+  const start = (await page.getByTitle('0ms', { exact: true }).first().boundingBox())!;
+  const end = (await page.getByTitle(`${CALLS * 1_500}ms`, { exact: true }).last().boundingBox())!;
   // A tick label is centred on its place.
   expect(Math.abs(start.x + start.width / 2 - bar.x)).toBeLessThanOrEqual(3);
   expect(Math.abs(end.x + end.width / 2 - (bar.x + bar.width))).toBeLessThanOrEqual(3);

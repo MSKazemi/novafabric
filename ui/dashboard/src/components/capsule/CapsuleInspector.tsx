@@ -232,8 +232,8 @@ export default function CapsuleInspector({ capsuleData, onCompareTo }: CapsuleIn
     <div className="grid grid-cols-1 lg:grid-cols-[260px_1fr] gap-4">
       {/* Left — file tree */}
       <aside className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-3">
-        <div className="px-2 py-1.5 mb-2 text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] font-mono">
-          .novafabric/runs/{(data.capsule as { run_id: string }).run_id.slice(0, 8)}…/
+        <div className="px-2 py-1.5 mb-2 text-[10px] text-[var(--color-text-faint)] font-mono break-all">
+          Files of {(data.capsule as { run_id: string }).run_id}
         </div>
         <ul className="space-y-0.5">
           {FILES.map((f) => (
@@ -319,7 +319,7 @@ export default function CapsuleInspector({ capsuleData, onCompareTo }: CapsuleIn
 
       {/* Right — file viewer */}
       <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-sunken)] overflow-hidden flex flex-col min-h-[520px]">
-        <header className="flex items-center justify-between px-4 py-3 border-b border-[var(--color-border)] bg-[var(--color-bg-raised)]">
+        <header className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-[var(--color-border)] bg-[var(--color-bg-raised)]">
           <div className="flex items-center gap-3">
             <code className="font-mono text-sm text-[var(--color-text)]">{ioFile ?? active}</code>
             {ioFile === null && (
@@ -329,7 +329,7 @@ export default function CapsuleInspector({ capsuleData, onCompareTo }: CapsuleIn
             )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {onCompareTo && runId && (
               <div className="relative" ref={pickerRef}>
                 <button
@@ -415,7 +415,7 @@ export default function CapsuleInspector({ capsuleData, onCompareTo }: CapsuleIn
           </div>
         </header>
 
-        <div className="flex-1 overflow-auto p-4 font-mono text-sm leading-relaxed">
+        <div className="flex-1 overflow-auto p-4 font-mono text-sm leading-relaxed" tabIndex={0} role="region" aria-label="File contents">
           <RenderErrorBoundary>
           {active === 'capsule.yaml' && (
             <pre className="whitespace-pre text-[var(--color-text)]">{data.capsuleYaml}</pre>

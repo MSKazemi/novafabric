@@ -17,7 +17,7 @@ function CmdRow({ cmd, desc }: { cmd: string; desc: string }) {
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-5 space-y-3">
-      <h3 className="text-sm font-medium text-[var(--color-text)]">{title}</h3>
+      <h2 className="text-sm font-medium text-[var(--color-text)]">{title}</h2>
       {children}
     </div>
   );
@@ -45,14 +45,14 @@ export default function CaptureTab() {
     <div className="space-y-4 max-w-3xl">
       {/* Layer C deferred banner */}
       <div className="rounded-lg border border-[color-mix(in_oklab,var(--color-status-pending)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-pending)_8%,transparent)] p-5">
-        <div className="flex items-start gap-3">
+        <div className="flex flex-col sm:flex-row items-start gap-3">
           <span className="shrink-0 mt-0.5 px-2 py-0.5 rounded text-[10px] uppercase tracking-wider font-medium bg-[color-mix(in_oklab,var(--color-status-pending)_12%,transparent)] text-[var(--color-status-pending)]">
             Layer C — deferred
           </span>
           <div>
-            <h3 className="text-base font-medium text-[var(--color-text)]">
+            <h2 className="text-base font-medium text-[var(--color-text)]">
               Launching captures from the dashboard is gated by additional review
-            </h3>
+            </h2>
             <p className="mt-2 text-sm text-[var(--color-text-muted)] leading-relaxed">
               Running <code className="font-mono mx-1 text-[var(--color-text)]">nova capture &lt;user-supplied command&gt;</code>
               from a browser endpoint requires a sandboxed exec model, per-action audit entries, and a verbatim command confirm flow.
@@ -177,7 +177,7 @@ COPY . .`}</pre>
         </ul>
         <p className="mt-3">
           Every action is audit-logged in{' '}
-          <code className="font-mono">~/.novafabric/dashboard-audit.jsonl</code>. See the Audit tab.
+          <code className="font-mono">$NOVAFABRIC_HOME/dashboard-audit.jsonl</code>. See the Audit tab.
         </p>
       </div>
 
@@ -234,7 +234,7 @@ function AdaptersPanel() {
     <section aria-labelledby="capture-adapters-heading" className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-3">
       <div className="flex items-center justify-between">
         <div>
-          <h3 id="capture-adapters-heading" className="text-xs font-semibold text-[var(--color-text)]">Framework Adapters</h3>
+          <h2 id="capture-adapters-heading" className="text-xs font-semibold text-[var(--color-text)]">Framework Adapters</h2>
           <p className="text-[10px] text-[var(--color-text-faint)] mt-0.5">
             Every adapter ships with NovaFabric; the framework it wraps is installed separately.
             Each row shows the command that installs it on this server.

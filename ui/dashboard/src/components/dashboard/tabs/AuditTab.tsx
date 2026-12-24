@@ -159,7 +159,7 @@ export default function AuditTab({
         return (
           <span className="flex items-center gap-2 min-w-0">
             <span className={clsx('w-2 h-2 rounded-full shrink-0', dotColor)} aria-hidden="true" />
-            <code className="font-mono truncate text-[var(--color-text)]">{String(e.action ?? '?')}</code>
+            <code className="font-mono truncate text-[var(--color-text)]" title={String(e.action ?? '?')}>{String(e.action ?? '?')}</code>
             {!okay && (
               <span className="border border-[var(--color-status-failure)] text-[var(--color-status-failure)] px-1.5 py-0.5 rounded text-[10px] font-medium uppercase tracking-wider shrink-0">
                 {result}
@@ -175,7 +175,7 @@ export default function AuditTab({
       } },
     { key: 'cli_equivalent', header: 'CLI equivalent', className: 'flex-1', sortValue: (e) => String(e.cli_equivalent ?? ''),
       render: (e) => (
-        <span className="font-mono text-[var(--color-text-muted)] truncate">$ {String(e.cli_equivalent ?? '')}</span>
+        <span className="font-mono text-[var(--color-text-muted)] truncate" title={String(e.cli_equivalent ?? '')}>$ {String(e.cli_equivalent ?? '')}</span>
       ) },
     { key: 'ts', header: 'Timestamp', className: 'w-48', sortValue: (e) => String(e.ts ?? ''),
       render: (e) => <span className="text-[10px] font-mono text-[var(--color-text-faint)] truncate">{String(e.ts ?? '')}</span> },
@@ -189,21 +189,21 @@ export default function AuditTab({
         <p className="text-[var(--color-text-muted)]">
           {visibleEntries.length}{entries && visibleEntries.length !== entries.length ? ` / ${entries.length}` : ''} audit entr{visibleEntries.length === 1 ? 'y' : 'ies'} · newest first ·
           <span className="font-mono ml-2 text-[10px] text-[var(--color-text-faint)]">
-            file: ~/.novafabric/dashboard-audit.jsonl
+            file: $NOVAFABRIC_HOME/dashboard-audit.jsonl
           </span>
         </p>
         <button onClick={refresh} className="text-[var(--color-text-muted)] hover:text-[var(--color-text)]">
           refresh
         </button>
       </div>
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <input
           aria-label="Search audit entries by action or CLI equivalent"
           type="search"
           value={search}
           onChange={e => setSearch(e.target.value)}
           placeholder="Search action or CLI equivalent…"
-          className={`${FIELD_EDGE} flex-1 text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`}
+          className={`${FIELD_EDGE} flex-1 min-w-48 text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`}
         />
         <select
           aria-label="Filter audit entries by action"
@@ -235,6 +235,7 @@ export default function AuditTab({
         loading={!entries && !error}
         error={entries ? null : error}
         onRetry={refresh}
+        minWidth={760}
         onRowClick={(e) => {
           const id = String(e.audit_id ?? '');
           setSelectedId(prev => (prev === id ? null : id));

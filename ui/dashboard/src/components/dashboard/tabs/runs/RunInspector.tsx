@@ -39,6 +39,7 @@ import type { DiffPair } from '../../../../lib/diffUrlState';
 import SkippedLineageNote from './SkippedLineageNote';
 import SealInvalidBadge from './SealInvalidBadge';
 import SealStatusNotice from '../../../ui/SealStatusNotice';
+import { shortId } from '../../../../lib/shortId';
 
 export interface SecretsState {
   runId: string;
@@ -200,7 +201,7 @@ export default function RunInspector({
                         : 'border-[var(--color-border)] text-[var(--color-text-faint)] cursor-default opacity-60',
                     )}
                   >
-                    {parentRunId.slice(0, 16)}… ↑
+                    {shortId(parentRunId, 16)} ↑
                   </button>
                   <span className="text-2xs font-mono uppercase text-[var(--color-text-faint)] px-1.5 py-px rounded bg-[var(--color-bg-sunken)] border border-[var(--color-border)]">
                     worker
@@ -221,7 +222,7 @@ export default function RunInspector({
           <header className="mb-3 flex items-center justify-between flex-wrap gap-3">
             <div>
               <div className="flex items-center gap-2 flex-wrap">
-                <code className="font-mono text-sm text-[var(--color-text)] break-all">{capsule.run_id}</code>
+                <h2 className="font-mono text-sm text-[var(--color-text)] break-all">{capsule.run_id}</h2>
                 {incomplete && <CaptureIncompleteBadge recordedStatus={recordedStatus} />}
               </div>
               <p className="text-[10px] text-[var(--color-text-faint)] mt-0.5 font-mono break-all">{capsule.capsule_path}</p>
@@ -504,7 +505,7 @@ function ValidateDistributedBlock({
                   : 'border-[var(--color-border)] text-[var(--color-text-faint)] cursor-default opacity-50',
               )}
             >
-              {wid.slice(0, 12)}… ↓
+              {shortId(wid, 12)} ↓
             </button>
           );
         })}

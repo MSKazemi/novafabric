@@ -134,7 +134,7 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
     { key: 'title', header: 'Title', className: 'flex-1', sortValue: (r) => r.title,
       render: (r) => (
         <div className="min-w-0">
-          <div className="truncate text-[var(--color-text)]">{r.title}</div>
+          <div className="truncate text-[var(--color-text)]" title={r.title}>{r.title}</div>
           <div className="text-[10px] font-mono text-[var(--color-text-faint)] truncate">{r.classification}</div>
         </div>
       ) },
@@ -142,7 +142,7 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
       render: (r) => <span className="text-[10px] uppercase font-mono" style={{ color: sevColor(r.severity) }}>{r.severity}</span> },
     { key: 'status', header: 'Status', className: 'w-20', sortValue: (r) => r.status,
       render: (r) => <span className="text-[10px] uppercase font-mono text-[var(--color-text-muted)]">{r.status}</span> },
-    { key: 'deadline', header: 'Art.73 deadline', className: 'w-40', sortValue: (r) => r.nearest_deadline ?? '',
+    { key: 'deadline', header: 'Art.73 deadline', className: 'w-48', sortValue: (r) => r.nearest_deadline ?? '',
       render: (r) => {
         if (!r.nearest_deadline) return <span className="text-[10px] text-[var(--color-text-faint)]">—</span>;
         const obligation = r.nearest_obligation?.replace('art73_', 'Art.73 ');
@@ -228,6 +228,8 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
         error={error}
         onRetry={load}
         empty={<EmptyState message="No incidents recorded." cliCommand="nova incident open --title …" />}
+        minWidth={880}
+        rowActionsClassName="w-60"
         rowActions={(r) => {
           const next = NEXT_STATUS[r.status];
           return (

@@ -63,6 +63,13 @@ export type FirstFailureTarget =
   | { kind: 'none'; message: string };
 
 /** DOM id of a call row for an event key (used to scroll it into view). */
+/** A ruler tick. A long trace is counted in seconds: in ms the labels ran into each other. */
+export function rulerLabel(ms: number, totalMs: number): string {
+  if (totalMs < 10_000) return `${Math.round(ms)}ms`;
+  const s = ms / 1000;
+  return totalMs < 100_000 ? `${Number(s.toFixed(1))}s` : `${Math.round(s)}s`;
+}
+
 export function traceRowId(key: string): string {
   return `trace-row-${key.replace(/[^A-Za-z0-9_-]/g, '_')}`;
 }
@@ -287,6 +294,11 @@ const NONE_COLLAPSED: ReadonlySet<string> = new Set();
 /** Height of a row in the windowed list: the 28px bar row and its divider. */
 const ROW_PX = 29;
 
+// On a phone the two fixed columns took the whole width and no bar was visible. The agent
+// is also in the legend and in the event's details.
+const NAME_COL = 'shrink-0 w-32 sm:w-60';
+const AGENT_COL = 'hidden sm:block shrink-0 w-24';
+
 function SpanRow({
   node,
   rootDuration,
@@ -346,8 +358,8 @@ function SpanRow({
     >
       {/* Label column */}
       <div
-        className="shrink-0 flex items-center gap-1 pr-2 truncate"
-        style={{ width: '240px', paddingLeft: `${node.depth * 14 + 8}px` }}
+        className={clsx(NAME_COL, 'flex items-center gap-1 pr-2 truncate')}
+        style={{ paddingLeft: `${node.depth * 14 + 8}px` }}
       >
         {hasChildren ? (
           <button
@@ -405,7 +417,7 @@ function SpanRow({
       </div>
 
       {/* Agent label column */}
-      <div className="shrink-0 w-24 px-1 truncate">
+      <div className={clsx(AGENT_COL, 'px-1 truncate')}>
         {node.agent && node.depth > 0 && (
           <span
             className="text-[9px] font-mono truncate"
@@ -569,7 +581,8 @@ export default function TraceWaterfall({ trace, modelCalls, toolCalls, sync }: T
   const tickCount = 5;
   const ticks = Array.from({ length: tickCount + 1 }, (_, i) => ({
     pct: (i / tickCount) * 100,
-    label: root.timed ? `${Math.round((totalMs * i) / tickCount)}ms` : '',
+    label: root.timed ? rulerLabel((totalMs * i) / tickCount, totalMs) : '',
+    exact: root.timed ? `${Math.round((totalMs * i) / tickCount)}ms` : undefined,
   }));
 
   // Unique agents with colours for legend
@@ -647,13 +660,14 @@ export default function TraceWaterfall({ trace, modelCalls, toolCalls, sync }: T
 
       {/* Timeline ruler */}
       <div className={clsx('flex border-b border-[var(--color-border)] mb-1 pb-1 text-[9px] font-mono text-[var(--color-text-faint)]', besideScrollBar, windowed && 'h-5')}>
-        <div className="shrink-0" style={{ width: '240px' }} />
-        <div className="shrink-0 w-24" />
+        <div className={NAME_COL} />
+        <div className={AGENT_COL} />
         <div className="flex-1 relative">
           {ticks.map(t => (
             <span
               key={t.pct}
               className="absolute transform -translate-x-1/2"
+              title={t.exact}
               style={{ left: `${t.pct}%` }}
             >
               {t.label}
@@ -665,8 +679,8 @@ export default function TraceWaterfall({ trace, modelCalls, toolCalls, sync }: T
 
       {/* Column headers */}
       <div className={clsx('flex items-center text-[9px] font-mono text-[var(--color-text-faint)] uppercase tracking-wider px-2 py-1 border-b border-[var(--color-border)]', besideScrollBar)}>
-        <div className="shrink-0" style={{ width: '240px' }}>span</div>
-        <div className="shrink-0 w-24">agent</div>
+        <div className={NAME_COL}>span</div>
+        <div className={AGENT_COL}>agent</div>
         <div className="flex-1">timeline</div>
         <div className="shrink-0 w-16 text-right">dur</div>
       </div>

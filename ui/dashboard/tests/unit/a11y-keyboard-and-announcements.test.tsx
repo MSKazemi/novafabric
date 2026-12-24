@@ -289,7 +289,7 @@ describe('evidence list keyboard path and spoken verdicts', () => {
   it('selects a bundle from the keyboard', async () => {
     const onSelect = vi.fn();
     render(<EvidenceList bundles={bundles} selectedId={null} onSelect={onSelect} onRefresh={() => {}} />);
-    const btn = screen.getByRole('button', { name: 'Show details for run r1' });
+    const btn = screen.getByRole('button', { name: 'r1: show details for run r1' });
     btn.focus();
     await userEvent.keyboard('{Enter}');
     expect(onSelect).toHaveBeenCalledWith('b1');

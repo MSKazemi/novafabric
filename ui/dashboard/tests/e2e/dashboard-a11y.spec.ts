@@ -10,7 +10,18 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { mockApi, gotoDashboard, tabButton } from './fixtures/dashboard';
+import { capsuleRoutes, WIDE_VIEWS, WIDE_VIEW_ROUTES } from './fixtures/wide-views';
 import { DOCTOR_MISSING_EXTRA, OTLP_INSTALL, VIEWS, VIEW_ROUTES } from './fixtures/views';
+
+/** Below "serious", but each was found on a real page and fixed: they must not come back. */
+const ALSO_CHECKED = ['heading-order', 'empty-table-header', 'region'];
+
+async function viewViolations(page: Page, disable: string[] = []) {
+  const results = await new AxeBuilder({ page }).disableRules(disable).analyze();
+  return results.violations
+    .filter((v) => v.impact === 'serious' || v.impact === 'critical' || ALSO_CHECKED.includes(v.id))
+    .map((v) => ({ id: v.id, targets: v.nodes.slice(0, 6).map((n) => `${n.target.join(' ')} -- ${n.failureSummary}`) }));
+}
 
 async function seriousViolations(page: Page, disable: string[] = []) {
   const results = await new AxeBuilder({ page }).disableRules(disable).analyze();
@@ -46,11 +57,136 @@ for (const width of WIDTHS) {
         await expect(page.getByText(/view hit an error/)).toHaveCount(0);
         await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
         await page.waitForLoadState('networkidle');
-        expect(await seriousViolations(page, disable), `${tab} at ${width}px ${theme}`).toEqual([]);
+        expect(await viewViolations(page, disable), `${tab} at ${width}px ${theme}`).toEqual([]);
       }
     });
   }
 }
+
+// The views whose panels only show with data in them: axe found skipped headings, scroll
+// areas without keyboard access and an unnamed table column there, not on the views above.
+for (const [width, theme] of [[390, 'light'], [1440, 'dark']] as const) {
+  test(`a11y: ${width}px ${theme} theme, the views with data have no axe finding`, async ({ page }) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width, height: 900 });
+    await page.emulateMedia({ colorScheme: theme });
+    await page.addInitScript((t) => {
+      try { localStorage.setItem('novafabric.theme', t); } catch { /* storage unavailable */ }
+    }, theme);
+    await mockApi(page, { ...VIEW_ROUTES, ...WIDE_VIEW_ROUTES, ...capsuleRoutes('run-001') });
+    for (const { query, ready } of WIDE_VIEWS) {
+      await gotoDashboard(page, query);
+      await expect(ready(page), `${query} at ${width}px`).toBeVisible();
+      await page.waitForLoadState('networkidle');
+      expect(await viewViolations(page), `${query} at ${width}px ${theme}`).toEqual([]);
+    }
+  });
+}
+
+/**
+ * Text and controls that were cut off or covered on a small screen. 640 px is a
+ * 1280 px window at 200 % zoom, 390 px a phone.
+ */
+for (const width of [390, 640] as const) {
+  test.describe(`small screen, ${width}px`, () => {
+    test.beforeEach(async ({ page }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await mockApi(page, { ...VIEW_ROUTES, ...WIDE_VIEW_ROUTES });
+    });
+
+    const boxOf = async (l: Locator) => {
+      const b = await l.boundingBox();
+      expect(b, 'the element has a box').not.toBeNull();
+      return b!;
+    };
+
+    test('Incidents: the title is readable and each header stands over its column', async ({ page }) => {
+      await gotoDashboard(page, 'tab=incidents');
+      const row = page.getByRole('row').nth(1);
+      await expect(row).toContainText('Fixture incident');
+      const headers = page.getByRole('row').first().getByRole('columnheader');
+      const cells = row.getByRole('cell');
+      expect((await boxOf(cells.first())).width).toBeGreaterThan(100);
+      expect(await cells.count()).toBe(await headers.count());
+      for (let i = 0; i < await headers.count(); i++) {
+        const [h, c] = [await boxOf(headers.nth(i)), await boxOf(cells.nth(i))];
+        expect(Math.abs(h.x - c.x), `column ${i}`).toBeLessThanOrEqual(1);
+      }
+    });
+
+    test('Reports: "Run report" is inside the page', async ({ page }) => {
+      await gotoDashboard(page, 'tab=reports');
+      const b = await boxOf(page.getByRole('button', { name: /Run report|Loading/ }));
+      expect(b.x + b.width).toBeLessThanOrEqual(width);
+    });
+
+    test('Compliance: the badges do not cover the title, and the fields stay in their card', async ({ page }) => {
+      await gotoDashboard(page, 'tab=compliance');
+      const title = await boxOf(page.getByRole('heading', { level: 2, name: 'Compliance' }));
+      const badge = await boxOf(page.getByText('ADR-0054', { exact: true }).first());
+      const apart = badge.y >= title.y + title.height || badge.x >= title.x + title.width;
+      expect(apart, 'badge beside or below the title').toBe(true);
+      const field = await boxOf(page.getByRole('textbox', { name: 'Deployment ID' }).first());
+      expect(field.x + field.width).toBeLessThanOrEqual(width);
+    });
+
+    test('Commands: the command has room for its text', async ({ page }) => {
+      await gotoDashboard(page, 'tab=commands');
+      const code = page.locator('code').filter({ hasText: /^\s*nova / }).first();
+      expect((await boxOf(code)).width).toBeGreaterThan(150);
+    });
+
+    test('Lineage: nothing lies over the mode buttons', async ({ page }) => {
+      await gotoDashboard(page, 'tab=lineage');
+      const all = page.getByRole('button', { name: 'All', exact: true });
+      await expect(all).toBeVisible();
+      await all.click({ trial: true });
+      const legend = await boxOf(page.getByTestId('lineage-legend'));
+      const mode = await boxOf(all);
+      expect(mode.y + mode.height).toBeLessThanOrEqual(legend.y);
+    });
+
+    test('Trace: the bars and the durations have room', async ({ page }) => {
+      await mockApi(page, { ...VIEW_ROUTES, ...WIDE_VIEW_ROUTES, ...capsuleRoutes('run-001') });
+      await gotoDashboard(page, 'tab=runs&run=run-001&view=trace');
+      const timeline = page.getByText('timeline', { exact: true });
+      expect((await boxOf(timeline)).width).toBeGreaterThan(80);
+      const dur = await boxOf(page.getByText('dur', { exact: true }));
+      expect(dur.x + dur.width).toBeLessThanOrEqual(width);
+    });
+
+    // A screen-reader-only label in a table is positioned against the page unless its scroll
+    // box is positioned, and then widens the page.
+    test('the views with data do not scroll sideways', async ({ page }) => {
+      await mockApi(page, { ...VIEW_ROUTES, ...WIDE_VIEW_ROUTES, ...capsuleRoutes('run-001') });
+      for (const { query, ready } of WIDE_VIEWS) {
+        await gotoDashboard(page, query);
+        await expect(ready(page), query).toBeVisible();
+        const over = await page.locator('#main-content').evaluate((el) => el.scrollWidth - el.clientWidth);
+        expect(over, query).toBeLessThanOrEqual(1);
+      }
+    });
+
+    test('the collapsed sidebar shows its whole logo', async ({ page }) => {
+      await gotoDashboard(page);
+      const logo = await boxOf(page.getByLabel('Dashboard navigation').getByLabel('NovaFabric'));
+      expect(logo.x).toBeGreaterThanOrEqual(0);
+    });
+  });
+}
+
+// 1280 x 800 at 200 % zoom: the dialog is taller than the window.
+test('zoomed to 200 %, a tall dialog shows its title and its buttons', async ({ page }) => {
+  await page.setViewportSize({ width: 640, height: 400 });
+  await mockApi(page, VIEW_ROUTES);
+  await gotoDashboard(page, 'tab=registry');
+  await page.getByRole('button', { name: /Register asset/ }).first().click();
+  const dialog = page.getByRole('dialog');
+  for (const part of [dialog.getByRole('heading').first(), dialog.getByRole('button', { name: 'Cancel' })]) {
+    await part.scrollIntoViewIfNeeded();
+    await expect(part).toBeInViewport({ ratio: 1 });
+  }
+});
 
 test('forced colors: focus ring and control borders resolve to system colors', async ({ page }) => {
   await page.emulateMedia({ forcedColors: 'active' });

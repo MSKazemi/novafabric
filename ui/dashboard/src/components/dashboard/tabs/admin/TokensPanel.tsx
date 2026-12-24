@@ -53,8 +53,8 @@ export function IssueTokenDialog({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
-      <div className="w-full max-w-md rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-5 shadow-xl">
+    <div className="fixed inset-0 z-50 flex overflow-y-auto bg-black/40">
+      <div className="m-auto w-full max-w-md rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-5 shadow-xl">
         <h3 className="text-sm font-semibold text-[var(--color-text)] mb-4">Issue new token</h3>
 
         {result ? (

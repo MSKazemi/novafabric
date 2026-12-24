@@ -100,7 +100,7 @@ function JourneyCard({
     >
       <span aria-hidden="true" className={clsx('absolute top-0 left-0 right-0 h-0.5', accentClass)} />
       <div className="text-xl mb-2">{icon}</div>
-      <h3 className="text-sm font-semibold text-[var(--color-text)] mb-1">{title}</h3>
+      <h2 className="text-sm font-semibold text-[var(--color-text)] mb-1">{title}</h2>
       <p className="text-xs text-[var(--color-text-faint)] leading-relaxed mb-3">{description}</p>
       <div className="flex flex-wrap gap-x-4 gap-y-2 pt-3 border-t border-[var(--color-border)]">
         {stats.map((s) => (
@@ -142,7 +142,7 @@ function ActivityRow({ run }: { run: RunSummary }) {
           ok ? 'bg-[var(--color-status-success)]' : incomplete ? 'bg-[var(--color-status-pending)]' : 'bg-[var(--color-status-failure)]',
         )}
       />
-      <span className="flex-1 font-mono text-[var(--color-text-muted)] truncate">
+      <span className="flex-1 min-w-0 font-mono text-[var(--color-text-muted)] truncate" title={run.command.join(' ')}>
         {run.command.join(' ')}
       </span>
       <span className="shrink-0 text-[var(--color-text-faint)]">{relTime}</span>
@@ -167,7 +167,7 @@ function SystemHealthCard({ health, error, onRetry }: { health: SystemHealth | n
     return (
       <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] overflow-hidden">
         <div className="px-4 py-2.5 border-b border-[var(--color-border)]">
-          <h3 className="text-xs font-semibold text-[var(--color-text-muted)]">System Health</h3>
+          <h2 className="text-xs font-semibold text-[var(--color-text-muted)]">System Health</h2>
         </div>
         <div className="px-4 py-4 text-xs text-[var(--color-text-faint)]">
           {error === null ? 'Loading…' : (
@@ -195,7 +195,7 @@ function SystemHealthCard({ health, error, onRetry }: { health: SystemHealth | n
   return (
     <div className={clsx('rounded-lg border bg-[var(--color-bg-raised)] overflow-hidden', borderClass)}>
       <div className="px-4 py-2.5 border-b border-[var(--color-border)] flex items-center justify-between">
-        <h3 className="text-xs font-semibold text-[var(--color-text-muted)]">System Health</h3>
+        <h2 className="text-xs font-semibold text-[var(--color-text-muted)]">System Health</h2>
         <span className="text-[10px] font-mono text-[var(--color-text-faint)]">schema {health.schema_version}</span>
       </div>
       <div className="px-4 py-3 space-y-2">
@@ -445,7 +445,8 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
       </div>
 
       {/* Journey cards */}
-      <div className={clsx('grid gap-3', costSummary?.available ? 'sm:grid-cols-4' : 'sm:grid-cols-3')}>
+      {/* As many columns as fit: the open sidebar takes part of the window's width. */}
+      <div className="grid gap-3 grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))]">
         <JourneyCard
           icon="🔍"
           title="Debug & Investigate"
@@ -543,7 +544,7 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
         {/* Recent activity */}
         <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] overflow-hidden">
           <div className="flex items-center justify-between px-4 py-2.5 border-b border-[var(--color-border)]">
-            <h3 className="text-xs font-semibold text-[var(--color-text-muted)]">Recent Activity</h3>
+            <h2 className="text-xs font-semibold text-[var(--color-text-muted)]">Recent Activity</h2>
             <button
               onClick={() => onNavigate('runs')}
               className="text-[10px] text-[var(--color-accent)] hover:underline"
@@ -564,7 +565,7 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
         {/* Resume last session */}
         <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] overflow-hidden">
           <div className="px-4 py-2.5 border-b border-[var(--color-border)]">
-            <h3 className="text-xs font-semibold text-[var(--color-text-muted)]">Resume Last Session</h3>
+            <h2 className="text-xs font-semibold text-[var(--color-text-muted)]">Resume Last Session</h2>
           </div>
           <div className="p-3 space-y-2">
             {resumeItems.length > 0

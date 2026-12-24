@@ -47,6 +47,9 @@ const inputClass =
 const labelClass =
   'text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-faint)]';
 
+/** The server sends these as clauses ("none of the calls …"); on their own line they are sentences. */
+const sentence = (s: string): string => `${s.charAt(0).toUpperCase()}${s.slice(1)}.`;
+
 function PricingPanel({ rows }: { rows: PricingRow[] }) {
   if (!rows.length) {
     return (
@@ -56,8 +59,8 @@ function PricingPanel({ rows }: { rows: PricingRow[] }) {
     );
   }
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full text-[11px] font-mono">
+    <div className="relative overflow-x-auto" tabIndex={0} role="region" aria-label="Price table">
+      <table className="w-full min-w-[32rem] text-[11px] font-mono">
         <thead>
           <tr className="text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] border-b border-[var(--color-border)]">
             <th className="text-left px-3 py-1.5">model</th>
@@ -134,7 +137,7 @@ function ReportPanel({ report }: { report: CostReport }) {
 
       {report.aggregate && !report.aggregate.computable && (
         <p role="status" data-testid="cost-refusal" className="text-xs text-[var(--color-status-pending)]">
-          {report.aggregate.reason}. {report.aggregate.remedy}.
+          {[report.aggregate.reason, report.aggregate.remedy].filter((s): s is string => !!s).map(sentence).join(' ')}
         </p>
       )}
 
