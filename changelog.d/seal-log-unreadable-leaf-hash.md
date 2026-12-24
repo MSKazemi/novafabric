@@ -11,3 +11,9 @@ section: Fixed
 - **A Merkle log entry body or tree head that is not text is reported the same way** (works today, SQLite
   and Postgres): `entry N has an unreadable body` and `the tree head of size N has an unreadable hash`,
   instead of a traceback or HTTP 500. The root is still computed, from the leaf hashes.
+- **A log entry that cannot be read is no longer taken for an absent one.** When the entry of a run is
+  damaged and its seal was removed, `nova verify`, `nova assure`, `nova forensics timeline` and
+  `POST /api/runs/{run_id}/verify` say that the log could not be read in full, and the MCP evidence server
+  answers `removal_not_checked`; a damaged entry that was still text used to read as "never sealed".
+  They say it for a log file that cannot be opened too. `capsule_included` of
+  `GET /api/seal/log/verify` is then `null`.

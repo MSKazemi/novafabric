@@ -142,7 +142,7 @@ class UnreadableLeafError(MerkleError):
 
 
 class UnreadableEntryError(MerkleError):
-    """A stored entry body is not text, or not JSON."""
+    """A stored entry body is not text holding a JSON object."""
 
 
 class UnreadableHeadError(MerkleError):
@@ -194,18 +194,30 @@ def _entry_body(value: object, leaf_index: int) -> dict[str, object]:
     """The parsed entry of a leaf.
 
     Raises:
-        UnreadableEntryError: when the stored body is not text, or not JSON.
+        UnreadableEntryError: when the stored body is not text holding a JSON object.
     """
     text = _stored_text(value)
     if text is None:
         raise UnreadableEntryError(_unreadable_body_error(leaf_index))
-    try:
-        result: dict[str, object] = json.loads(text)
-    except ValueError as exc:
+    entry = next(_parsed_entries([text]))
+    if entry is None:
         raise UnreadableEntryError(
-            f"entry {leaf_index} has an unreadable body: it is not JSON"
-        ) from exc
-    return result
+            f"entry {leaf_index} has an unreadable body: it is not a JSON object"
+        )
+    return entry
+
+
+def _parsed_entries(entry_jsons: Iterable[str | None]) -> Iterator[dict[str, Any] | None]:
+    """The entry each stored body holds, or None for one that holds no JSON object.
+
+    ``append`` stores nothing else, so None means the body was damaged or replaced.
+    """
+    for entry_json in entry_jsons:
+        try:
+            entry = None if entry_json is None else json.loads(entry_json)
+        except (ValueError, RecursionError):
+            entry = None
+        yield entry if isinstance(entry, dict) else None
 
 
 def _head_hash(value: object) -> str:
@@ -942,48 +954,95 @@ def _keyid_pattern(keyid: str) -> str:
     return f'%"keyid":"{keyid}"%'
 
 
-def _entries_where(entry_jsons: Iterable[str], member: str, value: str) -> list[dict[str, Any]]:
-    """Every parsed entry whose *member* equals the non-empty string *value* exactly."""
+#: An unreadable entry may be the one asked for, so no lookup answers "not in the log" over
+#: one: a removed seal would then read as a capsule that was never sealed.
+_CANNOT_LOOK_UP = (
+    "an entry of the Merkle log cannot be read, so it cannot be told that the log does "
+    "not hold this one. Run `nova seal log verify`."
+)
+
+
+def _entries_where(
+    entry_jsons: Iterable[str | None], member: str, value: str
+) -> list[dict[str, Any]]:
+    """Every parsed entry whose *member* equals the non-empty string *value* exactly.
+
+    Raises:
+        UnreadableEntryError: none matched, and an entry could not be read.
+    """
     if not isinstance(value, str) or not value:
         return []
     found: list[dict[str, Any]] = []
-    for entry_json in entry_jsons:
-        try:
-            entry = json.loads(entry_json)
-        except (TypeError, ValueError):
-            continue
-        if isinstance(entry, dict) and entry.get(member) == value:
+    unreadable = False
+    for entry in _parsed_entries(entry_jsons):
+        if entry is None:
+            unreadable = True
+        elif entry.get(member) == value:
             found.append(entry)
+    if unreadable and not found:
+        raise UnreadableEntryError(_CANNOT_LOOK_UP)
     return found
 
 
-def _group_by_run(entry_jsons: Iterable[str]) -> dict[str, list[dict[str, Any]]]:
-    """The parsed entries under each non-empty string ``run_id``; others are left out."""
+@dataclass(frozen=True)
+class RunIndex:
+    """The entries under each non-empty string ``run_id``, from one read of a log."""
+
+    by_run: Mapping[str, list[dict[str, Any]]]
+    #: Whether an entry could not be read, so that a run missing here may be in the log.
+    unreadable: bool = False
+
+    def run_entries(self, run_id: str) -> list[dict[str, Any]]:
+        """The entries of *run_id*.
+
+        Raises:
+            UnreadableEntryError: there is none, and an entry could not be read.
+        """
+        found = self.by_run.get(run_id, [])
+        if self.unreadable and not found:
+            raise UnreadableEntryError(_CANNOT_LOOK_UP)
+        return found
+
+    def names_a_run(self) -> bool:
+        """Whether an entry carries a ``run_id``.
+
+        Raises:
+            UnreadableEntryError: none does, and an entry could not be read.
+        """
+        if self.unreadable and not self.by_run:
+            raise UnreadableEntryError(_CANNOT_LOOK_UP)
+        return bool(self.by_run)
+
+
+def _group_by_run(entry_jsons: Iterable[str | None]) -> RunIndex:
     by_run: dict[str, list[dict[str, Any]]] = {}
-    for entry_json in entry_jsons:
-        try:
-            entry = json.loads(entry_json)
-        except (TypeError, ValueError):
-            continue
-        if isinstance(entry, dict) and isinstance(run_id := entry.get("run_id"), str) and run_id:
+    unreadable = False
+    for entry in _parsed_entries(entry_jsons):
+        if entry is None:
+            unreadable = True
+        elif isinstance(run_id := entry.get("run_id"), str) and run_id:
             by_run.setdefault(run_id, []).append(entry)
-    return by_run
+    return RunIndex(by_run, unreadable)
 
 
-def _any_entry_has(entry_jsons: Iterable[str], member: str, value: str) -> bool:
+def _any_entry_has(entry_jsons: Iterable[str | None], member: str, value: str) -> bool:
     """True when a parsed entry's *member* equals the non-empty string *value*.
 
     A generator passed here stops at the first match.
+
+    Raises:
+        UnreadableEntryError: none matched, and an entry could not be read.
     """
     if not isinstance(value, str) or not value:
         return False
-    for entry_json in entry_jsons:
-        try:
-            entry = json.loads(entry_json)
-        except (TypeError, ValueError):
-            continue
-        if isinstance(entry, dict) and entry.get(member) == value:
+    unreadable = False
+    for entry in _parsed_entries(entry_jsons):
+        if entry is None:
+            unreadable = True
+        elif entry.get(member) == value:
             return True
+    if unreadable:
+        raise UnreadableEntryError(_CANNOT_LOOK_UP)
     return False
 
 
@@ -1183,7 +1242,11 @@ class MerkleLog:
 
         Compared as a parsed JSON value, never as a SQL pattern: a ``LIKE`` over
         ``entry_json`` let ``%``, ``_%`` or a signer's ``keyid`` match (attack A4,
-        2026-10-23). A leaf whose entry is not a JSON object matches nothing.
+        2026-10-23).
+
+        Raises:
+            UnreadableEntryError: none matches, and an entry cannot be read. So do
+                the other lookups by a member of the entry.
         """
         return _any_entry_has(self._entry_jsons(), "capsule_id", capsule_id)
 
@@ -1201,21 +1264,24 @@ class MerkleLog:
         return _entries_where(self._entry_jsons(), "run_id", run_id)
 
     @_one_state
-    def entries_by_run(self) -> dict[str, list[dict[str, Any]]]:
+    def run_index(self) -> RunIndex:
         """:meth:`run_entries` of every run the log names, from one read."""
         return _group_by_run(self._entry_jsons())
 
     def names_a_run(self) -> bool:
         """True when a stored seal entry carries a ``run_id``."""
-        return bool(self.entries_by_run())
+        return self.run_index().names_a_run()
 
-    def _entry_jsons(self) -> Iterator[str]:
+    def _entry_jsons(self) -> Iterator[str | None]:
+        """Every entry body; None for one that is not text."""
         for (stored,) in self._conn.execute(
             f"SELECT {_SQLITE_ENTRY_JSON} FROM leaves"  # noqa: S608
         ):
-            entry_json = _stored_text(stored)
-            if entry_json is not None:  # :meth:`verify_consistency` reports the others
-                yield entry_json
+            # _stored_text, without a call for each row of a large log.
+            try:
+                yield None if stored is None else stored.decode()
+            except UnicodeDecodeError:
+                yield None
 
     def _init_root_version(self, requested: int | None) -> int:
         with self._conn:
@@ -1400,7 +1466,7 @@ class MerkleLog:
             "SELECT 1 FROM leaves WHERE entry_json LIKE ? LIMIT 1",
             (_keyid_pattern(keyid),),
         ).fetchone()
-        return row is not None
+        return row is not None or _any_entry_has(self._entry_jsons(), "keyid", keyid)
 
     @_one_state
     def get_inclusion_proof(self, leaf_index: int) -> list[str]:
@@ -1940,7 +2006,7 @@ class PostgresMerkleLog:
                 (_keyid_pattern(keyid),),
             )
             row = cur.fetchone()
-        return row is not None
+        return row is not None or _any_entry_has(self._entry_jsons(), "keyid", keyid)
 
     def has_entry_for_capsule_id(self, capsule_id: str) -> bool:
         """Exact ``capsule_id`` match over parsed entries, never a pattern (see MerkleLog)."""
@@ -1956,16 +2022,15 @@ class PostgresMerkleLog:
 
     def names_a_run(self) -> bool:
         """True when a stored seal entry carries a ``run_id``."""
-        return bool(_group_by_run(self._entry_jsons()))
+        return _group_by_run(self._entry_jsons()).names_a_run()
 
-    def _entry_jsons(self) -> Iterator[str]:
+    def _entry_jsons(self) -> Iterator[str | None]:
+        """Every entry body; None for one that is not text."""
         self._ensure_connected()
         with self._conn.cursor() as cur:
             cur.execute("SELECT entry_json FROM nova_seal_leaves")
             for (stored,) in cur:
-                entry_json = _stored_text(stored)
-                if entry_json is not None:
-                    yield entry_json
+                yield _stored_text(stored)
 
     def get_inclusion_proof(self, leaf_index: int) -> list[str]:
         version = self.root_version

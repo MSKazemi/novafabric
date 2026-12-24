@@ -679,6 +679,9 @@ class _FakeCursor:
     def __exit__(self, *exc):
         return False
 
+    def __iter__(self):
+        return iter(self._result)
+
     def execute(self, sql, params=None):
         sql_norm = " ".join(sql.split())
         store = self._store
