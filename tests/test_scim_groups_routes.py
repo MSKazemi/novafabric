@@ -396,3 +396,98 @@ def test_a_malformed_patch_operation_applies_none_of_them(client: TestClient) ->
     assert resp.status_code == 400, resp.text
     assert _members(client, group["id"]) == []
     assert "writer" not in rbac_store.get_roles("patch-kim@example.com")
+
+
+# A group PATCH must do what it answers. Entra ID removes a member with ``path: members`` and the
+# member in ``value``; RFC 7644 §3.5.2.2 removes every member with that path alone. Both were a
+# 400, so a person removed in the identity provider kept the role here.
+
+
+def _patch(client: TestClient, group_id: str, *operations: Any) -> Any:
+    return client.patch(
+        f"/scim/v2/Groups/{group_id}",
+        json={"schemas": [PATCH_OP_URN], "Operations": list(operations)},
+        headers=_hdrs(),
+    )
+
+
+@pytest.mark.parametrize("as_list", [True, False], ids=["list", "one-object"])
+def test_removing_a_member_named_in_value_revokes_only_that_role(
+    client: TestClient, as_list: bool
+) -> None:
+    alice = _create_user(client, "alice@example.com")
+    bob = _create_user(client, "bob@example.com")
+    group = _create_group(client, "Engineering", [alice["id"], bob["id"]])
+
+    entry = {"value": alice["id"]}
+    resp = _patch(
+        client,
+        group["id"],
+        {"op": "Remove", "path": "members", "value": [entry] if as_list else entry},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert [m["value"] for m in resp.json()["members"]] == [bob["id"]]
+    assert "writer" not in rbac_store.get_roles("alice@example.com")
+    assert "writer" in rbac_store.get_roles("bob@example.com")
+
+
+def test_removing_members_without_a_value_empties_the_group(client: TestClient) -> None:
+    alice = _create_user(client, "alice@example.com")
+    bob = _create_user(client, "bob@example.com")
+    group = _create_group(client, "Engineering", [alice["id"]])
+
+    # In request order: bob, added first, is removed as well.
+    resp = _patch(
+        client,
+        group["id"],
+        {"op": "add", "path": "members", "value": [{"value": bob["id"]}]},
+        {"op": "remove", "path": "members"},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["members"] == []
+    for name in ("alice@example.com", "bob@example.com"):
+        assert "writer" not in rbac_store.get_roles(name)
+
+
+def test_emptying_the_last_admins_group_is_refused(client: TestClient) -> None:
+    user = _create_user(client, "root@example.com")
+    group = _create_group(client, "SRE-Admins", [user["id"]])
+
+    resp = _patch(client, group["id"], {"op": "remove", "path": "members"})
+
+    assert resp.status_code == 409, resp.text
+    assert "admin" in rbac_store.get_roles("root@example.com")
+    stored = client.get(f"/scim/v2/Groups/{group['id']}", headers=_hdrs()).json()
+    assert [m["value"] for m in stored["members"]] == [user["id"]]
+
+
+def test_adding_one_member_as_an_object_adds_it(client: TestClient) -> None:
+    user = _create_user(client, "alice@example.com")
+    group = _create_group(client, "Engineering", [])
+
+    resp = _patch(
+        client, group["id"], {"op": "add", "path": "members", "value": {"value": user["id"]}}
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert [m["value"] for m in resp.json()["members"]] == [user["id"]]
+    assert "writer" in rbac_store.get_roles("alice@example.com")
+
+
+@pytest.mark.parametrize("op", ["add", "remove"])
+@pytest.mark.parametrize(
+    "value",
+    ["alice", [{"display": "alice"}], ["alice"], [{"value": 5}], {}],
+    ids=["text", "no-value", "bare-id", "number", "empty-object"],
+)
+def test_a_member_that_cannot_be_read_is_refused(client: TestClient, op: str, value: Any) -> None:
+    """An answer of 200 would tell the identity provider that the change was made."""
+    user = _create_user(client, "alice@example.com")
+    group = _create_group(client, "Engineering", [user["id"]])
+
+    resp = _patch(client, group["id"], {"op": op, "path": "members", "value": value})
+
+    assert (resp.status_code, resp.json()["scimType"]) == (400, "invalidValue"), resp.text
+    assert "writer" in rbac_store.get_roles("alice@example.com")
