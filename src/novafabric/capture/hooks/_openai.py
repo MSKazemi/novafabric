@@ -50,7 +50,7 @@ from novafabric.capture.hooks._tool_call_refs import (
     parse_tool_arguments,
 )
 from novafabric.capture.record_roles import sdk_call_scope, stamp_logical_record
-from novafabric.cost.usage_types import usage_from_openai
+from novafabric.cost.usage_types import usage_from_openai, usage_from_openai_responses
 
 if TYPE_CHECKING:
     from novafabric.capture.capsule import CapsuleWriter
@@ -423,6 +423,7 @@ class OpenAIHook:
         usage = _get(response, "usage")
         record["gen_ai.usage.input_tokens"] = int(_get(usage, "input_tokens") or 0)
         record["gen_ai.usage.output_tokens"] = int(_get(usage, "output_tokens") or 0)
+        record["nova.usage"] = usage_from_openai_responses(usage) or {}
         if returned_failed:
             error = _get(response, "error")
             record["error"] = {
@@ -527,11 +528,8 @@ class OpenAIHook:
         record["gen_ai.usage.output_tokens"] = (
             getattr(usage, "completion_tokens", 0) if usage else 0
         )
-        # ADR-0132: additive, optional per-type usage block (verbatim from the
-        # provider payload; absent when the provider reports no breakdown).
-        usage_block = usage_from_openai(usage)
-        if usage_block is not None:
-            record["nova.usage"] = usage_block
+        # ADR-0132: the counts the provider reported, verbatim, and only those.
+        record["nova.usage"] = usage_from_openai(usage) or {}
         # One finish reason per choice, so written only when every choice
         # delivered one (the attribute is optional in OTel GenAI).
         delivered_reasons = [f for f in finish_reasons if f is not None]

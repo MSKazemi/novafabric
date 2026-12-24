@@ -386,11 +386,8 @@ class AnthropicHook:
         record["gen_ai.response.choices"] = choices if response is not None else []
         record["gen_ai.usage.input_tokens"] = getattr(usage, "input_tokens", 0) if usage else 0
         record["gen_ai.usage.output_tokens"] = getattr(usage, "output_tokens", 0) if usage else 0
-        # ADR-0132: additive, optional per-type usage block (verbatim from the
-        # provider payload; absent when the provider reports no breakdown).
-        usage_block = usage_from_anthropic(usage)
-        if usage_block is not None:
-            record["nova.usage"] = usage_block
+        # ADR-0132: the counts the provider reported, verbatim, and only those.
+        record["nova.usage"] = usage_from_anthropic(usage) or {}
         if response is not None and finish_reason is not None:
             record["gen_ai.response.finish_reasons"] = [finish_reason]
         if isinstance(raw_finish, str) and raw_finish and finish_reason is not None:

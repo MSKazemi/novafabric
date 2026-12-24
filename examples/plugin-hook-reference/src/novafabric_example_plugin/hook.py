@@ -169,6 +169,13 @@ class ExampleHook:
             }],
             "gen_ai.usage.input_tokens": int(usage.get("input_tokens", 0) or 0),
             "gen_ai.usage.output_tokens": int(usage.get("output_tokens", 0) or 0),
+            # The two fields above are required, so they hold 0 when the provider sent
+            # nothing. This block holds only the counts it did send.
+            "nova.usage": {
+                name: usage[name]
+                for name in ("input_tokens", "output_tokens")
+                if isinstance(usage.get(name), int)
+            },
             "status": "success",
             "extensions": {
                 # Plugins get their own slot under `extensions` so the
@@ -199,6 +206,7 @@ class ExampleHook:
             "gen_ai.response.choices": [],
             "gen_ai.usage.input_tokens": 0,
             "gen_ai.usage.output_tokens": 0,
+            "nova.usage": {},
             "status": "error",
             "error": {
                 "type": type(exc).__name__,

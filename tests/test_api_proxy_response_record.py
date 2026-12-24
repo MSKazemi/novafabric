@@ -106,7 +106,7 @@ def test_an_error_body_adds_no_reply_and_no_usage(tmp_path: Path) -> None:
 
     assert record["status"] == "error"
     assert record["gen_ai.response.choices"] == []
-    assert "nova.usage" not in record
+    assert record["nova.usage"] == {}
 
 
 def test_a_reply_that_is_not_json_still_leaves_a_record(tmp_path: Path) -> None:
