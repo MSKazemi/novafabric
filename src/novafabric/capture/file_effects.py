@@ -271,7 +271,9 @@ def _reaches_loader(env: Any, site: str | None) -> bool:
         value = mapping["PYTHONPATH"] if "PYTHONPATH" in mapping else mapping.get(b"PYTHONPATH", "")
         entries = os.fsdecode(value).split(os.pathsep)
         return any(e and os.path.realpath(e) == site for e in entries)
-    except Exception:  # noqa: BLE001 -- unknown is not observed
+    except Exception as exc:  # noqa: BLE001 -- unknown is not observed
+        if _raised_by_a_signal_handler(exc):
+            raise
         return False
 
 
@@ -314,7 +316,9 @@ def observed_program(
             )
         real = os.path.basename(os.path.realpath(name))
         return bool(_PYTHON_NAME.fullmatch(real)) and not _skips_site(options)
-    except Exception:  # noqa: BLE001 -- unknown is not observed
+    except Exception as exc:  # noqa: BLE001 -- unknown is not observed
+        if _raised_by_a_signal_handler(exc):
+            raise
         return False
 
 
@@ -359,7 +363,9 @@ def _loads_or_logs(env: Any) -> bool:
             _process_environment_names() if env is None
             else [os.fsdecode(key) for key, _ in env.items()]  # as subprocess reads it
         )
-    except Exception:  # noqa: BLE001 -- unknown is not observed
+    except Exception as exc:  # noqa: BLE001 -- unknown is not observed
+        if _raised_by_a_signal_handler(exc):
+            raise
         return True
     return any(name.startswith(_LOADER_ENV_PREFIXES) for name in names)
 
@@ -376,7 +382,9 @@ def popen_without_preexec(frame: Any) -> bool:
             and os.path.basename(frame.f_code.co_filename) == "subprocess.py"
             and frame.f_locals.get("preexec_fn", True) is None
         )
-    except Exception:  # noqa: BLE001 -- unknown is not observed
+    except Exception as exc:  # noqa: BLE001 -- unknown is not observed
+        if _raised_by_a_signal_handler(exc):
+            raise
         return False
 
 
@@ -423,7 +431,9 @@ def read_only_probe(program: Any, argv: Any, cwd: Any, env: Any) -> bool:
         return os.path.basename(path) == "uname" and all(
             _UNAME_FLAGS.fullmatch(option) for option in words[1:]
         )
-    except Exception:  # noqa: BLE001 -- unknown is not observed
+    except Exception as exc:  # noqa: BLE001 -- unknown is not observed
+        if _raised_by_a_signal_handler(exc):
+            raise
         return False
 
 

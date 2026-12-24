@@ -287,11 +287,15 @@ def test_a_non_python_workload_records_nothing_and_cannot_forge_a_record(
 # ── a time limit of the workload's own that ends while the observer runs ──────
 
 _LIMIT_CHILD = textwrap.dedent("""
-    import os, pathlib, signal, sys
-    from novafabric.capture import file_effects
+    import os, pathlib, signal, subprocess, sys
     work, form, where = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
     (work / "from").write_text("")
-    observer = file_effects.FileWriteObserver([])
+    if sys.argv[4] == "capture":
+        from novafabric.capture import file_effects as module
+        observer = module.FileWriteObserver([])
+    else:
+        from novafabric.replay import _child_observer as module
+        observer = module.WriteObserver([])
     assert observer.install()
 
     class Limit(Exception):
@@ -309,11 +313,12 @@ _LIMIT_CHILD = textwrap.dedent("""
     signal.signal(signal.SIGALRM, globals()[form])
     # What the observer calls is replaced, so the signal arrives there every time.
     owner, name = {
-        "hook": (file_effects, "code_rule"),
+        "hook": (module, "code_rule"),
         "method": (observer, "_keep"),
-        "directory": (file_effects.os, "readlink"),
-        "rename": (file_effects.os, "stat"),
-        "own_error": (file_effects, "code_rule"),
+        "directory": (os, "readlink"),
+        "rename": (os, "stat"),
+        "program": (module, "_reaches_loader"),
+        "own_error": (module, "code_rule"),
     }[where]
     real = getattr(owner, name)
 
@@ -329,6 +334,8 @@ _LIMIT_CHILD = textwrap.dedent("""
     try:
         if where in ("directory", "rename"):
             os.rename("from", "to", src_dir_fd=folder, dst_dir_fd=folder)
+        elif where == "program":
+            subprocess.run(["touch", str(work / "out")])
         else:
             open(work / "out", "w").close()
     except (Limit, TimeoutError):
@@ -340,9 +347,9 @@ _LIMIT_CHILD = textwrap.dedent("""
 """)
 
 
-def _limit_child(work: Path, form: str, where: str) -> list[str]:
+def _limit_child(work: Path, form: str, where: str, side: str) -> list[str]:
     proc = subprocess.run(
-        [sys.executable, "-c", _LIMIT_CHILD, str(work), form, where],
+        [sys.executable, "-c", _LIMIT_CHILD, str(work), form, where, side],
         capture_output=True, text=True, timeout=60, check=False,
     )
     assert proc.returncode == 0, proc.stderr
@@ -350,16 +357,20 @@ def _limit_child(work: Path, form: str, where: str) -> list[str]:
 
 
 @pytest.mark.parametrize("form", ["named", "os_error", "any_arguments"])
-@pytest.mark.parametrize("where", ["hook", "method", "directory", "rename"])
+@pytest.mark.parametrize("where", ["hook", "method", "directory", "rename", "program"])
+@pytest.mark.parametrize("side", ["capture", "replay"])
 def test_a_time_limit_that_ends_in_the_observer_reaches_the_workload(
-    tmp_path: Path, form: str, where: str
+    tmp_path: Path, form: str, where: str, side: str
 ) -> None:
     """As without capture: it is raised, the operation is not done, observing goes on."""
-    assert _limit_child(tmp_path, form, where) == ["limit False", "True"]
+    assert _limit_child(tmp_path, form, where, side) == ["limit False", "True"]
 
 
-def test_an_error_of_the_observers_own_does_not_reach_the_workload(tmp_path: Path) -> None:
-    assert _limit_child(tmp_path, "named", "own_error") == ["nothing", "True"]
+@pytest.mark.parametrize("side", ["capture", "replay"])
+def test_an_error_of_the_observers_own_does_not_reach_the_workload(
+    tmp_path: Path, side: str
+) -> None:
+    assert _limit_child(tmp_path, "named", "own_error", side) == ["nothing", "True"]
 
 
 # ── renames and removals: what became of a written path (ADR-0321 amendment) ─
@@ -727,7 +738,7 @@ def test_the_two_observers_decide_a_probe_with_the_same_code() -> None:
     first, second = _both()
     for name in (
         "read_only_probe", "_system_program", "_loads_or_logs", "_process_environment_names",
-        "popen_without_preexec",
+        "popen_without_preexec", "_raised_by_a_signal_handler", "_stat",
     ):
         assert inspect.getsource(getattr(first, name)) == inspect.getsource(getattr(second, name))
     for name in ("_SYSTEM_DIRS", "_UNAME_FLAGS", "_LOADER_ENV_PREFIXES"):
