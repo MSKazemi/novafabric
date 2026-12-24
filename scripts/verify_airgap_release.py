@@ -48,7 +48,14 @@ What it checks, all offline:
    store), when present, names only blobs of the pinned images;
 4. every image the Compose bundle pins has such an archive, and a release
    manifest image whose repository the Compose bundle also pins has the same
-   digest.
+   digest;
+5. when the directory holds ``airgap-collection.json`` (written by
+   ``collect_airgap_release.py``), what that file claims: every wheel is pinned
+   by hash in ``requirements.txt`` and every pin has its wheel, no wheel is for
+   another architecture, each image archive holds the collected platform, and
+   the NovaFabric wheel, chart, image and chart digests and source commit are
+   those of the release's own ``release-manifest.json``. Such a directory may
+   say that it carries no Compose bundle and no images; then none is required.
 
 Image checks are by content address: a blob is accepted only when its SHA-256
 equals the digest that names it, starting from the digest pinned in the
@@ -66,16 +73,19 @@ its bytes that was hashed.
 
 The release manifest is **not signed** in this version: this check detects a
 file that changed or is missing, not a directory replaced together with its
-manifest. :func:`check_manifest_signature` is where a signature check goes once
-the signing scheme is decided.
+manifest. ``--manifest-sha256`` closes that gap when you brought the manifest's
+SHA-256 across separately from the directory: any other manifest is refused.
+:func:`check_manifest_signature` is where a signature check goes once the
+signing scheme is decided.
 
 Usage:
     python3 verify_airgap_release.py --manifest release-manifest.json \\
-        --dir novafabric-airgap-0.110.0/ [--json]
+        --dir novafabric-airgap-0.110.0/ [--manifest-sha256 <64 hex>] [--json]
 
 Exit codes, as ``release_manifest.py verify``: 0 verified; 1 an artifact or
 image differs or fails its check; 2 usage error (for example, ``--dir`` is a
-symlink or not a directory); 3 the manifest is malformed or unreadable; 4 an
+symlink or not a directory); 3 the manifest is malformed, unreadable or not the
+one ``--manifest-sha256`` names; 4 an
 artifact or image archive is missing; 5 something is present that the
 manifest or the Compose bundle does not list. Every problem is reported; the
 exit code is the first that applies in the order 3, 1, 4, 5.
@@ -120,6 +130,18 @@ MAX_INDEX_DEPTH = 4
 _LIST_LIMIT = 5
 
 SIGNATURE_NOT_CHECKED = "not checked: release manifests are unsigned in this version"
+DIGEST_CHECKED = "not checked, but the manifest has the SHA-256 given with --manifest-sha256"
+
+#: Written by ``collect_airgap_release.py``: what the directory claims to hold.
+COLLECTION_NAME = "airgap-collection.json"
+COLLECTION_KIND = "novafabric-airgap-collection"
+REQUIREMENTS_NAME = "requirements.txt"
+#: The release's own signed manifest, as attached to the GitHub Release. The
+#: directory has another manifest, which also lists the dependency wheels.
+UPSTREAM_NAME = "release-manifest.json"
+UPSTREAM_SIGNATURE_NAME = f"{UPSTREAM_NAME}.sigstore.json"
+#: Collected platform -> the machine name that ends a wheel's platform tag.
+WHEEL_MACHINES = {"linux/amd64": "x86_64", "linux/arm64": "aarch64"}
 
 _CHUNK = 1 << 20
 _BLOB_PATH = re.compile(r"^blobs/sha256/([0-9a-f]{64})$")
@@ -127,6 +149,11 @@ _DIGEST = re.compile(r"^sha256:([0-9a-f]{64})$")
 _PINNED = re.compile(
     r"^(?P<name>[a-z0-9][a-z0-9._/-]*):(?P<tag>[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})"
     r"@(?P<digest>sha256:[0-9a-f]{64})$"
+)
+#: The one form of requirement line the collector writes: no marker, one hash.
+_REQUIREMENT = re.compile(
+    r"^(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[a-z0-9,._-]+\])?==(?P<version>[^\s;]+)"
+    r" --hash=sha256:(?P<sha256>[0-9a-f]{64})$"
 )
 _IMAGE_LINE = re.compile(r"^\s*image:\s*(?P<ref>\S+)\s*$")
 _LAYOUT_DIRS = frozenset({"blobs", "blobs/sha256"})
@@ -714,6 +741,143 @@ def _compose_pins(dir_fd: int, name: str, expected: dict[str, Any], version: str
     return sorted(images)
 
 
+def _read_listed(dir_fd: int, name: str, expected: dict[str, Any]) -> bytes:
+    """The bytes of a small listed file, only if they are the bytes the manifest lists."""
+    with _open_verified(dir_fd, name) as handle:
+        data = handle.read(MAX_JSON_BYTES + 1)
+    if len(data) != expected["size"] or hashlib.sha256(data).hexdigest() != expected["sha256"]:
+        raise ValueError(f"changed after it was hashed, or is over {MAX_JSON_BYTES} bytes")
+    return data
+
+
+def _normalized(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _check_wheels(raw: bytes, listed: dict[str, dict[str, Any]], info: dict[str, Any]) -> list[str]:
+    """Wheels and hashed pins must match one to one, for the collected platform."""
+    problems: list[str] = []
+    pins: dict[str, tuple[str, str]] = {}  # sha256 -> (normalized name, version)
+    names: set[str] = set()
+    for number, line in enumerate(raw.decode("utf-8", errors="replace").splitlines(), 1):
+        match = _REQUIREMENT.fullmatch(line)
+        if match is None:
+            problems.append(f"line {number} is not 'name==version --hash=sha256:<64 hex>'")
+            continue
+        name = _normalized(match.group("name"))
+        if name in names:
+            problems.append(f"line {number} pins {name} a second time")
+        names.add(name)
+        pins[match.group("sha256")] = (name, match.group("version"))
+    machine = WHEEL_MACHINES[info["platform"]]
+    held: set[str] = set()
+    for file_name in sorted(n for n in listed if n.endswith(".whl")):
+        parts = file_name[: -len(".whl")].split("-")
+        sha256 = listed[file_name]["sha256"]
+        held.add(sha256)
+        if len(parts) not in (5, 6):
+            problems.append(f"{file_name} is not a wheel file name")
+        elif pins.get(sha256) != (_normalized(parts[0]), parts[1]):
+            problems.append(f"{file_name} is not pinned with its SHA-256")
+        elif parts[-1] != "any" and not all(t.endswith(machine) for t in parts[-1].split(".")):
+            problems.append(f"{file_name} is not for {info['platform']}")
+    for sha256, (name, version) in sorted(pins.items(), key=lambda item: item[1]):
+        if sha256 not in held:
+            problems.append(f"no wheel for {name}=={version}")
+    if ("novafabric", info["version"]) not in pins.values():
+        problems.append(f"novafabric=={info['version']} is not pinned")
+    return problems
+
+
+def _check_upstream(raw: bytes, manifest: Any, listed: dict[str, dict[str, Any]]) -> list[str]:
+    """The directory's manifest must repeat what the release's own manifest says."""
+    rm = release_manifest()
+    try:
+        upstream = rm.parse_manifest(raw)
+    except rm.ManifestError as exc:
+        return [str(exc)]
+    problems = [
+        f"its {key} is not the {key} of the directory's manifest"
+        for key in ("version", "source", "images", "charts")
+        if upstream.get(key) != manifest.data.get(key)
+    ]
+    released = {a["name"]: a for a in upstream["artifacts"]}
+    version = manifest.data["version"]
+    compose_name = f"novafabric-compose-{version}.tar.gz"
+    ours = [
+        n
+        for n in listed
+        if n != compose_name
+        and (n.endswith(".tgz") or _normalized(n).startswith(("novafabric-", "novafabric.")))
+        and not n.endswith((IMAGE_ARCHIVE_SUFFIX, ".sigstore.json"))
+    ]
+    for name in sorted(ours):
+        if name not in released:
+            problems.append(f"it does not list {name}")
+        elif released[name] != listed[name]:
+            problems.append(f"it lists another size or SHA-256 for {name}")
+    for name, artifact in sorted(released.items()):
+        if artifact["kind"] in ("wheel", "helm-chart") and name not in listed:
+            problems.append(f"it lists {name}, which the directory's manifest does not")
+    return problems
+
+
+def _check_collection(
+    manifest: Any, dir_fd: int, base: Any, listed: dict[str, dict[str, Any]], verified: set[str]
+) -> dict[str, Any] | None:
+    """Check a collected directory's own claims; None when it is not one (or is malformed).
+
+    ``None`` keeps the stricter rule: a Compose bundle and its images are required.
+    """
+    rm = release_manifest()
+    if COLLECTION_NAME not in listed:
+        return None
+    for required in (REQUIREMENTS_NAME, UPSTREAM_NAME, UPSTREAM_SIGNATURE_NAME):
+        if required not in listed:
+            base.missing.append(f"{required} (a collected directory must list it)")
+    if COLLECTION_NAME not in verified:
+        return None  # already reported against the manifest
+
+    def load(name: str) -> bytes | None:
+        if name not in verified:
+            return None
+        try:
+            return _read_listed(dir_fd, name, listed[name])
+        except (ValueError, OSError, rm.NotRegularFile, rm.UnsafePath) as exc:
+            base.mismatched.append(f"{name}: {exc}")
+            return None
+
+    raw = load(COLLECTION_NAME)
+    if raw is None:
+        return None
+    try:
+        info = _loads(raw, COLLECTION_NAME)
+    except ArchiveProblem as exc:
+        base.mismatched.append(str(exc))
+        return None
+    if (
+        not isinstance(info, dict)
+        or info.get("kind") != COLLECTION_KIND
+        or info.get("format_version") != 1
+        or info.get("version") != manifest.data["version"]
+        or not isinstance(info.get("platform"), str)
+        or info["platform"] not in WHEEL_MACHINES
+        or not isinstance(info.get("compose"), bool)
+    ):
+        base.mismatched.append(
+            f"{COLLECTION_NAME}: not a version-1 collection of {manifest.data['version']} "
+            f"for one of {', '.join(WHEEL_MACHINES)}"
+        )
+        return None
+    if (raw := load(REQUIREMENTS_NAME)) is not None:
+        base.mismatched += [f"{REQUIREMENTS_NAME}: {p}" for p in _check_wheels(raw, listed, info)]
+    if (raw := load(UPSTREAM_NAME)) is not None:
+        base.mismatched += [f"{UPSTREAM_NAME}: {p}" for p in _check_upstream(raw, manifest, listed)]
+    if not info["compose"] and f"novafabric-compose-{info['version']}.tar.gz" in listed:
+        base.mismatched.append(f"{COLLECTION_NAME}: says there is no Compose bundle, but one is")
+    return info
+
+
 def _check_contents(manifest: Any, dir_fd: int, report: AirgapReport) -> None:
     rm = release_manifest()
     base = report.base
@@ -733,10 +897,12 @@ def _check_contents(manifest: Any, dir_fd: int, report: AirgapReport) -> None:
             "(the manifest lists no NovaFabric wheel or sdist of its version)"
         )
 
+    collection = _check_collection(manifest, dir_fd, base, listed, verified)
     pins: list[str] = []
     compose_name = f"novafabric-compose-{version}.tar.gz"
     if compose_name not in listed:
-        base.missing.append(f"{compose_name} (the manifest lists no Compose bundle)")
+        if collection is None or collection["compose"]:
+            base.missing.append(f"{compose_name} (the manifest lists no Compose bundle)")
     elif compose_name in verified:
         report.compose_bundle = compose_name
         try:
@@ -780,6 +946,13 @@ def _check_contents(manifest: Any, dir_fd: int, report: AirgapReport) -> None:
             )
             continue
         archive_name, platforms = found[digest]
+        if collection is not None and not any(
+            p == collection["platform"] or p.startswith(collection["platform"] + "/")
+            for p in platforms
+        ):
+            base.mismatched.append(
+                f"{archive_name}: holds {', '.join(platforms)}, not {collection['platform']}"
+            )
         report.images_checked.append(
             {"reference": ref, "archive": archive_name, "platforms": platforms}
         )
@@ -802,8 +975,14 @@ def _check_contents(manifest: Any, dir_fd: int, report: AirgapReport) -> None:
     base.images_unchecked = still_unchecked
 
 
-def verify_airgap_dir(manifest_path: Path, directory: Path) -> AirgapReport:
-    """Run every check on *directory*; raises ``DirectoryRefused`` for a bad ``--dir``."""
+def verify_airgap_dir(
+    manifest_path: Path, directory: Path, manifest_sha256: str | None = None
+) -> AirgapReport:
+    """Run every check on *directory*; raises ``DirectoryRefused`` for a bad ``--dir``.
+
+    With *manifest_sha256*, a manifest with any other SHA-256 is refused before
+    a single artifact is read.
+    """
     rm = release_manifest()
     dir_fd = rm.open_directory(directory)
     try:
@@ -811,7 +990,14 @@ def verify_airgap_dir(manifest_path: Path, directory: Path) -> AirgapReport:
             manifest = rm.load_manifest(manifest_path)
         except rm.ManifestError as exc:
             return AirgapReport(base=rm.VerifyReport(malformed=str(exc)))
-        report = AirgapReport(base=None, signature=check_manifest_signature(manifest))
+        signature = check_manifest_signature(manifest)
+        if manifest_sha256 is not None:
+            actual = hashlib.sha256(manifest.raw).hexdigest()
+            if actual != manifest_sha256:
+                why = f"its SHA-256 is {actual}, not the {manifest_sha256} you gave"
+                return AirgapReport(base=rm.VerifyReport(malformed=why))
+            signature = DIGEST_CHECKED
+        report = AirgapReport(base=None, signature=signature)
         report.base = rm.verify_artifacts(manifest, dir_fd)
         _check_contents(manifest, dir_fd, report)
         return report
@@ -851,6 +1037,12 @@ def _print_text(report: AirgapReport) -> None:
         print("verification FAILED")
 
 
+def _sha256_argument(value: str) -> str:
+    if not re.fullmatch(r"[0-9a-f]{64}", value):
+        raise argparse.ArgumentTypeError("expected 64 lowercase hex characters")
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="verify_airgap_release.py",
@@ -866,6 +1058,13 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="directory holding the artifacts, the Compose bundle and the *.oci.tar archives",
     )
+    parser.add_argument(
+        "--manifest-sha256",
+        type=_sha256_argument,
+        metavar="HEX",
+        help="refuse any manifest but the one with this SHA-256; bring the value across "
+        "separately from the directory",
+    )
     parser.add_argument("--json", action="store_true", help="print a machine-readable report")
     return parser
 
@@ -879,7 +1078,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_USAGE
     try:
-        report = verify_airgap_dir(args.manifest, args.dir)
+        report = verify_airgap_dir(args.manifest, args.dir, args.manifest_sha256)
     except rm.DirectoryRefused as exc:
         print(f"error: --dir {exc}", file=sys.stderr)
         return EXIT_USAGE
