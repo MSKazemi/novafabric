@@ -2400,14 +2400,19 @@ extra (WeasyPrint); without it the command exits 1 with an install hint.
 Sample Markdown output:
 
 ```markdown
-# NovaFabric Asset Report
+# NovaFabric Asset Inventory
 
-## Summary
-| Type | Count |
-|---|---|
-| model | 3 |
-| agent | 2 |
-...
+## Agents
+
+| Name | Version | Status | Created At |
+| ---- | ------- | ------ | ---------- |
+| `support-triage-agent` | `v1.0.0` | development | 2026-12-24T03:41:19 |
+
+## Models
+
+| Name | Version | Status | Created At |
+| ---- | ------- | ------ | ---------- |
+| `fraud-detection-model` | `1.2.0` | staging | 2026-12-24T03:41:13 |
 ```
 
 ---
