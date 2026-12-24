@@ -68,7 +68,7 @@ def _fake_psycopg() -> types.ModuleType:
     mod = types.ModuleType("psycopg")
     mod.Error = type("Error", (Exception,), {})  # type: ignore[attr-defined]
     mod.IsolationLevel = types.SimpleNamespace(REPEATABLE_READ="REPEATABLE_READ")  # type: ignore[attr-defined]
-    mod.connect = lambda dsn: _Conn()  # type: ignore[attr-defined]
+    mod.connect = lambda dsn, **_: _Conn()  # type: ignore[attr-defined]
     return mod
 
 

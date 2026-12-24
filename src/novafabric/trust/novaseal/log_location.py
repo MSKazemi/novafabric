@@ -39,6 +39,7 @@ from novafabric._percent_names import decode_parameter_names
 
 __all__ = [
     "MerkleLocationError",
+    "MerkleLogUnreachableError",
     "is_plain_path",
     "is_postgres_dsn",
     "normalize_location",
@@ -72,6 +73,15 @@ _SCHEMELESS_USERINFO = re.compile(r"[^/:]*+:.*@", re.DOTALL)
 
 class MerkleLocationError(ValueError):
     """A configured Merkle log location is neither a file path nor a usable DSN."""
+
+
+class MerkleLogUnreachableError(RuntimeError):
+    """The database that holds the Merkle log did not accept a connection.
+
+    Deliberately not a ``MerkleError``: verification reads one of those as a finding
+    against the log or the capsule, and an outage says nothing about either. The
+    message holds no password.
+    """
 
 
 def is_postgres_dsn(location: str | Path | None) -> bool:

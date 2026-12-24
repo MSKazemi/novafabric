@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import urlsplit
 
-from novafabric._dsn import libpq_args, redact_dsn
+from novafabric._dsn import connect_bounds, libpq_args, redact_dsn
 from novafabric.storage._base import StorageInfo
 
 _KNOWN_TABLES = (
@@ -54,7 +54,7 @@ class PostgresBackend:
             ) from exc
 
         try:
-            connection = psycopg.connect(self._dsn)
+            connection = psycopg.connect(self._dsn, **connect_bounds(self._dsn))
         except Exception as exc:  # noqa: BLE001 — any failure is reported, scrubbed
             # ``from None``: the original exception's text is exactly what must not
             # reach a log or a traceback.

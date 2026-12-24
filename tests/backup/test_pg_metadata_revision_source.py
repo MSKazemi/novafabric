@@ -74,7 +74,7 @@ def _fake_psycopg(tables: dict[str, object]) -> types.ModuleType:
 
     mod.Error = error  # type: ignore[attr-defined]
     mod.IsolationLevel = types.SimpleNamespace(REPEATABLE_READ="REPEATABLE_READ")  # type: ignore[attr-defined]
-    mod.connect = lambda dsn: _Conn()  # type: ignore[attr-defined]
+    mod.connect = lambda dsn, **_: _Conn()  # type: ignore[attr-defined]
     return mod
 
 

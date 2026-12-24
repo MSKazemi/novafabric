@@ -101,7 +101,7 @@ def _migrate(
     monkeypatch: pytest.MonkeyPatch, target: _FakePostgres, source: Path, *extra: str
 ) -> Result:
     psycopg = pytest.importorskip("psycopg")
-    monkeypatch.setattr(psycopg, "connect", lambda _dsn: target)
+    monkeypatch.setattr(psycopg, "connect", lambda _dsn, **_kwargs: target)
     return CliRunner().invoke(
         metadata_db_app,
         ["migrate-to-postgres", "--source", str(source), "--target", "postgresql://h/db", *extra],

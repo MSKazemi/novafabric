@@ -74,7 +74,7 @@ from typing import IO, TYPE_CHECKING, Iterator, Optional, Sequence
 if TYPE_CHECKING:  # pragma: no cover
     from novafabric.object_capsule_store.worm.base import WormAdapter
 
-from novafabric._dsn import libpq_args
+from novafabric._dsn import connect_bounds, libpq_args
 from novafabric._oneline import printable
 from novafabric._safe_path import fsync_dir
 from novafabric._sqlite_util import read_database, refuse_database_in_sealed_capsule
@@ -1839,7 +1839,8 @@ def _check_target_db(dsn: str, *, force: bool) -> int:
     import psycopg
 
     try:
-        with psycopg.connect(dsn) as conn:
+        # The first connection of a restore; the later ones go to a server that answered.
+        with psycopg.connect(dsn, **connect_bounds(dsn)) as conn:
             row = conn.execute(
                 "SELECT count(*) FROM information_schema.tables "
                 "WHERE table_schema = 'public'"

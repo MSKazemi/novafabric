@@ -1825,7 +1825,22 @@ class PostgresMerkleLog:
                 "psycopg is required for PostgresMerkleLog. "
                 "Install: pip install novafabric[seal-postgres]"
             ) from exc
-        self._conn = psycopg.connect(self._dsn, autocommit=False)
+        from novafabric._dsn import connect_bounds  # noqa: PLC0415
+
+        try:
+            self._conn = psycopg.connect(
+                self._dsn, autocommit=False, **connect_bounds(self._dsn)
+            )
+        except Exception as exc:  # noqa: BLE001 — any failure is reported, scrubbed
+            from novafabric.storage._postgres import connect_failure  # noqa: PLC0415
+            from novafabric.trust.novaseal.log_location import (  # noqa: PLC0415
+                MerkleLogUnreachableError,
+            )
+
+            # ``from None``: libpq quotes the part of the DSN it cannot parse.
+            raise MerkleLogUnreachableError(
+                f"the seal log cannot be reached: {connect_failure(psycopg, self._dsn, exc)}"
+            ) from None
         self._bootstrap_schema()
 
     def _schema_current(self, cur: Any) -> bool:
