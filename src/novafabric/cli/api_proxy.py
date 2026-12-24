@@ -17,8 +17,9 @@ Example::
       --upstream-url https://api.openai.com
 
     # Terminal 2: point your client at it
-    export OPENAI_BASE_URL=http://127.0.0.1:8765
-    claude ...   # or cursor, or any non-Python LLM client
+    # (OpenAI clients expect /v1 in the base URL; Anthropic clients add it themselves)
+    export OPENAI_BASE_URL=http://127.0.0.1:8765/v1
+    node my_agent.js
 
 The proxy is base-URL-override only — no TLS MITM, no local CA. See
 ADR-0026 for the full scope and anti-patterns.
