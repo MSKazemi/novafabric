@@ -145,25 +145,20 @@ remaining cost for a Python agent is its own hook-install import (#2).
 On cold-filesystem / first-run-per-node fleets, #1 is seconds, so the absolute
 saving there is much larger than the warm-fs laptop numbers above.
 
-**Cost #2 no longer includes SDKs the workload does not use (works today).** Releases
-up to v0.122.0 imported *every* present SDK (`openai`, `mcp`, `requests`, …) at the
-workload's startup purely to patch it. Now each SDK is patched when the workload itself
-imports it, on the direct path and in the daemon's runs alike. At exit the process checks
-every SDK it loaded; one that is not patched, or was patched late, counts as a lost record in
-`capture-health.json`. (A process that ends with `os._exit`, or a forked child, makes no such
-check.) `--fast-emit` (v0.54.0)
-was the first form of this; what it still leaves out is binding the capture to the whole
-process and following the workload's threads. The figures below were measured when only
-`--fast-emit` deferred the imports, and show what the imports cost:
+**`--fast-emit` attacks cost #2 (shipped, v0.54.0).** The default hook installer
+imports *every* present SDK (`openai`, `mcp`, `requests`, …) at the workload's
+startup purely to patch it — ~717 ms for `openai`, ~340 ms for `mcp`, paid even
+when the workload never calls them. `nova capture --fast-emit python agent.py`
+patches each SDK only if/when the workload itself imports it, so unused SDKs are
+never imported by capture:
 
-| workload | every SDK imported at startup | SDKs patched on import (`--fast-emit`) | reduction |
+| workload | eager (default) | `--fast-emit` | reduction |
 |---|---|---|---|
 | pure compute (imports no instrumented SDK) | ~2068 ms | ~464 ms | **−78 %** |
 | `import openai` (one SDK, used) | ~2223 ms | ~1509 ms | **−32 %** |
 
-The saving scales inversely with how many SDKs the workload uses. The table above
-this one predates the change and has not been measured again.
-`--fast-emit` and the daemon cannot currently be combined: `--fast-emit`
+The saving scales inversely with how many SDKs the workload uses; fidelity is
+unchanged. `--fast-emit` and the daemon cannot currently be combined: `--fast-emit`
 forces an in-process run, and the daemon worker does not enable fast-emit. See [§3](#3-using-it) below for usage.
 
 ## 5. Safety and security
@@ -224,7 +219,8 @@ your home directory or `/tmp`.
 
 - **`novacap` is no faster than `nova capture`.** Your workload is a
   nova-instrumented Python process, so cost #2 dominates — that's expected (see
-  §4). Try a non-Python workload to see the #1 saving.
+  §4). Try a non-Python workload to see the #1 saving, or add `--fast-emit`
+  (v0.54.0) to cut the unused-SDK part of #2.
 - **`nova daemon status` says "not running" but a socket file exists.** A stale
   socket from a crashed daemon. `nova daemon stop` removes a stale pidfile;
   delete the socket file if needed and `nova daemon start` again.
@@ -244,8 +240,7 @@ your home directory or `/tmp`.
 This is **slice A** of the resident-emitter work. Status:
 
 - **Slice B — shipped (v0.54.0):** `nova capture --fast-emit` defers hook install
-  so unused SDKs are never imported at startup (attacks cost #2). The default path
-  now does the same. See [§4](#4-what-it-does--and-does-not--speed-up-honest-boundary).
+  so unused SDKs are never imported at startup (attacks cost #2). See [§4](#4-what-it-does--and-does-not--speed-up-honest-boundary).
 - **Slice C — C0 experimental:** `nova capture --emit-spool` writes run-boundary
   EventEnvelope v1 records to a local spool (`$NOVAFABRIC_SPOOL_DIR`), and the
   resident Go binary `novafabric-spool-forwarder` drains it and publishes to a NATS

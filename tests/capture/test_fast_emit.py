@@ -2,7 +2,7 @@
 
 Covers three layers:
 
-1. the generic post-import mechanism
+1. the generic ``sys.meta_path`` post-import mechanism
    (:mod:`novafabric.capture.hooks._deferred`);
 2. :func:`novafabric.capture.hooks.install_all_deferred` wiring the built-in
    hooks through that mechanism (defer-then-install, fail-open);
@@ -16,7 +16,6 @@ import importlib.util
 import sys
 import textwrap
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -26,17 +25,19 @@ from novafabric.capture.event_recorder import (
     get_current_recorder,
     set_current_recorder,
 )
-from novafabric.capture.hooks import _deferred
+from novafabric.capture.hooks import _deferred, _import_watch
 
 
 @pytest.fixture(autouse=True)
-def _clean_importlib_and_recorder():
-    """Keep ``importlib`` and the recorder singleton clean between tests."""
+def _clean_meta_path_and_recorder():
+    """Keep ``sys.meta_path``, ``importlib`` and the recorder singleton clean between tests."""
     _deferred._reset_for_testing()
+    _import_watch._reset_for_testing()
     set_current_recorder(None)
     hooks._installed.clear()
     yield
     _deferred._reset_for_testing()
+    _import_watch._reset_for_testing()
     set_current_recorder(None)
     hooks._installed.clear()
 
@@ -117,24 +118,26 @@ def test_one_shot_not_rewrapped_on_reimport(tmp_path: Path) -> None:
     _forget(tmp_path, "fe_mod_d")
 
 
-def test_two_copies_of_the_module_both_fire(tmp_path: Path) -> None:
-    """Evicted from ``sys.modules`` and imported anew, a second copy watches the same import."""
-    _make_module(tmp_path, "fe_mod_two", "VALUE = 2\n")
-    spec = importlib.util.find_spec(_deferred.__name__)
-    assert spec is not None and spec.loader is not None
-    second = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(second)
-    fired: list[str] = []
-    _deferred.register_post_import_hook("fe_mod_two", lambda m: fired.append("first"))
-    second.register_post_import_hook("fe_mod_two", lambda m: fired.append("second"))
-    try:
-        import fe_mod_two
+def test_two_delegating_finders_do_not_recurse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second copy of ``_deferred`` leaves a second finder on ``sys.meta_path``.
 
-        assert fe_mod_two.VALUE == 2
-        assert sorted(fired) == ["first", "second"]
-    finally:
-        second._reset_for_testing()
-        _forget(tmp_path, "fe_mod_two")
+    Each asked the other for the spec until ``RecursionError``, so the workload's
+    import failed. Both callbacks must fire once and the import must succeed.
+    """
+    _make_module(tmp_path, "fe_mod_two", "VALUE = 2\n")
+    fired: list[str] = []
+    first, second = _deferred._PostImportFinder(), _deferred._PostImportFinder()
+    first.register("fe_mod_two", lambda m: fired.append("first"))
+    second.register("fe_mod_two", lambda m: fired.append("second"))
+    monkeypatch.setattr(sys, "meta_path", [first, second, *sys.meta_path])
+
+    import fe_mod_two
+
+    assert fe_mod_two.VALUE == 2
+    assert sorted(fired) == ["first", "second"]
+    _forget(tmp_path, "fe_mod_two")
 
 
 def test_find_spec_probe_does_not_consume_the_hook(tmp_path: Path) -> None:
@@ -152,13 +155,11 @@ def test_find_spec_probe_does_not_consume_the_hook(tmp_path: Path) -> None:
     _forget(tmp_path, "fe_mod_probe")
 
 
-def test_reset_for_testing_gives_importlib_back(tmp_path: Path) -> None:
-    bootstrap: Any = importlib._bootstrap  # type: ignore[attr-defined]
-    before = bootstrap._load_unlocked
+def test_reset_for_testing_removes_finder(tmp_path: Path) -> None:
     _deferred.register_post_import_hook("fe_some_target", lambda m: None)
-    assert bootstrap._load_unlocked is not before
+    assert any(f is _deferred._finder for f in sys.meta_path)
     _deferred._reset_for_testing()
-    assert bootstrap._load_unlocked is before
+    assert _deferred._finder is None
 
 
 def test_already_imported_callback_exception_swallowed(tmp_path: Path) -> None:
@@ -171,6 +172,36 @@ def test_already_imported_callback_exception_swallowed(tmp_path: Path) -> None:
     # Must not raise even though the immediate callback raises (fail-open).
     _deferred.register_post_import_hook("fe_mod_e", boom)
     _forget(tmp_path, "fe_mod_e")
+
+
+def test_post_import_loader_forwards_attrs_and_create_module() -> None:
+    class _RealLoader:
+        flag = "real"
+
+        def create_module(self, spec: object) -> str:
+            return "made"
+
+        def exec_module(self, module: object) -> None:
+            pass
+
+        def get_filename(self, name: str) -> str:
+            return f"/x/{name}.py"
+
+    loader = _deferred._PostImportLoader(_RealLoader(), lambda m: None)
+    # __getattr__ forwards unknown attributes/methods to the real loader.
+    assert loader.flag == "real"
+    assert loader.get_filename("m") == "/x/m.py"
+    # create_module delegates to the real loader when present.
+    assert loader.create_module(object()) == "made"
+
+
+def test_post_import_loader_create_module_without_real_returns_none() -> None:
+    class _BareLoader:
+        def exec_module(self, module: object) -> None:
+            pass
+
+    loader = _deferred._PostImportLoader(_BareLoader(), lambda m: None)
+    assert loader.create_module(object()) is None
 
 
 # --------------------------------------------------------------------------- #

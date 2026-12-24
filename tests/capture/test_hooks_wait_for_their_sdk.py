@@ -1,9 +1,8 @@
-"""``nova capture`` patches an SDK when the workload imports it, and never imports one itself.
+"""``nova capture --fast-emit`` patches an SDK when the workload imports it, and never imports one.
 
-Every captured run used to import each installed SDK to patch it (openai, mcp, requests,
-aiohttp ...): seconds of CPU for ``python -c pass``. These tests name the modules that
-must stay out, and check that a call is still recorded, once, however its library came
-to be imported.
+The default imports each installed SDK to patch it (openai, mcp, requests, aiohttp ...):
+seconds of CPU for ``python -c pass``. These tests name the modules that must stay out,
+and check that a call is still recorded, once, however its library came to be imported.
 """
 
 from __future__ import annotations
@@ -23,7 +22,7 @@ from typing import Any
 import pytest
 
 from novafabric.capture import hooks
-from novafabric.capture.hooks import _deferred
+from novafabric.capture.hooks import _import_watch
 from novafabric.capture.orchestrator import CaptureOrchestrator
 
 #: Third-party packages nothing of ours needs in a child that imports nothing.
@@ -49,10 +48,11 @@ def call(httpx, n):
 """
 
 
-def _capture(tmp_path: Path, body: str) -> Path:
+def _capture(tmp_path: Path, body: str, fast_emit: bool = True) -> Path:
     script = tmp_path / "workload.py"
     script.write_text(_CALL + textwrap.dedent(body))
-    result = CaptureOrchestrator(base_dir=tmp_path / "runs").run([sys.executable, str(script)])
+    orchestrator = CaptureOrchestrator(base_dir=tmp_path / "runs", fast_emit=fast_emit)
+    result = orchestrator.run([sys.executable, str(script)])
     stderr = result.capsule_dir / "outputs" / "stderr.txt"
     assert result.exit_code == 0, stderr.read_text() if stderr.exists() else ""
     return result.capsule_dir
@@ -61,6 +61,26 @@ def _capture(tmp_path: Path, body: str) -> Path:
 def _models(capsule: Path) -> list[str]:
     lines = (capsule / "model-calls.jsonl").read_text().splitlines()
     return [json.loads(line)["gen_ai.request.model"] for line in lines]
+
+
+@pytest.mark.parametrize("fast_emit", [False, True])
+def test_only_fast_emit_replaces_functions_of_importlib(tmp_path: Path, fast_emit: bool) -> None:
+    out = tmp_path / "replaced.json"
+    capsule = _capture(
+        tmp_path,
+        f"""
+        import importlib, json
+        import httpx
+        call(httpx, 1)
+        functions = (importlib._bootstrap._load_unlocked,
+                     importlib._bootstrap_external._LoaderBasics.exec_module)
+        with open({str(out)!r}, "w") as f:
+            json.dump([hasattr(function, "__wrapped__") for function in functions], f)
+        """,
+        fast_emit,
+    )
+    assert json.loads(out.read_text()) == [fast_emit, fast_emit]
+    assert _models(capsule) == ["m1"]
 
 
 def test_a_child_that_imports_nothing_loads_no_sdk(tmp_path: Path) -> None:
@@ -74,7 +94,7 @@ def test_a_child_that_imports_nothing_loads_no_sdk(tmp_path: Path) -> None:
         """,
     )
     loaded = set(json.loads(out.read_text()))
-    assert "novafabric.capture.hooks._requests" in loaded  # the hooks are there, waiting
+    assert "novafabric.capture.hooks._import_watch" in loaded  # the hooks wait
     assert loaded & _NOT_OURS == set()
     assert "google.adk" not in loaded
 
@@ -204,21 +224,6 @@ def test_a_library_imported_again_from_scratch_is_patched_again(tmp_path: Path) 
     assert _models(capsule) == ["m1", "m2", "m3"]
 
 
-def test_the_workload_cannot_change_the_url_registry_before_it_imports(tmp_path: Path) -> None:
-    empty = tmp_path / "registry.yaml"
-    empty.write_text("patterns: []\n")
-    capsule = _capture(
-        tmp_path,
-        f"""
-        import os
-        os.environ["NOVAFABRIC_URL_REGISTRY"] = {str(empty)!r}
-        import httpx
-        call(httpx, 1)
-        """,
-    )
-    assert _models(capsule) == ["m1"]
-
-
 def test_every_sdk_executed_by_hand_is_patched(tmp_path: Path) -> None:
     out = tmp_path / "patched.json"
     capsule = _capture(
@@ -331,7 +336,7 @@ def test_an_sdk_is_imported_at_startup_when_importlib_cannot_be_watched(
 
     from novafabric.capture.capsule import CapsuleWriter
 
-    _deferred._reset_for_testing()
+    _import_watch._reset_for_testing()
     bootstrap: Any = importlib._bootstrap  # type: ignore[attr-defined]
     # Still works, but is not the function we know how to replace.
     monkeypatch.setattr(bootstrap, "_load_unlocked", functools.partial(bootstrap._load_unlocked))
@@ -379,9 +384,9 @@ def test_an_sdk_imported_before_the_hooks_is_patched_at_once(tmp_path: Path) -> 
 
 
 def test_every_waiting_hook_says_which_method_it_patches() -> None:
-    waiting = {row[0] for row in hooks._BUILT_IN_HOOKS} - hooks._IMPORT_FREE_HOOKS
-    assert set(hooks._PATCHED_METHOD) == waiting
-    assert hooks._REGISTRY_HOOKS <= waiting
+    # These patch nothing: they register a sink with a NovaFabric module.
+    sinks = {"novafabric.capture.record", "google.adk", "agents", "langchain_core"}
+    assert set(hooks._PATCHED_METHOD) == {row[0] for row in hooks._BUILT_IN_HOOKS} - sinks
 
 
 @pytest.mark.parametrize("sdk", sorted(hooks._PATCHED_METHOD))
@@ -412,12 +417,12 @@ def test_the_named_method_is_one_the_hook_patches(sdk: str) -> None:
 def sdk_dir(tmp_path: Path) -> Iterator[Path]:
     """A directory on ``sys.path``; what is imported from it is forgotten afterwards."""
     known, meta_path = set(sys.modules), list(sys.meta_path)
-    _deferred._reset_for_testing()
+    _import_watch._reset_for_testing()
     sys.path.insert(0, str(tmp_path))
     importlib.invalidate_caches()
     yield tmp_path
     sys.path.remove(str(tmp_path))
-    _deferred._reset_for_testing()
+    _import_watch._reset_for_testing()
     sys.meta_path[:] = meta_path
     for name in set(sys.modules) - known:
         if name.startswith("wait_"):
@@ -426,7 +431,7 @@ def sdk_dir(tmp_path: Path) -> Iterator[Path]:
 
 def _wait_for(name: str) -> list[ModuleType]:
     fired: list[ModuleType] = []
-    _deferred.register_post_import_hook(name, fired.append, once=False)
+    _import_watch.register_post_import_hook(name, fired.append, once=False)
     return fired
 
 
@@ -448,7 +453,7 @@ def test_a_callback_is_used_up_only_when_it_succeeds(sdk_dir: Path) -> None:
         tries.append(hasattr(module, "Client"))
         return tries[-1]
 
-    _deferred.register_post_import_hook(
+    _import_watch.register_post_import_hook(
         "wait_half", patch, once=False, late=lambda: late.append(True)
     )
     module = sys.modules["wait_half"] = ModuleType("wait_half")
@@ -467,7 +472,7 @@ def test_an_sdk_still_being_executed_is_left_alone(sdk_dir: Path) -> None:
     (sdk_dir / "wait_inner.py").write_text("")
     (sdk_dir / "wait_outer.py").write_text("import wait_inner\nREADY = True\n")
     fired: list[bool] = []
-    _deferred.register_post_import_hook(
+    _import_watch.register_post_import_hook(
         "wait_outer", lambda m: fired.append(hasattr(m, "READY")), once=False
     )
     spec = importlib.util.find_spec("wait_outer")
@@ -488,8 +493,8 @@ def test_what_a_callback_imports_is_handled_after_it_and_is_not_late(sdk_dir: Pa
         return True
 
     late = functools.partial(order.append, "late")
-    _deferred.register_post_import_hook("wait_a", patch_a, once=False, late=late)
-    _deferred.register_post_import_hook(
+    _import_watch.register_post_import_hook("wait_a", patch_a, once=False, late=late)
+    _import_watch.register_post_import_hook(
         "wait_b", lambda _m: order.append("b"), once=False, late=late
     )
     importlib.import_module("wait_a")
@@ -502,7 +507,7 @@ def test_a_callback_can_reach_a_submodule_through_its_package(sdk_dir: Path) -> 
     (sdk_dir / "wait_pkg" / "__init__.py").write_text("")
     (sdk_dir / "wait_pkg" / "sub.py").write_text("")
     bound: list[bool] = []
-    _deferred.register_post_import_hook(
+    _import_watch.register_post_import_hook(
         "wait_pkg.sub", lambda m: bound.append(sys.modules["wait_pkg"].sub is m), once=False
     )
     importlib.import_module("wait_pkg.sub")
@@ -511,9 +516,35 @@ def test_a_callback_can_reach_a_submodule_through_its_package(sdk_dir: Path) -> 
     assert bound == [True, True]
 
 
+def test_two_copies_of_the_module_both_fire(sdk_dir: Path) -> None:
+    """Evicted from ``sys.modules`` and imported anew, a second copy watches the same import."""
+    (sdk_dir / "wait_two.py").write_text("")
+    spec = importlib.util.find_spec(_import_watch.__name__)
+    assert spec is not None and spec.loader is not None
+    second = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(second)
+    fired: list[str] = []
+    _import_watch.register_post_import_hook("wait_two", lambda m: fired.append("first"))
+    second.register_post_import_hook("wait_two", lambda m: fired.append("second"))
+    try:
+        importlib.import_module("wait_two")
+        assert sorted(fired) == ["first", "second"]
+    finally:
+        second._reset_for_testing()
+
+
+def test_a_reset_gives_importlib_its_functions_back(sdk_dir: Path) -> None:
+    bootstrap: Any = importlib._bootstrap  # type: ignore[attr-defined]
+    before = bootstrap._load_unlocked
+    _wait_for("wait_reset")
+    assert bootstrap._load_unlocked is not before
+    _import_watch._reset_for_testing()
+    assert bootstrap._load_unlocked is before
+
+
 def test_imports_can_be_watched_on_this_python() -> None:
     """If this fails on a new Python, every SDK is imported at startup again."""
-    assert _deferred.can_watch()
+    assert _import_watch.can_watch()
 
 
 def test_an_import_error_and_a_warning_look_as_they_do_without_us(sdk_dir: Path) -> None:
