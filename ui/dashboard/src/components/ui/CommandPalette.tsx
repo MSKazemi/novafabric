@@ -158,7 +158,7 @@ export default function CommandPalette({ commands, onClose, search }: Props) {
           className="w-full px-4 py-3 bg-transparent text-sm text-[var(--color-text)] outline-none border-b border-[var(--color-border)] placeholder:text-[var(--color-text-faint)]"
         />
         <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">{statusText}</p>
-        <div ref={listRef} id={listboxId} role="listbox" aria-label="Commands" className="max-h-80 overflow-y-auto py-1">
+        <div ref={listRef} id={listboxId} role="listbox" aria-label="Commands" className="max-h-[min(20rem,60vh)] overflow-y-auto py-1">
           {searchFailed && (
             <p aria-hidden="true" className="px-4 py-2 text-center text-xs text-[var(--color-status-failure)]">{failureText}</p>
           )}

@@ -63,7 +63,7 @@ export default function ConfirmDialog({
           </div>
           <p className="text-2xs text-[var(--color-text-faint)]">
             This action will be appended to{' '}
-            <code className="font-mono">~/.novafabric/dashboard-audit.jsonl</code>.
+            <code className="font-mono">$NOVAFABRIC_HOME/dashboard-audit.jsonl</code>.
           </p>
         </>
       }

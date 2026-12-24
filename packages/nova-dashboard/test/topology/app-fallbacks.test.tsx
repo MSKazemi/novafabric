@@ -201,6 +201,19 @@ describe("with WebGL", () => {
     }
     const graph = container.querySelector<HTMLElement>('[aria-label="Agent topology graph"]');
     expect(graph?.style.display).toBe("block");
+    // A plain div cannot carry a name.
+    expect(graph?.getAttribute("role")).toBe("img");
+  });
+
+  it("is one landmark, and its view buttons wrap instead of leaving the page", async () => {
+    await renderApp();
+    const main = container.querySelector("main")!;
+    expect(main).toBe(container.firstElementChild);
+    const buttons = button("Table").parentElement!;
+    expect(buttons.style.flexWrap).toBe("wrap");
+    expect(buttons.parentElement!.style.flexWrap).toBe("wrap");
+    expect(main.style.width).toBe("100%");
+    expect(container.querySelector('button[title="Zoom in"]')?.getAttribute("aria-label")).toBe("Zoom in");
   });
 
   it("a cluster chosen in the table opens the graph", async () => {

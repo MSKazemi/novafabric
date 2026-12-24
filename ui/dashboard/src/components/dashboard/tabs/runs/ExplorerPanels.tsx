@@ -41,7 +41,7 @@ function Fact({ label, value, mono = true }: { label: string; value: React.React
   return (
     <div className="min-w-0">
       <dt className="text-2xs uppercase tracking-wider text-[var(--color-text-faint)]">{label}</dt>
-      <dd className={clsx('text-xs text-[var(--color-text)] truncate', mono && 'font-mono tabular-nums')}>{value}</dd>
+      <dd className={clsx('text-xs text-[var(--color-text)] [overflow-wrap:anywhere]', mono && 'font-mono tabular-nums')}>{value}</dd>
     </div>
   );
 }

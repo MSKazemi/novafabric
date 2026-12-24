@@ -7,6 +7,7 @@ import { contentBadge, signerBadge } from '../../lib/evidenceVerdict';
 import type { Tab } from '../dashboard/Sidebar';
 import TruncationNotice from '../ui/TruncationNotice';
 import EmptyState from '../ui/EmptyState';
+import { shortId } from '../../lib/shortId';
 
 function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
@@ -149,7 +150,7 @@ export default function EvidenceList({ bundles, total = null, selectedId, onSele
       </div>
 
       {/* Table */}
-      <div className="flex-1 overflow-auto" tabIndex={0} role="region" aria-label="Evidence bundles">
+      <div className="relative flex-1 overflow-auto" tabIndex={0} role="region" aria-label="Evidence bundles">
         {bundles.length === 0 ? (
           <EmptyState
             message="No evidence bundles found."
@@ -175,7 +176,7 @@ export default function EvidenceList({ bundles, total = null, selectedId, onSele
                 <th className="px-3 py-2 text-left text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] font-medium w-40">
                   Integrity
                 </th>
-                <th className="px-3 py-2 w-8" />
+                <th className="px-3 py-2 w-8"><span className="sr-only">Download</span></th>
               </tr>
             </thead>
             <tbody>
@@ -215,10 +216,12 @@ export default function EvidenceList({ bundles, total = null, selectedId, onSele
                         id={`evidence-select-${b.bundle_id}`}
                         onClick={(e) => { e.stopPropagation(); onSelect(b.bundle_id); }}
                         aria-current={isSelected ? 'true' : undefined}
-                        aria-label={`Show details for run ${b.run_id}`}
+                        // Starts with the text on screen, so a voice command that reads it out
+                        // finds the button (WCAG 2.5.3); the full id is the cell's title.
+                        aria-label={`${shortId(b.run_id, 20)}: show details for run ${b.run_id}`}
                         className="font-mono text-left hover:underline"
                       >
-                        {b.run_id.length > 20 ? `${b.run_id.slice(0, 20)}…` : b.run_id}
+                        {shortId(b.run_id, 20)}
                       </button>
                     </td>
                     <td className="px-3 py-2.5 text-[var(--color-text-muted)]" title={b.timestamp}>

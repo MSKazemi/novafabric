@@ -213,6 +213,7 @@ export default function RegistryTab({
 
   return (
     <div className="space-y-4">
+      <h2 className="sr-only">Registered assets</h2>
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--color-text-muted)]">
         <span>

@@ -155,7 +155,7 @@ test('a late answer for an older search does not replace the newer rows or total
 
   await expect(page.getByText('python beta.py')).toBeVisible();
   await expect(page.getByText('python alpha.py')).toHaveCount(0);
-  const heading = page.getByRole('heading', { level: 3 }).filter({ hasText: /^Runs\s*\(/ });
+  const heading = page.getByRole('heading', { level: 2 }).filter({ hasText: /^Runs\s*\(/ });
   await expect(heading).toContainText('of ~7)');
   await expect(heading).not.toContainText('999');
 });

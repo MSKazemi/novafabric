@@ -125,9 +125,9 @@ function PlaceHoldForm({ onCreated, registryNames }: { onCreated: () => void; re
       <p className="text-xs font-semibold text-[var(--color-text-muted)] uppercase tracking-wider">
         Place hold
       </p>
-      <div className="grid grid-cols-[1fr_1fr_auto_auto] gap-2 items-end">
+      <div className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto_auto] gap-2 items-end">
         <div className="space-y-1">
-          <label className="text-[10px] text-[var(--color-text-faint)] font-mono uppercase tracking-wider">
+          <label className="block text-[10px] text-[var(--color-text-faint)] font-mono uppercase tracking-wider">
             Registry
           </label>
           <SuggestInput
@@ -141,7 +141,7 @@ function PlaceHoldForm({ onCreated, registryNames }: { onCreated: () => void; re
           />
         </div>
         <div className="space-y-1">
-          <label className="text-[10px] text-[var(--color-text-faint)] font-mono uppercase tracking-wider">
+          <label className="block text-[10px] text-[var(--color-text-faint)] font-mono uppercase tracking-wider">
             Reason
           </label>
           <input
@@ -155,7 +155,7 @@ function PlaceHoldForm({ onCreated, registryNames }: { onCreated: () => void; re
           />
         </div>
         <div className="space-y-1">
-          <label className="text-[10px] text-[var(--color-text-faint)] font-mono uppercase tracking-wider">
+          <label className="block text-[10px] text-[var(--color-text-faint)] font-mono uppercase tracking-wider">
             Days (optional)
           </label>
           <input
@@ -165,7 +165,7 @@ function PlaceHoldForm({ onCreated, registryNames }: { onCreated: () => void; re
             value={days}
             onChange={e => setDays(e.target.value)}
             placeholder="indefinite"
-            className={`${FIELD_EDGE} w-24 text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`}
+            className={`${FIELD_EDGE} w-28 text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`}
           />
         </div>
         <button

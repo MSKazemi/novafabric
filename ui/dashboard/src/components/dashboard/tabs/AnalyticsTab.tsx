@@ -224,6 +224,13 @@ function DurationLines({ buckets }: { buckets: AnalyticsBucket[] }) {
         )}
         <path d={path('duration_ms_p95')} fill="none" stroke={C_P95} strokeWidth={2} strokeLinejoin="round" />
         <path d={path('duration_ms_p50')} fill="none" stroke={C_PRIMARY} strokeWidth={2} strokeLinejoin="round" />
+        {/* One point draws no line: without these the chart of a single day looks empty. */}
+        {withDur.length === 1 && buckets.map((b, i) => (b.duration_ms_p50 == null ? null : (
+          <g key={b.bucket} data-testid="duration-single-point">
+            {b.duration_ms_p95 != null && <circle cx={xOf(i)} cy={yOf(b.duration_ms_p95)} r={4} fill={C_P95} />}
+            <circle cx={xOf(i)} cy={yOf(b.duration_ms_p50)} r={4} fill={C_PRIMARY} />
+          </g>
+        )))}
         {hoverIdx != null &&
           (['duration_ms_p50', 'duration_ms_p95'] as const).map((k) => {
             const b = buckets[hoverIdx];
@@ -411,6 +418,7 @@ function QueryPanelBody() {
             rows={result.rows}
             rowKey={(_row, i) => String(i)}
             maxHeight={320}
+            minWidth={columns.length * 110}
           />
         </>
       )}
