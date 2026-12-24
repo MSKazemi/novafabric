@@ -33,6 +33,7 @@ from novafabric.evidence.bundle import (
 from novafabric.evidence.pq_signature import PqSignatureError, PqSigner, sign_bundle
 from novafabric.evidence.signing import LocalSigner
 from novafabric.policy import PolicyDeniedError
+from novafabric.proxy._url import redacted_url
 from novafabric.trust._rfc3161 import DEFAULT_TSA_URL, TimestampError, add_rfc3161_timestamp
 
 console = Console()
@@ -572,7 +573,8 @@ def export_evidence_cmd(
         raise typer.Exit(code=1) from exc
 
     if tsa_url is not None:
-        console.print(f"[dim]Requesting RFC 3161 timestamp from {escape(tsa_url)} …[/dim]")
+        shown = redacted_url(tsa_url)  # it may hold a password
+        console.print(f"[dim]Requesting RFC 3161 timestamp from {escape(shown)} …[/dim]")
         try:
             _add_timestamp_to_bundle(out_path, tsa_url, timestamp_optional, signer=signer)
         except TimestampError as exc:

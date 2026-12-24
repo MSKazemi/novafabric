@@ -199,6 +199,7 @@ class S3Destination:
         if client is None:  # pragma: no cover — exercised only with boto3 installed
             try:
                 import boto3
+                from botocore.config import Config
             except ImportError as exc:
                 raise DestinationError(
                     "boto3 is required for s3:// destinations: "
@@ -206,7 +207,10 @@ class S3Destination:
                 ) from exc
             endpoint = endpoint_url or os.environ.get("NOVA_S3_ENDPOINT_URL")
             try:
-                client = boto3.client("s3", endpoint_url=endpoint)
+                # botocore waits 60 s for each attempt; the number of attempts is unchanged.
+                client = boto3.client(
+                    "s3", endpoint_url=endpoint, config=Config(connect_timeout=10)
+                )
             except Exception as exc:
                 # boto3 raises a plain ValueError for an endpoint URL without a scheme.
                 if not (isinstance(exc, ValueError) or _is_botocore_error(exc)):

@@ -9245,7 +9245,7 @@ Options:
 - `--consistency N` — additionally emit + verify a consistency proof from tree size `N` to the current head (experimental, ADR-0041 v0.2). Without `--old-root` the old root is the log's own stored head at `N`, which a log rewritten together with its stored heads also rewrites, so the output says `Consistency proof … internal consistency only`.
 - `--old-root HEX` — with `--consistency N`: the root at size `N` as you published, witnessed or anchored it earlier. Only then is the result an **append-only proof** (`Append-only proof N → M: OK`); a rewritten log fails it (exit `2`). The proof follows the log's root version (ADR-0313; printed as `Root version:`): an RFC 9162 consistency path for a v2 log (every log created from ADR-0313 on), an aligned perfect-subtree decomposition for a v1 log (created earlier). Either is verified against both tree sizes, not only both roots.
 
-Returns exit code 0 if the log is consistent, 1 if tampered or inconsistent, 2 if a `--consistency` proof fails (or `--old-root` is given without `--consistency`, or `novaseal.yaml` is there and [cannot be used](novaseal-configuration.md), or the log cannot be read, such as a file that is not a SQLite database), 3 if no log exists at the location. The log is opened read-only and is never created: releases up to v0.107.0 created an empty log at a mistyped `--db` and printed `Consistency: OK`.
+Returns exit code 0 if the log is consistent, 1 if tampered or inconsistent, 2 if a `--consistency` proof fails (or `--old-root` is given without `--consistency`, or `novaseal.yaml` is there and [cannot be used](novaseal-configuration.md), or the log cannot be read, such as a file that is not a SQLite database or a Postgres server that does not answer), 3 if no log exists at the location. The log is opened read-only and is never created: releases up to v0.107.0 created an empty log at a mistyped `--db` and printed `Consistency: OK`.
 
 **What a clean result guarantees, and what it costs.** Every run — with or without `--full`, on either backend — recomputes the Merkle root from **every** stored leaf hash and compares it with the recorded tree head, so tampering with any leaf hash is detected. On both backends it also recomputes the head of every earlier size and compares each with the stored one, so a rewrite that replaced only the newest head, or removed earlier heads, fails. A Postgres log that was appended to concurrently by v0.107.0 or earlier, whose appends took no lock, can fail this way without having been altered; the log alone cannot tell the two apart. A rewrite that also replaced every later head is caught only by `--old-root`. It also fails when a stored tree head covers more leaves than the log holds, which is what removing the newest leaves leaves behind; an attacker who removes those heads too is caught only by `--old-root`. An entry whose stored hash is not 64 hex digits is an error that names the entry (`entry N has an unreadable hash`); no root can be computed over it, so only the heads of the sizes before it are checked. An entry body or a tree head that is not text is an error too (`entry N has an unreadable body`, `the tree head of size N has an unreadable hash`); the root is still computed from the leaf hashes. Nothing is trusted that is not re-derived from the stored data. The price is a cost of O(N log N): checking the head of every size takes about 10 hashes per leaf at 1 M entries (19 for a v1 log), where the newest root alone takes one. The ~1.9 s at 1 M entries published earlier covered only the newest root; the whole check took 6.2 s (9.6 s for a v1 log) on a 32-CPU VM with Postgres 16, 2026-12-24. At millions of entries, schedule verification as an audit job rather than running it interactively. An earlier `p99 < 200 ms at 1M entries` target (Scale-S4) was never met and has been **withdrawn by decision** ([ADR-0268](decisions.md)): reaching it would mean checking only sampled leaves against a signed tree head, a weaker guarantee.
 
@@ -11585,6 +11585,13 @@ With `--backend sqlite` the command creates the folder of the database when it d
 (before this change `--track registry` failed on a new machine with `alembic upgrade failed
 (OperationalError)`). When it cannot create the folder or write the database, it prints one line
 that names it and exits `2`.
+
+With `--backend postgres` the command first opens one connection. A DSN that is not a `postgresql://`
+URL exits `2`; a database that refuses the connection or does not answer exits `1`. Both print one
+message that names the variable, never the password. The wait is 30 seconds for each address, unless
+`connect_timeout` in the DSN, `PGCONNECT_TIMEOUT` or a libpq service sets another; the same wait
+applies to `nova migrate-to-postgres`, `nova db migrate-to-postgres`, `nova doctor --check-storage`,
+`nova backup create --profile pg`, the restore of such a set, and a seal log in Postgres.
 
 The registry-track migration trees are packaged into the wheel
 (`novafabric/migrations/registry/`), so `--track registry` works from an
@@ -14920,6 +14927,7 @@ mode it found — if Object Lock is absent or disabled, if the default retention
 is enabled with no default retention rule (`object_lock: none`). A bucket that has
 never had Object Lock configured is reported as `has no Object Lock configuration`
 (the API's `error_class` is `ObjectLockNotSupportedError`), not as a connection error.
+An endpoint that does not answer is given 10 seconds for each attempt to connect.
 
 In 0.118.0 and earlier this check could not complete with boto3: it called an operation
 that boto3 does not provide, so the command printed `Error connecting to S3` and exited 1
@@ -16730,7 +16738,8 @@ Verify the chains against the signed checkpoint. Detects content edits, reorderi
 truncation even after a host compromise. Exit codes (ADR-0094): `0` ok, `3` tamper,
 `4` reorder, `5` truncation, `6` bad signature (with `--pubkey` or `--root-pubkey`), `7` epoch
 rollback (with `--observed-epoch`), `8` Merkle inclusion failure, `9` external-anchor mismatch,
-`10` no checkpoint.
+`10` no checkpoint. It exits `2` when the log named by `--merkle-db` cannot be read or its database cannot
+be reached.
 
 **Streams the checkpoint does not cover (works today).** The checkpoint signs a head for each
 top-level `*.jsonl` file that existed when it was anchored. A file added later is not verified;

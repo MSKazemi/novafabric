@@ -72,7 +72,7 @@ def _missing(table: str) -> _PgError:
 
 
 def _install(monkeypatch: pytest.MonkeyPatch, conn: _Conn) -> None:
-    fake = SimpleNamespace(connect=lambda dsn: conn, ProgrammingError=type("PE", (Exception,), {}))
+    fake = SimpleNamespace(connect=lambda dsn, **_: conn, ProgrammingError=type("PE", (Exception,), {}))
     monkeypatch.setitem(sys.modules, "psycopg", fake)
     monkeypatch.setattr(_postgres, "_check_migration_pending", lambda dsn: None)
 

@@ -414,6 +414,13 @@ class _NovaGroup(TyperGroup):
                 if (reason := _json_input_error(exc)) is not None:
                     typer.echo(f"error: {reason}", err=True)
                     raise typer.Exit(code=EXIT_CAPSULE_FILE_UNUSABLE) from None
+                from novafabric.trust.novaseal.log_location import (  # noqa: PLC0415
+                    MerkleLogUnreachableError,
+                )
+
+                if isinstance(exc, MerkleLogUnreachableError):
+                    typer.echo(f"error: {exc}", err=True)
+                    raise typer.Exit(code=2) from exc
                 if not _is_path_error(exc):
                     raise
                 hint = unwritable_home_hint(exc) if isinstance(exc, OSError) else ""

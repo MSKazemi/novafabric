@@ -109,7 +109,10 @@ def storage_validate_cmd(
         ObjectLockNotSupportedError,
     )
 
-    store = NovaObjectStore(endpoint_url=endpoint, bucket=bucket)
+    # botocore waits 60 s for each attempt; the attempts themselves are left as they are.
+    store = NovaObjectStore(
+        endpoint_url=endpoint, bucket=bucket, client_options={"connect_timeout": 10}
+    )
     try:
         info = store.validate()
         typer.echo(f"S3 backend validated: {info}")

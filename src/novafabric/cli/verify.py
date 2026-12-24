@@ -928,15 +928,25 @@ def _verify_capsule_dir(
     from novafabric.trust.novaseal.identity_trust import (  # noqa: PLC0415
         IDENTITY_TRUST_STATEMENTS,
     )
-
-    report = verify_capsule(
-        capsule_dir,
-        profile,
-        ca_bundle=ca_bundle,
-        crl_dir=crl_dir,
-        crl_strict=crl_strict,
-        tsa_ca_bundle=tsa_ca_bundle,
+    from novafabric.trust.novaseal.log_location import (  # noqa: PLC0415
+        MerkleLogUnreachableError,
     )
+
+    try:
+        report = verify_capsule(
+            capsule_dir,
+            profile,
+            ca_bundle=ca_bundle,
+            crl_dir=crl_dir,
+            crl_strict=crl_strict,
+            tsa_ca_bundle=tsa_ca_bundle,
+        )
+    except MerkleLogUnreachableError as exc:
+        # Nothing was established about the capsule: neither a pass nor a tamper finding.
+        if json_out:
+            _emit_json({**_which_capsule(capsule_dir), "valid": False, "error": str(exc)})
+        console.print(f"[red]Not verified:[/red] {safe(exc)}", soft_wrap=True)
+        raise typer.Exit(code=1) from None
     attached: tuple[str, ...] = ()
     if ledger_pem is not None and report.valid:
         from novafabric.trust.ledger._attachment import (  # noqa: PLC0415

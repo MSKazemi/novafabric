@@ -1,6 +1,6 @@
 """Postgres DSNs that never show or pass on their password.
 
-Two needs, one module (review storage-backup-09/-10):
+Three needs, one module (review storage-backup-09/-10):
 
 * :func:`redact_dsn` — what a DSN may look like on a console or in a log:
   ``host/dbname``, never a user, a password, or the raw string. Four copies of
@@ -10,6 +10,8 @@ Two needs, one module (review storage-backup-09/-10):
   ``pg_restore``) with the password moved out of it into ``PGPASSWORD``. Process
   argv is world-readable (``/proc/<pid>/cmdline``, ``ps -ef``) for the life of the
   process; the environment is not.
+* :func:`connect_bounds` — how long a command a person runs waits for a database that
+  does not answer.
 
 Both URL DSNs (``postgresql://user:pass@host:5432/db?…``, including an unescaped
 ``@`` in the password and a ``password=`` query parameter) and libpq keyword DSNs
@@ -18,10 +20,19 @@ Both URL DSNs (``postgresql://user:pass@host:5432/db?…``, including an unescap
 
 from __future__ import annotations
 
+import os
 import re
+from typing import Any
 from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 _PASSWORD_ENV = "PGPASSWORD"
+
+#: Seconds a command waits for one address to accept a connection. psycopg's default is
+#: 130. Long enough for a serverless database that has to resume first.
+_CONNECT_TIMEOUT_S = 30
+
+#: A DSN that sets its own wait, or names a service file that may set it.
+_OWN_WAIT = re.compile(r"(?:^|[?&\s])(?:connect_timeout|service)\s*=", re.IGNORECASE)
 
 #: What may stand before ``://`` in a log: a scheme the NATS client accepts, alone or
 #: after the words of an error message. Anything else may be a password.
@@ -57,6 +68,19 @@ def redact_dsn(dsn: str) -> str:
             elif key == "dbname" and value:
                 dbname = value
     return f"{host}/{dbname}"
+
+
+def connect_bounds(dsn: str) -> dict[str, Any]:
+    """``psycopg.connect`` arguments that bound the wait of a command for *dsn*.
+
+    Empty when the operator already chose: in the DSN, in ``PGCONNECT_TIMEOUT`` or
+    through a service, whose file may hold it. An established connection is not affected.
+    """
+    if os.environ.get("PGCONNECT_TIMEOUT") or os.environ.get("PGSERVICE"):
+        return {}
+    if _OWN_WAIT.search(unquote(dsn)):
+        return {}
+    return {"connect_timeout": _CONNECT_TIMEOUT_S}
 
 
 def libpq_args(dsn: str) -> tuple[str, dict[str, str]]:

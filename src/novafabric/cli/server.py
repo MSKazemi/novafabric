@@ -748,6 +748,10 @@ def _revoke_token_on_server(
     url = f"{server_url}/v0/admin/offline-tokens/{quote(token_id, safe='')}/revoke"
     try:
         resp = httpx.post(url, headers=headers, json={"reason": reason}, timeout=15)
+    except (httpx.InvalidURL, UnicodeError):
+        # Its text can quote a part of a password in the URL.
+        typer.echo("Error: --server is not a valid URL.", err=True)
+        raise typer.Exit(code=2) from None
     except httpx.HTTPError as exc:
         typer.echo(f"Could not reach {server_url}: {exc}", err=True)
         raise typer.Exit(code=1) from exc

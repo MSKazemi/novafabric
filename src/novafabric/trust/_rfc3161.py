@@ -396,6 +396,9 @@ def add_rfc3161_timestamp(dsse_bytes: bytes, tsa_url: str) -> bytes:
             # A redirect could lead to the host refused above.
             follow_redirects=not air_gapped(),
         )
+    except (httpx.InvalidURL, UnicodeError):
+        # Neither is an httpx.HTTPError. Their text can quote a part of the password.
+        raise TimestampError(f"the TSA URL is not valid ({shown})") from None
     except httpx.TransportError as exc:
         raise TimestampError(f"TSA unreachable at {shown!r}: {exc}") from exc
     except httpx.HTTPError as exc:

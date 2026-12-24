@@ -47,7 +47,7 @@ from typing import TYPE_CHECKING, Callable, Optional
 from novafabric import __version__ as _nova_version
 from novafabric._capsule_dir_mismatch import first_capsule
 from novafabric._capsule_fs import CapsuleLinkError
-from novafabric._dsn import libpq_args, redact_dsn
+from novafabric._dsn import connect_bounds, libpq_args, redact_dsn
 from novafabric._paths import capsule_dir_for_home, looks_like_url
 from novafabric._safe_path import fsync_dir
 from novafabric._sqlite_util import refuse_database_in_sealed_capsule
@@ -709,6 +709,8 @@ def _run_pg_dump(dsn: str, dump_path: Path, *, snapshot: Optional[str] = None) -
         dbname, pg_env = libpq_args(dsn)
     except ValueError as exc:
         raise BackupCreateError(f"the database DSN cannot be parsed: {exc}") from None
+    if bounds := connect_bounds(dsn):
+        pg_env = {**pg_env, "PGCONNECT_TIMEOUT": str(bounds["connect_timeout"])}
     proc = subprocess.run(  # noqa: S603 — fixed binary, no shell
         [
             pg_dump, "--format=custom", "--file", str(dump_path), "--dbname", dbname,
@@ -901,7 +903,7 @@ def _dump_with_consistent_counts(
         _run_pg_dump(dsn, dump_path)
         return None, None
     try:
-        conn = psycopg.connect(dsn)
+        conn = psycopg.connect(dsn, **connect_bounds(dsn))
     except psycopg.Error:
         _run_pg_dump(dsn, dump_path)
         return None, None
