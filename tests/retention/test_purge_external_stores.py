@@ -7,6 +7,7 @@ uses a real one. The KuzuDB tests use a real file and worker process.
 from __future__ import annotations
 
 import json
+import shutil
 import socket
 import time
 from collections.abc import Iterator
@@ -17,10 +18,12 @@ from uuid import UUID
 
 import pytest
 
+from novafabric.kg.isolated import IsolatedGraphQuery
 from novafabric.metadata_store import postgres
 from novafabric.retention import external
 from novafabric.retention.derived import drop_derived_rows, graph_entry, not_erased
 from novafabric.retention.external import KUZU_LINEAGE, POSTGRES_METADATA, ExternalStores
+from novafabric.retention.holds import place_hold
 from retention.test_purge_uncovered_stores import _SETTINGS
 
 TENANT = UUID("11111111-1111-4111-8111-111111111111")
@@ -83,10 +86,19 @@ def _capsule(tmp_path: Path, name: str, manifest: str | None = None) -> Path:
 
 
 def _purge(path: Path, stores: ExternalStores | None = None) -> list[str]:
-    """Drop the rows of the capsule at *path*; return what ``not_erased`` then names."""
+    """Delete the capsule at *path* as the routes do; return what ``not_erased`` names.
+
+    The capsule is then put back, so that a test can delete it again.
+    """
     stores = stores or ExternalStores()
     left: list[str] = []
     drop_derived_rows(path.name, path, graph=graph_entry(path), left=left, external=stores)
+    aside = path.parent.with_name("aside")
+    path.rename(aside)
+    try:
+        stores.purge([path.name])
+    finally:
+        aside.rename(path)
     return not_erased(kept=left, cleared=stores.cleared(path.name))
 
 
@@ -437,3 +449,285 @@ def test_a_route_with_a_tenant_leaves_metadata_rows_to_the_index_delete(
 
     _purge(path, _external_stores(SimpleNamespace(subject="a", tenant_id=None), None))
     assert pg.opened == [TENANT]
+
+
+# ── Which runs may go ───────────────────────────────────────────────────────
+
+
+def test_a_directory_that_names_another_run_purges_neither_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pg: type[_FakeStore]
+) -> None:
+    """The run it names may be a capsule kept in another store."""
+    from retention import test_purge_uncovered_stores as commands
+
+    path = tmp_path / ".nova/kg/lineage.kuzu"
+    _consume(path, [_event("PRODUCED", RUN, "a"), _event("PRODUCED", KEPT, "b")])
+    before = set(pg.rows), _rows(path, _EDGES)
+    capsule = _capsule(tmp_path, RUN, f"run_id: {KEPT}\ncreated_at: '2020-01-01T00:00:00Z'\n")
+    monkeypatch.setenv("NOVAFABRIC_CAPSULE_DIR", str(capsule.parent))
+
+    res: Any = commands._run("capsule", "delete", RUN, "-r", "prod", "--age-days", "400")
+
+    assert res.exit_code == 4, res.output
+    assert not capsule.exists()
+    assert (pg.rows, _rows(path, _EDGES)) == before
+    assert set(_audited(tmp_path)[-1][1]) == {KUZU_LINEAGE, POSTGRES_METADATA}
+
+
+def test_a_run_that_another_capsule_of_the_store_has_keeps_its_lineage(tmp_path: Path) -> None:
+    path = tmp_path / ".nova/kg/lineage.kuzu"
+    _consume(path, [_event("PRODUCED", RUN, "a")])
+    _capsule(tmp_path, "copy", f"run_id: {RUN}\n")
+
+    assert _purge(_capsule(tmp_path, RUN)) == [KUZU_LINEAGE]
+    assert _rows(path, _EDGES) == [(RUN, "PRODUCED", "a")]
+
+
+def _lock(tmp_path: Path, run_id: str, days: int = 30) -> None:
+    from novafabric.storage._local_worm import LocalWormAdapter
+
+    db = tmp_path / "home" / "registries" / "prod" / "worm.db"
+    LocalWormAdapter(db).put(run_id, b"x", retention_days=days)
+
+
+@pytest.mark.parametrize("stop", ["lock", "hold", "unreadable", "back"])
+def test_what_protects_the_run_since_the_delete_stops_the_purge(
+    tmp_path: Path, pg: type[_FakeStore], stop: str
+) -> None:
+    path = _capsule(tmp_path, RUN)
+    stores = ExternalStores()
+    drop_derived_rows(RUN, path, graph=graph_entry(path), external=stores)
+    before = set(pg.rows)
+    if stop != "back":
+        shutil.rmtree(path)
+    if stop == "lock":
+        _lock(tmp_path, RUN)
+    elif stop == "hold":
+        place_hold("legal", reason="case", actor="t")
+    elif stop == "unreadable":
+        _lock(tmp_path, KEPT)
+        (tmp_path / "home/registries/prod/worm.db").write_text("damaged " * 200)
+
+    stores.purge([RUN])
+
+    assert stores.cleared(RUN) == []
+    assert pg.rows == before
+
+
+def test_a_lock_on_another_run_stops_only_a_run_that_is_unclear(
+    tmp_path: Path, pg: type[_FakeStore]
+) -> None:
+    _lock(tmp_path, KEPT)
+
+    _purge(_capsule(tmp_path, RUN, "created_at: [never closed\n"))
+    assert (UUID(RUN), TENANT) in pg.rows
+
+    shutil.rmtree(tmp_path / "capsules")
+    assert _purge(_capsule(tmp_path, RUN)) == []
+    assert (UUID(RUN), TENANT) not in pg.rows
+
+
+# ── Batches ─────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture()
+def workers(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """The run ids of each KuzuDB worker that is started."""
+    calls: list[list[str]] = []
+    real = IsolatedGraphQuery.call
+
+    def call(self: Any, db_path: Any, op: str, args: Any = None) -> Any:
+        calls.append(list(args["run_ids"]))
+        return real(self, db_path, op, args)
+
+    monkeypatch.setattr(IsolatedGraphQuery, "call", call)
+    return calls
+
+
+def test_one_run_with_an_unknown_edge_does_not_keep_the_batch(
+    tmp_path: Path, workers: list[list[str]]
+) -> None:
+    path = tmp_path / ".nova/kg/lineage.kuzu"
+    _consume(
+        path,
+        [_event("PRODUCED", RUN, "a"), _event("PRODUCED", KEPT, "b"), _event("MENTIONS", "x", KEPT)],
+    )
+    stores = ExternalStores()
+    for run_id in (RUN, KEPT):
+        capsule = _capsule(tmp_path, run_id)
+        drop_derived_rows(run_id, capsule, graph=graph_entry(capsule), external=stores)
+        shutil.rmtree(capsule)
+
+    stores.purge([RUN, KEPT])
+
+    assert workers == [sorted([RUN, KEPT])]
+    assert (stores.cleared(RUN), stores.cleared(KEPT)) == ([KUZU_LINEAGE], [])
+    assert _rows(path, _EDGES) == [(KEPT, "PRODUCED", "b"), ("x", "MENTIONS", KEPT)]
+
+
+def test_a_queued_run_whose_delete_did_not_stand_keeps_its_rows(
+    tmp_path: Path, pg: type[_FakeStore]
+) -> None:
+    stores = ExternalStores()
+    for run_id in (RUN, KEPT):
+        capsule = _capsule(tmp_path, run_id)
+        drop_derived_rows(run_id, capsule, graph=graph_entry(capsule), external=stores)
+        shutil.rmtree(capsule)
+
+    stores.purge([RUN])
+    stores.purge([KEPT])  # forgotten by the first call
+
+    assert (stores.cleared(RUN), stores.cleared(KEPT)) == ([POSTGRES_METADATA], [])
+    assert (UUID(KEPT), TENANT) in pg.rows
+
+
+@pytest.mark.parametrize("group", [200, 2])
+def test_a_bulk_delete_starts_one_worker_per_group_and_keeps_what_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: list[list[str]], group: int
+) -> None:
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from novafabric.server import capsule_delete, deps
+    from novafabric.server.app import create_app
+    from novafabric.server.config import ServerConfig
+    from retention import test_delete_routes_clear_rows as routes
+
+    monkeypatch.setattr(external, "_GROUP", group, raising=False)
+    names = [f"cap-{i}" for i in range(4)]
+    path = tmp_path / ".nova/kg/lineage.kuzu"
+    _consume(path, [_event("PRODUCED", name, f"out-{name}") for name in names])
+    for name in names:
+        _capsule(tmp_path, name)
+    real = capsule_delete._remove_index_and_capsule
+
+    def fails_after_the_rows(capsule_dir: Path, run_id: str, *args: Any) -> int:
+        if run_id != "cap-1":
+            return real(capsule_dir, run_id, *args)
+        drop_rows = args[4]
+
+        def then_fail() -> None:
+            drop_rows()
+            raise OSError("late failure")
+
+        return real(capsule_dir, run_id, *args[:4], then_fail, *args[5:])
+
+    monkeypatch.setattr(capsule_delete, "_remove_index_and_capsule", fails_after_the_rows)
+    config = ServerConfig.model_validate({"db_path": str(tmp_path / "server.db")})
+    config.local_token = routes.TOKEN
+    app = create_app(config)
+    app.dependency_overrides[deps.get_capsule_dir] = lambda: tmp_path / "capsules"
+    with TestClient(app, base_url="http://127.0.0.1:4321") as client:
+        res = client.post(
+            "/v0/capsules/bulk-delete", json={"run_ids": names}, headers=routes.HEADERS
+        )
+
+    body = res.json()
+    assert [r["outcome"] for r in body["results"]] == ["deleted", "error", "deleted", "deleted"]
+    assert "not_erased" not in body
+    gone = ["cap-0", "cap-2", "cap-3"]
+    assert workers == ([gone] if group == 200 else [gone[:2], gone[2:]])
+    assert _rows(path, _EDGES) == [("cap-1", "PRODUCED", "out-cap-1")]
+    assert (tmp_path / "capsules" / "cap-1").is_dir()
+
+
+def _sweep(tmp_path: Path, names: list[str], hold_check: Any = lambda _d: None) -> Any:
+    from datetime import datetime, timezone
+
+    from novafabric.audit import AuditLog
+    from novafabric.retention.actions import SweepExecutor
+    from novafabric.retention.models import (
+        Decision,
+        PlannedDecision,
+        RetentionAction,
+        SweepItem,
+    )
+
+    old = datetime(2020, 1, 1, tzinfo=timezone.utc)
+    plan = [
+        PlannedDecision(
+            item=SweepItem(item_id=n, item_kind="capsule", created_at=old, path=_capsule(tmp_path, n)),
+            decision=Decision.DUE,
+            action=RetentionAction.PURGE,
+            binding_id="b",
+            matched_binding_ids=["b"],
+            due_at=old,
+            reason="due",
+        )
+        for n in names
+    ]
+    executor = SweepExecutor(
+        registry="prod",
+        principal="t",
+        audit_log=AuditLog(tmp_path / "audit.jsonl"),
+        hold_check=hold_check,
+    )
+    return lambda: executor.execute(plan, dry_run=False)
+
+
+def _audited(tmp_path: Path) -> list[tuple[str, Any]]:
+    entries = [json.loads(line) for line in (tmp_path / "audit.jsonl").read_text().splitlines()]
+    return [(e["resource_id"], e["details"].get("not_erased")) for e in entries]
+
+
+def test_a_sweep_starts_one_worker_and_records_each_result(
+    tmp_path: Path, workers: list[list[str]]
+) -> None:
+    path = tmp_path / ".nova/kg/lineage.kuzu"
+    names = ["cap-0", "cap-1", "cap-2"]
+    _consume(
+        path,
+        [*(_event("PRODUCED", n, f"out-{n}") for n in names), _event("MENTIONS", "x", "cap-1")],
+    )
+    seen: list[str] = []
+
+    def held_later(decision: Any) -> str | None:
+        """As a lock in a ``--worm-db`` placed on cap-2 after its delete."""
+        seen.append(decision.item.item_id)
+        return "worm_hold" if seen.count("cap-2") > 1 else None
+
+    records = _sweep(tmp_path, names, held_later)()
+
+    assert workers == [["cap-0", "cap-1"]]
+    expected = [("cap-0", None), ("cap-1", [KUZU_LINEAGE]), ("cap-2", [KUZU_LINEAGE])]
+    assert [(r.item_id, r.not_erased) for r in records] == expected
+    assert _audited(tmp_path) == expected
+
+
+# ── Ctrl-C while a store is waited for ──────────────────────────────────────
+
+
+def _interrupt(*_args: Any, **_kwargs: Any) -> Any:
+    raise KeyboardInterrupt
+
+
+def test_ctrl_c_in_the_wait_does_not_bring_the_capsule_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from retention import test_purge_uncovered_stores as commands
+
+    capsule = commands._setup(tmp_path, monkeypatch, commands._PURGE)
+    commands._date_manifest(capsule)
+    _consume(tmp_path / ".nova/kg/lineage.kuzu", [_event("PRODUCED", "cap-old", "out")])
+    monkeypatch.setattr(IsolatedGraphQuery, "call", _interrupt)
+
+    res: Any = commands._run("capsule", "delete", "cap-old", "-r", "prod", "--age-days", "400")
+
+    assert not capsule.exists()
+    assert res.exit_code == 4, res.output  # deleted, erasure incomplete
+    assert _audited(tmp_path)[-1] == ("cap-old", [KUZU_LINEAGE])
+
+
+def test_ctrl_c_in_a_sweeps_wait_leaves_every_purge_on_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    names = ["cap-0", "cap-1"]
+    _consume(tmp_path / ".nova/kg/lineage.kuzu", [_event("PRODUCED", n, "out") for n in names])
+    monkeypatch.setattr(IsolatedGraphQuery, "call", _interrupt)
+    sweep = _sweep(tmp_path, names)
+
+    with pytest.raises(KeyboardInterrupt):
+        sweep()
+
+    assert not any((tmp_path / "capsules" / n).exists() for n in names)
+    assert _audited(tmp_path) == [(n, [KUZU_LINEAGE]) for n in names]

@@ -12078,10 +12078,22 @@ purged a second time after them. If that fails, each deleted item reports `error
 may still hold its run. No command removes one run afterwards: to clear it, move the graph files
 and `ingest_tracker.db` aside, run `nova kg init` and ingest the remaining capsules again.
 
-**PostgreSQL metadata store and KuzuDB lineage file** (experimental). After the local rows, the
-same commands and routes also remove the run from these two. A failure there never keeps the
-capsule: the store is named under `not_erased` instead. After three failures in a row a store is
-not tried again in the same `retention apply` or bulk delete.
+**PostgreSQL metadata store and KuzuDB lineage file** (experimental). Once the capsule is deleted
+for good, the same commands and routes also remove the run from these two. A failure or Ctrl-C
+there never brings the capsule back: the store is named under `not_erased` instead. After three
+failures in a row a store is not tried again in the same `retention apply` or bulk delete. Those
+two purge up to 200 deleted capsules together, and write the audit entries of the group after it.
+
+- **Which runs go.** Both stores keep the run, and are named, when the capsule's manifest names
+  another run than its directory, and when another capsule in the same store has or may have the
+  run id. They also keep it when, at that moment, any legal hold is active, a WORM lock names the
+  run (any lock, when the manifest does not say which run it has), or the holds or locks cannot be
+  read. All registries that this process can see count.
+- **Capsule stores that share these two are not compared.** NovaFabric keeps no list of your other
+  capsule stores, and the rows do not say which one they came from. Deleting the staging copy of a
+  run therefore also removes the rows of a production copy in another capsule store, even one that
+  is WORM-locked in a registry this process cannot see, and does not report it. Give each capsule
+  store its own metadata tenant and its own lineage file.
 
 - **PostgreSQL metadata store** (`NOVAFABRIC_METADATA_BACKEND=postgres`). Set
   `NOVAFABRIC_METADATA_TENANT_ID` to the UUID of the tenant whose rows may be removed. The rows of
@@ -12096,9 +12108,9 @@ not tried again in the same `retention apply` or bulk delete.
   `./.nova/kg/lineage.kuzu`, and at `NOVA_KUZU_DB_PATH` when set. The edges that the run's own
   events recorded go, then their nodes that no edge uses. An edge that a child run recorded stays
   and still names the run as its parent. The file stays named when another process has it open (a
-  running consumer does), when KuzuDB is not installed or cannot open it, when it holds tables or
-  edge types that NovaFabric did not write, and when a file that a setting names is not on this
-  host. Its free pages are not scrubbed. Events still in the NATS stream can add the run again.
+  running consumer does), when KuzuDB is not installed or cannot open it, when it holds tables that
+  NovaFabric did not write or the run has an edge of such a type, and when a file that a setting
+  names is not on this host. Its free pages are not scrubbed. Events still in the NATS stream can add the run again.
 
 **What is not erased** (experimental). This command and `nova retention apply` do not clear:
 
@@ -12138,9 +12150,9 @@ opened over the network, so a named store *may* hold the run's data. It is detec
 | `local-lineage` | rows of the run kept in the registry database, because another capsule's manifest does not say which run it has; or rows of any run, when the deleted capsule's own manifest does not say |
 | `local-metadata-store` | the same in the local metadata database |
 | `knowledge-graph` | the same for a local graph file, which is not searched, so it *may* hold the run; or a bulk delete whose second graph purge failed |
-| `postgresql-metadata-store` | `NOVAFABRIC_METADATA_BACKEND=postgres`, unless the delete removed the run's rows; named even then when the capsule's manifest does not say which run it has |
+| `postgresql-metadata-store` | `NOVAFABRIC_METADATA_BACKEND=postgres`, unless the delete removed the run's rows; named even then when the capsule's manifest does not say which run it has. Not named does not mean that no other capsule store used the removed rows |
 | `postgresql-lineage` | `NOVAFABRIC_BACKEND` or `NOVAFABRIC_SERVER_BACKEND` = `postgres`, or `NOVAFABRIC_POSTGRES_DSN` or `NOVA_DSN` set |
-| `kuzudb-lineage` | a file at `NOVA_KUZU_PATH` (else `./.nova/kg/lineage.kuzu`), or `NOVA_LINEAGE_BACKEND=kuzudb`, or `NOVA_KUZU_DB_PATH` set, unless the delete cleared the file |
+| `kuzudb-lineage` | a file at `NOVA_KUZU_PATH` (else `./.nova/kg/lineage.kuzu`), or `NOVA_LINEAGE_BACKEND=kuzudb`, or `NOVA_KUZU_DB_PATH` set, unless the delete cleared the run from the file. Not named does not mean that no other capsule store used the removed rows |
 | `janusgraph-lineage` | `NOVA_LINEAGE_BACKEND=janusgraph` or `NOVA_JANUSGRAPH_URL` set |
 | `non-sqlite-lineage` | any other value of `NOVA_LINEAGE_BACKEND` except `sqlite` |
 | `nats-jetstream` | `NOVA_NATS_URL`, `NOVA_NATS_STREAM` or `NOVAFABRIC_SPOOL_STREAM` set |
