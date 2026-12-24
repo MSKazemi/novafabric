@@ -104,8 +104,15 @@ MCP_INPUT_REQUIRED = "McpInputRequired"
 #: The ``resultType`` of that answer (MCP 2026-07-28, Multi Round-Trip Requests).
 MCP_INPUT_REQUIRED_RESULT_TYPE = INPUT_REQUIRED_RESULT_TYPE
 
-#: Every ``resultType`` that is understood. An absent one means ``complete``.
-_KNOWN_RESULT_TYPES = ("complete", INPUT_REQUIRED_RESULT_TYPE)
+#: ``error.type`` of a ``tools/call`` the server answered with a task handle.
+MCP_TASK_CREATED = "McpTaskCreated"
+
+#: The ``resultType`` of that answer, reserved by the MCP Tasks extension
+#: (https://tasks.extensions.modelcontextprotocol.io/specification/2026-07-28/tasks).
+MCP_TASK_RESULT_TYPE = "task"
+
+#: Every ``resultType`` that is known. An absent one means ``complete``.
+_KNOWN_RESULT_TYPES = ("complete", INPUT_REQUIRED_RESULT_TYPE, MCP_TASK_RESULT_TYPE)
 
 #: ``call_tool`` keyword to the ``tools/call`` parameter it becomes on a retry.
 _RETRY_PARAMS = (("input_responses", "inputResponses"), ("request_state", "requestState"))
@@ -141,18 +148,21 @@ def _retry_params(kwargs: dict[str, Any]) -> dict[str, Any]:
 def mcp_tool_error(result: Any) -> dict[str, Any] | None:
     """The ``error`` block for a ``tools/call`` result that is not a success.
 
-    A ``resultType`` that is present but not understood (another string, or not a
-    string at all) makes the whole answer invalid, whatever else it says. Its
-    message is fixed text: the value is the server's and stays in the recorded
-    result only.
+    A ``resultType`` that is present but not known to NovaFabric (another string, or
+    not a string at all) says nothing about the outcome, whatever else the answer
+    holds. Its message is fixed text: the value is the server's and stays in the
+    recorded result only.
 
-    MCP reports both other cases in the result, not as a JSON-RPC error. ``isError:
+    MCP reports the other cases in the result, not as a JSON-RPC error. ``isError:
     true`` is a failed call (review capture-runners-22); the message is the
     result's text content. ``resultType: "input_required"`` means the tool has
     not completed: the client retries with the input asked for, and that retry is
     recorded on its own. ``status`` has no value for an unfinished call, so it is
     ``error`` under its own type. The message is fixed text: what the server asks
-    for is content, and stays in the recorded result, which is kept in both cases.
+    for is content, and stays in the recorded result, which is kept in every case.
+    ``resultType: "task"`` (the Tasks extension) is a handle for work whose result
+    is fetched with other requests, so it is unfinished here in the same way,
+    whatever ``status`` the handle starts with.
     """
     if not isinstance(result, dict):
         return None
@@ -175,6 +185,13 @@ def mcp_tool_error(result: Any) -> dict[str, Any] | None:
             "type": MCP_INPUT_REQUIRED,
             "message": "the server answered input_required: the tool did not complete "
                        "on this request",
+            "traceback_ref": None,
+        }
+    if result.get("resultType") == MCP_TASK_RESULT_TYPE:
+        return {
+            "type": MCP_TASK_CREATED,
+            "message": "the server answered with a task handle: this answer does not "
+                       "hold the result of the tool",
             "traceback_ref": None,
         }
     return None
