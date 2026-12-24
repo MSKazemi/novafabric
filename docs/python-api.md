@@ -410,8 +410,13 @@ if check and check["status"] != "match":
 
 `signature` is always `none`: registry assets are not signed. `match` says the
 file equals what your local registry holds, not who wrote it, and anyone who can
-write that registry can change both. It does not show that the agent used the
+write that registry can change both. `match` does not mean safe either: NovaFabric does
+not search a skill for hidden instructions, so one that was in the file when you
+registered it still matches. An instruction added later, in a comment or in
+invisible Unicode characters, is `changed`. The check does not show that the agent used the
 file, or followed it. Outside capture the call does nothing and returns `None`.
+
+[`examples/skill-check`](../examples/skill-check/) is a runnable demo.
 
 ### `record.wrap_retriever(fn, *, vector_store, collection=None, operation="query")`
 
