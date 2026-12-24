@@ -276,11 +276,14 @@ not copied from that file, and from the same read whose signature was checked.
 | `signed` | the signature over this manifest verifies | given |
 | `not_sealed` | the capsule has no seal | `null` |
 | `seal_removed` | no seal, and no record explains its absence | `null` |
+| `removal_not_checked` | no seal, and the NovaSeal log configured on this host, which could show that one was removed, was not read: it is in Postgres, or it cannot be opened or read | `null` |
 | `seal_invalid` | there is a `.seal`, but no signed manifest whose signature verifies | `null` |
 | `changed_during_check` | the seal was replaced while `verify_capsule` was checking it; `valid` is `false`, so call it again | `null` |
 
 - **Quote it together with `valid`.** The digest names what was signed. With `"valid": false` the files
   in the directory may be different ones. The summary checks no evidence file at all.
+- **`removal_not_checked` is not a finding.** It says only what was not checked. `not_sealed` can also
+  hide a removed seal: where there is no log file, or the log does not name the run, nothing shows it.
 - It says nothing about who signed, and a capsule changed after the answer still has the old digest in
   that answer.
 - It is **not** the `capsule_digest` of an [MLflow link](mlflow.md) or a proof card, which covers the

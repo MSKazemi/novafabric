@@ -737,8 +737,14 @@ def _digest_fields(
         digest, status = f"sha256:{payload_sha256}", "signed"
     elif os.path.lexists(directory / ".seal"):
         status = "seal_invalid"
+    elif removed:
+        status = "seal_removed"
     else:
-        status = "seal_removed" if removed else "not_sealed"
+        from novafabric.trust.novaseal.removed_seal import (  # noqa: PLC0415
+            removed_seal_log_not_read,
+        )
+
+        status = "removal_not_checked" if removed_seal_log_not_read(directory) else "not_sealed"
     return {"sealed_manifest_digest": digest, "sealed_manifest_digest_status": status}
 
 
