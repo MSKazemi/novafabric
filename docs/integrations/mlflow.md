@@ -38,6 +38,12 @@ NovaFabric sends no metrics, parameters, models or artifacts to MLflow and write
 receipt records model-judge scores as `imported_unverified`. `novafabric.adapters.validate_run_id` checks
 nothing and always returns `None`.
 
+Limits of the run comparison and of the store address:
+
+- Spans without a type are only counted in `mlflow_untyped_spans`; they do not make a side `not_readable`.
+- Traces in an experiment you may not see are not counted, and nothing says so.
+- A missing SQLite file is refused, but a missing file store (`./mlruns`) is not: MLflow creates the folder.
+
 ## Linking a run
 
 **Status: experimental.** Python API only; there is no `nova` command for it.
