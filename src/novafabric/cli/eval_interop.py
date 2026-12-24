@@ -63,7 +63,8 @@ def import_inspect_cmd(
     holds one, are refused.
 
     One capsule takes one import: a second one would replace the first one's
-    import record, so it is refused and nothing is written.
+    import record, so it is refused and nothing is written. So is an import that
+    would replace a dataset facet while a legal hold or WORM lock is on the capsule.
 
     \b
     Examples:
@@ -76,7 +77,12 @@ def import_inspect_cmd(
         replace_capsule_file,
     )
     from novafabric.capsule._manifest_write import is_sealed, sealed_capsule_containing
-    from novafabric.eval.dataset_provenance import DatasetProvenanceFacet, write_facet
+    from novafabric.cli._sealed_output import held_output_reason
+    from novafabric.eval.dataset_provenance import (
+        DatasetProvenanceFacet,
+        facet_relpath,
+        write_facet,
+    )
     from novafabric.eval.inspect_interop import (
         IMPORT_RECORD_PATH,
         InspectLogError,
@@ -123,6 +129,15 @@ def import_inspect_cmd(
             score_target(capsule)  # a sealed capsule's scores go to the store
         except ScoreStoreError as exc:
             raise typer.BadParameter(str(exc)) from exc
+
+    if facet is not None and not sealed:
+        reason = held_output_reason(
+            capsule / facet_relpath(facet.name),
+            capsule=capsule,
+            instead="Import into another capsule directory.",
+        )
+        if reason is not None:
+            raise typer.BadParameter(reason, param_hint="'--capsule'")
 
     record_path = capsule / IMPORT_RECORD_PATH
     log_path = str(capsule if sealed else capsule / SCORES_FILENAME)

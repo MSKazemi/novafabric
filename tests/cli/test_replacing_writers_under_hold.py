@@ -1,0 +1,369 @@
+"""Under a legal hold or WORM lock a command may add to a capsule, never replace what is there.
+
+A comment or a score is added. A default export, the receipts, a dataset facet, the ledger
+and the tool calls are kept as they are once they exist.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from typer.testing import CliRunner
+
+from novafabric.audit import AuditLog, resolve_audit_log_path
+from novafabric.cli.main import app
+
+EXAMPLE = Path(__file__).resolve().parents[2] / "examples" / "capsules" / "minimal-run"
+FACET = "extensions/dev.novafabric.dataset-provenance/ds.json"
+OLD = b'{"recorded": "earlier"}\n'
+
+#: The command (the capsule replaces ``@``), the file it replaces, its refusal exit code.
+DEFAULT_OUTPUTS = [
+    pytest.param(["export-c2pa", "@"], "c2pa-manifest.json", id="c2pa"),
+    pytest.param(["export-aibom", "@"], "aibom.json", id="export-aibom"),
+    pytest.param(["aibom", "generate", "@", "--force"], "aibom.json", id="aibom-generate"),
+    pytest.param(["export-hipaa-proof", "@"], "hipaa-proof.json", id="hipaa"),
+    pytest.param(
+        ["export-system-card", "@", "--key", "k.pem"], "system-card.intoto.json", id="system-card"
+    ),
+    pytest.param(["lineage", "export-prov", "@"], "prov.json", id="prov-json"),
+    pytest.param(
+        ["lineage", "export-prov", "@", "--format", "prov-n"], "prov.provn", id="prov-n"
+    ),
+    pytest.param(["energy", "attest", "@"], "energy-receipts.jsonl", id="energy"),
+]
+
+
+@pytest.fixture
+def capsule(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    home = tmp_path / "nf"
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(home))
+    monkeypatch.chdir(tmp_path)
+    key = Ed25519PrivateKey.generate().private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+    (tmp_path / "k.pem").write_bytes(key)
+    log = {
+        "version": 2,
+        "status": "success",
+        "eval": {"task": "t", "model": "m", "dataset": {"name": "ds"}},
+        "results": {"total_samples": 1, "completed_samples": 1, "scores": []},
+        "samples": [{"id": 1, "epoch": 1, "scores": {"acc": {"value": "C"}}}],
+    }
+    (tmp_path / "log.json").write_text(json.dumps(log))
+    path = home / "capsules" / "run-1"
+    shutil.copytree(EXAMPLE, path)
+    return path
+
+
+def _run(capsule: Path, *args: str) -> tuple[int, str]:
+    result = CliRunner().invoke(app, [str(capsule) if a == "@" else a for a in args])
+    text = result.output.replace("│", " ")
+    return result.exit_code, " ".join(text.split())
+
+
+def _registry(capsule: Path) -> Path:
+    registry = capsule.parents[1] / "registries" / "other"
+    registry.mkdir(parents=True, exist_ok=True)
+    return registry
+
+
+def _hold(capsule: Path) -> None:
+    from novafabric.retention.holds import place_hold
+
+    place_hold("other", "case 1", actor="t")
+
+
+def _damaged_ledger(capsule: Path) -> None:
+    (_registry(capsule) / "holds.jsonl").write_text("{broken\n")
+
+
+def _worm_lock(capsule: Path) -> None:
+    from novafabric.storage._local_worm import LocalWormAdapter
+
+    LocalWormAdapter(_registry(capsule) / "worm.db").put(capsule.name, b"x", retention_days=30)
+
+
+def _damaged_worm(capsule: Path) -> None:
+    (_registry(capsule) / "worm.db").write_bytes(b"not a database, whatever its name says")
+
+
+LIMITS = [_hold, _damaged_ledger, _worm_lock, _damaged_worm]
+
+
+def _snapshot(capsule: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(capsule)): p.read_bytes() for p in capsule.rglob("*") if p.is_file()}
+
+
+def _rewrites() -> list[dict[str, object]]:
+    log = resolve_audit_log_path()
+    if not log.exists():
+        return []
+    return [e.details for e in AuditLog(log).query() if e.event_type.value == "capsule.rewrite"]
+
+
+def _tool_call(capsule: Path) -> None:
+    """One recorded call with a schema and no verdict, which ``--write`` would add."""
+    (capsule / "schemas").mkdir(exist_ok=True)
+    (capsule / "schemas" / "a.json").write_text(json.dumps({"type": "object"}))
+    call = {
+        "tool_call_id": "c1", "tool_name": "t", "arguments": {}, "result": {},
+        "arguments_schema_ref": "schemas/a.json",
+    }  # fmt: skip
+    (capsule / "tool-calls.jsonl").write_text(json.dumps(call) + "\n")
+
+
+# --- default outputs -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("args", "name"), DEFAULT_OUTPUTS)
+def test_a_default_output_does_not_replace_a_file_of_a_held_capsule(
+    capsule: Path, args: list[str], name: str
+) -> None:
+    (capsule / name).write_bytes(OLD)
+    before = _snapshot(capsule)
+    _hold(capsule)
+    code, output = _run(capsule, *args)
+    assert code == 2, output
+    assert "legal hold" in output and "Nothing was written" in output
+    assert _snapshot(capsule) == before
+
+
+@pytest.mark.parametrize(("args", "name"), DEFAULT_OUTPUTS)
+def test_a_default_output_is_added_to_a_held_capsule(
+    capsule: Path, args: list[str], name: str
+) -> None:
+    before = _snapshot(capsule)
+    _hold(capsule)
+    code, output = _run(capsule, *args)
+    assert code == 0, output
+    after = _snapshot(capsule)
+    assert name in after and name not in before
+    assert {k: v for k, v in after.items() if k in before} == before
+
+
+@pytest.mark.parametrize(("args", "name"), DEFAULT_OUTPUTS)
+def test_without_a_hold_a_default_output_is_replaced(
+    capsule: Path, args: list[str], name: str
+) -> None:
+    old = b"" if name == "energy-receipts.jsonl" else OLD  # that file is read first
+    _tool_call(capsule)  # an action to give a receipt to
+    (capsule / name).write_bytes(old)
+    code, output = _run(capsule, *args)
+    assert code == 0, output
+    assert (capsule / name).read_bytes() != old
+
+
+@pytest.mark.parametrize("limit", LIMITS)
+def test_every_limit_keeps_the_file(capsule: Path, limit: Callable[[Path], None]) -> None:
+    (capsule / "aibom.json").write_bytes(OLD)
+    limit(capsule)
+    code, output = _run(capsule, "export-aibom", "@")
+    assert code == 2, output
+    assert (capsule / "aibom.json").read_bytes() == OLD
+
+
+def test_a_named_output_does_not_replace_a_file_of_a_held_capsule(
+    capsule: Path, tmp_path: Path
+) -> None:
+    before = _snapshot(capsule)
+    (tmp_path / "link.json").symlink_to(capsule / "trace.jsonl")
+    _hold(capsule)
+    for target in (capsule / "trace.jsonl", tmp_path / "link.json"):
+        code, output = _run(capsule, "export-aibom", "@", "--output", str(target))
+        assert code == 2, output
+        assert "legal hold" in output
+    assert _snapshot(capsule) == before
+
+
+def test_a_named_output_elsewhere_is_replaced_under_a_hold(capsule: Path, tmp_path: Path) -> None:
+    out = tmp_path / "bom.json"
+    out.write_bytes(OLD)
+    (capsule / "aibom.json").write_bytes(OLD)
+    _hold(capsule)
+    code, output = _run(capsule, "export-aibom", "@", "--output", str(out))
+    assert code == 0, output
+    assert out.read_bytes() != OLD
+    assert (capsule / "aibom.json").read_bytes() == OLD
+
+
+def test_a_hold_beside_a_linked_store_counts(
+    capsule: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (capsule / "aibom.json").write_bytes(OLD)
+    link = tmp_path / "elsewhere" / "store"
+    link.parent.mkdir()
+    link.symlink_to(capsule.parent)
+    ledger = link.parent / "registries" / "old" / "holds.jsonl"
+    ledger.parent.mkdir(parents=True)
+    ledger.write_text("{broken\n")
+    for args in (
+        ["export-c2pa", str(link / "run-1"), "--output", str(link / "run-1" / "aibom.json")],
+        ["aibom", "generate", str(link / "run-1"), "--force"],
+    ):
+        code, output = _run(capsule, *args)
+        assert code == 2, output
+    batch = ["aibom", "generate", "--all", "--force", "--capsules-dir", str(link)]
+    code, output = _run(capsule, *batch)
+    assert code == 1, output
+    monkeypatch.setenv("NOVAFABRIC_CAPSULE_DIR", str(link))
+    code, output = _run(capsule, "export-aibom", "@")
+    assert code == 2, output
+    assert (capsule / "aibom.json").read_bytes() == OLD
+
+
+def test_a_batch_says_which_capsule_is_held_and_writes_the_missing_ones(capsule: Path) -> None:
+    other = capsule.parent / "run-2"
+    shutil.copytree(capsule, other)
+    (capsule / "aibom.json").write_bytes(OLD)
+    _hold(capsule)
+    code, output = _run(capsule, "aibom", "generate", "--all", "--force")
+    assert code == 1, output
+    assert "run-1" in output and "legal hold" in output
+    assert "1 written" in output and "0 sealed" in output and "1 failed" in output
+    assert (capsule / "aibom.json").read_bytes() == OLD
+    assert (other / "aibom.json").is_file()
+
+
+# --- imported scores and comments ----------------------------------------------------------
+
+
+def test_an_import_does_not_replace_a_dataset_facet_of_a_held_capsule(capsule: Path) -> None:
+    (capsule / FACET).parent.mkdir(parents=True)
+    (capsule / FACET).write_bytes(OLD)
+    before = _snapshot(capsule)
+    _hold(capsule)
+    code, output = _run(capsule, "eval", "import-inspect", "log.json", "--capsule", "@")
+    assert code == 2, output
+    assert "legal hold" in output and "Nothing was written" in output
+    assert _snapshot(capsule) == before
+
+
+def test_comments_and_imported_scores_are_added_under_a_hold(capsule: Path) -> None:
+    before = _snapshot(capsule)
+    _hold(capsule)
+    for args in (
+        ["eval", "import-inspect", "log.json", "--capsule", "@"],
+        ["comment", "add", "--subject", "@", "--body", "one"],
+        ["comment", "add", "--subject", "@", "--body", "two"],
+    ):
+        code, output = _run(capsule, *args)
+        assert code == 0, output
+    after = _snapshot(capsule)
+    assert {k: v for k, v in after.items() if k in before} == before
+    assert FACET in after and after["comments.jsonl"].count(b"\n") == 2
+
+
+# --- the ledger ----------------------------------------------------------------------------
+
+
+def test_the_first_anchor_is_added_and_the_next_one_refused(capsule: Path) -> None:
+    _hold(capsule)
+    code, output = _run(capsule, "ledger", "anchor", "@", "--key", "k.pem")
+    assert code == 0, output
+    code, output = _run(capsule, "comment", "add", "--subject", "@", "--body", "one")
+    assert code == 0, output
+    before = _snapshot(capsule)
+    code, output = _run(capsule, "ledger", "anchor", "@", "--key", "k.pem")
+    assert code == 1, output
+    assert "legal hold" in output and "Nothing was written" in output
+    assert _snapshot(capsule) == before
+
+
+def test_without_a_hold_a_capsule_is_anchored_again(capsule: Path) -> None:
+    for _ in range(2):
+        code, output = _run(capsule, "ledger", "anchor", "@", "--key", "k.pem")
+        assert code == 0, output
+
+
+def test_an_attested_replay_is_refused_before_it_runs(capsule: Path, tmp_path: Path) -> None:
+    code, output = _run(capsule, "ledger", "anchor", "@", "--key", "k.pem")
+    assert code == 0, output
+    before = _snapshot(capsule)
+    _hold(capsule)
+    code, output = _run(
+        capsule, "evidence", "attest-replay", "@", "--key", "k.pem", "--mode", "forensic",
+        "--anchor", "--output", str(tmp_path / "att.json"), "--output-dir", str(tmp_path / "rep"),
+    )  # fmt: skip
+    assert code == 1, output
+    assert "legal hold" in output
+    assert _snapshot(capsule) == before
+    assert not (tmp_path / "att.json").exists() and not (tmp_path / "rep").exists()
+
+
+# --- the tool calls ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("limit", LIMITS)
+def test_verdicts_are_not_written_into_a_held_capsule(
+    capsule: Path, limit: Callable[[Path], None]
+) -> None:
+    _tool_call(capsule)
+    before = _snapshot(capsule)
+    limit(capsule)
+    code, output = _run(capsule, "validate", "@", "--schemas", "--write")
+    assert code == 1, output
+    assert "--write refused" in output and "Nothing was changed" in output
+    assert _snapshot(capsule) == before
+    assert _rewrites() == []
+    code, output = _run(capsule, "validate", "@", "--schemas")
+    assert code == 0, output
+
+
+def test_verdicts_that_change_nothing_are_not_refused(capsule: Path) -> None:
+    (capsule / "tool-calls.jsonl").write_text('{"tool_call_id": "c1", "tool_name": "t"}\n')
+    before = _snapshot(capsule)
+    _hold(capsule)
+    code, output = _run(capsule, "validate", "@", "--schemas", "--write")
+    assert code == 0, output
+    assert _snapshot(capsule) == before
+
+
+def test_written_verdicts_leave_one_audit_entry(capsule: Path) -> None:
+    import hashlib
+
+    _tool_call(capsule)
+    old = (capsule / "tool-calls.jsonl").read_bytes()
+    code, output = _run(capsule, "validate", "@", "--schemas", "--write")
+    assert code == 0, output
+    assert (capsule / "tool-calls.jsonl").read_bytes() != old
+    [entry] = _rewrites()
+    assert entry["command"] == "nova validate --schemas --write"
+    assert entry["completed"] is True
+    assert entry["records_annotated"] == 1
+    assert entry["replaced_tool_calls_sha256"] == hashlib.sha256(old).hexdigest()
+
+
+def test_verdicts_are_not_written_when_the_audit_log_cannot_take_the_entry(
+    capsule: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _tool_call(capsule)
+    before = _snapshot(capsule)
+    (tmp_path / "log-dir").mkdir()
+    monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(tmp_path / "log-dir"))
+    code, output = _run(capsule, "validate", "@", "--schemas", "--write")
+    assert code == 1, output
+    assert "audit log" in output and "--write refused" in output
+    assert _snapshot(capsule) == before
+
+
+def test_a_failure_of_the_log_after_the_change_prints_the_record(
+    capsule: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _tool_call(capsule)
+
+    def broken(*_: object, **__: object) -> None:
+        raise OSError("disk gone")
+
+    monkeypatch.setattr(AuditLog, "append", broken)
+    code, output = _run(capsule, "validate", "@", "--schemas", "--write")
+    assert code == 1, output
+    assert "Keep this record" in output

@@ -7988,6 +7988,10 @@ the others are written, and the exit code is `1`. `nova aibom status` counts a s
 without one as `sealed (AIBOM must be written outside)`, not as missing; it reads only the file
 inside a capsule, so it never counts an AI-BOM exported outside one.
 
+Under a legal hold or WORM lock, `--force` does not replace an `aibom.json` that is there
+(experimental): exit `2`, or with `--all` the capsule is named and counted as failed (exit `1`). A
+missing one is [added](#what-a-hold-keeps).
+
 Options (`nova export-aibom`):
 - `--output, -o PATH` — path to write the AIBOM JSON (default: `<capsule_dir>/aibom.json`;
   a sealed capsule needs a path outside it)
@@ -9833,6 +9837,8 @@ nothing is written through it or beside it.
 **One import per capsule** (works today): a capsule that already holds an
 `extensions/org.inspect/import.json` is refused with exit 2 and nothing is written, because a
 second import would replace the first one's record. Import each log into its own capsule.
+Under a legal hold or WORM lock, an import that would replace a dataset facet is refused the same way
+(experimental); any other import is [added](#what-a-hold-keeps).
 
 **Sample totals** (works today): the JSON export states the `total_samples` and
 `completed_samples` of the imported log, so samples that errored before they were scored still
@@ -10723,7 +10729,7 @@ capsule directories only:
 |---|---|---|
 | `--schemas` | off | Also validate each tool call's `arguments`/`result` against its declared `arguments_schema_ref`/`result_schema_ref` JSON Schemas and print a conformance summary. Report-only: exit 0 even on violations. Records with no schema_ref are counted as `null` ("no schema declared" — not a failure); unresolvable refs are reported, never fatal. A non-blank `tool-calls.jsonl` line that is not a JSON object (truncated, corrupt, or a non-object value) is not a record: the report prints `N unparseable line(s), not checked` rather than omitting it. Report-only runs still exit `0`; under `--fail-on-schema-violation` such a line counts as a violation (exit `1`). Schema resolution is **local-only**: a relative ref resolves inside the capsule directory without following a link (no `..`, no FIFO, at most 1 MiB); an absolute ref resolves only inside NovaFabric's packaged `schemas/` directory, because this re-validates a capsule you may not have written (an absolute path anywhere is honoured at capture time only); `http(s)://` refs are never fetched. The same holds for every `$ref`/`$dynamicRef` *inside* a schema, at capture time and here: only refs within the schema document and the bundled JSON Schema meta-schemas resolve; a ref to any other URI (`http(s)://`, `file://`, or relative to a remote `$id`) is never retrieved, and that payload's verdict is `null` with a `schema-unresolved` error — never a crash, never a network request. A ref containing a NUL byte, or a schema file nested too deeply to parse, is likewise `schema-unresolved`; a tool-calls.jsonl line nested too deeply to parse is skipped like any other unparseable line (and kept byte-for-byte by `--write`). Each schema is evaluated in a child process with a time limit (5 s per payload, 60 s per capsule, the reading of schema files and the child's start-up and restarts included); a check that does not finish has a `null` verdict and is listed as `not checked`. |
 | `--fail-on-schema-violation` | off | With `--schemas`: exit non-zero if any checked payload violates its schema, a check does not finish, or any non-blank `tool-calls.jsonl` line is not a parseable JSON object (CI gate: a record the gate cannot read never passes it). Without `--schemas` it (like `--write`) is refused with exit `2` instead of being silently ignored. |
-| `--write` | off | With `--schemas`: persist the computed `schema_validation` verdict blocks back into `tool-calls.jsonl` (backfill capsules captured before this feature; `checked_at` records the backfill time). A recheck that cannot decide a payload (its schema cannot be resolved, or the check does not finish) keeps the stored verdict and errors of that payload, and its `checked_at`. Only lines that gain a verdict change; every other line — including a truncated or non-object one — is kept byte-for-byte, and nothing is written when no record was annotated. Refused with exit `1` on a sealed capsule (its seal covers `tool-calls.jsonl`). Releases up to v0.107.0 deleted every line they could not parse and rewrote sealed capsules in place. |
+| `--write` | off | With `--schemas`: persist the computed `schema_validation` verdict blocks back into `tool-calls.jsonl` (backfill capsules captured before this feature; `checked_at` records the backfill time). A recheck that cannot decide a payload (its schema cannot be resolved, or the check does not finish) keeps the stored verdict and errors of that payload, and its `checked_at`. Only lines that gain a verdict change; every other line — including a truncated or non-object one — is kept byte-for-byte, and nothing is written when no record was annotated. Refused with exit `1` on a sealed capsule (its seal covers `tool-calls.jsonl`), and (experimental) when a verdict would be written while a [legal hold or WORM lock](#what-a-hold-keeps) covers the capsule. Each write appends one `capsule.rewrite` entry to the hash-chained audit log: the number of records and the SHA-256 of the file it replaced. When the log cannot take the entry, nothing is changed (exit `1`); when the log fails after the change, the record is printed (exit `1`): keep it. Releases up to v0.107.0 deleted every line they could not parse and rewrote sealed capsules in place. |
 
 ```bash
 nova validate --schemas ~/.novafabric/capsules/<run-id>/                            # report-only
@@ -12982,6 +12988,28 @@ the dashboard or API blocks this CLI. Holds written before this store existed �
 `nova serve` beside its capsule base (`<capsule-dir>/../registries/`) — are still read by
 every deletion gate and can still be listed and released; nothing is moved. The registry
 name must be a single path component (no `/`, `\` or `..`; exit 1 otherwise).
+
+<a id="what-a-hold-keeps"></a>**What a hold keeps in a capsule** (experimental). A hold does not stop a
+command that only adds a file or appends a record, such as a comment or a score; what was recorded
+before stays byte for byte. While a legal hold is active in any registry, a WORM lock is on the run,
+or one of the two cannot be read, a command that would replace a file of the capsule is refused and
+writes nothing:
+
+- `nova validate --schemas --write` (`tool-calls.jsonl`): exit `1`;
+- an export whose default file is already in the capsule (`export-aibom`, `aibom generate --force`,
+  `export-hipaa-proof`, `export-c2pa`, `export-system-card`, `lineage export-prov`), and
+  `energy attest` when `energy-receipts.jsonl` is there: exit `2`. Name a path outside the capsule
+  with `--output` (in place of `aibom generate`, use `export-aibom --output`);
+- an output option (`--output`, `-o`, `--out`, `--report`, …) of any command that names an existing
+  file of the capsule: exit `2`;
+- `nova eval import-inspect` when the capsule already has a dataset facet of that name: exit `2`;
+- `nova ledger anchor` and `nova evidence attest-replay --anchor` when the capsule already has a
+  ledger, whose checkpoint they would replace: exit `1`. A first anchor is written.
+
+The commands that change a capsule in place, such as `nova redact`, are refused too
+([Commands that rewrite `capsule.yaml`](#commands-that-rewrite-capsuleyaml)). Not checked: an option
+that names a directory or a database file inside the capsule, and Python functions that write a file
+themselves.
 
 ---
 
@@ -16573,7 +16601,8 @@ Running it again replaces the per-action receipts. Job-level receipts already in
 such as the SLURM runner's `sacct` total, are kept; the printed count covers the per-action
 receipts only. If the existing file cannot be read, the command exits 2 and leaves it unchanged.
 A counter value in `energy-samples.jsonl` that is not a number also exits 2, and nothing is
-written.
+written. Under a legal hold or WORM lock, a file that is there is not replaced (experimental): the
+command exits 2; use `--output`.
 
 A sealed capsule takes no new file, and a sealed receipts file is never written again: without
 `--output` the command exits 2 and writes nothing (works today). `--output` writes the receipts,
@@ -16667,6 +16696,10 @@ streams have no per-line signature.
 An anchor never writes through a link. If `.ledger/`, or a file the anchor would write in it,
 is a symbolic link or not the expected kind of file, `nova ledger anchor` and
 `attest-replay --anchor` name it, exit `2` and write nothing.
+
+Under a legal hold or WORM lock, a capsule that has a ledger is not anchored again, because that
+would replace the checkpoint (experimental): both commands, and a key rotation, exit `1` and write
+nothing. A first anchor is [added](#what-a-hold-keeps).
 
 An anchor never breaks a seal: when the seal covers a file it would rewrite (a capsule sealed
 after it was anchored), `nova ledger anchor` exits `1` and writes nothing, and so does

@@ -19,7 +19,7 @@ import typer
 from novafabric._capsule_fs import CapsuleEntryError
 from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.cli._capsule_check import require_readable_capsule, warn_skipped_lines
-from novafabric.cli._sealed_output import refuse_default_in_sealed_capsule
+from novafabric.cli._sealed_output import refuse_default_output
 from novafabric.energy._attribution import (
     EnergySamplesError,
     attest_capsule,
@@ -124,7 +124,7 @@ def _attest(
 ) -> None:
     """Write the receipts of *view*, which is what the seal of *capsule_dir* covers of it."""
     if output is None:  # a named --output is checked for every command
-        refuse_default_in_sealed_capsule(capsule_dir, "energy-receipts.jsonl")
+        refuse_default_output(capsule_dir, "energy-receipts.jsonl")
     base = rapl_base or Path("/sys/class/powercap")
     try:
         receipts = attest_capsule(view, rapl_base=base, node_id=node_id)

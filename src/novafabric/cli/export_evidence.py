@@ -21,7 +21,7 @@ from novafabric._safe_path import replacing_file
 from novafabric.cli._capsule_check import require_readable_capsule, warn_skipped_lines
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
-from novafabric.cli._sealed_output import refuse_default_in_sealed_capsule
+from novafabric.cli._sealed_output import refuse_default_output
 from novafabric.evidence.bundle import (
     CapsuleValidationError,
     EvidenceBundleBuilder,
@@ -928,7 +928,7 @@ def export_aibom_cmd(
     require_readable_capsule(capsule_dir, "nova export-aibom", seal_checked=True)
     out_path = output if output is not None else capsule_dir / "aibom.json"
     if output is None:  # a named --output is checked for every command
-        refuse_default_in_sealed_capsule(capsule_dir, out_path.name)
+        refuse_default_output(capsule_dir, out_path.name)
 
     exporter = AIBOMExporter()
     try:
@@ -1014,7 +1014,7 @@ def export_hipaa_proof_cmd(
 
     out_path = output if output is not None else capsule_dir / "hipaa-proof.json"
     if output is None:  # a named --output is checked for every command
-        refuse_default_in_sealed_capsule(capsule_dir, out_path.name)
+        refuse_default_output(capsule_dir, out_path.name)
 
     exporter = HIPAASafeHarborExporter()
     try:
