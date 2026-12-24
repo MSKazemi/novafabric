@@ -78,7 +78,7 @@ def test_a_url_without_a_password_is_unchanged() -> None:
 
 
 def test_the_ruleset_version_says_so() -> None:
-    assert REDACTION_RULESET_VERSION == "v13"
+    assert REDACTION_RULESET_VERSION == "v14"
 
 
 @pytest.mark.parametrize(("line", "expected"), [
@@ -128,3 +128,24 @@ def test_ruleset_v9_leaves_non_secrets_alone(line: str) -> None:
 def test_a_flag_value_in_an_argv_list_is_redacted() -> None:
     argv = ["nova", "--token", _FAKE, "--verbose"]
     assert redact_value({"argv": argv}) == {"argv": ["nova", "--token", REDACTED, "--verbose"]}
+
+
+# Built from two pieces so no scanner reads them as real credentials.
+_PROVIDER_KEYS = [
+    "sk-" + "lf-" + "12345678-abcd-1234-abcd-123456789012",  # Langfuse secret key
+    "pk-" + "lf-" + "12345678-abcd-1234-abcd-123456789012",
+    "sk-" + "proj-" + "Ab1_" * 20,
+    "sk-" + "svcacct-" + "Ab1-" * 20,
+    "sk-" + "ant-" + "Ab1x" * 40,  # longer than the old upper bound
+]
+
+
+@pytest.mark.parametrize("key", _PROVIDER_KEYS)
+def test_a_bare_provider_key_is_removed_in_full(key: str) -> None:
+    """No key name and no header beside it: only the value rule can catch it."""
+    assert redact_line(f"rejected {key} by server") == f"rejected {REDACTED} by server"
+
+
+@pytest.mark.parametrize("text", ["task-lf-1", "sk-lf-short", "sk-proj-short"])
+def test_text_that_only_looks_like_a_key_prefix_stays(text: str) -> None:
+    assert redact_line(text) == text
