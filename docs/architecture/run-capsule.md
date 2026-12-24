@@ -667,8 +667,10 @@ names such a key but is not valid JSON: a trailing comma, single quotes, `=>` fo
 documents, text after the end. White space (also a no-break or zero-width space) or a byte order mark
 before the JSON, and a line break inside a string, are allowed. **Not seen as almost JSON,** so kept as
 typed: `{password=x}`, a pair such as `('password', 'x')`, a name in back quotes or triple quotes, a comment
-between the name and the value, and a name with an octal or `\U` escape. **Not read as JSON:** `config={...}` with no dash before the name, JSON inside a JSON string or inside
-an `sh -c` string, and the command's output.
+between the name and the value, and a name with an octal or `\U` escape. **Not read as JSON:** `config={...}` with no dash before the name, JSON inside a JSON string, and the
+command's output. The cost grows with the size of the argument: for 128 KiB, the longest
+argument Linux passes to a program, 0.3 s of CPU time if it is filled with nothing but such keys and 0.04 s with
+none; inside an `sh -c` string, up to 0.6 s and 0.13 s (one laptop, 2026-12).
 
 *Experimental.* When a Slurm, PBS, LSF or Kubernetes client refuses a job, its message is recorded
 without the values masked above, also where it shows one alone or shows the JSON with other spacing.
@@ -685,6 +687,15 @@ parts included (`--password=abc'def'`, `` --password `cmd` ``), and the flag is 
 its quoting (`"--password" X`, `"--password=a b"`). A value made only of plain `$VAR` or
 `${VAR}` references is kept, since the line holds no secret. A default (`${VAR:-x}`), a
 command substitution (`$(cat file)`) and literal text (`'$abc'`) are masked.
+
+*Experimental.* A shell word that is JSON is read as an argument is, with its quoting undone:
+`sh -c "agent --conf '{\"password\": \"x\"}'"` and `CONF='{"password": "x"}' agent` keep all but the value.
+A value made only of plain `$VAR` references is kept here too. JSON is also found in a `$(...)`, in backticks
+and in a quoted command line (`ssh host "agent '{...}'"`), up to four levels; what goes deeper and seems to
+name a secret is masked whole. So is a word whose quoting would not fit around the marker, and an
+`sh -c` string that itself starts with `{` or `[` and names such a key. **Not read:** JSON with spaces that no quotes
+hold together, which includes a here-document and a dictionary in `python -c` code, and JSON right after a short
+option (`curl -d'{...}'`, with no space).
 
 This masking is best effort: it is not a shell parser. A command line nested inside further
 quoting (a second level of `sh -c`, a here-document) may be masked more or less than the

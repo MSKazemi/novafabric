@@ -101,14 +101,13 @@ def test_a_secret_flag_name_still_masks_all_of_its_value() -> None:
 @pytest.mark.parametrize("argv", [
     ["tool", json.dumps({"config": json.dumps({"password": PW})})],
     ["tool", f'config={{"password": "{PW}"}}'],
-    ["sh", "-c", f"tool '{{\"password\": \"{PW}\"}}'"],
     ["tool", f"{{password={PW}}}"],
     ["tool", f"[('password', '{PW}')]"],
     ["tool", f"{{`password`: `{PW}`}}"],
     ["tool", f'{{"password" /* x */: "{PW}"}}'],
 ])
 def test_documented_limits(argv: list[str]) -> None:
-    """Not read as JSON: in a JSON string, after a name with no dash, in a shell line.
+    """Not read as JSON: in a JSON string, after a name with no dash.
     Not seen as almost JSON: another sign or a comment between the name and its value."""
     assert mask_secret_flag_values(argv) == argv
 
@@ -121,6 +120,129 @@ def test_a_json_argument_after_a_flag() -> None:
     # Still a shell command line, though it starts like a list.
     assert mask_secret_flag_values(["sh", "-c", f"[ -f x ] && t --password {PW}"]) == [
         "sh", "-c", f"[ -f x ] && t --password {MARK}"]
+
+
+def _shell(line: str) -> str:
+    return mask_secret_flag_values(["bash", "-lc", line])[2]
+
+
+@pytest.mark.parametrize("line", [
+    f"""airflow dags trigger d --conf '{{"password": "{PW}", "n": 1}}' && echo ok""",
+    f"""airflow dags trigger d --conf='{{"db": [{{"password": "{PW}"}}]}}'""",
+    f"""t '--conf={{"password": "{PW}"}}' x""",
+    f"""t "--conf={{\\"password\\": \\"{PW}\\"}}" x""",
+    f"""t --conf "{{\\"user\\": \\"$USER\\", \\"password\\": \\"{PW}\\"}}" x""",
+    f"""t --conf {{\\"password\\":\\"{PW}\\"}} x""",
+    f"""t $'{{"password": "{PW}"}}' x""",
+    f"""CONF='{{"password": "{PW}"}}' t; export B=' {{"token": "{PW}"}}'""",
+    f"""t '{{"n": '"$N"', "password": "{PW}"}}'""",
+    f"""T=$(curl -d '{{"password": "{PW}"}}' u) && t "$T" """,
+    f"""T="$(curl -d '{{"password": "{PW}"}}' u)" && t""",
+    f"""T=`curl -d '{{"password": "{PW}"}}' u`""",
+    f"""( cd x; t '{{"password": "{PW}"}}' )""",
+    f"""# don't\nt '{{"password": "{PW}"}}'""",
+    f"""t # see '{{"password": "{PW}"}}'""",
+    f"""ssh h 't --conf "{{\\"password\\": \\"{PW}\\"}}"' && ok""",
+    f"""ssh h "t --conf '{{\\"password\\": \\"{PW}\\"}}'" && ok""",
+    f"""ssh h "t --conf \\"{{\\\\\\"password\\\\\\": \\\\\\"{PW}\\\\\\"}}\\"" && ok""",
+])
+def test_json_in_a_shell_command_line_is_read(line: str) -> None:
+    assert _shell(line) == line.replace(PW, MARK)
+    assert _shell(_shell(line)) == _shell(line)
+
+
+@pytest.mark.parametrize(("line", "masked"), [
+    # A number, a list or an object becomes a string, in the quoting of the line.
+    ("""t '{"password": 12345, "n": 1}'""", f"""t '{{"password": "{MARK}", "n": 1}}'"""),
+    ("""t "{\\"api_key\\": [\\"a b\\", 1]}" x""", f"""t "{{\\"api_key\\": \\"{MARK}\\"}}" x"""),
+    # The value is written in more than one quoting.
+    ("""t '{"password": "'"ab$X"'"}'""", f"""t '{{"password": "{MARK}"}}'"""),
+    ("""t '{"password": "it'\\''s"}' x""", f"""t '{{"password": "{MARK}"}}' x"""),
+    # A default or a command can spell a secret out, and '$X' is literal text.
+    ("""t "{\\"password\\": \\"${X:-abc}\\"}" x""", f"""t "{{\\"password\\": \\"{MARK}\\"}}" x"""),
+    ("""t "{\\"password\\": \\"$(cat f)\\"}" x""", f"""t "{{\\"password\\": \\"{MARK}\\"}}" x"""),
+    ("""t '{"password": "$X"}' x""", f"""t '{{"password": "{MARK}"}}' x"""),
+    # Almost JSON is masked whole, inside its quotes.
+    ("""t --conf='{"password": "abc",}' x""", f"t --conf='{MARK}' x"),
+    ("""t "{'password': 'abc'}" x""", f't "{MARK}" x'),
+    ("""t {"password":"abc"} x""", f"t {MARK} x"),
+    # The quoting would not fit around the marker, or never ends: the whole word.
+    ("""t '{"password": '123'}' x""", f"t {MARK} x"),
+    ("""t '{"password": "abc"} x""", f"t {MARK}"),
+    # The flag's rule comes first, and one value is masked once.
+    ("""t --token '{"password": "abc"}' x""", f"t --token {MARK} x"),
+    ("""t '{"cmd": "t --password abc", "token": "defg"}' x""",
+     f"""t '{{"cmd": "t --password {MARK}' x"""),
+])
+def test_what_replaces_a_value_in_a_shell_line(line: str, masked: str) -> None:
+    assert _shell(line) == masked
+    assert _shell(masked) == masked
+
+
+@pytest.mark.parametrize("line", [
+    "{ echo a; }", "{ TOKEN=$T run; }", "[ -f x ] && [[ $a == b ]]", "cp {a,b} ${x[0]} [a-z]*",
+    """t '{"user": "u", "password": null}' "{}" '[]'""", "awk '{ print $1 }' f", "t '{' \"[\"",
+    """t "{\\"password\\": \\"$PW\\", \\"token\\": \\"${T}\\", \\"secret\\": $S}" x""",
+    """t '{"password": "'"$PW"'"}' x""", """t '{"password": "'$PW'"}' x""",
+    """ssh h "t '{\\"password\\": \\"$PW\\"}'" x""",
+    "for f in *; do echo \"$f\"; done", "", "'", '"', "\\", "$(", "`", "#", "${",
+    f"""t '{{"password": "{MARK}"}}' '{MARK}'""",
+])
+def test_a_shell_line_without_a_secret_is_left_alone(line: str) -> None:
+    assert _shell(line) == line
+
+
+def test_a_shell_line_nested_too_deep_is_masked_from_there() -> None:
+    line = f"""t '{{"password": "{PW}"}}'"""
+    for _ in range(3):
+        line = "sh -c " + shlex.quote(line)
+        assert PW not in _shell(line)
+    line = f"""t '{{"password": "{PW}"}}'"""
+    for _ in range(12):
+        line = f"echo $({line})"
+        assert PW not in _shell(line)
+
+
+def test_documented_limits_in_a_shell_line() -> None:
+    """JSON that no quote holds together, and a short option with no space before it."""
+    for line in (f'cat <<E\n{{"password": "{PW}"}}\nE', f"""curl -d'{{"password": "{PW}"}}' u"""):
+        assert _shell(line) == line
+
+
+def test_a_token_the_pack_knows_is_left_to_it_in_a_shell_line() -> None:
+    token = "ghp_" + "NOTAREAL0token1value2for3tests4only5"
+    line = f"""t '{{"token": "{token}"}}'"""
+    assert _shell(line) == line
+    # Not if the quoting hides it from the pack.
+    assert _shell(line.replace("NOT", "N''OT")) == f"""t '{{"token": "{MARK}"}}'"""
+
+
+@pytest.mark.parametrize("value", [PW, "1", "a$b'c", 'q"r\\s'])
+def test_an_error_text_holds_no_value_from_a_shell_line(value: str) -> None:
+    body = json.dumps({"password": value, "api_key": [value, "other-value"]})
+    for line in (f"t --conf {shlex.quote(body)}", f"ssh h {shlex.quote('t ' + shlex.quote(body))}"):
+        argv = ["sh", "-c", line]
+        for shown in (body, line, json.dumps(line), json.dumps({"password": value}, indent=2)):
+            out = mask_flag_values_in_text(f"rejected: {shown} at 7", argv)
+            assert out.startswith("rejected: ") and out.endswith(" at 7")
+            assert "other-value" not in out
+            assert value not in out.replace(MARK, "")
+
+
+@pytest.mark.parametrize("line", [
+    """t '{"password": "x"}' """ * 6_000,
+    "[" * 128_000, "'[" * 64_000, "\"{\\\"" * 32_000, "$(t '{" * 20_000, "`{" * 60_000,
+    "# {" * 40_000, "'{\"token\":" * 12_000, "\\{" * 64_000, "${{" * 40_000, "\"$X{" * 30_000,
+    '"' + "'$X{' \\$(a) " * 10_000 + '"', "$'{\\x" * 20_000,
+], ids=range(13))
+def test_the_time_for_a_long_shell_line_is_bounded(line: str) -> None:
+    def seconds(text: str) -> float:
+        began = time.process_time()
+        _shell(text)
+        return time.process_time() - began
+
+    small, large = min(seconds(line[: len(line) // 8]) for _ in range(3)), seconds(line)
+    assert large < 24 * small + 1
 
 
 def test_only_a_brace_or_bracket_starts_a_parse(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -248,6 +370,24 @@ def test_a_captured_run_holds_no_value_and_is_not_re_run(tmp_path: Path) -> None
 
     manifest = yaml.safe_load((capsule / "capsule.yaml").read_text(encoding="utf-8"))
     assert manifest["command"][-1] == json.dumps({"db": {"password": MARK}, "user": "u"})
+    assert "argv_redacted" in str(not_reexecutable_reason(manifest))
+    assert CliRunner().invoke(app, ["validate", str(capsule)]).exit_code == 0
+
+
+def test_a_captured_shell_line_holds_no_value_and_is_not_re_run(tmp_path: Path) -> None:
+    got = tmp_path / "got"
+    single = f"""'{{"password": "{PW}"}}'"""
+    double = f"""--conf="{{\\"db\\": {{\\"token\\": \\"{PW}\\"}}}}\""""
+    line = f"printf '%s\\n' {single} {double} > {shlex.quote(str(got))}"
+    capsule = CaptureOrchestrator(base_dir=tmp_path / "runs").run(
+        command=["sh", "-c", line]).capsule_dir
+    assert got.read_text(encoding="utf-8") == (  # the program gets the real values
+        f'{{"password": "{PW}"}}\n--conf={{"db": {{"token": "{PW}"}}}}\n')
+    files = [p for p in (tmp_path / "runs").rglob("*") if p.is_file()]
+    assert files and [p.name for p in files if PW.encode() in p.read_bytes()] == []
+
+    manifest = yaml.safe_load((capsule / "capsule.yaml").read_text(encoding="utf-8"))
+    assert manifest["command"] == ["sh", "-c", line.replace(PW, MARK)]
     assert "argv_redacted" in str(not_reexecutable_reason(manifest))
     assert CliRunner().invoke(app, ["validate", str(capsule)]).exit_code == 0
 

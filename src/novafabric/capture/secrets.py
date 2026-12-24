@@ -16,7 +16,7 @@ import stat
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, NamedTuple
 
 from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file, replace_capsule_file
 from novafabric._json_depth import check_nesting
@@ -26,6 +26,14 @@ from novafabric.capture._control_sequences import (
     has_sequence,
     sequence_limit,
     strip_sequences,
+)
+from novafabric.capture._shell_words import (
+    BACKTICKS,
+    BRACED,
+    SUBSTITUTION,
+    VARIABLE,
+    ShellWord,
+    read_shell_word,
 )
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture._url_params import (
@@ -1625,32 +1633,19 @@ _FLAG_QUOTE_MARK_RE = re.compile(r"\\?[\"']")
 # One shell word: quoted, escaped, substituted and bare parts with nothing between them.
 # An open quote or bracket takes the rest. Every repeat is possessive, so a long line
 # cannot backtrack.
-_BACKTICKS = r"`(?:\\.|[^`\\])*+(?:`|\\?\Z)"
-_NESTED = r"\"(?:\\.|[^\"\\])*+\"|'[^']*+'|`(?:\\.|[^`\\])*+`|\\.|[^()\"'\\`]"
-_PARENS_0 = rf"(?:{_NESTED})*+"
-_PARENS_1 = rf"(?:{_NESTED}|\({_PARENS_0}\))*+"
-_PARENS_2 = rf"(?:{_NESTED}|\({_PARENS_1}\))*+"
-# ``$(...)``; nested deeper than this, or never closed, it takes the rest of the line.
-_SUBSTITUTION = rf"\$\({_PARENS_2}(?:\)|.*+)"
-_BRACED = (
-    r"\$\{(?:\"(?:\\.|[^\"\\])*+\"|'[^']*+'|\\.|\$\{[^{}]*+\}|"
-    + _SUBSTITUTION
-    + r"|[^{}\"'\\])*+(?:\}|.*+)"
-)
 _SHELL_WORD_RE = re.compile(
-    rf"(?:\"(?:{_SUBSTITUTION}|{_BRACED}|{_BACKTICKS}|\\.|[^\"\\`$]++|\$)*+(?:\"|\\?\Z)"
+    rf"(?:\"(?:{SUBSTITUTION}|{BRACED}|{BACKTICKS}|\\.|[^\"\\`$]++|\$)*+(?:\"|\\?\Z)"
     r"|'[^']*+(?:'|\Z)"
     r"|\\\"(?:\\[^\"]|[^\"\\])*+\\\""  # \"a b\", inside a double-quoted command
     r"|\\(?:.|\Z)"
-    rf"|{_SUBSTITUTION}|{_BRACED}|{_BACKTICKS}|\$"
+    rf"|{SUBSTITUTION}|{BRACED}|{BACKTICKS}|\$"
     r"|[^\s;&|()<>\"'\\`$]++)++",
     re.DOTALL,
 )
 #: A word made of plain ``$VAR`` / ``${VAR}`` references only: the line holds no secret.
 #: A default (``${VAR:-x}``) or a command substitution can spell one out, ``'$x'`` and
 #: ``$'x'`` are literal text, and so is whatever follows a reference in the same word.
-_VARIABLE = r"\$(?:[A-Za-z_][A-Za-z0-9_]*+|\{[A-Za-z_][A-Za-z0-9_]*+\}|[0-9@*#?!$\-])"
-_SHELL_REFERENCE_RE = re.compile(rf"(?:\\?\"(?:{_VARIABLE})++\\?\"|{_VARIABLE})++")
+_SHELL_REFERENCE_RE = re.compile(rf"(?:\\?\"(?:{VARIABLE})++\\?\"|{VARIABLE})++")
 #: What the shell removes from a word before the program sees it.
 _SHELL_QUOTING_CHARS_RE = re.compile(r"\\?[\"']|\\\r?\n")
 #: Where a quoted stretch may open: an escape or a comment hides a quote character.
@@ -1702,10 +1697,22 @@ def _open_quote(flag: str) -> str:
     return str(marks[0]) if marks and marks.count(marks[0]) % 2 else ""
 
 
-def _mask_shell_flags(line: str, replace: Callable[[str], str]) -> str:
+class _Secret(NamedTuple):
+    """A secret in a shell command line. ``line[start:end]`` is replaced by the marker,
+    between ``before`` and ``after``."""
+
+    start: int
+    end: int
+    value: str
+    before: str = ""
+    after: str = ""
+    #: What to look for in an error text, if the value is from JSON.
+    leaves: tuple[str, ...] = ()
+
+
+def _secret_shell_flags(line: str) -> Iterator[_Secret]:
     """:func:`_mask_flag_values` inside one command line, a whole shell word at a time."""
     quoted = _quoted_stretches(line)
-    pieces: list[str] = []
     done = 0
     for m in _SHELL_FLAG_RE.finditer(line):
         written, gap = m.groups()
@@ -1733,9 +1740,8 @@ def _mask_shell_flags(line: str, replace: Callable[[str], str]) -> str:
             or _left_to_the_pack(flag, value)
         ):
             continue
-        pieces += (line[done : m.end()], replace(value), opened)
+        yield _Secret(m.end(), word.end(), value, after=opened)
         done = word.end()
-    return "".join(pieces) + line[done:]
 
 
 #: The tokens of a text that is known to be JSON. Possessive, so it cannot backtrack.
@@ -1779,31 +1785,27 @@ def _names_a_secret(text: str) -> bool:
     )
 
 
-def _mask_json_values(arg: str, replace: Callable[[str], str]) -> str:
-    """*arg* with the values of secret keys masked, if it is a JSON object or list.
+def _secret_json_values(text: str) -> list[tuple[int, int]] | None:
+    """Where the values of secret keys are in *text*, which looks like JSON.
 
-    A key is secret if a flag of that name is. Whatever is not masked stays as it was
-    typed, which writing the parsed document back would not give: a repeated key would
-    be lost. An argument too large or too deep to be checked is masked whole, and so is
-    one that no JSON reader takes but that seems to name a secret: a trailing comma, a
-    Python dictionary, two documents.
+    A key is secret if a flag of that name is. ``None``: all of *text* is to be masked. It
+    is too large or too deep to be checked, or no JSON reader takes it but it seems to name
+    a secret: a trailing comma, a Python dictionary, two documents.
     """
-    if not _looks_like_json(arg):
-        return arg
-    if len(arg) > _SCAN_PIECE_CHARS:
-        return replace(arg)
+    if len(text) > _SCAN_PIECE_CHARS:
+        return None
     try:
-        _loads_lenient(arg)
+        _loads_lenient(text)
     except json.JSONDecodeError:
-        return replace(arg) if _names_a_secret(arg) else arg
+        return None if _names_a_secret(text) else []
     except (ValueError, RecursionError):  # a number of too many digits, or too deep
-        return replace(arg)
-    pieces: list[str] = []
-    done = level = 0
+        return None
+    out: list[tuple[int, int]] = []
+    level = 0
     start = -1  # of a secret key's value, once its first token is seen
     pending = False
     previous = ""
-    for token in _JSON_TOKEN_RE.finditer(arg):
+    for token in _JSON_TOKEN_RE.finditer(text):
         mark = token.group()
         if pending:
             pending, start = False, token.start()
@@ -1814,28 +1816,231 @@ def _mask_json_values(arg: str, replace: Callable[[str], str]) -> str:
             continue
         level += (mark in ("{", "[")) - (mark in ("}", "]"))
         if level == 0:
-            masked = _mask_json_value(arg[start : token.end()], replace)
-            pieces += (arg[done:start], masked)
-            done, start = token.end(), -1
+            out.append((start, token.end()))
+            start = -1
+    return out
+
+
+def _mask_json_values(arg: str, replace: Callable[[str], str]) -> str:
+    """*arg* with the values of secret keys masked, if it is a JSON object or list.
+
+    Whatever is not masked stays as it was typed, which writing the parsed document back
+    would not give: a repeated key would be lost.
+    """
+    if not _looks_like_json(arg):
+        return arg
+    values = _secret_json_values(arg)
+    if values is None:
+        return replace(arg)
+    pieces: list[str] = []
+    done = 0
+    for start, end in values:
+        raw = arg[start:end]
+        if (value := _json_value_to_mask(raw)) is not None:
+            pieces += (arg[done:start], json.dumps(replace(value)))
+            done = end
     return "".join(pieces) + arg[done:]
 
 
-def _mask_json_value(raw: str, replace: Callable[[str], str]) -> str:
-    """The JSON value *raw* of a secret key, masked whole; an empty one holds no secret."""
+def _json_value_to_mask(raw: str, *, for_the_pack: bool = True) -> str | None:
+    """The JSON value *raw* of a secret key, to be masked whole. ``None`` if it is empty,
+    which holds no secret, or masked already, or (*for_the_pack*) one the pack masks whole
+    and names, as in :func:`_left_to_the_pack`.
+    """
     value = json.loads(raw, strict=False)
     if value is None or isinstance(value, bool) or value in ("", [], {}):
-        return raw
-    # As in _left_to_the_pack: masked already, or the pack masks it whole and names it.
-    if _WHOLE_MARKER_RE.fullmatch(redact_secrets_in_text(raw).strip('"')):
-        return raw
-    return json.dumps(replace(value if isinstance(value, str) else raw))
+        return None
+    if _WHOLE_MARKER_RE.fullmatch(
+        (redact_secrets_in_text(raw) if for_the_pack else raw).strip('"')
+    ):
+        return None
+    return value if isinstance(value, str) else raw
+
+
+#: How many command lines inside a command line are read: ``ssh h "sh -c '...'"``,
+#: ``$(...)``. A word that goes deeper is masked whole if it seems to name a secret.
+_MAX_SHELL_LEVELS = 4
+#: A comment, or the first character of a word.
+_SHELL_WORD_START_RE = re.compile(r"(?P<comment>#++[^\n]*+)|[^\s;&|()<>]")
+#: What may stand before JSON in one word: ``--name=``, or ``NAME=`` as a shell sets it.
+_SHELL_JSON_HEAD_RE = re.compile(r"(?:-[^=]*+|[A-Za-z_][\w.\-]*+)=")
+
+
+class _JsonSecret(NamedTuple):
+    """A secret in a text with its quoting undone."""
+
+    start: int
+    end: int
+    #: The value, and what else to look for in an error text.
+    values: tuple[str, ...]
+    #: ``start`` and ``end`` are inside a string, whose quotes stay.
+    inside: bool = False
+    #: Where a quote is written that fits around the marker, for a value without its own.
+    quote: tuple[int, int] = (0, 0)
+
+
+def _json_secrets_in_shell(
+    line: str, start: int, stop: int, variables: set[int], level: int
+) -> list[_JsonSecret]:
+    """The secrets in the words of ``line[start:stop]`` that are JSON.
+
+    *variables* are the characters of *line* that stand for a plain ``$VAR``. They hold no
+    secret, so a value of nothing else is kept.
+    """
+    out: list[_JsonSecret] = []
+    pos = start
+    while (m := _SHELL_WORD_START_RE.search(line, pos, stop)) is not None:
+        if m["comment"]:
+            pos = m.end()
+            if level < _MAX_SHELL_LEVELS and ("{" in m[0] or "[" in m[0]):
+                body = m.end() - len(m[0].lstrip("#"))
+                out += _json_secrets_in_shell(line, body, pos, variables, level + 1)
+            continue
+        word = read_shell_word(line, m.start(), stop)
+        pos = word.end
+        typed = line[word.start : word.end]
+        if "{" not in typed and "[" not in typed:
+            continue
+        if variables:
+            word.variables.update(i for i, at in enumerate(word.starts) if at in variables)
+        out += _as_written(line, word, _json_secrets_in_word(line, word, level))
+        for first, last in word.expansions:
+            inner = line[first:last]
+            if inner.startswith("${") or level == _MAX_SHELL_LEVELS:
+                if _names_a_secret(inner):
+                    out.append(_JsonSecret(first, last, (inner,)))
+            else:
+                first += 2 if inner.startswith("$") else 1
+                last -= inner.endswith("`") and last > first
+                out += _json_secrets_in_shell(line, first, last, variables, level + 1)
+    return out
+
+
+def _json_secrets_in_word(line: str, word: ShellWord, level: int) -> list[_JsonSecret]:
+    """The secrets in ``word.plain``: JSON, or a command line with JSON in it."""
+    plain = word.plain
+    head = m.end() if (m := _SHELL_JSON_HEAD_RE.match(plain)) else 0
+    body = plain[head:]
+    lead = len(body) - len(body.lstrip(_JSON_LEAD))
+    # ``{ echo a; }`` and ``{"a": 1}`` with no quotes around it are several words.
+    if _looks_like_json(body) and (
+        body.endswith(("}", "]"))
+        or _SHELL_QUOTING_CHARS_RE.search(line, word.start, word.starts[head + lead])
+        or line[word.starts[head + lead]] == "\\"
+    ):
+        if word.exact:
+            values = _secret_json_values(body)
+        else:
+            values = None if _names_a_secret(body) else []
+        if values is None:
+            return [_JsonSecret(head, len(plain), (body,))]
+        out = []
+        for start, end in values:
+            start, end = start + head, end + head
+            raw = plain[start:end]
+            inside = raw.startswith('"')
+            first, last = start + inside, end - inside
+            if first < last and word.variables.issuperset(range(first, last)):
+                continue
+            # The pack sees the line as it is written.
+            as_typed = level == 1 and raw[inside : len(raw) - inside] == (
+                line[word.starts[start] : word.ends[end - 1]].strip('\\"'))
+            value = _json_value_to_mask(raw, for_the_pack=as_typed)
+            if value is not None:
+                key = plain.rfind('"', 0, start)
+                out.append(_JsonSecret(
+                    first, last, (value,), inside, (0, 0) if inside else (key, key + 1)))
+        return out
+    if plain == line[word.start : word.end] or not ("{" in plain or "[" in plain):
+        return []
+    if level == _MAX_SHELL_LEVELS:
+        return [_JsonSecret(0, len(plain), (plain,))] if _names_a_secret(plain) else []
+    return _json_secrets_in_shell(plain, 0, len(plain), word.variables, level + 1)
+
+
+def _as_written(line: str, word: ShellWord, secrets: list[_JsonSecret]) -> list[_JsonSecret]:
+    """*secrets* of ``word.plain``, where they are written in *line*.
+
+    The word is masked whole if the marker would not fit in its quoting: a value that
+    starts in one quoting and ends in another, or a quote that is never closed.
+    """
+    if not secrets:
+        return []
+    out = []
+    for start, end, values, inside, (quote, after) in secrets:
+        first = word.ends[start - 1] if inside else word.starts[start]
+        last = word.starts[end] if inside else word.ends[end - 1]
+        if inside or line[first:last] != values[0]:
+            values = (*values, line[first:last])
+        out.append(_JsonSecret(
+            first, last, values, inside,
+            (word.starts[quote], word.ends[after - 1]) if after else (0, 0)))
+    marked = _with_a_mark(line, word.start, word.end, out)
+    again = read_shell_word(marked, 0, len(marked))
+    if (
+        word.exact and again.exact and again.end == len(marked)
+        and again.plain == _with_a_mark(word.plain, 0, len(word.plain), secrets)
+    ):
+        return out
+    values = tuple(value for secret in secrets for value in secret.values)
+    return [_JsonSecret(word.start, word.end, (word.plain, *values))]
+
+
+def _with_a_mark(text: str, start: int, stop: int, secrets: list[_JsonSecret]) -> str:
+    pieces: list[str] = []
+    for secret in _outermost(secrets):
+        quote = text[slice(*secret.quote)]
+        pieces += (text[start : secret.start], quote, "x", quote)
+        start = secret.end
+    return "".join(pieces) + text[start:stop]
+
+
+def _outermost[T: (_Secret, _JsonSecret)](secrets: Iterable[T]) -> Iterator[T]:
+    """*secrets* in their order in the text, without one that is inside another."""
+    last = -1
+    for secret in sorted(secrets, key=lambda s: (s.start, -s.end)):
+        if secret.end > last:
+            last = secret.end
+            yield secret
+
+
+def _mask_shell_line(line: str, replace: Callable[[str], str], leaves: list[str]) -> str:
+    """*line* with the secret flag values and the secret values in JSON words masked.
+
+    What to look for in an error text, for a value from JSON, is added to *leaves*.
+    """
+    secrets = list(_secret_shell_flags(line))
+    if "{" in line or "[" in line:
+        for found in _json_secrets_in_shell(line, 0, len(line), set(), 1):
+            quote = line[slice(*found.quote)]
+            secrets.append(_Secret(
+                found.start, found.end, found.values[0], quote, quote, found.values))
+    pieces: list[str] = []
+    done = 0
+    for secret in _outermost(secrets):
+        for value in secret.leaves:
+            leaves.append(value)
+            if _looks_like_json(value):
+                leaves += _json_leaves(value, whole=True)
+        if secret.start < done:  # it begins in the one before: one marker for both
+            done = secret.end
+            continue
+        pieces += (
+            line[done : secret.start], secret.before, replace(secret.value), secret.after)
+        done = secret.end
+    return "".join(pieces) + line[done:]
 
 
 def _mask_flag_values(
     argv: Sequence[str], strategy: str
-) -> tuple[list[str], list[tuple[str, str]]]:
-    """``(masked argv, [(secret, replacement)])`` for :func:`mask_secret_flag_values`."""
+) -> tuple[list[str], list[tuple[str, str]], list[str]]:
+    """``(masked argv, [(secret, replacement)], leaves)`` for :func:`mask_secret_flag_values`.
+
+    The *leaves* are the secrets from JSON inside a shell command line, in each form that
+    :func:`mask_flag_values_in_text` looks for.
+    """
     found: list[tuple[str, str]] = []
+    leaves: list[str] = []
 
     def replace(value: str) -> str:
         marker = _replacement(str(_FLAG_RULE["id"]), strategy, value)
@@ -1860,18 +2065,18 @@ def _mask_flag_values(
         elif (masked := _mask_json_values(body, replace)) != body:
             out.append(head + masked)
         elif _SHELL_C_RE.fullmatch(previous):
-            out.append(_mask_shell_flags(arg, replace))
+            out.append(_mask_shell_line(arg, replace, leaves))
         else:
             out.append(arg)
         previous = arg
-    return out, found
+    return out, found, leaves
 
 
 def mask_secret_flag_values(argv: Sequence[str]) -> list[str]:
     """*argv* with the value of every ``--password``/``--token``/``--api-key`` style
     flag masked, for a copy that is recorded -- never for the command that is run.
     So is the value of a key of such a name in a JSON object or list that is an argument
-    or the value of any ``--name=``.
+    or the value of any ``--name=``, also as a word of an ``sh -c`` command line.
 
     A value the pack masks whole is left as it is, for the pack to mask and name.
     """
@@ -1888,12 +2093,11 @@ def mask_flag_values_in_text(text: str, argv: Sequence[str], values: Sequence[st
     masked only where it reads as a value: see :class:`_Remembered`. With more than
     :data:`_MAX_REMEMBERED` values the text is not searched but masked whole.
     """
-    masked, found = _mask_flag_values(argv, "mask")
+    masked, found, leaves = _mask_flag_values(argv, "mask")
     marker = _replacement(str(_FLAG_RULE["id"]), "mask", "")
     given = [value for value, _ in found]
     # A value from a shell line still has its quotes.
     given += [_SHELL_QUOTING_CHARS_RE.sub("", value) for value in given]
-    leaves: list[str] = []
     wholes: dict[str, str] = {}
     # A JSON argument also as a whole: nothing is beside a short value in it. The quotes
     # may start after ``--name=``, and a message may have trimmed the text.
@@ -2948,7 +3152,7 @@ class SecretScannerV0:
             if not isinstance(value, list):
                 return value
             if key in _ARGV_KEYS and all(isinstance(v, str) for v in value):
-                masked, found = _mask_flag_values(value, strategy)
+                masked, found, _ = _mask_flag_values(value, strategy)
                 flagged.extend(found)
                 return masked
             return [_mask_argv(v) for v in value]
