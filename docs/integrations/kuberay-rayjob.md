@@ -44,8 +44,8 @@ them in `env.lock`.
 
 ## Three faults
 
-Status: the job, the check and the script are written and tested against a stand-in for Ray. **This part has
-not yet run on a cluster.**
+Status: run once on 2026-12-24, on a kind cluster with one node (KubeRay 1.8.0, Ray 2.61.0). All three
+tasks returned their results, and the check found each loss.
 
 A second RayJob
 ([`faults.py`](https://github.com/MSKazemi/novafabric/blob/main/examples/kuberay-rayjob/faults.py))
