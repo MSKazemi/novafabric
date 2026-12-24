@@ -1,7 +1,8 @@
 # Binding MCP tool calls to Kubernetes audit evidence
 
 **Status: experimental.** A Python API only; there is no `nova` command. Tested on synthetic
-data only, not on a real cluster (Kubernetes or OpenShift) or a real MCP server.
+data and on [one kind cluster](#try-it-on-a-real-cluster) with an MCP server written for the test,
+not on OpenShift or with a vendor's MCP server.
 
 This reports, for each MCP `tools/call` in a capsule, which API requests it can be linked to,
 which API user made them and what the API server decided. It uses the signed envelope from
@@ -54,6 +55,14 @@ envelope covers more than one, the audit log had unusable lines or a truncated e
 no usable audit ID or two that differ, or `tool-calls.jsonl` has unreadable lines. Tool results are never read
 for IDs or approvals.
 
+`tool_status` is what the MCP server answered and `authorization` what the API server decided, so
+they can differ: a refused read that the tool reports as a success is `denied`, and an allowed read
+after which the tool failed is `allowed` with `tool_status: error`. A tool that asks another backend,
+such as a tracing store, makes no API request and is `unknown`.
+
+[`cases.json`](../../tests/fixtures/mcp_k8s_correlation/cases.json) holds 17 made-up cases with the
+calls, audit events, spans and expected result of each.
+
 ## What `allowed` does not mean
 
 It says the API server allowed the user it authenticated, often the MCP server's own service
@@ -100,6 +109,7 @@ To keep tenants apart:
 | A client forges its trace context inside its own tenant | Not detected | no |
 | The ingester's signing key is misused, or one key signs for both tenants | Not detected: use one key per tenant | no |
 | Audit lines removed before the export | Not detected | no |
+| The server makes a request whose span has no audit ID, or no span | Not detected: the call can be `allowed` on its other requests | yes, for the span |
 | A gateway between client and server changes the request | Not detected: only the request the proxy saw is recorded | no |
 
 Outside this check: whether the namespaces, their network and their egress are isolated in the cluster,

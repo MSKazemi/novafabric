@@ -1,7 +1,7 @@
 # Derived evidence from a Kubernetes audit log
 
 **Status: experimental.** A Python API only; there is no `nova` command. Tested on synthetic
-data only, not on a real cluster (Kubernetes or OpenShift).
+data and on [one kind cluster](k8s-tool-call-binding.md#try-it-on-a-real-cluster), not on OpenShift.
 
 An operator who is authorized to read the API server's audit log exports it (JSON lines of
 `audit.k8s.io/v1` events). NovaFabric reads that file, and optionally an OTLP/JSON trace
