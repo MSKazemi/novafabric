@@ -193,7 +193,11 @@ def verify_sod(
     except EnvelopeError as exc:
         return _refused(3, "proposal signature invalid", exc)
 
-    proposal_predicate = json.loads(proposal_payload)
+    proposal_predicate = _signed_object(proposal_payload)
+    if proposal_predicate is None:
+        msg = "the signed proposal is not a JSON object"
+        log.warning(msg)
+        return VerifyResult(passed=False, exit_code=3, message=msg)
     if content_digest is not None:
         problem = _digest_problem(proposal_predicate, capsule_id, content_digest)
         if problem is not None:
@@ -207,16 +211,20 @@ def verify_sod(
         )
         log.warning(msg)
         return VerifyResult(passed=False, exit_code=10, message=msg)
-    policy_version_str = proposal_predicate.get("policy_version", "")
+    policy_version = _signed_policy_version(proposal_predicate)
+    if policy_version is None:
+        msg = "the proposal's signed policy_version is not a policy version number"
+        log.warning(msg)
+        return VerifyResult(passed=False, exit_code=3, message=msg)
+    policy_version_str = str(policy_version)
 
     try:
-        policy_version = int(policy_version_str)
         policy = _load_policy(policy_store.get_by_version(policy_version), trust)
     except _PolicyShapeError as exc:
         msg = f"policy not usable (version={policy_version_str!r}): {exc}"
         log.warning(msg)
         return VerifyResult(passed=False, exit_code=3, message=msg)
-    except (ValueError, PolicyNotFoundError) as exc:
+    except (ValueError, PolicyNotFoundError, RecursionError) as exc:
         msg = f"policy not found (version={policy_version_str!r}): {exc}"
         log.warning(msg)
         return VerifyResult(passed=False, exit_code=3, message=msg)
@@ -230,7 +238,7 @@ def verify_sod(
     # proposal or approval through, however old the policy it cites.
     try:
         current_policy = _load_policy(policy_store.get_latest(), trust)
-    except (ValueError, PolicyNotFoundError, EnvelopeError) as exc:
+    except (ValueError, PolicyNotFoundError, EnvelopeError, RecursionError) as exc:
         return _refused(3, "current policy could not be loaded", exc)
 
     proposer_key_ids: list[str] = policy.get("proposer_key_ids", [])
@@ -269,10 +277,14 @@ def verify_sod(
     except EnvelopeError as exc:
         return _refused(4, "approval signature invalid", exc)
 
-    approval_predicate = json.loads(approval_payload)
+    approval_predicate = _signed_object(approval_payload)
+    if approval_predicate is None:
+        msg = "the signed approval is not a JSON object, so it holds no decision"
+        log.warning(msg)
+        return VerifyResult(passed=False, exit_code=8, message=msg)
     # Review replay-lineage-registry-07: the approver signs a decision; a signed
     # "rejected" is the checker saying no, not an approval of any kind.
-    decision = approval_predicate.get("decision") if isinstance(approval_predicate, dict) else None
+    decision = approval_predicate.get("decision")
     if decision != "approved":
         msg = f"the approver did not approve: the signed decision is {decision!r}"
         log.warning(msg)
@@ -296,15 +308,17 @@ def verify_sod(
     # ------------------------------------------------------------------
     try:
         expected_digest = envelope_digest(proposal_envelope_bytes)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         # RFC 8785 cannot represent every JSON number (jcs refuses an integer above
-        # 2**53). An envelope that cannot be canonicalized cannot match any digest, so
-        # it fails the digest check; it must not raise out of the verifier.
+        # 2**53), and jcs gives up on deep nesting that json still reads. An envelope
+        # that cannot be canonicalized cannot match any digest, so it fails the digest
+        # check; it must not raise out of the verifier.
         public = "proposal envelope is not canonicalizable (RFC 8785)"
         msg = f"{public}: {exc}"  # names the number, which no signature covers
         log.warning(msg)
         return VerifyResult(passed=False, exit_code=5, message=msg, public_message=public)
-    actual_digest = approval_predicate.get("proposal_digest", {}).get("sha256", "")
+    signed_digest = approval_predicate.get("proposal_digest")
+    actual_digest = signed_digest.get("sha256") if isinstance(signed_digest, dict) else None
 
     if actual_digest != expected_digest:
         msg = "proposal_digest mismatch"
@@ -354,9 +368,42 @@ def verify_sod(
     )
 
 
+def _signed_object(payload: bytes) -> dict[str, Any] | None:
+    """The JSON object that was signed, or None: a signature vouches for bytes, not a shape."""
+    try:
+        value = json.loads(payload)
+    except (ValueError, RecursionError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _signed_text(value: object) -> str | None:
+    """*value* when it is text, else None.
+
+    JSON text can hold a lone surrogate, which no HTTP answer can carry: it becomes ``?``.
+    """
+    if not isinstance(value, str):
+        return None
+    return value.encode("utf-8", "replace").decode("utf-8")
+
+
+def _signed_policy_version(predicate: dict[str, Any]) -> int | None:
+    """The ``policy_version`` a proposal cites, or None when it can name no stored policy.
+
+    The schema says text; a whole number was always read as well.
+    """
+    value = predicate.get("policy_version")
+    if isinstance(value, bool) or not isinstance(value, str | int):
+        return None
+    try:
+        version = int(value)
+    except ValueError:
+        return None
+    return version if 0 <= version < 2**63 else None  # the store's integer range
+
+
 def _signed_environment(predicate: dict[str, Any]) -> str | None:
-    environment = predicate.get("target_environment")
-    return environment if isinstance(environment, str) else None
+    return _signed_text(predicate.get("target_environment"))
 
 
 def governing_proposal(
@@ -396,13 +443,55 @@ def governing_proposal(
             log.warning("%s", exc)
         except (
             BundleNotFoundError, EnvelopeError, OSError,
-            ValueError, KeyError, TypeError, AttributeError,
+            ValueError, KeyError, TypeError, AttributeError, RecursionError,
         ) as exc:
             log.warning("proposal %s for %s is unusable: %s", proposal_uuid, capsule_id, exc)
         oldest = datetime.min.replace(tzinfo=UTC)
         return damaged, verified, signed_at or oldest, proposal_uuid
 
     return max(proposal_uuids, key=rank)
+
+
+@dataclass(frozen=True)
+class StoredProposal:
+    """What a stored proposal says, for a listing (see :func:`stored_proposal`).
+
+    A field is empty when the proposal does not verify or signed something else than text.
+    """
+
+    proposer_subject: str = ""
+    justification: str = ""
+    timestamp: str = ""
+    policy_version: str = ""
+
+
+def stored_proposal(
+    capsule_id: str,
+    proposal_uuid: str,
+    bundle_store: PromoteBundleStore,
+    *,
+    trust: PromoteTrust | None = None,
+) -> StoredProposal:
+    """The signed fields of a proposal; it does not run the checks of :func:`verify_sod`."""
+    try:
+        payload, subject = verify_promote_envelope(
+            bundle_store.get_proposal(capsule_id, proposal_uuid),
+            PROPOSAL_PAYLOAD_TYPE,
+            trust=trust,
+        )
+    except (BundleNotFoundError, EnvelopeError, ValueError) as exc:
+        log.warning("proposal %s for %s is unreadable: %s", proposal_uuid, capsule_id, exc)
+        return StoredProposal()
+    signed = _signed_object(payload) or {}
+    version = signed.get("policy_version")
+    if isinstance(version, int) and not isinstance(version, bool):
+        version = str(version)
+    return StoredProposal(
+        proposer_subject=subject,
+        justification=_signed_text(signed.get("justification")) or "",
+        timestamp=_signed_text(signed.get("timestamp")) or "",
+        policy_version=_signed_text(version) or "",
+    )
 
 
 @dataclass(frozen=True)
@@ -446,10 +535,7 @@ def stored_decision(
         return StoredDecision("unreadable")
     decision = predicate.get("decision") if isinstance(predicate, dict) else None
     if decision == "approved":
-        signed_at = predicate.get("timestamp")
-        return StoredDecision(
-            "approved", subject, signed_at if isinstance(signed_at, str) else None
-        )
+        return StoredDecision("approved", subject, _signed_text(predicate.get("timestamp")))
     return StoredDecision("rejected" if decision == "rejected" else "unreadable")
 
 
@@ -697,7 +783,7 @@ def _active_bypass(
             envelope = bundle_store.get_bypass(capsule_id, bypass_uuid)
             payload, subject = verify_promote_envelope(envelope, BYPASS_PAYLOAD_TYPE, trust=trust)
             predicate = json.loads(payload)
-        except (BundleNotFoundError, EnvelopeError, ValueError) as exc:
+        except (BundleNotFoundError, EnvelopeError, ValueError, RecursionError) as exc:
             log.warning("bypass %s for %s rejected: %s", bypass_uuid, capsule_id, exc)
             continue
         if not isinstance(predicate, dict) or predicate.get("capsule_id") != capsule_id:
@@ -730,7 +816,7 @@ def _active_bypass(
         if policy is None:
             try:
                 policy = _load_policy(policy_store.get_latest(), trust)
-            except (PolicyNotFoundError, EnvelopeError, ValueError) as exc:
+            except (PolicyNotFoundError, EnvelopeError, ValueError, RecursionError) as exc:
                 log.warning("bypass refused: no usable promote policy: %s", exc)
                 return None
         if subject not in list(policy.get("approver_key_ids", [])):

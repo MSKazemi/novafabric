@@ -7809,17 +7809,10 @@ def create_app(
     async def seal_list_proposals_endpoint(capsule_id: str) -> list[dict[str, Any]]:
         """List all proposals for a capsule with their approval status."""
         capsule_id = _require_path_segment(capsule_id, "capsule_id")
-        import json as _json
 
         from novafabric.promote.bundle_store import PromoteBundleStore
-        from novafabric.promote.exceptions import BundleNotFoundError
-        from novafabric.promote.predicates import (
-            PROPOSAL_PAYLOAD_TYPE,
-            EnvelopeError,
-            verify_promote_envelope,
-        )
         from novafabric.promote.service_data_dir import service_seal_data_dir
-        from novafabric.promote.verifier import stored_decision
+        from novafabric.promote.verifier import stored_decision, stored_proposal
 
         data_dir = service_seal_data_dir()
         bundle_store = PromoteBundleStore(
@@ -7830,30 +7823,17 @@ def create_app(
         proposal_uuids = bundle_store.list_proposals(capsule_id)
         _whole_or_413(proposal_uuids, "proposals")
         for proposal_uuid in proposal_uuids:
-            proposer_subject = justification = timestamp = policy_version = ""
-
-            try:
-                payload_bytes, ps = verify_promote_envelope(
-                    bundle_store.get_proposal(capsule_id, proposal_uuid), PROPOSAL_PAYLOAD_TYPE
-                )
-                proposer_subject = ps
-                pred = _json.loads(payload_bytes)
-                justification = pred.get("justification", "")
-                timestamp = pred.get("timestamp", "")
-                policy_version = str(pred.get("policy_version", ""))
-            except (BundleNotFoundError, EnvelopeError, ValueError):  # pragma: no cover
-                pass
-
+            proposal = stored_proposal(capsule_id, proposal_uuid, bundle_store)
             # A signed "rejected" is stored in the same place and is not an approval.
             stored = stored_decision(capsule_id, proposal_uuid, bundle_store)
 
             summaries.append({
                 "uuid": proposal_uuid,
                 "capsule_id": capsule_id,
-                "proposer_subject": proposer_subject,
-                "justification": justification,
-                "timestamp": timestamp,
-                "policy_version": policy_version,
+                "proposer_subject": proposal.proposer_subject,
+                "justification": proposal.justification,
+                "timestamp": proposal.timestamp,
+                "policy_version": proposal.policy_version,
                 "has_approval": stored.decision == "approved",
                 "approver_subject": stored.approver_subject,
                 "approval_timestamp": stored.timestamp,
