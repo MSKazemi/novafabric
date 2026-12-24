@@ -216,7 +216,7 @@ def test_cli_emit_with_facets(tmp_path: Path) -> None:
     assert facets[OTEL_CORRELATION_FACET_KEY]["trace_id"] == "c" * 32
 
 
-def test_otel_correlation_names_the_span_emit_otel_genai_sends(tmp_path: Path) -> None:
+def test_otel_correlation_names_the_span_emit_otel_genai_writes(tmp_path: Path) -> None:
     """`nova capture` writes no trace_id or span_id, so the facet was never attached."""
     from novafabric.otel.genai_emitter import emit_spans
 

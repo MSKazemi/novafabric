@@ -233,7 +233,7 @@ def build_run_facets(
     if with_otel_correlation:
         if manifest.get("trace_id") is None and manifest.get("span_id") is None:
             # `nova capture` records neither. The run's OTel GenAI spans have ids derived
-            # from its run id, so these are the ones `nova emit-otel-genai` sends.
+            # from its run id, so these are the ones `nova capture --emit-otel-genai` writes.
             from novafabric.otel.genai_emitter import run_span_ids
 
             trace_id, span_id = run_span_ids(run_id)
