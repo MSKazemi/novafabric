@@ -3,9 +3,9 @@
 Every number here is reproducible with a command on this page. **If you cannot
 re-run it, treat it as marketing, not measurement** — including these.
 
-All figures below were measured on one machine on **2026-08-05** with NovaFabric
-**0.100.1**. They are *not* a promise about your hardware; they are a starting
-point and a method.
+Except where a section says otherwise, the figures below were measured on one machine on
+**2026-08-05** with NovaFabric **0.100.1**. They are *not* a promise about your hardware;
+they are a starting point and a method.
 
 > **Hardware, stated because it changes every number:** 13th Gen Intel Core
 > i7-13700 (24 threads), 62 GB RAM, Linux 6.8.0, Python 3.12. A CI runner has
@@ -43,9 +43,12 @@ CI runner, and a gate that flakes gets ignored.
 
 **Read this honestly.** This is the *fixed* cost of a capture: process setup,
 hook installation, environment lock, redaction scan, and capsule write. It is
-essentially constant, so it disappears against a workload of any real length —
-a 40-second agent run pays under half a percent. For a workload that finishes in
-10 ms, it dominates. **NovaFabric is not built for capturing 10 ms workloads.**
+essentially constant, so it shrinks against a longer workload: 168.8 ms is under
+half a percent of a 40-second agent run. It is measured inside a running Python
+process, so it is **not** the cost of the `nova capture` command. That was
+[2.3 to 2.7 seconds](#openai-compatible-and-gemini-sdk-calls-experimental) in the
+measurement below, or 6 to 7 percent of the same 40 seconds. For a workload that
+finishes in 10 ms, either one dominates. **NovaFabric is not built for capturing 10 ms workloads.**
 
 ### OpenAI-compatible and Gemini SDK calls (experimental)
 
@@ -58,8 +61,36 @@ Each pair runs one SDK workload (chat, streamed chat and tool call, five rounds)
 against a loopback provider, without and with `nova capture`, and the script reports the
 paired differences in milliseconds: for the whole process, and for the SDK calls alone.
 It stops with an error if either arm did not make the expected requests or the captured run
-did not record every call. The payloads are synthetic and no vendor API is called, so the
-result says nothing about a vendor's latency. No measured result is published here yet.
+did not record every call. The payloads are synthetic, so the result says
+nothing about a vendor's latency. **The vendors' real APIs were not tested**, here or in the
+[replay support matrix](architecture/replay-modes.md#support-matrix).
+
+Measured on 2026-12-24 with a development build of NovaFabric (commit `9ed729c35bb`),
+`openai` 3.74.1 and `google-genai` 2.34.0, on one AWS virtual machine (c7i.8xlarge: Intel
+Xeon Platinum 8488C, 32 virtual CPUs, Python 3.12.16). 30 pairs of 15 calls each, after 2
+discarded pairs. Times are in milliseconds; "added" is the paired difference, capture minus
+control:
+
+| | Control median | Capture median | Added median | Added p95 | Added min | Added max |
+|---|---|---|---|---|---|---|
+| OpenAI-compatible, whole process | 532.3 | 2862.7 | **2329.6** | 2346.1 | 2293.8 | 2349.5 |
+| OpenAI-compatible, 15 SDK calls | 72.5 | 63.6 | **-9.2** | -6.6 | -12.0 | -6.2 |
+| Gemini, whole process | 848.4 | 3539.6 | **2689.6** | 2744.0 | 2635.9 | 2775.9 |
+| Gemini, 15 SDK calls | 262.5 | 277.5 | **15.0** | 17.3 | 7.6 | 20.0 |
+
+- **Almost all of the cost is outside the calls.** The command added 2.3 to 2.8 seconds to
+  every run. The whole-process time includes starting the `nova` command, installing the
+  hooks and writing the capsule; the script does not split it further. It depends on the
+  machine: an earlier test on a VM with 8 virtual CPUs found a mean of 4.56 seconds
+  ([SLO catalog](slo.md)).
+- **For the calls, read "about a millisecond or less each", not a speed-up.** The median difference
+  per call is 1.0 ms for Gemini and -0.6 ms for the OpenAI-compatible SDK. The negative value
+  was there in all 30 pairs, so it is not noise, but it does not mean that capture makes calls
+  faster. One possible reason, not checked, is that capture does some of the SDK's first-call
+  loading before the timer starts.
+- **Not measured:** real vendor APIs, async clients, errors and retries, large payloads,
+  parallel calls, sealing, memory use, and any other machine. This is one run on one machine,
+  not a guarantee.
 
 ## 2. NovaSeal signing latency
 
