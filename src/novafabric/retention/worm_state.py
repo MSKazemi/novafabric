@@ -57,9 +57,9 @@ from novafabric.retention.holds import (
     entry_present,
     hold_roots,
     link_does_not_resolve,
+    location_problem,
     refuse_lost_location,
     registry_file_entries,
-    unresolved_link_on_path,
 )
 from novafabric.storage._local_worm import WormDatabaseUnreadableError, read_worm_entries
 
@@ -104,9 +104,9 @@ def worm_db_paths(
             return registry_file_entries(registry, WORM_DB_FILENAME, extra_roots=extra_roots)
         found: list[Path] = []
         for root in hold_roots(extra_roots):
-            broken = unresolved_link_on_path(root)
-            if broken is not None:
-                raise RegistryStateUnreadableError(broken, UNRESOLVED_LINK_REASON)
+            problem = location_problem(root)
+            if problem is not None:
+                raise RegistryStateUnreadableError(*problem)
             try:
                 names = sorted(os.listdir(root))
             except (FileNotFoundError, NotADirectoryError):

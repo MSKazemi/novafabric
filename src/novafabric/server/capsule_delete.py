@@ -421,8 +421,8 @@ def registry_policies(
         entry_present,
         hold_roots,
         link_does_not_resolve,
+        location_problem,
         refuse_lost_location,
-        unresolved_link_on_path,
     )
     from novafabric.storage._retention import RetentionPolicy
 
@@ -437,9 +437,9 @@ def registry_policies(
     extra_roots = _hold_roots(capsule_dir, locations)
     for root in hold_roots(extra_roots):
         # A location behind a link to unmounted storage is unreadable, not absent.
-        broken = unresolved_link_on_path(root)
-        if broken is not None:
-            raise _unavailable(broken, UNRESOLVED_LINK_REASON)
+        problem = location_problem(root)
+        if problem is not None:
+            raise _unavailable(*problem)
         try:
             names = sorted(os.listdir(root))
         except (FileNotFoundError, NotADirectoryError):
