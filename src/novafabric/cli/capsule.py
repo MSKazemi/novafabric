@@ -81,8 +81,8 @@ def capsule_delete(
 
     Exit codes: 0 = deleted; 1 = refused, not found, or the delete failed (nothing
     is reported or audited as deleted); 4 = deleted, but the erasure is incomplete:
-    a PostgreSQL metadata store is configured
-    (NOVAFABRIC_METADATA_BACKEND=postgres) and is not cleared.
+    a store that is not cleared is configured (a PostgreSQL metadata store or
+    registry, or a non-SQLite lineage backend); the warning names each one.
 
     Scope: single capsule.
 

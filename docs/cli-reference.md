@@ -11908,13 +11908,29 @@ runs `VACUUM` on those SQLite databases so deleted text does not stay on free pa
 
 **What is not erased** (experimental). This command and `nova retention apply` do not clear:
 
-- **A PostgreSQL metadata store.** With `NOVAFABRIC_METADATA_BACKEND=postgres` in the
-  command's environment, the command names it, records `not_erased` in the audit log and
-  exits **4**: deleted, but the erasure is incomplete. Delete the run's rows from `runs`,
-  `capsules` and `signatures` yourself. A host without that setting cannot tell that a
-  server elsewhere indexed the run, and exits 0.
-- **Non-SQLite lineage backends** (PostgreSQL, Apache AGE, JanusGraph, KuzuDB). No `nova`
-  command writes a run to them; if your own code did, remove it there. This is not detected.
+- **A PostgreSQL metadata store.** Delete the run's rows from `runs`, `capsules` and
+  `signatures` yourself.
+- **A PostgreSQL registry or lineage store** (a `backend: postgres` server, a
+  `nova migrate-to-postgres` copy, or your own `PostgresLineageStore`). Delete the run's rows
+  from `lineage_edges` and `lineage_nodes` yourself.
+- **Other non-SQLite lineage backends**: KuzuDB (filled by `nova lineage consume`), Apache
+  AGE and JanusGraph. Remove the run there yourself.
+
+When one of these is configured, the command names it, records `not_erased` in the audit log
+and exits **4**: deleted, but the erasure is incomplete. Nothing is connected to, so the
+store *may* hold the run's rows. It is detected from:
+
+| Name under `not_erased` | Detected from |
+|---|---|
+| `postgresql-metadata-store` | `NOVAFABRIC_METADATA_BACKEND=postgres` |
+| `postgresql-lineage` | `NOVAFABRIC_BACKEND` or `NOVAFABRIC_SERVER_BACKEND` = `postgres`, or `NOVAFABRIC_POSTGRES_DSN` or `NOVA_DSN` set |
+| `kuzudb-lineage` | a file at `NOVA_KUZU_PATH` (else `./.nova/kg/lineage.kuzu`), or `NOVA_LINEAGE_BACKEND=kuzudb`, or `NOVA_KUZU_DB_PATH` set |
+| `janusgraph-lineage` | `NOVA_LINEAGE_BACKEND=janusgraph` or `NOVA_JANUSGRAPH_URL` set |
+| `non-sqlite-lineage` | any other value of `NOVA_LINEAGE_BACKEND` except `sqlite` |
+
+**Exit 0 is not proof of complete erasure.** A store that only your own code uses (Apache
+AGE has no setting at all), a KuzuDB file named with `--kuzu-path`, or a server configured
+on another host cannot be seen from this command's environment.
 
 The server and dashboard delete routes remove the same local rows. They do not run `VACUUM`,
 so deleted text can remain on free pages of those databases.
@@ -12163,7 +12179,7 @@ query-cache rows before its files (if that fails, the capsule is kept and record
 runs `VACUUM` once on those SQLite databases so deleted text does not stay on free pages (time and
 free disk grow with their size; a database that cannot be scrubbed is named on stderr; a
 PostgreSQL metadata store and non-SQLite lineage backends are not covered, see
-[what is not erased](#nova-capsule-delete-capsule-id), and with a PostgreSQL store configured
+[what is not erased](#nova-capsule-delete-capsule-id), and with one of them configured
 `apply` adds `not_erased` to each purge record and exits 4; `nova capsule
 delete` and the server delete routes remove the same rows); they also remove the run from the
 local knowledge graph and its ingest tracker (experimental: at `NOVA_KG_PATH`, else
