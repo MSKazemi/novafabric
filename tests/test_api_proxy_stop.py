@@ -290,6 +290,95 @@ def test_a_client_that_takes_no_bytes_does_not_hold_up_the_stop(
     assert record["extensions"]["io.novafabric.stream_complete"] is False
 
 
+def test_all_open_streams_stop_together(tmp_path: Path, upstream: Upstream) -> None:
+    """Writing a record takes time; the other streams must not go on meanwhile."""
+
+    def two_events(handler: BaseHTTPRequestHandler) -> None:
+        upstream.stream_and_hold(handler)
+        handler.wfile.write(_event({"content": "late"}))
+
+    upstream.answer = two_events
+    proxy, sinks = _proxy(tmp_path, upstream), [Sink(), Sink(), Sink()]
+    clients = [
+        threading.Thread(
+            target=proxy._relay_stream, args=(PATH, {}, STREAM_REQUEST, sink), daemon=True
+        )
+        for sink in sinks
+    ]
+    for client, sink in zip(clients, sinks, strict=True):
+        client.start()
+        assert sink.first.wait(20)
+    record_call = proxy._record_call
+
+    def slowly(**fields: Any) -> None:
+        # Until the other two streams have moved on: ended, or sent the late piece.
+        upstream.release.set()
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline and 2 > sum(
+            len(sink.got) > 1 or not client.is_alive()
+            for client, sink in zip(clients, sinks, strict=True)
+        ):
+            time.sleep(0.01)
+        record_call(**fields)
+
+    proxy._record_call = slowly  # type: ignore[method-assign]
+    proxy._record_in_flight()
+    for client in clients:
+        client.join(20)
+
+    assert [b"".join(sink.got) for sink in sinks] == [_event({"content": "Hé"})] * 3
+    contents = [r["gen_ai.response.choices"][0]["message"]["content"] for r in _records(tmp_path)]
+    assert contents == ["Hé"] * 3
+
+
+def test_a_stop_just_before_the_answer_begins_gives_the_client_an_error(
+    tmp_path: Path, upstream: Upstream, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The upstream has answered, the client has nothing yet: both hear of no response."""
+    upstream.answer = upstream.stream_and_hold
+    proxy, sink = _proxy(tmp_path, upstream), Sink()
+    relayed_headers = api_proxy._filter_response_headers
+
+    def stop_first(headers: Any) -> list[tuple[str, str]]:
+        proxy._record_in_flight()
+        return relayed_headers(headers)
+
+    monkeypatch.setattr(api_proxy, "_filter_response_headers", stop_first)
+    proxy._relay_stream(PATH, {}, STREAM_REQUEST, sink)
+
+    assert sink.status == 503
+    assert b"stopped" in b"".join(sink.got)
+    [record] = _records(tmp_path)
+    assert record["error"]["type"] == "NoResponse"
+
+
+def test_a_stop_while_the_answer_begins_records_a_stream(
+    tmp_path: Path, upstream: Upstream
+) -> None:
+    upstream.answer = upstream.stream_and_hold
+    proxy = _proxy(tmp_path, upstream)
+    stop = threading.Thread(target=proxy._record_in_flight, daemon=True)
+
+    class Starting(Sink):
+        def start(self, status: int, *_: Any) -> None:
+            [flight] = proxy._flights.values()
+            stop.start()
+            deadline = time.monotonic() + 20
+            while not flight._claimed.locked() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            super().start(status)
+
+    sink = Starting()
+    proxy._relay_stream(PATH, {}, STREAM_REQUEST, sink)
+    stop.join(20)
+
+    assert sink.status == 200
+    assert not sink.ended
+    [record] = _records(tmp_path)
+    assert record["status"] == "success"
+    assert record["extensions"]["io.novafabric.stream_complete"] is False
+
+
 # ── Bodies that cannot be read ───────────────────────────────────────────────
 
 
