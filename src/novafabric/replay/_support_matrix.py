@@ -55,6 +55,7 @@ _SLICE4 = "tests/replay/test_slice4_matching_and_echo_contract.py"
 _ECHO = "tests/replay/test_echo_and_nested_coverage_e2e.py"
 _ADK = "tests/replay/test_adk_tool_replay_e2e.py"
 _OAI = "tests/replay/test_openai_agents_tool_replay_e2e.py"
+_PYDANTIC_PROBE = "tests/replay/test_pydantic_ai_tool_seam_probe.py"
 _HF = "tests/capture/test_hf_inference_capture.py"
 _HF_E2E = "tests/replay/test_hf_inference_replay_e2e.py"
 _SMOL = "tests/adapters/test_smolagents.py"
@@ -1085,6 +1086,27 @@ ROWS: tuple[SurfaceRow, ...] = (
             f"{_LAST_CALL}::test_the_capture_time_summary_names_the_last_call_gap",
         ),
         servers=("langchain_core.tools.BaseTool",),
+    ),
+    SurfaceRow(
+        surface="Pydantic AI tool (`@agent.tool`, `FunctionToolset` and other toolsets)",
+        capture="no tool record; the model calls around it are recorded",
+        replay="not intercepted",
+        replay_note=(
+            "runs **live**: there is no Pydantic AI tool replay. A probe of the library "
+            "(`pydantic-ai-slim` 2.84.0) shows that a `WrapperToolset` around each leaf "
+            "toolset can answer a call before the tool body runs and keeps approval checks "
+            "and `before_tool_execute` hooks, which `wrap_tool_execute` does not. "
+            "`MCPToolset` calls reach `mcp.ClientSession.call_tool`, the MCP surface"
+        ),
+        streaming="—",
+        asynchronous="—",
+        status="not controlled",
+        evidence=(
+            f"{_PYDANTIC_PROBE}::test_both_seams_answer_before_the_body_runs",
+            f"{_PYDANTIC_PROBE}::test_only_the_leaf_seam_keeps_a_toolset_approval_check",
+            f"{_PYDANTIC_PROBE}::test_answering_in_wrap_tool_execute_skips_every_before_hook",
+            f"{_PYDANTIC_PROBE}::test_mcp_tools_reach_the_mcp_client_session",
+        ),
     ),
     SurfaceRow(
         surface="MCP session set-up (server start, `initialize`, `list_tools`)",
