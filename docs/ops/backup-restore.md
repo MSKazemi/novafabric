@@ -654,16 +654,21 @@ own copy); signing keys unless `--include-keys`; and legal holds kept in the leg
 `config.redacted.yaml`, which restore does not rename back.
 
 **Backups of v0.122.0 and earlier hold no `registries/`** and do not say so: no legal hold, WORM
-lock or retention policy is in them. `nova restore` prints a warning on stderr for such a set and goes
+lock or retention policy is in them. Nor are `sessions/`, `replays/`, `evidence/` (the signed bundles
+exported from the dashboard) and `promote/`. `nova restore` prints a warning on stderr for such a set and goes
 on. A capsule on hold in the old home is then on hold only if the target home's `registries/` has
-that hold. Copy `registries/` and `sessions/` from the old home before you delete anything.
+that hold. Copy `registries/`, `sessions/`, `replays/`, `evidence/` and `promote/` from the old home before you delete anything.
 
 **Also not in a set, and named only when present (works today):** `sessions/`,
 `evidence/` (other than the erasure receipts), `replays/`, `dashboards/`,
-`exports/`, `policy/`, `legal_hold/`, `compliance/`, `object_store/`, `otlp-logs/`,
+`exports/`, `policy/`, `promote/` (signed proposals and approvals), `legal_hold/`, `compliance/`, `object_store/`, `otlp-logs/`,
 `otlp-requests/` (without it, an OTLP request sent again after a restore makes a second
 capsule) and `jobs.db`. The `home-stores-not-backed-up` coverage row lists the ones that
-hold files; back them up yourself. A configured capsule store that is not there
+hold files; back them up yourself. A `stores-outside-home-not-backed-up` row names the
+stores that hold files outside the home: those a variable moved there (for example
+`NOVAFABRIC_EVIDENCE_DIR`, `NOVAFABRIC_SESSION_DIR` or `NOVAFABRIC_DB_PATH`), and the signed
+promotion bundles in `~/.local/share/novafabric/promote/` when `NOVAFABRIC_HOME` is not set.
+Run the backup with the server's environment, or it cannot know about them. A configured capsule store that is not there
 (an unmounted volume) is named by a `capsule-store-missing` row, and a `--tenant`
 with no run chain is named in the `object-store` row. The command still exits 0,
 so read the coverage table.
