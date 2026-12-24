@@ -624,7 +624,9 @@ With the setting off it has one entry.
 ```
 
 The other fields cover the whole request: the counts are totals of what was written, `sealed`
-is true only if every capsule is sealed, and `finalization_error` is the first one.
+is true only if every capsule is sealed, and `finalization_error` is about the first one that
+could not be finalized. It names the capsule and an error reference; the reason is in the server
+log under that reference, and in the capsule's `metadata.finalization_error`.
 **`capsule_id` is only the first written capsule's**, so a client that reads nothing else sees
 one of several capsules. A response never names a capsule that was not written: a capsule that
 could not be written is an entry with `"capsule_id": null` and a `write_error`, and the server

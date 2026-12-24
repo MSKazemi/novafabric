@@ -55,7 +55,15 @@ logger = logging.getLogger(__name__)
 
 
 class ScoreStoreError(ValueError):
-    """The store cannot take this capsule's scores; nothing is written."""
+    """The store cannot take this capsule's scores; nothing is written.
+
+    ``public_message`` is what an HTTP route answers with: the message itself, unless it
+    quotes a path or an error from below, which only the CLI and logs show.
+    """
+
+    def __init__(self, message: str, *, public_message: str | None = None) -> None:
+        super().__init__(message)
+        self.public_message = public_message or message
 
 
 class ScoreSealBrokenError(ScoreStoreError):
@@ -379,7 +387,13 @@ def score_target(
         if not store_checked:
             store.read(key)  # a linked or unreadable place is refused before any work
     except ValueError as exc:
-        raise ScoreStoreError(f"{exc}. Nothing was written.") from exc
+        raise ScoreStoreError(
+            f"{exc}. Nothing was written.",
+            public_message=(
+                f"the stored scores of sealed capsule {capsule_dir.name} cannot be read; "
+                "nothing was written"
+            ),
+        ) from exc
     return ScoreTarget(None, store, key)
 
 

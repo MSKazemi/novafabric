@@ -324,6 +324,13 @@ def _break_scores(
 
     if site == "supersedes":  # its own message names the scores file in full
         return {**_SCORE, "supersedes": "01ARZ3NDEKTSV4RRFFQ69G5FAV"}
+    if site == "store":  # a sealed capsule's own place among the stored scores
+        monkeypatch.setattr(score_store, "_score_refusal", lambda capsule_dir: None)
+        monkeypatch.setattr(score_store, "is_sealed", lambda capsule_dir: True)
+        monkeypatch.setattr(score_store, "_key_for", lambda *args: score_store.ScoreKey(RUN, "a" * 64))
+        monkeypatch.setattr(score_store.FileScoreStore, "read", _raiser(ValueError(detail)))
+        monkeypatch.setattr(score_submission, "capsule_scores", lambda root: [])
+        return _SCORE
     if site == "record":
         monkeypatch.setattr(score_submission, "capsule_scores", _raiser(ValueError(detail)))
         return _SCORE
@@ -340,7 +347,7 @@ def _break_scores(
 
 
 @pytest.mark.parametrize("side", ["serve", "server"])
-@pytest.mark.parametrize("site", ["supersedes", "record", "entry", "append"])
+@pytest.mark.parametrize("site", ["supersedes", "store", "record", "entry", "append"])
 def test_score_refusals_name_no_server_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, side: str, site: str
 ) -> None:
@@ -355,6 +362,38 @@ def test_score_refusals_name_no_server_path(
     _assert_fixed(r, r.status_code, tmp_path)
     assert "nothing" in r.text or "not present" in r.text
     assert "error ref " in r.text
+
+
+def test_a_sealed_capsule_with_an_unreadable_seal_still_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _serve(tmp_path)
+    monkeypatch.setattr(score_store, "_score_refusal", lambda capsule_dir: None)
+    monkeypatch.setattr(score_store, "is_sealed", lambda capsule_dir: True)
+
+    r = client.post(f"/api/runs/{RUN}/scores", headers=HEADERS, json=_SCORE)
+
+    _assert_fixed(r, 422, tmp_path)
+    assert f"capsule {RUN} is sealed and its seal cannot be read" in r.json()["detail"]
+
+
+def test_an_audit_report_check_repeats_only_what_is_wrong_in_the_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.compliance.audit.models import AuditReport
+
+    client = _serve(tmp_path)
+    url, body = "/api/compliance/audit/verify", {"report": {"overall_score": "high"}}
+
+    own = client.post(url, headers=HEADERS, json=body)
+    assert own.status_code == 200 and own.json()["valid"] is False
+    assert "overall_score" in own.json()["errors"][0]
+
+    error = OSError(13, SENTINEL, f"{tmp_path}/internal")
+    monkeypatch.setattr(AuditReport, "model_validate", _raiser(error))
+    r = client.post(url, headers=HEADERS, json=body)
+    _assert_fixed(r, 200, tmp_path)
+    assert r.json()["valid"] is False and "error ref " in r.json()["errors"][0]
 
 
 def test_a_missing_capsule_keeps_its_path_out_of_the_public_message(tmp_path: Path) -> None:
