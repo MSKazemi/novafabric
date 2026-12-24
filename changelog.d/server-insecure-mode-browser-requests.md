@@ -2,7 +2,7 @@
 section: Security
 ---
 
-- **`nova server --insecure-no-auth` refuses requests from web pages (works today).** In that
+- **`nova server start --insecure-no-auth` refuses requests from web pages (works today).** In that
   mode every request is anonymous admin. A cross-origin `Origin` gets 403, and on every
   connection the `Host` must be an IP address, `localhost`, the bind host or a name listed in
   `NOVAFABRIC_SERVER_ALLOWED_HOSTS`. **Behaviour change and upgrade step:** if clients, proxies,
