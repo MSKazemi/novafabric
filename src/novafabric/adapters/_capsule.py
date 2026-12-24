@@ -28,6 +28,7 @@ has to say whether its wire stream is complete.
 from __future__ import annotations
 
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -307,13 +308,18 @@ class ReplayedRun(UncapturedRun):
 
 
 def begin_capture(
-    *, framework: str, run_name: str, data_dir: Path | None
+    *,
+    framework: str,
+    run_name: str,
+    data_dir: Path | None,
+    identity: Mapping[str, str] | None = None,
 ) -> AdapterCapture | UncapturedRun:
     """Open a capsule and claim the wire hooks for one framework invocation.
 
     An unusable capsule store returns an :class:`UncapturedRun` instead of
     raising: capture never blocks the framework call. Under mocked replay it
     returns a :class:`ReplayedRun` and writes nothing (ADR-0306 Q7).
+    *identity* (``_run_lock.IDENTITY_KEYS``) names the call if this process is killed.
     """
     from novafabric.capture._ulid import new_span_id, new_ulid
     from novafabric.capture.hooks import install_all_or_discard
@@ -327,6 +333,7 @@ def begin_capture(
     )
     if writer is None:
         return UncapturedRun()
+    writer.record_identity({"framework": framework, **(identity or {})})
     root_span_id = new_span_id()
 
     return AdapterCapture(

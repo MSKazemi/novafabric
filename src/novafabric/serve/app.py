@@ -14743,7 +14743,7 @@ def _evidence_facts(
             "unsafe_skips": len(skips) if usable else None,
         },
         "recorded_inputs": {"input_files": inputs, "asset_records": assets},
-        "capture_incomplete": None if kind is None else incomplete_capsule_message(kind),
+        "capture_incomplete": None if kind is None else incomplete_capsule_message(kind, cdir),
     }
 
 

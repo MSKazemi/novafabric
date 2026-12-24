@@ -36,7 +36,7 @@ from pydantic import BaseModel
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file, refuse_capsule_links
-from novafabric._capsule_incomplete import incomplete_capsule_kind
+from novafabric._capsule_incomplete import incomplete_capsule_kind, unfinished_call
 from novafabric.compliance.export._seal_guard import (
     CapsuleSealInvalidError,
     files_outside_seal,
@@ -83,17 +83,23 @@ class RayConflict(BaseModel):
 
 
 class RayRejected(BaseModel):
-    """A directory that could not be used; ``name`` is its base name."""
+    """A directory that could not be used; ``name`` is its base name.
+
+    ``logical_id`` and ``parent_run_id`` are what an unfinished attempt recorded when it
+    started. ``logical_id`` None: not known, and then nothing is known of a parent either.
+    """
 
     name: str
     reason: RejectionReason
+    logical_id: str | None = None
+    parent_run_id: str | None = None
 
 
 class RayAttemptReport(BaseModel):
     completeness: Completeness
     operations: list[RayOperation]
     missing_logical_ids: list[str]
-    #: Parents named by a usable attempt that have no usable capsule here themselves.
+    #: Parents named by a usable or an unfinished attempt that have no usable capsule here.
     missing_parent_run_ids: list[str]
     unexpected_logical_ids: list[str]
     conflicts: list[RayConflict]
@@ -127,8 +133,8 @@ def aggregate_ray_attempts(
     duplicates = 0
     for capsule_dir in map(Path, capsule_dirs):
         read = _read_attempt(capsule_dir)
-        if isinstance(read, str):
-            rejected.append(RayRejected(name=capsule_dir.name, reason=read))
+        if isinstance(read, RayRejected):
+            rejected.append(read)
             continue
         by_digest = delivered.setdefault(read.run_id, {})
         if read.digest in by_digest:
@@ -138,7 +144,7 @@ def aggregate_ray_attempts(
 
     operations: dict[str, list[RayAttempt]] = {}
     conflicts: list[RayConflict] = []
-    parents: set[str] = set()
+    parents = {r.parent_run_id for r in rejected if r.parent_run_id is not None}
     others: dict[str, str] = {}  # run_id -> directory name of a capsule without a Ray facet
     for run_id, by_digest in sorted(delivered.items()):
         if len(by_digest) > 1:
@@ -193,10 +199,37 @@ class _Delivery:
     ray: tuple[str, RayAttempt] | None = None
 
 
-def _read_attempt(capsule_dir: Path) -> _Delivery | RejectionReason:
+def _claimed_call(facet: object) -> dict[str, str] | None:
+    """The call a manifest's Ray facet names, in the form a start record has."""
+    if not isinstance(facet, dict):
+        return None
+    from novafabric.capture._run_lock import checked_identity  # noqa: PLC0415
+
+    return checked_identity({k: v for k, v in facet.items() if k != "framework"})
+
+
+def _unfinished(name: str, call: dict[str, str] | None) -> RayRejected:
+    """An attempt that did not finish, with the call it recorded."""
+    call = call or {}
+    ray = "logical_id" in call  # another framework's capture names no logical operation
+    return RayRejected(
+        name=name,
+        reason="incomplete_capture",
+        logical_id=call.get("logical_id"),
+        parent_run_id=call.get("parent_run_id") if ray else None,
+    )
+
+
+def _read_attempt(capsule_dir: Path) -> _Delivery | RayRejected:
     """One capsule, or why it cannot be used."""
     if incomplete_capsule_kind(capsule_dir) is not None:
-        return "incomplete_capture"
+        return _unfinished(capsule_dir.name, unfinished_call(capsule_dir))
+    read = _read_finished(capsule_dir)
+    return RayRejected(name=capsule_dir.name, reason=read) if isinstance(read, str) else read
+
+
+def _read_finished(capsule_dir: Path) -> _Delivery | RayRejected | RejectionReason:
+    """One capsule, or why it cannot be used."""
     try:
         # First: nothing below may read through a link the capsule holds.
         refuse_capsule_links(capsule_dir, operation=_OPERATION, capsule_name=capsule_dir.name)
@@ -218,12 +251,12 @@ def _read_attempt(capsule_dir: Path) -> _Delivery | RejectionReason:
         return "unreadable"
     if not isinstance(manifest, dict):
         return "unreadable"
+    extensions = manifest.get("extensions")
+    facet = extensions.get(EXTENSION_KEY) if isinstance(extensions, dict) else None
     # Capture finished but says it lost something (the capsule is left unsealed).
     metadata = manifest.get("metadata")
     if isinstance(metadata, dict) and metadata.get(FINALIZATION_ERROR_KEY):
-        return "incomplete_capture"
-    extensions = manifest.get("extensions")
-    facet = extensions.get(EXTENSION_KEY) if isinstance(extensions, dict) else None
+        return _unfinished(capsule_dir.name, _claimed_call(facet))
     run_id = manifest.get("run_id")
     if facet is None and isinstance(run_id, str):
         return _Delivery(name=capsule_dir.name, run_id=run_id, digest=digest)

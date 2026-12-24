@@ -336,6 +336,7 @@ class NovaA2AInterceptor:
         writer = open_capsule_writer(self._data_dir, run_id, hook="a2a")
         if writer is None:  # an unusable capsule store: the call runs uncaptured
             return
+        writer.record_identity({"framework": "a2a"})
         created_at = _now()
         t0 = time.monotonic()
         agent_name = getattr(args.agent_card, "name", "unknown-agent")

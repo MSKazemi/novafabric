@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -249,6 +249,11 @@ class CapsuleWriter:
             os.fchmod(fd, 0o600)  # the open() mode is filtered by the umask
         finally:
             os.close(fd)
+
+    def record_identity(self, values: Mapping[str, str]) -> None:
+        """Say in the run's lock which call this is (``_run_lock.IDENTITY_KEYS``). Never raises."""
+        if self._lock_fd is not None:
+            _run_lock.record_identity(self._lock_fd, values)
 
     @property
     def lock_fd(self) -> int | None:

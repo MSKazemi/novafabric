@@ -374,6 +374,7 @@ def _print_troubleshooting() -> bool:
 
 def _print_recovery(capsules: Optional[Path], *, legacy: bool) -> bool:
     """Run ``--recover``; False if any capsule could not be recovered."""
+    from novafabric._capsule_incomplete import unfinished_call_text
     from novafabric._paths import default_capsule_dir
     from novafabric.capture.recover import recover_capsules, unreadable_capsules
 
@@ -417,6 +418,9 @@ def _print_recovery(capsules: Optional[Path], *, legacy: bool) -> bool:
             console.print(
                 f"{outcome.status} {outcome.run_id}{detail}", style="yellow", markup=False
             )
+        if outcome.status != "finished":
+            call = unfinished_call_text(store / outcome.run_id) or "not known"
+            console.print(f"  call: {call}", markup=False, highlight=False, soft_wrap=True)
     return ok
 
 

@@ -747,7 +747,9 @@ def test_live_retried_parent_is_one_operation_and_its_lost_attempt_is_named(
     attempts = {o.logical_id: [a.run_id for a in o.attempts] for o in report.operations}
     assert attempts.pop(context.logical_id) == [finished_root]
     assert [len(runs) for runs in attempts.values()] == [1, 1]  # one leaf call per root attempt
-    assert [(r.name, r.reason) for r in report.rejected] == [(lost.name, "incomplete_capture")]
+    assert [(r.name, r.reason, r.logical_id) for r in report.rejected] == [
+        (lost.name, "incomplete_capture", context.logical_id)
+    ]
     assert report.missing_parent_run_ids == [lost.name]
     assert report.completeness == "partial"
     # The first leaf still names the lost attempt when its directory was never collected.

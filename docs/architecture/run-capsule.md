@@ -128,6 +128,11 @@ line, since v0.124.0 (v0.122.0 and earlier pass it).
   beside it (a capsule killed by an older version has none). `nova replay`, `nova diff` and
   `nova serve` do not open a capsule without a manifest. Other tools that read the files
   directly are not stopped.
+- **Which call a killed capture was** (experimental). A framework adapter writes one line into the
+  run's lock file, `.<run_id>.capture.lock`, when it starts: `call framework=ray logical_id=...
+  parent_run_id=...`. Only these three keys are allowed, each in a fixed form without content. The
+  incomplete-capsule message, `nova doctor --recover` and the Ray attempt report read it. It is a
+  claim of the recording process, outside any seal. Without a whole, valid line the call is not known.
 - **A stream append never leaves half a record.** The JSONL streams are appended
   to, not replaced, by more than one process (the capture orchestrator, the workload's
   own hooks, the API and MCP proxies). Each capture writer holds an advisory exclusive

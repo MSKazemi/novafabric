@@ -41,7 +41,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from novafabric._capsule_incomplete import RECOVERED_NAME, holds_unredacted_streams
+from novafabric._capsule_incomplete import (
+    RECOVERED_IDENTITY_KEY,
+    RECOVERED_NAME,
+    holds_unredacted_streams,
+    incomplete_capsule_kind,
+    unfinished_call,
+)
 from novafabric._safe_path import (
     UnsafePathSegmentError,
     atomic_write_bytes,
@@ -72,7 +78,7 @@ class Outcome:
 
     run_id: str
     #: ``recovered`` | ``running`` | ``no-lock`` | ``detached`` | ``already`` | ``finished``
-    #: | ``failed``
+    #: | ``unfinished`` | ``failed``
     status: str
     detail: str = ""
     #: The files were replaced because maskers apply (also on ``failed``).
@@ -150,7 +156,14 @@ def recover_capsules(
             outcomes.append(Outcome(run_id, "already"))
             continue
         if not holds_unredacted_streams(capsule):
-            continue  # scanned, finished or empty: not this command's case
+            # Scanned, finished or empty: nothing to redact. A run that died before it wrote
+            # a record is named all the same, when its lock says which call it was.
+            if lock is not None and _died_empty(store, run_id, lock):
+                outcomes.append(Outcome(
+                    run_id, "unfinished",
+                    "it stopped before it recorded anything; nothing to redact",
+                ))
+            continue
         if lock is not None and _run_lock.is_held(lock):
             outcomes.append(Outcome(run_id, "running", "a live capture holds its lock"))
             continue
@@ -174,6 +187,16 @@ def recover_capsules(
             continue
         outcomes.append(_recover_one(store, run_id, capsule, lock is not None))
     return outcomes
+
+
+def _died_empty(store: Path, run_id: str, lock: Path) -> bool:
+    return (
+        incomplete_capsule_kind(store / run_id) == "no-manifest"
+        and _run_lock.identity_of(store, run_id) is not None
+        and not _run_lock.is_held(lock)
+        and not _run_lock.is_detached(lock)
+        and not _run_lock.group_alive(lock)
+    )
 
 
 def _recover_one(store: Path, run_id: str, capsule: Path, had_lock: bool) -> Outcome:
@@ -267,6 +290,9 @@ def _redact_capsule(
             "findings": proof.get("findings_count", {}).get("total", 0),
             "sealed": False,
         }
+        call = unfinished_call(capsule)
+        if call is not None:  # the lock that says so is removed after this
+            note[RECOVERED_IDENTITY_KEY] = call
         atomic_write_bytes(
             capsule / RECOVERED_NAME,
             (json.dumps(note, indent=2, sort_keys=True) + "\n").encode("utf-8"),
