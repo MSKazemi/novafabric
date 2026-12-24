@@ -13151,7 +13151,7 @@ individually covered by the seal (seal predates per-file digests)". The seal its
 as seal evidence. A never-sealed capsule's files are counted unless seals are required.
 
 `GET /api/compliance/audit/coverage` returns the same decision additively: `findings` (the
-list above: `seal_invalid`, `seal_unbound` and `integrity_not_established`) and `gate_passed` (score at or above the
+list above: `seal_invalid`, `seal_unbound` and `integrity_not_established`, and `capture_incomplete` below) and `gate_passed` (score at or above the
 threshold **and** no blocking finding, the CLI's exit decision; a `seal_unbound` finding does
 not change it). `threshold_met` keeps its meaning (score at or above the threshold only), so
 read `gate_passed` to gate on it. `POST /api/compliance/audit/report` returns the whole report,
@@ -13162,9 +13162,16 @@ way (`metadata.capture_incomplete`, or record streams with no `capsule.yaml`) is
 `capsule_count` but none of its evidence is scored, its seal included: what such a capture left
 out is unknown. A requirement only such a capsule would meet is listed in `evidence_missing`
 with `capture_incomplete: the capture stopped before it finished`, so a control that needs it is
-`missing` or `partial`, and the summary and `nova audit report --format text` name the capsules.
-A control that a finished capsule meets stays covered. `nova audit bundle` does not hand over an
-incomplete capsule's files as evidence.
+`missing` or `partial`. A control that a finished capsule meets stays covered. `nova audit bundle`
+does not hand over an incomplete capsule's files as evidence.
+
+Each skipped capsule also gets a non-blocking `capture_incomplete` finding (**works today**),
+whether or not another capsule covers the control. `control_ids` (additive, optional; present on
+this code only) names the controls of the profile the capsule holds evidence for, and is `[]`
+when it holds none. A record over the server's read limit counts as held. The finding is in
+`--json`, `findings[]` of the HTTP routes, and the text of `nova audit map`, `coverage` and
+`report --format text`. It changes no status, score, exit code or `gate_passed`. An older
+`nova audit verify` does not accept a report that holds this code.
 
 The same rule applies to the other reports read from a capsule. A safety-case claim is
 `CONTESTED` instead of `SUPPORTED`. Rows of the EU AI Act Art. 12, NIS2, Annex IV, adverse-action

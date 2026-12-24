@@ -446,6 +446,7 @@ class AuditEngine:
             for cd in capsule_dirs
             if cd in self._unsealed and cd.name in resting_on_unsealed
         ]
+        findings += self._incomplete_findings(capsule_dirs)
         sealed_count = sum(1 for _, v in verdicts if v.coverage == "bound")
 
         return AuditReport(
@@ -532,6 +533,49 @@ class AuditEngine:
             for cd in capsule_dirs
             if cd in self._incomplete
         )
+
+    def _incomplete_findings(self, capsule_dirs: list[Path]) -> list[AuditFinding]:
+        """One ``capture_incomplete`` notice per skipped capsule, naming its controls.
+
+        A control another capsule covers says nothing about the skipped one, so the
+        notice does not depend on any control's status.
+        """
+        findings: list[AuditFinding] = []
+        for cd in capsule_dirs:
+            if cd not in self._incomplete:
+                continue
+            held: dict[str, bool] = {}
+            for control in self._profile.controls:
+                for req in control.evidence_requirements:
+                    if req.evidence_type in held:
+                        continue
+                    try:
+                        held[req.evidence_type] = _has_evidence(
+                            cd, req.evidence_type, self._max_record_bytes
+                        )
+                    except AuditRecordTooLargeError:
+                        # A notice must not fail a scan; the unread record may be evidence.
+                        held[req.evidence_type] = True
+            control_ids = [
+                c.id
+                for c in self._profile.controls
+                if any(held[r.evidence_type] for r in c.evidence_requirements)
+            ]
+            scope = (
+                f"not counted for {', '.join(control_ids)}"
+                if control_ids
+                else "not counted (it holds no evidence for a control of this profile)"
+            )
+            findings.append(
+                AuditFinding(
+                    code="capture_incomplete",
+                    capsule_id=cd.name,
+                    message=f"the capture stopped before it finished; {scope}",
+                    reason=None,
+                    control_ids=control_ids,
+                )
+            )
+        return findings
 
     def _missing_description(
         self, req: EvidenceRequirement, capsule_dirs: list[Path]
