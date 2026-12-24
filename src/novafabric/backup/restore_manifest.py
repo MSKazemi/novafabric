@@ -45,6 +45,7 @@ from novafabric.backup.restore import (
     _verify_state_dbs,
 )
 from novafabric.backup.verify import read_manifest
+from novafabric.object_capsule_store._failure import store_failure_text
 from novafabric.object_capsule_store.worm.base import WormAdapter
 
 
@@ -253,7 +254,8 @@ def _probe_bucket(adapter: WormAdapter, listing: ObjectStoreListing) -> RestoreS
         reachable = any(adapter.object_exists(k) for k in probe_keys)
     except Exception as exc:  # noqa: BLE001 — network/auth failures land here
         raise BucketUnreachableError(
-            f"Cannot reach the object store the listing describes: {exc}. "
+            "Cannot reach the object store the listing describes: "
+            f"{store_failure_text(exc)}. "
             "Point restore at the right store (--backend / NOVA_OCS_BACKEND, NOVA_S3_BUCKET)."
         ) from exc
     if not reachable:

@@ -88,6 +88,7 @@ def rebuild_metadata_db(
     """
     require_local_path(data_dir, "--data-dir")
     require_local_path(target_db, "--target-db")
+    from novafabric.object_capsule_store._failure import store_failure_text
     from novafabric.object_capsule_store.backend_router import make_adapter
     from novafabric.object_capsule_store.rebuild import (
         RebuildListingError,
@@ -109,7 +110,10 @@ def rebuild_metadata_db(
     try:
         adapter = make_adapter(backend=backend)
     except Exception as exc:
-        console.print(f"[red]Error initialising backend {safe(repr(backend))}: {safe(exc)}[/red]")
+        console.print(
+            f"[red]Error initialising backend {safe(repr(backend))}: "
+            f"{safe(store_failure_text(exc))}[/red]"
+        )
         raise typer.Exit(code=1) from exc
     try:
         require_durable_source(adapter)

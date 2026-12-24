@@ -1798,13 +1798,15 @@ def _resolve_object_store_adapter(
             "Restoring a manifest-only set requires an object-store backend — "
             "pass --backend (or set NOVA_OCS_BACKEND)"
         )
+    from novafabric.object_capsule_store._failure import store_failure_text
     from novafabric.object_capsule_store.backend_router import make_adapter
 
     try:
         return make_adapter(backend=resolved_backend)
     except Exception as exc:  # noqa: BLE001 — surface a legible restore error
         raise RestoreError(
-            f"Cannot initialise object-store backend {resolved_backend!r}: {exc}"
+            f"Cannot initialise object-store backend {resolved_backend!r}: "
+            f"{store_failure_text(exc)}"
         ) from exc
 
 
