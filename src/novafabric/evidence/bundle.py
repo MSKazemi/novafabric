@@ -46,6 +46,7 @@ from novafabric.evidence.selection import (
     readme_section,
 )
 from novafabric.evidence.signing import LocalSigner
+from novafabric.kg.capsule_ingest import recorded_run_id
 from novafabric.policy import (
     PolicyDeniedError,
     PolicyInput,
@@ -905,6 +906,8 @@ class EvidenceBundleBuilder:
         # its own path had the bundle's audit section read one log while the policy
         # decision was appended to another — the global one (review r6).
         audit_path = self._audit_log_path
+        # The entry is filed under the folder name; this says which run it is about.
+        run_id = recorded_run_id(self._capsule_dir)
         try:
             AuditLog(audit_path).append(
                 event_type=(
@@ -916,6 +919,7 @@ class EvidenceBundleBuilder:
                     "decision_id": decision.decision_id,
                     "reason": decision.reason,
                     "action": "evidence_export",
+                    **({"run_id": run_id} if run_id is not None else {}),
                 },
             )
         except OSError as exc:
@@ -1314,6 +1318,7 @@ class EvidenceBundleBuilder:
                     copy,
                     audit_log_path=self._audit_log_path,
                     run_id=run_id,
+                    folder=self._capsule_dir.name,
                     custodian=self._custodian,
                     signer=self._signer,
                     timestamp_ok=False,

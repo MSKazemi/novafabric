@@ -39,6 +39,11 @@ def recorded_rewrite(capsule: Path, *, command: str, actor: str) -> Iterator[dic
         "capsule_dir": str(capsule.parent),
         "completed": False,
     }
+    # Read before the block, which may change the manifest. The entry is filed under the
+    # folder name, which another run can have too; this says which run it is about.
+    run_id = _run_id(capsule)
+    if run_id is not None:
+        details["run_id"] = run_id
     started = False
     try:
         with audit_room(log_path):
@@ -54,6 +59,16 @@ def recorded_rewrite(capsule: Path, *, command: str, actor: str) -> Iterator[dic
     finally:
         if started:
             _append(log_path, capsule.name, actor, details)
+
+
+def _run_id(capsule: Path) -> str | None:
+    from novafabric._bounded_yaml import YamlLimitError  # noqa: PLC0415
+    from novafabric.kg.capsule_ingest import recorded_run_id  # noqa: PLC0415
+
+    try:
+        return recorded_run_id(capsule)
+    except YamlLimitError:
+        return None
 
 
 def _append(log_path: Path, resource_id: str, actor: str, details: dict[str, Any]) -> None:

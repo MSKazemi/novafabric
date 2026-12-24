@@ -125,6 +125,7 @@ def test_each_count_leaves_one_audit_entry(client: TestClient, capsule: Path) ->
         "command": "POST /api/otlp/v1/traces",
         "capsule_dir": str(capsule.parent),
         "completed": True,
+        "run_id": yaml.safe_load((capsule / "capsule.yaml").read_text())["run_id"],
         "replaced_manifest_sha256": replaced,
         "seal_overridden": False,
     }

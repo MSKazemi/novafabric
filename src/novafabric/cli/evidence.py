@@ -743,11 +743,18 @@ def evidence_bind_custody_cmd(
     block = admissibility_block(
         capsule_dir,
         audit_log_path=resolve_audit_log_path(),
-        run_id=capsule_dir.name,
         custodian=custodian,
         signer=signer,
         timestamp_ok=timestamp_ok,
     )
+    unattributed = block["chain_of_custody"].get("unattributed_events")
+    if unattributed:
+        typer.echo(
+            f"Note: {len(unattributed)} audit entry(ies) under the folder name "
+            f"{printable(capsule_dir.name)} name no run; the block lists them under "
+            "unattributed_events, not as custody events.",
+            err=True,
+        )
     payload = json.dumps(block, indent=2)
     if output:
         _write_output(output, payload + "\n")
@@ -832,6 +839,8 @@ def evidence_check_admissibility_cmd(
         console.print(f"  {mark} {safe(point)}")
     for reason in result.reasons:
         console.print(f"    - {escape(reason)}")
+    for note in result.notes:
+        console.print(f"  Note: {escape(note)}", soft_wrap=True)
     console.print(f"admissibility_status: [bold]{safe(result.status)}[/bold]")
     if result.status != "self-authenticating":
         raise typer.Exit(code=3)
