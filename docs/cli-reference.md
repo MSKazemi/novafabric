@@ -9198,11 +9198,12 @@ The log's dataset name is also recorded as an NF-028 `dataset_provenance` facet 
 logs carry no content hashes).
 
 **Export** produces an Inspect-shaped JSON log from the capsule's `scores.jsonl`, reading a correction in
-place of the score it supersedes (ADR-0119): one sample per span
-subject, per-scorer aggregates under `results.scores` (booleans → `accuracy`, numerics → `mean`), and
+place of the score it supersedes (ADR-0119): one sample for a run NovaFabric captured itself, with its
+outcome, model and token usage ([mapping](inspect-eval-logs.md#a-run-novafabric-captured-itself)), and
+one per span subject, per-scorer aggregates under `results.scores` (booleans → `accuracy`, numerics → `mean`), and
 NovaFabric identities carried in score `metadata` under `dev.novafabric.*` keys. A capsule imported from
-Inspect restores the preserved task/model/run-id header; a capsule without scores exports a valid empty
-log. **Exit codes:** `0` on success, `2` on a usage error (missing/invalid log, unsupported version,
+Inspect restores the preserved task/model/run-id header; a capsule with no scores and no recorded outcome
+exports a valid empty log. **Exit codes:** `0` on success, `2` on a usage error (missing/invalid log, unsupported version,
 not a capsule directory).
 
 ### nova eval offline (experimental)
