@@ -248,7 +248,6 @@ def check(
         return MISSING
     if not capsule_root:
         return UNAVAILABLE
-    path = Path(capsule_dir).resolve()
     # capture() writes <root>/<attempt>/<unique>/<capsule>. Holding the locator
     # to that layout stops a reference from borrowing another run's capsule.
     try_number = reference.get("try_number")
@@ -256,9 +255,15 @@ def check(
         return INVALID
     attempt = Attempt(dag_id, dag_run_id, task_id, map_index, try_number, deployment)
     own = Path(capsule_root).resolve() / attempt.directory_name()
+    try:
+        path = Path(capsule_dir).resolve()
+    except (OSError, ValueError, RuntimeError):
+        # No path that capture() returns: it holds a NUL, or is a loop of links, for
+        # which Python 3.12 raises RuntimeError.
+        return INVALID
     if path.parent.parent != own:
         return INVALID
-    if not path.is_dir():
+    if not os.path.isdir(path):  # unlike Path.is_dir, never raises: a name can be too long
         return MISSING
     executable = shutil.which(nova or "nova")
     if executable is None:
