@@ -137,7 +137,7 @@ def test_a_url_without_a_password_is_unchanged() -> None:
 
 
 def test_the_ruleset_version_says_so() -> None:
-    assert REDACTION_RULESET_VERSION == "v20"
+    assert REDACTION_RULESET_VERSION == "v21"
 
 
 @pytest.mark.parametrize(("line", "expected"), [
@@ -482,7 +482,7 @@ _ESCAPES = [
     # The text of Python bytes and strings, and of C and shell strings.
     r"\x00", r"\xff", r"\\x00", r"\a", r"\v", r"\0", r"\01", r"\012", r"\U0001f511",
     # A terminal colour or cursor sequence, raw and as a JSON or shell string writes it.
-    "\x1b[0m", "\x1b[1;31m", "\x1b[2K", r"\u001b[32m", r"\x1b[0m", r"\033[0m", r"\e[1;31m",
+    "\x1b[0m", "\x1b[1;31m", "\x1b[2K", r"\u001b[32m", r"\x1b[0m", r"\033[0m", r"\33[0m", r"\e[1;31m",
 ]
 
 
@@ -492,6 +492,17 @@ def test_a_bare_key_right_after_an_escape_is_redacted(key: str, before: str) -> 
     line = f"GET /x?p=a{before}{key}%2Fb"
     assert redact_line(line) == f"GET /x?p=a{before}{REDACTED}%2Fb"
     assert redact_line(f"id a{key[:4].lower()}x") == f"id a{key[:4].lower()}x"
+
+
+@pytest.mark.parametrize("prefix", ["AKIA", "ASIA", "ABIA", "ACCA", "A3TX"])
+@pytest.mark.parametrize("before", ["", "id=", "%2F", r"\x00", "\x1b[0m"])
+def test_every_aws_key_id_a_capsule_masks_is_redacted(prefix: str, before: str) -> None:
+    """The bundle knew two of the five kinds."""
+    key = prefix + "QZ7XK2M4PZT3W6RN"
+    assert key not in redact_secrets_in_text(f"{before}{key} used")
+    assert redact_line(f"{before}{key} used") == f"{before}{REDACTED} used"
+    for kept in (f"x{key} used", f"{key}A used", f"{key[:-1]} used", f"{prefix.lower()}{key[4:]}"):
+        assert redact_line(kept) == kept
 
 
 def test_a_key_shape_inside_a_longer_word_is_kept() -> None:

@@ -12344,7 +12344,7 @@ computer only; nothing is uploaded. It contains ONLY allowlisted members:
 | `logs/*.log` | Redacted tails of `*.log` files modified within `--log-window-hours`, only if you keep logs in `NOVAFABRIC_LOG_DIR` or `$NOVAFABRIC_HOME/logs` (`logs/README.txt` says when none were found, and names any recent log left out because it could not be read or the 5 MiB log limit was used up) |
 | `manifest.json` | SHA-256 and size of every other member, the redaction ruleset version and the local scrub version |
 
-Two passes run on every member. **Redaction** (ruleset `v20`) replaces values
+Two passes run on every member. **Redaction** (ruleset `v21`) replaces values
 under secret-like keys (from `v8` a quoted value up to its closing quote), known credential shapes (from `v7` also Google API keys, GitLab
 tokens and Stripe live keys) and the password of a URL's
 userinfo (`postgresql://nova:[REDACTED]@db/nova`) whatever key holds them, plus
@@ -12356,6 +12356,7 @@ command-line flag (`--token <x>`) and the secret part of a Slack or Discord webh
 From `v10` a token alone in an `http(s)` URL (`https://<token>@host`: 20 or more letters,
 digits, `_` or `-`, with at least one letter and one digit) is replaced too.
 From `v11` Groq (`gsk_`) and Perplexity (`pplx-`) keys are replaced too.
+From `v21` (works today) AWS key IDs that start with `ABIA`, `ACCA` or `A3T` are replaced too.
 From `v13` (works today) a URL password is also replaced when the user name holds `@`, and a
 PostgreSQL, MySQL or MariaDB URL password when it holds an unescaped `/`, `?` or `#`.
 From `v14` (works today) a secret parameter name written with percent escapes

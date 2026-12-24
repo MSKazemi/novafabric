@@ -97,7 +97,11 @@ PACK_NAME = "gitleaks-core-v0"
 #        `postgresql%3A%2F%2Fuser%3A…%40host`), or only a part of it (`?token[]%3D…`,
 #        `https://user:…%40host`). A known key in a URL has the same name in a structure
 #        as in the stored line.
-PACK_VERSION = "0.15.0"
+# 0.15.1: no new rule; the rules named under 0.14.1 and `bearer-token` read a key right after
+#        any escape of a Python, C, JSON or shell string (`\0`, `\v`, `\012`, `\U0001f511`,
+#        `\\n`) and after a colour code written as one (`\033[0m`, `\x1b[0m`, `\e[0m`).
+#        `bearer-token` leaves `Bearer x2_password="…"` to `named-secret-value`.
+PACK_VERSION = "0.15.1"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
 # A rule that must not start inside a longer token is bounded on the left. In a
@@ -115,11 +119,19 @@ _AFTER_ESCAPE = "|".join(
 )
 
 
-# A percent escape (`%2F`), itself encoded up to twice more, or `\xNN` (the repr of bytes).
-# Only for a rule with a prefix of its own: encoded text is full of ids and digests right
-# after a `%2F` or `%3A`, and the rules that go by shape alone would mask them.
-_AFTER_HEX_ESCAPE = "|".join(
-    rf"(?<={start}[0-9a-fA-F]{{2}})" for start in ("%", "%25", "%2525", r"\\x")
+# A percent escape (`%2F`), itself encoded up to twice more, any escape of a string (`\x00`,
+# `\0`, `\012`, `\v`, `\U0001f511`), also of a string inside a string, or a colour code
+# written as one. Only for a rule with a prefix of its own: encoded text is full of ids and
+# digests right after a `%2F` or `%3A`, and the rules that go by shape alone would mask them.
+_AFTER_ANY_ESCAPE = "|".join(
+    [rf"(?<={start}[0-9a-fA-F]{{2}})" for start in ("%", "%25", "%2525", r"\\x")]
+    + [r"(?<=\\[abfnrtv])", r"(?<=\\U[0-9a-fA-F]{8})"]
+    + [rf"(?<=\\[0-7]{{{digits}}})" for digits in (1, 2, 3)]
+    + [
+        rf"(?<={esc}\[[0-9;]{{{width}}}m)"
+        for esc in (r"\\x1[bB]", r"\\033", r"\\33", r"\\e")
+        for width in range(12)
+    ]
 )
 
 
@@ -138,8 +150,8 @@ def _guarded(start: str, token_class: str, body: str) -> re.Pattern[str]:
 
 
 def _prefixed(prefix: str, token_class: str, body: str) -> re.Pattern[str]:
-    """:func:`_guarded` for a key known by its *prefix*, also right after a hex escape."""
-    return re.compile(f"(?={prefix})(?:{_not_inside(token_class)}|{_AFTER_HEX_ESCAPE}){body}")
+    """:func:`_guarded` for a key known by its *prefix*, also right after any escape."""
+    return re.compile(f"(?={prefix})(?:{_not_inside(token_class)}|{_AFTER_ANY_ESCAPE}){body}")
 
 
 # Where control sequences were removed, a word may have been joined to the token,
@@ -292,17 +304,6 @@ _GITLAB = (
     r"(?:\.[0-9a-z]{2}\.[0-9a-z]{9})?"
 )
 _STRIPE = r"(?:sk|rk)_live_[A-Za-z0-9]{16,}"
-# An opaque bearer token has no shape of its own. After an `Authorization` name any run
-# of 8 is one; anywhere else it needs 16 characters and a digit, which prose such as
-# "bearer authentication" has not.
-_TOKEN68 = r"[A-Za-z0-9._~+/\-]"
-_BEARER = (
-    r"(?=(?i:authorization|bearer))(?:(?i:authorization)\\{0,8}[\"']?\s{0,8}[:=,]?\s{0,8}(?:\\{0,8}[\"'])?"
-    r"(?i:bearer)[ \t]{1,8}(?=" + _TOKEN68 + r"{8})"
-    r"|" + _not_inside("[A-Za-z0-9_]") + r"(?i:bearer)[ \t]{1,8}"
-    r"(?=" + _TOKEN68 + r"{16})(?=[A-Za-z._~+/\-]{0,256}+[0-9]))"
-    r"(" + _TOKEN68 + r"{8,}+={0,2})"
-)
 #: What precedes a query or fragment parameter name; ``&amp;`` in HTML and XML.
 _URL_PARAM_START = r"(?:[?&#]|\\u0026)(?:amp;)?"
 #: The parameters before a ``;`` some servers read as a separator (``?a=1;key=…``). The
@@ -535,13 +536,29 @@ _NAMED_HEAD = (
     r"|(?:env|file|vault|arn|ref|op):"  # where the secret is, not the secret
     r"|your[_-]|x{4}))"  # a placeholder
 )
-_NAMED_SECRET = (
+#: The name and, right after it, the start of a value.
+_NAMED_VALUE = (
     _NAMED_HEAD +
     # Looked for before the value is read: once it is, the match cannot fail, so no text is
     # read twice and the scan stays linear.
     rf"(?={_NAMED_CHAR}{{8}})(?={_NAMED_CHAR}{{0,64}}?[0-9])"
     rf"(?={_NAMED_CHAR}{{0,64}}?[A-Za-z])"
-    rf"({_NAMED_CHAR}++)"
+)
+_NAMED_SECRET = _NAMED_VALUE + rf"({_NAMED_CHAR}++)"
+
+# An opaque bearer token has no shape of its own. After an `Authorization` name any run
+# of 8 is one; anywhere else it needs 16 characters and a digit, which prose such as
+# "bearer authentication" has not. A word that names a value (`Bearer x2_password="…"`) is
+# left to the named rule: masked as the token, it would leave the value with no name.
+_TOKEN68 = r"[A-Za-z0-9._~+/\-]"
+_BEARER = (
+    r"(?=(?i:authorization|bearer))(?:(?i:authorization)\\{0,8}[\"']?\s{0,8}[:=,]?\s{0,8}(?:\\{0,8}[\"'])?"
+    r"(?i:bearer)[ \t]{1,8}(?=" + _TOKEN68 + r"{8})"
+    r"|(?:" + _not_inside("[A-Za-z0-9_]") + f"|{_AFTER_ANY_ESCAPE})" + r"(?i:bearer)[ \t]{1,8}"
+    r"(?=" + _TOKEN68 + r"{16})(?=[A-Za-z._~+/\-]{0,256}+[0-9]))"
+    # Words of a name, not an opaque token that runs into one: letters, then a few digits.
+    r"(?!(?:[A-Za-z]{0,20}+[0-9]{0,4}+[_.\-]){0,6}[A-Za-z]{0,20}?[0-9]{0,4}" + _NAMED_VALUE + ")"
+    r"(" + _TOKEN68 + r"{8,}+={0,2})"
 )
 
 _RULES: list[dict[str, Any]] = [
@@ -740,7 +757,7 @@ _RULE_SINCE: dict[str, tuple[int, ...]] = {
 }
 #: The last pack that changed what an existing rule reads. Leaving out newer rules gives
 #: exactly the rules of this pack and of later ones, and not those of an earlier one.
-_LAST_CHANGED_RULE = (0, 14, 1)
+_LAST_CHANGED_RULE = (0, 15, 1)
 
 
 def _pack_number(version: object) -> tuple[int, ...] | None:

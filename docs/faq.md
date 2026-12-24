@@ -352,7 +352,7 @@ That is why the project says *secret-scanned*, never
 - most text whose own punctuation is percent-encoded, such as `Bearer%20…` or `password%3A%20…`. From pack 0.15.0
   (works today) a credential parameter and a password in an encoded URL are found (`?next=%2Fcb%26token%3D…`), and a
   key with a known prefix is too (from pack 0.14.1 also an AWS, GitHub, Slack, Google, GitLab or Stripe key right
-  after an escape, `%2FAKIA…`);
+  after an escape, `%2FAKIA…`, and from pack 0.15.1 after every escape of a string, `\0AKIA…`);
 - an AWS secret access key with no key name next to it (a bare 40-character value
   looks like any other identifier);
 - a pre-prefix Pinecone key, which is indistinguishable from a UUID;

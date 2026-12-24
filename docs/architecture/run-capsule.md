@@ -447,7 +447,7 @@ call and event streams (`capture/secrets.py:SCAN_TARGETS`), `env.lock`,
 that carries a key-shaped match is dropped. A final residual pass rescans every
 file in the finished capsule before `evidence_digests` is computed, and the final
 manifest is checked again before it is sealed. The rule pack is `gitleaks-core-v0`
-0.15.0, which matches known key formats, URL passwords and values after a name such as `password=`. Its proof file records:
+0.15.1, which matches known key formats, URL passwords and values after a name such as `password=`. Its proof file records:
 
 - the SHA-256 of each scanned file before redaction and as finally written;
 - for each finding: the rule ID, byte offset, length, redaction strategy, and the
@@ -475,7 +475,7 @@ a capsule contains no secret: detection is by pattern, so a secret in a format o
 rule knows passes through unchanged and the proof shows zero findings for it. The known
 limits are listed below.
 
-**Detected** by `gitleaks-core-v0` 0.15.0 (35 rules, `capture/secrets.py:_RULES`):
+**Detected** by `gitleaks-core-v0` 0.15.1 (35 rules, `capture/secrets.py:_RULES`):
 API keys with a known prefix for OpenAI, Anthropic, Hugging Face, Replicate,
 LangFuse, LangSmith, Weaviate, Qdrant and Pinecone (`pckey_`/`pcsk_`); from pack 0.11.0
 Groq (`gsk_`) and Perplexity (`pplx-`) keys with 40 or more letters or digits; from pack 0.13.0
@@ -516,8 +516,11 @@ pack 0.12.3 (works today) more names, such as `passwd`, `password_confirmation`,
 index (`?key[]=`), percent-encoded letters (`?k%65y=`) or a `;` before it (`?a=1;key=`), and a value directly after
 a name (rule `named-secret-value`, below); from pack 0.14.1 (works today) an AWS key ID, a GitHub, Slack,
 Google, GitLab or Stripe key and a JSON Web Token directly after a percent escape, encoded up to three times
-(`%2FAKIA…`, `%252F…`), or after `\xNN`; from pack 0.15.0 (works today) a credential parameter and a
-password in a URL that is itself percent-encoded, up to three times (rules `encoded-url-credential` and
+(`%2FAKIA…`, `%252F…`), or after `\xNN`; from pack 0.15.1 (works today) such a key and a `Bearer` token directly
+after any other escape of a Python, C, JSON or shell string (`\0`, `\012`, `\v`, `\U0001f511`) or after a colour
+code written as one (`\033[0m`), and in `Bearer x2_password="…"` the value and not the
+name; from pack 0.15.0 (works today) a credential parameter and a password in a URL that is itself
+percent-encoded, up to three times (rules `encoded-url-credential` and
 `encoded-url-password`: `?next=%2Fcb%26token%3D…`, `postgresql%3A%2F%2Fuser%3A…%40host`), with the same names and
 lengths as in a plain URL, also when only a part of the punctuation is encoded (`?token[]%3D…`,
 `https://user:…%40host`, `https%3A%2F%2Fuser%3A…@host`). Colour,
@@ -547,12 +550,13 @@ port in other URLs when a login could follow, as in `amqp://mq:5672/vhost@prod/`
 stays readable. The text directly before an `@`, up to the colon, is always masked, also when
 it is a placeholder (`https://user:$PASSWORD@host`).
 
-**Not detected** by the default pack (checked against pack 0.15.0):
+**Not detected** by the default pack (checked against pack 0.15.1):
 
 - a Cohere, Together or Mistral key, known by its shape alone, directly after a percent escape
   (`%2F<key>`). Encoded URLs hold many ids and digests of the same shape there, so the rule is not applied; a
   64-hex value is still masked after an escape that ends in a capital letter (`%2F`), also when it is a digest
   (`sha256%3A…`);
+- most keys directly after a quoted-printable escape (`=3DAKIA…`), as an e-mail body holds it;
 - in percent-encoded text: a `Bearer` token (`Bearer%20…`), a value after a name that is no URL parameter
   (`password%3A%20…`), a parameter whose name is itself partly encoded or that follows a `;`, a token alone as the user
   name of a URL (`https%3A%2F%2F<token>%40host`), and a URL password that held an unencoded `/`, `?` or `#` before the
