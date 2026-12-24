@@ -167,7 +167,8 @@ updates:
       # TypeScript 7 no longer exports that API, so the type generation and the
       # drift gate crash (checked with 7.1.2 on 2026-12-24). Its maintainers
       # announced on 2026-09-19 that it gets no more updates (its issue 2874), so
-      # drop this entry when the types come from another generator. Then also set
+      # drop this entry when the types come from another generator (the candidates are
+      # compared in scripts/generate-types.mjs of that package). Then also set
       # `rootDir` and `types` in the tsconfig files and replace
       # `moduleResolution: Node10`; the built files stay the same.
       - dependency-name: "typescript"
