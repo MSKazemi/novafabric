@@ -1110,6 +1110,13 @@ class EvidenceScope:
             )
         if not found:
             raise EvidenceToolError(CAPSULE_NOT_FOUND, f"no capsule named {capsule!r} in scope")
+        if unreadable and len(found) == 1:
+            # The one that can be read need not be the one that was meant.
+            raise EvidenceToolError(
+                CAPSULE_UNREADABLE,
+                f"capsule {capsule!r} is in scope {found[0][0]}, but scopes {unreadable} "
+                "cannot be examined for the same name; pass root",
+            )
         if len(found) > 1:
             raise EvidenceToolError(
                 AMBIGUOUS_CAPSULE,
@@ -1644,6 +1651,12 @@ class EvidenceScope:
             )
         if not found:
             raise EvidenceToolError(BUNDLE_NOT_FOUND, f"no bundle named {bundle!r} in scope")
+        if unreadable and len(found) == 1:
+            raise EvidenceToolError(
+                BUNDLE_UNREADABLE,
+                f"bundle {bundle!r} is in scope {found[0]}, but scopes {unreadable} "
+                "cannot be examined for the same name; pass root",
+            )
         if len(found) > 1:
             raise EvidenceToolError(
                 AMBIGUOUS_BUNDLE, f"bundle {bundle!r} exists in scopes {found}; pass root"

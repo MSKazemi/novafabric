@@ -53,3 +53,24 @@ def test_an_absent_name_is_still_not_found(root: Path) -> None:
     assert _code(scope.get_capsule_summary, "x" * 300) == "capsule_not_found"
     assert _code(scope.verify_bundle, "nope.zip") == "bundle_not_found"
     assert scope.get_capsule_summary("c")["capsule"] == "c"
+
+
+@pytest.mark.parametrize("name", ["c", "b.zip"])
+def test_a_readable_match_is_not_chosen_past_an_unexaminable_scope(
+    root: Path, tmp_path: Path, name: str
+) -> None:
+    other = tmp_path / "other"
+    (other / "c").mkdir(parents=True)
+    (other / "c" / "capsule.yaml").write_text("run_id: c\n")
+    (other / "b.zip").write_bytes(b"x")
+    scope = EvidenceScope.from_paths([other, root])
+    root.chmod(0)
+
+    if name == "c":
+        assert _code(scope.get_capsule_summary, name) == "capsule_unreadable"
+        assert scope.get_capsule_summary(name, root=0)["capsule"] == "c"
+    else:
+        assert _code(scope.verify_bundle, name) == "bundle_unreadable"
+        # Named by scope, the readable one is opened (and is not a real bundle).
+        with pytest.raises(EvidenceToolError, match="BadZipFile"):
+            scope.verify_bundle(name, root=0)
