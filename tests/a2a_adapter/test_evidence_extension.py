@@ -149,6 +149,14 @@ def test_verify_needs_a_key_the_reader_trusts(
         "https://agents.example.com/b.zip\n",
         "https://agents.example.com/" + "AKIA" + "Q3EGR5TUVWXYZ234" + "/b.zip",
         "https://agents.example.com/%41KIA" + "Q3EGR5TUVWXYZ234" + "/b.zip",
+        "https://agents.example.com/%2541KIA" + "Q3EGR5TUVWXYZ234" + "/b.zip",
+        "https://agents.example.com/b%" + "25" * 20 + "41.zip",  # encoded more often than is read
+        "https://agents.example.com/b.zip;v=1",
+        "https://agents.example.com/b.zip%3Bsig=Q3EGR5",
+        "https://agents.example.com/token=Q3EGR5/b.zip",
+        "https://agents.example.com/a=1,Access_Token=Q3EGR5/b.zip",
+        "https://agents.example.com/user[password]%253DQ3EGR5/b.zip",
+        "https://agents.example.com/X-Amz-Signature=Q3EGR5/b.zip",
         "https://agents.example.com/" + "a" * 2048,
         "",
         7,
@@ -173,6 +181,14 @@ def test_url_that_contains_the_digest_is_accepted() -> None:
     # Only the entry's own digest is exempt from the secret check.
     with pytest.raises(EvidenceExtensionError, match="secret"):
         read_evidence_extension(_card(_entry(bundle_url=url.replace("ab" * 32, "4f9c" * 16))))
+
+
+@pytest.mark.parametrize(
+    "path", ["year=2026/design=2/b.zip", "tokens/b.zip", "caf%C3%A9/100%25/b.zip", "a=/=b//b.zip"]
+)
+def test_url_with_an_ordinary_path_is_accepted(path: str) -> None:
+    url = f"https://agents.example.com/{path}"
+    assert read_evidence_extension(_card(_entry(bundle_url=url))) == EvidenceClaim(_DIGEST, url)
 
 
 @pytest.mark.parametrize(
