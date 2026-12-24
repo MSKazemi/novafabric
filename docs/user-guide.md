@@ -338,6 +338,10 @@ timestamp the ingest time is only the importing machine's clock.
 | agent name | `gen_ai.agent.name` | `graph.node.name` |
 | Langfuse prompt name and version (on a model call, under `otlp.unmapped`; see [the Langfuse guide](integrations/langfuse.md#which-langfuse-prompt-a-run-used)) | `langfuse.observation.prompt.name`, `.version`, or `langfuse.prompt.name`, `.version` | same keys |
 
+A `generation`, `embedding` or `tool` span of the Langfuse SDK, which has only `langfuse.*`
+attributes, is imported too *(experimental)*; see
+[what is taken from it](integrations/langfuse.md#which-langfuse-prompt-a-run-used).
+
 An OpenInference `CHAIN` span is an agent span: it names the agent if it is the first one, and
 records no call.
 
@@ -544,7 +548,7 @@ say so; neither changes the run's `status`:
 
 | Value | Meaning |
 |---|---|
-| `tested` | Every scope is one whose real output is a fixture in this repository: `@mastra/otel-exporter` 1.6.5, `nemo-guardrails` and `nemo_guardrails` 0.25.0, or NovaFabric's own exporter at the current mapping version |
+| `tested` | Every scope is one whose real output is a fixture in this repository: `@mastra/otel-exporter` 1.6.5, `langfuse-sdk` 5.3.0 (Python), `nemo-guardrails` and `nemo_guardrails` 0.25.0, or NovaFabric's own exporter at the current mapping version |
 | `untested` | At least one scope has another name or version. **The mapping is a guess for its spans**: a call may be missing or a field misread |
 | `unidentified` | At least one span does not say which version produced it (no scope, no version, or a version that is not the producer's), so nothing can be said. NeMo Relay, NeMo Agent Toolkit and the Vercel AI SDK give this, although releases of them were tested |
 

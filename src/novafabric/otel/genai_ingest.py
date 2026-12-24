@@ -24,8 +24,9 @@ without the capture orchestrator.
 
 Honesty rules (ADR-0021 §4, ADR-0009):
 
-- Only spans carrying at least one ``gen_ai.*`` attribute become capsule events;
-  every other span is counted as skipped — never guessed at.
+- Only spans carrying at least one ``gen_ai.*`` attribute, or one that a translation
+  (:mod:`~novafabric.otel.openinference`, :mod:`~novafabric.otel.langfuse_spans`) maps to
+  one, become capsule events; every other span is counted as skipped — never guessed at.
 - OTLP content defaults (:mod:`novafabric.otel.content_gate`): by default,
   ingest keeps span structure and keyed digests and withholds message content.
   Message/choice content, tool arguments and results, unknown non-numeric
@@ -149,6 +150,8 @@ from novafabric.otel.genai_emitter import (
     SEVERITY_NUMBER_ATTR,
     SEVERITY_TEXT_ATTR,
 )
+from novafabric.otel.langfuse_spans import says_it_failed
+from novafabric.otel.langfuse_spans import translate_attributes as translate_langfuse
 from novafabric.otel.openinference import (
     AGENT_TOOLKIT_KIND_KEY,
     SPAN_KIND_KEY,
@@ -202,6 +205,7 @@ MAX_VALUE_DEPTH = 32
 #: version is the one the scope reports, so what else was installed is not covered.
 TESTED_PRODUCERS = frozenset({
     "@mastra/otel-exporter@1.6.5",
+    "langfuse-sdk@5.3.0",
     "nemo-guardrails@0.25.0",
     "nemo_guardrails@0.25.0",
 })
@@ -717,7 +721,10 @@ def _parse_export(payload: Any) -> list[dict[str, Any]]:
                     "start_malformed": start_malformed,
                     "flags": _to_nanos(raw.get("flags")),
                     # OTel sets error.type on an operation that ended in an error.
-                    "error": status_error or bool(attributes.get("error.type")),
+                    # Langfuse says so with a level, which its SDK repeats as the status.
+                    "error": status_error
+                    or bool(attributes.get("error.type"))
+                    or says_it_failed(attributes),
                     "status_error": status_error,
                     "unknown": _unknown_outcome(
                         status, start, end, attributes.get(OUTCOME_ATTR),
@@ -1048,7 +1055,11 @@ def _base_event(
         event["status"] = "error"
         event["error"] = {
             "type": "OTLPErrorType",
-            "message": "span carries error.type",
+            "message": (
+                "span carries error.type"
+                if span["attributes"].get("error.type")
+                else "span carries the Langfuse level ERROR"
+            ),
             "traceback_ref": None,
         }
     elif span["unknown"]:
@@ -1465,6 +1476,7 @@ def _map_spans(
         # path as natively-emitted ones. Non-OpenInference spans pass through
         # untouched.
         attrs = translate_openinference(attrs)
+        attrs = translate_langfuse(attrs)
         attrs = _fill_provider(attrs)
         check.span(span, attrs)
         genai = any(k.startswith("gen_ai.") for k in attrs)
