@@ -8389,6 +8389,27 @@ A version that a protected label points at but that is no longer registered can'
 registered again either (same exit code): register the content as a new version and move the
 label with `nova label propose-move`.
 
+#### A credential in the text you type
+
+*Status: works today.* The registry stores a spec as you wrote it, because its digest covers
+your text. Nothing is masked. When the secret rules of capture find a known key shape in a
+field, `nova register` prints one `warning:` line on stderr that names the field and the rule,
+for example `description (openai-api-key)`, never the value. The asset is still registered and
+the exit code stays the same. The dashboard's asset page, `GET /v0/assets/{id}`, `nova diff` and a
+backup of the registry all hold the text. If the key is real, replace the key, since
+removing the asset does not remove copies already made.
+
+- The same warning covers `nova suggest-register`, `nova prompt register` (template, config and
+  message), `nova hold create --reason`, `nova approve --note`,
+  `nova annotate queue create --description`, the `--note` of `nova annotate submit`, `confirm`
+  and `skip`, and the `--rationale` of `nova redact --mark-unsafe-skip`. The reason stored
+  by `nova redact --force-unseal` is masked instead.
+- `POST /api/assets`, `POST /api/assets/register-from-yaml` and the dashboard's approve route
+  return the warning in an extra `warnings` list, present only when there is one. The
+  dashboard page does not show it yet. `POST /v0/assets` and `POST /api/holds` write it to
+  the server log only.
+- The rules know key formats, not secrets in general: no warning does not mean the text is safe.
+
 ### nova suggest-register [\<capsule-ref\>] [OPTIONS]
 
 Analyze captured run capsules and suggest assets to register. Inverts the onboarding workflow —

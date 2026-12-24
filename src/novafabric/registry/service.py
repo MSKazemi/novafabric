@@ -14,6 +14,7 @@ from novafabric._paths import default_capsule_dir
 from novafabric.adapters.git import get_head_sha
 from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
 from novafabric.capture._line_append import append_line
+from novafabric.capture.key_notice import Warn, credential_warning, log_warning
 from novafabric.policy import (
     NoopEngine,
     PolicyInput,
@@ -221,6 +222,7 @@ def register_asset(
     db_path: Path | None = None,
     *,
     actor: str = "",
+    warn: Warn = log_warning,
 ) -> dict[str, Any]:
     """Register *spec* as a new asset version, always in ``development``.
 
@@ -228,6 +230,9 @@ def register_asset(
     the new asset id and spec digest, and one ``depends_on`` lineage edge per declared
     dependency, in one transaction. *actor* is recorded as the history row's
     ``changed_by``.
+
+    The spec is stored as written. When a field looks like it holds a credential,
+    *warn* gets one message naming the field and the kind, never the value.
 
     Raises:
         RegistrationStatusError: the spec declares a status other than development.
@@ -238,6 +243,9 @@ def register_asset(
     from novafabric.lineage._store import LineageStore
 
     _require_registration_status(spec)
+    notice = credential_warning(
+        spec.model_dump(mode="json"), kept_in="the registry and every export of the asset"
+    )
     conn = get_connection(db_path)
     init_schema(conn)
     try:
@@ -303,6 +311,8 @@ def register_asset(
         # C-1.3 — record declared dependency lineage edges
         _record_declared_deps(conn, spec.name, spec.version, spec.dependencies)
         conn.commit()
+        if notice:
+            warn(notice)
         row = conn.execute(
             "SELECT * FROM assets WHERE id = ?", (asset_id,)
         ).fetchone()
@@ -1360,6 +1370,7 @@ def approve_asset(
     db_path: Path | None = None,
     *,
     authenticated_as: str | None = None,
+    warn: Warn = log_warning,
 ) -> dict[str, Any]:
     """Record an approval sign-off for an asset pending approval.
 
@@ -1369,10 +1380,16 @@ def approve_asset(
     hash-chained APPROVE entry is then attributed to it and records *approver* as
     ``approver_label`` — a claim, not an identity (review serve-07).
 
+    *note* is stored as written; *warn* gets a message when it looks like it holds a
+    credential.
+
     Returns a dict with keys: asset_name, asset_version, approver,
     approved_at, approval_id.
     Raises AssetNotFoundError if the asset doesn't exist.
     """
+    notice = credential_warning(
+        {"note": note}, kept_in="the registry and the audit log"
+    )
     conn = get_connection(db_path)
     init_schema(conn)
     try:
@@ -1417,6 +1434,8 @@ def approve_asset(
         resource_id=f"{name}@{version}",
         details=details,
     )
+    if notice:
+        warn(notice)
 
     return {
         "asset_name": name,
