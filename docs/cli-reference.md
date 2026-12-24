@@ -612,6 +612,14 @@ apart, so the never-started case prints an extra line naming the reason:
 ✗ Capsule written: ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX  (run_id=01HXAY7M5JZ8R7K4P9DPBYK2WX)
 ```
 
+A command that ran and failed prints no reason of its own, because its output goes into the
+capsule. The line after `Capsule written` says where to read it (works today):
+
+```
+✗ Capsule written: ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX  (run_id=01HXAY7M5JZ8R7K4P9DPBYK2WX)
+  The command exited with status 1. Its output is in ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/outputs/stderr.txt
+```
+
 The capsule says the same thing: its `error` block carries
 `type: WorkloadNotStarted` and the runner's reason as `message`, instead of the
 `NonZeroExit` / "Command exited with code 127" it records for a program that ran
@@ -2785,7 +2793,8 @@ means is indexed as it is) — "which run
 mentioned invoice INV-2291?", "where did the agent call `rm -rf`?". Local-first:
 reads the registry DB (SQLite FTS5) and capsule directory directly, no server
 needed. The index is populated automatically when capsules are ingested by
-`nova serve` / `nova ingest-capsule`; pre-existing capsules need one backfill.
+`nova serve` / `nova ingest-capsule`. `nova capture` does not index: run
+`nova search --reindex` after it. A search of an index that holds no capsule says so.
 
 ```bash
 nova search "invoice INV-2291"                 # all terms must match (AND)
@@ -5000,7 +5009,12 @@ shipped v0.10; see [v0.10.0 release notes](releases/v0.10.0.md).
 nova verify ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/
 nova verify <capsule> --seal-config ~/.novafabric/novaseal.yaml
 NOVAFABRIC_SEAL_CONFIG=./novaseal.yaml nova verify <capsule>
+nova verify 01HXAY7M5JZ8R7K4P9DPBYK2WX     # the run id, looked up in your capsule store
 ```
+
+`<capsule>` is a path or a run id, as for `nova validate` and `nova replay`. A path that
+exists always wins. For a run id, a note on stderr names the copy that is verified, so a pass
+on your store's copy is not mistaken for a pass on an archive you meant to check.
 
 Checks (all must pass for exit 0; a check that could not run is printed `⊘ … NOT CHECKED/NOT PRESENT` and does not fail):
 
@@ -12745,7 +12759,7 @@ Mandatory flag: `--experimental`. Without it the command prints the gate banner 
 | Flag | Default | Purpose |
 | --- | --- | --- |
 | `--experimental` | (required) | Acknowledges the experimental gate. |
-| `--port` | `4321` | TCP port. |
+| `--port` | `4321` | TCP port. When another process holds it, the command exits `3` and says how to get a link to a dashboard already running there, or to choose another port. |
 | `--host` | `127.0.0.1` | Bind address. Refuses non-localhost without `--insecure`. |
 | `--capsule-dir` | `$NOVAFABRIC_CAPSULE_DIR`, else `$NOVAFABRIC_HOME/capsules/` | Where to look for capsules (the store `nova capture` writes to). A capsule whose `capsule.yaml` is not valid UTF-8 YAML holding a mapping is left out of the run list rather than failing it. |
 | `--db-path` | `$NOVAFABRIC_DB_PATH`, else `$NOVAFABRIC_HOME/registry.db` | Registry/lineage SQLite path; the startup panel prints the resolved path. |

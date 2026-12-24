@@ -188,8 +188,9 @@ see [Lineage Graph](concepts.md#lineage-graph).
 That is deliberate: a run that never started is evidence too. When the runner could
 not start the workload (for example, the command does not exist), `nova capture`
 prints `✗ Workload never started: <reason>` before the `Capsule written` line and
-exits `127`. A workload that ran and failed gets only the `✗ Capsule written` line
-and exits with the workload's own code.
+exits `127`. A workload that ran and failed gets the `✗ Capsule written` line, then a line
+that names its exit status and the file holding its output, and exits with the workload's
+own code.
 
 ### `nova verify` says "No .seal/ directory found"
 

@@ -12,10 +12,9 @@ once you are capturing, replaying, diffing, and auditing real runs.
   [Run Capsule](concepts.md) — with no changes to your application code.
 - How to **inspect and validate** a capsule, and how to gate CI on capsule
   integrity and on the secret scanner's findings.
-- How to **replay** a captured run, and how to run the checks that execute nothing
-  (`forensic`, `semantic`, `exact`, `mocked`, and the experimental
-  `intervention`) and **diff** two runs
-  structurally as a regression gate.
+- How to **replay** a captured run (`mocked`, and the experimental `intervention`), how to
+  run the checks that execute nothing (`forensic`, `semantic`, `exact`), and how to
+  **diff** two runs structurally as a regression gate.
 - How to query the **lineage graph** — provenance, blast-radius, replay-chain,
   time-travel — and emit OpenLineage events to a data catalog.
 - How to use the **trust layer** — redaction and signed Evidence Bundles an
@@ -138,6 +137,13 @@ On success:
 
 ```
 ✓ Capsule written: /home/me/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX  (run_id=01HXAY7M5JZ8R7K4P9DPBYK2WX)
+```
+
+When the command fails, a second line says where its output is:
+
+```
+✗ Capsule written: /home/me/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX  (run_id=01HXAY7M5JZ8R7K4P9DPBYK2WX)
+  The command exited with status 1. Its output is in /home/me/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/outputs/stderr.txt
 ```
 
 **What gets captured.** The following transports are hooked automatically via a
@@ -1140,7 +1146,7 @@ what the agent actually said or did — not just by run id or command:
 nova search "invoice INV-2291"        # which run mentioned this invoice?
 nova search "rm -rf"                  # where did an agent run this? (literal)
 nova search "429" --status failure    # failed runs that saw a rate limit
-nova search --reindex                 # one-time backfill of older capsules
+nova search --reindex                 # index what `nova capture` wrote; run it first
 ```
 
 The index lives in the local registry DB (SQLite FTS5, zero new
@@ -1463,8 +1469,8 @@ nova diff --significance --baseline base/ --candidate cand/ --metric task_pass
 change, replay it in `mocked` mode (which fails closed if the new code makes a
 model or MCP call the recording does not hold), then capture the changed run and
 diff that capture against the baseline under `--assert-no-regressions`. A
-`mocked` replay writes a report, not a capsule, so it is not itself a diff
-input; an `intervention` replay's counterfactual capsule is.
+`mocked` or `intervention` replay also writes a capsule next to its report, so you can
+diff that against the original too.
 
 ---
 
@@ -2394,14 +2400,19 @@ extra (WeasyPrint); without it the command exits 1 with an install hint.
 Sample Markdown output:
 
 ```markdown
-# NovaFabric Asset Report
+# NovaFabric Asset Inventory
 
-## Summary
-| Type | Count |
-|---|---|
-| model | 3 |
-| agent | 2 |
-...
+## Agents
+
+| Name | Version | Status | Created At |
+| ---- | ------- | ------ | ---------- |
+| `support-triage-agent` | `v1.0.0` | development | 2026-12-24T03:41:19 |
+
+## Models
+
+| Name | Version | Status | Created At |
+| ---- | ------- | ------ | ---------- |
+| `fraud-detection-model` | `1.2.0` | staging | 2026-12-24T03:41:13 |
 ```
 
 ---
@@ -2485,7 +2496,7 @@ nova ingest-capsule <run_id>                    # index a single capsule
 nova ingest-capsule --watch                     # foreground watcher loop
 ```
 
-Two watcher backends: `WatchdogBackend` (`pip install novafabric[watch]`; uses
+Two watcher backends: `WatchdogBackend` (`pip install 'novafabric[watch]'`; uses
 inotify/FSEvents) and `PollingBackend` (zero extra deps). The default, `auto`, uses
 watchdog when it is installed and falls back to polling otherwise. Force one with
 `NOVA_WATCHER_BACKEND=polling|watchdog` and set the poll period with
@@ -2553,7 +2564,8 @@ unchanged.)
   [opted in](api-reference.md#cross-origin-dashboards-development-cors) with `NOVAFABRIC_SERVE_DEV_CORS=1`
 - Every write action is confirm-gated and audit-logged
 
-Stop the server with `Ctrl+C`. The session token is invalidated on stop.
+Stop the server with `Ctrl+C`. The session token is kept: a server started again with the
+same `NOVAFABRIC_HOME` accepts it.
 
 **Status: experimental.** The dashboard API (endpoint shapes, field names)
 may change between minor versions.

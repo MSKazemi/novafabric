@@ -7,6 +7,7 @@ All Tier-2/3 tests use SQLite (no Postgres required).
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -303,3 +304,39 @@ def test_kg_ingest_all_and_no_capsule_dir_mutually_required(tmp_path: Path) -> N
     result = runner.invoke(kg_app, ["ingest"])
     assert result.exit_code == 1
     assert "CAPSULE_DIR" in result.output or "required" in result.output.lower() or "Error" in result.output
+
+
+@pytest.mark.parametrize(
+    "command",
+    [["status"], ["query", "agent-001"], ["init"], ["ingest", "cap"], ["ingest", "--all"]],
+)
+def test_missing_kuzu_hint_names_the_extra(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: list[str]
+) -> None:
+    """Rich read ``[scale-kg]`` as a tag, so the hint said ``pip install 'novafabric'``.
+
+    ``init`` and ``ingest`` printed no hint at all: the store's constructor raised past them.
+    """
+    monkeypatch.chdir(tmp_path)  # the default graph path is relative
+    monkeypatch.setenv("NOVAFABRIC_CAPSULE_DIR", str(tmp_path))
+    (tmp_path / "cap").mkdir()
+    (tmp_path / "cap" / "capsule.yaml").write_text("run_id: cap\n", encoding="utf-8")
+    (tmp_path / ".nova" / "kg" / "nova_kg.kuzu").mkdir(parents=True)
+    monkeypatch.setitem(sys.modules, "kuzu", None)  # import raises ImportError
+    result = runner.invoke(kg_app, command)
+    assert result.exit_code == 1, result.output
+    assert "novafabric[scale-kg]" in result.output
+
+
+def test_build_without_kuzu_names_the_extra(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("rdflib")
+    pytest.importorskip("pyshacl")
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "cap").mkdir()
+    (tmp_path / "cap" / "capsule.yaml").write_text("run_id: cap\n", encoding="utf-8")
+    monkeypatch.setitem(sys.modules, "kuzu", None)
+    result = runner.invoke(kg_app, ["build", "cap"])
+    assert result.exit_code == 1, result.output
+    assert "novafabric[spkg]" in result.output

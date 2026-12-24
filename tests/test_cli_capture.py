@@ -149,3 +149,45 @@ class TestWorkloadNeverStartedIsDistinguishable:
         (run_dir,) = list((tmp_path / "runs").iterdir())
         manifest = yaml.safe_load((run_dir / "capsule.yaml").read_text())
         assert manifest["error"]["type"] == "NonZeroExit"
+
+
+def test_capsule_path_is_printed_on_one_line(tmp_path: Path) -> None:
+    """A hard wrap split a long path, and the run id in it, across two lines."""
+    base = tmp_path / ("long-directory-name-" * 5)
+    result = runner.invoke(
+        app, ["capture", "--output-dir", str(base), sys.executable, "-c", "pass"]
+    )
+    assert result.exit_code == 0, result.output
+    capsule = next(base.iterdir())
+    assert f"Capsule written: {capsule}  (run_id={capsule.name})" in result.output
+
+
+@pytest.mark.parametrize(
+    ("code", "status", "where"),
+    [
+        ("import sys; print('why', file=sys.stderr); sys.exit(3)", 3, "stderr.txt"),
+        ("import sys; print('why'); sys.exit(3)", 3, "stdout.txt"),
+        ("import sys; sys.exit(3)", 3, None),
+    ],
+)
+def test_a_failed_command_says_where_its_output_is(
+    tmp_path: Path, code: str, status: int, where: str | None
+) -> None:
+    result = runner.invoke(
+        app, ["capture", "--output-dir", str(tmp_path / "runs"), sys.executable, "-c", code]
+    )
+    assert result.exit_code == status
+    assert f"The command exited with status {status}" in result.output
+    capsule = next((tmp_path / "runs").iterdir())
+    if where is None:
+        assert "printed nothing" in result.output
+    else:
+        assert str(capsule / "outputs" / where) in result.output
+    assert "why" not in result.output  # a pointer, never the content
+
+
+def test_a_successful_command_has_no_failure_line(tmp_path: Path) -> None:
+    result = runner.invoke(
+        app, ["capture", "--output-dir", str(tmp_path / "runs"), sys.executable, "-c", "pass"]
+    )
+    assert "The command exited" not in result.output

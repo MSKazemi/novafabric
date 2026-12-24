@@ -882,6 +882,12 @@ class PartialRuns:
         return {"total": self.total, "run_ids": self.run_ids}
 
 
+def has_indexed_runs(conn: sqlite3.Connection) -> bool:
+    """False when no capsule was ever indexed, so an empty search says nothing."""
+    ensure_content_index(conn)
+    return conn.execute("SELECT 1 FROM capsule_index_state LIMIT 1").fetchone() is not None
+
+
 def partly_indexed_runs(
     conn: sqlite3.Connection,
     *,

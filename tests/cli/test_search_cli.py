@@ -185,3 +185,14 @@ def test_a_cut_result_list_is_reported(env: dict[str, str]) -> None:
     assert "More runs match" not in whole.output
     as_json = _search("invoice", "--limit", "2", "--json", "--db-path", env["db"])
     assert json.loads(as_json.output)["truncated"] is False
+
+
+@requires_fts5
+def test_an_empty_index_says_how_to_build_it(env: dict[str, str]) -> None:
+    """A fresh install answered ``No matches.`` for text its capsules do hold."""
+    result = _search("INV-2291", "--db-path", env["db"])
+    assert result.exit_code == 0
+    assert "nova search --reindex" in result.output
+    _search("--reindex", "--capsule-dir", env["capsules"], "--db-path", env["db"])
+    result = _search("zzz-not-there", "--db-path", env["db"])
+    assert "--reindex" not in result.output

@@ -27,6 +27,7 @@ from novafabric.query.content_index import (
     EmptyQueryError,
     PartialRuns,
     RunContentHits,
+    has_indexed_runs,
     partly_indexed_runs,
     reindex,
     search_content,
@@ -237,6 +238,12 @@ def search_cmd(
             return
 
         if not hits:
+            if not has_indexed_runs(conn):
+                typer.echo(
+                    "No matches: no capsule is indexed yet. Run `nova search --reindex` "
+                    "first (`nova capture` does not index; `nova serve` does)."
+                )
+                return
             typer.echo("No matches in the indexed text." if partial.total else "No matches.")
             _echo_incomplete(partial)
             return

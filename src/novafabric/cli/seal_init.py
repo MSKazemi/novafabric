@@ -173,7 +173,10 @@ def seal_init_cmd(
         console.print("[bold]Next steps:[/bold]")
         console.print("  nova capture python my_agent.py      # new capsules are sealed")
         console.print("  nova verify <capsule-dir>            # reports identity: self-asserted")
-        console.print(f"  nova verify --ca-bundle {safe(paths.ca_cert)} <capsule-dir>")
+        console.print(
+            f"  nova verify --ca-bundle {safe(paths.ca_cert)} <capsule-dir>",
+            soft_wrap=True,  # one line, so it can be copied
+        )
 
 
 def _warn_env_override(written: Path) -> None:
