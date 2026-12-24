@@ -571,6 +571,20 @@ def test_a_secret_after_an_arrow_is_redacted(line: str, expected: str, arrow: st
     assert out == expected.format(a=arrow, r=REDACTED, s=secret)
 
 
+@pytest.mark.parametrize(("line", "expected"), [
+    ('["password"]=> string(15) "{s}" }}', '["password"]=> string(15) "{r}" }}'),
+    ('["password"]=>string(15) "{s}"', '["password"]=>string(15) "{r}"'),
+    ('["db_password"]=>  string(15) "my, {s}"', '["db_password"]=>  string(15) "{r}"'),
+    (r'[\"password\"]=>\n  string(15) \"{s}\"', r'[\"password\"]=>\n  string(15) \"{r}\"'),
+    ("'password' => string '{s}' (length=15)", "'password' => string '{r}' (length=15)"),
+    ("password => string(15) \"{s}\"", "password => string(15) \"{r}\""),
+    ('["a"]=> string(1) "x" ["token"]=> string(15) "{s}"', '["a"]=> string(1) "x" ["token"]=> string(15) "{r}"'),
+])
+def test_a_secret_in_a_php_dump_is_redacted(line: str, expected: str) -> None:
+    secret = "Hunter" + "2pw81xy"
+    assert redact_line(line.format(s=secret)) == expected.format(r=REDACTED)
+
+
 def test_a_name_in_brackets_and_every_cookie_before_an_arrow_are_redacted() -> None:
     for arrow in ("=>", "->", "→"):
         assert redact_line(f"    [password] {arrow} x9") == f"    [password] {arrow} {REDACTED}"
@@ -583,6 +597,7 @@ def test_a_name_in_brackets_and_every_cookie_before_an_arrow_are_redacted() -> N
     "password => " * 15_000, "password" + "=" * 90_000, "password" + "->" * 45_000, "token-" * 30_000,
     "Bearer password: " * 10_000, "Basic Password1=" * 10_000, "Bearer " + "token=" * 30_000,
     r"\x00" * 40_000, "\x1b[0m" * 40_000, r"\033[1;31m" * 15_000, r"\0" * 60_000,
+    '["token"]=> string(5) ' * 7_000, "token=>" + r"\n" * 60_000,
     r"\x00AKIA" * 20_000, r"\nBearer " * 15_000, "\x1b[" + "0;" * 60_000,
 ])
 def test_a_long_run_of_escapes_is_read_in_linear_time(run: str) -> None:

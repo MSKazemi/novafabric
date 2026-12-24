@@ -447,7 +447,7 @@ call and event streams (`capture/secrets.py:SCAN_TARGETS`), `env.lock`,
 that carries a key-shaped match is dropped. A final residual pass rescans every
 file in the finished capsule before `evidence_digests` is computed, and the final
 manifest is checked again before it is sealed. The rule pack is `gitleaks-core-v0`
-0.15.1, which matches known key formats, URL passwords and values after a name such as `password=`. Its proof file records:
+0.15.2, which matches known key formats, URL passwords and values after a name such as `password=`. Its proof file records:
 
 - the SHA-256 of each scanned file before redaction and as finally written;
 - for each finding: the rule ID, byte offset, length, redaction strategy, and the
@@ -475,7 +475,7 @@ a capsule contains no secret: detection is by pattern, so a secret in a format o
 rule knows passes through unchanged and the proof shows zero findings for it. The known
 limits are listed below.
 
-**Detected** by `gitleaks-core-v0` 0.15.1 (35 rules, `capture/secrets.py:_RULES`):
+**Detected** by `gitleaks-core-v0` 0.15.2 (35 rules, `capture/secrets.py:_RULES`):
 API keys with a known prefix for OpenAI, Anthropic, Hugging Face, Replicate,
 LangFuse, LangSmith, Weaviate, Qdrant and Pinecone (`pckey_`/`pcsk_`); from pack 0.11.0
 Groq (`gsk_`) and Perplexity (`pplx-`) keys with 40 or more letters or digits; from pack 0.13.0
@@ -540,7 +540,11 @@ the manifest and the digests of arguments hide it. Kept, because they are usuall
 placeholder (`your-…`, `xxxx…`, `${VAR}`, `<token>`), and a Helm `existingSecret`. Something else in this form is masked
 although it is no secret, such as the name of a Kubernetes object in `secret=web-tls-1`; a replay then
 [cannot tell two such values apart](replay-modes.md#masked-values). A value in quotes is also found in JSON text
-that is itself a JSON string, at any depth. A recorded command
+that is itself a JSON string, at any depth. From pack 0.15.2 (works today) a value after `=>`, `->`, `:=` or `==` is
+masked as well, also when the name is quoted or in brackets: `:password => "…"`, `'api_key' => '…'`, `token := "…"`,
+`[password] => …`, and `["password"]=> string(15) "…"` as PHP dumps it, with the value on the same or the next line. Kept
+there are a member (`token->value1`), a version (`tiktoken==0.12.0rc1`) and lower-case words joined by `_` or `.`
+without quotes. A recorded command
 argument such as `API_KEY=…` is masked too, and a replay that would re-run that command is refused.
 
 **Masked although it is no password:** when a URL can be read both ways, the `url-password`
@@ -550,7 +554,7 @@ port in other URLs when a login could follow, as in `amqp://mq:5672/vhost@prod/`
 stays readable. The text directly before an `@`, up to the colon, is always masked, also when
 it is a placeholder (`https://user:$PASSWORD@host`).
 
-**Not detected** by the default pack (checked against pack 0.15.1):
+**Not detected** by the default pack (checked against pack 0.15.2):
 
 - a Cohere, Together or Mistral key, known by its shape alone, directly after a percent escape
   (`%2F<key>`). Encoded URLs hold many ids and digests of the same shape there, so the rule is not applied; a
@@ -582,11 +586,12 @@ it is a placeholder (`https://user:$PASSWORD@host`).
 - a value after a name (`password=…`) that is shorter than 8 characters, has only letters or only digits, or
   starts with any other character than a letter, a digit or one of `_ + / ~ ! @ # % ^ * -`; one after
   ` = ` without quotes that reads as code (lower-case words joined by `_` or `.`); one after a quoted name,
-  as in JSON (`"password": "…"`); one after a name of a place in a list (`next_token`, `page_token`,
-  `continuation_token`); and one after any other name (`DB_PASS=…`, `pwd=…`);
-- a value after an arrow, `:=` or `==`, as Ruby, PHP and other tools print it (`password => …`, `password -> …`), after a name
-  in brackets (`[password] => …`, `[password] = …`), or after a colon with a space before it (`password : …`). A support bundle masks
-  the arrow forms (works today), a capsule does not;
+  as in JSON (`"password": "…"`), except before an arrow, `:=` or `==`; one after another arrow (`password → …`, `~>`,
+  `-->`), after `->` without quotes and without a space beside it, or after the name of a PHP property with its
+  visibility (`["password":protected]=>`, `[password:protected] => …`); one after a name of a place
+  in a list (`next_token`, `page_token`, `continuation_token`); and one after any other name (`DB_PASS=…`, `pwd=…`);
+- a value after a name in brackets with a plain `=` (`[password] = …`), or after a colon with a space before it and no
+  quotes (`password : …`);
 - the rest of a value after a name when it is split: over two chunks of a streamed answer, two events or two
   lines, each part is read alone, so the part that follows the name is masked only when it is long enough by
   itself, and the part without the name is kept;
