@@ -1,7 +1,8 @@
 """``NovaCaptureOperator`` and ``NovaVerifyOperator`` (experimental).
 
 Uses only the public Task SDK: ``BaseOperator`` and the task instance in the
-context. Importing this module requires Airflow 3.
+context. Importing this module requires Airflow; :mod:`novafabric_airflow.versions`
+says which version, and refuses an older one.
 """
 
 from __future__ import annotations
@@ -11,7 +12,9 @@ from typing import Any
 
 from airflow.sdk import BaseOperator  # type: ignore[import-not-found,unused-ignore]
 
-from novafabric_airflow import archive, evidence, receipts
+from novafabric_airflow import archive, evidence, receipts, versions
+
+versions.check()
 
 XCOM_KEY = "nova_evidence"
 
