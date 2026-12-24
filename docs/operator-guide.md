@@ -1881,7 +1881,8 @@ The `nova` service uses three mounts. All host paths default to
 | Container path | Default host path | Purpose |
 |---------------|-------------------|---------|
 | `/data/capsules` | `$NOVA_DATA_DIR/capsules` | Run capsule directories (written by `nova capture`, read by all tabs) |
-| `/data/nova` | `$NOVA_DATA_DIR/nova` | `NOVAFABRIC_HOME` inside the container — registry DB, serve token, audit log |
+| `/data/nova` | `$NOVA_DATA_DIR/nova` | `NOVAFABRIC_HOME` inside the container — registry DB, serve token, signing keys; also the audit log (`audit/`), trust keyring (`keyring/`) and saved views (`views/`) |
+| `/data/kuzu` | Docker named volume `kuzu-data` | Empty by default: the dashboard keeps its knowledge graph in `/data/capsules/.nova/kg`. Used only when you point `NOVA_KG_PATH` or `NOVA_KUZU_PATH` at it |
 
 > **Ownership (non-root image):** the container runs as `nova` (uid/gid 1000 —
 > the same uid the Helm chart pins in `podSecurityContext`). Docker creates a
@@ -1890,7 +1891,6 @@ The `nova` service uses three mounts. All host paths default to
 > `$NOVA_DATA_DIR` as a user-owned directory (the default `~/novafabric-data`
 > already is), or `chown -R 1000` a path that was created by an older, root
 > deployment.
-| `/data/kuzu` | Docker named volume `kuzu-data` | KuzuDB knowledge graph store |
 
 **All testbench workloads must write capsules to the host path that maps to
 `/data/capsules`.** Do not use a relative `capsules/` path or a symlink inside
@@ -1905,7 +1905,10 @@ without any error.
 
 | Variable | Value in Docker | Default outside Docker | Effect |
 |----------|----------------|----------------------|--------|
-| `NOVAFABRIC_HOME` | `/data/nova` | `~/.novafabric` | Registry DB, serve token, audit log root |
+| `NOVAFABRIC_HOME` | `/data/nova` | `~/.novafabric` | Registry DB, serve token, signing keys, dashboard audit log |
+| `NOVAFABRIC_AUDIT_LOG_PATH` | `/data/nova/audit/audit.jsonl` | `$XDG_DATA_HOME/novafabric/audit.jsonl`, else `~/.local/share/novafabric/audit.jsonl` | The hash-chained audit log. `NOVAFABRIC_HOME` does not move it |
+| `NOVAFABRIC_KEYRING_DIR` | `/data/nova/keyring` | `~/.config/novafabric/keyring` | Trust keyring. `NOVAFABRIC_HOME` does not move it |
+| `NOVAFABRIC_VIEWS_DIR` | `/data/nova/views` | `./.novafabric/views` | Saved views. `NOVAFABRIC_HOME` does not move it |
 | `NOVAFABRIC_EVIDENCE_DIR` | `/data/capsules/evidence` | `$NOVAFABRIC_HOME/evidence` (`~/.novafabric/evidence`) | Where `nova export-evidence` writes ZIPs; where the Evidence tab reads them |
 | `NOVAFABRIC_SERVE_PATH_ROOTS` | *(unset)* | *(unset)* | Extra absolute directories (`:`-separated) that `nova serve` may read and write when a request names a path. Without it, writes are confined to `$NOVAFABRIC_HOME/exports`, `$NOVAFABRIC_HOME/evidence` and `$NOVAFABRIC_EVIDENCE_DIR`, and reads also to `$NOVAFABRIC_HOME` and the capsule dir. Reads never reach the server's secrets (token stores, `.env`, `dek.db`, ratchet state, `config.yaml`, audit logs, and for source paths key material), even under a listed root. Replaces `NOVAFABRIC_SERVE_ALLOW_ANY_PATH`, which is no longer honoured |
 | `NOVAFABRIC_METADATA_BACKEND` | `postgres` | `sqlite` | MetadataStore backend |

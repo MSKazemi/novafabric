@@ -586,6 +586,7 @@ docker run -e NOVA_MODE=server \
   -e NOVAFABRIC_POSTGRES_DSN=postgresql://nova:***@my-pg:5432/nova \
   -e NOVAFABRIC_METADATA_DSN=postgresql://nova:***@my-pg:5432/nova \
   -e NOVA_WORKERS=4 \
+  -v nova-data:/data/nova \
   -p 7433:7433 ghcr.io/mskazemi/novafabric:<X.Y.Z>
 ```
 
@@ -594,11 +595,26 @@ For OIDC, mount a `server.yaml` with an `oidc:` block at
 `~/.config/novafabric/server.yaml` (see Scenario 3). The file must be readable by uid 1000:
 add `-v "$PWD/server.yaml:/home/nova/.config/novafabric/server.yaml:ro"`.
 
-The image sets `NOVAFABRIC_HOME=/data/nova`, a volume, so the server token, keys and
-server-mode capsules are kept there; name it (`-v nova-data:/data/nova`) to reuse it in a
-new container. `/home/nova` is writable but is not a volume: what is written there, such as
-the trust keyring (`~/.config/novafabric/keyring`, moved with `NOVAFABRIC_KEYRING_DIR`),
-goes with the container.
+Everything the server keeps is under `/data/nova`, a volume. Name it, as above, to reuse it
+in a new container; without a name each new container starts with an empty one. The image
+sets:
+
+| Variable | Value in the image | Holds |
+|---|---|---|
+| `NOVAFABRIC_HOME` | `/data/nova` | Server token, keys, server-mode capsules |
+| `NOVAFABRIC_AUDIT_LOG_PATH` | `/data/nova/audit/audit.jsonl` | The hash-chained audit log |
+| `NOVAFABRIC_KEYRING_DIR` | `/data/nova/keyring` | The trust keyring |
+| `NOVAFABRIC_VIEWS_DIR` | `/data/nova/views` | Saved views |
+
+`-e`, the Compose files and the Helm chart override them. `/home/nova` is writable but is
+not a volume: what is written there goes with the container. Images up to v0.122.0 set none
+of them and used `/home/nova`: if you mounted it, read
+[the upgrade note](upgrade-guide.md#54-a-container-started-with-docker-run-home-audit-log-and-keyring)
+before you replace the container.
+
+A platform that assigns the user id (for example `--user 12345:0`) works with a new named
+volume, which group 0 can write. Keep the same user id for that volume: the files are
+private to the user that made them. A host directory keeps its own owner and mode.
 
 **With the bundled Compose file** (`deploy/docker/docker-compose.yml`), the
 DSNs are assembled from `NOVA_POSTGRES_PASSWORD`, which has no default: Compose

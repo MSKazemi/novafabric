@@ -6,6 +6,33 @@ mkdir -p /data/capsules /data/nova /data/kuzu
 # TMPDIR in the Compose stacks (a RAM tmpfs is too small for an evidence bundle).
 mkdir -p /data/nova/tmp
 
+# Older images left the NovaFabric home, the audit log and the keyring at their defaults
+# under /home/nova. A container that still has them there (a mounted home) is told which
+# one is used now: a second audit log, or new keys and an empty store beside the old ones,
+# must not start unnoticed. Nothing is moved or deleted, and nothing here stops the start.
+tell_older() {  # <what> <variable> <path in use, may be empty> <older path>
+    # Empty: the variable is unset, so the default (the older path) is the one in use.
+    if [ -z "$3" ] || [ ! -e "$4" ] || [ "$3" -ef "$4" ] || [ "${3%/}" = "${4%/}" ]; then
+        return 0
+    fi
+    echo "[nova] notice: the $1 in use is $3 ($2)."
+    echo "[nova] notice: an older $1 is at $4. It is not read, moved or deleted."
+    echo "[nova] notice: to keep using the older one, start the container with -e $2=$4 (docs/ops/upgrade-guide.md)."
+}
+tell_older "NovaFabric home" NOVAFABRIC_HOME "${NOVAFABRIC_HOME:-}" "${HOME:-/home/nova}/.novafabric"
+older_data="${HOME:-/home/nova}/.local/share"
+case "${XDG_DATA_HOME:-}" in /*) older_data="$XDG_DATA_HOME" ;; esac
+older_audit="$older_data/novafabric/audit.jsonl"
+tell_older "audit log" NOVAFABRIC_AUDIT_LOG_PATH "${NOVAFABRIC_AUDIT_LOG_PATH:-}" "$older_audit"
+# The image does not create this directory: someone mounted it to keep the audit log.
+if [ -n "${NOVAFABRIC_AUDIT_LOG_PATH:-}" ] && [ -d "${older_audit%/*}" ] && [ ! -e "$older_audit" ] \
+    && ! [ "${NOVAFABRIC_AUDIT_LOG_PATH%/*}" -ef "${older_audit%/*}" ]; then
+    echo "[nova] notice: the audit log in use is $NOVAFABRIC_AUDIT_LOG_PATH (NOVAFABRIC_AUDIT_LOG_PATH). ${older_audit%/*} exists, but the audit log is not written there."
+fi
+tell_older "trust keyring" NOVAFABRIC_KEYRING_DIR "${NOVAFABRIC_KEYRING_DIR:-}" \
+    "${HOME:-/home/nova}/.config/novafabric/keyring"
+tell_older "saved views directory" NOVAFABRIC_VIEWS_DIR "${NOVAFABRIC_VIEWS_DIR:-}" "$PWD/.novafabric/views"
+
 PGHOST="${PGHOST:-postgres}"
 PGPORT="${PGPORT:-5432}"
 PGUSER="${PGUSER:-nova}"

@@ -11744,7 +11744,10 @@ failed).
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `NOVAFABRIC_HOME` | `~/.novafabric` | Root directory for all NovaFabric data. Controls the default locations of the capsule spool, registry DB, audit log, and token file. Set this for Docker (`/data/nova`), multi-user, or non-default-home deployments. |
+| `NOVAFABRIC_HOME` | `~/.novafabric` | Root directory for NovaFabric data. Controls the default locations of the capsules, event spool, registry DB, signing keys, dashboard audit log and token file. Set this for multi-user or non-default-home deployments; the container image sets it to `/data/nova`. It does **not** move the three paths in the next rows. |
+| `NOVAFABRIC_AUDIT_LOG_PATH` | `$XDG_DATA_HOME/novafabric/audit.jsonl`, else `~/.local/share/novafabric/audit.jsonl` | The hash-chained audit log. The container image sets it to `/data/nova/audit/audit.jsonl` |
+| `NOVAFABRIC_KEYRING_DIR` | `~/.config/novafabric/keyring` | The trust keyring (promotion and approval keys). The container image sets it to `/data/nova/keyring` |
+| `NOVAFABRIC_VIEWS_DIR` | `./.novafabric/views` | Saved views. The container image sets it to `/data/nova/views` |
 | `NOVAFABRIC_DB_PATH` | `~/.novafabric/registry.db` | Path to the SQLite registry database (registry and lineage index only) |
 | `NOVAFABRIC_METADATA_DB_PATH` | `$NOVAFABRIC_HOME/metadata.db` | Path to the SQLite MetadataStore database — the runtime store and `nova db upgrade` (metadata track) |
 | `OPENLINEAGE_URL` | — | HTTP endpoint for `nova lineage emit-openlineage` (and auto-emit at capture) |

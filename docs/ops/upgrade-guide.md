@@ -419,6 +419,39 @@ recorded so far. Nothing moves or re-points them for you. If capsules sit in the
 server does not use, `nova server start` logs a warning naming both paths, and
 `nova doctor --check-server` reports it as the `capsule-store` check (WARN).
 
+### 5.4 A container started with `docker run`: home, audit log and keyring
+
+**Status: works today.** Only for a plain `docker run`. The Compose files, the release bundle
+and the Helm chart set these paths themselves, and nothing changes for them.
+
+The image now keeps everything on the data volume. Images up to v0.122.0 used `/home/nova`,
+which they did not create, so server mode did not start unless you mounted that directory or
+set the paths yourself:
+
+| What | Up to v0.122.0 | Now | Variable |
+|---|---|---|---|
+| Home (token, keys, capsules, legal holds) | `/home/nova/.novafabric` | `/data/nova` | `NOVAFABRIC_HOME` |
+| Hash-chained audit log | `/home/nova/.local/share/novafabric/audit.jsonl` | `/data/nova/audit/audit.jsonl` | `NOVAFABRIC_AUDIT_LOG_PATH` |
+| Trust keyring | `/home/nova/.config/novafabric/keyring` | `/data/nova/keyring` | `NOVAFABRIC_KEYRING_DIR` |
+
+If you mounted the old location, the new image uses the new one and leaves yours alone: it
+starts with a new token, new keys, no legal holds and a new audit log. At every start it
+prints which path is in use and where the older one is; look for `[nova] notice:` in
+`docker logs`. NovaFabric never moves, merges or deletes the older files. Choose one:
+
+- **Keep the old location** (nothing to copy): start the new container with the same mount and
+
+  ```
+  -e NOVAFABRIC_HOME=/home/nova/.novafabric
+  -e NOVAFABRIC_AUDIT_LOG_PATH=/home/nova/.local/share/novafabric/audit.jsonl
+  -e NOVAFABRIC_KEYRING_DIR=/home/nova/.config/novafabric/keyring
+  ```
+
+- **Move to the data volume:** with the container stopped, copy the older files to the new
+  paths, owned by uid 1000, before the new image first starts. Once the new image has written
+  its own audit log, do not merge the two: each is a hash chain of its own. Keep the older
+  file and verify it on its own.
+
 ---
 
 ## 6. Version-specific upgrade notes
