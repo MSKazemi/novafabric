@@ -72,7 +72,8 @@ and at the end of the pass it advances the spool checkpoint (DIR/checkpoint.json
 deletes the segment files it has fully forwarded. It runs until SIGINT or SIGTERM. Delivery is at least once.
 
 One forwarder drains a spool directory at a time: it holds a lock on DIR/forwarder.lock,
-and a second one exits 4. Where the filesystem has no flock it warns and runs unlocked.
+or on DIR alone if the disk has no room for that file, and a second one
+exits 4. Where the filesystem has no flock it warns and runs unlocked.
 
 The server must be a tls:// URL, verified against --nats-ca or else the system's CA
 certificates. Put a password in NOVA_NATS_URL: every user of the node can read a
