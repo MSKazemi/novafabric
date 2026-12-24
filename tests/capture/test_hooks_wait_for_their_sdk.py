@@ -273,6 +273,57 @@ def test_an_sdk_used_without_its_hook_leaves_a_gap(tmp_path: Path, body: str) ->
     assert health["dropped_events"] == {"model-calls.jsonl": 1}
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        # The user's own package and module, named as an SDK is.
+        """
+        import pathlib, sys
+        mine = pathlib.Path(__file__).parent / "mine"
+        (mine / "mcp").mkdir(parents=True)
+        (mine / "mcp" / "__init__.py").write_text("X = 1")
+        (mine / "requests.py").write_text("def get(): return 1")
+        sys.path.insert(0, str(mine))
+        import mcp, requests
+        assert mcp.X == requests.get() == 1
+        """,
+        # A test suite's stand-in, with a spec.
+        """
+        import importlib.util, sys
+        from importlib.machinery import ModuleSpec
+        openai = importlib.util.module_from_spec(ModuleSpec("openai", None))
+        openai.OpenAI = object
+        sys.modules["openai"] = openai
+        import json.tool
+        """,
+    ],
+    ids=["own-modules", "stand-in"],
+)
+def test_a_module_that_only_has_an_sdks_name_leaves_no_gap(tmp_path: Path, body: str) -> None:
+    capsule = _capture(tmp_path, body)
+    assert not (capsule / "capture-health.json").exists()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # The workload replaced the method, for example with a mock it never took off.
+        "import requests\nrequests.Session.send = lambda self, *a, **k: None",
+        # A version of the SDK without the class the hook patches.
+        """
+        import requests
+        del requests.Session
+        """,
+    ],
+    ids=["method-replaced", "class-moved"],
+)
+def test_the_sdk_itself_without_its_hook_leaves_a_gap(tmp_path: Path, body: str) -> None:
+    pytest.importorskip("requests")
+    capsule = _capture(tmp_path, body)
+    health = json.loads((capsule / "capture-health.json").read_text())
+    assert health["dropped_events"] == {"model-calls.jsonl": 1}
+
+
 def test_an_sdk_is_imported_at_startup_when_importlib_cannot_be_watched(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

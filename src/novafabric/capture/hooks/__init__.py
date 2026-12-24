@@ -17,6 +17,8 @@ from novafabric.capture._locks import CaptureLock
 from novafabric.capture.hooks import _lifecycle
 
 if TYPE_CHECKING:
+    from types import ModuleType
+
     from novafabric.capture.capsule import CapsuleWriter
 
 _log = logging.getLogger(__name__)
@@ -788,6 +790,8 @@ def _note_unpatched(sdk_module: str, capture: _lifecycle.LiveCapture) -> None:
 def note_unpatched_sdks() -> None:
     """Count a lost record for each SDK the workload loaded that is not patched.
 
+    A module of the workload's own that only has the name of an SDK does not count.
+
     Called when the captured process ends, before its losses are handed over. How many
     calls were made is not known, so it is one per SDK. Never raises.
     """
@@ -797,10 +801,36 @@ def note_unpatched_sdks() -> None:
         return
     for sdk_module, capture in tuple(_waiting_hooks.items()):
         try:
-            if loaded_module(sdk_module) is not None and not _is_patched(sdk_module):
+            module = loaded_module(sdk_module)
+            if module is None or _is_patched(sdk_module):
+                continue
+            if _is_the_sdk(sdk_module, module):
                 _note_unpatched(sdk_module, capture)
         except Exception:  # noqa: BLE001 -- runs at the exit of the user's workload
             _log.debug("capture: could not check the %s hook", sdk_module, exc_info=True)
+
+
+def _is_the_sdk(sdk_module: str, module: ModuleType) -> bool:
+    """Whether *module* is the SDK, not the workload's own module or stand-in of that name.
+
+    It has the class the hook patches, or, for an SDK that moved that class, its file is
+    in the installed distribution.
+    """
+    import importlib.metadata  # only here: it is slow to import, at every start
+    from pathlib import Path
+
+    where, class_name, _method = _PATCHED_METHOD[sdk_module]
+    if isinstance(getattr(sys.modules.get(where), class_name, None), type):
+        return True
+    file = getattr(module, "__file__", None)
+    if not isinstance(file, str):
+        return False
+    top = sdk_module.partition(".")[0]
+    try:
+        installed = Path(str(importlib.metadata.distribution(top).locate_file(top)))
+    except importlib.metadata.PackageNotFoundError:
+        return False
+    return Path(file).resolve().is_relative_to(installed.resolve())
 
 
 def _is_patched(sdk_module: str) -> bool:
