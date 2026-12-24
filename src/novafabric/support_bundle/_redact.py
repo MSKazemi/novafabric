@@ -116,6 +116,10 @@ def _inner_apostrophe(ends: str = "") -> str:
     )
 
 
+#: The start of a parameter whose value is quoted (``&password="x"``). A quote after the
+#: ``=`` that ends the text around it looks the same, and costs nothing but a shorter value.
+_QUOTED_PARAM = r"""(?:&|\\u0026|%(?:25)*+26)[A-Za-z0-9_.\-]{1,64}+=\\*+["']"""
+
 #: Ruleset v2 — line-level form of the same deny classes, for free-text log
 #: lines: any ``<something-token/secret/…> = value`` or ``…: value`` pair has
 #: its value replaced. Applied by :func:`redact_line` to every log line
@@ -142,7 +146,10 @@ _LINE_SECRET_RE = re.compile(
     (?:                                        # a quoted value runs to its closing
         (?<=")(?:[^"\\\r\n]|\\.)++              # quote (or the end of the line when
       | (?<=')(?:[^'\\\r\n]|\\.)++              # it was cut off), a bare one to the
-      | (?!\\++["'])[^\s"',;](?:[^\s"',;]|"""  # first space or delimiter
+      | (?!\\++["'])[^\s"',;]                 # first space or delimiter, or to a
+        (?:[^\s"',;&%\\]|(?!"""                # parameter with a quoted value
+    + _QUOTED_PARAM
+    + r""")[^\s"',;]|"""
     + _inner_apostrophe()
     + r""")*+
     )""",
@@ -206,9 +213,11 @@ _QUERY_SECRET_NAMES = "ticket|" + "|".join(
 )
 _PARAM_START = r"(?:[?&;#]|\\u0026)"
 _QUERY_SECRET_RE = re.compile(
-    rf"((?:{_PARAM_START}|(?<![A-Za-z0-9_.\-])(?=client_assertion=))(?:"  # v17: or first in a body
+    rf"((?:{_PARAM_START}|(?<![A-Za-z0-9_.\-])(?=client_assertion=)"  # v17: or first in a body
+    # v20: a ``code`` that opens a quoted one, with a digit: ``CONNECTION_REFUSED`` is none
+    + r"""|(?<=["'])(?=code=[^&#\s"'\\0-9]*+[0-9]))(?:"""
     + _QUERY_SECRET_NAMES
-    + r"""|code(?==(?:[^&#\s"'\\]|\\(?!u0026)){16}))=)[^&#\s"'](?:[^&#\s"']|"""
+    + r"""|code(?==(?:[^&#\s"'\\]|\\(?!u0026)){16}))=)(?!\\++["'])[^&#\s"'](?:[^&#\s"']|"""
     + _inner_apostrophe("&#")
     + ")*+",
     re.IGNORECASE,

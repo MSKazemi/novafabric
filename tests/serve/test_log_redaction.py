@@ -230,9 +230,19 @@ def test_an_encoded_parameter_before_an_apostrophe_and_a_plain_one_is_redacted()
         assert "Zx9k" not in redact_token_query(text)
 
 
+@pytest.mark.parametrize(("before", "after"), [
+    ("b'", "'"), ("'", "&grant_type=x'"), ('"', '"'), ("data='", "'"), ("%27", "%27"),
+])
+def test_an_oauth_code_that_opens_a_quoted_form_body_is_redacted(before: str, after: str) -> None:
+    out = redact_token_query(f"{before}code=Zx9kQ2mNp7LwZx9kQ2mN{after}")
+    assert out.startswith(f"{before}code=[REDACTED]") and "Zx9k" not in out
+
+
 def test_an_often_plain_name_after_an_opening_quote_is_kept() -> None:
-    """``key``, ``code`` and ``auth`` count only as a URL parameter."""
-    for text in ("'key=tenant-settings'", "x='key=tenant-settings'", "b'auth=basic'"):
+    """``key`` and ``auth`` count only as a URL parameter, a ``code`` when it is long and
+    holds a digit: ``CONNECTION_REFUSED`` is none."""
+    for text in ("b'code=E1234'", "'code=CONNECTION_REFUSED'", "x code=Zx9kQ2mNp7LwZx9kQ2mN",
+                 "'key=tenant-settings'", "x='key=tenant-settings'", "b'auth=basic'"):
         assert redact_token_query(text) == text
 
 
