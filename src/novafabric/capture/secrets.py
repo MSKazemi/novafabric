@@ -75,7 +75,8 @@ PACK_NAME = "gitleaks-core-v0"
 #        of any URL but a web or ssh one (`redis://`, `mongodb://`, `amqp://`, `nats://`).
 # 0.13.2: no new rule; `url-password` also takes a password that starts like a port
 #        (`redis://:123/…@h`) and an unescaped `/`, `?` or `#` in a web URL, where what
-#        follows the `@` shows a login. It leaves `name:tag/path@ref` references readable.
+#        follows the `@` shows a login. It leaves `name:tag/path@ref` references and the
+#        placeholder of a port (`$PORT`, `{{port}}`, `%(port)s`) readable.
 PACK_VERSION = "0.13.2"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
@@ -363,16 +364,26 @@ _LONG_PASSWORD_TEXT = (
     rf"(?:@(?:[^\s\"'`<>\\@?:,;|()]++|:(?!//)|{_NOT_A_QUERY}|{_ESCAPED_CHAR})*+)*)?"
     r"(?=@)"
 )
+# What stands for a port in an example or a template. A name counts when it ends in `port`,
+# with or without a number: `PORT1`, `http_port`, `ports.port2`.
+_PORT_NAME = r"(?i:[a-z0-9_.\-]{0,32}port_?\d{0,3})"
+# Outside a web URL a password may well hold a `/`, so only a template that names a port.
+_PORT_TEMPLATE = (
+    rf"(?:\$?\{{\{{?{_PORT_NAME}(?:[:!][^\s{{}}@/]{{0,32}}+)?\}}{{1,2}}+"
+    rf"|\$\({_PORT_NAME}\)|%\({_PORT_NAME}\)[sd]|\${_PORT_NAME})[/?#,]"
+)
 _LONG_PASSWORD = (
-    rf"(?:(?<=://:)|(?!{_PORT})|(?={_TO_AT}*+(?:@(?!{_LOGIN_HOST}){_TO_AT}*+)*+@{_LOGIN_HOST})"
-    rf"|(?={_PORT}.{_NO_PATH_NAME}))" + _LONG_PASSWORD_TEXT
+    rf"(?:(?<=://:)|(?!{_PORT_TEMPLATE})(?:(?!{_PORT})"
+    rf"|(?={_TO_AT}*+(?:@(?!{_LOGIN_HOST}){_TO_AT}*+)*+@{_LOGIN_HOST})"
+    rf"|(?={_PORT}.{_NO_PATH_NAME})))" + _LONG_PASSWORD_TEXT
 )
 # In a web URL: only a password that holds `/`, `?` or `#`, and does not start with a port
 # number or what stands for one in an example. A bare name after the "@" is no host here
 # unless the text before it is no path name either.
 _PORT_PLACEHOLDER = (
-    r"(?:(?i:[a-z_]{0,32}port|https?|x{1,5}|n{1,5}|p)"
-    r"|\$?\{[^\s{}@/]{0,64}+\}|\$[A-Za-z_]\w{0,63}+|%[sd])[/?#]"
+    r"(?:(?i:[a-z_]{0,32}port_?\d{0,3}|https?|x{1,5}|n{1,5}|p)"
+    r"|\$?\{[^\s{}@/]{0,64}+\}|\$?\{\{[^\s{}@/]{0,64}+\}\}|\$\([^\s()@/]{0,64}+\)"
+    rf"|\$(?:[A-Z_][A-Z0-9_]{{0,63}}+|{_PORT_NAME})|%(?:\([^\s()@/]{{0,64}}+\))?[sd])[/?#]"
 )
 _DOTTED_HOST = r"(?!v\d)[A-Za-z0-9\-]{1,63}+(?:\.[A-Za-z0-9\-]{1,63}+){1,8}+"
 _LONG_WEB_PASSWORD = (
