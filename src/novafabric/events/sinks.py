@@ -20,14 +20,15 @@ from collections.abc import Callable, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
-
-import httpx
+from typing import TYPE_CHECKING, Any, Protocol
 
 from novafabric._socket_deadline import DeadlineSockets
 from novafabric.capture._line_append import append_line
 from novafabric.events.hygiene import redact_url, scrub_url
 from novafabric.events.signing import SIGNATURE_HEADER
+
+if TYPE_CHECKING:  # loaded by a webhook sink: every captured run imports this module
+    import httpx
 
 logger = logging.getLogger(__name__)
 
@@ -169,6 +170,8 @@ def _delivery_error(exc: Exception, url: str, shown: str) -> str:
     bytes of a broken reply, all of which httpx quotes, so none of those
     messages is passed on: the status code or the error type says what happened.
     """
+    import httpx  # noqa: PLC0415
+
     if isinstance(exc, httpx.HTTPStatusError):
         code = exc.response.status_code
         status = f"HTTP {code} {httpx.codes.get_reason_phrase(code)}".rstrip()
@@ -220,6 +223,9 @@ class WebhookSink:
         host — never to a second lookup of the name, which could answer with an
         address that was never checked. *transport* is for tests.
         """
+        # Here, not at the first delivery: the import would count against that one's time.
+        import httpx  # noqa: F401, PLC0415
+
         self._url = url
         self._addresses = tuple(connect_addresses)
         self._transport = transport
@@ -243,6 +249,8 @@ class WebhookSink:
         pinning existed: the proxy resolves the name, so where it connects is
         outside the pinning guarantee.
         """
+        import httpx  # noqa: PLC0415
+
         sockets = DeadlineSockets()
         duplicates: list[socket.socket] = []
 
@@ -280,6 +288,8 @@ class WebhookSink:
         sockets: DeadlineSockets,
         watch: Callable[[str, dict[str, Any]], None],
     ) -> httpx.Response:
+        import httpx  # noqa: PLC0415
+
         url = httpx.URL(self._url)
         pin = bool(self._addresses) and env_proxy_for(url) is None
         extensions: dict[str, Any] = {"trace": watch}
