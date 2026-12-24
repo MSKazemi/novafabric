@@ -9,6 +9,9 @@
 #   testbed.sh test    sync, prove a job lands on a compute node, run the opt-in
 #                      live tests and both live_slurm scripts as `nova`, then the
 #                      epilog's job-end spool drain (epilog-drain.sh)
+#   testbed.sh offline-mlflow
+#                      sync, capture a job array on a node with no default route and
+#                      publish it to MLflow afterwards (offline-mlflow.sh)
 #   testbed.sh down    remove the containers AND the volumes
 #   testbed.sh logs    print every daemon's log
 #   testbed.sh shell   a shell as `nova` on the submit node
@@ -135,8 +138,12 @@ case "${1:-}" in
   up) cmd_up ;;
   sync) cmd_sync ;;
   test) cmd_test ;;
+  offline-mlflow)
+    cmd_sync
+    bash "$HERE/offline-mlflow.sh"
+    ;;
   down) cmd_down ;;
   logs) compose logs --no-color ;;
   shell) compose exec -u nova -w /shared/src slurmctld bash ;;
-  *) die "usage: $0 up|sync|test|down|logs|shell" ;;
+  *) die "usage: $0 up|sync|test|offline-mlflow|down|logs|shell" ;;
 esac
