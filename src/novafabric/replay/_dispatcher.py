@@ -48,7 +48,7 @@ import os
 import sys
 import types
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -1303,6 +1303,7 @@ class MockModelDispatcher:
         events: ReplayEventLog | None = None,
         refuse_undeclared_tools: frozenset[str] | None = None,
         recorded_tool_names: frozenset[str] | None = None,
+        contacted_urls: Sequence[str] = (),
     ) -> None:
         self._queues = model_queues(model_calls)
         #: ``--refuse-undeclared``: the tool names the capsule recorded. ``None`` keeps
@@ -1355,10 +1356,13 @@ class MockModelDispatcher:
         ) - {UNKNOWN_SYSTEM}
         #: ``{host:port: gen_ai.system}`` of every endpoint the capsule recorded a
         #: model call to: a POST to one that no seam serves is a model call the
-        #: capture never saw (:meth:`_count_unrecorded_live`).
-        self._recorded_model_hosts = recorded_model_hosts(
-            model_calls if isinstance(model_calls, list) else []
-        )
+        #: capture never saw (:meth:`_count_unrecorded_live`). A redirect target has
+        #: a network event and no model-call record, so *contacted_urls* count too,
+        #: as ``unknown``. They queue no response.
+        self._recorded_model_hosts = recorded_model_hosts([
+            *(model_calls if isinstance(model_calls, list) else []),
+            *({"endpoint": url} for url in contacted_urls),
+        ])
         #: The providers (``gen_ai.system``) the capsule recorded calls for: a POST
         #: the URL registry classifies as one of them counts the same way.
         self._recorded_model_systems = recorded_model_systems(
@@ -3182,6 +3186,14 @@ class NetworkObserver:
 
 # ── subprocess entry point ───────────────────────────────────────────────────
 
+#: Written by the engine beside the model queue: the URL of every recorded network event.
+CONTACTED_URLS_FILE = "contacted_urls.json"
+
+
+def _contacted_urls(model_path: Path) -> list[str]:
+    path = model_path.with_name(CONTACTED_URLS_FILE)
+    return list(json.loads(path.read_text())) if path.exists() else []
+
 
 def install_from_env() -> None:
     """Install the dispatchers described by the engine's environment variables.
@@ -3217,6 +3229,7 @@ def install_from_env() -> None:
             model_calls, divergence_policy=policy, events=events,
             refuse_undeclared_tools=recorded_names if refuse else None,
             recorded_tool_names=recorded_names,
+            contacted_urls=_contacted_urls(Path(model_path)),
         )
         model_dispatcher.install()
         surfaces = list(model_dispatcher.installed_surfaces)

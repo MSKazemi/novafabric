@@ -13,9 +13,10 @@ recording. Without that guard, the same call would be recorded twice.
 
 One record per call the workload makes, as in the httpx and aiohttp hooks: a
 retry or a redirect on the same pool is ``urlopen`` calling itself back, and that
-nested call passes through (:func:`_is_own_reentry`). The record holds the final
-status. ``PoolManager`` follows redirects above ``urlopen``, so there each hop is
-a call of its own, with its own status.
+nested call passes through (:func:`_own_reentry`). The record holds the final
+status; a redirect it sends to another scheme, host or port also gets a network
+event of its own (:mod:`._hops`). ``PoolManager`` follows redirects above
+``urlopen``, so there each hop is a call of its own, with its own status.
 
 This is RFC-0001 Option C, sub-track C-3.2.
 
@@ -39,7 +40,7 @@ import weakref
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.parse import urlparse
 
 from novafabric.capture._ulid import new_ulid
@@ -64,6 +65,7 @@ from novafabric.capture.hooks._fail_open import (
     fail_open,
     note_capture_failure,
 )
+from novafabric.capture.hooks._hops import HopTrail, record_hop_events
 from novafabric.capture.hooks._layering import is_inside_higher_layer
 from novafabric.capture.hooks._lifecycle import MODEL_CALLS, begin_call
 from novafabric.capture.hooks._ollama import RESPONSE_NOT_RECORDED_EXT
@@ -95,20 +97,46 @@ if TYPE_CHECKING:
 _LIBRARY = "urllib3"
 NETWORK_EVENTS_STREAM = "network_events.jsonl"
 
-#: The pool whose ``urlopen`` call this context is recording right now.
-_recording_pool: ContextVar[Any] = ContextVar("novafabric_urllib3_pool", default=None)
+class _Recording(NamedTuple):
+    pool: Any
+    trail: HopTrail
 
 
-def _is_own_reentry(pool_self: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> bool:
-    """urllib3 retrying or redirecting the call being recorded.
+#: The ``urlopen`` call this context is recording right now.
+_recording: ContextVar[_Recording | None] = ContextVar(
+    "novafabric_urllib3_recording", default=None
+)
 
-    It calls ``self.urlopen`` again with a ``Retry`` whose history holds the
+
+def _own_reentry(
+    pool_self: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> _Recording | None:
+    """The recorded call, when this is urllib3 retrying or redirecting it.
+
+    urllib3 calls ``self.urlopen`` again with a ``Retry`` whose history holds the
     attempt just made. A request the workload makes in between (from its own
     ``Retry`` subclass, say) has no such history, and is recorded."""
-    if _recording_pool.get() is not pool_self:
-        return False
+    recording = _recording.get()
+    if recording is None or recording.pool is not pool_self:
+        return None
     retries = args[2] if len(args) > 2 else kwargs.get("retries")
-    return bool(getattr(retries, "history", None))
+    return recording if getattr(retries, "history", None) else None
+
+
+def _follow_redirect(
+    trail: HopTrail, pool_self: Any, method: str, url_path: str,
+    args: tuple[Any, ...], kwargs: dict[str, Any],
+) -> None:
+    """Note on *trail* the redirect a re-entry is about to send; a retry adds nothing."""
+    retries = args[2] if len(args) > 2 else kwargs["retries"]
+    attempt = retries.history[-1]
+    if not attempt.redirect_location:
+        return
+    trail.close(attempt.status)
+    # urllib3 refuses another host here (``HostChangedError``) and sends nothing.
+    asserting = args[4] if len(args) > 4 else kwargs.get("assert_same_host", True)
+    if not asserting or pool_self.is_same_host(url_path):
+        trail.open(str(method), _build_url(pool_self, url_path))
 
 
 def _now() -> str:
@@ -246,7 +274,12 @@ class Urllib3Hook:
         record it when its URL is a known model endpoint."""
         # If a higher-layer hook (e.g. requests) is already recording
         # this call, or this is urllib3 calling itself back, do not double-record.
-        if is_inside_higher_layer() or _is_own_reentry(pool_self, args, kwargs):
+        higher = is_inside_higher_layer()
+        outer = None if higher else _own_reentry(pool_self, args, kwargs)
+        if outer is not None:
+            with fail_open(_LIBRARY, NETWORK_EVENTS_STREAM):
+                _follow_redirect(outer.trail, pool_self, method, url_path, args, kwargs)
+        if higher or outer is not None:
             if original is not None:
                 return original(method, url_path, *args, **kwargs)
             raise RuntimeError("original urlopen function required")
@@ -263,7 +296,8 @@ class Urllib3Hook:
         response: Any = None
         error_status: int | None = None
         raised: BaseException | None = None
-        recording = _recording_pool.set(pool_self)
+        trail = HopTrail(full_url)
+        recording = _recording.set(_Recording(pool_self, trail))
         try:
             if original is not None:
                 response = original(method, url_path, *args, **kwargs)
@@ -274,9 +308,12 @@ class Urllib3Hook:
             raised = exc
             raise
         finally:
-            _recording_pool.reset(recording)
+            _recording.reset(recording)
             self._record(method, full_url, _named_arguments(args, kwargs), response, started,
                          int((time.monotonic() - t0) * 1000), error_status, raised, t0)
+            trail.close(error_status or getattr(response, "status", None),
+                        safe_response_size(response))
+            record_hop_events(_LIBRARY, trail)
             call_done()
         return response
 

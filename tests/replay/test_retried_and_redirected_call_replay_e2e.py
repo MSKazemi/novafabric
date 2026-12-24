@@ -43,6 +43,10 @@ if KIND == "requests":
     session.mount("http://", HTTPAdapter(max_retries=RETRY))
     r = session.post(A + PATH, json=BODY)
     seen = {"status": r.status_code, "body": r.json(), "url": r.url, "history": len(r.history)}
+elif KIND == "upload":  # a redirect to B, then a POST of its own to B
+    requests.post(A + "/v1/away", json=BODY)
+    r = requests.post(os.environ["SRV_B"] + PATH, data=b"x")
+    seen = {"status": r.status_code}
 else:
     if KIND == "bedrock":
         BODY = {"messages": [{"role": "user", "content": [{"text": "hi"}]}]}
@@ -197,6 +201,7 @@ def run(
     monkeypatch.setenv("NOVAFABRIC_URL_REGISTRY", str(registry))
     monkeypatch.setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", a.url)
     monkeypatch.setenv("SRV_A", a.url)
+    monkeypatch.setenv("SRV_B", b.url)
     monkeypatch.setenv("OUT", str(tmp_path / "out.json"))
     for var in ("FORCE_COLOR", "COLORTERM", "OLLAMA_BASE_URL", "OLLAMA_HOST",
                 "NOVAFABRIC_CAPTURE_WIRE_RESPONSES", "HTTP_PROXY", "HTTPS_PROXY",
@@ -265,3 +270,23 @@ def test_urllib3_without_a_recorded_response_sends_nothing_unless_permissive(
     summary, replayed = run.replay(capsule, "permissive")
     assert replayed["body"]["tag"] == "live-at-replay"
     assert summary["replay_contract"]["model_calls_live"] == len(run.hits) == 2
+
+
+def test_a_redirect_target_is_still_a_recorded_host_and_adds_no_request(run: _Run) -> None:
+    """B has a network event and no model-call record: replay serves the one call,
+    and still refuses a POST to B that no record answers."""
+    b = run.servers[1]
+    capsule, _, records = run.capture("upload:/upload")
+    assert len(records) == 1
+    events = (capsule / "network_events.jsonl").read_text().splitlines()
+    assert [json.loads(line)["url"] for line in events] == [
+        run.servers[0].url + "/v1/away", b.url + "/v1/ok",
+    ]
+
+    summary, replayed = run.replay(capsule, "strict")
+    assert run.hits == [] and replayed is None
+    assert summary["status"] == "failure", summary
+
+    summary, replayed = run.replay(capsule, "permissive")
+    assert run.hits == ["/upload"] and replayed == {"status": 200}
+    assert summary["replay_contract"]["model_calls_live"] == 1

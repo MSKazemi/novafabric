@@ -16,7 +16,8 @@ that was not already counted above the seam (``handled_upstream``), when either
   ``/model/<modelId>/converse`` or ``invoke`` route), whatever the host --
   so a request sent through a proxy on this machine is judged by the URL it asks for,
   not by the address it connects to; or
-* it goes to a ``host:port`` the capsule recorded a model call to (its ``endpoint``), or
+* it goes to a ``host:port`` the capsule recorded a model call to (its ``endpoint``) or
+  names in a network event (a redirect target has only that), or
   to a host a URL-registry entry names for a ``gen_ai.system`` the capsule recorded
   calls for (the Anthropic hook records no ``endpoint``, so its host is known only this
   way). This half is per host, not per path: any ``POST`` to such a host counts (an
