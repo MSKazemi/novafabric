@@ -100,7 +100,7 @@ too large to be read back.
 
   | Kind | Reported when |
   |---|---|
-  | `previous_bundle_scope_limited`, `current_bundle_scope_limited` | A bundle says that it is a selection of runs, also one that holds every run its producer listed: the list need not be every run |
+  | `previous_bundle_scope_limited`, `current_bundle_scope_limited` | A bundle says that it leaves out runs its producer listed, or that an operator picked its runs. One that holds every run its producer listed is not reported |
   | `previous_seal_does_not_cover_everything`, `current_seal_does_not_cover_everything` | A bundle notes something its capsule's seal does not cover. `nova verify` prints the same notes |
   | `report_reused_from_previous_cycle` | A third-party report has the digest of a report of the earlier cycle, under the same or another name |
   | `time_between_periods_not_covered` | More than one second lies between the end of the earlier period and the start of the later one |

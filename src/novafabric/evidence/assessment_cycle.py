@@ -34,6 +34,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationErro
 
 from novafabric._bounded_yaml import safe_load_capsule
 from novafabric._oneline import visible
+from novafabric.evidence.bundle import CURATION_FILENAME
 from novafabric.evidence.bundle_verify import (
     ARCHIVE_OPEN_ERRORS,
     DEFAULT_MAX_MEMBERS,
@@ -41,6 +42,7 @@ from novafabric.evidence.bundle_verify import (
     MAX_MANIFEST_BYTES,
     MEMBER_READ_ERRORS,
     BundleArchiveError,
+    BundleVerification,
     read_member,
     verify_bundle_archive,
 )
@@ -50,6 +52,7 @@ from novafabric.evidence.intoto import (
     dsse_sign,
     dsse_verify,
 )
+from novafabric.evidence.selection import CURATED_NOTE
 from novafabric.evidence.signing import LocalSigner, verify_with_pem
 
 PREDICATE_ASSESSMENT_CYCLE = "https://novafabric.io/assessment-cycle/v0"
@@ -329,6 +332,18 @@ def _check_period(
             raise AssessmentCycleError(f"{where} holds a run outside the cycle's period")
 
 
+def _scope_limit(result: BundleVerification, names: Sequence[str]) -> str | None:
+    """Why a bundle that verified may lack runs of its producer: it is partial or curated.
+
+    One that holds every run it lists is not limited: that declaration must not count for
+    less than none. ``scope_note`` alone does not do, as it names a complete selection and
+    then hides that the runs were picked.
+    """
+    if result.selection is not None and result.selection.partial:
+        return result.selection.note()
+    return CURATED_NOTE if CURATION_FILENAME in names else None
+
+
 def _verify_cycle(
     envelope: Mapping[str, Any],
     bundle_paths: Sequence[Path],
@@ -368,15 +383,16 @@ def _verify_cycle(
                         manifest,
                         f"{label} cycle: {path.name}",
                     )
+                    limit = _scope_limit(result, zf.namelist())
         except _CANNOT_VERIFY as exc:
             raise AssessmentCycleError(
                 f"{label} cycle: cannot verify {path.name} ({type(exc).__name__})"
             ) from exc
         seen.add(digest)
         run_ids.update(result.signatures.signed_run_ids)
-        # Neither fails a bundle, but a reader has to know: `nova verify` prints them too.
-        if result.scope_note is not None:
-            notes.append((digest, "bundle_scope_limited", result.scope_note))
+        # Neither fails a bundle, but a reader has to know.
+        if limit is not None:
+            notes.append((digest, "bundle_scope_limited", limit))
         notes += [
             (digest, "seal_does_not_cover_everything", note)
             for note in result.signatures.seal_notes

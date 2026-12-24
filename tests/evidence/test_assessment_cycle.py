@@ -495,21 +495,42 @@ def _unchanged(world: _World, **changes: Any) -> CycleManifest:
     return world.q2(**{**data, "evaluations": {"case-1": passed}, **changes})
 
 
-def test_a_bundle_that_leaves_runs_out_is_an_uncertainty(world: _World, tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("left_out", "curation", "note"),
+    [
+        (["run-left-out"], None, "1 of the 2 runs"),
+        (None, {"items": []}, "an operator picked these runs"),
+        ([], {"items": []}, "an operator picked these runs"),
+        # It holds every run it lists: saying so counts no more than saying nothing.
+        ([], None, None),
+    ],
+)
+def test_a_partial_or_curated_bundle_is_an_uncertainty(
+    world: _World,
+    tmp_path: Path,
+    left_out: list[str] | None,
+    curation: dict[str, Any] | None,
+    note: str | None,
+) -> None:
     (capsule,) = (m.parent for m in tmp_path.glob("runs-q1/**/capsule.yaml"))
     path = CapsuleSetBundleBuilder(
-        [capsule], world.signer, tmp_path / "part.zip", population=[world.q1_run, "run-left-out"]
+        [capsule],
+        world.signer,
+        tmp_path / "set.zip",
+        curation=curation,
+        population=None if left_out is None else [world.q1_run, *left_out],
     ).build()
     digest = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
     diff = world.diff(
         world.q1(bundles=(digest,)), _unchanged(world), previous_bundles=[path]
     )
-    (found,) = diff.uncertainties
-    assert (found.section, found.item, found.kind) == (
-        "cycle", digest, "previous_bundle_scope_limited"
-    )
-    assert "1 of the 2 runs" in found.detail
-    assert not diff.equivalent
+    assert diff.equivalent is (note is None)
+    if note is not None:
+        (found,) = diff.uncertainties
+        assert (found.section, found.item, found.kind) == (
+            "cycle", digest, "previous_bundle_scope_limited"
+        )
+        assert note in found.detail
 
 
 @pytest.mark.parametrize("label", ["previous", "current"])
