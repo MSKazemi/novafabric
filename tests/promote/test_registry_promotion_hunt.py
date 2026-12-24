@@ -491,3 +491,37 @@ def test_the_proposal_lists_say_what_was_decided(
 
     assert (listed.decision, shown["decision"]) == (decision, decision)
     assert listed.has_approval is shown["has_approval"] is (decision == "approved")
+
+
+def test_a_label_on_an_archived_version_says_so(
+    tmp_path: Path, db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typer.testing import CliRunner
+
+    from novafabric.cli.label import label_app
+
+    monkeypatch.setenv("NOVAFABRIC_DB_PATH", str(db))
+    for version in ("1.0.0", "2.0.0"):
+        _register(tmp_path, db, version)
+    labels.set_label("t", "prod", "2.0.0", db_path=db)
+    labels.set_label("t", "old", "1.0.0", db_path=db)
+    service.promote_asset("t", "2.0.0", AssetStatus.archived, "ci", db_path=db)
+
+    shown = {r["label"]: r["target_status"] for r in labels.list_labels("t", db_path=db)}
+    assert shown == {"latest": "archived", "prod": "archived", "old": "development"}
+    assert labels.get_label("t", "latest", db_path=db)["target_status"] == "archived"
+    note = service.latest_selector_note("t", "latest", "2.0.0", db_path=db)
+    assert note is not None and "archived" in note
+    assert service.latest_selector_note("t", "2.0.0", "2.0.0", db_path=db) is None
+
+    def cli(*args: str) -> str:
+        result = CliRunner().invoke(label_app, list(args))
+        assert result.exit_code == 0, result.output
+        return result.output
+
+    assert "archived" in cli("get", "t", "prod")
+    assert "archived" not in cli("get", "t", "old")
+    assert cli("list", "t").count("archived") == 2
+    assert cli("status", "t").count("archived") == 2
+    assert "archived" in cli("set", "t", "prod", "2.0.0")
+    assert "archived" in cli("set", "t", "canary", "2.0.0")

@@ -9434,7 +9434,8 @@ missing ref also exited `1`.
 
 **`latest` (works today).** `name@latest` here, and in `nova diff` and `nova inspect`, is the
 newest registration. The deployment label `latest` is the highest version. When the two differ
-(a hotfix of an older line was registered last), stderr names both.
+(a hotfix of an older line was registered last), stderr names both. When the version is
+archived, stderr says so.
 
 **Declared asset dependencies (C-1.3).** An asset spec may declare its
 dependencies in the `dependencies:` field:
@@ -9645,6 +9646,11 @@ of `triage`.
 Point a label at an existing immutable version, appending an audit row. Fail-closed: the target
 version must exist (no row is written otherwise); setting `latest` errors; mixed-case label
 names are rejected, never lowercased. Re-pointing a label at its current target is a no-op.
+
+A label, `latest` included, may point at an archived version. `set`, `get`, `list`, `status`,
+`propose-move` and an applied `approve-move` then print `(archived)` after the version. In
+`--json`, the records of `get` and `list`, and `pointers` in `status`, carry
+`target_status`, the target's lifecycle status (`null` when it is unregistered) (works today).
 
 ```bash
 nova label set prompt:triage production 4

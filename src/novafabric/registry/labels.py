@@ -262,6 +262,7 @@ def _latest_record(row: sqlite3.Row, asset_name: str) -> dict[str, Any]:
         "moved_by": "(auto)",
         "move_id": None,
         "auto": True,
+        "target_status": row["status"],
     }
 
 
@@ -293,6 +294,7 @@ def set_label(
     ``target_version``) is skipped by default (spec §Edge cases) and returns
     the current record with ``moved=False``. Fail-closed: a non-existent
     target version raises and writes no row; ``latest`` is never settable.
+    A label may point at an archived version (:func:`version_status` tells).
     """
     validate_label_name(label)
     if label == RESERVED_LABEL_LATEST:
@@ -409,6 +411,9 @@ def get_label(
     does not resolve (:class:`LabelNotFoundError`): the type in
     ``<type>:<name>@<label>`` is checked on the label path exactly as it is for an
     explicit version, instead of being ignored.
+
+    ``target_status`` is the target's lifecycle status: a label, ``latest``
+    included, may point at an ``archived`` version.
     """
     validate_label_name(label)
     conn = _open(db_path)
@@ -445,16 +450,26 @@ def _label_target(
             f"{current['asset_type'] or 'different'} asset, not a "
             f"{asset_type} asset."
         )
-    if (
-        _asset_version_row(conn, asset_name, current["target_version"], asset_type)
-        is None
-    ):
+    target = _asset_version_row(conn, asset_name, current["target_version"], asset_type)
+    if target is None:
         # History is append-only, so a pointer outlives `nova unregister`.
         raise LabelNotFoundError(
             f"Label '{label}' on '{asset_name}' points at version "
             f"'{current['target_version']}', which is no longer registered."
         )
-    return _row_to_record(current)
+    return {**_row_to_record(current), "target_status": target["status"]}
+
+
+def version_status(
+    asset_name: str, version: str, *, db_path: Path | None = None
+) -> str | None:
+    """The lifecycle status of a registered version; ``None`` if not registered."""
+    conn = _open(db_path)
+    try:
+        row = _asset_version_row(conn, asset_name, version)
+        return str(row["status"]) if row is not None else None
+    finally:
+        conn.close()
 
 
 def list_labels(
@@ -468,7 +483,8 @@ def list_labels(
     With *asset_type*, explicit labels whose current target is a version of
     another type are left out, as ``latest`` already only counts that type.
     Each record says whether its target is still ``registered``: history is
-    append-only, so a pointer outlives ``nova unregister``.
+    append-only, so a pointer outlives ``nova unregister``. ``target_status`` is
+    the target's lifecycle status, ``None`` when it is not registered.
     """
     conn = _open(db_path)
     try:
@@ -492,7 +508,11 @@ def list_labels(
                     conn, asset_name, row["target_version"], asset_type
                 )
                 records.append(
-                    {**_row_to_record(row), "registered": target is not None}
+                    {
+                        **_row_to_record(row),
+                        "registered": target is not None,
+                        "target_status": target["status"] if target is not None else None,
+                    }
                 )
         return records
     finally:

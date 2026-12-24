@@ -593,25 +593,43 @@ def latest_selector_note(
     resolved_version: str,
     db_path: Path | None = None,
 ) -> str | None:
-    """What to tell a caller whose ``latest`` is not the ``latest`` label's version.
+    """What to tell a caller whose ``latest`` may not be the version they expect.
 
     :func:`get_asset` takes ``latest`` (or no version) as the newest
     registration; the label is the highest version. They differ after a hotfix
-    of an older line. ``None`` when *version* is exact or the two agree.
+    of an older line. Either may also be archived, which the note says. ``None``
+    when *version* is exact, or the two agree on a version that is not archived.
     """
     if version and version != "latest":
         return None
     # Lazy import: most callers of this module never touch labels.
-    from novafabric.registry.labels import LabelError, get_label  # noqa: PLC0415
+    from novafabric.registry.labels import (  # noqa: PLC0415
+        LabelError,
+        get_label,
+        version_status,
+    )
 
     try:
-        labelled = get_label(name, "latest", db_path=db_path)["target_version"]
+        label = get_label(name, "latest", db_path=db_path)
     except (LabelError, ValueError):
         return None
+    labelled = label["target_version"]
+    archived = AssetStatus.archived.value
+    resolved_archived = (
+        version_status(name, resolved_version, db_path=db_path) == archived
+    )
     if labelled == resolved_version:
-        return None
+        if not resolved_archived:
+            return None
+        return (
+            f"'{name}@latest' is {resolved_version}, which is archived. "
+            "Name a version to be exact."
+        )
+    here = f"{resolved_version} (archived)" if resolved_archived else resolved_version
+    if label["target_status"] == archived:
+        labelled = f"{labelled} (archived)"
     return (
-        f"'{name}@latest' here is the newest registration, {resolved_version}; "
+        f"'{name}@latest' here is the newest registration, {here}; "
         f"the 'latest' label is {labelled}, the highest version. "
         "Name a version to be exact."
     )
