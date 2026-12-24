@@ -1147,7 +1147,7 @@ what the agent actually said or did — not just by run id or command:
 nova search "invoice INV-2291"        # which run mentioned this invoice?
 nova search "rm -rf"                  # where did an agent run this? (literal)
 nova search "429" --status failure    # failed runs that saw a rate limit
-nova search --reindex                 # one-time backfill of older capsules
+nova search --reindex                 # index what `nova capture` wrote; run it first
 ```
 
 The index lives in the local registry DB (SQLite FTS5, zero new

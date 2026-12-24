@@ -2791,7 +2791,8 @@ means is indexed as it is) — "which run
 mentioned invoice INV-2291?", "where did the agent call `rm -rf`?". Local-first:
 reads the registry DB (SQLite FTS5) and capsule directory directly, no server
 needed. The index is populated automatically when capsules are ingested by
-`nova serve` / `nova ingest-capsule`; pre-existing capsules need one backfill.
+`nova serve` / `nova ingest-capsule`. `nova capture` does not index: run
+`nova search --reindex` after it. A search of an index that holds no capsule says so.
 
 ```bash
 nova search "invoice INV-2291"                 # all terms must match (AND)
