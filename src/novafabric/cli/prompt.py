@@ -130,7 +130,7 @@ def _load_template(
 _MAX_CODE_POINTS_SHOWN = 8
 
 
-def _hidden_text_warning(body: PromptTemplate) -> str | None:
+def _hidden_text_warning(body: str | list[dict[str, str]]) -> str | None:
     """One line about the characters in *body* that a reader cannot see; never the text."""
     parts = [body] if isinstance(body, str) else [m["content"] for m in body]
     found = [(part, at) for part, text in enumerate(parts) for at in hidden_characters(text)]
