@@ -4,8 +4,8 @@ The proxy forwards every byte; this only decides what it keeps. A message within
 :data:`MAX_RECORDED_MESSAGE_BYTES` is kept whole and parsed as before. Past it,
 the bytes are dropped as they come and only what names the message is read from
 them: its ``id``, ``method``, tool name, whether it carries a ``result`` or an
-``error``, and the result's ``isError``. That takes a tokenizer rather than a
-prefix, because a server may write the ``id`` after a large ``result``.
+``error``, and the result's ``isError`` and ``resultType``. That takes a tokenizer
+rather than a prefix, because a server may write the ``id`` after a large ``result``.
 """
 from __future__ import annotations
 
@@ -27,7 +27,9 @@ _MAX_MESSAGES = 1000
 
 _STRUCTURAL = re.compile(rb'[{}\[\]":,]')
 _IN_STRING = re.compile(rb'["\\]')
-_VALUES = frozenset({("id",), ("method",), ("params", "name"), ("result", "isError")})
+_VALUES = frozenset({
+    ("id",), ("method",), ("params", "name"), ("result", "isError"), ("result", "resultType"),
+})
 
 
 def parse(raw: bytes) -> Any:
