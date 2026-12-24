@@ -54,7 +54,7 @@ subjects or the carried files, and does not require a run statement, so it can a
 a bundle `nova verify` fails. Use a newer page, or `nova verify`.
 
 It also fails, as `nova verify` does, a bundle holding a capsule whose capture stopped part way
-(`metadata.capture_incomplete` in a capsule copy's `capsule.yaml` or signed manifest; since v0.123.0,
+(`metadata.capture_incomplete` in a capsule copy's `capsule.yaml` or signed manifest; since v0.124.0,
 v0.122.0 and earlier check this in neither). The page reads only the block-style `capsule.yaml`
 NovaFabric writes: for one with comments, flow or block-scalar values, tags or merge keys it
 answers NOT VERIFIED.

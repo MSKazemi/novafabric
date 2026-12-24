@@ -504,10 +504,10 @@ set.
 server request limits and OTLP content capture also changed; see the release
 note.
 
-### v0.123.0 — sandboxed server replay and stricter verification
+### v0.124.0 — sandboxed server replay and stricter verification
 
-Read the [release note](../releases/v0.123.0.md#behaviour-changes-and-upgrade-notes)
-before upgrading.
+These changes were prepared as 0.123.0, which was never tagged or published. Read the
+[0.123.0 release note](../releases/v0.123.0.md#behaviour-changes-and-upgrade-notes) before upgrading.
 
 - **Server replay:** `mocked` jobs need `bwrap` and get no server environment or host files; the published image
   has no `bwrap`.
