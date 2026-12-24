@@ -123,8 +123,8 @@ agent.
 
 The same two-request tool turn took a median of 3.78 ms with telemetry off and 5.70 ms with
 telemetry on **and flushed after every turn**, over 40 pairs, on one machine with a loopback
-model and collector. The collector replied at once, so ingest time is not included. This is not
-a benchmark. One turn exported 4 to 10 KB. For ingest time and the 16 MiB body limit, see the
+model and collector. The collector replied at once, so ingest time is not included. Only the
+medians were kept, not the single timings or their spread. This is not a benchmark. One turn exported 4 to 10 KB. For ingest time and the 16 MiB body limit, see the
 [user guide](../user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental).
 
 ## The fixture
