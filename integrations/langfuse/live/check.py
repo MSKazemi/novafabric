@@ -1,0 +1,751 @@
+#!/usr/bin/env python3
+"""Check the OTLP trace export against a real, self-hosted Langfuse v4.
+
+Prints ``PASS`` or ``FAIL`` per check and exits 1 on any ``FAIL``. Run it on a
+throwaway machine with Docker: it starts Langfuse's own compose file, pinned by
+commit and digest, with made-up credentials, on loopback only. It captures
+synthetic runs, exports them and reads them back through Langfuse's public API.
+
+The containers and their volumes are removed at the end. Standard library only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import http.client
+import json
+import os
+import secrets
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import urllib.parse
+import urllib.request
+from collections.abc import Callable, Iterator
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[2]
+
+LANGFUSE_VERSION = "4.104.0"
+# The commit of tag v4.104.0: a tag can be moved.
+COMPOSE_URL = (
+    "https://raw.githubusercontent.com/langfuse/langfuse/"
+    "55d27b274ff35580877c2d347d397d5f3c4f88bb/docker-compose.yml"
+)
+COMPOSE_SHA256 = "a1abd7f9985171529fc61e473bbf447dfb49f3cc1c49a8573fca0427d86357ee"
+IMAGES = {
+    "langfuse-web": f"docker.io/langfuse/langfuse:{LANGFUSE_VERSION}@sha256:"
+                    "4f72a88205d13b84467f96565af8a587eac76f87831caa40bb56d5f5fea8a2ce",
+    "langfuse-worker": f"docker.io/langfuse/langfuse-worker:{LANGFUSE_VERSION}@sha256:"
+                       "58e98e4bc370dabc22985d20ffc69d40d02cbf80ee1368d0484ea5ef4b904ac0",
+    "clickhouse": "docker.io/clickhouse/clickhouse-server:26.3.62.3@sha256:"
+                  "de3e47c64078aa196dae2349e048fc98ba81947f651f5c20e06e46baea8ae40a",
+    "minio": "cgr.dev/chainguard/minio@sha256:"
+             "c993248207127cc1e7d551822093bfc1c23b11b23fa27dea9b97544de95571b7",
+    "redis": "docker.io/redis:7@sha256:"
+             "19f8c410eb398a34e767a57c9fd37cb9fb6e8c7b34439db8e8b856d861c10669",
+    "postgres": "docker.io/postgres:17@sha256:"
+                "00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57",
+}
+PROJECT = "nova-langfuse-live"
+OPENAI_VERSION = "3.76.1"
+TRACES = "/api/public/otel/v1/traces"
+MODEL = "nova-live-model-2026"  # what the stand-in model says it is
+TOKENS = (120, 30)
+PRICES = (0.001, 0.002)  # USD per input and output token, made up
+MIN_MEMORY_GIB = 14  # a "16 GiB" machine reports a little less
+START_TIMEOUT_S = 900
+ARRIVAL_TIMEOUT_S = 180
+
+# Made up, and in two pieces so that no secret scanner reports this file.
+FAKE_TOKEN = "sk-" + "ant-" + "A1b2C3d4" * 5
+CONTENT = {
+    "NOVA_LIVE_PROMPT": f"PROMPT-MUST-STAY-LOCAL {FAKE_TOKEN}",
+    "NOVA_LIVE_ARGUMENT": f"ARGUMENT-MUST-STAY-LOCAL {FAKE_TOKEN}",
+    "NOVA_LIVE_RESULT": f"RESULT-MUST-STAY-LOCAL {FAKE_TOKEN}",
+}
+COMPLETION = f"COMPLETION-MUST-STAY-LOCAL {FAKE_TOKEN}"
+LEAKS = ("MUST-STAY-LOCAL", FAKE_TOKEN)
+
+CHECKS: list[tuple[str, str, Callable[[Live], None]]] = []
+
+
+def check(name: str, text: str) -> Callable[[Callable[[Live], None]], Callable[[Live], None]]:
+    def add(function: Callable[[Live], None]) -> Callable[[Live], None]:
+        CHECKS.append((name, text, function))
+        return function
+
+    return add
+
+
+def expect(actual: object, wanted: object, what: str) -> None:
+    if actual != wanted:
+        raise AssertionError(f"{what}: expected {wanted!r}, got {actual!r}")
+
+
+class _Quiet(BaseHTTPRequestHandler):
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        pass
+
+    def read_body(self) -> bytes:
+        return self.rfile.read(int(self.headers.get("content-length", "0")))
+
+    def answer(self, status: int, body: bytes) -> None:
+        self.send_response(status)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class ModelStandIn(_Quiet):
+    """An OpenAI-style chat endpoint; the model ``nova-live-broken`` answers 500."""
+
+    def do_POST(self) -> None:  # noqa: N802 -- http.server's name
+        model = json.loads(self.read_body())["model"]
+        time.sleep(0.2)  # so that a latency of zero cannot pass for the real one
+        if model == "nova-live-broken":
+            self.answer(500, json.dumps({"error": {"message": COMPLETION}}).encode())
+            return
+        self.answer(200, json.dumps({
+            "id": "chatcmpl-live", "object": "chat.completion", "created": 0, "model": MODEL,
+            "choices": [{"index": 0, "finish_reason": "stop",
+                         "message": {"role": "assistant", "content": COMPLETION}}],
+            "usage": {"prompt_tokens": TOKENS[0], "completion_tokens": TOKENS[1],
+                      "total_tokens": sum(TOKENS)},
+        }).encode())
+
+
+class LostAnswer(_Quiet):
+    """Passes requests on to Langfuse, but the first one never gets its answer."""
+
+    upstream_port = 0
+    bodies: list[bytes] = []
+
+    def do_POST(self) -> None:  # noqa: N802
+        body = self.read_body()
+        first = not self.bodies
+        self.bodies.append(body)
+        upstream = http.client.HTTPConnection("127.0.0.1", self.upstream_port, timeout=30)
+        headers = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "connection")}
+        upstream.request("POST", self.path, body, headers)
+        reply = upstream.getresponse()
+        answer = reply.read()
+        if first:
+            # Langfuse writes in batches of a second: keep the two copies apart.
+            time.sleep(5)
+            self.close_connection = True
+            return
+        self.answer(reply.status, answer)
+
+
+def _serve(handler: type[BaseHTTPRequestHandler]) -> str:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return f"http://127.0.0.1:{server.server_address[1]}"
+
+
+def _free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    assert isinstance(port, int)
+    return port
+
+
+class Live:
+    """The running Langfuse, NovaFabric's environment, the capsules and the results."""
+
+    def __init__(self, work: Path) -> None:
+        self.work = work
+        self.python = str(work / "nova-venv" / "bin" / "python")
+        self.nova = str(work / "nova-venv" / "bin" / "nova")
+        self.port = _free_port()
+        self.url = f"http://127.0.0.1:{self.port}"
+        self.secret_key = "sk-" + "lf-" + secrets.token_hex(16)
+        self.project_id = "nova-live-project"
+        self.capsules: dict[str, Path] = {}
+        self.requests: dict[str, dict[str, Any]] = {}
+        self.results: dict[str, dict[str, Any]] = {}
+        self.read: dict[str, list[dict[str, Any]]] = {}
+        self.rows_while_down: int | None = None
+        # Only what Docker needs: compose prefers the caller's variables to its env file.
+        self.docker_env = {k: v for k, v in os.environ.items()
+                           if k in ("PATH", "HOME", "XDG_RUNTIME_DIR") or k.startswith("DOCKER_")}
+        self.env = {
+            "PATH": os.environ.get("PATH", os.defpath),
+            "HOME": str(work / "home"),
+            "NOVAFABRIC_HOME": str(work / "nova-home"),
+        }
+
+    # -- set-up ----------------------------------------------------------------
+
+    def install(self, nova_wheel: str | None) -> None:
+        _run([sys.executable, "-m", "venv", str(self.work / "nova-venv")])
+        pip = [self.python, "-m", "pip", "install", "--quiet"]
+        if nova_wheel is None:
+            _run([self.python, "-m", "pip", "wheel", "--quiet", "--no-deps",
+                  "--wheel-dir", str(self.work / "dist"), str(REPO)])
+            (built,) = (self.work / "dist").glob("novafabric-*.whl")
+            nova_wheel = str(built)
+        _run([*pip, nova_wheel, f"openai=={OPENAI_VERSION}"])
+
+    def configure(self) -> None:
+        """Write the pinned compose file, the pins on top of it and the credentials."""
+        with urllib.request.urlopen(COMPOSE_URL, timeout=60) as answer:
+            official = answer.read()
+        expect(hashlib.sha256(official).hexdigest(), COMPOSE_SHA256, "SHA-256 of the compose file")
+        (self.work / "docker-compose.yml").write_bytes(official)
+        (self.work / "pins.yml").write_text(self.pins(), encoding="utf-8")
+        env_file = self.work / "langfuse.env"
+        env_file.touch(mode=0o600)
+        env_file.write_text(
+            "".join(f"{k}={v}\n" for k, v in self.credentials().items()), encoding="utf-8")
+
+    def pins(self) -> str:
+        lines = ["services:"]
+        for service, image in IMAGES.items():
+            # Upstream publishes Langfuse and MinIO on every interface.
+            ports = (f'!override ["127.0.0.1:{self.port}:3000"]'
+                     if service == "langfuse-web" else "!reset []")
+            lines += [f"  {service}:", f"    image: {image}",
+                      "    restart: on-failure", f"    ports: {ports}"]
+        return "\n".join(lines) + "\n"
+
+    def credentials(self) -> dict[str, str]:
+        postgres, minio = secrets.token_hex(16), secrets.token_hex(16)
+        return {
+            "NEXTAUTH_URL": self.url,
+            "NEXTAUTH_SECRET": secrets.token_hex(32),
+            "SALT": secrets.token_hex(32),
+            "ENCRYPTION_KEY": secrets.token_hex(32),
+            "TELEMETRY_ENABLED": "false",
+            "POSTGRES_PASSWORD": postgres,
+            "DATABASE_URL": f"postgresql://postgres:{postgres}@postgres:5432/postgres",
+            "CLICKHOUSE_PASSWORD": secrets.token_hex(16),
+            "REDIS_AUTH": secrets.token_hex(16),
+            "MINIO_ROOT_PASSWORD": minio,
+            "LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY": minio,
+            "LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY": minio,
+            "LANGFUSE_S3_BATCH_EXPORT_SECRET_ACCESS_KEY": minio,
+            "LANGFUSE_INIT_ORG_ID": "nova-live-org",
+            "LANGFUSE_INIT_ORG_NAME": "nova-live",
+            "LANGFUSE_INIT_PROJECT_ID": self.project_id,
+            "LANGFUSE_INIT_PROJECT_NAME": "nova-live",
+            "LANGFUSE_INIT_PROJECT_PUBLIC_KEY": "pk-" + "lf-" + secrets.token_hex(16),
+            "LANGFUSE_INIT_PROJECT_SECRET_KEY": self.secret_key,
+        }
+
+    def compose(self, *arguments: str, timeout: float = 300) -> str:
+        return _run(["docker", "compose", "--project-name", PROJECT,
+                     "--env-file", str(self.work / "langfuse.env"),
+                     "-f", str(self.work / "docker-compose.yml"),
+                     "-f", str(self.work / "pins.yml"), *arguments],
+                    env=self.docker_env, timeout=timeout)
+
+    def start(self) -> None:
+        # Named, so that the AI gateway in the same file is not started.
+        self.compose("up", "--detach", "langfuse-web", "langfuse-worker", timeout=START_TIMEOUT_S)
+        self.wait_until_ready()
+
+    def wait_until_ready(self) -> None:
+        def ready() -> bool:
+            try:
+                return "data" in self.api("GET", "/api/public/v2/observations?limit=1")
+            except (OSError, http.client.HTTPException, ValueError):
+                return False
+
+        _until(ready, START_TIMEOUT_S, "Langfuse's API")
+
+    def stop(self) -> None:
+        if not (self.work / "pins.yml").exists():
+            return
+        try:
+            logs = self.compose("logs", "--no-color", "--timestamps")
+            (self.work / "langfuse.log").write_text(logs, encoding="utf-8")
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+            print(f"cannot keep the container logs: {exc}", flush=True)
+        self.compose("down", "--volumes", "--remove-orphans")
+
+    # -- Langfuse ----------------------------------------------------------------
+
+    def api(self, method: str, path: str, body: object = None) -> Any:
+        request = urllib.request.Request(self.url + path, method=method)
+        request.add_header("Authorization", f"Bearer {self.secret_key}")
+        request.add_header("langfuse-project-id", self.project_id)
+        request.add_header("Content-Type", "application/json")
+        data = None if body is None else json.dumps(body).encode()
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(request, data, timeout=30) as answer:
+            return json.load(answer)
+
+    def observations(self, trace_id: str | None = None) -> list[dict[str, Any]]:
+        """Every row the public API lists, for one trace or for the whole project."""
+        query = {
+            "limit": "100",
+            "fields": "core,basic,time,io,metadata,model,usage,metrics,trace_context",
+            "expandMetadata": "attributes,resourceAttributes,scope",
+        }
+        if trace_id:
+            query["traceId"] = trace_id
+        rows: list[dict[str, Any]] = []
+        for _ in range(100):  # an empty page can have a next one
+            page = self.api("GET", f"/api/public/v2/observations?{urllib.parse.urlencode(query)}")
+            rows += page["data"]
+            if not (cursor := page["meta"].get("cursor")):
+                return rows
+            query["cursor"] = cursor
+        raise AssertionError("the API never stopped giving a next page")
+
+    def clickhouse(self, query: str) -> str:
+        shell = ('exec clickhouse-client --user "$CLICKHOUSE_USER"'
+                 ' --password "$CLICKHOUSE_PASSWORD" --query "$0"')
+        return self.compose("exec", "-T", "clickhouse", "sh", "-c", shell, query).strip()
+
+    def stored_rows(self, name: str) -> int:
+        """Rows in the table behind the API, copies that are not merged yet included."""
+        trace_id = self.spans(name)[0]["traceId"]
+        return int(self.clickhouse(
+            f"SELECT count() FROM events_core WHERE trace_id = '{trace_id}'"))
+
+    # -- capsules and exports ----------------------------------------------------
+
+    def capture(self, name: str, mode: str, level: str | None, model_url: str) -> None:
+        env = {**self.env, **CONTENT, "NOVA_LIVE_MODEL_URL": model_url}
+        if level:
+            env["NOVA_CAPTURE_LEVEL"] = level
+        root = self.work / "capsules" / name
+        done = subprocess.run(
+            [self.nova, "capture", "--output-dir", str(root), "--",
+             self.python, str(HERE / "agent.py"), mode],
+            env=env, cwd=self.work, capture_output=True, text=True, check=False, timeout=120)
+        wanted = 0 if mode == "ok" else 3
+        if done.returncode != wanted:
+            raise RuntimeError(f"nova capture of {name} exited {done.returncode}, not {wanted}:\n"
+                               f"{done.stdout[-2000:]}{done.stderr[-2000:]}")
+        (manifest,) = root.glob("*/capsule.yaml")
+        self.capsules[name] = manifest.parent
+        self.requests[name] = self.sender("describe", str(manifest.parent))
+
+    def sender(self, *arguments: str, secret_key: str | None = None) -> dict[str, Any]:
+        env = {**self.env, "LANGFUSE_SECRET_KEY": secret_key or self.secret_key,
+               "LANGFUSE_PROJECT_ID": self.project_id}
+        answer = json.loads(_run([self.python, str(HERE / "send.py"), *arguments], env=env))
+        assert isinstance(answer, dict)
+        return answer
+
+    def send(self, result: str, capsule: str, endpoint: str, secret_key: str | None = None) -> None:
+        self.results[result] = self.sender(
+            "send", endpoint + TRACES, str(self.work / "receipts"), str(self.capsules[capsule]),
+            secret_key=secret_key)
+
+    def spans(self, name: str) -> list[dict[str, Any]]:
+        spans = self.requests[name]["request"]["resourceSpans"][0]["scopeSpans"][0]["spans"]
+        assert isinstance(spans, list)
+        return spans
+
+    def receipt(self, result: str) -> dict[str, Any]:
+        receipt = json.loads(Path(self.results[result]["receipt"]).read_text(encoding="utf-8"))
+        assert isinstance(receipt, dict)
+        return receipt
+
+    def pairs(self, name: str) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
+        """Each exported span with the observation Langfuse made of it."""
+        by_id = {row["id"]: row for row in self.rows(name)}
+        for span in self.spans(name):
+            if span["spanId"] not in by_id:
+                raise AssertionError(f"{name}: {span['name']} did not arrive")
+            yield span, by_id[span["spanId"]]
+
+    def rows(self, name: str) -> list[dict[str, Any]]:
+        if name not in self.read:
+            raise AssertionError(f"the run {name!r} was not read back; see the set-up failure")
+        return self.read[name]
+
+    def read_back(self, name: str) -> None:
+        """Wait for every span of the run, then keep what the API says."""
+        trace_id = self.spans(name)[0]["traceId"]
+        wanted = {span["spanId"] for span in self.spans(name)}
+
+        def arrived() -> bool:
+            return wanted <= {row["id"] for row in self.observations(trace_id)}
+
+        _until(arrived, ARRIVAL_TIMEOUT_S, f"the {len(wanted)} observations of {name}")
+        self.read[name] = self.observations(trace_id)
+
+
+def _run(argv: list[str], env: dict[str, str] | None = None, timeout: float = 600) -> str:
+    done = subprocess.run(
+        argv, env=env, capture_output=True, text=True, check=False, timeout=timeout)
+    if done.returncode != 0:
+        raise RuntimeError(
+            f"{' '.join(argv[:4])} ... exited {done.returncode}:\n"
+            f"{done.stdout[-2000:]}{done.stderr[-2000:]}")
+    return done.stdout
+
+
+def _until(condition: Callable[[], bool], timeout: float, what: str) -> None:
+    deadline = time.monotonic() + timeout
+    while not condition():
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"{what}: not there after {timeout:.0f} s")
+        time.sleep(1)
+
+
+def _attributes(span: dict[str, Any]) -> dict[str, Any]:
+    """The span's scalar attributes; an OTLP/JSON integer is a string."""
+    found: dict[str, Any] = {}
+    for item in span["attributes"]:
+        value = item["value"]
+        if "intValue" in value:
+            found[item["key"]] = int(value["intValue"])
+        elif "stringValue" in value:
+            found[item["key"]] = value["stringValue"]
+    return found
+
+
+def _milliseconds(iso: str) -> int:
+    return round(datetime.fromisoformat(iso).timestamp() * 1000)
+
+
+def _leaves(value: Any, path: str = "") -> Iterator[tuple[str, str]]:
+    """``(dotted path, text)`` of nested metadata, some of which is JSON in a string."""
+    if isinstance(value, str) and value[:1] in ("{", "["):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            pass
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield from _leaves(item, f"{path}.{key}")
+    elif isinstance(value, list):
+        for item in value:
+            yield from _leaves(item, path)
+    else:
+        yield path, str(value)
+
+
+# -- checks: the server ----------------------------------------------------------
+
+
+@check("pinned", "the running containers are the pinned images, and Langfuse has the version")
+def _(live: Live) -> None:
+    expect(live.api("GET", "/api/public/health")["version"], LANGFUSE_VERSION, "version")
+    running = {}
+    for service in live.compose("ps", "--services").split():
+        container = live.compose("ps", "--quiet", service).strip()
+        running[service] = _run(
+            ["docker", "inspect", "--format", "{{.Config.Image}}", container],
+            env=live.docker_env).strip().rpartition("@")[2]
+    expect(running, {s: image.rpartition("@")[2] for s, image in IMAGES.items()}, "digests")
+
+
+@check("wrong-key", "a wrong key is reported as rejected and is not retried")
+def _(live: Live) -> None:
+    receipt = live.receipt("wrong-key")
+    expect([(a["status"], a["http_status"]) for a in receipt["attempts"]],
+           [("rejected", 401)], "attempts")
+    expect((receipt["outcome"], receipt["possibly_delivered"]), ("rejected", False), "receipt")
+
+
+# -- checks: what arrives ----------------------------------------------------------
+
+
+@check("accepted", "Langfuse's own answer to an export is read as accepted, at the first attempt")
+def _(live: Live) -> None:
+    expect([(a["status"], a["http_status"]) for a in live.receipt("ok")["attempts"]],
+           [("accepted", 200)], "attempts")
+
+
+@check("run-and-calls", "the run and its model and tool calls arrive, typed, named and nested")
+def _(live: Live) -> None:
+    kinds = {"invoke_agent": "AGENT", "chat": "GENERATION", "execute_tool": "TOOL"}
+    for name, calls in (("ok", (1, 1)), ("fail", (2, 2))):
+        types = [row["type"] for row in live.rows(name)]
+        expect((types.count("GENERATION"), types.count("TOOL")), calls, f"calls of {name}")
+        for span, row in live.pairs(name):
+            attributes = _attributes(span)
+            kind = kinds.get(attributes.get("gen_ai.operation.name", ""), "SPAN")
+            expect(
+                (row["type"], row["name"], row["traceId"], row["parentObservationId"]),
+                (kind, attributes.get("gen_ai.tool.name", span["name"]), span["traceId"],
+                 span.get("parentSpanId")), span["name"])
+
+
+@check("timings", "start and end times arrive to the millisecond")
+def _(live: Live) -> None:
+    for name in ("ok", "fail"):
+        for span, row in live.pairs(name):
+            for end in ("startTime", "endTime"):
+                difference = _milliseconds(row[end]) - int(span[f"{end}UnixNano"]) / 1e6
+                if abs(difference) > 1:
+                    raise AssertionError(f"{span['name']} {end} is {difference:.3f} ms off")
+        slept = [_milliseconds(row["endTime"]) - _milliseconds(row["startTime"])
+                 for row in live.rows(name) if row["type"] == "GENERATION"]
+        if min(slept) < 200:
+            raise AssertionError(f"a model call of at least 200 ms shows as {min(slept)} ms")
+
+
+@check("status", "the failed run and its failed calls are errors, and nothing else is")
+def _(live: Live) -> None:
+    for name, errors in (("ok", 0), ("fail", 3)):
+        for span, row in live.pairs(name):
+            status = span.get("status", {})
+            expect((row["level"], row["statusMessage"] or ""),
+                   ("ERROR" if status else "DEFAULT", status.get("message", "")), span["name"])
+        expect(sum(row["level"] == "ERROR" for row in live.rows(name)), errors, f"errors of {name}")
+
+
+@check("tokens", "model names and token counts arrive, and a call without counts shows none")
+def _(live: Live) -> None:
+    for name in ("ok", "fail"):
+        for span, row in live.pairs(name):
+            if row["type"] != "GENERATION":
+                continue
+            usage = row["usageDetails"] or {}
+            if "status" in span:
+                expect((row["model"], usage), ("nova-live-broken", {}), "the failed model call")
+            else:
+                expect((row["model"], usage.get("input"), usage.get("output")),
+                       (MODEL, *TOKENS), "the model call")
+
+
+@check("cost", "Langfuse prices the tokens itself; the exporter sends no cost")
+def _(live: Live) -> None:
+    wanted = TOKENS[0] * PRICES[0] + TOKENS[1] * PRICES[1]
+    for name in ("ok", "fail"):
+        for span, row in live.pairs(name):
+            sent = [key for key in _attributes(span) if "cost" in key]
+            expect(sent, [], "cost attributes sent")
+            priced = row["type"] == "GENERATION" and "status" not in span
+            if abs((row["totalCost"] or 0) - (wanted if priced else 0)) > 1e-9:
+                raise AssertionError(f"{span['name']} costs {row['totalCost']}, not {wanted}")
+
+
+@check("metadata", "the run id, mapping version and exporter's name arrive as metadata")
+def _(live: Live) -> None:
+    for name in ("ok", "fail"):
+        for span, row in live.pairs(name):
+            wanted = {"service.name": "novafabric",
+                      "novafabric.mapping_version": _attributes(span)["novafabric.mapping_version"]}
+            if row["type"] == "AGENT":
+                wanted["gen_ai.agent.id"] = live.capsules[name].name
+            leaves = list(_leaves(row["metadata"]))
+            for key, value in wanted.items():
+                if not any(path.endswith(f".{key}") and text == value for path, text in leaves):
+                    raise AssertionError(f"{span['name']}: no {key}={value} in {row['metadata']}")
+
+
+@check("no-content", "no prompt, completion, tool argument, tool result or token arrives")
+def _(live: Live) -> None:
+    for stream in ("model-calls.jsonl", "tool-calls.jsonl"):
+        if LEAKS[0] not in (live.capsules["fail"] / stream).read_text(encoding="utf-8"):
+            raise AssertionError(f"{stream} holds no content, so this checks nothing")
+    rows = live.observations()
+    text = json.dumps([rows, live.requests])
+    expect([leak for leak in LEAKS if leak in text], [], "content in the requests or in Langfuse")
+    expect([row["name"] for row in rows if row.get("input") or row.get("output")], [],
+           "observations with an input or output")
+    for body in LostAnswer.bodies:
+        expect([leak for leak in LEAKS if leak.encode() in body], [], "content on the wire")
+
+
+# -- checks: retry and receipt -----------------------------------------------------
+
+
+@check("server-down", "while Langfuse is down, three attempts fail and the receipt says so")
+def _(live: Live) -> None:
+    receipt = live.receipt("down")
+    expect([a["status"] for a in receipt["attempts"]], ["unreachable"] * 3, "attempts")
+    expect((receipt["outcome"], receipt["possibly_delivered"], receipt["possibly_duplicated"]),
+           ("unreachable", False, False), "receipt")
+    expect(live.rows_while_down, 0, "observations before the second export")
+
+
+@check("retry-after-down", "sent again once Langfuse is back, the run is there once, not twice")
+def _(live: Live) -> None:
+    expect(live.receipt("fail")["outcome"], "accepted", "outcome")
+    sent = len(live.spans("fail"))
+    expect((len(live.rows("fail")), live.stored_rows("fail")), (sent, sent),
+           "rows in the API and in the table")
+
+
+@check("lost-answer", "a resend after a lost answer is one trace, and one row per call once merged")
+def _(live: Live) -> None:
+    receipt = live.receipt("lost")
+    expect([a["status"] for a in receipt["attempts"]], ["unconfirmed", "accepted"], "attempts")
+    expect((receipt["possibly_delivered"], receipt["possibly_duplicated"]), (True, True), "receipt")
+    first, second = LostAnswer.bodies
+    expect(first == second, True, "the same bytes were sent twice")
+    sent = {span["spanId"] for span in live.spans("lost")}
+    # Merging is stopped, so that both copies are seen to arrive.
+    _until(lambda: live.stored_rows("lost") == 2 * len(sent), ARRIVAL_TIMEOUT_S, "both copies")
+    trace_id = live.spans("lost")[0]["traceId"]
+    before = live.observations(trace_id)
+    expect({row["id"] for row in before}, sent, "observations before the merge")
+    print(f"NOTE  lost-answer: before ClickHouse merges the copies, the API lists {len(before)} "
+          f"rows for {len(sent)} calls", flush=True)
+    for table in ("events_full", "events_core"):
+        live.clickhouse(f"SYSTEM START MERGES {table}")
+        live.clickhouse(f"OPTIMIZE TABLE {table} FINAL")
+    after = live.observations(trace_id)
+    expect(sorted(row["id"] for row in after), sorted(sent), "observations after the merge")
+
+
+@check("one-trace-per-run", "the project holds one trace with one root per run, and nothing else")
+def _(live: Live) -> None:
+    rows = live.observations()
+    wanted = {live.spans(name)[0]["traceId"] for name in ("ok", "fail", "lost")}
+    expect({row["traceId"] for row in rows}, wanted, "traces")
+    expect(sorted(row["traceId"] for row in rows if not row["parentObservationId"]),
+           sorted(wanted), "roots")
+
+
+@check("receipts", "each receipt names the run, the request, the destination and the span count")
+def _(live: Live) -> None:
+    for result, capsule in (("ok", "ok"), ("down", "fail"), ("fail", "fail"), ("lost", "lost")):
+        receipt = live.receipt(result)
+        expect(
+            {key: receipt[key] for key in
+             ("run_id", "request_sha256", "spans_sent", "rejected_spans", "seal_status")},
+            {"run_id": live.capsules[capsule].name, "rejected_spans": 0, "seal_status": "valid",
+             "request_sha256": live.requests[capsule]["sha256"],
+             "spans_sent": len(live.spans(capsule))}, f"receipt of {result}")
+        if result in ("ok", "down", "fail"):
+            expect(receipt["destination"], live.url, "destination")
+        if result != "down":
+            expect(len({row["id"] for row in live.rows(capsule)}), receipt["spans_sent"],
+                   f"observations of {capsule}")
+    expect(hashlib.sha256(LostAnswer.bodies[0]).hexdigest(), live.receipt("lost")["request_sha256"],
+           "digest of the bytes on the wire")
+    files = list((live.work / "receipts").iterdir())
+    expect(len(files), len(live.results), "receipts")
+    for file in files:
+        text = file.read_text(encoding="utf-8")
+        expect([s for s in (*LEAKS, live.secret_key) if s in text], [], f"secrets in {file.name}")
+
+
+# ------------------------------------------------------------------------------
+
+
+def prepare(live: Live) -> None:
+    for name in ("home", "nova-home", "receipts", "capsules"):
+        (live.work / name).mkdir()
+    _run([live.nova, "seal", "init"], env=live.env)
+    model_url = _serve(ModelStandIn)
+    live.capture("ok", "ok", None, model_url)
+    # At this level the capsule also holds the tool's arguments and result.
+    live.capture("fail", "fail", "forensic", model_url)
+    live.capture("lost", "ok", None, model_url)
+
+
+def drive(live: Live) -> None:
+    """Define a price, then export every run: plainly, across an outage, and losing an answer."""
+    live.api("POST", "/api/public/models", {
+        "modelName": MODEL, "matchPattern": f"(?i)^{MODEL}$", "unit": "TOKENS",
+        "inputPrice": PRICES[0], "outputPrice": PRICES[1]})
+    live.send("wrong-key", "ok", live.url, secret_key="sk-" + "lf-" + secrets.token_hex(16))
+    live.send("ok", "ok", live.url)
+    live.read_back("ok")
+
+    live.compose("stop", "langfuse-web")
+    live.send("down", "fail", live.url)
+    live.compose("start", "langfuse-web")
+    live.wait_until_ready()
+    live.rows_while_down = len(live.observations(live.spans("fail")[0]["traceId"]))
+    live.send("fail", "fail", live.url)
+    live.read_back("fail")
+
+    for table in ("events_full", "events_core"):
+        live.clickhouse(f"SYSTEM STOP MERGES {table}")
+    LostAnswer.upstream_port = live.port
+    live.send("lost", "lost", _serve(LostAnswer))
+    live.read_back("lost")
+
+
+def _refusal() -> str | None:
+    """Why this machine cannot run the stack, if it cannot."""
+    memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
+    if memory < MIN_MEMORY_GIB:
+        return f"the stack needs a machine with 16 GiB of memory; this one has {memory:.1f} GiB"
+    try:
+        version = _run(["docker", "compose", "version", "--short"], timeout=30).strip()
+        containers = _run(["docker", "ps", "--all", "--quiet", "--filter",
+                           f"label=com.docker.compose.project={PROJECT}"], timeout=30)
+        volumes = _run(["docker", "volume", "ls", "--quiet", "--filter",
+                        f"label=com.docker.compose.project={PROJECT}"], timeout=30)
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        return f"Docker with the compose plugin is needed: {exc}"
+    if tuple(int(part) for part in version.lstrip("v").split("-")[0].split(".")[:3]) < (2, 24, 4):
+        return f"Docker Compose 2.24.4 or later is needed, not {version}"  # for !override
+    if containers or volumes:
+        return (f"the compose project {PROJECT} already exists here; if it is left over from this "
+                f"script, remove it with: docker compose --project-name {PROJECT} down --volumes")
+    return None
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
+    parser.add_argument("--work", type=Path, default=Path.home() / "nova-langfuse-live",
+                        help="new or empty folder for everything this writes")
+    parser.add_argument("--nova-wheel", help="wheel to test; default: built from this checkout")
+    args = parser.parse_args()
+    if sys.version_info < (3, 12):
+        parser.error("Python 3.12 or later is needed")
+    work = args.work.resolve()
+    if work.exists() and any(work.iterdir()):
+        parser.error(f"{work} is not empty; choose another --work")
+    if refusal := _refusal():
+        parser.error(refusal)
+    work.mkdir(parents=True, exist_ok=True)
+    # So that a `kill` also removes the containers.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+
+    live = Live(work)
+    began = time.monotonic()
+    failed = 0
+    try:
+        steps: list[tuple[str, Callable[[], None]]] = [
+            ("install", lambda: live.install(args.nova_wheel)),
+            ("capture", lambda: prepare(live)),
+            ("configure", live.configure),
+            ("start Langfuse", live.start),
+            ("export", lambda: drive(live)),
+        ]
+        for step, action in steps:
+            print(f"... {step} ({time.monotonic() - began:.0f} s)", flush=True)
+            try:
+                action()
+            except Exception:
+                failed += 1
+                print(f"FAIL  set-up: {step}\n{traceback.format_exc()}", flush=True)
+                if step != "export":
+                    print(f"FAIL: set-up failed, no check was run; everything is in {work}")
+                    return 1
+                # Some exports may have worked: each check says what it could not find.
+        for name, text, function in CHECKS:
+            try:
+                function(live)
+            except Exception as exc:
+                failed += 1
+                print(f"FAIL  {name}: {text}\n      {type(exc).__name__}: {exc}", flush=True)
+            else:
+                print(f"PASS  {name}: {text}", flush=True)
+    finally:
+        live.stop()
+    print(f"{'FAIL' if failed else 'PASS'}: {len(CHECKS)} checks, {failed} failed, "
+          f"{time.monotonic() - began:.0f} s; everything is in {work}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
