@@ -129,7 +129,7 @@ def test_no_field_of_a_capsule_carries_a_key_or_content_out(
     tmp_path: Path, stub: Stub, caplog: pytest.LogCaptureFixture  # noqa: F811
 ) -> None:
     caplog.set_level(logging.DEBUG)
-    records = {
+    records: dict[str, dict[str, Any]] = {
         "capsule.yaml": MANIFEST, "model-calls.jsonl": MODEL_CALL,
         "tool-calls.jsonl": TOOL_CALL, "trace.jsonl": STEP,
     }

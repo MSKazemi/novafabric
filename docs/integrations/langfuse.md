@@ -42,6 +42,25 @@ The endpoint and headers above follow Langfuse's
 2026-12-22. Check it for your region and version. The exporter adds no authentication of its own;
 it sends the headers you pass.
 
+**The key decides the project.** Beside a key that belongs to one project, Langfuse 4.104.0 ignores
+`langfuse-project-id` (read in its source code): with the wrong key, the export is accepted into the
+other project. To have Langfuse refuse a key of another project with 403, send the project id as the
+user name of HTTP basic authentication instead of the first two headers; the exporter reports
+`rejected` and does not retry. The live check for this has not run yet.
+
+```python
+import base64
+
+pair = f"{os.environ['LANGFUSE_PROJECT_ID']}:{os.environ['LANGFUSE_SECRET_KEY']}"
+headers = {
+    "Authorization": "Basic " + base64.b64encode(pair.encode()).decode(),
+    "x-langfuse-ingestion-version": "4",
+}
+```
+
+The HTTP library writes the full endpoint URL to its log at level `INFO`. The receipt leaves the path
+out; if yours holds something private, raise the level of the `httpx` logger.
+
 Do not point it at a project that already receives the same run from Langfuse's own
 instrumentation, or each call appears twice.
 

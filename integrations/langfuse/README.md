@@ -1,7 +1,8 @@
 # Check the trace export on a real Langfuse
 
-**Status: experimental.** Tested on 2026-12-24: all 17 checks passed
-against a self-hosted Langfuse 4.104.0 on one Linux machine.
+**Status: experimental.** Tested on 2026-12-24: 17 checks passed
+against a self-hosted Langfuse 4.104.0 on one Linux machine. The 18th check, `two-projects`, and the
+measurement below were added later and have not run against a real Langfuse yet.
 
 This folder holds a test, not an integration: installing NovaFabric does not install any of it.
 To send your own runs, read the [Langfuse export guide](../../docs/integrations/langfuse.md).
@@ -24,6 +25,9 @@ public API. It prints `PASS` or `FAIL` per check and exits 0 only if every check
   API, on a trace and on an observation, with and without a comment. One is changed and one
   deleted. The export is imported twice: every value and target is compared, no comment is kept,
   the second import adds nothing, and the sealed capsule does not change
+- two projects (`two-projects`): a key of another project is refused and not retried when the project
+  id is the user name; the same run in both projects stays apart; a score file with the scores of
+  both is refused until one project is named
 
 The `scores` check leaves the export, unchanged, as `langfuse-scores.json` in the work folder. It
 holds made-up content only; the check fails if a key, an address or a path is in it.
@@ -44,13 +48,32 @@ needed for the Python packages, the compose file and about 1 GB of images.
 If Langfuse does not start, the script stops and runs no check. The container logs are in
 `langfuse.log` in the work folder.
 
+## Measure the overhead
+
+On the same kind of machine, with nothing else running on it:
+
+```bash
+python3 integrations/langfuse/live/overhead.py --work ~/nova-langfuse-overhead
+```
+
+It starts the same Langfuse and prints two tables, also written to `overhead.md` in the work folder:
+
+- the export of one captured run with 10, 100 and 1,000 model calls, to a local receiver that answers
+  at once and to Langfuse: size, time, processor time and peak memory
+- a workload of 50 model calls run plain, with Langfuse's SDK, under `nova capture` and with both:
+  time, processor time and the time of one call
+
+Each number is the median of 9 runs with the lowest and highest, and the machine is named above the
+tables. The model is a stand-in that answers at once: with a real one, the overhead is a smaller
+share of a run. `--runs`, `--sizes` and `--calls` change the amounts.
+
 ## What it starts and what it leaves
 
 It downloads Langfuse's own `docker-compose.yml`, pinned by commit and checked by SHA-256, and
 pins every image by digest. The credentials are made up for each run. Only Langfuse's web port
 is published, on a free port of loopback, and Langfuse's telemetry is off.
 
-At the end, also after a failure, Ctrl-C or `kill`, it removes the containers, their network
+At the end, also after a failure, Ctrl-C or `kill`, either script removes the containers, their network
 and their volumes. After `kill -9` or a power cut, remove them yourself:
 
 ```bash
