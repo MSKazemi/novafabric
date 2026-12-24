@@ -30,6 +30,7 @@ from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.cli._extras import rich_install_command
 from novafabric.cli._markup import safe as escape
+from novafabric.cli._path_arg import require_local_path
 from novafabric.metadata_store._keyset import utc_if_naive
 
 console = Console()
@@ -99,6 +100,8 @@ def migrate_to_postgres_cmd(
     Exit code 2 → connection / import error.
     """
     # --- validate source -------------------------------------------------
+    require_local_path(source, "--source")
+    require_local_path(report, "--report")
     if not source.exists():
         console.print(f"[red]Error:[/red] source database not found: {source}")
         raise typer.Exit(code=2)
@@ -157,9 +160,14 @@ def migrate_to_postgres_cmd(
     try:
         pg_conn = psycopg.connect(target)
     except Exception as exc:  # noqa: BLE001
-        console.print(f"[red]Error:[/red] cannot connect to Postgres: {exc}")
+        from novafabric.storage._postgres import connect_failure  # noqa: PLC0415
+
+        # libpq quotes the part of the DSN it cannot parse, password included.
+        console.print(
+            f"[red]Error:[/red] {escape(connect_failure(psycopg, target, exc))}", soft_wrap=True
+        )
         sqlite_conn.close()
-        raise typer.Exit(code=2) from exc
+        raise typer.Exit(code=2) from None
 
     # --- bootstrap Postgres schema ---------------------------------------
     try:
