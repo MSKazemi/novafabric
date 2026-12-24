@@ -205,7 +205,11 @@ def read_captured_run(capsule_dir: Path) -> CapturedRun | None:
         run_status=status,
         created_at=str(data.get("created_at") or ""),
         finished_at=str(data.get("finished_at") or ""),
-        duration_s=duration / 1000 if type(duration) in (int, float) else None,
+        duration_s=(
+            duration / 1000
+            if isinstance(duration, (int, float)) and not isinstance(duration, bool)
+            else None
+        ),
         model=(
             None if not models - {None}
             else "novafabric/multiple" if len(models) > 1
