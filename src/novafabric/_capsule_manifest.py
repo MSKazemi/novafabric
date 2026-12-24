@@ -20,6 +20,7 @@ Nothing here follows a link or reads without a size bound.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import stat
@@ -39,6 +40,7 @@ __all__ = [
     "SEAL_MANIFEST_NAME_KEY",
     "CapsuleManifest",
     "CapsuleManifestError",
+    "entry_exists",
     "manifest_view",
     "parse_manifest_bytes",
     "read_capsule_manifest",
@@ -158,9 +160,20 @@ def sealed_manifest_name(payload: dict[str, Any]) -> str | None:
     return None
 
 
-def _entry_exists(capsule_dir: Path, rel: str) -> bool:
-    path = capsule_dir / rel
-    return path.exists() or path.is_symlink()
+def entry_exists(capsule_dir: Path, rel: str) -> bool:
+    """True for an entry that is there, a link included, or that cannot be looked at.
+
+    What cannot be looked at (a directory on the way without search permission) is
+    not absent: the read that follows says why it cannot be used.
+    """
+    try:
+        os.lstat(capsule_dir / rel)
+    except (FileNotFoundError, NotADirectoryError, ValueError):
+        return False  # ValueError: a NUL byte, which no file name holds
+    except OSError as exc:
+        # A link to itself leads to no entry, and a name too long names none.
+        return exc.errno not in (errno.ELOOP, errno.ENAMETOOLONG)
+    return True
 
 
 def _seal_applies(capsule_dir: Path) -> bool:
@@ -226,12 +239,12 @@ def read_capsule_manifest(
         CapsuleManifestError: the manifest that applies is present but unusable.
     """
     if flags_unusable_seal:
-        sealed = _entry_exists(capsule_dir, SEALED_ENVELOPE)
+        sealed = entry_exists(capsule_dir, SEALED_ENVELOPE)
     else:
         sealed = _seal_applies(capsule_dir)
     if sealed:
         return _read_sealed(capsule_dir, operation)
     for name in MANIFEST_NAMES:
-        if _entry_exists(capsule_dir, name):
+        if entry_exists(capsule_dir, name):
             return _read_on_disk(capsule_dir, name, operation)
     return None

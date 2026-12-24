@@ -44,6 +44,7 @@ from novafabric._capsule_incomplete import (
 )
 from novafabric._capsule_manifest import (
     MANIFEST_NAMES,
+    entry_exists,
     parse_manifest_bytes,
     sealed_manifest_name,
 )
@@ -416,7 +417,7 @@ class _ManifestCheck:
 
 def _compare_manifest_file(capsule_dir: Path, name: str, signed: dict[str, Any]) -> _ManifestCheck:
     """Compare manifest file *name* structurally with the signed payload (ADR-0251 §2)."""
-    if not _entry_exists(capsule_dir, name):
+    if not entry_exists(capsule_dir, name):
         return _ManifestCheck(name, exists=False)
     import yaml  # noqa: PLC0415
 
@@ -445,11 +446,6 @@ def _compare_manifest_file(capsule_dir: Path, name: str, signed: dict[str, Any])
         )
     )
     return _ManifestCheck(name, exists=True, differing=differing)
-
-
-def _entry_exists(capsule_dir: Path, rel: str) -> bool:
-    path = capsule_dir / rel
-    return path.exists() or path.is_symlink()
 
 
 @dataclass(frozen=True)
@@ -544,7 +540,7 @@ def _unsealed_refs(
         target = _ref_target(signed[key]) if key.endswith("_ref") else None
         if target is None or target in digests or target in MANIFEST_NAMES:
             continue
-        if _entry_exists(capsule_dir, target) and target not in unsealed:
+        if entry_exists(capsule_dir, target) and target not in unsealed:
             unsealed.append(target)
             reasons.append(
                 f"{target} is named by the signed manifest ({key}) but was not covered "
