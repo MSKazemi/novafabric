@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import base64
 import copy
+import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +16,7 @@ from typer.testing import CliRunner
 
 from novafabric.cli.main import app
 from novafabric.journal_import import temporal
+from novafabric.otel.content_gate import ContentDigester
 
 FIXTURE = (
     Path(__file__).parents[1] / "fixtures" / "temporal" / "history-retry-continue-as-new.json"
@@ -131,6 +134,44 @@ def test_the_web_ui_event_type_spelling_is_read(tmp_path: Path) -> None:
     assert temporal.parse_history(history).activities == temporal.parse_history(
         _history()
     ).activities
+
+
+def _metadata(capsule: Path) -> dict[str, str]:
+    metadata = yaml.safe_load((capsule / "capsule.yaml").read_text(encoding="utf-8"))["metadata"]
+    assert isinstance(metadata, dict)
+    return metadata
+
+
+def test_the_input_file_is_named_by_a_keyed_digest_of_its_bytes(tmp_path: Path) -> None:
+    same = tmp_path / "copy.json"
+    same.write_bytes(FIXTURE.read_bytes())
+    # The same history, one byte longer: another file.
+    other = tmp_path / "other.json"
+    other.write_bytes(FIXTURE.read_bytes() + b"\n")
+
+    first, again, changed = (
+        _import(tmp_path / name, source)
+        for name, source in (("a", FIXTURE), ("b", same), ("c", other))
+    )
+
+    digest = _metadata(first)["temporal.input_file_digest"]
+    assert re.fullmatch("[0-9A-F]{64}", digest)
+    assert _metadata(first)["temporal.content_key_id"]
+    assert _metadata(again)["temporal.input_file_digest"] == digest
+    assert _metadata(changed)["temporal.input_file_digest"] != digest
+    # A plain hash would let a holder of the capsule test guesses of the withheld content.
+    plain = hashlib.sha256(FIXTURE.read_bytes()).hexdigest().encode()
+    assert plain not in _all_bytes(first).lower()
+
+
+def test_without_a_digest_key_the_file_digest_is_left_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        temporal, "resolve_digester", lambda: ContentDigester(unavailable="key_unavailable")
+    )
+
+    assert "temporal.input_file_digest" not in _metadata(_import(tmp_path))
 
 
 def _duplicate_id(history: dict[str, Any]) -> None:

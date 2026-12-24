@@ -12552,6 +12552,7 @@ nova capsule import-temporal history.json --capsule-dir ./capsules
 | Payloads and failure messages | A keyed digest and size. Values are stored only at `NOVA_CAPTURE_LEVEL=forensic` or `air_gapped`, and payloads only when they are `json/plain`, `json/protobuf` or `binary/null`. Stack traces are never stored |
 | Activity with no outcome event | `error`, type `TemporalOutcomeUnknown`: its effect may or may not have happened |
 | Failed, timed-out or unfinished workflow, continue-as-new, missing event ids | The run `status`, with codes in `metadata["temporal.status_reasons"]` |
+| The file itself | `metadata["temporal.input_file_digest"]`, a keyed digest of its bytes, left out when there is no digest key. The same file gives the same digest on the same installation, so it shows a repeated import; it cannot be compared with `sha256sum`. To check a file, import it again with the installation's key (the same `temporal.content_key_id`) into another `--capsule-dir` and compare the two digests; someone without the key cannot check it |
 | Child workflows, local-activity markers, Nexus operations, external signals and cancellations | Counted in `metadata["temporal.operations_not_imported"]`, not imported; the run is never `success` |
 
 Workflow type, activity type, activity id and task queue names are stored as they are. Headers,
