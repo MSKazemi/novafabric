@@ -61,7 +61,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 from novafabric._capsule_fs import CapsuleEntryError, copy_capsule_tree, open_capsule_file
-from novafabric._capsule_incomplete import holds_unredacted_streams, unredacted_capsule_message
+from novafabric._capsule_incomplete import (
+    CAPTURE_INCOMPLETE_REASON,
+    holds_unredacted_streams,
+    incomplete_capsule_kind,
+    unredacted_capsule_message,
+)
 from novafabric.trust.ledger._anchor import anchor_outputs_outside_seal
 from novafabric.trust.novaseal.capsule_verify import (
     FILES_NOT_COVERED,
@@ -428,6 +433,30 @@ def report_view(capsule_dir: Path) -> Iterator[tuple[Path, ReportSeal]]:
         yield path, seal
     finally:
         view.__exit__(None, None, None)
+
+
+def capture_incomplete_reason(capsule_dir: Path) -> str | None:
+    """Why nothing read from *capsule_dir* can be reported complete, or None."""
+    return None if incomplete_capsule_kind(capsule_dir) is None else CAPTURE_INCOMPLETE_REASON
+
+
+def partial_if_capture_incomplete(
+    entries: list[CompletenessSummaryEntry], capsule_dir: Path
+) -> list[CompletenessSummaryEntry]:
+    """Rows read from an incomplete capsule are at most ``partial``, and say why.
+
+    An ``operator_asserted`` row is not read from the capsule, and a ``missing`` row
+    already claims nothing.
+    """
+    reason = capture_incomplete_reason(capsule_dir)
+    if reason is None:
+        return entries
+    return [
+        entry
+        if entry.evidence_source is EvidenceSource.operator_asserted or entry.status == "missing"
+        else entry.model_copy(update={"status": "partial", "reason": f"{entry.reason}; {reason}"})
+        for entry in entries
+    ]
 
 
 def unverifiable_before_file_digests(

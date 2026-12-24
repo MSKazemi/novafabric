@@ -41,6 +41,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from novafabric._capsule_incomplete import CAPTURE_INCOMPLETE_REASON
+
 from ..provenance import EvidenceSource, source_for_status
 from .model_independence import FINANCE_HONESTY_BANNER
 
@@ -186,6 +188,8 @@ class TrailFacts(BaseModel):
     seal_ref: str | None = None
     #: The verified seal names every stream this trail was read from.
     seal_bound: bool = True
+    #: The capture did not finish writing the capsule, so no row is ``complete``.
+    capture_incomplete: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -308,6 +312,15 @@ def build_cat_trail(facts: TrailFacts) -> CatTrail:
     """
     ordered = sorted(facts.events, key=_order_key)
     rows = [_stage_row(stage, facts, ordered) for stage in LIFECYCLE_STAGES]
+    if facts.capture_incomplete:
+        rows = [
+            r
+            if r.status == "missing"
+            else r.model_copy(
+                update={"status": "partial", "reasons": [*r.reasons, CAPTURE_INCOMPLETE_REASON]}
+            )
+            for r in rows
+        ]
     trail_status, trail_reasons = _roll_up(rows, len(ordered))
     summary = {"complete": 0, "partial": 0, "missing": 0}
     for r in rows:

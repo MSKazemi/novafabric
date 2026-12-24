@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 from ulid import ULID
 
 from novafabric._capsule_fs import open_capsule_member_or_none
+from novafabric._capsule_incomplete import CAPTURE_INCOMPLETE_REASON, incomplete_capsule_kind
 from novafabric.compliance.capture_coverage import evidence_is_uncaptured, not_captured_note
 from novafabric.trust.novaseal.capsule_verify import PRE_DIGEST_SEAL_NOTE
 from novafabric.trust.novaseal.removed_seal import CANNOT_TELL_SEALED
@@ -354,6 +355,8 @@ class AuditEngine:
         self._max_record_bytes = max_record_bytes
         #: Scanned capsules with no ``.seal`` / a broken one; filled by :meth:`scan`.
         self._unsealed: frozenset[Path] = frozenset()
+        #: Scanned capsules whose capture stopped part way; filled by :meth:`scan`.
+        self._incomplete: frozenset[Path] = frozenset()
         self._broken: frozenset[Path] = frozenset()
         #: Whether only sealed files are scored; decided by :meth:`scan`.
         self._seal_required = require_seal
@@ -362,6 +365,11 @@ class AuditEngine:
     def capsules_dir(self) -> Path:
         """The directory whose sub-directories are scanned as capsules."""
         return self._capsules_dir
+
+    @property
+    def incomplete_capsule_ids(self) -> list[str]:
+        """Capsules :meth:`scan` took no evidence from: their capture did not finish."""
+        return sorted(cd.name for cd in self._incomplete)
 
     # ------------------------------------------------------------------
     # Public API
@@ -375,6 +383,10 @@ class AuditEngine:
         )
 
         capsule_dirs = self._find_capsules()
+        # What a stopped capture left out is unknown, so what it holds meets no control.
+        self._incomplete = frozenset(
+            cd for cd in capsule_dirs if incomplete_capsule_kind(cd) is not None
+        )
         # Added or edited after sealing: nothing shows the run produced it.
         self._uncovered = {cd: frozenset(uncovered_files(cd)) for cd in capsule_dirs}
         # A seal made before per-file digests names no file: its files are unverifiable.
@@ -476,10 +488,12 @@ class AuditEngine:
     def _check_evidence(self, capsule_dir: Path, req: EvidenceRequirement) -> bool:
         """Check whether *capsule_dir* satisfies *req*.
 
-        A file under a broken seal never counts, nor one a seal leaves uncovered. A file
-        of an unsealed capsule counts only when seals are not required.
-        ``seal_signature`` reads the seal itself.
+        Nothing of an incomplete capsule counts. A file under a broken seal never counts,
+        nor one a seal leaves uncovered. A file of an unsealed capsule counts only when
+        seals are not required. ``seal_signature`` reads the seal itself.
         """
+        if capsule_dir in self._incomplete:
+            return False
         source = _EVIDENCE_SOURCES.get(req.evidence_type)
         if source is not None and (
             capsule_dir in self._broken
@@ -503,19 +517,30 @@ class AuditEngine:
         return [
             cd
             for cd in capsule_dirs
-            if _has_evidence(cd, req.evidence_type, self._max_record_bytes)
+            if cd not in self._incomplete
+            and _has_evidence(cd, req.evidence_type, self._max_record_bytes)
             and not self._sealed_evidence(cd, req)
         ]
+
+    def _held_by_incomplete(self, req: EvidenceRequirement, capsule_dirs: list[Path]) -> bool:
+        """An incomplete capsule holds *req*'s evidence, which is therefore not counted."""
+        return any(
+            _has_evidence(cd, req.evidence_type, self._max_record_bytes)
+            for cd in capsule_dirs
+            if cd in self._incomplete
+        )
 
     def _missing_description(
         self, req: EvidenceRequirement, capsule_dirs: list[Path]
     ) -> str:
-        """*req*'s description, saying so when only an unverifiable file would meet it."""
+        """*req*'s description, saying why evidence that is there does not meet it."""
         uncounted = [
             cd for cd in self._without_cover(req, capsule_dirs)
             if not self._check_evidence(cd, req)
         ]
         if not uncounted:
+            if self._held_by_incomplete(req, capsule_dirs):
+                return f"{req.description} — {CAPTURE_INCOMPLETE_REASON}"
             return req.description
         if any(cd in self._undigested for cd in uncounted):
             return f"{req.description} — {PRE_DIGEST_SEAL_NOTE}"
@@ -601,6 +626,8 @@ class AuditEngine:
                 for cid in satisfied_by:
                     if cid not in contributing_capsule_ids:
                         contributing_capsule_ids.append(cid)
+            elif self._held_by_incomplete(req, capsule_dirs):
+                missing_descs.append(f"{req.description} — {CAPTURE_INCOMPLETE_REASON}")
 
         unestablished_descs: list[str] = []
         unestablished_ids: list[str] = []

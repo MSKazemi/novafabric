@@ -35,6 +35,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from novafabric._capsule_incomplete import CAPTURE_INCOMPLETE_REASON
+
 from ..provenance import EvidenceSource, source_for_status
 from .model_independence import FINANCE_HONESTY_BANNER
 
@@ -199,6 +201,8 @@ class CapsuleFacts(BaseModel):
     not_covered_by_seal: list[str] = []
     #: The verified seal names every file this pack was read from.
     seal_bound: bool = True
+    #: The capture did not finish writing the capsule, so no row is ``complete``.
+    capture_incomplete: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -324,6 +328,13 @@ def build_adverse_action_pack(facts: CapsuleFacts) -> AdverseActionPack:
     ``missing``; ``missing`` rows carry no source refs.
     """
     rows = [_model_call_row(facts), _inputs_row(facts), _reasons_row(facts), _seal_row(facts)]
+    if facts.capture_incomplete:
+        rows = [
+            r
+            if r.status == "missing"
+            else _row(r.key, "partial", r.source_refs, [*r.reasons, CAPTURE_INCOMPLETE_REASON])
+            for r in rows
+        ]
     summary = {"complete": 0, "partial": 0, "missing": 0}
     for r in rows:
         summary[r.status] += 1

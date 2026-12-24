@@ -7283,7 +7283,8 @@ prompts held a name, an SSN and an email.
 A redaction-evidence file that is present but cannot be used (a link, a special or over-size
 file, not UTF-8, not JSON, not an object, or a section that is not a list) is listed in the
 proof's `unreadable_files` and sets `evidence_status` to `incomplete`; with every file read it
-is `complete`. `evidence_status` says whether the evidence was read, never whether Safe Harbor
+is `complete`, unless the capsule's capture did not finish (then `incomplete`, said in
+`limitations`). `evidence_status` says whether the evidence was read, never whether Safe Harbor
 is met.
 
 The proof is written over a capsule whose `.seal` fails verification too (exit `0`, with a
@@ -12909,6 +12910,26 @@ threshold **and** no blocking finding, the CLI's exit decision; a `seal_unbound`
 not change it). `threshold_met` keeps its meaning (score at or above the threshold only), so
 read `gate_passed` to gate on it. `POST /api/compliance/audit/report` returns the whole report,
 `findings` included; `GET /api/compliance/audit/map` lists checkers and scans nothing.
+
+**An incomplete capture meets no control (works today).** A capsule whose capture stopped part
+way (`metadata.capture_incomplete`, or record streams with no `capsule.yaml`) is counted in
+`capsule_count` but none of its evidence is scored, its seal included: what such a capture left
+out is unknown. A requirement only such a capsule would meet is listed in `evidence_missing`
+with `capture_incomplete: the capture stopped before it finished`, so a control that needs it is
+`missing` or `partial`, and the summary and `nova audit report --format text` name the capsules.
+A control that a finished capsule meets stays covered. `nova audit bundle` does not hand over an
+incomplete capsule's files as evidence.
+
+The same rule applies to the other reports read from a capsule. A safety-case claim is
+`CONTESTED` instead of `SUPPORTED`. Rows of the EU AI Act Art. 12, NIS2, Annex IV, adverse-action
+and CAT reports that would be `complete` are `partial`, with the reason; the GDPR Art. 30 entry
+is `partial` (the reason is in `missing_fields`); the HIPAA proof has
+`evidence_status: incomplete` (the reason is in `limitations`); and the NIST AI RMF report has
+no `compliant: true` metric, `completeness: partial` and
+`capsule.yaml:capture_incomplete` in `missing_evidence`, so `export-compliance genai-profile`
+reads no evidence from the capsule. Exports that take an evidence list from the operator instead
+of a capsule (ISO/IEC 42001, control attestation, GPAI, post-market monitoring, Part 11, model
+risk, RAI) cannot see this marker.
 
 **Not captured by this version.** The `tool_permissions` and `policy_events` evidence types
 read `tool-permission-events.jsonl`, which no NovaFabric producer writes today. When no scanned

@@ -35,6 +35,7 @@ from novafabric._capsule_fs import (
     read_capsule_member_or_none,
     read_required_capsule_member,
 )
+from novafabric._capsule_incomplete import CAPTURE_INCOMPLETE_KEY
 from novafabric._capsule_manifest import CapsuleManifestError
 from novafabric.compliance.capture_coverage import (
     NOT_CAPTURED_REASON,
@@ -42,7 +43,7 @@ from novafabric.compliance.capture_coverage import (
     TOOL_PERMISSION_EVENTS_LEGACY_FILE,
 )
 
-from ._seal_guard import seal_is_valid_or_refuse, sealed_export
+from ._seal_guard import capture_incomplete_reason, seal_is_valid_or_refuse, sealed_export
 
 #: ``RMFMetric.measurement_method`` for evidence this version does not capture.
 NOT_CAPTURED_METHOD = "not_captured"
@@ -108,6 +109,10 @@ class NISTRMFReport(BaseModel):
 # Reporter
 # ---------------------------------------------------------------------------
 
+#: The ``missing_evidence`` entry of a report on an incomplete capsule.
+CAPTURE_INCOMPLETE_MARK = f"capsule.yaml:{CAPTURE_INCOMPLETE_KEY}"
+
+
 class NISTAIRMFReporter:
     """Generates a quantitative NIST AI RMF 1.0 report from a capsule directory.
 
@@ -165,6 +170,17 @@ class NISTAIRMFReporter:
         metrics.extend(manage_metrics)
         missing.extend(mgmt_missing)
 
+        incomplete = capture_incomplete_reason(capsule_dir)
+        if incomplete:
+            # No pass verdict rests on a stopped capture; a failed one stays failed.
+            metrics = [
+                m.model_copy(update={"compliant": None, "notes": f"{m.notes}; {incomplete}"})
+                if m.compliant
+                else m
+                for m in metrics
+            ]
+            missing.append(CAPTURE_INCOMPLETE_MARK)
+
         # Aggregate function scores.
         def _avg(ms: list[RMFMetric]) -> float | None:
             vals = [m.value for m in ms if m.value is not None]
@@ -182,7 +198,7 @@ class NISTAIRMFReporter:
         overall = sum(all_scores) / len(all_scores) if all_scores else None
 
         risk_level = self._derive_risk_level(
-            overall, metrics, measured=measure_score is not None
+            overall, metrics, measured=measure_score is not None and not incomplete
         )
         completeness = "complete" if not missing else "partial"
 

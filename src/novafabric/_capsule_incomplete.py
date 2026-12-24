@@ -46,6 +46,8 @@ CAPTURE_INCOMPLETE_NOTE = (
     "capsule finalization had not completed when this manifest was written; "
     "a capsule whose capture finished never carries this key"
 )
+#: What a report says beside evidence it does not accept from an incomplete capsule.
+CAPTURE_INCOMPLETE_REASON = f"{CAPTURE_INCOMPLETE_KEY}: the capture stopped before it finished"
 
 #: The streams ``nova capture`` creates in a capsule before the workload starts
 #: (``CapsuleWriter.open``). A directory holding one of them but no

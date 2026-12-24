@@ -36,7 +36,11 @@ from typing import Any
 
 from novafabric._capsule_fs import CapsuleEntryError
 from novafabric.capture.record_roles import logical_model_calls
-from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError, sealed_view
+from novafabric.compliance.export._seal_guard import (
+    CapsuleSealInvalidError,
+    capture_incomplete_reason,
+    sealed_view,
+)
 
 from ._sealed_read import (
     CorruptCapsuleError,
@@ -399,4 +403,5 @@ def _collect_trail(capsule_dir: Path) -> TrailFacts:
         manifest_suppressed_rule_ids=scan.rules,
         seal_ref=None if coverage == "absent" else ".seal/manifest.dsse",
         seal_bound=coverage == "bound",
+        capture_incomplete=capture_incomplete_reason(capsule_dir) is not None,
     )
