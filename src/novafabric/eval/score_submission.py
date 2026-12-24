@@ -310,6 +310,8 @@ def submit_request(
     # Score defaults mint a fresh ULID / receipt timestamp for omitted fields.
     try:
         score = Score(**request.model_dump(exclude_none=True))
+        # A lone surrogate passes as ``str`` and fails only when the line is written.
+        score.model_dump_json()
     except (ValidationError, ValueError) as exc:
         raise SubmissionInvalidError(f"invalid score: {exc}") from exc
 

@@ -51,6 +51,7 @@ from novafabric.server.errors import (
 from novafabric.server.rbac import Role, require_role
 from novafabric.server.read_limits import hold_run
 from novafabric.server.schemas import (
+    ATTACHMENT_HEADERS,
     BundleSummary,
     EvidenceExportRequest,
     error_responses,
@@ -134,7 +135,7 @@ def _discard_bundle(bundle_id: str) -> None:
             "model": BundleSummary,
             "description": "Bundle accepted; metadata for polling and download.",
         },
-        **error_responses(400, 401, 403, 404, 409, 413),
+        **error_responses(400, 401, 403, 404, 409, 413, 422),
     },
 )
 async def export_evidence(
@@ -316,12 +317,14 @@ async def get_evidence_bundle(
 @router.get(
     "/{bundle_id}/download",
     response_model=None,
+    response_class=FileResponse,
     operation_id="downloadEvidenceBundle",
     summary="Download an evidence bundle ZIP",
     responses={
         200: {
             "content": {"application/zip": {}},
             "description": "The bundle archive.",
+            "headers": ATTACHMENT_HEADERS,
         },
         **error_responses(401, 403, 404),
     },

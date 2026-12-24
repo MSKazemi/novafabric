@@ -1,5 +1,234 @@
 components:
+  parameters:
+    X-NovaFabric-Workspace:
+      description: 'The workspace slug the caller means to act in. Read only for a
+        workspace-bound API key while binding is enforced: another workspace is refused
+        with 403. A `workspace` query parameter is checked the same way.'
+      in: header
+      name: X-NovaFabric-Workspace
+      required: false
+      schema:
+        type: string
+  responses:
+    CapsuleIntegrity:
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+      description: The stored capsule failed its integrity check and is not served
+        (`capsule_integrity_failed`).
+    Forbidden:
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+      description: 'Authenticated but not permitted: a missing role, or a workspace-bound
+        API key used outside its workspace.'
+    MalformedBody:
+      content:
+        application/json:
+          schema:
+            anyOf:
+            - $ref: '#/components/schemas/ErrorEnvelope'
+            - $ref: '#/components/schemas/DetailError'
+      description: Invalid request parameters or body. A body that cannot be decoded
+        at all is answered with `detail` instead of the error envelope.
+    NotWithObjectStore:
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+      description: Not supported when capsules are kept in an object store (`unsupported_with_object_store`).
+    PayloadTooLarge:
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+      description: The request body, or a capsule file the route reads, exceeds a
+        size limit.
+    TooManyRequests:
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+      description: '`rate_limited`, with `Retry-After` and the `X-RateLimit-*` headers,
+        when rate limiting is on; or `quota_exceeded`, without them, when a hard storage
+        quota is reached.'
+      headers:
+        Retry-After:
+          description: Seconds to wait before a retry.
+          schema:
+            type: integer
+        X-RateLimit-Limit:
+          description: The most requests one burst may hold.
+          schema:
+            type: integer
+        X-RateLimit-Remaining:
+          description: Requests left in the current burst.
+          schema:
+            type: integer
+        X-RateLimit-Reset:
+          description: Seconds until the burst is full again.
+          schema:
+            type: integer
+    Unauthenticated:
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+      description: Missing or invalid bearer token.
+    UnauthenticatedOrStale:
+      content:
+        application/json:
+          schema:
+            anyOf:
+            - $ref: '#/components/schemas/ErrorEnvelope'
+            - $ref: '#/components/schemas/StepUpError'
+      description: Missing or invalid bearer token; or, with step-up authentication
+        on, a sign-in older than its limit (`detail.code` is `step_up_required`).
+    Unavailable:
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+      description: 'The server cannot answer now: it is busy, or the registry or the
+        capsule store did not answer. `Retry-After` is present when the server knows
+        how long to wait.'
+      headers:
+        Retry-After:
+          description: Seconds to wait before a retry.
+          schema:
+            type: integer
+        X-Nova-Admission:
+          description: '`busy` when the request was refused before any of it was handled,
+            so sending it again is safe.'
+          schema:
+            type: string
   schemas:
+    ApiKeyCreated:
+      properties:
+        api_key:
+          $ref: '#/components/schemas/ApiKeyRecord'
+        key:
+          description: The full key. Shown once, never stored.
+          title: Key
+          type: string
+        note:
+          title: Note
+          type: string
+      required:
+      - key
+      - api_key
+      - note
+      title: ApiKeyCreated
+      type: object
+    ApiKeyListResponse:
+      properties:
+        api_keys:
+          items:
+            $ref: '#/components/schemas/ListedApiKey'
+          title: Api Keys
+          type: array
+        total:
+          description: The number of keys in this answer.
+          title: Total
+          type: integer
+        truncated:
+          description: True when there are more rows than the 10,000 this route returns.
+          title: Truncated
+          type: boolean
+      required:
+      - api_keys
+      - total
+      - truncated
+      title: ApiKeyListResponse
+      type: object
+    ApiKeyRecord:
+      description: API-key metadata. The key itself is only in the answer that created
+        it.
+      properties:
+        created_at:
+          title: Created At
+          type: string
+        expires_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Expires At
+        key_id:
+          title: Key Id
+          type: string
+        owner:
+          title: Owner
+          type: string
+        revoked_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Revoked At
+        roles:
+          items:
+            type: string
+          title: Roles
+          type: array
+        workspace:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Workspace
+      required:
+      - key_id
+      - owner
+      - roles
+      - workspace
+      - expires_at
+      - created_at
+      - revoked_at
+      title: ApiKeyRecord
+      type: object
+    ApiKeyRevoked:
+      properties:
+        key_id:
+          title: Key Id
+          type: string
+        ok:
+          title: Ok
+          type: boolean
+        revoked:
+          title: Revoked
+          type: boolean
+      required:
+      - ok
+      - key_id
+      - revoked
+      title: ApiKeyRevoked
+      type: object
+    ApiKeyRotated:
+      properties:
+        api_key:
+          $ref: '#/components/schemas/RotatedApiKeyRecord'
+        key:
+          description: The successor's full key. Shown once, never stored.
+          title: Key
+          type: string
+        note:
+          title: Note
+          type: string
+        overlap_seconds:
+          title: Overlap Seconds
+          type: integer
+        rotate_expires_at:
+          description: When the replaced key stops working.
+          title: Rotate Expires At
+          type: string
+      required:
+      - key
+      - api_key
+      - overlap_seconds
+      - rotate_expires_at
+      - note
+      title: ApiKeyRotated
+      type: object
     AssetDetail:
       description: A single asset with its spec and promotion provenance.
       properties:
@@ -178,6 +407,107 @@ components:
           type: array
       title: BulkDeleteRequest
       type: object
+    BulkDeleteResponse:
+      properties:
+        audit_errors:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          description: 'Present when audit entries could not be written: how many.'
+          title: Audit Errors
+        not_erased:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          description: Present when a store may still hold rows of a deleted run.
+          title: Not Erased
+        results:
+          items:
+            $ref: '#/components/schemas/BulkDeleteResult'
+          title: Results
+          type: array
+        summary:
+          $ref: '#/components/schemas/BulkDeleteSummary'
+      required:
+      - results
+      - summary
+      title: BulkDeleteResponse
+      type: object
+    BulkDeleteResult:
+      properties:
+        code:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Present on `held` and `error`.
+          title: Code
+        message:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Message
+        outcome:
+          enum:
+          - deleted
+          - held
+          - not_found
+          - invalid_id
+          - duplicate
+          - error
+          title: Outcome
+          type: string
+        residue:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Residue
+        run_id:
+          title: Run Id
+          type: string
+      required:
+      - run_id
+      - outcome
+      title: BulkDeleteResult
+      type: object
+    BulkDeleteSummary:
+      properties:
+        deleted:
+          title: Deleted
+          type: integer
+        dry_run:
+          title: Dry Run
+          type: boolean
+        duplicate:
+          title: Duplicate
+          type: integer
+        errors:
+          title: Errors
+          type: integer
+        held:
+          title: Held
+          type: integer
+        invalid_id:
+          title: Invalid Id
+          type: integer
+        not_found:
+          title: Not Found
+          type: integer
+        requested:
+          title: Requested
+          type: integer
+      required:
+      - requested
+      - deleted
+      - held
+      - not_found
+      - errors
+      - invalid_id
+      - duplicate
+      - dry_run
+      title: BulkDeleteSummary
+      type: object
     BundleSummary:
       description: Evidence-bundle metadata.
       properties:
@@ -211,6 +541,38 @@ components:
       - created_at
       - size_bytes
       title: BundleSummary
+      type: object
+    CapsuleDeleted:
+      properties:
+        audit:
+          additionalProperties: true
+          title: Audit
+          type: object
+        not_erased:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          description: 'Present when a store may still hold rows of the run: its names.'
+          title: Not Erased
+        ok:
+          title: Ok
+          type: boolean
+        residue:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: 'Present when files were left on disk: the directory''s name.'
+          title: Residue
+        run_id:
+          title: Run Id
+          type: string
+      required:
+      - ok
+      - run_id
+      - audit
+      title: CapsuleDeleted
       type: object
     CapsuleDetail:
       description: A single run capsule, with the manifest fields the list view omits.
@@ -521,6 +883,30 @@ components:
       - name
       title: CreateWorkspaceRequest
       type: object
+    DeletedById:
+      properties:
+        id:
+          title: Id
+          type: string
+        ok:
+          title: Ok
+          type: boolean
+      required:
+      - ok
+      - id
+      title: DeletedById
+      type: object
+    DetailError:
+      description: An error the web framework answers, which does not use the error
+        envelope.
+      properties:
+        detail:
+          title: Detail
+          type: string
+      required:
+      - detail
+      title: DetailError
+      type: object
     ErrorDetail:
       description: The inner object of the standard error envelope.
       properties:
@@ -553,6 +939,19 @@ components:
       - error
       title: ErrorEnvelope
       type: object
+    FlushJwksResponse:
+      properties:
+        message:
+          title: Message
+          type: string
+        ok:
+          title: Ok
+          type: boolean
+      required:
+      - ok
+      - message
+      title: FlushJwksResponse
+      type: object
     HTTPValidationError:
       properties:
         detail:
@@ -561,6 +960,212 @@ components:
           title: Detail
           type: array
       title: HTTPValidationError
+      type: object
+    LineageNode:
+      properties:
+        kind:
+          title: Kind
+          type: string
+        node_id:
+          title: Node Id
+          type: string
+        payload:
+          title: Payload
+        ref:
+          title: Ref
+          type: string
+      required:
+      - node_id
+      - kind
+      - ref
+      - payload
+      title: LineageNode
+      type: object
+    LineageNodeListResponse:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/LineageNode'
+          title: Items
+          type: array
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Opaque cursor for the next page; null when no more pages.
+          title: Next Cursor
+        total:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          description: Total count of matching items, without pagination applied.
+            Present on the first page only; keyset pages omit it by design.
+          title: Total
+      required:
+      - items
+      title: LineageNodeListResponse
+      type: object
+    LineageWalkResponse:
+      properties:
+        depth:
+          title: Depth
+          type: integer
+        kind:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Kind
+        nodes:
+          items:
+            $ref: '#/components/schemas/LineageNode'
+          title: Nodes
+          type: array
+        nodes_truncated:
+          description: More nodes exist past the row limit, which a greater depth
+            cannot help.
+          title: Nodes Truncated
+          type: boolean
+        ref:
+          title: Ref
+          type: string
+        truncated:
+          description: More nodes exist past the depth or the row limit.
+          title: Truncated
+          type: boolean
+      required:
+      - ref
+      - kind
+      - depth
+      - nodes
+      - truncated
+      - nodes_truncated
+      title: LineageWalkResponse
+      type: object
+    ListedApiKey:
+      properties:
+        created_at:
+          title: Created At
+          type: string
+        expires_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Expires At
+        key_id:
+          title: Key Id
+          type: string
+        last_used_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Last Used At
+        owner:
+          title: Owner
+          type: string
+        revoked_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Revoked At
+        roles:
+          items:
+            type: string
+          title: Roles
+          type: array
+        rotate_expires_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Rotate Expires At
+        rotated_to:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Rotated To
+        status:
+          enum:
+          - active
+          - revoked
+          - expired
+          title: Status
+          type: string
+        workspace:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Workspace
+      required:
+      - key_id
+      - owner
+      - roles
+      - workspace
+      - expires_at
+      - created_at
+      - revoked_at
+      - last_used_at
+      - rotated_to
+      - rotate_expires_at
+      - status
+      title: ListedApiKey
+      type: object
+    Membership:
+      properties:
+        created_at:
+          title: Created At
+          type: string
+        created_by:
+          title: Created By
+          type: string
+        principal:
+          title: Principal
+          type: string
+        role:
+          title: Role
+          type: string
+        scope_id:
+          title: Scope Id
+          type: string
+        scope_type:
+          title: Scope Type
+          type: string
+      required:
+      - principal
+      - scope_type
+      - scope_id
+      - role
+      - created_at
+      - created_by
+      title: Membership
+      type: object
+    MembershipGranted:
+      properties:
+        created:
+          description: False when the principal already had the role.
+          title: Created
+          type: boolean
+        ok:
+          title: Ok
+          type: boolean
+        principal:
+          title: Principal
+          type: string
+        role:
+          title: Role
+          type: string
+        scope_id:
+          title: Scope Id
+          type: string
+        scope_type:
+          title: Scope Type
+          type: string
+      required:
+      - ok
+      - principal
+      - scope_type
+      - scope_id
+      - role
+      - created
+      title: MembershipGranted
       type: object
     MembershipRequest:
       properties:
@@ -578,6 +1183,91 @@ components:
       - principal
       - role
       title: MembershipRequest
+      type: object
+    MembershipRevoked:
+      properties:
+        ok:
+          title: Ok
+          type: boolean
+        principal:
+          title: Principal
+          type: string
+        role:
+          title: Role
+          type: string
+        scope_id:
+          title: Scope Id
+          type: string
+      required:
+      - ok
+      - principal
+      - scope_id
+      - role
+      title: MembershipRevoked
+      type: object
+    OrgListResponse:
+      properties:
+        orgs:
+          items:
+            $ref: '#/components/schemas/Organization'
+          title: Orgs
+          type: array
+        truncated:
+          description: True when there are more rows than the 10,000 this route returns.
+          title: Truncated
+          type: boolean
+      required:
+      - orgs
+      - truncated
+      title: OrgListResponse
+      type: object
+    OrgResponse:
+      properties:
+        org:
+          $ref: '#/components/schemas/Organization'
+      required:
+      - org
+      title: OrgResponse
+      type: object
+    OrgUsage:
+      properties:
+        metrics:
+          additionalProperties:
+            type: integer
+          title: Metrics
+          type: object
+        org:
+          title: Org
+          type: string
+      required:
+      - org
+      - metrics
+      title: OrgUsage
+      type: object
+    Organization:
+      properties:
+        created_at:
+          title: Created At
+          type: string
+        created_by:
+          title: Created By
+          type: string
+        id:
+          title: Id
+          type: string
+        name:
+          title: Name
+          type: string
+        slug:
+          title: Slug
+          type: string
+      required:
+      - id
+      - slug
+      - name
+      - created_at
+      - created_by
+      title: Organization
       type: object
     PolicyResponse:
       properties:
@@ -645,6 +1335,103 @@ components:
       - has_approval
       title: ProposalSummary
       type: object
+    RegistrationSuggestion:
+      properties:
+        asset_type:
+          title: Asset Type
+          type: string
+        call_count:
+          title: Call Count
+          type: integer
+        confidence:
+          title: Confidence
+          type: number
+        detected_name:
+          title: Detected Name
+          type: string
+        detected_version:
+          title: Detected Version
+          type: string
+        draft_spec_yaml:
+          title: Draft Spec Yaml
+          type: string
+        warnings:
+          items:
+            type: string
+          title: Warnings
+          type: array
+      required:
+      - asset_type
+      - detected_name
+      - detected_version
+      - confidence
+      - call_count
+      - draft_spec_yaml
+      - warnings
+      title: RegistrationSuggestion
+      type: object
+    ReplayChainResponse:
+      properties:
+        chain:
+          items:
+            $ref: '#/components/schemas/LineageNode'
+          title: Chain
+          type: array
+        run_id:
+          title: Run Id
+          type: string
+        truncated:
+          title: Truncated
+          type: boolean
+      required:
+      - run_id
+      - chain
+      - truncated
+      title: ReplayChainResponse
+      type: object
+    ReplayJob:
+      properties:
+        created_at:
+          title: Created At
+          type: string
+        error:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error
+        finished_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Finished At
+        mode:
+          title: Mode
+          type: string
+        replay_id:
+          title: Replay Id
+          type: string
+        run_id:
+          title: Run Id
+          type: string
+        status:
+          enum:
+          - pending
+          - running
+          - completed
+          - failed
+          - cancelled
+          title: Status
+          type: string
+      required:
+      - replay_id
+      - run_id
+      - mode
+      - status
+      - created_at
+      - finished_at
+      - error
+      title: ReplayJob
+      type: object
     RevokeOfflineTokenRequest:
       properties:
         reason:
@@ -655,6 +1442,31 @@ components:
           title: Reason
       title: RevokeOfflineTokenRequest
       type: object
+    RevokedOfflineToken:
+      properties:
+        already_revoked:
+          title: Already Revoked
+          type: boolean
+        ok:
+          title: Ok
+          type: boolean
+        revoked:
+          title: Revoked
+          type: boolean
+        revoked_at:
+          title: Revoked At
+          type: string
+        token_id:
+          title: Token Id
+          type: string
+      required:
+      - ok
+      - token_id
+      - revoked
+      - already_revoked
+      - revoked_at
+      title: RevokedOfflineToken
+      type: object
     Role:
       enum:
       - reader
@@ -663,6 +1475,144 @@ components:
       - auditor
       title: Role
       type: string
+    RoleAssigned:
+      properties:
+        assigned_by:
+          title: Assigned By
+          type: string
+        ok:
+          title: Ok
+          type: boolean
+        role:
+          title: Role
+          type: string
+        subject:
+          title: Subject
+          type: string
+      required:
+      - ok
+      - subject
+      - role
+      - assigned_by
+      title: RoleAssigned
+      type: object
+    RoleAssignment:
+      properties:
+        assigned_at:
+          title: Assigned At
+          type: string
+        assigned_by:
+          title: Assigned By
+          type: string
+        effective_now:
+          description: False while stored assignments are not in force.
+          title: Effective Now
+          type: boolean
+        role:
+          title: Role
+          type: string
+        subject:
+          title: Subject
+          type: string
+      required:
+      - subject
+      - role
+      - assigned_by
+      - assigned_at
+      - effective_now
+      title: RoleAssignment
+      type: object
+    RoleListResponse:
+      properties:
+        message:
+          description: Why assignments are not in force; empty when they are.
+          title: Message
+          type: string
+        roles:
+          items:
+            $ref: '#/components/schemas/RoleAssignment'
+          title: Roles
+          type: array
+        server_mode:
+          title: Server Mode
+          type: boolean
+        truncated:
+          description: True when there are more rows than the 10,000 this route returns.
+          title: Truncated
+          type: boolean
+      required:
+      - server_mode
+      - roles
+      - truncated
+      - message
+      title: RoleListResponse
+      type: object
+    RoleRevoked:
+      properties:
+        ok:
+          title: Ok
+          type: boolean
+        role:
+          title: Role
+          type: string
+        subject:
+          title: Subject
+          type: string
+      required:
+      - ok
+      - subject
+      - role
+      title: RoleRevoked
+      type: object
+    RotatedApiKeyRecord:
+      properties:
+        created_at:
+          title: Created At
+          type: string
+        expires_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Expires At
+        key_id:
+          title: Key Id
+          type: string
+        owner:
+          title: Owner
+          type: string
+        revoked_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Revoked At
+        roles:
+          items:
+            type: string
+          title: Roles
+          type: array
+        rotate_expires_at:
+          title: Rotate Expires At
+          type: string
+        rotate_overlap_seconds:
+          title: Rotate Overlap Seconds
+          type: integer
+        workspace:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Workspace
+      required:
+      - key_id
+      - owner
+      - roles
+      - workspace
+      - expires_at
+      - created_at
+      - revoked_at
+      - rotate_overlap_seconds
+      - rotate_expires_at
+      title: RotatedApiKeyRecord
+      type: object
     ScoreSubmissionResult:
       description: '``POST /v0/capsules/{run_id}/scores``.
 
@@ -695,6 +1645,151 @@ components:
       - idempotent_replay
       - config_bound
       title: ScoreSubmissionResult
+      type: object
+    ServiceAccount:
+      properties:
+        created_at:
+          title: Created At
+          type: string
+        created_by:
+          title: Created By
+          type: string
+        description:
+          title: Description
+          type: string
+        disabled:
+          description: 1 when disabled, else 0.
+          title: Disabled
+          type: integer
+        id:
+          title: Id
+          type: string
+        name:
+          title: Name
+          type: string
+        token_jti:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Token Jti
+      required:
+      - id
+      - name
+      - description
+      - created_by
+      - created_at
+      - disabled
+      - token_jti
+      title: ServiceAccount
+      type: object
+    ServiceAccountCreated:
+      properties:
+        note:
+          title: Note
+          type: string
+        service_account:
+          $ref: '#/components/schemas/ServiceAccount'
+        subject:
+          title: Subject
+          type: string
+        token:
+          description: The offline token. Shown once, never stored.
+          title: Token
+          type: string
+        token_id:
+          title: Token Id
+          type: string
+      required:
+      - service_account
+      - subject
+      - token
+      - token_id
+      - note
+      title: ServiceAccountCreated
+      type: object
+    ServiceAccountDisabled:
+      properties:
+        disabled:
+          title: Disabled
+          type: boolean
+        id:
+          title: Id
+          type: string
+        ok:
+          title: Ok
+          type: boolean
+        token_revoked:
+          title: Token Revoked
+          type: boolean
+      required:
+      - ok
+      - id
+      - disabled
+      - token_revoked
+      title: ServiceAccountDisabled
+      type: object
+    ServiceAccountListResponse:
+      properties:
+        service_accounts:
+          items:
+            $ref: '#/components/schemas/ServiceAccount'
+          title: Service Accounts
+          type: array
+        truncated:
+          description: True when there are more rows than the 10,000 this route returns.
+          title: Truncated
+          type: boolean
+      required:
+      - service_accounts
+      - truncated
+      title: ServiceAccountListResponse
+      type: object
+    StepUpDetail:
+      properties:
+        action:
+          title: Action
+          type: string
+        code:
+          const: step_up_required
+          title: Code
+          type: string
+        max_age_seconds:
+          title: Max Age Seconds
+          type: integer
+        message:
+          title: Message
+          type: string
+      required:
+      - code
+      - action
+      - max_age_seconds
+      - message
+      title: StepUpDetail
+      type: object
+    StepUpError:
+      description: 401 of a destructive route when the sign-in is older than the step-up
+        limit.
+      properties:
+        detail:
+          $ref: '#/components/schemas/StepUpDetail'
+      required:
+      - detail
+      title: StepUpError
+      type: object
+    SuggestionsResponse:
+      properties:
+        suggestions:
+          items:
+            $ref: '#/components/schemas/RegistrationSuggestion'
+          title: Suggestions
+          type: array
+        total_capsules_analyzed:
+          title: Total Capsules Analyzed
+          type: integer
+      required:
+      - total_capsules_analyzed
+      - suggestions
+      title: SuggestionsResponse
       type: object
     UpdateWebhookRequest:
       properties:
@@ -735,6 +1830,47 @@ components:
           - type: 'null'
           title: Workspace
       title: UpdateWebhookRequest
+      type: object
+    UsageResponse:
+      description: '``GET /v0/usage``. ``global`` and ``drift`` are answered to an
+        admin or auditor only.'
+      properties:
+        drift:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Drift
+        global:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Global
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+        orgs:
+          items:
+            $ref: '#/components/schemas/OrgUsage'
+          title: Orgs
+          type: array
+        period:
+          title: Period
+          type: string
+        workspaces:
+          items:
+            $ref: '#/components/schemas/WorkspaceUsage'
+          title: Workspaces
+          type: array
+      required:
+      - period
+      - workspaces
+      - orgs
+      - next_cursor
+      title: UsageResponse
       type: object
     ValidationError:
       properties:
@@ -799,6 +1935,373 @@ components:
       - check_results
       title: VerifyResponse
       type: object
+    VersionResponse:
+      properties:
+        build_sha_source:
+          title: Build Sha Source
+          type: string
+        extras:
+          items:
+            type: string
+          title: Extras
+          type: array
+        features:
+          additionalProperties:
+            type: boolean
+          title: Features
+          type: object
+        git_sha:
+          title: Git Sha
+          type: string
+        schema_revision:
+          title: Schema Revision
+          type: string
+        version:
+          title: Version
+          type: string
+      required:
+      - version
+      - git_sha
+      - build_sha_source
+      - schema_revision
+      - extras
+      - features
+      title: VersionResponse
+      type: object
+    Webhook:
+      properties:
+        created_at:
+          title: Created At
+          type: string
+        created_by:
+          title: Created By
+          type: string
+        description:
+          title: Description
+          type: string
+        disabled:
+          title: Disabled
+          type: boolean
+        event_types:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Event Types
+        hook_id:
+          title: Hook Id
+          type: string
+        secret_at_rest:
+          enum:
+          - wrapped
+          - plaintext
+          title: Secret At Rest
+          type: string
+        updated_at:
+          title: Updated At
+          type: string
+        url:
+          description: The target, with every part that can carry a token masked.
+          title: Url
+          type: string
+        workspace:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Workspace
+      required:
+      - hook_id
+      - url
+      - description
+      - event_types
+      - workspace
+      - disabled
+      - created_at
+      - created_by
+      - updated_at
+      - secret_at_rest
+      title: Webhook
+      type: object
+    WebhookCreated:
+      properties:
+        note:
+          title: Note
+          type: string
+        secret:
+          description: The signing secret. Shown once.
+          title: Secret
+          type: string
+        webhook:
+          $ref: '#/components/schemas/Webhook'
+      required:
+      - webhook
+      - secret
+      - note
+      title: WebhookCreated
+      type: object
+    WebhookDeleted:
+      properties:
+        deleted:
+          title: Deleted
+          type: boolean
+        hook_id:
+          title: Hook Id
+          type: string
+        ok:
+          title: Ok
+          type: boolean
+      required:
+      - ok
+      - hook_id
+      - deleted
+      title: WebhookDeleted
+      type: object
+    WebhookDelivery:
+      properties:
+        attempts:
+          title: Attempts
+          type: integer
+        created_at:
+          title: Created At
+          type: string
+        delivery_id:
+          title: Delivery Id
+          type: string
+        event_id:
+          title: Event Id
+          type: string
+        event_type:
+          title: Event Type
+          type: string
+        hook_id:
+          title: Hook Id
+          type: string
+        last_error:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Last Error
+        last_status_code:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Last Status Code
+        next_attempt_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Attempt At
+        payload:
+          title: Payload
+          type: string
+        redelivery_of:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Redelivery Of
+        status:
+          enum:
+          - pending
+          - retrying
+          - delivered
+          - failed
+          - dropped
+          title: Status
+          type: string
+        updated_at:
+          title: Updated At
+          type: string
+      required:
+      - delivery_id
+      - hook_id
+      - event_id
+      - event_type
+      - payload
+      - status
+      - attempts
+      - last_status_code
+      - last_error
+      - next_attempt_at
+      - redelivery_of
+      - created_at
+      - updated_at
+      title: WebhookDelivery
+      type: object
+    WebhookDeliveryListResponse:
+      properties:
+        deliveries:
+          items:
+            $ref: '#/components/schemas/WebhookDelivery'
+          title: Deliveries
+          type: array
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+        total:
+          title: Total
+          type: integer
+      required:
+      - deliveries
+      - next_cursor
+      - total
+      title: WebhookDeliveryListResponse
+      type: object
+    WebhookListResponse:
+      properties:
+        total:
+          description: The number of subscriptions in this answer.
+          title: Total
+          type: integer
+        truncated:
+          description: True when there are more rows than the 10,000 this route returns.
+          title: Truncated
+          type: boolean
+        webhooks:
+          items:
+            $ref: '#/components/schemas/Webhook'
+          title: Webhooks
+          type: array
+      required:
+      - webhooks
+      - total
+      - truncated
+      title: WebhookListResponse
+      type: object
+    WebhookPinged:
+      properties:
+        delivery_id:
+          title: Delivery Id
+          type: string
+      required:
+      - delivery_id
+      title: WebhookPinged
+      type: object
+    WebhookRedelivered:
+      properties:
+        delivery_id:
+          title: Delivery Id
+          type: string
+        ok:
+          title: Ok
+          type: boolean
+        redelivery:
+          title: Redelivery
+          type: boolean
+      required:
+      - ok
+      - delivery_id
+      - redelivery
+      title: WebhookRedelivered
+      type: object
+    WebhookResponse:
+      properties:
+        webhook:
+          $ref: '#/components/schemas/Webhook'
+      required:
+      - webhook
+      title: WebhookResponse
+      type: object
+    Workspace:
+      properties:
+        created_at:
+          title: Created At
+          type: string
+        created_by:
+          title: Created By
+          type: string
+        id:
+          title: Id
+          type: string
+        name:
+          title: Name
+          type: string
+        org_id:
+          title: Org Id
+          type: string
+        slug:
+          title: Slug
+          type: string
+      required:
+      - id
+      - org_id
+      - slug
+      - name
+      - created_at
+      - created_by
+      title: Workspace
+      type: object
+    WorkspaceCreated:
+      properties:
+        workspace:
+          $ref: '#/components/schemas/Workspace'
+      required:
+      - workspace
+      title: WorkspaceCreated
+      type: object
+    WorkspaceListResponse:
+      properties:
+        truncated:
+          description: True when there are more rows than the 10,000 this route returns.
+          title: Truncated
+          type: boolean
+        workspaces:
+          items:
+            $ref: '#/components/schemas/Workspace'
+          title: Workspaces
+          type: array
+      required:
+      - workspaces
+      - truncated
+      title: WorkspaceListResponse
+      type: object
+    WorkspaceResponse:
+      properties:
+        memberships:
+          items:
+            $ref: '#/components/schemas/Membership'
+          title: Memberships
+          type: array
+        workspace:
+          $ref: '#/components/schemas/Workspace'
+      required:
+      - workspace
+      - memberships
+      title: WorkspaceResponse
+      type: object
+    WorkspaceUsage:
+      properties:
+        metrics:
+          additionalProperties:
+            type: integer
+          title: Metrics
+          type: object
+        org:
+          title: Org
+          type: string
+        quota:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          description: Present for a workspace with a configured budget.
+          title: Quota
+        workspace:
+          title: Workspace
+          type: string
+      required:
+      - org
+      - workspace
+      - metrics
+      title: WorkspaceUsage
+      type: object
+  securitySchemes:
+    bearer:
+      description: An OIDC token, an API key, an offline token or the local token.
+      scheme: bearer
+      type: http
 info:
   description: 'Multi-user REST API for the NovaFabric AI Asset Registry (ADR-0017
     / ADR-0029).
@@ -813,9 +2316,23 @@ info:
 
     /metrics is token-gated.
 
-    All list endpoints use cursor-based pagination (limit + next_cursor).
+    Assets, capsules, lineage nodes, usage and webhook deliveries are paged with
 
-    All error responses use the standard error envelope.
+    limit and next_cursor. The other lists answer at most 10,000 rows, with
+
+    truncated: true when there are more.
+
+    Error responses use the standard error envelope, except where an operation
+
+    documents a detail body: a request that does not match its schema (422), a body
+
+    that cannot be decoded (400), a stale sign-in (401) and role revocation. An
+
+    unknown path or method is answered with a detail body too.
+
+    Every response carries X-Request-ID. With rate limiting on, every /v0 response
+
+    carries the X-RateLimit-* headers documented on 429.
 
 
     This file is GENERATED from the server app by scripts/gen_openapi.py — do not
@@ -1119,12 +2636,25 @@ paths:
 
         Requires admin role.'
       operationId: flush_jwks_v0_admin_flush_jwks_post
+      parameters:
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/FlushJwksResponse'
           description: Successful Response
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Flush Jwks
       tags:
       - admin
@@ -1150,6 +2680,7 @@ paths:
           pattern: ^[A-Za-z0-9._:-]{1,128}$
           title: Token Id
           type: string
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       requestBody:
         content:
           application/json:
@@ -1162,14 +2693,29 @@ paths:
         '200':
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/RevokedOfflineToken'
           description: Successful Response
+        '400':
+          $ref: '#/components/responses/MalformedBody'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Revoke Offline Token
       tags:
       - admin
@@ -1177,21 +2723,33 @@ paths:
     get:
       description: List all role assignments (admin only).
       operationId: list_roles_v0_admin_roles_get
+      parameters:
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
             application/json:
               schema:
-                additionalProperties: true
-                title: Response List Roles V0 Admin Roles Get
-                type: object
+                $ref: '#/components/schemas/RoleListResponse'
           description: Successful Response
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: List Roles
       tags:
       - admin
     post:
       description: Assign a role to a subject (idempotent). Admin only.
       operationId: assign_role_v0_admin_roles_post
+      parameters:
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       requestBody:
         content:
           application/json:
@@ -1203,16 +2761,28 @@ paths:
           content:
             application/json:
               schema:
-                additionalProperties: true
-                title: Response Assign Role V0 Admin Roles Post
-                type: object
+                $ref: '#/components/schemas/RoleAssigned'
           description: Successful Response
+        '400':
+          $ref: '#/components/responses/MalformedBody'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedOrStale'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Assign Role
       tags:
       - admin
@@ -1239,21 +2809,42 @@ paths:
         schema:
           title: Role
           type: string
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
             application/json:
               schema:
-                additionalProperties: true
-                title: Response Revoke Role V0 Admin Roles  Subject   Role  Delete
-                type: object
+                $ref: '#/components/schemas/RoleRevoked'
           description: Successful Response
+        '401':
+          $ref: '#/components/responses/UnauthenticatedOrStale'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetailError'
+          description: The subject does not hold the role.
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetailError'
+          description: Revoking the role would leave no way to administer the server.
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Revoke Role
       tags:
       - admin
@@ -1261,15 +2852,25 @@ paths:
     get:
       description: List API keys (admin only) — metadata only, never secrets or hashes.
       operationId: list_api_keys_v0_api_keys_get
+      parameters:
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
             application/json:
               schema:
-                additionalProperties: true
-                title: Response List Api Keys V0 Api Keys Get
-                type: object
+                $ref: '#/components/schemas/ApiKeyListResponse'
           description: Successful Response
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: List Api Keys
       tags:
       - api-keys
@@ -1277,6 +2878,8 @@ paths:
       description: Create an API key (admin only). The key is returned ONCE and never
         stored.
       operationId: create_api_key_v0_api_keys_post
+      parameters:
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       requestBody:
         content:
           application/json:
@@ -1288,16 +2891,34 @@ paths:
           content:
             application/json:
               schema:
-                additionalProperties: true
-                title: Response Create Api Key V0 Api Keys Post
-                type: object
+                $ref: '#/components/schemas/ApiKeyCreated'
           description: Successful Response
+        '400':
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - $ref: '#/components/schemas/ErrorEnvelope'
+                - $ref: '#/components/schemas/DetailError'
+          description: Invalid request parameters or body.
+        '401':
+          $ref: '#/components/responses/UnauthenticatedOrStale'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Create Api Key
       tags:
       - api-keys
@@ -1313,21 +2934,36 @@ paths:
         schema:
           title: Key Id
           type: string
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
             application/json:
               schema:
-                additionalProperties: true
-                title: Response Revoke Api Key V0 Api Keys  Key Id  Delete
-                type: object
+                $ref: '#/components/schemas/ApiKeyRevoked'
           description: Successful Response
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The requested resource does not exist.
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Revoke Api Key
       tags:
       - api-keys
@@ -1347,21 +2983,42 @@ paths:
         schema:
           title: Key Id
           type: string
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '201':
           content:
             application/json:
               schema:
-                additionalProperties: true
-                title: Response Rotate Api Key V0 Api Keys  Key Id  Rotate Post
-                type: object
+                $ref: '#/components/schemas/ApiKeyRotated'
           description: Successful Response
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: Invalid request parameters or body.
+        '401':
+          $ref: '#/components/responses/UnauthenticatedOrStale'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The requested resource does not exist.
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Rotate Api Key
       tags:
       - api-keys
@@ -1421,6 +3078,7 @@ paths:
           - type: string
           - type: 'null'
           title: Status
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
@@ -1429,6 +3087,11 @@ paths:
                 $ref: '#/components/schemas/AssetListResponse'
           description: A page of assets. `total` is present on the first page only
             — keyset pages omit it by design (ADR-0206).
+          headers:
+            Deprecation:
+              description: '`true` when the request used a legacy offset cursor (ADR-0188).'
+              schema:
+                type: string
         '400':
           content:
             application/json:
@@ -1453,6 +3116,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: List assets
       tags:
       - assets
@@ -1462,12 +3131,23 @@ paths:
         (move it with the promote route, which runs the promotion gates). A version
         that was ever in production cannot be registered again (409).
       operationId: createAsset
+      parameters:
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       requestBody:
         content:
           application/json:
             schema:
               additionalProperties: true
-              title: Body
+              description: '``POST /v0/assets`` request body.'
+              properties:
+                spec_yaml:
+                  description: The asset spec, as YAML text.
+                  minLength: 1
+                  title: Spec Yaml
+                  type: string
+              required:
+              - spec_yaml
+              title: CreateAssetRequest
               type: object
         required: true
       responses:
@@ -1481,7 +3161,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+                anyOf:
+                - $ref: '#/components/schemas/ErrorEnvelope'
+                - $ref: '#/components/schemas/DetailError'
           description: Invalid request parameters or body.
         '401':
           content:
@@ -1501,12 +3183,23 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
           description: The request conflicts with the current state of the resource.
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '422':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request does not match its schema (`detail`), or its content
+            is refused.
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Register an asset from a YAML spec
       tags:
       - assets
@@ -1520,6 +3213,7 @@ paths:
         schema:
           title: Asset Id
           type: string
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
@@ -1551,6 +3245,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Get an asset by UUID
       tags:
       - assets
@@ -1564,12 +3264,39 @@ paths:
         schema:
           title: Asset Id
           type: string
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       requestBody:
         content:
           application/json:
             schema:
               additionalProperties: true
-              title: Body
+              description: '``PUT /v0/assets/{asset_id}/promote`` request body.
+
+
+                Other fields are ignored: the promotion is recorded under the authenticated
+                caller.'
+              properties:
+                force:
+                  anyOf:
+                  - type: boolean
+                  - type: 'null'
+                  default: false
+                  description: Promote although a gate refuses. A promotion to `production`
+                    still needs a policy that allows it.
+                  title: Force
+                to_status:
+                  enum:
+                  - development
+                  - validated
+                  - pending_approval
+                  - staging
+                  - production
+                  - archived
+                  title: AssetStatus
+                  type: string
+              required:
+              - to_status
+              title: PromoteAssetRequest
               type: object
         required: true
       responses:
@@ -1583,7 +3310,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+                anyOf:
+                - $ref: '#/components/schemas/ErrorEnvelope'
+                - $ref: '#/components/schemas/DetailError'
           description: Invalid request parameters or body.
         '401':
           content:
@@ -1615,12 +3344,20 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
           description: A precondition on the request was not met.
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Promote an asset to a new lifecycle status
       tags:
       - assets
@@ -1643,12 +3380,65 @@ paths:
 
         (the closed audit rule).'
       operationId: assertion_consumer_service_v0_auth_saml_acs_post
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              properties:
+                SAMLResponse:
+                  description: The base64-encoded response. Other fields, `RelayState`
+                    among them, are ignored.
+                  type: string
+              required:
+              - SAMLResponse
+              type: object
+        required: true
       responses:
         '200':
           content:
             application/json:
               schema: {}
-          description: Successful Response
+          description: 'Not answered yet: this server cannot issue a session for a
+            SAML sign-in, so a verified assertion is answered with 501.'
+        '400':
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - $ref: '#/components/schemas/ErrorEnvelope'
+                - $ref: '#/components/schemas/DetailError'
+          description: Invalid request parameters or body.
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The assertion was rejected.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The requested resource does not exist.
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The operation failed on the server.
+        '501':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: SAML sign-in is not enabled (`saml_not_available`), or the
+            assertion verified but this server cannot issue a session for it yet (`saml_session_unavailable`).
+        '503':
+          $ref: '#/components/responses/Unavailable'
       summary: Assertion Consumer Service
       tags:
       - auth
@@ -1670,7 +3460,27 @@ paths:
           content:
             application/json:
               schema: {}
-          description: Successful Response
+          description: 'Never answered: a sign-in that starts is the 302.'
+        '302':
+          description: To the identity provider's sign-in page.
+          headers:
+            Location:
+              schema:
+                type: string
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The requested resource does not exist.
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '501':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: Not supported by this server's configuration.
       summary: Sp Initiated Login
       tags:
       - auth
@@ -1684,9 +3494,18 @@ paths:
       responses:
         '200':
           content:
+            application/samlmetadata+xml:
+              schema:
+                type: string
+          description: The service-provider metadata.
+        '404':
+          content:
             application/json:
-              schema: {}
-          description: Successful Response
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The requested resource does not exist.
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
       summary: Sp Metadata
       tags:
       - auth
@@ -1728,6 +3547,7 @@ paths:
           - type: string
           - type: 'null'
           title: Cursor
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
@@ -1736,6 +3556,11 @@ paths:
                 $ref: '#/components/schemas/CapsuleListResponse'
           description: A page of run capsules. `total` is present on the first page
             only — keyset pages omit it by design (ADR-0206).
+          headers:
+            Deprecation:
+              description: '`true` when the request used a legacy offset cursor (ADR-0188).'
+              schema:
+                type: string
         '400':
           content:
             application/json:
@@ -1760,6 +3585,14 @@ paths:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/CapsuleIntegrity'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: List run capsules
       tags:
       - capsules
@@ -1779,6 +3612,8 @@ paths:
 
         leaves a partial ``capsule_dir/<run_id>``.'
       operationId: uploadCapsule
+      parameters:
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       requestBody:
         content:
           multipart/form-data:
@@ -1792,11 +3627,19 @@ paths:
               schema:
                 $ref: '#/components/schemas/CapsuleSummary'
           description: The stored capsule.
+          headers:
+            X-NovaFabric-Quota-Warning:
+              description: 'Present when a soft storage quota is exceeded: `<kind>
+                <usage>/<limit>`.'
+              schema:
+                type: string
         '400':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+                anyOf:
+                - $ref: '#/components/schemas/ErrorEnvelope'
+                - $ref: '#/components/schemas/DetailError'
           description: Invalid request parameters or body.
         '401':
           content:
@@ -1827,8 +3670,19 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request does not match its schema (`detail`), or its content
+            is refused.
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/CapsuleIntegrity'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Upload a run capsule archive
       tags:
       - capsules
@@ -1849,6 +3703,8 @@ paths:
 
         ``dry_run`` returns the identical report while deleting nothing.'
       operationId: bulk_delete_capsules_v0_capsules_bulk_delete_post
+      parameters:
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       requestBody:
         content:
           application/json:
@@ -1859,14 +3715,40 @@ paths:
         '200':
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/BulkDeleteResponse'
           description: Successful Response
+        '400':
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - $ref: '#/components/schemas/ErrorEnvelope'
+                - $ref: '#/components/schemas/DetailError'
+          description: Invalid request parameters or body.
+        '401':
+          $ref: '#/components/responses/UnauthenticatedOrStale'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '422':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request does not match its schema (`detail`), or its content
+            is refused.
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '501':
+          $ref: '#/components/responses/NotWithObjectStore'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Bulk Delete Capsules
       tags:
       - capsules
@@ -1909,18 +3791,56 @@ paths:
         schema:
           title: Run Id
           type: string
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/CapsuleDeleted'
           description: Successful Response
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: Invalid request parameters or body.
+        '401':
+          $ref: '#/components/responses/UnauthenticatedOrStale'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The requested resource does not exist.
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request conflicts with the current state of the resource.
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The operation failed on the server.
+        '501':
+          $ref: '#/components/responses/NotWithObjectStore'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Delete Capsule
       tags:
       - capsules
@@ -1933,6 +3853,7 @@ paths:
         schema:
           title: Run Id
           type: string
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
@@ -1940,6 +3861,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/CapsuleDetail'
           description: The run capsule.
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: Invalid request parameters or body.
         '401':
           content:
             application/json:
@@ -1958,12 +3885,36 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
           description: The requested resource does not exist.
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request conflicts with the current state of the resource.
+        '413':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request body, or a capsule file the route reads, exceeds
+            a size limit.
         '422':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request does not match its schema (`detail`), or its content
+            is refused.
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/CapsuleIntegrity'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Get a run capsule by run_id
       tags:
       - capsules
@@ -1995,6 +3946,7 @@ paths:
         schema:
           title: Run Id
           type: string
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       requestBody:
         content:
           application/json:
@@ -2141,17 +4093,31 @@ paths:
           description: Idempotent replay — `score_id` was already present with an
             identical body, so no second line was appended. The body is the same as
             the 201; only the status differs.
+          headers:
+            X-NovaFabric-Quota-Warning:
+              description: 'Present when a soft storage quota is exceeded: `<kind>
+                <usage>/<limit>`.'
+              schema:
+                type: string
         '201':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ScoreSubmissionResult'
           description: Score appended.
+          headers:
+            X-NovaFabric-Quota-Warning:
+              description: 'Present when a soft storage quota is exceeded: `<kind>
+                <usage>/<limit>`.'
+              schema:
+                type: string
         '400':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+                anyOf:
+                - $ref: '#/components/schemas/ErrorEnvelope'
+                - $ref: '#/components/schemas/DetailError'
           description: Invalid request parameters or body.
         '401':
           content:
@@ -2188,14 +4154,27 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request does not match its schema (`detail`), or its content
+            is refused.
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '501':
+          $ref: '#/components/responses/NotWithObjectStore'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Append an externally-computed score to a capsule
       tags:
       - capsules
   /v0/evidence:
     post:
       operationId: exportEvidence
+      parameters:
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       requestBody:
         content:
           application/json:
@@ -2239,7 +4218,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+                anyOf:
+                - $ref: '#/components/schemas/ErrorEnvelope'
+                - $ref: '#/components/schemas/DetailError'
           description: Invalid request parameters or body.
         '401':
           content:
@@ -2276,8 +4257,19 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request does not match its schema (`detail`), or its content
+            is refused.
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/CapsuleIntegrity'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Export a capsule as an Evidence Bundle
       tags:
       - evidence
@@ -2291,6 +4283,7 @@ paths:
         schema:
           title: Bundle Id
           type: string
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
@@ -2322,6 +4315,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Get evidence-bundle metadata
       tags:
       - evidence
@@ -2335,13 +4334,17 @@ paths:
         schema:
           title: Bundle Id
           type: string
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
-            application/json:
-              schema: {}
             application/zip: {}
           description: The bundle archive.
+          headers:
+            Content-Disposition:
+              description: '`attachment`, with the file name.'
+              schema:
+                type: string
         '401':
           content:
             application/json:
@@ -2366,6 +4369,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Download an evidence bundle ZIP
       tags:
       - evidence
@@ -2396,18 +4405,36 @@ paths:
           minimum: 1
           title: Depth
           type: integer
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/LineageWalkResponse'
           description: Successful Response
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: Invalid request parameters or body.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Blast Radius
       tags:
       - lineage
@@ -2460,18 +4487,41 @@ paths:
           - type: string
           - type: 'null'
           title: Kind
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/LineageNodeListResponse'
           description: Successful Response
+          headers:
+            Deprecation:
+              description: '`true` when the request used a legacy offset cursor (ADR-0188).'
+              schema:
+                type: string
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: Invalid request parameters or body.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: List Lineage Nodes
       tags:
       - lineage
@@ -2502,18 +4552,36 @@ paths:
           minimum: 1
           title: Depth
           type: integer
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/LineageWalkResponse'
           description: Successful Response
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: Invalid request parameters or body.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Provenance
       tags:
       - lineage
@@ -2527,18 +4595,36 @@ paths:
         schema:
           title: Run Id
           type: string
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/ReplayChainResponse'
           description: Successful Response
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: Invalid request parameters or body.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Replay Chain
       tags:
       - lineage
@@ -2546,15 +4632,25 @@ paths:
     get:
       description: List all organizations (admin only).
       operationId: list_orgs_v0_orgs_get
+      parameters:
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
             application/json:
               schema:
-                additionalProperties: true
-                title: Response List Orgs V0 Orgs Get
-                type: object
+                $ref: '#/components/schemas/OrgListResponse'
           description: Successful Response
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: List Orgs
       tags:
       - orgs
@@ -2567,6 +4663,8 @@ paths:
         \ only (501);\n* the filesystem store: a second organization needs\n  ``i_accept_shared_capsule_store``\
         \ (409 ``shared_capsule_store_not_acknowledged``)."
       operationId: create_org_v0_orgs_post
+      parameters:
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       requestBody:
         content:
           application/json:
@@ -2578,16 +4676,40 @@ paths:
           content:
             application/json:
               schema:
-                additionalProperties: true
-                title: Response Create Org V0 Orgs Post
-                type: object
+                $ref: '#/components/schemas/OrgResponse'
           description: Successful Response
+        '400':
+          $ref: '#/components/responses/MalformedBody'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request conflicts with the current state of the resource.
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '501':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: Not supported by this server's configuration.
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Create Org
       tags:
       - orgs
@@ -2605,21 +4727,42 @@ paths:
         schema:
           title: Org Id
           type: string
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
             application/json:
               schema:
-                additionalProperties: true
-                title: Response Delete Org V0 Orgs  Org Id  Delete
-                type: object
+                $ref: '#/components/schemas/DeletedById'
           description: Successful Response
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The requested resource does not exist.
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request conflicts with the current state of the resource.
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Delete Org
       tags:
       - orgs
@@ -2633,50 +4776,120 @@ paths:
         schema:
           title: Org Id
           type: string
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
             application/json:
               schema:
-                additionalProperties: true
-                title: Response Get Org V0 Orgs  Org Id  Get
-                type: object
+                $ref: '#/components/schemas/OrgResponse'
           description: Successful Response
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The requested resource does not exist.
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Get Org
       tags:
       - orgs
   /v0/replays:
     post:
       operationId: schedule_replay_v0_replays_post
+      parameters:
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       requestBody:
         content:
           application/json:
             schema:
               additionalProperties: true
-              title: Body
+              description: '``POST /v0/replays`` request body.'
+              properties:
+                mode:
+                  enum:
+                  - forensic
+                  - mocked
+                  - dry_run
+                  title: Mode
+                  type: string
+                run_id:
+                  description: The capsule to replay.
+                  minLength: 1
+                  title: Run Id
+                  type: string
+              required:
+              - run_id
+              - mode
+              title: ScheduleReplayRequest
               type: object
         required: true
       responses:
         '202':
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/ReplayJob'
           description: Successful Response
+        '400':
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - $ref: '#/components/schemas/ErrorEnvelope'
+                - $ref: '#/components/schemas/DetailError'
+          description: Invalid request parameters or body.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
         '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
           description: Role too low, or `mocked` mode while `replays.allow_mocked`
             is off (`server_execution_disabled`).
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The requested resource does not exist.
+        '413':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request body, or a capsule file the route reads, exceeds
+            a size limit.
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '501':
+          $ref: '#/components/responses/NotWithObjectStore'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Schedule Replay
       tags:
       - replays
@@ -2690,18 +4903,44 @@ paths:
         schema:
           title: Replay Id
           type: string
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/ReplayJob'
           description: Successful Response
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The requested resource does not exist.
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request conflicts with the current state of the resource.
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '501':
+          $ref: '#/components/responses/NotWithObjectStore'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Cancel Replay
       tags:
       - replays
@@ -2714,18 +4953,38 @@ paths:
         schema:
           title: Replay Id
           type: string
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/ReplayJob'
           description: Successful Response
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The requested resource does not exist.
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '501':
+          $ref: '#/components/responses/NotWithObjectStore'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Get Replay
       tags:
       - replays
@@ -2741,26 +5000,49 @@ paths:
         schema:
           title: Replay Id
           type: string
-      - in: query
+      - description: Resume after this event id. Read from the query, not from a header.
+        in: query
         name: Last-Event-ID
         required: false
         schema:
           anyOf:
           - type: string
           - type: 'null'
+          description: Resume after this event id. Read from the query, not from a
+            header.
           title: Last-Event-Id
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
+            text/event-stream:
+              schema:
+                type: string
+          description: Server-sent events, until the replay ends.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          content:
             application/json:
-              schema: {}
-          description: Successful Response
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The requested resource does not exist.
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '501':
+          $ref: '#/components/responses/NotWithObjectStore'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Replay Events
       tags:
       - replays
@@ -2791,18 +5073,39 @@ paths:
           minimum: 1
           title: Capsule Limit
           type: integer
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/SuggestionsResponse'
           description: Successful Response
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request body, or a capsule file the route reads, exceeds
+            a size limit.
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '501':
+          $ref: '#/components/responses/NotWithObjectStore'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Get Registration Suggestions
       tags:
       - suggestions
@@ -2810,6 +5113,8 @@ paths:
     get:
       description: Return the latest promotion policy predicate, or 404 if none exists.
       operationId: get_seal_policy_v0_seal_policy_get
+      parameters:
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
@@ -2817,6 +5122,22 @@ paths:
               schema:
                 $ref: '#/components/schemas/PolicyResponse'
           description: Successful Response
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The requested resource does not exist.
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Get Seal Policy
       tags:
       - seal
@@ -2838,6 +5159,7 @@ paths:
         schema:
           title: Capsule Id
           type: string
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
@@ -2849,12 +5171,28 @@ paths:
                   Get
                 type: array
           description: Successful Response
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: Invalid request parameters or body.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: List Seal Proposals
       tags:
       - seal
@@ -2880,6 +5218,7 @@ paths:
         schema:
           title: Capsule Id
           type: string
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
@@ -2887,12 +5226,30 @@ paths:
               schema:
                 $ref: '#/components/schemas/VerifyResponse'
           description: Successful Response
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: Invalid request parameters or body.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/CapsuleIntegrity'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Verify Seal Chain
       tags:
       - seal
@@ -2900,15 +5257,25 @@ paths:
     get:
       description: List service accounts (admin only). Tokens are never included.
       operationId: list_service_accounts_v0_service_accounts_get
+      parameters:
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
             application/json:
               schema:
-                additionalProperties: true
-                title: Response List Service Accounts V0 Service Accounts Get
-                type: object
+                $ref: '#/components/schemas/ServiceAccountListResponse'
           description: Successful Response
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: List Service Accounts
       tags:
       - service-accounts
@@ -2922,6 +5289,8 @@ paths:
 
         workspace/org memberships or global role assignments (ADR-0178 I3).'
       operationId: create_service_account_v0_service_accounts_post
+      parameters:
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       requestBody:
         content:
           application/json:
@@ -2933,16 +5302,40 @@ paths:
           content:
             application/json:
               schema:
-                additionalProperties: true
-                title: Response Create Service Account V0 Service Accounts Post
-                type: object
+                $ref: '#/components/schemas/ServiceAccountCreated'
           description: Successful Response
+        '400':
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - $ref: '#/components/schemas/ErrorEnvelope'
+                - $ref: '#/components/schemas/DetailError'
+          description: Invalid request parameters or body.
+        '401':
+          $ref: '#/components/responses/UnauthenticatedOrStale'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request conflicts with the current state of the resource.
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Create Service Account
       tags:
       - service-accounts
@@ -2973,22 +5366,36 @@ paths:
         schema:
           title: Account Id
           type: string
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
             application/json:
               schema:
-                additionalProperties: true
-                title: Response Disable Service Account V0 Service Accounts  Account
-                  Id  Disable Post
-                type: object
+                $ref: '#/components/schemas/ServiceAccountDisabled'
           description: Successful Response
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The requested resource does not exist.
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Disable Service Account
       tags:
       - service-accounts
@@ -3030,18 +5437,38 @@ paths:
           - type: string
           - type: 'null'
           title: Cursor
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/UsageResponse'
           description: Successful Response
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: Invalid request parameters or body.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '501':
+          $ref: '#/components/responses/NotWithObjectStore'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Get Usage
       tags:
       - usage
@@ -3113,6 +5540,7 @@ paths:
           - type: 'null'
           description: Only this org slug.
           title: Org
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
@@ -3123,45 +5551,98 @@ paths:
               schema:
                 type: string
           description: Chargeback rows as an attachment (RFC 4180 CSV or NDJSON).
+          headers:
+            Content-Disposition:
+              description: '`attachment`, with the file name.'
+              schema:
+                type: string
         '400':
-          description: Invalid period, period range or format (error envelope).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: Invalid period, period range or format.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '501':
+          $ref: '#/components/responses/NotWithObjectStore'
         '503':
-          description: Registry exists but could not be read, e.g. locked (error envelope).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: Registry exists but could not be read, e.g. locked.
+          headers:
+            Retry-After:
+              description: Seconds to wait before a retry.
+              schema:
+                type: integer
+            X-Nova-Admission:
+              description: '`busy` when the request was refused before any of it was
+                handled, so sending it again is safe.'
+              schema:
+                type: string
+      security:
+      - bearer: []
       summary: Export Usage
       tags:
       - usage
   /v0/version:
     get:
       operationId: version_v0_version_get
+      parameters:
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
             application/json:
               schema:
-                additionalProperties: true
-                title: Response Version V0 Version Get
-                type: object
+                $ref: '#/components/schemas/VersionResponse'
           description: Successful Response
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Version
   /v0/webhooks:
     get:
       description: List subscriptions (admin, auditor) — metadata only, never secrets.
       operationId: list_webhooks_v0_webhooks_get
+      parameters:
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
             application/json:
               schema:
-                additionalProperties: true
-                title: Response List Webhooks V0 Webhooks Get
-                type: object
+                $ref: '#/components/schemas/WebhookListResponse'
           description: Successful Response
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: List Webhooks
       tags:
       - webhooks
@@ -3169,6 +5650,8 @@ paths:
       description: Create a subscription (admin only). The signing secret is returned
         ONCE.
       operationId: create_webhook_v0_webhooks_post
+      parameters:
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       requestBody:
         content:
           application/json:
@@ -3180,16 +5663,34 @@ paths:
           content:
             application/json:
               schema:
-                additionalProperties: true
-                title: Response Create Webhook V0 Webhooks Post
-                type: object
+                $ref: '#/components/schemas/WebhookCreated'
           description: Successful Response
+        '400':
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - $ref: '#/components/schemas/ErrorEnvelope'
+                - $ref: '#/components/schemas/DetailError'
+          description: Invalid request parameters or body.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Create Webhook
       tags:
       - webhooks
@@ -3205,21 +5706,36 @@ paths:
         schema:
           title: Hook Id
           type: string
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
             application/json:
               schema:
-                additionalProperties: true
-                title: Response Delete Webhook V0 Webhooks  Hook Id  Delete
-                type: object
+                $ref: '#/components/schemas/WebhookDeleted'
           description: Successful Response
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The requested resource does not exist.
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Delete Webhook
       tags:
       - webhooks
@@ -3233,21 +5749,36 @@ paths:
         schema:
           title: Hook Id
           type: string
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
             application/json:
               schema:
-                additionalProperties: true
-                title: Response Get Webhook V0 Webhooks  Hook Id  Get
-                type: object
+                $ref: '#/components/schemas/WebhookResponse'
           description: Successful Response
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The requested resource does not exist.
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Get Webhook
       tags:
       - webhooks
@@ -3264,6 +5795,7 @@ paths:
         schema:
           title: Hook Id
           type: string
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       requestBody:
         content:
           application/json:
@@ -3275,16 +5807,40 @@ paths:
           content:
             application/json:
               schema:
-                additionalProperties: true
-                title: Response Update Webhook V0 Webhooks  Hook Id  Patch
-                type: object
+                $ref: '#/components/schemas/WebhookResponse'
           description: Successful Response
+        '400':
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - $ref: '#/components/schemas/ErrorEnvelope'
+                - $ref: '#/components/schemas/DetailError'
+          description: Invalid request parameters or body.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The requested resource does not exist.
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Update Webhook
       tags:
       - webhooks
@@ -3308,13 +5864,15 @@ paths:
         schema:
           title: Hook Id
           type: string
-      - in: query
+      - description: Only deliveries in this state; an unknown state matches none.
+        in: query
         name: status
         required: false
         schema:
           anyOf:
           - type: string
           - type: 'null'
+          description: Only deliveries in this state; an unknown state matches none.
           title: Status
       - in: query
         name: cursor
@@ -3324,28 +5882,51 @@ paths:
           - type: string
           - type: 'null'
           title: Cursor
-      - in: query
+      - description: Rows per page. A value outside 1 to 500 is clamped, not refused.
+        in: query
         name: limit
         required: false
         schema:
           default: 50
+          description: Rows per page. A value outside 1 to 500 is clamped, not refused.
           title: Limit
           type: integer
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
             application/json:
               schema:
-                additionalProperties: true
-                title: Response List Deliveries V0 Webhooks  Hook Id  Deliveries Get
-                type: object
+                $ref: '#/components/schemas/WebhookDeliveryListResponse'
           description: Successful Response
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: Invalid request parameters or body.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The requested resource does not exist.
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: List Deliveries
       tags:
       - webhooks
@@ -3366,22 +5947,42 @@ paths:
         schema:
           title: Delivery Id
           type: string
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '202':
           content:
             application/json:
               schema:
-                additionalProperties: true
-                title: Response Redeliver V0 Webhooks  Hook Id  Deliveries  Delivery
-                  Id  Redeliver Post
-                type: object
+                $ref: '#/components/schemas/WebhookRedelivered'
           description: Successful Response
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The requested resource does not exist.
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request conflicts with the current state of the resource.
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Redeliver
       tags:
       - webhooks
@@ -3397,21 +5998,42 @@ paths:
         schema:
           title: Hook Id
           type: string
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '202':
           content:
             application/json:
               schema:
-                additionalProperties: true
-                title: Response Ping Webhook V0 Webhooks  Hook Id  Ping Post
-                type: object
+                $ref: '#/components/schemas/WebhookPinged'
           description: Successful Response
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The requested resource does not exist.
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request conflicts with the current state of the resource.
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Ping Webhook
       tags:
       - webhooks
@@ -3428,27 +6050,38 @@ paths:
           - type: string
           - type: 'null'
           title: Org Id
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
             application/json:
               schema:
-                additionalProperties: true
-                title: Response List Workspaces V0 Workspaces Get
-                type: object
+                $ref: '#/components/schemas/WorkspaceListResponse'
           description: Successful Response
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: List Workspaces
       tags:
       - workspaces
     post:
       description: Create a workspace in an organization (admin only).
       operationId: create_workspace_v0_workspaces_post
+      parameters:
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       requestBody:
         content:
           application/json:
@@ -3460,16 +6093,40 @@ paths:
           content:
             application/json:
               schema:
-                additionalProperties: true
-                title: Response Create Workspace V0 Workspaces Post
-                type: object
+                $ref: '#/components/schemas/WorkspaceCreated'
           description: Successful Response
+        '400':
+          $ref: '#/components/responses/MalformedBody'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The requested resource does not exist.
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request conflicts with the current state of the resource.
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Create Workspace
       tags:
       - workspaces
@@ -3484,21 +6141,42 @@ paths:
         schema:
           title: Ws Id
           type: string
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
             application/json:
               schema:
-                additionalProperties: true
-                title: Response Delete Workspace V0 Workspaces  Ws Id  Delete
-                type: object
+                $ref: '#/components/schemas/DeletedById'
           description: Successful Response
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The requested resource does not exist.
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request conflicts with the current state of the resource.
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Delete Workspace
       tags:
       - workspaces
@@ -3512,21 +6190,36 @@ paths:
         schema:
           title: Ws Id
           type: string
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
             application/json:
               schema:
-                additionalProperties: true
-                title: Response Get Workspace V0 Workspaces  Ws Id  Get
-                type: object
+                $ref: '#/components/schemas/WorkspaceResponse'
           description: Successful Response
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The requested resource does not exist.
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Get Workspace
       tags:
       - workspaces
@@ -3541,6 +6234,7 @@ paths:
         schema:
           title: Ws Id
           type: string
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       requestBody:
         content:
           application/json:
@@ -3552,17 +6246,34 @@ paths:
           content:
             application/json:
               schema:
-                additionalProperties: true
-                title: Response Grant Membership V0 Workspaces  Ws Id  Memberships
-                  Post
-                type: object
+                $ref: '#/components/schemas/MembershipGranted'
           description: Successful Response
+        '400':
+          $ref: '#/components/responses/MalformedBody'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedOrStale'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The requested resource does not exist.
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Grant Membership
       tags:
       - workspaces
@@ -3589,21 +6300,36 @@ paths:
         schema:
           title: Role
           type: string
+      - $ref: '#/components/parameters/X-NovaFabric-Workspace'
       responses:
         '200':
           content:
             application/json:
               schema:
-                additionalProperties: true
-                title: Response Revoke Membership V0 Workspaces  Ws Id  Memberships  Principal   Role  Delete
-                type: object
+                $ref: '#/components/schemas/MembershipRevoked'
           description: Successful Response
+        '401':
+          $ref: '#/components/responses/UnauthenticatedOrStale'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The requested resource does not exist.
         '422':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - bearer: []
       summary: Revoke Membership
       tags:
       - workspaces

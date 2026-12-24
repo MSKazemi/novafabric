@@ -44,6 +44,7 @@ from novafabric.server.capsule_store import (
 from novafabric.server.deps import get_capsule_dir, get_capsule_store
 from novafabric.server.errors import BadRequestError, NotFoundError
 from novafabric.server.rbac import Role, require_role
+from novafabric.server.schemas import error_responses
 
 router = APIRouter(prefix="/seal", tags=["seal"])
 
@@ -120,7 +121,7 @@ def _merkle_db_path() -> Path:
 # ---------------------------------------------------------------------------
 
 
-@router.get("/policy", response_model=PolicyResponse)
+@router.get("/policy", response_model=PolicyResponse, responses=error_responses(404))
 async def get_seal_policy(
     _auth: Annotated[AuthContext, Depends(require_role(Role.reader))] = None,  # type: ignore[assignment]
 ) -> PolicyResponse:
@@ -161,7 +162,11 @@ async def get_seal_policy(
 # ---------------------------------------------------------------------------
 
 
-@router.get("/{capsule_id}/proposals", response_model=list[ProposalSummary])
+@router.get(
+    "/{capsule_id}/proposals",
+    response_model=list[ProposalSummary],
+    responses=error_responses(400),
+)
 async def list_seal_proposals(
     capsule_id: str,
     _auth: Annotated[AuthContext, Depends(require_role(Role.reader))] = None,  # type: ignore[assignment]
@@ -241,6 +246,7 @@ _EXIT_CODE_TO_CHECK: dict[int, int] = {3: 0, 4: 1, 5: 2, 6: 3, 7: 4}
 @router.post(
     "/{capsule_id}/verify",
     response_model=VerifyResponse,
+    responses=error_responses(400),
 )
 async def verify_seal_chain(
     capsule_id: str,

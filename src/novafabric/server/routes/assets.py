@@ -34,10 +34,13 @@ from novafabric.server.pagination import (
     parse_cursor,
 )
 from novafabric.server.rbac import Role, require_role
+from novafabric.server.resource_schemas import CreateAssetRequest, PromoteAssetRequest
 from novafabric.server.schemas import (
+    LEGACY_CURSOR_HEADERS,
     AssetDetail,
     AssetListResponse,
     error_responses,
+    request_body,
 )
 
 router = APIRouter(prefix="/assets", tags=["assets"])
@@ -58,6 +61,7 @@ router = APIRouter(prefix="/assets", tags=["assets"])
                 "A page of assets. `total` is present on the first page only — "
                 "keyset pages omit it by design (ADR-0206)."
             ),
+            "headers": LEGACY_CURSOR_HEADERS,
         },
         **error_responses(400, 401, 403),
     },
@@ -145,9 +149,10 @@ async def list_assets(
         "the promotion gates). A version that was ever in production cannot be "
         "registered again (409)."
     ),
+    openapi_extra=request_body(CreateAssetRequest),
     responses={
         201: {"model": AssetDetail, "description": "The registered asset."},
-        **error_responses(400, 401, 403, 409),
+        **error_responses(400, 401, 403, 409, 422),
     },
 )
 async def create_asset(
@@ -158,6 +163,12 @@ async def create_asset(
     spec_yaml = body.get("spec_yaml", "")
     if not spec_yaml:
         raise BadRequestError("spec_yaml is required")
+    if not isinstance(spec_yaml, str):
+        raise BadRequestError("spec_yaml must be a string holding the YAML text")
+    try:
+        spec_yaml.encode("utf-8")
+    except UnicodeEncodeError:  # JSON can spell a lone surrogate, a file cannot hold one
+        raise BadRequestError("spec_yaml holds a character that cannot be encoded as UTF-8")
 
     from novafabric.registry.service import (
         DuplicateAssetError,
@@ -234,6 +245,7 @@ async def get_asset(
     response_model=None,
     operation_id="promoteAsset",
     summary="Promote an asset to a new lifecycle status",
+    openapi_extra=request_body(PromoteAssetRequest),
     responses={
         200: {"model": AssetDetail, "description": "The promoted asset."},
         **error_responses(400, 401, 403, 404, 409, 412),

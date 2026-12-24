@@ -33,6 +33,7 @@ from novafabric.server.saml import (
     render_sp_metadata,
     require_signature_verifier,
 )
+from novafabric.server.schemas import ErrorEnvelope, error_responses
 
 if TYPE_CHECKING:
     from novafabric.server.saml import AssertionReplayStore, PendingAuthnRequests
@@ -53,7 +54,18 @@ def _d5_refusal(exc: SamlVerifierUnavailableError) -> JSONResponse:
     return error_response(501, "saml_not_available", str(exc))
 
 
-@router.get("/metadata", response_model=None)
+@router.get(
+    "/metadata",
+    response_model=None,
+    response_class=Response,
+    responses={
+        200: {
+            "description": "The service-provider metadata.",
+            "content": {"application/samlmetadata+xml": {"schema": {"type": "string"}}},
+        },
+        **error_responses(404),
+    },
+)
 async def sp_metadata(request: Request) -> Response:
     """Emit this SP's SAML metadata XML (entity ID, ACS URL, SP cert).
 
@@ -86,7 +98,18 @@ def _pending_requests(request: Request) -> "PendingAuthnRequests":
     return pending
 
 
-@router.get("/login", response_model=None)
+@router.get(
+    "/login",
+    response_model=None,
+    responses={
+        200: {"description": "Never answered: a sign-in that starts is the 302."},
+        302: {
+            "description": "To the identity provider's sign-in page.",
+            "headers": {"Location": {"schema": {"type": "string"}}},
+        },
+        **error_responses(404, 501),
+    },
+)
 async def sp_initiated_login(request: Request) -> Response:
     """SP-initiated SSO entry point.
 
@@ -132,7 +155,44 @@ async def sp_initiated_login(request: Request) -> Response:
     return RedirectResponse(redirect_url, status_code=302)
 
 
-@router.post("/acs", response_model=None)
+@router.post(
+    "/acs",
+    response_model=None,
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/x-www-form-urlencoded": {
+                    "schema": {
+                        "type": "object",
+                        "required": ["SAMLResponse"],
+                        "properties": {
+                            "SAMLResponse": {
+                                "type": "string",
+                                "description": "The base64-encoded response. Other fields, "
+                                "`RelayState` among them, are ignored.",
+                            }
+                        },
+                    }
+                }
+            },
+        }
+    },
+    responses={
+        200: {
+            "description": "Not answered yet: this server cannot issue a session for a "
+            "SAML sign-in, so a verified assertion is answered with 501."
+        },
+        **error_responses(400, 404, 500),
+        401: {"model": ErrorEnvelope, "description": "The assertion was rejected."},
+        501: {
+            "model": ErrorEnvelope,
+            "description": "SAML sign-in is not enabled (`saml_not_available`), or the "
+            "assertion verified but this server cannot issue a session for it yet "
+            "(`saml_session_unavailable`).",
+        },
+    },
+)
 async def assertion_consumer_service(request: Request) -> Response:
     """Assertion Consumer Service (HTTP-POST binding).
 

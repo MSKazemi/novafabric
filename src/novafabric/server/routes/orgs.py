@@ -25,6 +25,12 @@ from novafabric.server.errors import (
 )
 from novafabric.server.rbac import Role, require_role
 from novafabric.server.read_limits import MAX_LIST_ROWS
+from novafabric.server.resource_schemas import (
+    DeletedById,
+    OrgListResponse,
+    OrgResponse,
+)
+from novafabric.server.schemas import answers
 
 router = APIRouter(prefix="/orgs", tags=["orgs"])
 
@@ -40,7 +46,7 @@ def _actor_fp(auth: AuthContext) -> str:
     return auth.subject[:8] if auth.subject else "anonymous"
 
 
-@router.post("", status_code=201)
+@router.post("", status_code=201, responses=answers(201, OrgResponse, 409, 501))
 async def create_org(
     body: CreateOrgRequest,
     auth: Annotated[AuthContext, Depends(require_role(Role.admin))],
@@ -87,7 +93,7 @@ async def create_org(
     return {"org": org}
 
 
-@router.get("")
+@router.get("", responses=answers(200, OrgListResponse))
 async def list_orgs(
     _auth: Annotated[AuthContext, Depends(require_role(Role.admin))],
     db_path: DbPath,
@@ -97,7 +103,7 @@ async def list_orgs(
     return {"orgs": rows[:MAX_LIST_ROWS], "truncated": len(rows) > MAX_LIST_ROWS}
 
 
-@router.get("/{org_id}")
+@router.get("/{org_id}", responses=answers(200, OrgResponse, 404))
 async def get_org(
     org_id: str,
     _auth: Annotated[AuthContext, Depends(require_role(Role.admin))],
@@ -110,7 +116,7 @@ async def get_org(
     return {"org": org}
 
 
-@router.delete("/{org_id}")
+@router.delete("/{org_id}", responses=answers(200, DeletedById, 404, 409))
 async def delete_org(
     org_id: str,
     auth: Annotated[AuthContext, Depends(require_role(Role.admin))],

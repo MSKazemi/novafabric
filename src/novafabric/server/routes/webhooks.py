@@ -25,7 +25,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, FailFast, Field
 
 from novafabric.server import webhooks as store
@@ -40,6 +40,16 @@ from novafabric.server.pagination import (
 )
 from novafabric.server.rbac import Role, require_role
 from novafabric.server.read_limits import MAX_LIST_ROWS
+from novafabric.server.resource_schemas import (
+    WebhookCreated,
+    WebhookDeleted,
+    WebhookDeliveryListResponse,
+    WebhookListResponse,
+    WebhookPinged,
+    WebhookRedelivered,
+    WebhookResponse,
+)
+from novafabric.server.schemas import answers
 
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
 
@@ -110,7 +120,7 @@ def _enforce_bound_hook(request: Request, auth: AuthContext, hook_id: str) -> No
     enforce_bound_target(request, auth, record["workspace"], "webhook")
 
 
-@router.post("", status_code=201)
+@router.post("", status_code=201, responses=answers(201, WebhookCreated, 400))
 async def create_webhook(
     body: CreateWebhookRequest,
     request: Request,
@@ -141,7 +151,7 @@ async def create_webhook(
     return {"webhook": _served(record), "secret": secret, "note": _SECRET_NOTE}
 
 
-@router.get("")
+@router.get("", responses=answers(200, WebhookListResponse))
 async def list_webhooks(
     request: Request,
     auth: Annotated[AuthContext, Depends(require_role(Role.auditor))],
@@ -155,7 +165,7 @@ async def list_webhooks(
     return {"webhooks": rows, "total": len(rows), "truncated": len(found) > MAX_LIST_ROWS}
 
 
-@router.get("/{hook_id}")
+@router.get("/{hook_id}", responses=answers(200, WebhookResponse, 404))
 async def get_webhook(
     hook_id: str,
     request: Request,
@@ -169,7 +179,7 @@ async def get_webhook(
         raise NotFoundError(f"webhook {hook_id!r} not found") from exc
 
 
-@router.patch("/{hook_id}")
+@router.patch("/{hook_id}", responses=answers(200, WebhookResponse, 400, 404))
 async def update_webhook(
     hook_id: str,
     body: UpdateWebhookRequest,
@@ -220,7 +230,7 @@ async def update_webhook(
     return {"webhook": _served(record)}
 
 
-@router.delete("/{hook_id}")
+@router.delete("/{hook_id}", responses=answers(200, WebhookDeleted, 404))
 async def delete_webhook(
     hook_id: str,
     request: Request,
@@ -235,7 +245,9 @@ async def delete_webhook(
     return {"ok": True, "hook_id": hook_id, "deleted": True}
 
 
-@router.post("/{hook_id}/ping", status_code=202)
+@router.post(
+    "/{hook_id}/ping", status_code=202, responses=answers(202, WebhookPinged, 404, 409)
+)
 async def ping_webhook(
     hook_id: str,
     request: Request,
@@ -251,14 +263,21 @@ async def ping_webhook(
     return {"delivery_id": delivery_id}
 
 
-@router.get("/{hook_id}/deliveries")
+@router.get(
+    "/{hook_id}/deliveries", responses=answers(200, WebhookDeliveryListResponse, 400, 404)
+)
 async def list_deliveries(
     hook_id: str,
     request: Request,
     auth: Annotated[AuthContext, Depends(require_role(Role.auditor))],
-    status: str | None = None,
+    status: Annotated[
+        str | None,
+        Query(description="Only deliveries in this state; an unknown state matches none."),
+    ] = None,
     cursor: str | None = None,
-    limit: int = 50,
+    limit: Annotated[
+        int, Query(description="Rows per page. A value outside 1 to 500 is clamped, not refused.")
+    ] = 50,
 ) -> dict[str, Any]:
     """Cursor-paginated delivery-attempt log, newest first (admin, auditor).
 
@@ -287,7 +306,11 @@ async def list_deliveries(
     return {"deliveries": page, "next_cursor": next_cursor, "total": len(rows)}
 
 
-@router.post("/{hook_id}/deliveries/{delivery_id}/redeliver", status_code=202)
+@router.post(
+    "/{hook_id}/deliveries/{delivery_id}/redeliver",
+    status_code=202,
+    responses=answers(202, WebhookRedelivered, 404, 409),
+)
 async def redeliver(
     hook_id: str,
     delivery_id: str,

@@ -51,6 +51,8 @@ from novafabric.server.pagination import (
 )
 from novafabric.server.quotas import measure_capsule_store
 from novafabric.server.rbac import Role, check_role
+from novafabric.server.resource_schemas import UsageResponse
+from novafabric.server.schemas import ATTACHMENT_HEADERS, ErrorEnvelope, answers
 from novafabric.server.usage_export import (
     ExportFormat,
     InvalidPeriodRangeError,
@@ -168,7 +170,7 @@ async def _require_usage_viewer(
     return check_role(request, auth, Role.reader)
 
 
-@router.get("", response_model=None)
+@router.get("", response_model=None, responses=answers(200, UsageResponse, 400))
 async def get_usage(
     request: Request,
     period: str | None = Query(default=None),
@@ -300,10 +302,12 @@ async def get_usage(
                 "text/csv": {"schema": {"type": "string"}},
                 "application/x-ndjson": {"schema": {"type": "string"}},
             },
+            "headers": ATTACHMENT_HEADERS,
         },
-        400: {"description": "Invalid period, period range or format (error envelope)."},
+        400: {"model": ErrorEnvelope, "description": "Invalid period, period range or format."},
         503: {
-            "description": "Registry exists but could not be read, e.g. locked (error envelope)."
+            "model": ErrorEnvelope,
+            "description": "Registry exists but could not be read, e.g. locked.",
         },
     },
 )
