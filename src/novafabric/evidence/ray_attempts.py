@@ -267,6 +267,13 @@ def _claimed_call(facet: object) -> dict[str, str] | None:
     return checked_identity({k: v for k, v in facet.items() if k != "framework"})
 
 
+def _call_in_marked_manifest(capsule_dir: Path) -> dict[str, str] | None:
+    """For a capture whose last write failed: its lock is gone and its manifest is not final."""
+    read = _read_sealed(capsule_dir)
+    extensions = read[0].get("extensions") if isinstance(read, tuple) else None
+    return _claimed_call(extensions.get(EXTENSION_KEY) if isinstance(extensions, dict) else None)
+
+
 def _unfinished(name: str, call: dict[str, str] | None) -> RayRejected:
     """An attempt that did not finish, with the call it recorded."""
     call = call or {}
@@ -355,8 +362,12 @@ def _read_attempt(
     capsule_dir: Path,
 ) -> _Delivery | DamagedCopy | RayRejected | RejectionReason:
     """One capsule, or why it cannot be used."""
-    if incomplete_capsule_kind(capsule_dir) is not None:
-        return _unfinished(capsule_dir.name, unfinished_call(capsule_dir))
+    kind = incomplete_capsule_kind(capsule_dir)
+    if kind is not None:
+        call = unfinished_call(capsule_dir)
+        if call is None and kind == "marker":
+            call = _call_in_marked_manifest(capsule_dir)
+        return _unfinished(capsule_dir.name, call)
     read = _read_sealed(capsule_dir)
     if not isinstance(read, tuple):
         return read
