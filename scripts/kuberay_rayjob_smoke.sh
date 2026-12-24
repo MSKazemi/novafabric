@@ -13,11 +13,13 @@
 #      that it refuses an ordinary pod, and installs the KubeRay operator into it with
 #      namespaced rights only;
 #   4. runs one RayJob on two worker pods and waits until it succeeded;
-#   5. waits until the Ray cluster is deleted, then copies the capsules from the volume
+#   5. runs a second RayJob with three faults: a capsule store that is read-only, one that
+#      is full, and a worker pod that this script deletes in the middle of a task;
+#   6. waits until the Ray cluster is deleted, then copies the capsules from the volume
 #      and compares each file with the SHA-256 computed in the cluster;
-#   6. checks the copy with examples/kuberay-rayjob/check_export.py in a container without
-#      a network, which also prints what this test does NOT cover;
-#   7. ALWAYS deletes the cluster, the two image tags and the temp dir on exit.
+#   7. checks the copy with examples/kuberay-rayjob/check_export.py and check_faults.py in
+#      a container without a network; the first also prints what is NOT covered;
+#   8. ALWAYS deletes the cluster, the two image tags and the temp dir on exit.
 #
 # Requires: docker, kind (v0.33.0, the release helm-kind.yml pins), kubectl, helm 3 or 4,
 # curl; about 15 GB of free disk and 10 GB of free memory. The Ray base image is about
@@ -111,7 +113,7 @@ build_image() {
   docker create --name "$WHEEL_CONTAINER" "$WHEEL_IMAGE" >/dev/null
   mkdir "$context"
   docker cp "$WHEEL_CONTAINER:/build/dist/." "$WORK/dist" >/dev/null
-  cp "$WORK"/dist/novafabric-*.whl "$EXAMPLE"/{Dockerfile,job.py,check_export.py} "$context/"
+  cp "$WORK"/dist/novafabric-*.whl "$EXAMPLE"/{Dockerfile,job.py,check_export.py,faults.py,check_faults.py} "$context/"
   log "building the Ray image"
   BUILT=1
   docker build -t "$IMAGE" "$context" >&2
@@ -143,30 +145,69 @@ install_operator() {
     --wait --timeout 5m >&2
 }
 
-run_job() {
-  local deadline state=""
-  kubectl apply --validate=strict -f "$EXAMPLE/rayjob.yaml" >&2
-  log "waiting for the RayJob (at most ${JOB_TIMEOUT_S}s)"
+job_state() {
+  kc get rayjob "$1" -o jsonpath='{.status.jobDeploymentStatus}/{.status.jobStatus}'
+}
+
+wait_for_job() {
+  local job="$1" deadline state=""
+  log "waiting for the RayJob $job (at most ${JOB_TIMEOUT_S}s)"
   deadline=$((SECONDS + JOB_TIMEOUT_S))
   while [ "$SECONDS" -lt "$deadline" ]; do
-    state="$(kc get rayjob nova-capture -o jsonpath='{.status.jobDeploymentStatus}/{.status.jobStatus}')"
+    state="$(job_state "$job")"
     case "$state" in
-      Complete/SUCCEEDED) log "the RayJob succeeded"; return 0 ;;
-      Complete/* | Failed/*) die "the RayJob ended as $state: $(kc get rayjob nova-capture -o jsonpath='{.status.message}')" ;;
+      Complete/SUCCEEDED) log "the RayJob $job succeeded"; return 0 ;;
+      Complete/* | Failed/*) die "the RayJob $job ended as $state: $(kc get rayjob "$job" -o jsonpath='{.status.message}')" ;;
     esac
     sleep 5
   done
-  die "the RayJob did not finish in ${JOB_TIMEOUT_S}s; last state: $state"
+  die "the RayJob $job did not finish in ${JOB_TIMEOUT_S}s; last state: $state"
 }
 
-export_capsules() {
-  local out="$WORK/export"
-  log "waiting until the Ray cluster is deleted"
+wait_until_cluster_is_gone() {
   local deadline=$((SECONDS + 240))
+  log "waiting until the Ray cluster is deleted"
   while [ -n "$(kc get rayclusters -o name)$(kc get pods -l ray.io/node-type -o name)" ]; do
     [ "$SECONDS" -lt "$deadline" ] || die "the Ray cluster is still there after 240s"
     sleep 3
   done
+}
+
+run_job() {
+  kubectl apply --validate=strict -f "$EXAMPLE/rayjob.yaml" >&2
+  wait_for_job nova-capture
+  wait_until_cluster_is_gone
+}
+
+run_faults() {
+  local deadline head pod="" uid
+  kubectl apply --validate=strict -f "$EXAMPLE/faults-rayjob.yaml" >&2
+  log "waiting until a task names the pod to delete"
+  deadline=$((SECONDS + JOB_TIMEOUT_S))
+  while [ -z "$pod" ]; do
+    [ "$SECONDS" -lt "$deadline" ] || die "no task named its pod in ${JOB_TIMEOUT_S}s"
+    case "$(job_state nova-faults)" in
+      Complete/* | Failed/*) die "the RayJob nova-faults ended before a pod was deleted" ;;
+    esac
+    sleep 3
+    head="$(kc get pods -l ray.io/node-type=head -o name | head -n 1)"
+    [ -n "$head" ] || continue
+    pod="$(kc exec "$head" -c ray -- cat /capsules/faults/pod-to-delete 2>/dev/null || true)"
+  done
+  [[ "$pod" =~ ^nova-faults-[a-z0-9-]+$ ]] || die "not a pod of this job: $pod"
+  [ "$(kc get pod "$pod" -o jsonpath='{.metadata.labels.ray\.io/node-type}')" = worker ] \
+    || die "$pod is not a worker pod"
+  uid="$(kc get pod "$pod" -o jsonpath='{.metadata.uid}')"
+  log "deleting worker pod $pod during its task"
+  kc delete pod "$pod" --force --grace-period=0 >&2
+  wait_for_job nova-faults
+  [ "$(kc get pod "$pod" --ignore-not-found -o jsonpath='{.metadata.uid}')" != "$uid" ] \
+    || die "the pod $pod was not deleted"
+  wait_until_cluster_is_gone
+}
+
+export_capsules() {
+  local out="$WORK/export"
   kubectl apply --validate=strict -f "$EXAMPLE/export-pod.yaml" >&2
   kc wait --for=condition=Ready pod/capsule-export --timeout=120s >&2
   kc exec capsule-export -- test ! -e /var/run/secrets/kubernetes.io \
@@ -182,17 +223,23 @@ export_capsules() {
   chmod -R a+rX "$out"  # the check runs as the image's user, not as yours
 }
 
-check_offline() {
-  log "checking the copy without a network"
+run_offline() {
   docker run --rm --network none --read-only --tmpfs /tmp -e NOVAFABRIC_HOME=/tmp/novafabric \
-    -v "$WORK/export:/export:ro" "$IMAGE" \
-    python /home/ray/nova-rayjob/check_export.py /export
+    -v "$WORK/export:/export:ro" "$IMAGE" python "/home/ray/nova-rayjob/$1" "$2"
+}
+
+check_offline() {
+  local failed=0
+  log "checking the copy without a network"
+  run_offline check_export.py /export || failed=1
+  run_offline check_faults.py /export/faults || failed=1
   if [ -n "${NOVA_RAYJOB_OUT:-}" ]; then
     cp -R "$WORK/export" "$NOVA_RAYJOB_OUT"
     docker run --rm --network none "$IMAGE" cat /home/ray/nova-rayjob.freeze.txt \
       >"$NOVA_RAYJOB_OUT/image-packages.txt"
     log "the export is in $NOVA_RAYJOB_OUT"
   fi
+  [ "$failed" = 0 ] || die "the offline check found a problem"
 }
 
 preflight
@@ -200,6 +247,7 @@ build_image
 create_cluster
 install_operator
 run_job
+run_faults
 export_capsules
 check_offline
 log "OK"
