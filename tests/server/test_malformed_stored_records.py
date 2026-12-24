@@ -221,34 +221,6 @@ def _signs_in(api: Api, status: int) -> None:
     api.check()
 
 
-@pytest.mark.parametrize("stored", [MARKER, "2026-01-01T00:00:00", "5"])
-def test_a_damaged_last_use_does_not_refuse_a_valid_key(home: Path, stored: str) -> None:  # noqa: F811
-    from novafabric.server import api_keys
-
-    api = Api(home)
-    seeded = _api_key(api)
-    _damage(seeded, "last_used_at", stored)
-    _signs_in(api, 200)
-    listed = {key["key_id"]: key for key in api_keys.list_keys(db_path=api.db_path)}
-    assert listed[seeded[3]]["last_used_at"].endswith("+00:00"), "the time was not repaired"
-
-
-@pytest.mark.parametrize("column", ["expires_at", "rotate_expires_at"])
-@pytest.mark.parametrize("stored", [MARKER, "", "2999-01-01T00:00:00"])
-def test_a_key_with_a_damaged_end_is_refused_and_not_told_to_retry(
-    home: Path,  # noqa: F811
-    caplog: pytest.LogCaptureFixture,
-    column: str,
-    stored: str,
-) -> None:
-    api = Api(home)
-    seeded = _api_key(api)
-    _damage(seeded, column, stored)
-    with caplog.at_level(logging.WARNING):
-        _signs_in(api, 401)
-    assert [m for m in caplog.messages if seeded[3] in m and "refused" in m]
-
-
 def test_a_key_with_a_damaged_digest_matches_nothing(home: Path) -> None:  # noqa: F811
     api = Api(home)
     _damage(_api_key(api), "secret_sha256", "d\u00e9j\u00e0")

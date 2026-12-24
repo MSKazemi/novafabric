@@ -11111,7 +11111,7 @@ or the environment to have them checked.
 | `config` | the YAML parses and validates with the server's loader, env overrides included | invalid, unreadable, or a `--server-config` file that does not exist (`nova server start --config` refuses the same file), or a setting the server refuses to start with, such as TLS paths without `tls.enabled` (ignored keys and variables are WARN) |
 | `data-dir`, `capsule-dir` | `$NOVAFABRIC_HOME` and the capsule store exist, are writable by you and are not world-writable | world-writable, not writable, or cannot be created (absent but creatable is WARN) |
 | `capsule-store` | no capsules sit in another store of the deployment that the server will not serve: `$NOVAFABRIC_HOME/capsules` and, when `NOVAFABRIC_HOME` is set, `$NOVAFABRIC_HOME/../capsules` (the dashboard mode's `/data/capsules` in the image and the chart). Reads at most 256 entries of each, moves nothing | never (a store holding capsules is WARN, naming both paths and the `NOVAFABRIC_CAPSULE_DIR` value to set; `nova server start` logs the same warning) |
-| `secret-files` | `.server-token`, the evidence signing key, the `NOVAFABRIC_OFFLINE_KEY_PATH` private key and the `NOVAFABRIC_WEBHOOKS_KEK_PATH` file have no group/world permission bits | any of them does, or a configured path names no file |
+| `secret-files` | `.server-token`, the evidence signing key, the `NOVAFABRIC_OFFLINE_KEY_PATH` private key and the `NOVAFABRIC_WEBHOOKS_KEK_PATH` file have no group/world permission bits, nor has the registry database once it holds a webhook | any of them does, or a configured path names no file |
 | `database` | sqlite: the registry file's migration stamp; postgres: the DSN is reachable and the registry track is at head | the server would refuse to start (schema behind, ahead/foreign, or an empty Postgres), or Postgres is unreachable within 2 s |
 | `listen-port` | nothing accepts connections on the configured address | something does (a privileged port as non-root is WARN) |
 | `tls` | when `tls.enabled`: both files exist and are readable, the key is owner-only, the certificate is PEM and inside its validity window | any of those fails (expiry within 30 days is WARN; TLS off on a non-loopback host is WARN) |
@@ -12358,7 +12358,7 @@ Options:
 - `--sample INT` — manifest-only sets: spot-check this many capsule payload hashes against the live bucket (default: `0`; a negative number exits 2)
 - `--signer-key VALUE` — **experimental** (ADR-0331). Pin the set's signer, as for `nova backup verify --signer-key` (PEM public key or certificate file, or a `sha256:` SPKI fingerprint). A set not signed with that key fails the first step, verify-set, and nothing is written
 
-Exit codes: `0` (restore + verification chain passed), `1` (any failed step, including a signer that does not match `--signer-key`), `2` (manifest-only set: the listed bucket is unreachable; or the `--signer-key` value is unusable, checked before the set is read).
+Exit codes: `0` (restore + verification chain passed), `1` (any failed step, including a signer that does not match `--signer-key`), `2` (manifest-only set: the listed bucket is unreachable at the first check, before anything is written; a store lost later is a failed step, exit `1`; or the `--signer-key` value is unusable, checked before the set is read).
 
 ---
 
@@ -12428,7 +12428,9 @@ JSON string is read by its keys (`{\"password\": \"[REDACTED]\"}`). A credential
 (`%2FAKIA…`, `\nAKIA…`, `\x00AKIA…`, `\033AKIA…`) or a terminal colour code is recognised, and so are `Bearer` and
 `Basic`, but not when the space after them is itself an escape (`Bearer%20…`). When the word after `Bearer` or
 `Basic` is itself a key name or a flag (`Bearer password: x`), its value is replaced as well. A value after an
-arrow, `:=` or `==` is replaced as one after `=` is (`:password => "x"`, `[password] => x`, `password -> x`). An
+arrow, `:=` or `==` is replaced as one after `=` is (`:password => "x"`, `[password] => x`, `password -> x`), and so is
+one in a PHP dump (`["password"]=> string(15) "x"`) when it stands on the same line, up to its next `"`; a value
+on the line after its name, and a PHP object property (`["password":protected]=>`), stay readable. An
 apostrophe inside an unquoted value does not end it. A quoted parameter after an unquoted secret is replaced too
 (`token=x&password="y"`), and so is a `code` of 16 characters or more with a digit that opens a quoted form body
 (`b'code=…'`). JSON that a log prints over several lines is read one line at a time, so a list that starts on one

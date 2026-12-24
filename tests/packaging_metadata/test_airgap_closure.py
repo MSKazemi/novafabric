@@ -317,6 +317,101 @@ def test_failed_verify_releases_the_claimed_target(tmp_path: Path, keys: tuple[P
     assert not out.exists()
 
 
+def _other_type() -> bytes:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    return (
+        ec.generate_private_key(ec.SECP256R1())
+        .public_key()
+        .public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["two keys", "one key twice", "text before", "text after", "with its private key",
+     "private key", "other type", "not base64", "cut off", "empty"],
+)  # fmt: skip
+def test_a_key_file_that_is_not_exactly_one_public_key_is_refused(
+    tmp_path: Path, keys: tuple[Path, Path], case: str
+) -> None:
+    """The fingerprint a person checked must be of the key that is used: there is only one."""
+    priv, pub = keys
+    key, second = pub.read_bytes(), generate_keypair(tmp_path / "second")[1].read_bytes()
+    given = {
+        "two keys": key + second,
+        "one key twice": key + key,
+        "text before": b"our key\n" + key,
+        "text after": key + b"our key\n",
+        "with its private key": key + priv.read_bytes(),
+        "private key": priv.read_bytes(),
+        "other type": _other_type(),
+        "not base64": key.replace(b"MCow", b"MC*w"),
+        "cut off": key[:-30],
+        "empty": b"",
+    }[case]
+    bundle, out = _bundle(tmp_path, priv, FILES), tmp_path / "out"
+
+    offline = verifier.verify_bundle(bundle, public_key_pem=given, extract_to=out)
+    library = airgap.verify_bundle(bundle, public_key_pem=given)
+
+    assert offline.errors == library.errors
+    (error,) = offline.errors
+    assert error.startswith("public key refused: ")
+    assert (offline.public_key_sha256, library.public_key_sha256) == (None, None)
+    assert offline.members_verified == library.members_verified == 0
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("form", ["as written", "CRLF", "no final newline", "blank lines around"])
+def test_both_verifiers_report_the_fingerprint_of_the_key_they_used(
+    tmp_path: Path, keys: tuple[Path, Path], form: str
+) -> None:
+    from cryptography.hazmat.primitives import serialization
+
+    priv, pub = keys
+    pem = pub.read_bytes()
+    der = serialization.load_pem_public_key(pem).public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    fingerprint = hashlib.sha256(der).hexdigest()
+    given = {
+        "as written": pem,
+        "CRLF": pem.replace(b"\n", b"\r\n"),
+        "no final newline": pem.rstrip(),
+        "blank lines around": b"\n" + pem + b"\n\n",
+    }[form]
+    bundle = _bundle(tmp_path, priv, FILES)
+    for verify in (verifier.verify_bundle, airgap.verify_bundle):
+        report = verify(bundle, public_key_pem=given)
+        assert (report.errors, report.public_key_sha256) == ([], fingerprint)
+
+
+def test_the_command_prints_the_fingerprint_of_the_key_it_used(
+    tmp_path: Path, keys: tuple[Path, Path]
+) -> None:
+    priv, pub = keys
+    other = generate_keypair(tmp_path / "other")[1]
+    bundle = _bundle(tmp_path, priv, FILES)
+    for path, code in ((pub, 0), (other, 1)):
+        used = verifier.verify_bundle(bundle, public_key_pem=path.read_bytes()).public_key_sha256
+        done = _run_verifier("--bundle", str(bundle), "--public-key", str(path))
+        assert done.returncode == code, done.stderr
+        assert f"public key SHA-256: {used}\n" in (done.stderr if code else done.stdout)
+
+    refused = tmp_path / "two.pem"
+    refused.write_bytes(pub.read_bytes() + other.read_bytes())
+    done = _run_verifier("--bundle", str(bundle), "--public-key", str(refused))
+    assert (done.returncode, done.stdout) == (1, "")
+    assert "public key refused" in done.stderr and "SHA-256" not in done.stderr
+
+    done = _run_verifier("--bundle", str(bundle), "--integrity-only")
+    assert done.returncode == 0 and "public key SHA-256" not in done.stdout + done.stderr
+
+
 def test_unsupported_public_key_is_a_clean_failure(
     tmp_path: Path, keys: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:

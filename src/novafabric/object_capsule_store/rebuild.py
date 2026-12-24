@@ -25,6 +25,7 @@ import time
 from collections.abc import Iterator
 
 from novafabric._sqlite_util import refuse_database_in_sealed_capsule
+from novafabric.object_capsule_store._failure import store_failure_text
 from novafabric.object_capsule_store.cas import compute_sha256
 from novafabric.object_capsule_store.checkpoint import CheckpointCompactor
 from novafabric.object_capsule_store.exceptions import ChainIntegrityError
@@ -87,7 +88,9 @@ def _listed(adapter: WormAdapter, prefix: str) -> Iterator[str]:
     try:
         yield from adapter.iter_objects(prefix)
     except Exception as exc:  # network, credentials, no such bucket: SDK-specific types
-        raise RebuildListingError(f"cannot list the chain log: {exc}") from exc
+        raise RebuildListingError(
+            f"cannot list the chain log: {store_failure_text(exc)}"
+        ) from exc
 
 
 def rebuild_metadata_db(
@@ -190,7 +193,7 @@ def rebuild_metadata_db(
         try:
             commits, problems = compactor.replay_checked(tenant, run_id)
         except Exception as exc:
-            warnings.append(f"Replay error for {tenant}/{run_id}: {exc}")
+            warnings.append(f"Replay error for {tenant}/{run_id}: {store_failure_text(exc)}")
             failures += 1
             continue
         warnings.extend(f"{tenant}/{run_id}: {p}" for p in problems)
@@ -423,7 +426,7 @@ def verify_capsule(
             capsule_uri=capsule_uri,
             ok=False,
             expected_sha256=expected_sha256,
-            error=f"Failed to download: {exc}",
+            error=f"Failed to download: {store_failure_text(exc)}",
         )
 
     observed = compute_sha256(data)

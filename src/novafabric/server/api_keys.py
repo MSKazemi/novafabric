@@ -199,6 +199,17 @@ def _lastused_interval_seconds(override: int | None) -> int:
         return _DEFAULT_LASTUSED_INTERVAL_S
 
 
+def _stored_time(text: Any) -> datetime:
+    """The time a row holds. ValueError or TypeError unless it is one with a time zone.
+
+    Without a zone it cannot be compared with the present, so it is as unreadable as a word.
+    """
+    time = datetime.fromisoformat(text)
+    if time.tzinfo is None:
+        raise ValueError("the stored time has no time zone")
+    return time
+
+
 def key_status(row: dict[str, Any], *, now: datetime | None = None) -> str:
     """Derive a coarse lifecycle status from a metadata row (never a secret).
 
@@ -211,10 +222,10 @@ def key_status(row: dict[str, Any], *, now: datetime | None = None) -> str:
         return "revoked"
     with reading_stored_record("a stored API key", row.get("key_id")):
         rotate_expires_at = row.get("rotate_expires_at")
-        if rotate_expires_at and now >= datetime.fromisoformat(rotate_expires_at):
+        if rotate_expires_at is not None and now >= _stored_time(rotate_expires_at):
             return "revoked"
         expires_at = row.get("expires_at")
-        if expires_at and now >= datetime.fromisoformat(expires_at):
+        if expires_at is not None and now >= _stored_time(expires_at):
             return "expired"
     return "active"
 
@@ -436,11 +447,11 @@ def _maybe_touch_last_used(
     """
     if stored_last_used is not None:
         try:
-            last = datetime.fromisoformat(stored_last_used)
-            if (now - last).total_seconds() < interval_seconds:
-                return
-        except (ValueError, TypeError):  # damaged: write a good time over it
-            logger.debug("API key %s: its last_used_at cannot be read", key_id)
+            last = _stored_time(stored_last_used)
+        except (ValueError, TypeError):
+            last = None  # it only informs: replaced below, and the key stays valid
+        if last is not None and (now - last).total_seconds() < interval_seconds:
+            return
     try:
         conn.execute("PRAGMA busy_timeout = 0")
         conn.execute(
@@ -466,18 +477,6 @@ def _stored_roles(key_id: str, text: Any) -> list[str]:
     return roles
 
 
-def _has_ended(key_id: str, row: sqlite3.Row, now: datetime) -> bool:
-    """Whether the key is past its expiry or, once rotated, past its overlap window (ADR-0193 D3).
-
-    Raises :class:`StoredRecordError` when a stored time cannot be read.
-    """
-    with reading_stored_record("a stored API key", key_id):
-        return any(
-            row[column] is not None and now >= datetime.fromisoformat(row[column])
-            for column in ("expires_at", "rotate_expires_at")
-        )
-
-
 def verify_key(
     key: str,
     *,
@@ -488,8 +487,8 @@ def verify_key(
 
     None (never an exception) for: malformed keys, unknown key_ids, secret
     mismatch, revoked keys, expired keys, rotated predecessors whose
-    overlap window has elapsed (ADR-0193 D3), and keys whose stored roles,
-    expiry or overlap window cannot be read. The secret comparison is
+    overlap window has elapsed (ADR-0193 D3), and keys whose stored roles are
+    not a list of strings or whose stored end is not a time with a zone. The secret comparison is
     constant-time (``hmac.compare_digest`` over sha256 hex digests).
 
     On success, ``last_used_at`` is refreshed at most once per
@@ -521,14 +520,19 @@ def verify_key(
         if row["revoked_at"] is not None:
             return None
         now = datetime.now(timezone.utc)
-        try:
-            if _has_ended(key_id, row, now):
+        # The second is a rotated predecessor's: valid only until the overlap window elapses.
+        for column in ("expires_at", "rotate_expires_at"):
+            try:
+                if row[column] is not None and now >= _stored_time(row[column]):
+                    return None
+            except (ValueError, TypeError):
+                logger.warning("API key %s refused: its stored %s cannot be read", key_id, column)
                 return None
+
+        try:
             roles = _stored_roles(key_id, row["roles"])
         except StoredRecordError:
-            logger.warning(
-                "API key %s refused: its stored roles or end times cannot be read", key_id
-            )
+            logger.warning("API key %s refused: its stored roles cannot be read", key_id)
             return None
 
         _maybe_touch_last_used(
@@ -689,8 +693,8 @@ def rotate_key(
         # its secret would be lost with the error.
         role_list = _stored_roles(key_id, pred["roles"])
         with reading_stored_record("a stored API key", key_id):
-            if pred["expires_at"]:
-                datetime.fromisoformat(pred["expires_at"])
+            if pred["expires_at"] is not None:
+                _stored_time(pred["expires_at"])
 
         successor_id = _insert_key(
             conn,

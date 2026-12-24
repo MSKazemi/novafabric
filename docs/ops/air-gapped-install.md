@@ -481,8 +481,16 @@ On the isolated host, compare it with the key that arrived, before the first use
 openssl pkey -pubin -in airgap-signing.pub.pem -outform DER | sha256sum
 ```
 
-The fingerprint is of the key itself, so line endings in the PEM file do not change it. Keep the checked
-key on the isolated side, writable by administrators only, and use that copy for every later bundle.
+The fingerprint is of the key itself, so line endings in the PEM file do not change it. Both the verifier
+and the Python `verify_bundle` refuse a key file that holds anything but one ed25519 public key, such as
+a second key or a line of text. The verifier prints the fingerprint of the key it used as
+`public key SHA-256: …`, also when the bundle fails. **Compare that line too:** it is about the key that
+decided the result. If it differs from the one you got over the other channel, do not install, whatever
+else the verifier says. Keep the checked key on the isolated side, writable by administrators only, and use
+that copy for every later bundle.
+
+A verifier that prints no such line is an older one and does not refuse such a file. Bring the current one
+across; it verifies older bundles as well.
 
 - **A new signing key** needs the same handover again. The verifier takes one key at a time, so keep
   the old one for as long as you verify bundles it signed.

@@ -22,5 +22,4 @@ section: Fixed
   One byte that is not UTF-8 in the issued-token file refused every issued token, and one in a hold ledger blocked
   releases in every registry; now only the damaged line or ledger is affected. On `nova server`, `PUT
   /v0/assets/{asset_id}/promote` answers 422, `PATCH /v0/webhooks/{hook_id}` no longer stores a change that it then
-  refuses, an API key with a damaged `last_used_at` works, and one with a damaged end time gets 401, not a 503 that says
-  to retry.
+  refuses, and an API key whose stored digest is damaged gets 401, not a 503 that says to retry.

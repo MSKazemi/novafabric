@@ -81,7 +81,7 @@ from novafabric.capture.secrets import _NAMED_SECRET
 #: ``\\nAKIA…``, ``\\x00AKIA…``) or a terminal colour code, and takes an apostrophe inside an
 #: unquoted value (``?token=it's-x``) as part of it.
 #: v21 adds the AWS key ids that start with ``ABIA``, ``ACCA`` or ``A3T``, and knows a colour
-#: code written as ``\\33[0m``.
+#: code written as ``\\33[0m``. It reads the value of a PHP dump (``["password"]=> string(1) "x"``).
 REDACTION_RULESET_VERSION = "v21"
 
 #: Placeholder written in place of any redacted value.
@@ -175,6 +175,11 @@ _ARROW_REST_RE = re.compile(
 #: The dash of ``password->x`` was read as part of the name.
 _ARROW_SECRET_RE = re.compile(
     _LINE_SECRET.replace("SEPARATOR", rf"{_AFTER_NAME}|(?<=-){_ARROW_HEAD}")
+)
+
+#: v21: what a PHP dump writes between the arrow and the value (``=> string(15) "x"``).
+_PHP_STRING_RE = re.compile(
+    r"""(?:\s|\\++[rnt])*+string(?:\([0-9]{1,20}\))?\s(?P<quote>\\*+["'])"""
 )
 
 #: Ruleset v20 — a secret-like key whose value is a list, an object, a tuple or a string with
@@ -812,16 +817,33 @@ def _mask_spans(text: str, spans: list[tuple[int, int]]) -> str:
     return "".join(pieces) + text[done:]
 
 
+def _arrow_value_spans(text: str, spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """*spans* of values after an arrow, where the type a PHP dump writes is not the value."""
+    out: list[tuple[int, int]] = []
+    masked = -1
+    for start, end in spans:
+        dumped = _PHP_STRING_RE.match(text, start)
+        if dumped is None:
+            out.append((start, end))
+        elif dumped.end() > masked:
+            masked = _structure_end(text, dumped.end(), dumped["quote"])
+            out.append((dumped.end(), masked))
+    return out
+
+
 def _named_spans(text: str) -> list[tuple[int, int]]:
     """Where the values are that a key, a parameter or a URL names as secret."""
     spans: list[tuple[int, int]] = []
+    arrows: list[tuple[int, int]] = []
     for found in _LINE_SECRET_RE.finditer(text):
         rest = _ARROW_REST_RE.match(text, found.end(2))
         start = rest.end() if rest else found.end(2)
         if start < found.end():
-            spans.append((start, found.end()))
+            (arrows if rest else spans).append((start, found.end()))
+    spans += _arrow_value_spans(text, arrows)
     # Apart, so that ``abctoken== password: x`` is read both ways and hides no name.
-    spans += [(m.end(2), m.end()) for m in _ARROW_SECRET_RE.finditer(text)]
+    arrows = [(m.end(2), m.end()) for m in _ARROW_SECRET_RE.finditer(text)]
+    spans += _arrow_value_spans(text, arrows)
     spans += [m.span(1) for m in _HEADER_ARROW_RE.finditer(text)]
     spans += _secret_structure_spans(text) + _encoded_parameter_spans(text)
     return spans + _encoded_url_password_spans(text) + _url_password_spans(text)

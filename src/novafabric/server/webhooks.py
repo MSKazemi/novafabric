@@ -33,6 +33,7 @@ import os
 import re
 import secrets
 import sqlite3
+import stat
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -182,6 +183,28 @@ def _get_conn(db_path: Path | None) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     _ensure_schema(conn)
     return conn
+
+
+def _make_owner_only(db_path: Path | None) -> None:
+    """Close the registry DB to group and others, before a secret or a URL is written to it.
+
+    SQLite creates the file with the umask, often 0644. It gives a new ``-wal`` or ``-shm``
+    file the mode of the database; one that exists already keeps its own.
+    """
+    from novafabric.registry.store import get_db_path
+
+    database = (db_path or get_db_path()).resolve()
+    for path in (database, *(Path(f"{database}{end}") for end in ("-wal", "-shm"))):
+        try:
+            mode = stat.S_IMODE(path.stat().st_mode)
+            if mode & 0o077:
+                os.chmod(path, mode & 0o700)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            logger.warning(
+                "%s holds webhook secrets and stays open to other users: %s", path, exc
+            )
 
 
 def _now() -> datetime:
@@ -694,6 +717,7 @@ def create_webhook(
     secret_part = secrets.token_urlsafe(_SECRET_BYTES)
 
     conn = _get_conn(db_path)
+    _make_owner_only(db_path)
     try:
         for _ in range(5):
             hook_id = secrets.token_urlsafe(6)
@@ -851,6 +875,8 @@ def update_webhook(
         changed["disabled"] = bool(disabled)
 
     conn = _get_conn(db_path)
+    if "url" in updates:
+        _make_owner_only(db_path)
     try:
         if updates:
             if "event_types" not in updates:

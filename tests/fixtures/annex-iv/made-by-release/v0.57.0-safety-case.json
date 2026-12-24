@@ -1,0 +1,310 @@
+{
+  "schema_version": "0.1.0",
+  "case_id": "01MAMR7PTBPW6J288Q7H7WR3BR",
+  "created_at": "2026-12-24T19:25:20.587890+00:00",
+  "created_by": {
+    "name": "novafabric",
+    "version": "0.1.0"
+  },
+  "template_id": "eu-ai-act-annex-iv-v0",
+  "subject": {
+    "kind": "run-capsule",
+    "run_ids": [
+      "01MAMR7PTBPW6J288Q7H7WR3BQ"
+    ],
+    "capsule_hash": "sha256:b2877aa1b6c15b25b2edccd662a43201c9aa735819e545c62fed6730428295bd"
+  },
+  "top_claim_id": "C-root",
+  "nodes": [
+    {
+      "node_type": "argument",
+      "id": "A-root",
+      "strategy": "Decompose into the 15 Annex IV elements; each element is a sub-claim bound to a capsule-derived fact or honestly flagged as operator-declared.",
+      "inference_type": "inductive",
+      "premises": [
+        "The 15 Annex IV elements jointly cover the technical-documentation duty."
+      ],
+      "defeaters": [
+        "An Annex IV element is unaddressed by any sub-claim.",
+        "Any element sub-claim is CONTESTED or UNSUPPORTED."
+      ]
+    },
+    {
+      "node_type": "claim",
+      "id": "C-annex-iv-1",
+      "statement": "Annex IV(1): general description of the AI system.",
+      "claim_kind": "compliance",
+      "backing_state": "UNSUPPORTED",
+      "children": [],
+      "evidence_ids": [],
+      "confidence": {
+        "interval": null,
+        "method": "none",
+        "sprt_verdict": null
+      },
+      "contest_reason": null
+    },
+    {
+      "node_type": "claim",
+      "id": "C-annex-iv-2",
+      "statement": "Annex IV(2): detailed description of the elements and the development process.",
+      "claim_kind": "compliance",
+      "backing_state": "UNSUPPORTED",
+      "children": [],
+      "evidence_ids": [],
+      "confidence": {
+        "interval": null,
+        "method": "none",
+        "sprt_verdict": null
+      },
+      "contest_reason": null
+    },
+    {
+      "node_type": "claim",
+      "id": "C-annex-iv-3",
+      "statement": "Annex IV(3): monitoring, functioning and control of the AI system.",
+      "claim_kind": "compliance",
+      "backing_state": "UNSUPPORTED",
+      "children": [],
+      "evidence_ids": [],
+      "confidence": {
+        "interval": null,
+        "method": "none",
+        "sprt_verdict": null
+      },
+      "contest_reason": null
+    },
+    {
+      "node_type": "claim",
+      "id": "C-annex-iv-4",
+      "statement": "Annex IV(4): appropriateness of the performance metrics for the system.",
+      "claim_kind": "compliance",
+      "backing_state": "UNSUPPORTED",
+      "children": [],
+      "evidence_ids": [],
+      "confidence": {
+        "interval": null,
+        "method": "none",
+        "sprt_verdict": null
+      },
+      "contest_reason": null
+    },
+    {
+      "node_type": "claim",
+      "id": "C-annex-iv-5",
+      "statement": "Annex IV(5): detailed description of the risk-management system.",
+      "claim_kind": "compliance",
+      "backing_state": "UNSUPPORTED",
+      "children": [],
+      "evidence_ids": [],
+      "confidence": {
+        "interval": null,
+        "method": "none",
+        "sprt_verdict": null
+      },
+      "contest_reason": null
+    },
+    {
+      "node_type": "claim",
+      "id": "C-annex-iv-6",
+      "statement": "Annex IV(6): description of any change made through the lifetime of the system.",
+      "claim_kind": "compliance",
+      "backing_state": "UNSUPPORTED",
+      "children": [],
+      "evidence_ids": [],
+      "confidence": {
+        "interval": null,
+        "method": "none",
+        "sprt_verdict": null
+      },
+      "contest_reason": null
+    },
+    {
+      "node_type": "claim",
+      "id": "C-annex-iv-7",
+      "statement": "Annex IV(7): list of the harmonised standards applied.",
+      "claim_kind": "compliance",
+      "backing_state": "UNSUPPORTED",
+      "children": [],
+      "evidence_ids": [],
+      "confidence": {
+        "interval": null,
+        "method": "none",
+        "sprt_verdict": null
+      },
+      "contest_reason": null
+    },
+    {
+      "node_type": "claim",
+      "id": "C-annex-iv-8",
+      "statement": "Annex IV(8): copy of the EU declaration of conformity.",
+      "claim_kind": "compliance",
+      "backing_state": "UNSUPPORTED",
+      "children": [],
+      "evidence_ids": [],
+      "confidence": {
+        "interval": null,
+        "method": "none",
+        "sprt_verdict": null
+      },
+      "contest_reason": null
+    },
+    {
+      "node_type": "claim",
+      "id": "C-annex-iv-9",
+      "statement": "Annex IV(9): system to evaluate AI-system performance in the post-market phase.",
+      "claim_kind": "compliance",
+      "backing_state": "UNSUPPORTED",
+      "children": [],
+      "evidence_ids": [],
+      "confidence": {
+        "interval": null,
+        "method": "none",
+        "sprt_verdict": null
+      },
+      "contest_reason": null
+    },
+    {
+      "node_type": "claim",
+      "id": "C-annex-iv-10",
+      "statement": "Annex IV(10): intended purpose and reasonably foreseeable misuse.",
+      "claim_kind": "compliance",
+      "backing_state": "UNSUPPORTED",
+      "children": [],
+      "evidence_ids": [],
+      "confidence": {
+        "interval": null,
+        "method": "none",
+        "sprt_verdict": null
+      },
+      "contest_reason": null
+    },
+    {
+      "node_type": "claim",
+      "id": "C-annex-iv-11",
+      "statement": "Annex IV(11): human-oversight measures.",
+      "claim_kind": "compliance",
+      "backing_state": "UNSUPPORTED",
+      "children": [],
+      "evidence_ids": [],
+      "confidence": {
+        "interval": null,
+        "method": "none",
+        "sprt_verdict": null
+      },
+      "contest_reason": null
+    },
+    {
+      "node_type": "claim",
+      "id": "C-annex-iv-12",
+      "statement": "Annex IV(12): measures implemented in the design and development phase.",
+      "claim_kind": "compliance",
+      "backing_state": "UNSUPPORTED",
+      "children": [],
+      "evidence_ids": [],
+      "confidence": {
+        "interval": null,
+        "method": "none",
+        "sprt_verdict": null
+      },
+      "contest_reason": null
+    },
+    {
+      "node_type": "argument",
+      "id": "A-annex-iv-13",
+      "strategy": "Re-performance reproduced the recorded outcome.",
+      "inference_type": "deductive",
+      "premises": [
+        "Replay reproduced the sealed capsule outcome."
+      ],
+      "defeaters": [
+        "Replay match is not exact or semantic."
+      ]
+    },
+    {
+      "node_type": "claim",
+      "id": "C-annex-iv-13",
+      "statement": "Annex IV(13): what the AI system has done or is required to do (re-performance of the recorded run).",
+      "claim_kind": "compliance",
+      "backing_state": "UNSUPPORTED",
+      "children": [
+        "A-annex-iv-13"
+      ],
+      "evidence_ids": [],
+      "confidence": {
+        "interval": null,
+        "method": "none",
+        "sprt_verdict": null
+      },
+      "contest_reason": null
+    },
+    {
+      "node_type": "claim",
+      "id": "C-annex-iv-14",
+      "statement": "Annex IV(14): description of the algorithms and computing infrastructure.",
+      "claim_kind": "compliance",
+      "backing_state": "UNSUPPORTED",
+      "children": [],
+      "evidence_ids": [],
+      "confidence": {
+        "interval": null,
+        "method": "none",
+        "sprt_verdict": null
+      },
+      "contest_reason": null
+    },
+    {
+      "node_type": "argument",
+      "id": "A-annex-iv-15",
+      "strategy": "Multi-judge / metric evaluation over the test set.",
+      "inference_type": "statistical",
+      "premises": [
+        "Judges independently scored each trajectory."
+      ],
+      "defeaters": [
+        "Inter-judge agreement below 0.6.",
+        "Wilson CI straddles the pass threshold."
+      ]
+    },
+    {
+      "node_type": "claim",
+      "id": "C-annex-iv-15",
+      "statement": "Annex IV(15): accuracy, robustness, and cybersecurity test reports.",
+      "claim_kind": "compliance",
+      "backing_state": "UNSUPPORTED",
+      "children": [
+        "A-annex-iv-15"
+      ],
+      "evidence_ids": [],
+      "confidence": {
+        "interval": null,
+        "method": "none",
+        "sprt_verdict": null
+      },
+      "contest_reason": null
+    },
+    {
+      "node_type": "claim",
+      "id": "C-root",
+      "statement": "The AI system's technical documentation satisfies EU AI Act Annex IV and the Art. 12 automatic-logging obligation.",
+      "claim_kind": "compliance",
+      "backing_state": "UNSUPPORTED",
+      "children": [
+        "A-root"
+      ],
+      "evidence_ids": [],
+      "confidence": {
+        "interval": null,
+        "method": "none",
+        "sprt_verdict": null
+      },
+      "contest_reason": null
+    }
+  ],
+  "residual_risk": {
+    "value": null,
+    "basis": "not-quantified",
+    "caveat": "Residual risk is not quantified by default. Many Annex IV elements are operator-declared and compile to UNSUPPORTED until the operator supplies the declared documentation; this compiler never fabricates a measured residual risk. Top claim backing_state is UNSUPPORTED."
+  },
+  "case_hash": "sha256:a77bb33d6979cfa7f0815ab7197c124dc0ed9534a0c318a0930137ebd833177e"
+}

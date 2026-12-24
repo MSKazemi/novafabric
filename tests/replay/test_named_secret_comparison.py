@@ -255,13 +255,20 @@ def test_an_equal_digest_is_not_called_other_arguments(pack: str) -> None:
         assert "could not be compared" in str(match.reason) and pack in str(match.reason)
 
 
-@pytest.mark.parametrize(("older", "escape"), [("0.14.0", "%2F"), ("0.15.0", r"\0")])
+@pytest.mark.parametrize(
+    ("older", "text"),
+    [
+        ("0.14.0", "/x?u=a%2F" + KNOWN["aws-access-key-id"]),
+        ("0.15.0", r"/x?u=a\0" + KNOWN["aws-access-key-id"]),
+        ("0.15.1", ":password => '" + PASSWORD + "'"),
+    ],
+)
 def test_a_digest_taken_before_a_rule_read_more_is_not_called_other_arguments(
-    older: str, escape: str
+    older: str, text: str
 ) -> None:
-    """Packs 0.14.1 and 0.15.1 have no new rule, but read a key after more escapes: the pack
-    before kept it in the digest."""
-    arguments = {"url": f"/x?u=a{escape}" + "AKIA" + "QZ7XK2M4PZT3W6RN"}
+    """Packs 0.14.1, 0.15.1 and 0.15.2 have no new rule, but read a secret in more places: the
+    pack before kept it in the digest."""
+    arguments = {"url": text}
     record = _digest_only({}, older)
     record["extensions"][codec.ARGUMENTS_DIGEST_EXT] = normalized_arg_hash(arguments)
     pack = recorded_pack({"packs": [{"version": older}]})
@@ -288,7 +295,7 @@ def test_an_encoded_credential_in_an_older_capsule_is_compared_in_full() -> None
 
 
 def test_masked_output_of_a_pack_that_read_less_is_not_called_different() -> None:
-    """The ids of the rules can be equal in two packs that read differently (0.15.0, 0.15.1)."""
+    """The ids of the rules can be equal in two packs that read differently (0.15.1, 0.15.2)."""
     def equal(recorded: str, one: str, other: str) -> bool | None:
         proofs = [
             {"packs": [{"version": version, "rules_hash": "sha256:a"}]}
@@ -297,7 +304,7 @@ def test_masked_output_of_a_pack_that_read_less_is_not_called_different() -> Non
         digests = [StreamDigest(digest, redacted=True) for digest in (one, other)]
         return _stream_check("stdout_sha256", *digests, *proofs).equal
 
-    for older in ("0.14.0", "0.15.0"):
+    for older in ("0.14.0", "0.15.0", "0.15.1"):
         assert equal(older, "x", "y") is None
         assert equal(older, "x", "x") is True
     assert equal(PACK_VERSION, "x", "y") is False

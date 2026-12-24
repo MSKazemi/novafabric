@@ -23,7 +23,7 @@ import json
 import re
 import tarfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +31,11 @@ MANIFEST_NAME = "airgap-manifest.json"
 ENVELOPE_NAME = "airgap-manifest.dsse.json"
 PAYLOAD_TYPE = "application/vnd.novafabric.airgap-manifest+json"
 SCHEMA_VERSION = "0.1.0"
+
+_ONE_PUBLIC_KEY = re.compile(
+    rb"\s*-----BEGIN PUBLIC KEY-----\r?\n([A-Za-z0-9+/=\s]+)-----END PUBLIC KEY-----\s*"
+)
+_ED25519_DER_PREFIX = bytes.fromhex("302a300506032b6570032100")  # 32 key bytes follow
 
 
 class AirgapBundleError(Exception):
@@ -42,6 +47,8 @@ class VerifyResult:
     ok: bool
     members_verified: int
     errors: list[str]
+    #: The fingerprint of the given key; None when the key was refused.
+    public_key_sha256: str | None = None
 
 
 def _sha256_file(path: Path) -> str:
@@ -250,9 +257,41 @@ def _trailing_data_error(bundle: Path, names: list[str]) -> str:
     )
 
 
+def read_public_key(pem: bytes) -> tuple[bytes, str]:
+    """The one ed25519 key in *pem*, written out anew, and the SHA-256 of its DER form.
+
+    The digest is the fingerprint the air-gap guide has people compare, so the file may
+    hold nothing but that key: what was compared is then what the signature is checked
+    with, whichever program reads it. Raises ``ValueError`` for anything else.
+    """
+    found = _ONE_PUBLIC_KEY.fullmatch(pem)
+    if found is None:
+        raise ValueError("the file must hold one PUBLIC KEY block in PEM form and nothing else")
+    try:
+        der = base64.b64decode(b"".join(found[1].split()), validate=True)
+    except ValueError:
+        raise ValueError("the PUBLIC KEY block is not valid base64") from None
+    if len(der) != len(_ED25519_DER_PREFIX) + 32 or not der.startswith(_ED25519_DER_PREFIX):
+        raise ValueError("public key is not ed25519")
+    body = base64.b64encode(der)
+    clean = b"-----BEGIN PUBLIC KEY-----\n" + body + b"\n-----END PUBLIC KEY-----\n"
+    return clean, hashlib.sha256(der).hexdigest()
+
+
 def verify_bundle(bundle_path: Path, *, public_key_pem: bytes) -> VerifyResult:
     """Verify *bundle_path* fully offline; every failure is named, none is fatal
-    to the report (an auditor wants the complete list, not the first hit)."""
+    to the report (an auditor wants the complete list, not the first hit).
+
+    *public_key_pem* must be one ed25519 public key and nothing else. The result has
+    the fingerprint of that key (:func:`read_public_key`)."""
+    try:
+        clean, fingerprint = read_public_key(public_key_pem)
+    except ValueError as exc:
+        return VerifyResult(False, 0, [f"public key refused: {exc}"])
+    return replace(_verify_with_key(bundle_path, clean), public_key_sha256=fingerprint)
+
+
+def _verify_with_key(bundle_path: Path, public_key_pem: bytes) -> VerifyResult:
     from novafabric.evidence.intoto import dsse_verify
     from novafabric.evidence.signing import verify_with_pem
 

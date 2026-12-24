@@ -56,7 +56,7 @@ def test_the_value_after_a_secret_name_is_masked(before: str, value: str, after:
     [
         "token=None", "max_tokens: 100", "password=args.password", "password=args.password2()",
         "token = oauth2_id_token.fetch_id_token(request)", "secret_key = s3_connection",
-        "token=make_token12(x)", "password=os.environ['DB1_PASSWORD']", 'token == "abc12345678"',
+        "token=make_token12(x)", "password=os.environ['DB1_PASSWORD']",
         "token=<your-token-1234>", "token=${TOKEN_1234}", "password=$DB1_PASSWORD",
         "api_key=your-api-key-1234", "api_key=xxxxxxxx1234", "password=********1",
         "token: sha256:0123456789abcdef", "secret: md5-0123456789abcdef",
@@ -72,6 +72,76 @@ def test_the_value_after_a_secret_name_is_masked(before: str, value: str, after:
 def test_what_is_no_secret_stays_readable(text: str) -> None:
     assert redact_secrets_in_text(text) == text
     assert "named-secret-value" not in scan_text_rule_ids(text)
+
+
+ARROWS = ["=>", "->", "==>", ":=", "==", "===", r"=\u003e", r"=\\u003E", "-&gt;", "=&gt;"]
+
+
+@pytest.mark.parametrize("arrow", ARROWS)
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("password {} ", " x"), ("db_password {} ", ", x"), (':password {} "', '", :n'),
+        ('password{}"', '"'), ("'api_key' {} '", "'"), ('[\'token\'] {} "', '"'),
+        ('{{\\"password\\"{}\\"', '\\"}'), ("client_secret\t{}\t'", "'"),
+        (r"client_secret\t{}\t'", "'"),
+    ],
+)
+def test_the_value_after_an_arrow_is_masked(before: str, after: str, arrow: str) -> None:
+    before = before.format(arrow)
+    text = before + PASSWORD + after
+    assert redact_secrets_in_text(text) == before + MARK + after
+    assert scan_text_rule_ids(text) == ["named-secret-value"]
+    _assert_a_stored_line_agrees(text)
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("    [password] => ", "\n"),  # print_r
+        ('["password"]=> string(15) "', '" }'), ('["password"]=>\n  string(15) "', '"\n}'),
+        ('["password"]=>\r\n\t string(15) "', '"'), (r'[\"password\"]=>\n  string(15) \"', r'\"'),
+        ("'password' => string '", "' (length=15)"),  # xdebug
+        ("'password' => string(15) \"", '"'),
+    ],
+)
+def test_the_value_in_a_php_dump_is_masked(before: str, after: str) -> None:
+    assert redact_secrets_in_text(before + PASSWORD + after) == before + MARK + after
+    _assert_a_stored_line_agrees(before + PASSWORD + after)
+
+
+def test_a_php_dump_names_a_word_in_brackets_as_a_key() -> None:
+    assert redact_secrets_in_text("[password] => correct_horse1") == f"[password] => {MARK}"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "token->value12345", "$token->user2name", "tiktoken==0.12.0rc1", "token == v1.12.0rc1",
+        "token => token.id12345", "token => verify_token2(token)", "secret == other_secret_2",
+        "password == args.password2", "token => { return token12345 }", "next_token => tok12345678",
+        "token -> https://h.example/oauth2/token", "password => hunter2", "token == None",
+        'password => "your-password-1"', "secret := vault:kv/data/db1", "token != abc12345678",
+        "existingSecret => nova-pg-1", 'password => string(9) "correctho"', "<!-- token --> abc12345",
+        '["token", "=> abc12345678"]', "secret/token => abc12345678",
+    ],
+)
+def test_what_is_no_secret_after_an_arrow_stays_readable(text: str) -> None:
+    assert redact_secrets_in_text(text) == text
+
+
+@pytest.mark.parametrize("arrow", ["=>", "->", ":=", "=="])
+def test_a_value_after_an_arrow_does_not_take_the_next_name(arrow: str) -> None:
+    """Masked together with the first value, the name would leave its own value in clear."""
+    for separator in (' = "', ': "', ": ", ' : "'):
+        text = f"password {arrow} abcd1234token{separator}{PASSWORD}"
+        assert PASSWORD not in redact_secrets_in_text(text)
+        _assert_a_stored_line_agrees(text)
+
+
+def _assert_a_stored_line_agrees(text: str) -> None:
+    line = redact_secrets_in_text(json.dumps({"v": text}))
+    assert json.loads(line) == redact_json_strings({"v": text})
 
 
 def test_a_rule_that_knows_the_value_names_it(tmp_path: Path) -> None:
@@ -175,7 +245,12 @@ def test_a_binary_with_a_named_value_is_kept(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "unit", ["token=", "password:", "token=a1b2c3d4(", "a", "secret=a.", "token = a_b.", "api key "]
+    "unit",
+    [
+        "token=", "password:", "token=a1b2c3d4(", "a", "secret=a.", "token = a_b.", "api key ",
+        "password==", "token => ", "token->", ":token:=a1", "password => a1b2c3d4", "[token]=>\\n  ",
+        "token==a1b2c3d4token==", "token => a_b.", "token => string(12) ",
+    ],
 )
 def test_a_5_mb_line_takes_linear_time(unit: str) -> None:
     pattern = _RULES[-1]["pattern"]

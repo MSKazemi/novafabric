@@ -101,7 +101,10 @@ PACK_NAME = "gitleaks-core-v0"
 #        any escape of a Python, C, JSON or shell string (`\0`, `\v`, `\012`, `\U0001f511`,
 #        `\\n`) and after a colour code written as one (`\033[0m`, `\x1b[0m`, `\e[0m`).
 #        `bearer-token` leaves `Bearer x2_password="…"` to `named-secret-value`.
-PACK_VERSION = "0.15.1"
+# 0.15.2: no new rule; `named-secret-value` also reads a value after an arrow, `:=` or `==`
+#        (`:password => "…"`, `token := "…"`), and one in a PHP dump
+#        (`["password"]=> string(15) "…"`, `[password] => …`).
+PACK_VERSION = "0.15.2"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
 # A rule that must not start inside a longer token is bounded on the left. In a
@@ -516,18 +519,16 @@ _NAMED_CHAR = r"[A-Za-z0-9_+/=~!@#%^*?.:\-]"
 #: `next_token`, `PageToken` and the like mark a place in a list; a replay needs them.
 _PAGING_WORDS = ("next", "page", "pagination", "continuation", "cursor", "update", "sequence")
 _NOT_PAGING = "".join(rf"(?<!{word})(?<!{word}[ _-])" for word in _PAGING_WORDS)
-_NAMED_HEAD = (
-    # Not a part of a path or an ARN (`...:secret:aws/x`).
-    r"(?=[pPsStTaA])(?=(?i:pas|sec|tok|api|acc))(?<![:/])"
+_NAME_START = r"(?=[pPsStTaA])(?=(?i:pas|sec|tok|api|acc))"
+_SECRET_NAME = (
+    _NAME_START +
     # `existingSecret=name` in a Helm chart names a Kubernetes object.
     r"(?i:pass(?:word|wd|phrase)|(?<!existing)secret(?:[_-]?key)?|(?:api|access)[_ -]?key"
     rf"|(?=t){_NOT_PAGING}token)"
-    # A quote in JSON text that is itself a JSON string has 1, 3, 7, ... backslashes. All are
-    # read: a stored line has one level more than the string whose digest is taken.
-    r"(?:[ \t]{0,4}[:=][ \t]{0,4}\\*+[\"']"
-    r"|=|:[ \t]{0,4}"
-    # `x = some_name.attr` without quotes is code.
-    rf"|[ \t]{{1,4}}=[ \t]{{0,4}}(?![a-z0-9]{{0,64}}[_.][a-z0-9_.]{{0,128}}+(?!{_NAMED_CHAR})))"
+)
+#: Lower-case words joined by `_` or `.` and without quotes are code (`x = some_name.attr`).
+_NOT_CODE = rf"(?![a-z0-9]{{0,64}}[_.][a-z0-9_.]{{0,128}}+(?!{_NAMED_CHAR}))"
+_NO_SECRET = (
     r"(?![:=]|\*\*"
     r"|[A-Za-z0-9_.]{1,128}+[(\[{]"  # a call or a subscript
     r"|[A-Za-z][A-Za-z0-9+.\-]{0,30}+://"  # a URL: its own rules read it
@@ -536,15 +537,52 @@ _NAMED_HEAD = (
     r"|(?:env|file|vault|arn|ref|op):"  # where the secret is, not the secret
     r"|your[_-]|x{4}))"  # a placeholder
 )
-#: The name and, right after it, the start of a value.
-_NAMED_VALUE = (
-    _NAMED_HEAD +
+_NAMED_HEAD = (
+    # Not a part of a path or an ARN (`...:secret:aws/x`).
+    rf"(?<![:/]){_SECRET_NAME}"
+    # A quote in JSON text that is itself a JSON string has 1, 3, 7, ... backslashes. All are
+    # read: a stored line has one level more than the string whose digest is taken.
+    r"(?:[ \t]{0,4}[:=][ \t]{0,4}\\*+[\"']"
+    r"|=|:[ \t]{0,4}"
+    rf"|[ \t]{{1,4}}=[ \t]{{0,4}}{_NOT_CODE})"
+    + _NO_SECRET
+)
+_VALUE_START = (
     # Looked for before the value is read: once it is, the match cannot fail, so no text is
     # read twice and the scan stays linear.
     rf"(?={_NAMED_CHAR}{{8}})(?={_NAMED_CHAR}{{0,64}}?[0-9])"
     rf"(?={_NAMED_CHAR}{{0,64}}?[A-Za-z])"
 )
+#: The name and, right after it, the start of a value.
+_NAMED_VALUE = _NAMED_HEAD + _VALUE_START
 _NAMED_SECRET = _NAMED_VALUE + rf"({_NAMED_CHAR}++)"
+
+# The same after an arrow, `:=` or `==`. No JSON key has one of these behind it, so the name
+# may be quoted, or stand in brackets. A tab is escaped in a stored line, `>` in some JSON.
+_GAP = r"(?:[ \t]|\\++t){0,4}+"
+_GT = r"(?:>|\\++u003[eE]|&gt;)"
+_ARROW = rf"={{1,2}}{_GT}|:=|={{2,3}}+(?!{_GT})"
+_ARROW_NAMED_HEAD = (
+    # `:password => "x"` is a Ruby symbol.
+    rf"(?<!/){_SECRET_NAME}(?:\\*+[\"'])?(?:"
+    # PHP: `["password"]=>` and, often on the next line, `string(15) "x"`; `[password] => x`.
+    rf"\]?{_GAP}={_GT}(?:[ \t\r\n]|\\++[rnt]){{0,64}}+string(?:\([0-9]{{1,6}}\))? \\*+[\"']"
+    rf"|\]{_GAP}={_GT}{_GAP}"
+    rf"|\]?{_GAP}(?:{_ARROW}|-{_GT}){_GAP}\\*+[\"']"
+    # Without quotes, `token->x` is a member in C and PHP, and `tiktoken==0.12.0rc1` a version.
+    rf"|\]?{_GAP}(?:{_ARROW}|-{_GT}(?=[ \t]|\\++t)|(?:(?<=[ \t])|(?<=\\t))-{_GT}){_GAP}"
+    rf"(?!v?[0-9]{{1,8}}\.[0-9]){_NOT_CODE})"
+    + _NO_SECRET
+)
+_ARROW_NAMED_VALUE = (
+    _ARROW_NAMED_HEAD + _VALUE_START +
+    # It must not take the next name with it (`password => a1token = "x"`): the value after that
+    # one would have no name left. The same once that value is masked, so that a second pass
+    # changes nothing. Looked for in the first 128 characters, for linear time.
+    rf"(?!{_NAMED_CHAR}{{0,128}}?"
+    rf"(?={_SECRET_NAME}(?:(?<=(?i: key))|(?![:=]{{1,3}}+{_NAMED_CHAR})))"
+    rf"(?:{_NAMED_HEAD}|{_ARROW_NAMED_HEAD})(?:\[REDACTED:|{_VALUE_START}))"
+)
 
 # An opaque bearer token has no shape of its own. After an `Authorization` name any run
 # of 8 is one; anywhere else it needs 16 characters and a digit, which prose such as
@@ -731,7 +769,10 @@ _RULES: list[dict[str, Any]] = [
     # Last: it reads a name only, so any rule that knows the value names it better.
     {"id": "named-secret-value", "severity": "medium",
      "secret_group": 1, "yields": True,
-     "pattern": re.compile(_NAMED_SECRET)},
+     # The start of a name is looked for once, not for each of the two forms.
+     "pattern": re.compile(
+         rf"{_NAME_START}(?:{_NAMED_VALUE}|{_ARROW_NAMED_VALUE})({_NAMED_CHAR}++)"
+     )},
 ]
 
 _PACK_RULES_HASH = "sha256:" + hashlib.sha256(
@@ -757,7 +798,7 @@ _RULE_SINCE: dict[str, tuple[int, ...]] = {
 }
 #: The last pack that changed what an existing rule reads. Leaving out newer rules gives
 #: exactly the rules of this pack and of later ones, and not those of an earlier one.
-_LAST_CHANGED_RULE = (0, 15, 1)
+_LAST_CHANGED_RULE = (0, 15, 2)
 
 
 def _pack_number(version: object) -> tuple[int, ...] | None:
@@ -1548,7 +1589,9 @@ def _redact_named(
 
 
 #: A value after a name in a stored line, where another rule masked a part of it.
-_MARKED_VALUE_RE = re.compile(rf"{_NAMED_HEAD}((?:{_NAMED_CHAR}|\[REDACTED:[A-Za-z0-9:\-]+\])++)")
+_MARKED_VALUE_RE = re.compile(
+    rf"(?:{_NAMED_HEAD}|{_ARROW_NAMED_HEAD})((?:{_NAMED_CHAR}|\[REDACTED:[A-Za-z0-9:\-]+\])++)"
+)
 
 
 def _mask_marked_values(

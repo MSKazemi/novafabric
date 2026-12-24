@@ -14306,6 +14306,9 @@ def create_app(
 
     # ---------- Rebuild metadata DB (nova rebuild-metadata-db, FR-04) ----------
 
+    # One rebuild at a time: two of them can name the same target database.
+    _rebuild_turn = asyncio.Lock()
+
     @app.post("/api/admin/rebuild-metadata-db", dependencies=[Depends(verify_token)])
     async def api_rebuild_metadata_db(body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
         """Disaster-recovery rebuild of the metadata DB from the chain log.
@@ -14325,15 +14328,21 @@ def create_app(
 
         try:
             from novafabric.object_capsule_store.backend_router import make_adapter
+            from novafabric.object_capsule_store.models import RebuildReport
             from novafabric.object_capsule_store.rebuild import (
                 rebuild_metadata_db as _rebuild,
             )
             from novafabric.object_capsule_store.rebuild import require_durable_source
 
-            adapter = make_adapter(backend=backend)
-            # The in-memory `local` adapter is empty here: refuse, never "ok" with 0.
-            require_durable_source(adapter)
-            report = _rebuild(adapter=adapter, prefix=prefix, target_db=target_db)
+            def rebuild_from_store() -> RebuildReport:
+                adapter = make_adapter(backend=backend)
+                # The in-memory `local` adapter is empty here: refuse, never "ok" with 0.
+                require_durable_source(adapter)
+                return _rebuild(adapter=adapter, prefix=prefix, target_db=target_db)
+
+            # In a thread: a slow store must not hold the other requests.
+            async with _rebuild_turn:
+                report = await asyncio.to_thread(rebuild_from_store)
             return {
                 "ok": not report.failures,
                 "failures": report.failures,

@@ -484,6 +484,64 @@ class TestLastUsed:
         assert first is not None
 
 
+def _store(db: Path, key_id: str, column: str, value: str) -> None:
+    conn = sqlite3.connect(str(db))
+    conn.execute(f"UPDATE api_keys SET {column} = ? WHERE key_id = ?", (value, key_id))
+    conn.commit()
+    conn.close()
+
+
+class TestStoredTimes:
+    """A time in a key row that cannot be read, or has no time zone to compare it by."""
+
+    BAD = ["soon", "", "2099-01-01T00:00:00"]
+
+    @pytest.mark.parametrize("stored", BAD)
+    @pytest.mark.parametrize("column", ["expires_at", "rotate_expires_at"])
+    def test_a_key_with_an_unreadable_end_is_refused(
+        self, db: Path, column: str, stored: str, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        key, record = create_key("alice@x", ["reader"], actor="test", db_path=db)
+        _store(db, record["key_id"], column, stored)
+        with caplog.at_level("WARNING", logger="novafabric"):
+            assert verify_key(key, db_path=db) is None
+        assert record["key_id"] in caplog.text
+        assert key not in caplog.text
+
+    @pytest.mark.parametrize("stored", BAD)
+    def test_an_unreadable_last_use_refuses_no_key_and_is_replaced(
+        self, db: Path, stored: str
+    ) -> None:
+        key, record = create_key("alice@x", ["reader"], actor="test", db_path=db)
+        _store(db, record["key_id"], "last_used_at", stored)
+        ctx = verify_key(key, db_path=db)
+        assert ctx is not None and ctx.roles == ["reader"]
+        used = list_keys(db_path=db)[0]["last_used_at"]
+        assert datetime.fromisoformat(used).tzinfo is not None
+
+    @pytest.mark.parametrize("stored", BAD)
+    def test_a_key_with_an_unreadable_expiry_is_not_rotated(
+        self, db: Path, stored: str
+    ) -> None:
+        from novafabric._stored_record import StoredRecordError
+
+        _, record = create_key("alice@x", ["reader"], actor="test", db_path=db)
+        _store(db, record["key_id"], "expires_at", stored)
+        with pytest.raises(StoredRecordError):
+            rotate_key(record["key_id"], actor="test", db_path=db)
+        conn = sqlite3.connect(str(db))
+        rows = conn.execute("SELECT key_id, rotated_to FROM api_keys").fetchall()
+        conn.close()
+        assert rows == [(record["key_id"], None)]
+
+    def test_a_time_in_another_zone_still_counts(self, db: Path) -> None:
+        key, record = create_key("alice@x", ["reader"], actor="test", db_path=db)
+        _store(db, record["key_id"], "expires_at", "2099-01-01T00:00:00+05:00")
+        assert verify_key(key, db_path=db) is not None
+        _store(db, record["key_id"], "expires_at", "2001-01-01T00:00:00+05:00")
+        assert verify_key(key, db_path=db) is None
+
+
 # ---------------------------------------------------------------------------
 # CLI rotate — nova server api-key rotate
 # ---------------------------------------------------------------------------
