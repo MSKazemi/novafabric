@@ -13,10 +13,13 @@ Python <-> Go interop holds over the same Kafka/NATS topic.
 from __future__ import annotations
 
 import base64
+import json
 import re
+from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 from ulid import ULID
 
 from novafabric.envelope import EventEnvelope, EventType
@@ -93,6 +96,22 @@ def test_to_cloudevents_id_is_event_id() -> None:
 def test_to_cloudevents_source_is_agent_uri() -> None:
     ce = to_cloudevents(EventEnvelope(**_minimal_event(agent_id="test-agent-v1")))
     assert ce["source"] == "nova://agent/test-agent-v1"
+
+
+def test_source_matches_the_go_mapping() -> None:
+    """The Go test reads the same file; a null source is an agent id both refuse."""
+    path = Path(__file__).parents[1] / "collector/pkg/envelope/testdata/agent_id_sources.json"
+    cases = json.loads(path.read_text(encoding="utf-8"))
+    assert cases
+    for case in cases:
+        event = _minimal_event(agent_id=case["agent_id"])
+        if case["source"] is None:
+            with pytest.raises(ValidationError):
+                EventEnvelope(**event)
+            continue
+        ce = to_cloudevents(EventEnvelope(**event))
+        assert ce["source"] == case["source"]
+        assert from_cloudevents(ce).agent_id == case["agent_id"]
 
 
 def test_to_cloudevents_type_is_event_type() -> None:

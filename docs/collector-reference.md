@@ -313,7 +313,7 @@ config loads.
 | Option | Default | Effect |
 |---|---|---|
 | `local_wal` | `false` | Sign with the local dev key (see [The dev key](#the-dev-key)). The only signer that works today |
-| `fail_open` | `false` | `false`: with no signer the processor refuses to start, and a batch that fails to sign is dropped. `true`: batches go out unsigned, with a warning at start |
+| `fail_open` | `false` | `false`: with no signer the processor refuses to start, and a batch that fails to sign is refused: the client may retry it, except one that cannot be encoded (a string that is not valid UTF-8), which it must drop. `true`: batches go out unsigned, with a warning at start |
 | `keystore_endpoint` | — | **planned**, not usable: a set value makes the processor refuse to start, because the KMS keystore needs an mTLS client certificate the config has no fields for |
 | `timeout` | `5s` | Deadline for signing one batch. Must be greater than 0: `0` or a negative value fails `validate` (it does not mean "no timeout") |
 | `send_batch_size` | `1000` | Accepted, no effect yet |
@@ -326,8 +326,8 @@ The Go KMS keystore behind `keystore_endpoint` (`novaseal.NewKeystore` in
 (5 minutes, 1 hour). It also refuses an endpoint, or a redirect, that is not `https://`, because
 the KMS answers with the private key; `http://` is accepted only on a loopback address.
 
-The processor drops log records whose JSON body carries an `envelope_version` other than
-`"1"`, then writes the signature into the resource attributes `nova.batch.signature`
+The processor drops log records whose JSON body carries an `envelope_version`, or whose
+attributes carry a `nova.envelope_version`, other than `"1"`, then writes the signature into the resource attributes `nova.batch.signature`
 (base64 Ed25519) and `nova.batch.signing_key_id`.
 
 **Metrics.** The processor records `nova_batch_sign_latency_seconds` and

@@ -2,9 +2,13 @@ package envelope
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	cloudevents "github.com/cloudevents/sdk-go/v2"
 )
@@ -20,7 +24,7 @@ func traceparentFromEnvelope(e *EventEnvelope) string {
 //
 // Field mapping:
 //   - id         ← EventID
-//   - source     ← "nova://agent/{AgentID}"
+//   - source     ← "nova://agent/{AgentID}", the id unescaped, as in Python
 //   - type       ← EventType
 //   - time       ← StartedAt
 //   - specversion = "1.0"
@@ -28,11 +32,20 @@ func traceparentFromEnvelope(e *EventEnvelope) string {
 //   - data       ← Payload (raw JSON bytes)
 //   - subject, dataschema, datacontenttype ← CloudEventsExtensions, when present
 //
-// Returns an error if the envelope payload is not valid JSON and is non-empty.
+// Returns an error if the envelope payload is not valid JSON and is non-empty, or
+// [ErrInvalidAgentID] if the schema does not allow the AgentID.
 func ToCloudEvent(e *EventEnvelope) (cloudevents.Event, error) {
+	if !validAgentID(e.AgentID) {
+		return cloudevents.Event{}, ErrInvalidAgentID
+	}
 	ce := cloudevents.NewEvent()
 	ce.SetID(e.EventID)
-	ce.SetSource(fmt.Sprintf("nova://agent/%s", e.AgentID))
+	// Not SetSource: it parses the string as a URL, so it percent-encoded a
+	// non-ASCII id and, for one such as "a%zz", left the source empty. An opaque
+	// URL is written as it stands.
+	attrs := ce.Context.AsV1() // a copy
+	attrs.Source.URL = url.URL{Scheme: "nova", Opaque: "//agent/" + e.AgentID}
+	ce.Context = attrs
 	ce.SetType(e.EventType)
 	ce.SetTime(e.StartedAt)
 	ce.SetSpecVersion("1.0")
@@ -99,6 +112,44 @@ func ToCloudEvent(e *EventEnvelope) (cloudevents.Event, error) {
 	return ce, nil
 }
 
+// ErrInvalidAgentID reports an agent id the envelope schema does not allow:
+// empty, or holding whitespace, a control character or invalid UTF-8.
+var ErrInvalidAgentID = errors.New("envelope: agent_id must be non-empty UTF-8 without whitespace or control characters")
+
+// validAgentID applies the schema's agent_id pattern, ^[^\s\x00-\x1F]+$, with
+// the whitespace the Python model uses (Unicode).
+func validAgentID(id string) bool {
+	if id == "" || !utf8.ValidString(id) {
+		return false
+	}
+	return !strings.ContainsFunc(id, func(r rune) bool { return r < 0x20 || unicode.IsSpace(r) })
+}
+
+// rawSource returns the source as it was written. URL.String percent-encodes what
+// the sender did not, which changed a non-ASCII agent id. An empty fragment (a
+// trailing '#') is lost when the SDK parses an event and cannot be restored.
+func rawSource(u url.URL) string {
+	if u.Opaque != "" || u.User != nil {
+		return u.String()
+	}
+	path := u.RawPath // set only when it differs from the default encoding
+	if path == "" {
+		path = u.EscapedPath()
+	}
+	s := u.Scheme + "://" + u.Host + path
+	if u.ForceQuery || u.RawQuery != "" {
+		s += "?" + u.RawQuery
+	}
+	if u.Fragment != "" {
+		fragment := u.RawFragment
+		if fragment == "" {
+			fragment = u.EscapedFragment()
+		}
+		s += "#" + fragment
+	}
+	return s
+}
+
 // traceparentPattern is the W3C Trace Context version-00 traceparent: lowercase hex trace-id
 // (32) and parent-id (16), any two-hex-digit flags. It is the same pattern the Python mapper
 // (src/novafabric/envelope/cloudevents.py, _TRACEPARENT_RE) applies.
@@ -152,12 +203,15 @@ func FromCloudEvent(ce cloudevents.Event) (*EventEnvelope, error) {
 	}
 
 	// Parse source: "nova://agent/{AgentID}"
-	src := ce.Source()
+	src := rawSource(ce.Context.AsV1().Source.URL)
 	const prefix = "nova://agent/"
 	if len(src) > len(prefix) && src[:len(prefix)] == prefix {
 		e.AgentID = src[len(prefix):]
 	} else {
 		return nil, fmt.Errorf("envelope: unexpected CloudEvent source %q (want nova://agent/<id>)", src)
+	}
+	if !validAgentID(e.AgentID) {
+		return nil, ErrInvalidAgentID
 	}
 
 	// Reconstruct TraceID and SpanID from traceparent extension.

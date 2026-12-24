@@ -1,0 +1,138 @@
+[
+  {
+    "agent_id": "nova-sdk/python",
+    "source": "nova://agent/nova-sdk/python"
+  },
+  {
+    "agent_id": "agent-\u00e9",
+    "source": "nova://agent/agent-\u00e9"
+  },
+  {
+    "agent_id": "\u30a8\u30fc\u30b8\u30a7\u30f3\u30c8",
+    "source": "nova://agent/\u30a8\u30fc\u30b8\u30a7\u30f3\u30c8"
+  },
+  {
+    "agent_id": "a%zz",
+    "source": "nova://agent/a%zz"
+  },
+  {
+    "agent_id": "a%41",
+    "source": "nova://agent/a%41"
+  },
+  {
+    "agent_id": "a%C3%A9",
+    "source": "nova://agent/a%C3%A9"
+  },
+  {
+    "agent_id": "a%",
+    "source": "nova://agent/a%"
+  },
+  {
+    "agent_id": "a?b#c",
+    "source": "nova://agent/a?b#c"
+  },
+  {
+    "agent_id": "a#",
+    "source": "nova://agent/a#"
+  },
+  {
+    "agent_id": "a?",
+    "source": "nova://agent/a?"
+  },
+  {
+    "agent_id": "?",
+    "source": "nova://agent/?"
+  },
+  {
+    "agent_id": "#x#y",
+    "source": "nova://agent/#x#y"
+  },
+  {
+    "agent_id": "\"x\"",
+    "source": "nova://agent/\"x\""
+  },
+  {
+    "agent_id": "a\\b",
+    "source": "nova://agent/a\\b"
+  },
+  {
+    "agent_id": "<a>&b",
+    "source": "nova://agent/<a>&b"
+  },
+  {
+    "agent_id": "//evil.example/x",
+    "source": "nova://agent///evil.example/x"
+  },
+  {
+    "agent_id": "../x",
+    "source": "nova://agent/../x"
+  },
+  {
+    "agent_id": "a:b@c",
+    "source": "nova://agent/a:b@c"
+  },
+  {
+    "agent_id": "[::1]",
+    "source": "nova://agent/[::1]"
+  },
+  {
+    "agent_id": "a|b^c`d{e}",
+    "source": "nova://agent/a|b^c`d{e}"
+  },
+  {
+    "agent_id": "\u007f",
+    "source": "nova://agent/\u007f"
+  },
+  {
+    "agent_id": "a\u200bb",
+    "source": "nova://agent/a\u200bb"
+  },
+  {
+    "agent_id": "\ud83d\ude42",
+    "source": "nova://agent/\ud83d\ude42"
+  },
+  {
+    "agent_id": "",
+    "source": null
+  },
+  {
+    "agent_id": "a b",
+    "source": null
+  },
+  {
+    "agent_id": " a",
+    "source": null
+  },
+  {
+    "agent_id": "a\tb",
+    "source": null
+  },
+  {
+    "agent_id": "a\n",
+    "source": null
+  },
+  {
+    "agent_id": "a\u0000",
+    "source": null
+  },
+  {
+    "agent_id": "a\u001f",
+    "source": null
+  },
+  {
+    "agent_id": "a\u0085b",
+    "source": null
+  },
+  {
+    "agent_id": "a\u00a0b",
+    "source": null
+  },
+  {
+    "agent_id": "a\u2028b",
+    "source": null
+  },
+  {
+    "agent_id": "a\u3000b",
+    "source": null
+  }
+]

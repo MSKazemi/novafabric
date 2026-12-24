@@ -13,6 +13,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/consumer"
+	"go.opentelemetry.io/collector/consumer/consumererror"
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/plog"
 	"go.opentelemetry.io/collector/pdata/plog/plogotlp"
@@ -93,13 +94,14 @@ func (p *novaSealBatchSignerProcessor) Shutdown(_ context.Context) error {
 // forwards the annotated plog.Logs to the next consumer.
 //
 // Envelope validation (BQ-017):
-//   - Log records whose JSON body contains envelope_version != "1" are removed
-//     before signing and are never forwarded.  An observable error is emitted
+//   - Log records whose JSON body contains envelope_version != "1", or whose
+//     nova.envelope_version attribute is not "1", are removed before signing and are never forwarded.  An observable error is emitted
 //     via slog and the nova_invalid_envelope_version_total counter.
 //
 // If signing fails:
 //   - fail_open=false → returns an error; the batch is dropped and the next
-//     consumer is NOT called.
+//     consumer is NOT called. The error is permanent only when the batch cannot
+//     be encoded; a failing signer may work on a retry.
 //   - fail_open=true  → logs a warning and forwards the unsigned batch.
 func (p *novaSealBatchSignerProcessor) ConsumeLogs(ctx context.Context, ld plog.Logs) error {
 	if p.signer == nil {
@@ -118,7 +120,9 @@ func (p *novaSealBatchSignerProcessor) ConsumeLogs(ctx context.Context, ld plog.
 	resourceLogs, err := resourceLogsToProto(ld)
 	if err != nil {
 		if !p.cfg.FailOpen {
-			return fmt.Errorf("novaseal_batch_signer: %w", err)
+			// Permanent: the same batch fails the same way every time, and a client
+			// that is told to retry would send it for ever.
+			return consumererror.NewPermanent(fmt.Errorf("novaseal_batch_signer: %w", err))
 		}
 		resourceLogs = encodableResourceLogs(ld)
 	}
@@ -180,12 +184,12 @@ func encodableResourceLogs(ld plog.Logs) []*otlplogspb.ResourceLogs {
 }
 
 // filterInvalidEnvelopeVersions removes log records whose JSON body contains
-// envelope_version != envelope.EnvelopeVersion ("1").  Records are dropped
+// envelope_version, or whose attributes contain nova.envelope_version, with a
+// value other than envelope.EnvelopeVersion ("1").  Records are dropped
 // in-place from ld.  Unknown versions are logged at Error level and counted.
 //
-// Records whose body is not JSON (e.g. plain text) are passed through: only
-// records with a parseable envelope_version field that differs from "1" are
-// rejected.
+// A record that names no version in either place (e.g. plain text) is passed
+// through.
 func (p *novaSealBatchSignerProcessor) filterInvalidEnvelopeVersions(ld plog.Logs) {
 	for i := 0; i < ld.ResourceLogs().Len(); i++ {
 		rl := ld.ResourceLogs().At(i)
@@ -193,8 +197,14 @@ func (p *novaSealBatchSignerProcessor) filterInvalidEnvelopeVersions(ld plog.Log
 			sl := rl.ScopeLogs().At(j)
 			sl.LogRecords().RemoveIf(func(lr plog.LogRecord) bool {
 				ver, ok := envelopeVersionFromRecord(lr)
+				if !ok || ver == envelope.EnvelopeVersion {
+					// envelope.ToOTLPLogRecord writes the version there, not in the body.
+					if attr, found := lr.Attributes().Get("nova.envelope_version"); found {
+						ver, ok = attr.AsString(), true
+					}
+				}
 				if !ok {
-					// Body is not JSON or has no envelope_version field — pass through.
+					// No version in the body or the attributes — pass through.
 					return false
 				}
 				if ver == envelope.EnvelopeVersion {
