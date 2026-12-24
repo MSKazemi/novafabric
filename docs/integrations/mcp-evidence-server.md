@@ -304,10 +304,10 @@ A tool call the server refuses returns a normal result with `isError: true` and
 | `outside_scope` | The capsule entry or bundle file is a symbolic link or resolves outside its scope directory. |
 | `capsule_not_found` | No capsule directory of that name in scope. |
 | `ambiguous_capsule` | More than one scope directory holds that name. Pass `root`. |
-| `capsule_unreadable` | The signed manifest's signature does not verify, or the manifest is present but unusable: a link, a special file such as a FIFO, over 16 MiB, not valid UTF-8, JSON or YAML, nested too deeply to parse, or not a mapping. Also a capsule that cannot be examined (permissions, I/O error), so that it is not reported as absent. |
+| `capsule_unreadable` | The signed manifest's signature does not verify, or the manifest is present but unusable: a link, a special file such as a FIFO, over 16 MiB, not valid UTF-8, JSON or YAML, nested too deeply to parse, or not a mapping. Also a capsule that cannot be examined (permissions, I/O error), so that it is not reported as absent. Without `root`, also when one scope holds a readable capsule of that name and another cannot be examined; pass `root`. |
 | `bundle_not_found` | No file of that bundle name in scope. |
 | `ambiguous_bundle` | More than one scope directory holds that bundle name. Pass `root`. |
-| `bundle_unreadable` | The bundle is not a regular file, not a usable ZIP bundle or too large, or the configured trust list cannot be used, or the file cannot be examined (permissions, I/O error). |
+| `bundle_unreadable` | The bundle is not a regular file, not a usable ZIP bundle or too large, or the configured trust list cannot be used, or the file cannot be examined (permissions, I/O error). Without `root`, also when another scope holds a readable bundle of that name; pass `root`. |
 | `scope_unreadable` | `list_capsules` could not read a scope directory: it was removed, or permissions or an I/O error stop it. On `main`, not in v0.122.0 or earlier. |
 | `response_too_large` | The result would exceed 512 KiB. Ask for a smaller page. |
 | `internal_error` | The tool failed. The exception type is in the result. Its type and code location are on the server's stderr. |
