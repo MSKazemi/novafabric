@@ -8970,7 +8970,16 @@ Run the five-check SoD verifier. Loads the Proposal and Approval bundles, loads 
 When a capsule has more than one stored proposal (for example after a re-proposal), the checks
 run on one of them: of those whose signature verifies, the one with the latest signed
 `timestamp`. A re-proposal therefore needs its own approval; until it has one, the capsule
-fails with exit `8`, even if an earlier proposal was approved.
+fails with exit `8`, even if an earlier proposal was approved. If two have the same time, the
+one without an approval decides (works today).
+
+A proposal that cannot be read comes before all of these, because it may be the newest: a damaged
+file (exit `11`), or a signed proposal that is not a JSON object (exit `3`) or has no readable
+`timestamp` (exit `7`, or an earlier check that it fails, such as exit `8` without an approval).
+It blocks the capsule even when a later proposal is approved, and a new proposal does not help.
+The messages for these three cases, and for a missing approval, name the proposal. Check where
+it came from, then restore its file or move it out of the store:
+`<data-dir>/promote/<capsule-id>/proposal/<proposal-uuid>.json`.
 
 ```bash
 nova seal verify capsule-abc123 --ca-bundle /etc/novaseal/promote-ca.pem
@@ -9005,7 +9014,7 @@ self-signed signer and is meant for local development only. `nova serve`, `nova 
 | 2 | Approver cert subject ∈ `policy.approver_key_ids` | 4 |
 | 3 | `proposal_digest` in Approval = SHA-256(JCS(Proposal envelope bytes)) | 5 |
 | 4 | `approver_subject ≠ proposer_subject`, and the two signing keys differ (no self-approval; one key with certificates under two names is one signer) | 6 |
-| 5 | Approval timestamp > Proposal timestamp (ordering) | 7 |
+| 5 | Approval timestamp > Proposal timestamp (ordering); a time that is missing or cannot be read fails too, and the message names the proposal | 7 |
 
 Additional exit codes:
 - `3` — also: no trust root configured, a signer that does not chain to it, a signed
