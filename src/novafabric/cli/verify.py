@@ -413,7 +413,7 @@ def verify_cmd(
             if json_out:
                 _emit_json(_bundle_refusal(f"bundle not found: {capsule_dir.name}"))
             else:
-                console.print(f"[red]Error:[/red] bundle not found: {capsule_dir}")
+                console.print(f"[red]Error:[/red] bundle not found: {safe(capsule_dir)}")
             raise typer.Exit(code=1)
         _verify_evidence_bundle(
             capsule_dir,
@@ -522,7 +522,7 @@ def verify_cmd(
             )
             raise typer.Exit(code=1)
         console.print(
-            f"[yellow]No .seal/ directory found in {capsule_dir}[/yellow]\n"
+            f"[yellow]No .seal/ directory found in {safe(capsule_dir)}[/yellow]\n"
             "This capsule was not sealed with NovaSeal. Sealing is opt-in: run "
             "`nova seal init` once to create a local sealing identity (or configure "
             "novaseal.yaml), then capture again."
