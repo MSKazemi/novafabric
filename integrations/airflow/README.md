@@ -362,6 +362,9 @@ python3 integrations/airflow/live/check.py --work ~/nova-airflow-live
 - If Airflow does not start, it stops at once and prints the end of the log.
 - On a failure, look at `standalone.log` and `airflow-home/logs` in the work folder.
 
+A comparison with Airflow alone and with OpenLineage is prepared but has not been run:
+[method and harness](compare/README.md).
+
 ## What it touches
 
 - **Airflow.** The Task SDK's `BaseOperator`, the task instance in the context, and
