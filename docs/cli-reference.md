@@ -9963,9 +9963,10 @@ Steps performed in one DB transaction:
    further back and does not restore the version you just withdrew. `--to` still restores it,
    and the version that rollback had put in its place can still be chosen later (works today).
    A version an operator archived while it was in production is skipped too, until `--to` restores
-   it. If nothing is left to choose, the command writes nothing and exits 1.
-   When the history does not say whether a version was withdrawn, the command writes nothing
-   and asks for `--to`.
+   it. If nothing is left to choose, or the history does not say whether a version was
+   withdrawn, the command writes nothing, exits 1 and prints the `nova rollback … --to` command
+   for each version that can be named, with a note on those an operator archived. The dashboard's
+   rollback dialog offers the same list.
 3. Archive the current production version.
 4. Promote the prior version back to `production`.
 5. Write an audit log entry with a `rollback_reason` and a `gate` field.

@@ -594,8 +594,10 @@ def test_only_an_archived_version_left_is_a_refusal_and_can_be_named(
 ) -> None:
     _steps(tmp_path, db, steps)
     before = {a["version"]: a["status"] for a in service.list_assets(None, None, db_path=db)}
-    with pytest.raises(service.RollbackError, match="an operator archived.*--to"):
+    with pytest.raises(service.RollbackError, match="an operator archived.*--to") as refused:
         service.rollback_asset("t", None, actor="sre", db_path=db)
+    archived = {v["version"]: v["archived_by_operator"] for v in refused.value.versions}
+    assert archived[f"{named}.0.0"] is True
     assert {a["version"]: a["status"] for a in service.list_assets(None, None, db_path=db)} == before
     assert _steps(tmp_path, db, f"<{named}") == [named]
 
@@ -605,8 +607,10 @@ def test_only_withdrawn_versions_left_is_a_refusal(
     tmp_path: Path, db: Path, steps: str
 ) -> None:
     _steps(tmp_path, db, steps)
-    with pytest.raises(service.RollbackError, match="earlier rollback withdrew"):
+    with pytest.raises(service.RollbackError, match="earlier rollback withdrew") as refused:
         service.rollback_asset("t", None, actor="sre", db_path=db)
+    assert refused.value.versions  # each can still be named
+    assert not any(v["archived_by_operator"] for v in refused.value.versions)
 
 
 @pytest.mark.parametrize("via", ["rollback", None])
@@ -627,7 +631,11 @@ def test_a_history_that_cannot_tell_refuses_and_asks_for_a_version(
     conn.commit()
     conn.close()
 
-    with pytest.raises(service.RollbackError, match="--to"):
+    with pytest.raises(service.RollbackError, match="--to") as refused:
         service.rollback_asset("t", None, actor="sre", db_path=db)
+    assert refused.value.versions == [
+        {"version": "2.0.0", "archived_by_operator": None},
+        {"version": "1.0.0", "archived_by_operator": False},
+    ]
     assert service.get_asset("t", "3.0.0", db_path=db)["status"] == "production"
     assert _steps(tmp_path, db, "<2") == ["2"]

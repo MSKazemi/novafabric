@@ -126,7 +126,16 @@ class SelfApprovalError(SoDViolationError):
 
 
 class RollbackError(Exception):
-    pass
+    """A rollback was refused; nothing was written.
+
+    When no version could be chosen automatically, *versions* lists those that can be
+    named instead, latest in production first: ``version``, and ``archived_by_operator``
+    (``None`` when the status history does not say how it left production).
+    """
+
+    def __init__(self, message: str, versions: list[dict[str, Any]] | None = None) -> None:
+        super().__init__(message)
+        self.versions = versions or []
 
 
 class UnregisterBlockedError(Exception):
@@ -1494,11 +1503,11 @@ def _production_history(conn: sqlite3.Connection, name: str) -> list[str]:
 
 def _withdrawn_versions(
     conn: sqlite3.Connection, name: str
-) -> tuple[set[str], set[str]]:
-    """``(withdrawn, unclear)``: versions of *name* a rollback must not pick by itself.
+) -> tuple[set[str], set[str], set[str]]:
+    """``(withdrawn, archived, unclear)``: what a rollback of *name* must not pick by itself.
 
-    An operator who archives a version in production withdraws it, until it
-    enters production again.
+    *archived* holds the versions an operator archived while they were in
+    production, until they enter it again.
 
     A rollback withdraws the version it archives, until that version enters
     production again. The exception is an undo: a rollback to a version that is
@@ -1559,7 +1568,7 @@ def _withdrawn_versions(
     ):
         if last_status.get(str(a["version"])) != AssetStatus.archived.value:
             unclear.add(str(a["version"]))
-    return archived.union(stand_in), unclear
+    return set(stand_in), archived, unclear
 
 
 def _choose_rollback(
@@ -1605,15 +1614,21 @@ def _choose_rollback(
             )
     else:
         target_row = None
-        withdrawn, unclear = _withdrawn_versions(conn, name)
+        withdrawn, archived, unclear = _withdrawn_versions(conn, name)
+        nameable: list[dict[str, Any]] = [
+            {"version": v, "archived_by_operator": None if v in unclear else v in archived}
+            for v in previously_production
+            if v != current_version
+        ]
         for v in previously_production:
-            if v == current_version or v in withdrawn:
+            if v == current_version or v in withdrawn or v in archived:
                 continue
             if v in unclear:
                 raise RollbackError(
                     f"The status history of '{name}@{v}' does not say whether it was "
                     "withdrawn, so it is not chosen automatically; nothing was written. "
-                    "Name the version to restore with --to <version>."
+                    "Name the version to restore with --to <version>.",
+                    nameable,
                 )
             target_row = conn.execute(
                 "SELECT * FROM assets WHERE name = ? AND version = ?",
@@ -1628,7 +1643,8 @@ def _choose_rollback(
                 "or an operator archived while it was in production, is not chosen "
                 "automatically). Specify an explicit target with "
                 "--to <version>; a version that was never in production needs a "
-                "'promote_direct' policy allow (ADR-0312) or maker-checker."
+                "'promote_direct' policy allow (ADR-0312) or maker-checker.",
+                nameable,
             )
     return (
         in_production[current_version],
@@ -1680,8 +1696,9 @@ def rollback_asset(
     Raises:
         AssetNotFoundError: *target_version* doesn't exist.
         RollbackError: No current production version; no previous production
-            version; the target is already the current production version; or the
-            versions changed while the rollback ran (nothing is written).
+            version (``versions`` lists those that can be named); the target is
+            already the current production version; or the versions changed while
+            the rollback ran (nothing is written).
         DirectPromotionDeniedError: a target with no production history lacks an
             explicit ``promote_direct`` allow.
         InvalidLifecycleTransitionError / PromotionBlockedError: a target with no

@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import sqlite3
 import stat
 import sys
@@ -787,6 +788,9 @@ class RedactRequest(BaseModel):
 
 class RollbackRequest(BaseModel):
     reason: str = ""
+    #: Version to restore, as ``nova rollback --to``. Absent: chosen automatically.
+    #: Never empty: that would silently be the automatic choice.
+    to_version: str | None = Field(default=None, min_length=1)
     actor: str = "dashboard"
     confirmed: bool = False
 
@@ -5560,12 +5564,12 @@ def create_app(
 
     # ---------- Layer B: Rollback ----------
 
-    @app.post("/api/assets/{name}/rollback")
+    @app.post("/api/assets/{name}/rollback", response_model=dict[str, Any])
     async def rollback_asset_endpoint(
         name: str,
         body: RollbackRequest = Body(...),
         actor_fp: str = Depends(verify_token),
-    ) -> dict[str, Any]:
+    ) -> Any:
         if not body.confirmed:
             raise HTTPException(
                 status_code=400,
@@ -5580,13 +5584,19 @@ def create_app(
             rollback_asset,
         )
 
+        args = {"name": name, "reason": body.reason}
+        command = ["nova", "rollback", name]
+        if body.to_version is not None:
+            args["to_version"] = body.to_version
+            command += ["--to", body.to_version]
+        cli_equivalent = shlex.join(command)
         try:
             # ADR-0312 D1: only a version with production history is restored
             # without a policy decision; anything else is gated like a direct
             # promote, with the authenticated credential as the policy subject.
             result = rollback_asset(
                 name=name,
-                target_version=None,
+                target_version=body.to_version,
                 actor=body.actor,
                 db_path=db_path,
                 policy_subject=f"serve:{actor_fp}",
@@ -5594,8 +5604,8 @@ def create_app(
         except (InvalidLifecycleTransitionError, PromotionBlockedError) as e:
             audit.append(
                 action="rollback_asset",
-                args={"name": name, "reason": body.reason},
-                cli_equivalent=f"nova rollback {name}",
+                args=args,
+                cli_equivalent=cli_equivalent,
                 actor_token_fp=actor_fp,
                 result="error",
                 error=str(e),
@@ -5611,8 +5621,8 @@ def create_app(
         except AssetNotFoundError as e:
             audit.append(
                 action="rollback_asset",
-                args={"name": name, "reason": body.reason},
-                cli_equivalent=f"nova rollback {name}",
+                args=args,
+                cli_equivalent=cli_equivalent,
                 actor_token_fp=actor_fp,
                 result="error",
                 error=str(e),
@@ -5621,18 +5631,20 @@ def create_app(
         except RollbackError as e:
             audit.append(
                 action="rollback_asset",
-                args={"name": name, "reason": body.reason},
-                cli_equivalent=f"nova rollback {name}",
+                args=args,
+                cli_equivalent=cli_equivalent,
                 actor_token_fp=actor_fp,
                 result="error",
                 error=str(e),
             )
-            raise HTTPException(status_code=409, detail=str(e))
+            return JSONResponse(
+                status_code=409, content={"detail": str(e), "versions": e.versions}
+            )
 
         audit.append(
             action="rollback_asset",
-            args={"name": name, "reason": body.reason},
-            cli_equivalent=f"nova rollback {name}",
+            args=args,
+            cli_equivalent=cli_equivalent,
             actor_token_fp=actor_fp,
             extra={"result": result},
         )

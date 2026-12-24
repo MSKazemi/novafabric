@@ -11,6 +11,7 @@ Covers:
 """
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
 
 import pytest
@@ -241,6 +242,27 @@ class TestRollbackCLI:
             ["rollback", "rollback-tool", "--to", "1.0.0",
              "--actor", "sre-cli", "--db", str(db_path)],
         )
+        assert result.exit_code == 0, result.output
+
+    def test_refusal_prints_the_command_that_names_each_version(
+        self, tmp_path: Path, db_path: Path, monkeypatch: pytest.MonkeyPatch,
+        audit_log_path: Path
+    ) -> None:
+        self._setup_db(tmp_path, db_path, monkeypatch)
+        promote_asset(
+            "rollback-tool", "1.0.0", AssetStatus.archived, "test-user", db_path=db_path
+        )
+        args = ["rollback", "rollback-tool", "--actor", "on call", "--db", str(db_path)]
+        result = runner.invoke(app, args)
+        assert result.exit_code == 1
+        lines = [line.strip() for line in result.output.splitlines()]
+        [command] = [line for line in lines if line.startswith("nova rollback ")]
+        assert shlex.split(command) == [
+            "nova", "rollback", "rollback-tool", "--to", "1.0.0",
+            "--actor", "on call", "--db", str(db_path),
+        ]
+        assert lines[lines.index(command) + 1] == "an operator archived this version"
+        result = runner.invoke(app, shlex.split(command)[1:])
         assert result.exit_code == 0, result.output
 
     def test_rollback_cmd_no_production_exits_1(

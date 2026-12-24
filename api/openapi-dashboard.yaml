@@ -1278,6 +1278,12 @@ components:
           default: ''
           title: Reason
           type: string
+        to_version:
+          anyOf:
+          - minLength: 1
+            type: string
+          - type: 'null'
+          title: To Version
       title: RollbackRequest
       type: object
     SaveViewRequest:
