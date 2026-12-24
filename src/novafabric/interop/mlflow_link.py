@@ -173,7 +173,13 @@ def _default_client(tracking_uri: str) -> TrackingClient:
         raise MlflowLinkError(
             "publishing needs the mlflow package: pip install mlflow"
         ) from exc
-    client: TrackingClient = tracking.MlflowClient(tracking_uri=tracking_uri)
+    try:
+        client: TrackingClient = tracking.MlflowClient(tracking_uri=tracking_uri)
+    except Exception as exc:  # noqa: BLE001 — third-party client, e.g. an unsupported URI
+        # ``from None``: the exception text can hold the tracking URI with its credentials.
+        raise MlflowLinkError(
+            f"cannot create the MLflow client: {type(exc).__name__}; check the tracking_uri"
+        ) from None
     return client
 
 
@@ -237,7 +243,8 @@ def link_run(
 
     Raises:
         MlflowLinkError: bad run id, unusable capsule or invalid seal, ``mlflow``
-            not installed, or ``dry_run=False`` with no destination.
+            not installed or rejecting ``tracking_uri``, or ``dry_run=False`` with no
+            destination.
     """
     if not _ID_RE.fullmatch(mlflow_run_id):
         raise MlflowLinkError(f"not an MLflow run id: {mlflow_run_id[:64]!r}")
