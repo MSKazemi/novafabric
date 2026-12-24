@@ -334,7 +334,7 @@ export default function App(): React.ReactElement {
 
   if (error) {
     return (
-      <div style={{ padding: 24, fontFamily: "monospace", color: "#e55" }}>
+      <div style={{ padding: 24, fontFamily: "monospace", color: "#b91c1c" }}>
         <strong>Nova Dashboard error:</strong> {error}
         {mismatch && <p role="alert">{mismatch}</p>}
       </div>
@@ -345,10 +345,10 @@ export default function App(): React.ReactElement {
     padding: "4px 14px",
     fontSize: 12,
     fontFamily: "monospace",
-    background: mode === id ? "#3b82f6" : "transparent",
+    background: mode === id ? "#2563eb" : "transparent",
     color: mode === id ? "#fff" : "#6b7280",
     border: "1px solid",
-    borderColor: mode === id ? "#3b82f6" : "#e5e7eb",
+    borderColor: mode === id ? "#2563eb" : "#e5e7eb",
     cursor: "pointer",
     borderRadius: 4,
   });

@@ -4,11 +4,13 @@ import {
   normalizeModelCall,
   normalizeToolCall,
   propagateAgents,
+  agentTextColor,
   buildAgentColors,
   agentInitial,
   type NormalizedModelCall,
   type NormalizedToolCall,
 } from '../../lib/traceUtils';
+import { QUIET_TEXT_ON_TINT } from '../../lib/quietText';
 import type { TraceRowEvent, TraceSync } from './TraceWaterfall';
 import { callOutcome, cutLabel, durationText, statedPrompt } from './callFacts';
 import { CallSelectionNotes, callRowId, outcomeWords, useCallSelection } from './callSelection';
@@ -40,7 +42,7 @@ function AgentAvatar({
       className="shrink-0 w-7 h-7 rounded-full flex items-center justify-center text-[10px] font-bold border-2 select-none"
       style={{
         background: `${color}22`,
-        color,
+        color: agentTextColor(color),
         borderColor: outcome === 'ok' ? color : outcome === 'failed' ? 'var(--color-status-failure)' : 'var(--color-text-faint)',
       }}
       title={agent ?? 'unknown agent'}
@@ -99,7 +101,7 @@ function ModelBubble({
             {data.agent && (
               <span
                 className="text-[9px] font-medium px-1 py-px rounded"
-                style={{ background: `${color}20`, color }}
+                style={{ background: `${color}20`, color: agentTextColor(color) }}
               >
                 {data.agent}
               </span>
@@ -239,7 +241,7 @@ function ToolBubble({
             {data.agent && (
               <span
                 className="text-[9px] font-medium px-1 py-px rounded"
-                style={{ background: `${color}20`, color }}
+                style={{ background: `${color}20`, color: agentTextColor(color) }}
               >
                 {data.agent}
               </span>
@@ -315,7 +317,7 @@ function AgentDivider({ agent, color }: { agent: string; color: string }) {
       <div className="flex-1 h-px bg-[var(--color-border)]" />
       <span
         className="text-[9px] font-mono uppercase tracking-widest px-2 py-0.5 rounded-full border"
-        style={{ color, borderColor: `${color}40`, background: `${color}10` }}
+        style={{ color: agentTextColor(color), borderColor: `${color}40`, background: `${color}10` }}
       >
         {agent}
       </span>
@@ -449,6 +451,7 @@ export default function ConversationThread({ modelCalls, toolCalls, sync }: Conv
           data-selected={isSelected ? 'true' : undefined}
           className={clsx(
             'rounded',
+            isSelected && QUIET_TEXT_ON_TINT,
             isSelected && 'bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] outline outline-1 outline-[var(--color-accent)] p-1',
           )}
         >

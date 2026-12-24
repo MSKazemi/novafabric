@@ -522,7 +522,7 @@ function ValidateDistributedBlock({
           <span className="mr-2">{result.ok ? '✓' : '✗'}</span>
           {result.message}
           {result.status && result.status !== 'unknown' && (
-            <span className="ml-2 text-2xs opacity-70">[{result.status}]</span>
+            <span className="ml-2 text-2xs">[{result.status}]</span>
           )}
         </div>
       )}

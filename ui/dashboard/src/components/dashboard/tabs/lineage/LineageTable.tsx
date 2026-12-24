@@ -9,6 +9,7 @@
  */
 import type { ReactNode } from 'react';
 import { splitNodeId, type ScopeEdge } from '../../../../lib/lineageScope';
+import { QUIET_TEXT_ON_TINT } from '../../../../lib/quietText';
 
 export interface TableNode {
   id: string;
@@ -76,7 +77,7 @@ export function NodeTable({
           return (
             <tr
               key={n.id}
-              className={`${ROW} ${isSel ? 'bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)]' : ''}`}
+              className={`${ROW} ${isSel ? `${QUIET_TEXT_ON_TINT} bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)]` : ''}`}
             >
               <td className={`${TD} font-mono text-[var(--color-text-faint)]`}>{kind || '—'}</td>
               <td className={`${TD} text-[var(--color-text)]`}>

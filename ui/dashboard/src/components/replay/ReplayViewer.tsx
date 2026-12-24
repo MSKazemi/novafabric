@@ -490,7 +490,7 @@ export function DiffSection({ report }: { report?: DiffReport } = {}) {
                           p.mutation_class === 'read' && 'bg-[var(--color-bg-sunken)] text-[var(--color-text-faint)]',
                           p.mutation_class === 'write' && 'bg-[color-mix(in_oklab,var(--color-status-pending)_15%,transparent)] text-[var(--color-status-pending)]',
                           p.mutation_class === 'delete' && 'bg-[color-mix(in_oklab,var(--color-status-failure)_15%,transparent)] text-[var(--color-status-failure)]',
-                          p.mutation_class === 'external_side_effect' && 'bg-[color-mix(in_oklab,var(--color-status-pending)_20%,transparent)] text-[var(--color-status-pending)]',
+                          p.mutation_class === 'external_side_effect' && 'bg-[color-mix(in_oklab,var(--color-status-pending)_15%,transparent)] text-[var(--color-status-pending)]',
                           !['read','write','delete','external_side_effect'].includes(p.mutation_class) && 'bg-[var(--color-bg-sunken)] text-[var(--color-text-faint)]',
                         )}>
                           {p.mutation_class === 'external_side_effect' ? 'ext. effect' : p.mutation_class}
