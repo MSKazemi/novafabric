@@ -103,7 +103,8 @@ def export_cmd(
 
     For the chained source the whole chain is verified during the walk;
     verification failure exits 3 but the export is still written, so
-    pipelines can alert on the tamper evidence itself.
+    pipelines can alert on the tamper evidence itself. A line that cannot be
+    read is left out, and stderr gives the count and the line numbers.
 
     \b
     Examples:
@@ -149,6 +150,15 @@ def export_cmd(
         f"{'y' if result.entries_exported == 1 else 'ies'} "
         f"(source={source}, format={fmt})[/dim]"
     )
+    if result.unreadable_count:
+        lines = ", ".join(map(str, result.unreadable_lines))
+        more = ", …" if result.unreadable_count > len(result.unreadable_lines) else ""
+        err_console.print(
+            f"[yellow]![/yellow] {result.unreadable_count} line(s) could not be read and "
+            f"are not in the export: line(s) {lines}{more}",
+            highlight=False,
+            soft_wrap=True,
+        )
 
     if result.chain_errors:
         for error in result.chain_errors:

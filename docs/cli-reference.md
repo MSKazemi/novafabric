@@ -12476,6 +12476,10 @@ Exit codes: `0` (exported OK), `2` (bad parameters), `3` (chain verification
 failed — the export is still written, so pipelines can alert on the tamper
 evidence itself).
 
+A line that cannot be read (not UTF-8, not JSON, or not an object) is left out, and stderr gives the
+count and the first 20 line numbers. In the `audit` log it also fails the chain (exit `3`). The `dashboard`
+log has no chain, so there the message is the only sign and the exit code stays `0`.
+
 ### nova audit-log tail (experimental, ADR-0191)
 
 Streams audit entries to stdout as they are written, in the same three

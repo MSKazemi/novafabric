@@ -269,7 +269,7 @@ def test_the_signer_refuses_a_replay_capsule_whose_seal_does_not_verify(
     _, replay, attestation = _built(tmp_path)
     monkeypatch.setattr(
         "novafabric.evidence.comparison_support.read_capsule_seal",
-        lambda _dir: CapsuleSeal("invalid", reason="signature_mismatch"),
+        lambda _dir, **_: CapsuleSeal("invalid", reason="signature_mismatch"),
     )
     with pytest.raises(NotAttestableError, match="seal does not verify"):
         sign_reperformance(attestation, signer, replay_capsule=replay)
