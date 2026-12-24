@@ -14,7 +14,8 @@
 
 """What an Inspect export says about a run NovaFabric captured itself.
 
-Outcome, model and token usage, from ``capsule.yaml`` and ``model-calls.jsonl``.
+Outcome, model and token usage, from ``capsule.yaml``, ``model-calls.jsonl`` and the
+model calls ``capture-health.json`` says were lost.
 No prompt, response or error text is read into the export.
 
 Inspect's ``ModelUsage`` defaults every count to 0, so it cannot say "not
@@ -30,6 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from novafabric._capsule_fs import CapsuleRequiredFileError
 from novafabric._capsule_manifest import read_capsule_manifest
 from novafabric.capture.record_roles import (
     count_logical_model_calls_in_file,
@@ -40,6 +42,7 @@ from novafabric.cost.pricing_catalog import (
     measured_tokens,
     tokens_incomplete,
 )
+from novafabric.evidence.completeness import _HEALTH_REPORT, _health_drops
 
 _MODEL_CALLS = "model-calls.jsonl"
 #: Capsule status → Inspect status. ``partial`` has no counterpart: like any other
@@ -63,6 +66,8 @@ class CapturedRun:
     #: ``model -> {"calls", "calls_without_usage"}``; a call that could not be read
     #: has no model and is counted under ``novafabric/unknown``.
     unknown_usage: dict[str, dict[str, int]] = field(default_factory=dict)
+    #: The report of lost calls is damaged or was removed: how many are missing is not known.
+    lost_calls_unknown: bool = False
 
     @property
     def inspect_status(self) -> str:
@@ -71,6 +76,8 @@ class CapturedRun:
     @property
     def usage_state(self) -> str:
         """``recorded``, ``partly-unknown``, ``unknown`` or ``no-model-calls``."""
+        if self.lost_calls_unknown:
+            return "unknown"
         if self.unknown_usage:
             return "partly-unknown" if self.usage else "unknown"
         return "recorded" if self.usage else "no-model-calls"
@@ -127,7 +134,7 @@ def _model_of(call: Mapping[str, Any]) -> str | None:
 
 
 def _usage(
-    calls: list[dict[str, Any]], unread: int
+    calls: list[dict[str, Any]], unread: int, *, lost_unknown: bool = False
 ) -> tuple[dict[str, dict[str, int]], dict[str, dict[str, int]]]:
     """``(usage, unknown_usage)`` per model."""
     by_model: dict[str, list[dict[str, int] | None]] = {}
@@ -140,7 +147,7 @@ def _usage(
     for model, counts in by_model.items():
         missing = sum(1 for c in counts if c is None)
         # A call that could not be read may belong to any model: no total is whole.
-        if missing or unread:
+        if missing or unread or lost_unknown:
             unknown[model] = {"calls": len(counts), "calls_without_usage": missing}
             continue
         total: dict[str, int] = {}
@@ -155,6 +162,23 @@ def _usage(
         entry["calls"] += unread
         entry["calls_without_usage"] += unread
     return usage, unknown
+
+
+def _lost_calls(capsule_dir: Path, manifest: Mapping[str, Any]) -> int | None:
+    """Model calls capture lost, or None when the report of them cannot be used.
+
+    A run that lost nothing writes no report, so its absence means 0, unless the
+    manifest's digests list the file: then it was written and has been removed.
+    """
+    try:
+        lost = _health_drops(capsule_dir).get(_MODEL_CALLS, 0)
+    except CapsuleRequiredFileError:
+        return None
+    digests = manifest.get("evidence_digests")
+    listed = isinstance(digests, Mapping) and _HEALTH_REPORT in digests
+    if listed and not (capsule_dir / _HEALTH_REPORT).exists():
+        return None
+    return lost
 
 
 def _error(status: str, manifest: Mapping[str, Any]) -> dict[str, str] | None:
@@ -197,7 +221,8 @@ def read_captured_run(capsule_dir: Path) -> CapturedRun | None:
     recorded = count_logical_model_calls_in_file(path, required=True)
     # Lines that do not parse, and calls the manifest counts but the file lacks.
     unread = max(recorded, _count(data.get("model_call_count"))) - len(calls)
-    usage, unknown = _usage(calls, unread)
+    lost = _lost_calls(capsule_dir, data)
+    usage, unknown = _usage(calls, unread + (lost or 0), lost_unknown=lost is None)
     models = {_model_of(call) for call in calls}
     duration = data.get("duration_ms")
     return CapturedRun(
@@ -218,4 +243,5 @@ def read_captured_run(capsule_dir: Path) -> CapturedRun | None:
         error=_error(status, data),
         usage=usage,
         unknown_usage=unknown,
+        lost_calls_unknown=lost is None,
     )

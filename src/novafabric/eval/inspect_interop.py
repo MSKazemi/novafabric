@@ -577,6 +577,8 @@ def _run_sample(run: CapturedRun, scores: list[Score]) -> dict[str, Any]:
     }
     if run.unknown_usage:
         sample["metadata"]["dev.novafabric.unknown_usage"] = run.unknown_usage
+    if run.lost_calls_unknown:
+        sample["metadata"]["dev.novafabric.lost_model_calls"] = "unknown"
     if run.error:
         sample["error"] = run.error
     return sample
