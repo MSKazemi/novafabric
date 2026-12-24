@@ -158,7 +158,8 @@ _PROV_PREDICATES = {
 def read_lineage_edges(capsule_dir: str | Path) -> list[dict[str, Any]]:
     """Read a capsule's ``lineage.jsonl`` edge records (the shape the importer consumes).
 
-    Each edge without an explicit ``capsule_run_id`` inherits the capsule directory name so
+    Each edge without an explicit ``capsule_run_id`` inherits the ``run_id`` of
+    ``capsule.yaml`` (the directory name when the manifest names none) so
     the SHACL provenance-pointer requirement stays satisfiable and both the canonical RDF
     and the operational LPG are rebuilt from an identical edge set. A missing
     ``lineage.jsonl`` yields an empty list (an unlineaged capsule is valid).
@@ -176,6 +177,13 @@ def read_lineage_edges(capsule_dir: str | Path) -> list[dict[str, Any]]:
     )
     if lineage_text is None:
         return edges
+    from novafabric._bounded_yaml import YamlLimitError  # noqa: PLC0415
+    from novafabric.kg.capsule_ingest import recorded_run_id  # noqa: PLC0415
+
+    try:
+        run_id = recorded_run_id(capsule_dir) or capsule_dir.name
+    except YamlLimitError:  # refused as a manifest: it names no run here
+        run_id = capsule_dir.name
     # "\n" only: str.splitlines would cut a record at a U+2028 in a string.
     for lineno, line in enumerate(lineage_text.split("\n"), start=1):
         line = line.strip()
@@ -193,7 +201,7 @@ def read_lineage_edges(capsule_dir: str | Path) -> list[dict[str, Any]]:
             artifact_ref = (edge.get(end) or {}).get("artifact_ref")
             if artifact_ref is not None and not isinstance(artifact_ref, dict):
                 raise _bad_lineage_line(lineno, f"its {end!r} artifact_ref is not an object")
-        edge.setdefault("capsule_run_id", capsule_dir.name)
+        edge.setdefault("capsule_run_id", run_id)
         edges.append(edge)
     return edges
 

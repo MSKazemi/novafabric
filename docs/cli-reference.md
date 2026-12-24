@@ -3918,6 +3918,10 @@ nova lineage blast-radius my-model@v1.0 --edge-type consumed   # runs that consu
 nova lineage blast-radius my-model --edge-type contains,replayed_from
 ```
 
+When the asset you ask about, or an asset in the result, was removed with `nova unregister`, a note on
+stderr names it; the output on stdout does not change (works today). This is read from the registry's
+status history, so an asset deleted before that history existed is not recognised.
+
 ### nova lineage replay-chain
 
 ```
@@ -3942,7 +3946,13 @@ A bare `name@version` resolves to the local registry; an unknown ref exits `1` (
 nova lineage import <path>
 ```
 
-(Re-)index lineage from a capsule directory or a parent runs/ directory. A capsule whose
+(Re-)index lineage from a capsule directory or a parent runs/ directory. A capsule is indexed under
+the `run_id` of its `capsule.yaml`, whatever its folder is called; the output names the folder when it
+differs. Only when `capsule.yaml` names no `run_id` is the folder name used, and a note on stderr says
+so (works today). Up to 0.122.0 the folder name was always used: importing such a capsule again
+replaces what was stored under the folder name, in one transaction. A renamed copy that lies beside
+the run's own folder, and a capsule that names a run already indexed from a different capsule, are
+reported as skipped. A capsule whose
 `lineage.jsonl` is invalid, or whose edges are already indexed under another capsule, is reported
 as skipped, the others are still indexed, and the command exits `1`. A capsule with no
 `lineage.jsonl` is skipped without failing. A capsule with a
@@ -8517,7 +8527,8 @@ lifecycle status (`development`, `staging`, `production`, `archived`).
 
 ### nova inspect \<name[@version]\>
 
-Show full metadata for an asset. If version is omitted, shows the latest registered version.
+Show full metadata for an asset, with the description, dependencies and external references its spec
+declares. If version is omitted, shows the latest registered version.
 
 ### nova promote
 
@@ -10635,7 +10646,9 @@ Steps performed in one DB transaction:
    rollback dialog offers the same list.
 3. Archive the current production version.
 4. Promote the prior version back to `production`.
-5. Write an audit log entry with a `rollback_reason` and a `gate` field.
+5. Write an audit log entry with a `rollback_reason` and a `gate` field. Its `skipped_archived` field
+   is `true` when the restored version was archived until this rollback. The name is historical: it
+   does not mean that a version was skipped.
 
 **Gate (ADR-0312 D1).** "Prior production version" is read from the registry's append-only
 status history (`asset_status_history`, which records every status change). A version that
@@ -10685,6 +10698,10 @@ Options:
 - `--force` — override the status guard; permits deletion of `staging`/`production` assets.
 - `--yes, -y` — skip interactive confirmation (for CI/scripts).
 - `--db <path>` — override registry DB path (`NOVAFABRIC_DB_PATH` env var also accepted).
+
+If registered assets declare the version as a dependency (`name@version`), a warning on stderr names
+them, before the confirmation. The deletion is not blocked and the exit code does not change (works
+today).
 
 | Status at deletion | Default | With `--force` |
 |---|---|---|
@@ -15439,7 +15456,7 @@ nova kg alias list CANONICAL [--alias-db PATH] [--output json|text]
 |---|---|---|---|
 | `CANONICAL` | _(required)_ | — | Canonical entity name to look up |
 | `--alias-db` | `.nova/kg/alias.db` | `NOVA_KG_ALIAS_DB` | SQLite path for the alias table |
-| `--output`, `-o` | `text` | — | Output format: `text` (Rich table) or `json` |
+| `--output`, `-o` | `text` | — | Output format: `text` (Rich table) or `json`; any other value exits `2` |
 
 ```bash
 nova kg alias list gpt-4o
@@ -15450,7 +15467,13 @@ nova kg alias list gpt-4o
 
 ### nova kg alias register
 
-Manually register an alias → canonical mapping in the Tier-2 alias table.
+Manually register an alias → canonical mapping in the Tier-2 alias table. If the alias already had
+another canonical name for that type, the mapping is replaced, and the output names the old one with
+its source and date. The source is `manual` for this command and `registered_by` for the API; this
+command does not record a person (works today).
+
+The table is a record you look up. `nova kg ingest`, `nova kg build` and the dashboard's ingest do not
+read it, so the names in the graph stay as the capsule events give them.
 
 ```
 nova kg alias register ALIAS CANONICAL [--type model|agent|tool|endpoint|mcp_server]
@@ -15459,7 +15482,7 @@ nova kg alias register ALIAS CANONICAL [--type model|agent|tool|endpoint|mcp_ser
 
 | Argument / Flag | Default | Description |
 |---|---|---|
-| `ALIAS` | _(required)_ | Alias form seen in capsule event payloads |
+| `ALIAS` | _(required)_ | The other name, for example the form seen in capsule event payloads |
 | `CANONICAL` | _(required)_ | Canonical entity name to map to |
 | `--type`, `-t` | `model` | Entity type: `model`, `agent`, `tool`, `endpoint`, or `mcp_server`; any other value exits `2` |
 | `--confidence`, `-c` | `1.0` | Confidence score (0.0–1.0); a value outside it exits `2` |

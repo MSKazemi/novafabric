@@ -1130,7 +1130,7 @@ quoted or unquoted; one with no timezone offset is a gap (works today). Each sou
 | `GET` | `/api/lineage/blast-radius/{ref:path}` | Nodes that depend on a ref. A bare `name@version` means the local asset. `known` is `false` when the ref is not in the graph, so an empty `descendants` list is not mistaken for "nothing depends on it". |
 | `GET` | `/api/lineage/edges` | Return lineage edges (newest-first). Powers the dashboard's full-DAG view. Keyset `cursor`/`next_cursor` over `(created_at, edge_id)`, plus true `total` and `truncated` (ADR-0199 B2). |
 | `POST` | `/api/lineage/export-prov` | Export W3C PROV-JSON lineage document for a capsule. |
-| `POST` | `/api/lineage/import` | Import capsule lineage events into the store — mirrors `nova lineage import`. A capsule whose lineage cannot be imported gives `"ok": false` and is named in `invalid_runs`; the others are still imported. |
+| `POST` | `/api/lineage/import` | Import capsule lineage events into the store — mirrors `nova lineage import`. A capsule is indexed under the `run_id` of its `capsule.yaml`. One whose lineage cannot be imported gives `"ok": false` and is named, by its folder, in `invalid_runs`; the others are still imported. |
 | `GET` | `/api/lineage/provenance/{ref:path}` | What a ref was derived from. Bare refs and `known` as for blast radius. |
 | `GET` | `/api/lineage/replay-chain/{run_id}` | The runs a run was replayed from. `known` is `false` when the run is not in the graph. |
 | `GET` | `/api/lineage/time-travel/{ref:path}` | Lineage edges near a node as of `at`. A bare `name@version` means the local asset. `known` is `false` when the ref is not in the graph, so an empty `ancestors` list is not mistaken for "no edges". |

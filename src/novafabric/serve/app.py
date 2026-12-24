@@ -4577,12 +4577,12 @@ def create_app(
             # refused (as `/api/kg/ingest` does).
             single = (cap_dir / "capsule.yaml").is_file()
             invalid = await _seal_invalid_dirs(
-                cap_dir if single else cap_dir / r.capsule_run_id for r in results
+                cap_dir if single else cap_dir / r.folder for r in results
             )
             imported = sum(r.edges_indexed for r in results)
             skipped = sum(1 for r in results if r.skipped)
             # Named, without the parser's text: it can quote the capsule.
-            bad = sorted(r.capsule_run_id for r in results if r.invalid)
+            bad = sorted(r.folder for r in results if r.invalid)
             note = f"Imported {imported} lineage event(s) from {len(results)} capsule(s)"
             if bad:
                 note += f"; {len(bad)} capsule(s) have lineage that could not be imported"

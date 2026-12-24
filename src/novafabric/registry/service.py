@@ -1712,6 +1712,8 @@ def rollback_asset(
     Returns:
         dict with keys: archived_version, restored_version, rollback_id,
         skipped_archived, gate (``previously_production`` or ``promote_direct``).
+        ``skipped_archived`` is True when the restored version was archived until this
+        rollback. The name is historical: no version was skipped.
 
     Raises:
         AssetNotFoundError: *target_version* doesn't exist.
@@ -1910,6 +1912,40 @@ _UNREGISTER_BLOCKED_STATUSES = {
     AssetStatus.production,
     AssetStatus.pending_approval,
 }
+
+
+def registered_dependents(name: str, version: str, db_path: Path | None = None) -> list[str]:
+    """The registered assets whose spec declares *name@version* as a dependency, sorted.
+
+    Empty when *name@version* itself is not registered. Read from the ``depends_on``
+    edges each registration wrote, so a dependency declared without a version is not
+    counted: it does not name this one.
+    """
+    conn = get_connection(db_path)
+    try:
+        init_schema(conn)
+        if not conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE name = 'lineage_edges'"
+        ).fetchone():
+            return []
+        rows = conn.execute(
+            "SELECT DISTINCT a.name || '@' || a.version FROM lineage_edges e "
+            "JOIN lineage_nodes t ON t.node_id = e.target_id "
+            "JOIN assets a ON e.capsule_run_id = 'reg:' || a.name || '@' || a.version "
+            "WHERE e.edge_type = 'depends_on' AND t.kind = 'asset' AND t.ref = :node "
+            "AND a.name || '@' || a.version != :ref "
+            "AND EXISTS (SELECT 1 FROM assets WHERE name = :name AND version = :version) "
+            "ORDER BY 1",
+            {
+                "node": f"local:{name}@{version}",
+                "ref": f"{name}@{version}",
+                "name": name,
+                "version": version,
+            },
+        ).fetchall()
+    finally:
+        conn.close()
+    return [str(row[0]) for row in rows]
 
 
 def unregister_asset(

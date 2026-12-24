@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from novafabric._capsule_fs import read_required_capsule_member
-from novafabric.lineage._store import LineageStore
+from novafabric.lineage._store import LineageRunHeldError, LineageStore
 from novafabric.lineage._types import (
     LineageEdge,
     LineageNode,
@@ -110,6 +110,10 @@ class ImportResult:
     nodes_indexed: int
     skipped: bool
     warning: str | None = None
+    #: The capsule's directory name.
+    folder: str = ""
+    #: ``capsule.yaml`` names no run, so ``capsule_run_id`` is the directory name.
+    run_id_from_folder: bool = False
 
     @property
     def invalid(self) -> bool:
@@ -125,13 +129,46 @@ def index_capsule_lineage(
 ) -> ImportResult:
     """Index *capsule_dir*'s ``lineage.jsonl`` into the lineage store.
 
-    The run is keyed by *run_id* when given, else by the directory name. A
-    ``nova capture`` capsule directory is always named after its run id; an
-    ``@agent`` capsule directory is whatever the caller chose, so the shared
-    finalization path passes the run id explicitly.
+    The run is keyed by *run_id* when given, else by the ``run_id`` of
+    ``capsule.yaml``, and by the directory name only when the manifest names none
+    (``run_id_from_folder``). A directory can be renamed, copied or unpacked under
+    another name; its run stays the same.
     """
+    folder = capsule_dir.name
+    from_folder = False
+    if run_id is None:
+        # Lazy: the capture path passes the run id and needs neither module.
+        from novafabric._bounded_yaml import YamlLimitError  # noqa: PLC0415
+        from novafabric.kg.capsule_ingest import recorded_run_id  # noqa: PLC0415
+
+        try:
+            run_id = recorded_run_id(capsule_dir)
+            # A copy beside the run's own directory: that one is indexed, whatever the
+            # order. A run id is only looked up as a name, never as a path.
+            if (
+                run_id not in (None, folder, ".", "..")
+                and "/" not in str(run_id)
+                and recorded_run_id(capsule_dir.parent / str(run_id)) == run_id
+            ):
+                why = f"a copy of {run_id}, which is in the same directory"
+                return ImportResult(str(run_id), 0, 0, skipped=True, warning=why, folder=folder)
+        except YamlLimitError as exc:
+            return ImportResult(folder, 0, 0, skipped=True, warning=str(exc), folder=folder)
+        from_folder = run_id is None
+        earlier = None if from_folder else folder
+    else:
+        earlier = None  # captured just now: nothing was imported from it before
+    result = _index(capsule_dir, run_id or folder, earlier, db_path)
+    result.folder = folder
+    result.run_id_from_folder = from_folder
+    return result
+
+
+def _index(
+    capsule_dir: Path, capsule_run_id: str, folder: str | None, db_path: Path | None
+) -> ImportResult:
+    """Index as *capsule_run_id*, replacing what an import by *folder* name stored."""
     lineage_path = capsule_dir / "lineage.jsonl"
-    capsule_run_id = run_id or capsule_dir.name
 
     # Absent: nothing to index. Present but unusable (a link, FIFO, directory):
     # CapsuleRequiredFileError, never an index that reports zero edges.
@@ -193,25 +230,20 @@ def index_capsule_lineage(
     )
     nodes_by_id.setdefault(run_node.node_id, run_node)
 
-    if not edges:
-        nodes = list(nodes_by_id.values())
-        store = LineageStore(db_path=db_path)
-        store.replace_capsule_lineage(
-            nodes=nodes, edges=[], capsule_run_id=capsule_run_id
-        )
-        return ImportResult(
-            capsule_run_id=capsule_run_id,
-            edges_indexed=0,
-            nodes_indexed=len(nodes),
-            skipped=False,
-        )
-
     edges = unique_consumed(edges)
     nodes = list(nodes_by_id.values())
     store = LineageStore(db_path=db_path)
     try:
         store.replace_capsule_lineage(
-            nodes=nodes, edges=edges, capsule_run_id=capsule_run_id
+            nodes=nodes, edges=edges, capsule_run_id=capsule_run_id, folder=folder
+        )
+    except LineageRunHeldError as exc:
+        return ImportResult(
+            capsule_run_id=capsule_run_id,
+            edges_indexed=0,
+            nodes_indexed=0,
+            skipped=True,
+            warning=str(exc),
         )
     except sqlite3.IntegrityError as exc:
         # Rolled back as a whole. Typically a copy of an already indexed capsule
