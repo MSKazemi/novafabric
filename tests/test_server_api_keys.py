@@ -122,6 +122,21 @@ class TestKeyFormat:
         with pytest.raises(InvalidRoleError):
             create_key("alice@example.com", [], actor="test", db_path=db)
 
+    @pytest.mark.parametrize("workspace", ["", "  ", "\t\n"])
+    def test_create_refuses_a_blank_workspace_and_stores_nothing(
+        self, db: Path, _tmp_audit_log: Path, workspace: str
+    ) -> None:
+        from novafabric.server.api_keys import BlankWorkspaceError
+
+        with pytest.raises(BlankWorkspaceError, match="workspace name is empty"):
+            create_key("a", ["reader"], actor="test", workspace=workspace, db_path=db)
+        assert list_keys(db_path=db) == []
+        assert not _tmp_audit_log.exists()
+
+    def test_create_takes_a_workspace_that_does_not_exist_yet(self, db: Path) -> None:
+        _, record = create_key("a", ["reader"], actor="test", workspace="later", db_path=db)
+        assert record["workspace"] == "later"
+
 
 # ---------------------------------------------------------------------------
 # Hash-only storage: secret never persisted or logged
@@ -673,6 +688,17 @@ def _bearer(token: str) -> dict[str, str]:
 
 
 class TestAuthIntegration:
+    @pytest.mark.parametrize("workspace", ["", "  "])
+    def test_a_blank_workspace_is_a_400_and_no_key(self, tmp_path: Path, workspace: str) -> None:
+        resp = _client(tmp_path).post(
+            "/v0/api-keys",
+            json={"owner": "ci-bot", "roles": ["reader"], "workspace": workspace},
+            headers=_bearer(TEST_TOKEN),
+        )
+        assert resp.status_code == 400, resp.text
+        assert "workspace name is empty" in resp.json()["error"]["message"]
+        assert list_keys() == []
+
     def test_reader_key_can_hit_reader_route(self, tmp_path: Path) -> None:
         client = _client(tmp_path)
         key, _ = create_key("alice@example.com", ["reader"], actor="test")
@@ -783,6 +809,22 @@ class TestCli:
         key = extract_one_key(result.output)
         key_id, _ = parse_key(key)  # type: ignore[misc]
         return key, key_id
+
+    @pytest.mark.parametrize("workspace", ["", "  "])
+    def test_create_with_a_blank_workspace_is_one_line_and_exit_1(
+        self, db: Path, workspace: str
+    ) -> None:
+        from novafabric.cli.main import app
+
+        result = runner.invoke(
+            app,
+            ["server", "api-key", "create", "--owner", "a", "--workspace", workspace,
+             "--db-path", str(db)],
+        )
+        assert result.exit_code == 1, result.output
+        assert result.stderr.startswith("the workspace name is empty"), result.stderr
+        assert KEY_PREFIX not in result.output
+        assert list_keys(db_path=db) == []
 
     def test_create_prints_key_once_with_warning(self, db: Path) -> None:
         from novafabric.cli.main import app

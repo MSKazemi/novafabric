@@ -6,6 +6,7 @@ admin one could obtain a credential with no binding at all.
 """
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -55,6 +56,16 @@ def _key(db: Path, workspace: str | None) -> tuple[str, str]:
         "svc", ["admin"], actor="t", workspace=workspace, db_path=db
     )
     return key, record["key_id"]
+
+
+def _key_with_stored_workspace(db: Path, workspace: str) -> tuple[str, str]:
+    """A key whose row holds *workspace*, which creating one may refuse."""
+    key, key_id = _key(db, None)
+    conn = sqlite3.connect(db)
+    conn.execute("UPDATE api_keys SET workspace = ? WHERE key_id = ?", (workspace, key_id))
+    conn.commit()
+    conn.close()
+    return key, key_id
 
 
 def _auth(key: str) -> dict[str, str]:
@@ -200,8 +211,8 @@ def test_an_unbound_key_is_unaffected(db: Path, spaces: dict[str, str]) -> None:
 def test_a_key_with_a_blank_workspace_is_not_an_unbound_key(
     db: Path, spaces: dict[str, str], workspace: str, method: str, path: str, body: object
 ) -> None:
-    """An unset variable in the command that creates the key gives one. It names no workspace."""
-    key, key_id = _key(db, workspace)
+    """An older release stored one for an unset variable. It names no workspace."""
+    key, key_id = _key_with_stored_workspace(db, workspace)
 
     response = _client(db).request(method, path, headers=_auth(key), json=body)
 
@@ -213,7 +224,7 @@ def test_a_key_with_a_blank_workspace_is_not_an_unbound_key(
 def test_with_enforcement_off_a_key_with_a_blank_workspace_works_as_before(
     db: Path, spaces: dict[str, str]
 ) -> None:
-    key, _ = _key(db, "")
+    key, _ = _key_with_stored_workspace(db, "")
 
     response = _client(db, enforce=False).get("/v0/workspaces", headers=_auth(key))
 
