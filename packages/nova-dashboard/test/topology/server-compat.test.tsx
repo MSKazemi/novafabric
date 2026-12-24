@@ -12,6 +12,7 @@ vi.mock("../../src/renderer/renderer.js", () => ({
     setNodeClickHandler(): void {}
     fit(): void {}
     destroy(): void {}
+    restoreForceLayout(): void {}
   },
 }));
 vi.mock("../../src/tdp/client.js", () => ({
