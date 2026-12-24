@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from statistics import fmean
 from typing import TYPE_CHECKING, Annotated, NoReturn, Optional
 
 import typer
@@ -97,6 +98,36 @@ def _print_summary(experiment: Experiment) -> None:
     )
 
 
+def _print_numeric_comparison(comparison: ExperimentComparison) -> None:
+    """Mean and drift of a numeric metric.
+
+    The SPRT reads pass/fail outcomes, so for a numeric metric it saw none and its
+    ``continue`` says nothing about the values.
+    """
+    pairs = [
+        (item.baseline, item.candidate)
+        for item in comparison.per_item
+        if item.baseline is not None and item.candidate is not None
+    ]
+    base_mean = fmean(base for base, _ in pairs)
+    cand_mean = fmean(cand for _, cand in pairs)
+    console.print(
+        f"mean: {base_mean:.4g} -> {cand_mean:.4g}  "
+        f"(shift {cand_mean - base_mean:+.4g}, {len(pairs)} paired item(s))"
+    )
+    drift = comparison.significance.get("drift")
+    if drift is None:
+        console.print("drift: [yellow]not tested[/yellow] (needs at least 2 paired items)")
+    else:
+        low, high = drift["ci"]
+        label = "[yellow]detected[/yellow]" if drift["detected"] else "not detected"
+        console.print(f"drift: {label}  (95% CI of the shift: {low:+.4g} to {high:+.4g})")
+    console.print(
+        "SPRT verdict: not applied (numeric metrics are not gated)  "
+        f"(exit {comparison.exit_code})"
+    )
+
+
 def _print_comparison(comparison: ExperimentComparison, as_json: bool) -> None:
     if as_json:
         typer.echo(comparison.model_dump_json(indent=2))
@@ -110,11 +141,14 @@ def _print_comparison(comparison: ExperimentComparison, as_json: bool) -> None:
         f"metric: {comparison.metric}  items: {len(comparison.per_item)} "
         f"(changed={changed}, unmatched={unmatched})"
     )
-    color = "red" if comparison.is_regression() else "green"
-    console.print(
-        f"SPRT verdict: [{color}]{sprt.get('verdict')}[/{color}]  "
-        f"llr={sprt.get('llr', 0.0):.2f}  (exit {comparison.exit_code})"
-    )
+    if comparison.significance.get("candidate", {}).get("n"):
+        color = "red" if comparison.is_regression() else "green"
+        console.print(
+            f"SPRT verdict: [{color}]{sprt.get('verdict')}[/{color}]  "
+            f"llr={sprt.get('llr', 0.0):.2f}  (exit {comparison.exit_code})"
+        )
+    else:
+        _print_numeric_comparison(comparison)
     lost = comparison.lost_item_ids()
     if lost:
         console.print(

@@ -8845,7 +8845,8 @@ An improvement is never one.
 
 Exit codes: `0` every baseline metric held or improved; `1` a regression; `2` the files
 cannot be compared — different `suite_id`s, `suite_version`s or `oci_digest`s, a baseline metric is missing from the
-candidate (a suite that crashed before writing it, or a renamed metric), or a compared
+candidate (a suite that crashed before writing it, or a renamed metric), a compared metric is
+listed twice in one file with different values, or a compared
 value, or a confidence bound used by the z-test, is `NaN` or infinite. This includes
 one-sided intervals written with an infinite bound. So
 `nova eval compare baseline.json candidate.json && echo "No regression"` works as a CI
@@ -9084,6 +9085,10 @@ nothing is written through it or beside it.
 **One import per capsule** (works today): a capsule that already holds an
 `extensions/org.inspect/import.json` is refused with exit 2 and nothing is written, because a
 second import would replace the first one's record. Import each log into its own capsule.
+
+**Sample totals** (works today): the JSON export states the `total_samples` and
+`completed_samples` of the imported log, so samples that errored before they were scored still
+count in the total. Those samples are not written to `samples`, which lists scored ones only.
 
 **Input bounds** (works today): the log must be a regular file of at most 256 MiB, nested no more
 than 512 levels; otherwise the command exits 2 and writes nothing.
@@ -9340,6 +9345,11 @@ nova experiment run --dataset items.jsonl --target my-agent@1.3.0 \
     --score-config exact_match@1 -- python agent.py "{input}"
 nova experiment compare <baseline_id> <candidate_id> --require-comparable
 ```
+
+**Numeric metrics.** The SPRT reads pass/fail outcomes, so it is not applied to a numeric metric.
+`compare` prints both means, the shift and whether it is drift (a 95% confidence interval that
+excludes 0, from 2 paired items up). A shift is reported, never gated: the exit code stays `0`
+however large it is, unless an item scored in the baseline has no score in the candidate (`3`).
 
 **Item counts.** The record's `item_counts` holds `attempted`, `errored`, `not_evaluated` (the run
 did not error but has no score, for example an item without `expected`) and `scored`;
@@ -13853,9 +13863,13 @@ nova pricing add claude-opus-4 --input 0.012 --output 0.060 \
 
 Prices are keyed by the ADR-0132 usage types (`--input`, `--output`,
 `--cached`, `--reasoning`, `--audio`, `--image`) with per-`unit` math
-(`per_1k`, `per_1m`; images are `per_image`), an ISO-4217 `--currency`
+(`per_1k`, `per_1m`, `per_image`), an ISO-4217 `--currency`
 (default USD, never converted), and an optional `--effective-from` date —
 the resolver picks the entry in force at the capsule's capture time.
+A `per_image` price is stored and shown but not used to price a call: a capsule records image
+**tokens**, not a number of images. `--image` always writes `per_image`; to price image tokens,
+set the `image` price's `unit` to `per_1k` or `per_1m` in the catalog file. Otherwise
+`nova cost estimate` lists image tokens that no rate covers as `not charged`.
 `nova pricing add` writes the project catalog (`./.novafabric/pricing.yaml`) unless `--user`
 (the user catalog) or `--catalog PATH` (an explicit file) is given. A catalog it cannot write
 (a parent that is a file, no write permission) exits `1` with `Pricing error: cannot write catalog …`.

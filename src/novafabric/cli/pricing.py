@@ -227,7 +227,7 @@ def pricing_add_cmd(
         None, "--audio", help="Audio-token price (in --unit)."
     ),
     image_price: Optional[float] = typer.Option(
-        None, "--image", help="Image-unit price (priced per_image)."
+        None, "--image", help="Price per image; not applied to image tokens."
     ),
     unit: str = typer.Option(
         "per_1k", "--unit", help="Token price unit: per_1k | per_1m."

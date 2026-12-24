@@ -391,3 +391,40 @@ def test_import_unrepresentable_value_is_unmapped_not_a_crash(bad: float) -> Non
     assert result.scores == []
     assert "samples[0].scores.match.value" in result.unmapped
     json.dumps(result.unmapped, allow_nan=False)
+
+
+def test_export_keeps_samples_that_errored_before_scoring_in_the_totals(tmp_path: Path) -> None:
+    source = json.loads(VALID_LOG.read_text())
+    scored, *_ = source["samples"]
+    source["samples"] = [scored] + [
+        {"id": f"bad-{n}", "epoch": 1, "error": {"message": "boom"}, "scores": {}}
+        for n in range(3)
+    ]
+    source["results"]["total_samples"] = 4
+    source["results"]["completed_samples"] = 1
+    log_path = tmp_path / "log.json"
+    log_path.write_text(json.dumps(source))
+    result = import_inspect_log(log_path)
+    cap = tmp_path / "capsule"
+    write_scores(_with_record(cap, result.model_dump(exclude={"scores"})), result.scores)
+
+    exported = export_inspect_log(cap)["results"]
+    assert exported["total_samples"] == 4  # was 1 of 1: a complete run
+    assert exported["completed_samples"] == 1
+
+
+@pytest.mark.parametrize("bad", [True, -1, "4", None])
+def test_export_counts_samples_when_the_source_total_is_unusable(
+    tmp_path: Path, bad: object
+) -> None:
+    cap = tmp_path / "capsule"
+    _with_record(cap, {"unmapped": {"results.total_samples": bad}})
+    assert export_inspect_log(cap)["results"]["total_samples"] == 0
+
+
+def _with_record(cap: Path, record: dict[str, object]) -> Path:
+    """Write ``record`` as the import record of ``cap``; return its score log path."""
+    path = cap / IMPORT_RECORD_PATH
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(record, default=str))
+    return cap / SCORES_FILENAME
