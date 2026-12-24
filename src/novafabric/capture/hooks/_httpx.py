@@ -84,6 +84,7 @@ from novafabric.capture.hooks._sdk_streams import (
     ResponseNotRead,
     _StreamState,
 )
+from novafabric.capture.hooks._unlisted_host import note_unlisted_model_call
 from novafabric.capture.hooks._url_registry import (
     UrlRegistry,
     load_url_registry,
@@ -139,6 +140,35 @@ def _owning_send(request: Any, trail: HopTrail) -> Iterator[None]:
     finally:
         with suppress(ValueError):  # closed from another context
             _recording_send.reset(token)
+
+
+#: The unlisted-host request being sent in this context, already judged: a second
+#: patched ``send`` it is passed on to must not count it again.
+_judged_request: ContextVar[Any] = ContextVar("novafabric_httpx_judged_request", default=None)
+
+
+@contextmanager
+def _unrecorded(library: str, request: Any) -> Iterator[None]:
+    """Around a send that is not recorded: count it when it is a model call to a host
+    the registry does not list. The claim keeps ``aiohttp`` below (``httpx_aiohttp``)
+    from counting the same request."""
+    counted = False
+    if _recording_send.get() is None and _judged_request.get() is not request:
+        with fail_open(library, MODEL_CALLS_STREAM):
+            counted = note_unlisted_model_call(
+                library, request.method, str(request.url), lambda: _sent_content(request)
+            )
+    if not counted:
+        with _passing_through(request):
+            yield
+        return
+    token = _judged_request.set(request)
+    try:
+        with claim_request(str(request.url)):
+            yield
+    finally:
+        with suppress(ValueError):  # closed from another context
+            _judged_request.reset(token)
 
 
 @contextmanager
@@ -677,7 +707,7 @@ class HttpxHook:
         if original is None:
             raise RuntimeError("original send function required")
         if not self._should_record(request):
-            with _passing_through(request):
+            with _unrecorded(self.library, request):
                 return original(request, **kwargs)
 
         call_done = begin_call(MODEL_CALLS)
@@ -710,7 +740,7 @@ class HttpxHook:
         if original is None:
             raise RuntimeError("original send function required")
         if not self._should_record(request):
-            with _passing_through(request):
+            with _unrecorded(self.library, request):
                 return await original(request, **kwargs)
 
         call_done = begin_call(MODEL_CALLS)

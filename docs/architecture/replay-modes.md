@@ -326,8 +326,9 @@ when payload capture was off otherwise, e.g. `record.tool` at the default `stand
 level, else `other`; a strict replay starts and refuses the call when it is made), `tool_not_intercepted` (a tool on a transport replay does not intercept; it runs
 live), `model_metadata_call_live` (an Ollama `/api/tags`-style or Bedrock control-plane
 request; it runs live), `model_call_not_recorded` (experimental: the `model-calls.jsonl`
-count of `capture-health.json` — a write that failed, or a `urllib.request` `POST` to a
-registry model host, which no hook records; a strict replay starts).
+count of `capture-health.json` — a write that failed, a `urllib.request` `POST` to a
+registry model host, which no hook records, or a model call to a host the registry does
+not list; a strict replay starts).
 
 `nova capture` prints one line from it after `Capsule written`. For a capsule with
 `nothing_recorded: true` the line says that nothing was recorded and that a strict mocked

@@ -20,6 +20,7 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
+from novafabric.capture import _model_request
 from novafabric.capture.hooks._url_registry import load_url_registry
 from novafabric.cli.main import app
 from novafabric.replay import _unrecorded_model_call as rule
@@ -80,9 +81,9 @@ def test_a_body_that_is_not_json_is_not_a_model_request(body: Any) -> None:
 
 def test_a_body_over_the_limit_is_not_parsed(monkeypatch: pytest.MonkeyPatch) -> None:
     body = json.dumps(MODEL_BODIES["chat"])
-    monkeypatch.setattr(rule, "MAX_JUDGED_BODY", len(body))
+    monkeypatch.setattr(_model_request, "MAX_JUDGED_BODY", len(body))
     assert rule.is_model_request_body(body)
-    monkeypatch.setattr(rule, "MAX_JUDGED_BODY", len(body) - 1)
+    monkeypatch.setattr(_model_request, "MAX_JUDGED_BODY", len(body) - 1)
     assert not rule.is_model_request_body(body)
 
 

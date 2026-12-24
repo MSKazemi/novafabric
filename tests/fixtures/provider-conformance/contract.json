@@ -101,7 +101,7 @@
       "case": "unsupported method (completions.create)",
       "result": "refused",
       "test": "tests/replay/test_provider_conformance.py::test_openai_compatible_an_unsupported_method_is_refused_not_sent",
-      "note": "on a base_url the registry does not list, capture holds no record of this call"
+      "note": "on a base_url the registry does not list, capture holds no record of this call, only a count of it (capture-health.json)"
     },
     {
       "surface": "google-genai SDK, Gemini REST",
@@ -177,7 +177,7 @@
       "case": "custom base_url without a registry entry",
       "result": "refused",
       "test": "tests/replay/test_provider_conformance.py::test_gemini_on_an_unregistered_base_url_is_never_reported_faithful",
-      "note": "no model call is recorded, so replay refuses it unsent; --permissive sends it live and the verdict is diverged"
+      "note": "the model call is counted as missing and not recorded, so replay refuses it unsent; --permissive sends it live and the verdict is diverged"
     },
     {
       "surface": "google-genai SDK, Gemini REST",
