@@ -378,6 +378,27 @@ def test_foreign_currency_capsule_skipped_never_converted(
                for w in report["warnings"])
 
 
+def test_foreign_currency_capsule_outside_the_view_is_not_skipped(
+    make_capsule: CapsuleFactory, capsule_dir: Path, model_call: RecordFactory, views_dir: Path
+) -> None:
+    eur_call = model_call(cost=0.5)
+    eur_call["nova.cost"]["currency"] = "EUR"
+    make_capsule("run-eur", created_at="2026-07-10T08:00:00Z", model_calls=[eur_call],
+                 metadata={"asset": "other"})
+    make_capsule("run-usd", created_at="2026-07-10T09:00:00Z",
+                 model_calls=[model_call(cost=0.02)], metadata={"asset": "mine"})
+    query = {"select": "count()", "where": "asset=mine"}
+    save_view(
+        SavedView(view_id="mine", name="Mine", query=query, created_at="2026-07-01T00:00:00Z"),
+        views_dir,
+    )
+    report = _build(capsule_dir, metric="cost", since=SINCE, until=UNTIL,
+                    view="mine", views_dir=views_dir)
+    assert report["capsule_count"] == 1
+    assert report["skipped_count"] == 0  # the view never selected run-eur
+    assert not any("currency" in w for w in report["warnings"])
+
+
 def test_foreign_currency_capsule_still_counts_for_latency(
     make_capsule: CapsuleFactory, capsule_dir: Path, model_call: RecordFactory
 ) -> None:

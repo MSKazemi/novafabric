@@ -112,23 +112,14 @@ def _time_buckets(
     return buckets
 
 
-def _scan_tolerant(
-    base: Path,
-    *,
-    guard_currency: bool,
-    since_epoch: float | None,
-    until_epoch: float,
-    warnings: list[str],
-) -> tuple[IndexRows, int]:
+def _scan_tolerant(base: Path, *, warnings: list[str]) -> tuple[IndexRows, int]:
     """Scan every capsule under ``base``, skipping (never aborting on) bad ones.
 
     Lists the same entries :func:`novafabric.query.indexer.scan_capsule_dir`
     does, so ``nova trend`` and ``nova query`` agree on which capsules exist:
     an entry that is a symbolic link is not a capsule of this store.
 
-    Returns ``(rows, skipped)`` where ``skipped`` counts unreadable capsules
-    plus — when ``guard_currency`` — in-window capsules whose recorded cost
-    currency cannot be normalized to :data:`REPORT_CURRENCY` (ADR-0131 D6).
+    Returns ``(rows, skipped)`` where ``skipped`` counts unreadable capsules.
     """
     if not base.is_dir():
         raise TrendError(f"capsule directory not found: {base}")
@@ -153,25 +144,31 @@ def _scan_tolerant(
             continue
         capsule_count += 1
         capsule_calls, capsule_scores = scanned
-        if guard_currency:
-            foreign = {
-                row.cost_currency or REPORT_CURRENCY
-                for row in capsule_calls
-                if row.cost is not None
-            } - {REPORT_CURRENCY}
-            if foreign:
-                created = capsule_calls[0].created_at
-                if (since_epoch is None or created >= since_epoch) and created < until_epoch:
-                    skipped += 1
-                    warnings.append(
-                        f"skipped capsule '{child.name}': unresolvable cost currency "
-                        f"{', '.join(sorted(foreign))} (v0 reports {REPORT_CURRENCY} "
-                        "only; values are never silently converted)"
-                    )
-                continue
         calls.extend(capsule_calls)
         scores.extend(capsule_scores)
     return IndexRows(calls=calls, scores=scores, capsule_count=capsule_count), skipped
+
+
+def _drop_foreign_costs(
+    call_rows: list[dict[str, Any]], warnings: list[str]
+) -> tuple[list[dict[str, Any]], int]:
+    """Leave out capsules with a cost not in :data:`REPORT_CURRENCY` (ADR-0131 D6).
+
+    Takes the *selected* rows: a capsule outside the window or the view was never
+    going to be in the report, so it is not one the report skipped.
+    """
+    foreign: dict[str, set[str]] = {}
+    for row in call_rows:
+        currency = row["cost_currency"] or REPORT_CURRENCY
+        if row["cost"] is not None and currency != REPORT_CURRENCY:
+            foreign.setdefault(str(row["run_id"]), set()).add(str(currency))
+    for run_id, currencies in sorted(foreign.items()):
+        warnings.append(
+            f"skipped capsule '{run_id}': unresolvable cost currency "
+            f"{', '.join(sorted(currencies))} (v0 reports {REPORT_CURRENCY} "
+            "only; values are never silently converted)"
+        )
+    return [r for r in call_rows if str(r["run_id"]) not in foreign], len(foreign)
 
 
 def _view_predicates(
@@ -268,13 +265,7 @@ def build_trend_report(
         time_buckets = _time_buckets(group_by, since_epoch, until_epoch)
 
     warnings: list[str] = []
-    rows, skipped = _scan_tolerant(
-        Path(capsule_dir),
-        guard_currency=metric == "cost",
-        since_epoch=since_epoch,
-        until_epoch=until_epoch,
-        warnings=warnings,
-    )
+    rows, skipped = _scan_tolerant(Path(capsule_dir), warnings=warnings)
     index = QueryIndex.build(rows)
     try:
         call_rows = index.fetch_calls(predicates, since_epoch, until_epoch)
@@ -285,6 +276,9 @@ def build_trend_report(
         )
     finally:
         index.close()
+    if metric == "cost":
+        call_rows, foreign = _drop_foreign_costs(call_rows, warnings)
+        skipped += foreign
 
     # One data point per contributing row: (run_id, created_at, asset, value).
     if metric.startswith("score:"):
