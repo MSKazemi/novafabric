@@ -8800,8 +8800,45 @@ when the audit check is skipped, and must also fit the policy.
 bundle_store=…)` gathers, for a person to read, the seal verification of both capsules, the
 `nova diff` counts and the approver these five checks accepted. Nothing is compared when a capsule
 is missing or fails verification (`diff.status` is `not_compared`). Everything absent or unverified
-is listed in `gaps`; `not_assessed` names what it does not look at (evaluation results, lineage,
-risk policy). It gives no pass/fail verdict, approves nothing and writes nothing.
+is listed in `gaps`; `not_assessed` names every signal it has no answer for. It gives no pass/fail
+verdict, approves nothing and writes nothing.
+
+It can also join existing records about **one model version** (offline; no registry is contacted):
+
+```python
+import json
+from pathlib import Path
+
+from novafabric.promote.dossier import build_dossier
+from novafabric.promote.dossier_signals import EvaluationQuery, ModelVersionQuery
+
+dossier = build_dossier(
+    Path("path/to/candidate"),
+    Path("path/to/baseline"),
+    model_version=ModelVersionQuery(
+        "credit-risk",
+        "3",
+        envelope=json.loads(Path("model-version.dsse.json").read_text()),
+        public_pem=Path("path/to/public.pem").read_bytes(),
+    ),
+    evaluation=EvaluationQuery("<baseline_id>", "<candidate_id>", "exact_match", "higher-better"),
+)
+print(json.dumps(dossier.as_dict(), indent=2))
+```
+
+| Field | Record it reads | Leaves `not_assessed` when |
+|---|---|---|
+| `model_version` | The [signed model-version statement](integrations/mlflow-registry.md) | It verifies with your key, matches the candidate capsule and names this version (`attested`) |
+| `evaluation` | The [evidence gate](#nova-eval-evidence-gate-experimental) over two experiments | The candidate capsule is one of the experiment's items, and the gate says `PASS_CANDIDATE` or `FAIL` |
+| `human_review` | Human scores of the candidate, such as those from [`nova annotate`](#nova-annotate-experimental-adr-0118) | At least one is recorded, favourable or not |
+
+Prompt and model lineage, and risk policy and tool behaviour rules, are always in `not_assessed`:
+nothing here checks them, however good the scores are.
+
+Limits: `attested` is the signer's own statement, and the weights are not identified. The approval
+covers the candidate capsule, not the experiment's other items. Reviewer names are as recorded; the
+signatures of `nova annotate` are not checked, and text values are left out. Only `approval` says who
+approved: neither `PASS_CANDIDATE` nor a human score is an approval.
 
 ---
 
