@@ -313,6 +313,9 @@ def test_a_replay_that_loads_neither_is_unchanged(work: Workload, step: str) -> 
     assert "network_observation_gaps" not in contract
     assert contract["network_observation_coverage"] == "complete"
     assert contract["network_connections_live"] == (0 if step == "nothing" else 1)
+    if step != "nothing":  # documented: the process exits 0, the verdict reports the live call
+        assert doc["status"] == "success"
+        assert doc["fidelity"]["verdict"] == "diverged", doc["fidelity"]
     assert "native transport" not in _flat(result.output)
 
 
