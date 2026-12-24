@@ -253,14 +253,17 @@ def _months_before(period: str, months: int) -> str:
     return f"{index // 12:04d}-{index % 12 + 1:02d}"
 
 
-def _booking_period(conn: sqlite3.Connection, now: datetime) -> str:
+def _booking_period(conn: sqlite3.Connection, now: datetime, not_before: str = "") -> str:
     """The period a write at *now* is booked in: its month, or the first open one.
 
     A finalized month is frozen, so a count added to it would be in no total. A
     write gets there late when it waited for the lock across midnight, or came
     from a server whose clock is behind. Call it with the write lock held.
+
+    *not_before* is the month of the upload a delete reverses. Booked earlier, by
+    a clock that is behind, the delete would be pruned first and forgotten.
     """
-    period = period_for(now)
+    period = max(period_for(now), not_before)
     closed = conn.execute("SELECT MAX(period) FROM usage_rollups").fetchone()[0]
     return period if closed is None or closed < period else _months_before(closed, -1)
 
@@ -522,12 +525,14 @@ def record_entries_in_transaction(
     now: datetime | None = None,
     rollup_retention_months: int = 24,
     ledger_retention_months: int = 3,
+    not_before: str = "",
 ) -> int:
     """:func:`record_entries` inside a transaction the **caller** owns.
 
     For callers that must read and write under one lock (the ADR-0208 P2
     reconciliation: ``BEGIN IMMEDIATE`` → re-measure → append). Neither
-    begins nor commits; *conn* comes from :func:`open_usage_db`.
+    begins nor commits; *conn* comes from :func:`open_usage_db`. *not_before* is
+    the earliest period to book in (see :func:`_booking_period`).
     """
     if not entries:
         return 0
@@ -540,7 +545,7 @@ def record_entries_in_transaction(
         ledger_retention_months=ledger_retention_months,
         now_iso=now_iso,
     )
-    period = _booking_period(conn, now_dt)  # after the finalize, which took the lock
+    period = _booking_period(conn, now_dt, not_before)  # after the finalize, which took the lock
     recorded = 0
     for e in entries:
         # A replay whose ledger row is pruned, perhaps by the prune just above. A
@@ -717,15 +722,17 @@ def record_capsule_delete(
                 return None
             upload_ref = _lifetime_ref(run_id, latest)
             rows = conn.execute(
-                "SELECT metric, amount, workspace, org, attribution FROM usage_ledger"
+                "SELECT metric, amount, workspace, org, attribution, period FROM usage_ledger"
                 " WHERE ref = ? AND metric IN (?, ?) AND amount > 0"
                 " UNION"  # not ALL: with a long ledger retention it is in both
-                " SELECT metric, amount, workspace, org, attribution FROM usage_pruned_uploads"
+                " SELECT metric, amount, workspace, org, attribution, period"
+                " FROM usage_pruned_uploads"
                 " WHERE ref = ?",
                 (upload_ref, METRIC_CAPSULES, METRIC_BYTES, upload_ref),
             ).fetchall()
             if not rows:
                 return None
+            uploaded = str(rows[0]["period"])
             entries = [
                 LedgerEntry(
                     metric=r["metric"],
@@ -744,11 +751,12 @@ def record_capsule_delete(
                 now=now_dt,
                 rollup_retention_months=rollup_retention_months,
                 ledger_retention_months=ledger_retention_months,
+                not_before=uploaded,
             )
             # After the record: its prune may have just moved the upload here.
             conn.execute(
                 "UPDATE usage_pruned_uploads SET deleted_period = ? WHERE ref = ?",
-                (_booking_period(conn, now_dt), upload_ref),
+                (_booking_period(conn, now_dt, uploaded), upload_ref),
             )
     finally:
         conn.close()
