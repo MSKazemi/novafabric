@@ -232,6 +232,16 @@ def test_diff_and_lineage_answer(session: Session) -> None:
     _clean(session, lineage)
 
 
+def test_replay_support_answers_without_executing(session: Session) -> None:
+    call = session.tool("replay_support", capsule="plain")
+    assert call.rc == 0, call.err
+    result = call.structured()
+    assert result["capsule"] == "plain"
+    assert result["executed"] is False
+    assert result["modes"]
+    _clean(session, call)
+
+
 @pytest.mark.parametrize(
     ("capsule", "code"),
     [("../etc", "invalid_argument"), ("missing", "capsule_not_found")],
