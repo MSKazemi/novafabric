@@ -19,7 +19,7 @@ section: Fixed
 - **An unknown top-level key in `novaseal.yaml`, such as `merkel_db`, is named in a warning on
   stderr** when the log is looked up, and by `nova doctor --troubleshoot`, which called the file OK
   and now exits `1` (works today). The lookup still ignores the key; captures stay unsealed. `nova verify`
-  says that a removed seal was not checked.
+  says that a removed seal was not checked, and names the key also when `NOVAFABRIC_SEAL_DB_PATH` is set.
 - **`nova export-evidence` and the other exports that check the seal refuse every capsule without one while
   the NovaSeal configuration does not load** (works today), with reason `seal_config_unusable`: an unknown
   key, a missing key file or any other error. Before, a removed seal was looked for in the default log only,
