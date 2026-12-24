@@ -69,7 +69,9 @@ from novafabric.capture.secrets import _NAMED_SECRET
 #: a nested parameter that opens a form body (``user[password]=x&a=1``).
 #: v18 adds the ``auth`` URL query parameter, and reads a repeated one (``auth[]=``,
 #: ``code[0]=``) as the plain name, as the capsule scanner does.
-REDACTION_RULESET_VERSION = "v18"
+#: v19 reads a secret parameter whose ``=``, or the separator before it, is percent-encoded
+#: once or more: a URL in the parameter of another (``?next=%2Fcb%26token%3Dx``).
+REDACTION_RULESET_VERSION = "v19"
 
 #: Placeholder written in place of any redacted value.
 REDACTED = "[REDACTED]"
@@ -194,6 +196,25 @@ _BODY_NAME_RE = re.compile(
 )
 _NEXT_PARAM_RE = re.compile(r"(?:&(?:amp;)?|\\u0026)[A-Za-z0-9_.%\[\]\-]{1,128}+=(?!=)")
 _NESTED_VALUE_RE = re.compile(r"""(?:[^&#\s"'\\]|\\(?!u0026))++""")
+
+#: Ruleset v19 — the parts of percent-encoded text, each escape encoded any number of times
+#: (``%26``, ``%2526``): a parameter separator, or a run of name characters and the ``=``
+#: after it, or any other escape. Every alternative takes all it can and none is read
+#: twice, so the scan is linear.
+_ESC = "%(?:25)*+"
+_ENCODED_SEPARATOR = rf"{_ESC}(?:3[Ff]|26|3[Bb]|23)"
+_ENCODED_PART_RE = re.compile(
+    rf"(?P<separator>\\u0026|{_ENCODED_SEPARATOR})"
+    r"|(?P<name>(?:[A-Za-z0-9_.\-\[\]]"
+    rf"|{_ESC}(?:[46][1-9A-Fa-f]|[57][0-9Aa]|5[BbDdFf]|3[0-9]|2[DdEe]))++)"
+    rf"(?P<equals>=|{_ESC}3[Dd])?"
+    rf"|{_ESC}[0-9A-Fa-f]{{2}}"
+)
+#: One parameter value in such text, up to the next separator, plain or encoded.
+_ENCODED_VALUE_RE = re.compile(
+    rf"""(?:[^?&;#\s"'\\%]|\\(?!u0026)|(?!{_ENCODED_SEPARATOR})%)*+"""
+)
+_REPEATED_ESCAPE_RE = re.compile(r"%(?:25)++(?=[0-9A-Fa-f]{2})")
 
 #: Ruleset v5 — the password of ``curl -u user:password`` (also ``--user``,
 #: ``--proxy-user``, ``--user=``). The user name stays; ``-u user`` without a
@@ -491,6 +512,54 @@ def _url_password_spans(text: str) -> list[tuple[int, int]]:
     return spans
 
 
+def _decode_fully(text: str) -> str:
+    """*text* percent-decoded, however many times each of its escapes was encoded."""
+    return unquote(_REPEATED_ESCAPE_RE.sub("%", text))
+
+
+def _encoded_parameter_spans(text: str) -> list[tuple[int, int]]:
+    """Where the values of the secret parameters inside percent-encoded text are.
+
+    A name counts when its ``=`` is encoded, or a separator before it is. Without a
+    separator only the names the key rule goes by count, as in plain text.
+
+    A value is taken to run to the next plain ``&``, ``#``, space or quote. An encoded
+    ``&`` in it may be part of the secret, so the encoded parameters after it go too.
+    """
+    spans: list[tuple[int, int]] = []
+    if "%" not in text:
+        return spans
+    masked = separator_end = -1
+    for part in _ENCODED_PART_RE.finditer(text):
+        start = part.start()
+        if start < masked:
+            continue
+        if part["separator"]:
+            separator_end = part.end() if part[0][0] == "%" else -1
+            continue
+        if not part["equals"] or (part["equals"] == "=" and start != separator_end):
+            continue
+        name = _decode_fully(part["name"])
+        in_url = start == separator_end or text.endswith(
+            ("?", "&", ";", "#", r"\u0026"), 0, start
+        )
+        if name.endswith("]"):
+            secret = _nested_name_is_secret(name)
+        else:
+            secret = _names_a_secret(name) if in_url else bool(DENY_KEY_PATTERN.search(name))
+        if not secret:
+            continue
+        if flat_name(name).lower() == "code":
+            own = _ENCODED_VALUE_RE.match(text, part.end())
+            if own is None or len(_decode_fully(own[0])) < CODE_MIN_CHARS:
+                continue
+        value = _NESTED_VALUE_RE.match(text, part.end())
+        if value is not None:
+            masked = value.end()
+            spans.append(value.span())
+    return spans
+
+
 def _mask_spans(text: str, spans: list[tuple[int, int]]) -> str:
     """*text* with each of *spans* replaced; those that overlap or touch, by one mark."""
     pieces: list[str] = []
@@ -533,7 +602,8 @@ def redact_line(line: str) -> str:
     of URLs and the values of secret-like keys are found in the same text and masked
     together, because either may start inside the other (``dsn: postgresql://u:a'b@h``,
     ``postgresql://h:5432/x?pwd=a@b``) and would leave the rest of it in clear. Ruleset
-    v17: a nested parameter that opens a form body.
+    v17: a nested parameter that opens a form body. Ruleset v19: a secret parameter in a
+    percent-encoded URL, found and masked together with those of v16 for the same reason.
     """
     line = redact_private_key_blocks(line)
     line = decode_parameter_names(line, _names_a_secret)
@@ -547,7 +617,7 @@ def redact_line(line: str) -> str:
     line = _CLI_USER_PASSWORD_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
     line = _FLAG_VALUE_RE.sub(lambda m: f"{m.group(1)}{m.group(2) or ''}{REDACTED}", line)
     named = [(m.end(2), m.end()) for m in _LINE_SECRET_RE.finditer(line)]
-    line = _mask_spans(line, named + _url_password_spans(line))
+    line = _mask_spans(line, named + _encoded_parameter_spans(line) + _url_password_spans(line))
     line = _WEBHOOK_URL_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
     line = _URL_USERINFO_RE.sub(lambda m: f"{m.group(1)}{REDACTED}@", line)
     line = _URL_TOKEN_RE.sub(lambda m: f"{m.group(1)}{REDACTED}@", line)
