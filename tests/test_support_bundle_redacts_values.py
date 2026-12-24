@@ -528,7 +528,7 @@ def test_a_bearer_or_basic_credential_right_after_an_escape_is_redacted(
     ("Bearer {s}-Bearer {s} ok", "Bearer {r} {r} ok"),
     # The token ends as a key does; the name after it is not its value.
     ("Bearer zX9mytoken= password: {s} ok", "Bearer {r} {r} {r} ok"),
-    ("Basic zX9mytoken== password: {s} ok", "Basic {r} password: {r} ok"),
+    ("Basic zX9mytoken== password: {s} ok", "Basic {r} {r} {r} ok"),
     ("Bearer {s}, Basic {s}, password={s} ok", "Bearer {r}, Basic {r}, password={r} ok"),
 ])
 def test_a_secret_name_after_bearer_or_basic_still_names_its_value(
@@ -539,7 +539,37 @@ def test_a_secret_name_after_bearer_or_basic_still_names_its_value(
     assert out == before + expected.format(r=REDACTED)
 
 
+@pytest.mark.parametrize("arrow", [
+    "=>", "->", "-->", "==>", "~>", ":=", "==", "===", "→", "⇒", r"=\u003e", r"=\\u003E", "=&gt;",
+])
+@pytest.mark.parametrize(("line", "expected"), [
+    ("db_password {a} {s}, x", "db_password {a} {r}, x"),
+    ("password{a}{s} ok", "password{a}{r} ok"),
+    ("{{:password {a} '{s}', :n {a} 1}}", "{{:password {a} '{r}', :n {a} 1}}"),
+    ("'api_key' {a} 'my {s}' ok", "'api_key' {a} '{r}' ok"),
+    ('{{\\"password\\"{a}\\"{s}\\"}}', '{{\\"password\\"{a}\\"{r}\\"}}'),
+    ("tokens {a} ['{s}', '{s}'] ok", "tokens {a} {r} ok"),
+    ("Bearer password {a} {s} ok", "Bearer {r} {a} {r} ok"),
+    # The value of the first name is itself a name.
+    ("mytoken {a} password: {s} ok", "mytoken {a} {r} {r} ok"),
+    ("status {a} {s} ok", "status {a} {s} ok"),
+])
+def test_a_secret_after_an_arrow_is_redacted(line: str, expected: str, arrow: str) -> None:
+    secret = "Hunter" + "2pw81xy"
+    out = redact_line(line.format(a=arrow, s=secret))
+    assert out == expected.format(a=arrow, r=REDACTED, s=secret)
+
+
+def test_a_name_in_brackets_and_every_cookie_before_an_arrow_are_redacted() -> None:
+    for arrow in ("=>", "->", "→"):
+        assert redact_line(f"    [password] {arrow} x9") == f"    [password] {arrow} {REDACTED}"
+        assert redact_line(f'["password"]{arrow}"x9"') == f'["password"]{arrow}"{REDACTED}"'
+        out = redact_line(f"Cookie {arrow} a=1; sid=x9")
+        assert out in (f"Cookie {arrow} {REDACTED}", f"Cookie ={REDACTED}")
+
+
 @pytest.mark.parametrize("run", [
+    "password => " * 15_000, "password" + "=" * 90_000, "password" + "->" * 45_000, "token-" * 30_000,
     "Bearer password: " * 10_000, "Basic Password1=" * 10_000, "Bearer " + "token=" * 30_000,
     r"\x00" * 40_000, "\x1b[0m" * 40_000, r"\033[1;31m" * 15_000, r"\0" * 60_000,
     r"\x00AKIA" * 20_000, r"\nBearer " * 15_000, "\x1b[" + "0;" * 60_000,
