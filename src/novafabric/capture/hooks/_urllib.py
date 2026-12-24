@@ -22,7 +22,11 @@ from novafabric.capture.hooks._fail_open import (
     MODEL_CALLS_STREAM,
     fail_open,
 )
-from novafabric.capture.hooks._unlisted_host import note_unlisted_model_call
+from novafabric.capture.hooks._unlisted_host import (
+    UnlistedCall,
+    answering,
+    note_unlisted_model_call,
+)
 from novafabric.capture.hooks._url_registry import UrlRegistry, load_url_registry
 from novafabric.capture.record_roles import current_sdk_call_id
 
@@ -52,8 +56,9 @@ class UrllibHook:
         def patched_do_open(
             handler: Any, http_class: Any, req: Any, **http_conn_args: Any
         ) -> Any:
-            hook_self._count(req)
-            return original(handler, http_class, req, **http_conn_args)
+            with answering(hook_self._count(req)) as sent:
+                sent.answer = original(handler, http_class, req, **http_conn_args)
+                return sent.answer
 
         urllib.request.AbstractHTTPHandler.do_open = patched_do_open  # type: ignore[method-assign, assignment]
 
@@ -63,17 +68,18 @@ class UrllibHook:
         urllib.request.AbstractHTTPHandler.do_open = self._original_do_open  # type: ignore[method-assign]
         self._original_do_open = None
 
-    def _count(self, req: Any) -> None:
-        """Count *req* if it is a model call nothing else records. Never raises."""
+    def _count(self, req: Any) -> UnlistedCall | None:
+        """Count *req* if it is a model call nothing else records; the call when it went
+        to a host the registry does not list. Never raises."""
         with fail_open(_LIBRARY, MODEL_CALLS_STREAM):
             # Inside an SDK call scope the SDK hook writes the record (ADR-0305).
             if current_sdk_call_id() is not None or req.get_method() != "POST":
-                return
+                return None
             if not self._registry.is_known(req.full_url):
-                note_unlisted_model_call(
+                return note_unlisted_model_call(
                     _LIBRARY, "POST", req.full_url, lambda: req.data
                 )
-                return
             recorder = get_current_recorder()
             if recorder is not None:
                 recorder.note_drop(MODEL_CALLS_STREAM)
+        return None

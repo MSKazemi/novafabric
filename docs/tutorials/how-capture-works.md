@@ -152,7 +152,8 @@ call is captured by the `urllib3` hook and classified by the URL registry's
 
 Alongside these wire-level hooks, NovaFabric also installs per-SDK hooks
 (OpenAI `Completions.create`, Anthropic `Messages.create`) and an MCP hook
-(`ClientSession.call_tool`) so that tool calls are captured too. Third-party plugins
+(`ClientSession.call_tool`) so that tool calls are captured too. An MCP call's arguments,
+result and error text are stored at every capture level, as model messages are. Third-party plugins
 are auto-discovered through the `novafabric.hooks` entry-point group, so an
 agent-framework author can add a hook without patching NovaFabric. If an SDK isn't
 present, its hook is silently skipped — a capsule is still written even when no AI
@@ -353,7 +354,7 @@ stream today, honestly labeled:
 
 | Stream | Filled by | Status |
 |---|---|---|
-| `network_events.jsonl` | wire-level hooks — `requests`, `httpx`, `httpx2` (the `openai` 3.x default client), and (since ADR-0209) `aiohttp` + `urllib3`, layering-guarded against double-recording. The `url` is recorded without any `user:password@` part | works today |
+| `network_events.jsonl` | wire-level hooks — `requests`, `httpx`, `httpx2` (the `openai` 3.x default client), and (since ADR-0209) `aiohttp` + `urllib3`, layering-guarded against double-recording. The `url` is recorded without any `user:password@` part and, below `forensic`, without its query and fragment | works today |
 | `human_approvals.jsonl` | `nova seal propose` maker-checker flow | works today |
 | `guardrail_events.jsonl` | OpenAI Agents adapter: SDK guardrail spans map to events automatically; or your own `record.guardrail(...)` calls | experimental |
 | `state_transitions.jsonl` | LangGraph adapter: one digest-chained event per `stream()` / `astream()` chunk, a start→end pair per `invoke()` / `ainvoke()`; or `record.state_transition(...)` | experimental |

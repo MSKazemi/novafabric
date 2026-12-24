@@ -30,7 +30,7 @@ the old release still serves.
 
 | Do this | Check |
 |---|---|
-| Take a backup with the **old** release. | `nova backup create -o pre-upgrade.tar.gz` (server mode: add `--profile pg`) exits 0 |
+| Take a backup with the **old** release. | `nova backup create -o pre-upgrade.tar.gz` (server mode: add `--profile pg`; `pg_dump` alone misses the keys, SCIM users and workspaces in `registry.db`) exits 0 |
 | Correct settings that now stop `nova server start` (exit 2): TLS paths without `tls.enabled`, a step-up age without `step_up.enabled`, an unknown key or a repeated `tls`, `step_up` or `api_keys` block, a misspelt TLS, step-up or API-key variable, a switch that is not `1/true/yes/on` or `0/false/no/off`, the `postgres` backend without `NOVAFABRIC_POSTGRES_DSN`. | `new/bin/nova doctor --check-server` prints no FAIL, except `listen-port` while the old server runs |
 | Correct unknown keys in `novaseal.yaml`. Captures still run, but are **not sealed**. | the same command, line `seal-key` |
 | Correct unknown keys in `retention-policy.yaml`. Every delete is refused until then; `--check-server` does not read this file. | `new/bin/nova retention plan -r <registry>` exits 0 |
@@ -60,7 +60,7 @@ Helm (`Recreate`) and the Ansible role already stop, migrate and start in this o
 | 1. HPC: on each node stop the old spool forwarder, then start the new one. Do this before you upgrade the programs that write to the spool, because the old forwarder leaves their `*.jsonl.staged` files unsent. The old one ignores `forwarder.lock`, so never run both on one spool. | `pgrep -a novafabric-spool` shows one process per spool |
 | 2. If you use `libnovaspool.so`, rebuild it. With an old copy the slower Python writer is used. | the build in the [collector reference](../collector-reference.md) exits 0 |
 | 3. Stop all old servers and captures. | `pgrep -af 'nova (server\|serve\|capture)'` prints nothing |
-| 4. Install the new release. | `nova --version` |
+| 4. Install the new release. Never replace the package under a running server. | `nova --version` |
 | 5. Migrate the MetadataStore track, as the owner of the tables. Postgres needs `NOVAFABRIC_METADATA_DSN`; with `NOVAFABRIC_METADATA_BACKEND` unset the store is SQLite. | `nova db upgrade --backend postgres` (or `sqlite`) exits 0 |
 | 6. Migrate the registry track. | `nova db upgrade --track registry --backend postgres` (or `sqlite`) exits 0 |
 | 7. Start one server. | `curl -fsS http://127.0.0.1:7433/readyz` |
@@ -79,6 +79,7 @@ Helm (`Recreate`) and the Ansible role already stop, migrate and start in this o
 | A spool stops accepting events at `NOVAFABRIC_SPOOL_MAX_MB` (default 256, minimum 16). | `du -sm <spool>` |
 | `nova server` answers 413 for a capsule over 100,000 calls, 60 MB or a 4 MB manifest. Limits: `NOVA_SERVE_MAX_DIFF_CALLS`, `_BYTES`, `_MANIFEST_BYTES`. | search client logs for `capsule_file_too_large` |
 | Lists on `nova server` stop at 10,000 rows and say so; SCIM lists return at most 200 per page. | page through long lists |
+| `/api/reports/release-comparison` answers 404 for a version without eval results, not an empty table. Results recorded before this release carry no version, so they do not count. | run your evals again, then `curl -i` the report |
 | Exporting a run again gives a new `bundle_id`; the earlier one answers 404. | use the id of the last export |
 | Step-up, when on, also covers workspace members, API keys and service accounts. The API key of a disabled `svc:` account is refused. | issue a test key |
 | `mocked` server replay needs `bwrap`, which the published image does not have. The command gets no server environment and no host files. A refused job ends as `failed`. | `bwrap --version` on the server |
@@ -97,13 +98,14 @@ Then run the general checks in [§8](#8-post-upgrade-verification).
 
 ### Going back
 
-v0.122.0 does not start on the migrated database (`Can't locate revision identified by 'v006'`, or `'v002'` on SQLite).
+`nova db upgrade` of v0.122.0 stops on the migrated database (`Can't locate revision identified by 'v006'`, or `'v002'`
+on SQLite). The image, the chart and the systemd unit run it first, so they do not start.
 
 | Do this | Check |
 |---|---|
 | 1. Drain the spools with the **new** forwarder; the old one leaves `*.jsonl.staged` files. | `novafabric-spool-forwarder --spool <dir> --drain-until-empty` exits 0 |
 | 2. Finish interrupted deletes with the new release; v0.122.0 does not know this folder. | `ls <capsule store>/.novafabric/deleting` is empty or absent |
-| 3. Stop every server, then follow [Back to v0.122.0](#back-to-v01220-from-metadatastore-v006): restore the backup, or undo the one migration by hand. | `nova db upgrade` of v0.122.0 exits 0 |
+| 3. Stop every server, then follow [Back to v0.122.0](#back-to-v01220-from-metadatastore-v006): restore the backup, or undo the one migration by hand. That section also explains a false `Restore FAILED` of v0.122.0. | `nova db upgrade` of v0.122.0 exits 0 |
 | 4. Keep HTTPS on names that used it (see After). | `curl -I https://<name>/livez` |
 
 Capsules written by this release can be read by v0.122.0. The extra ClickHouse table and column do no harm.

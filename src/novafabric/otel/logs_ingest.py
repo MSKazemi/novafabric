@@ -80,10 +80,10 @@ from novafabric.capture.log_level import (
     severity_rank,
 )
 from novafabric.otel.content_gate import (
-    MAX_SCANNED_NAME_CHARS,
     ContentDigester,
+    NameScan,
     _unavailable_reason,
-    bound_name,
+    withheld_name,
 )
 from novafabric.otel.genai_ingest import (
     OTLPIngestError,
@@ -322,6 +322,7 @@ def _resolve_body_digester() -> ContentDigester:
 @dataclass
 class _Redactor:
     count: int = 0
+    names: NameScan = field(default_factory=NameScan)
 
     def __call__(self, text: str, limit: int) -> str:
         from novafabric.capture.secrets import redact_secrets_in_text
@@ -332,10 +333,13 @@ class _Redactor:
         return cleaned[:limit]
 
     def name(self, text: str, limit: int) -> str:
-        """*text* redacted and cut; one too long to be a name is withheld unread."""
-        if len(text) > MAX_SCANNED_NAME_CHARS:
-            return bound_name(text)
-        return self(text, limit)
+        """The name *text* redacted and cut, or its length when it is withheld unread."""
+        cleaned = self.names.redact(text)
+        if cleaned is None:
+            return withheld_name(text)
+        if cleaned != text:
+            self.count += 1
+        return cleaned[:limit]
 
 
 def _run_id(record: dict[str, Any]) -> str | None:
@@ -502,6 +506,8 @@ class LogIngestResult:
     unlinked: int = 0
     sealed_runs: list[str] = field(default_factory=list)
     redacted_fields: int = 0
+    #: names stored as their length only (:class:`~novafabric.otel.content_gate.NameScan`).
+    names_withheld: int = 0
     store_body: bool = False
 
     def to_response(self) -> dict[str, Any]:
@@ -514,6 +520,7 @@ class LogIngestResult:
             "unlinked": self.unlinked,
             "sealed_runs": self.sealed_runs,
             "redacted_fields": self.redacted_fields,
+            "names_withheld": self.names_withheld,
             "store_body": self.store_body,
             "capsule_amended": False,
             "storage": "otlp-log-sidecar (not sealed evidence; ADR-0293)",
@@ -605,6 +612,7 @@ def ingest_otlp_logs(
     result.sealed_runs = sorted(r for r, s in states.items() if s == "sealed")
     result.linked_traces = len(traces)
     result.redacted_fields = redact.count
+    result.names_withheld = redact.names.withheld
     return result
 
 
@@ -669,6 +677,7 @@ def register_otlp_logs_route(app: Any, *, capsule_dir: Path, verify_token: Any) 
         unlinked: int
         sealed_runs: list[str]
         redacted_fields: int
+        names_withheld: int
         store_body: bool
         capsule_amended: bool
         storage: str
