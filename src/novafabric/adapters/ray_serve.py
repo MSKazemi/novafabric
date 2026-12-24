@@ -1,6 +1,6 @@
 """Opt-in, metadata-only receipts for Ray Serve requests (experimental).
 
-One Run Capsule per **handled request** of a decorated deployment method, written on the
+At most one Run Capsule per **handled request** of a decorated deployment method, written on the
 replica's node by a background thread::
 
     @serve.deployment
@@ -18,8 +18,8 @@ read into the receipt, and no wire hooks are installed, so model calls made insi
 not recorded (``metadata.wire_capture`` is ``skipped-concurrent``).
 
 **Never in the way.** The request path reads the replica context and puts one small record on a
-bounded queue; when the queue is full the receipt is dropped and counted, and a capture failure
-never replaces the handler's result or exception.
+bounded queue; when the queue is full the receipt is dropped, which is logged but not counted, and
+a capture failure never replaces the handler's result or exception.
 
 A fact that cannot be read is recorded as ``unknown``. Ray Serve has no public getter for the
 request id (checked against Ray 2.61.0), so ``request_id`` is ``unknown`` unless the deployment

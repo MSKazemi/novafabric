@@ -1,10 +1,15 @@
 # Ray Serve request receipts (experimental)
 
-An opt-in decorator that writes one Run Capsule for each request a deployment method handles,
-holding metadata only. Ray is not a NovaFabric dependency; install it yourself
-(`pip install "ray[serve]"`). The tests use stand-ins for the Ray Serve API; the
-[demo](https://github.com/MSKazemi/novafabric/tree/main/examples/ray-serve-capture) was also run
-against a real Ray Serve 2.61.0, two replicas on one Linux machine. No multi-node cluster was tried.
+An opt-in decorator that writes at most one Run Capsule, holding metadata only, for each request a
+deployment method handles. **It is not a complete request log:** under steady load many receipts are
+[dropped](#cost-and-limits). Ray is not a NovaFabric dependency; install it yourself
+(`pip install "ray[serve]"`). This adapter first ships in NovaFabric 0.124.0.
+
+The tests use stand-ins for the Ray Serve API. The
+[demo](https://github.com/MSKazemi/novafabric/tree/main/examples/ray-serve-capture) also ran against a
+real Ray Serve 2.61.0 on 2026-12-24, two replicas on one Linux machine. The way the adapter follows a
+streamed answer was changed after that run, and only the stand-in tests cover the change. No
+multi-node cluster was tried.
 
 ```python
 from ray import serve
@@ -70,10 +75,10 @@ Two things the status does not say:
 
 ## Retries, rerouting and replica restarts
 
-Each time a replica runs the method there is one receipt, with its own `run_id` and the `replica_id`
-that ran it.
+Each time a replica runs the method there is at most one receipt, with its own `run_id` and the
+`replica_id` that ran it.
 
-- **A client that retries** with the same `X-Request-ID` gets one receipt per handled attempt.
+- **A client that retries** with the same `X-Request-ID` gets at most one receipt per handled attempt.
   Receipts with the same id are never merged.
 - **A request Ray Serve sends to another replica** because the first one was full or gone has a
   receipt only from the replica that ran it. The attempts before it are not recorded.
@@ -108,10 +113,11 @@ correlation, not proof: the client can choose the id.
 - The request path reads the context and queues a record; a background thread writes, scans and
   finalizes the capsule, in the same process, so it competes with the method for the CPU. No
   overhead figure is published; `demo.py` measures it on your machine.
-- At most 64 receipts wait per replica. When the queue is full, further receipts are **dropped**,
-  logged and counted, so the set of capsules is not a complete request log. **Expect this under
-  steady load:** in one run of `demo.py` on Ray 2.61.0 (two replicas, 32 CPUs, small requests
-  sent one after another, about 10 ms each), only 1460 of 3120 requests kept their receipt.
+- At most 64 receipts wait per replica. When the queue is full, further receipts are **dropped**.
+  Nothing counts them: a replica logs a warning for the first one and only debug messages after it.
+  Nothing in the store says how many are missing. **Expect this under steady load:** in one run of
+  `demo.py` on Ray 2.61.0 (two replicas, 32 CPUs, small requests sent one after another, about 10 ms
+  each), only 1460 of 3120 requests kept their receipt.
 - A replica that is killed can also leave a directory without `capsule.yaml`.
 - Model calls made inside the request are not recorded (`metadata.wire_capture` is
   `skipped-concurrent`), and a receipt holds no link to a client's capsule.
