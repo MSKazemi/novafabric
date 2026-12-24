@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { clsx } from 'clsx';
 import { api, getConnection, type CostAggregate, type RunSummary } from '../../../lib/api';
-import { withBearer } from '../../../lib/bearer';
+import { authedFetch } from '../../../lib/authedFetch';
 import { RESUME_KEY } from '../../../lib/signOutMemory';
 import { relativeTime } from '../../../lib/time';
 import { usePolling } from '../../../lib/usePolling';
@@ -326,9 +326,8 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
 
   // 7-day cost summary from ClickHouse (graceful no-op when not configured)
   useEffect(() => {
-    const { token, base } = getConnection();
-    if (!token) return;
-    fetch(`${base}/api/cost/report?days=7`, withBearer(token))
+    if (!getConnection().token) return;
+    authedFetch('/api/cost/report?days=7')
       .then(r => r.ok ? r.json() : Promise.reject())
       .then((data: { ok?: boolean; totals?: { cost_usd: number | null } | null; by_model?: Array<{ calls: number }>; aggregate?: CostAggregate }) => {
         if (data.ok) {
@@ -356,9 +355,8 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
   // One-time system health fetch. The detail needs the credential: without it the server
   // answers only `ok` and `version`, and the card stays empty.
   useEffect(() => {
-    const { token, base } = getConnection();
-    if (!token) return;
-    fetch(`${base}/api/health`, withBearer(token))
+    if (!getConnection().token) return;
+    authedFetch('/api/health')
       .then(r => r.ok ? r.json() : Promise.reject(new Error('health failed')))
       .then((data: Partial<SystemHealth>) => {
         if (typeof data.db_path === 'string') setSystemHealth(data as SystemHealth);

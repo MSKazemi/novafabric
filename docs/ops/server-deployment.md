@@ -761,7 +761,8 @@ and a `Content-Security-Policy` that loads and runs nothing. An answer to a requ
 `Authorization` header that names no cache policy of its own is sent with
 `Cache-Control: private, no-store`. Over TLS (on the server or at a trusted proxy) a
 non-loopback host name also gets `Strict-Transport-Security: max-age=31536000`, so do not
-reuse that name for plain HTTP. An unhandled server error (500) carries none of these.
+reuse that name for plain HTTP. An unhandled server error (500)
+carries the same headers, and its body is only `Internal Server Error`.
 
 ---
 
