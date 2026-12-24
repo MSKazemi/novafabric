@@ -7233,7 +7233,11 @@ def create_app(
         with the password redacted (audit H2).
         """
         from novafabric.trust.novaseal.config import SealConfigError, resolve_merkle_db_uri
-        from novafabric.trust.novaseal.log_location import is_postgres_dsn, redact_location
+        from novafabric.trust.novaseal.log_location import (
+            is_postgres_dsn,
+            redact_location,
+            shown_location,
+        )
 
         try:
             location = resolve_merkle_db_uri()
@@ -7249,7 +7253,7 @@ def create_app(
         return {
             "name": "novaseal_db",
             "ok": Path(location).exists(),
-            "detail": shown_path(location, full=full),
+            "detail": shown_path(shown_location(location), full=full),
         }
 
     @app.get("/api/seal/policy", dependencies=[Depends(verify_token)])

@@ -342,7 +342,10 @@ def ledger_verify_cmd(
     capsule_dir = _resolve_capsule(capsule)
     merkle_log = None
     if merkle_db is not None:
-        from novafabric.trust.novaseal.log_location import is_postgres_dsn  # noqa: PLC0415
+        from novafabric.trust.novaseal.log_location import (  # noqa: PLC0415
+            is_postgres_dsn,
+            shown_location,
+        )
         from novafabric.trust.novaseal.merkle import (  # noqa: PLC0415
             MerkleError,
             open_existing_merkle_log,
@@ -357,7 +360,7 @@ def ledger_verify_cmd(
             console.print(f"[red]Merkle log cannot be read:[/red] {safe(exc)}")
             raise typer.Exit(code=2) from exc
         if merkle_log is None:
-            console.print(f"[red]Merkle log not found:[/red] {safe(merkle_db)}")
+            console.print(f"[red]Merkle log not found:[/red] {safe(shown_location(merkle_db))}")
             raise typer.Exit(code=2)
 
     verify_fn = None

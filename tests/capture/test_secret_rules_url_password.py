@@ -153,3 +153,115 @@ def test_a_binary_output_holding_such_a_url_is_dropped(tmp_path: Path) -> None:
     proof = SecretScannerV0(tmp_path, "r-1").scan_and_redact()
     assert not blob.exists()
     assert [f["rule_id"] for f in proof["findings"]] == ["url-password"]
+
+
+# A database URL (PostgreSQL, MySQL, MariaDB; pack 0.12.1): an unescaped "/", "?" or
+# "#" in the password is part of it.
+@pytest.mark.parametrize(
+    ("before", "password", "after"),
+    [
+        ("postgresql://nova:", f"ab/{_PW}", "@db:5432/nova"),
+        ("postgres://nova:", f"/{_PW}+x=", "@db/nova"),
+        ("POSTGRESQL+psycopg2://nova:", f"ab/{_PW}", "@db/nova"),
+        ("jdbc:postgresql://nova:", f"ab/{_PW}", "@db/nova"),
+        ("mysql+mysqlconnector://nova:", f"ab?{_PW}", "@db/nova"),
+        ("mariadb+mariadbconnector://nova:", f"ab#{_PW}", "@db/nova"),
+        ("postgres://me@srv:", f"a/{_PW}", "@srv.example/nova"),
+        ("postgres://:", f"a/{_PW}", "@db"),
+        ("postgres://nova:", f"p@ss/{_PW}", "@db/nova"),
+        ("postgres://nova:", f"a/b@c/{_PW}", "@db/nova"),
+        ("postgres://nova:", f"a,b/c;{_PW}", "@db/nova"),
+        ("postgres://nova:", f"12x/{_PW}", "@db/nova"),
+        ("postgres://nova:", f"ab/it's{_PW}", "@db/nova?application_name=a@b"),
+        ("postgres://nova:", f"ab/{_PW}", "@db/nova,admin@example.com"),
+        ('{"dsn": "postgres://nova:', f"ab/{_PW}", '@db/nova"}'),
+        ("DSN=\\npostgres://nova:", f"ab/pässwörd{_PW}", "@db/nova\\n"),
+    ],
+)
+def test_a_database_password_with_a_delimiter_is_redacted_whole(
+    before: str, password: str, after: str
+) -> None:
+    expected = f"{before}{_MARK}{after}"
+    assert redact_secrets_in_text(before + password + after) == expected
+    assert redact_secrets_in_text(expected) == expected
+    assert "url-password" not in scan_text_rule_ids(expected)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (f"postgres://u:{_PW}@h/db?application_name=a@b.example",
+         f"postgres://u:{_MARK}@h/db?application_name=a@b.example"),
+        (f"postgres://u:{_PW}@h?user=a@b.example", f"postgres://u:{_MARK}@h?user=a@b.example"),
+        (f"postgres://u:{_PW}@h/db,owner@b.example", f"postgres://u:{_MARK}@h/db,owner@b.example"),
+        (f"postgres://u:5432@h/db {_PW}@x", f"postgres://u:{_MARK}@h/db {_PW}@x"),
+        (f"postgres://u:{_PW}@h/db|postgres://v:{_PW}@i/db",
+         f"postgres://u:{_MARK}@h/db|postgres://v:{_MARK}@i/db"),
+        (f"postgres://u:a/{_PW}@h/db;postgres://v:{_PW},x@i",
+         f"postgres://u:{_MARK}@h/db;postgres://v:{_MARK}@i"),
+    ],
+)
+def test_a_database_url_keeps_what_follows_its_password(text: str, expected: str) -> None:
+    assert redact_secrets_in_text(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "postgresql://localhost:5432/nova",
+        "postgresql://db:5432/nova?user=admin@corp.example",
+        "postgresql://db:5432?user=admin@corp.example",
+        "postgres://db:5432/nova@archive",
+        "mysql://db:3306/nova#a@b",
+        "postgres://h1:5432,h2:5432/nova?user=a@b",
+        "postgres://h1,h2:5432/nova@x",
+        "postgres://[::1]:5432/nova?user=a@b",
+        "postgres://[fe80::1]/nova@x",
+        "postgres://db/nova?options=k:v@x",
+        "postgres:///nova?host=/var/run/pg&user=a@b",
+        "postgres://db:5432/nova then write to a@b.example",
+        "postgres://db:5432/nova,owner@b.example",
+        "postgres://db:${PORT}/nova?user=a@b",
+        "postgres://db:$PORT/nova?sslmode=require&user=a@b",
+        "url = 'postgres://app:' + pw + '@db/nova'",
+        '{"url":"postgres://db:5432/nova","mail":"a@b.example"}',
+        json.dumps({"c": "connect postgres://db:5432/nova\n@retry(3)"}),
+        "<postgres://db:5432/nova><a@b.example>",
+        "https://gw.example:8443/a/b@c",
+        "redis://cache:6379/0?client=a@b",
+        "git+https://github.com:443/org/repo@v1.0",
+        "git+ssh://git@git.example:org/repo.git@v1",
+        "'postgres://db:{port}/nova'.split('@')",
+        "['postgres://db:{port}/nova','a@b.example']",
+    ],
+)
+def test_an_ordinary_url_or_code_sample_is_untouched(text: str) -> None:
+    assert redact_secrets_in_text(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "postgres://u:" * 50_000,
+        "postgres://u:a/" * 40_000,
+        "postgres://u:a@" * 40_000,
+        "postgres://u:" + "a/" * 300_000,
+        "postgres://u:" + "@" * 300_000,
+        "postgres://u:x" + "@" * 300_000 + " ",
+        "postgres://u:x" + "@a" * 200_000,
+        "postgres://u:x/" + "@a" * 200_000,
+        "postgres://u:x" + "/@" * 200_000 + " ",
+        "postgres://u:" + "?a" * 300_000,
+        "postgres://u:x/?" + "a" * 600_000,
+        "postgres://u:" + ":/" * 300_000,
+        "postgres://u:x/" + "\\u00e4" * 100_000,
+        "mariadb+" + "a" * 600_000 + "://u:x/y",
+    ],
+    ids=["many-urls", "many-slashed", "many-at", "slash-run", "at-run", "x-at-run", "segments",
+         "tail-segments", "slash-at", "queries", "long-name", "colon-slash", "escapes", "driver"],
+)
+def test_a_hostile_database_url_is_scanned_in_linear_time(text: str) -> None:
+    (pattern,) = [rule["pattern"] for rule in _RULES if rule["id"] == "url-password"]
+    started = time.monotonic()
+    list(pattern.finditer(text))
+    assert time.monotonic() - started < 5.0

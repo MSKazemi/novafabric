@@ -368,6 +368,8 @@ def seal_propose_cmd(
         )
         raise typer.Exit(code=1)
 
+    from novafabric.trust.novaseal.log_location import shown_location  # noqa: PLC0415
+
     # Load policy
     explicit_db = db_path is not None
     db_path = _policy_db(db_path)
@@ -377,7 +379,7 @@ def seal_propose_cmd(
         policy_version = str(policy_store.get_latest_version())
     except PolicyNotFoundError:
         err_console.print(
-            f"[red]Error:[/red] No promotion policy found in {db_path}. "
+            f"[red]Error:[/red] No promotion policy found in {shown_location(db_path)}. "
             "Run [bold]nova policy sign[/bold] first."
         )
         _print_legacy_policy_hint(explicit_db)
