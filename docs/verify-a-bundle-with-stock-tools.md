@@ -23,7 +23,7 @@ Save this as `check_layout.py`:
 
 ```python
 """Check an Evidence Bundle's layout and unpack it. Exit 0 pass, 1 fail, 2 unknown."""
-import base64, hashlib, json, pathlib, stat, sys, zipfile
+import base64, hashlib, json, pathlib, re, stat, sys, zipfile
 
 OWN = ("attestations/bundle.intoto.json", "signatures/bundle.sig", "signatures/bundle.cert")
 KINDS = {"runcapsule/v0", "redaction-proof/v0", "lineage/v0", "energy-receipts/v0",
@@ -139,10 +139,25 @@ def check(bundle, out):
                        ("signatures", "envelope_path")):
         core[field] = [e for e in core[field] if e[key] not in OWN]
     need(members["manifest_core_sha256"] == "sha256:" + sha(canonical(core)), "manifest fields")
-    # Nothing signs this statement's own entry, so compare it with the entries it signs.
-    need(all(signed[OWN[0]].get(k) == s.get(k) for s in signed.values()
-             for k in ("signer_identity", "issuer", "signature_algorithm")),
-         "the members statement's entry contradicts the signed entries")
+    # Nothing signs this statement's own entries, so allow only what the rest already tells.
+    media = ("application/json", "application/octet-stream", "application/x-pem-file")
+    digest = "sha256:" + sha(files[OWN[0]])
+    own = {"artifacts": [{"path": n, "size_bytes": len(files[n]), "media_type": m,
+                          "sha256": "sha256:" + sha(files[n])} for n, m in zip(OWN, media)],
+           "attestations": [{"path": OWN[0], "subject_count": 1, "envelope_format": "DSSE",
+                             "predicate_type": "https://novafabric.io/evidence-bundle-members/v0",
+                             "subject_hashes": ["sha256:" + sha(canonical(members["members"]))],
+                             "sha256": digest, "signature_refs": [OWN[1]]}]}
+    for field, entries in own.items():
+        need(sorted(canonical(e) for e in manifest[field] if e["path"] in OWN)
+             == sorted(map(canonical, entries)), "unsigned " + field + " entry")
+    mine = signed[OWN[0]]
+    about = ("signer_identity", "signature_algorithm")
+    need(set(mine) == {"envelope_path", "signature_path", "certificate_path", "signed_at", *about}
+         and (mine["signature_path"], mine["certificate_path"]) == OWN[1:]
+         and all(mine[k] == s.get(k) for s in signed.values() for k in about)
+         and re.fullmatch("[0-9]{4}(-[0-9]{2}){2}T[0-9]{2}(:[0-9]{2}){2}Z", mine["signed_at"]),
+         "unsigned signatures entry")
 
     # Unpack, and write what sha256sum and openssl need.
     for name, data in files.items():
@@ -250,13 +265,13 @@ list and `openssl` on each signature, without step 2 and without a key from outs
 | Every statement signed again with another key | not found | untrusted signer (exit 3) |
 | The members statement removed | not found | found |
 | Unknown schema version, or an older bundle without a members statement | not found | unknown (exit 2) |
-| `signer_identity` changed on the members statement's own entry | not found | found |
-| `signed_at` changed on the members statement's own entry | not found | **not found** |
+| A field changed in, or added to, the members statement's own entries in `manifest.json` | not found | found |
+| `signed_at` in its `signatures[]` entry replaced by another time | not found | **not found** |
 
 The last row is a limit of the format. The members statement cannot sign its own entries in
-`manifest.json`. The check compares that entry's signer with the signed entries of the same key,
-but a time cannot be compared safely: a corrected clock can put an honest entry before the others.
-That `signed_at` is stated, not signed, and `nova verify` never shows it. Trust the key you
+`manifest.json`. Everything else in them can be worked out from signed facts, so step 2 refuses
+any other field or value. A time cannot be compared safely: a corrected clock can put an honest
+entry before the others. That `signed_at` is stated, not signed, and `nova verify` never shows it. Trust the key you
 compared, not a name or time written in `manifest.json`.
 
 ## What a pass does not show

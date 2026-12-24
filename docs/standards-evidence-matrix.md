@@ -87,10 +87,11 @@ What the result does and does not show:
   writes non-ASCII text as `\uXXXX` (use `jq -a`; raw UTF-8 gives a different
   `manifest_hash`), and every certificate, not one, must match your pin. The recipe now says both;
   a bundle already exported keeps its old text.
-- **Nothing signs the members statement's own entry in `manifest.json`.** `nova verify` and the
-  page fail an entry whose `signer_identity`, `issuer` or `signature_algorithm` contradicts the
-  signed entries of the same key. An edited `signed_at` still verifies, and no command shows it.
-  The key comparison is not affected.
+- **Nothing signs the members statement's own entries in `manifest.json`** (one each in
+  `attestations[]` and `signatures[]`, three in `artifacts[]`). `nova verify` and the page
+  recompute them or compare them with the signed entries of the same key, and fail on any other
+  field or value. One gap is left: `signed_at` replaced by another UTC time still verifies, and no
+  command shows it. The key comparison is not affected.
 - **Not checked:** capsule `.seal/` signatures and transparency-log proofs, RFC 3161
   timestamps, capsule-set bundles, energy receipts, bundles from earlier releases, unknown
   schema versions, archive-layout tricks that `nova verify` refuses (only duplicate names and

@@ -408,17 +408,20 @@ def _merge_openai_streaming_response(body: bytes) -> dict[str, Any]:
                 for tc in tc_deltas:
                     if not isinstance(tc, dict):
                         continue
-                    position = tool_delta_position(tc_acc, tc.get("index"), tc.get("id"))
+                    fn = tc.get("function") or {}
+                    position = tool_delta_position(
+                        tc_acc, tc.get("index"), tc.get("id"),
+                        fn.get("name") if isinstance(fn, dict) else None,
+                    )
                     target = tc_acc.setdefault(position, {
                         "id": "",
                         "type": "function",
                         "function": {"name": [], "arguments": []},
                     })
-                    if isinstance(tc.get("id"), str):
+                    if isinstance(tc.get("id"), str) and tc["id"]:
                         target["id"] = tc["id"]
                     if isinstance(tc.get("type"), str):
                         target["type"] = tc["type"]
-                    fn = tc.get("function") or {}
                     if isinstance(fn, dict):
                         for key, pieces in target["function"].items():
                             if isinstance(fn.get(key), str):

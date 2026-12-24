@@ -223,8 +223,9 @@ def _second_own_entry(path: str) -> Edit:
 @pytest.mark.parametrize("kind", ["single", "set"])
 @pytest.mark.parametrize(
     ("fact", "value"),
-    [("signer_identity", AUTHORITY), ("issuer", AUTHORITY), ("signature_algorithm", AUTHORITY),
-     ("signer_identity", None), ("signer_identity", [AUTHORITY])],
+    [("signer_identity", AUTHORITY), ("signature_algorithm", AUTHORITY),
+     ("signer_identity", None), ("signer_identity", [AUTHORITY]),
+     ("signed_at", AUTHORITY), ("signed_at", "2026-12-24T00:00:00Z\n"), ("signed_at", None)],
 )
 def test_the_unsigned_entry_may_not_contradict_the_signed_ones(
     built: dict[str, Any], tmp_path: Path, kind: str, fact: str, value: object
@@ -238,6 +239,35 @@ def test_the_unsigned_entry_may_not_contradict_the_signed_ones(
         assert not outcome.ok
         (problem,) = outcome.problems()
         assert fact in problem and AUTHORITY not in problem
+
+
+@pytest.mark.parametrize("kind", ["single", "set"])
+@pytest.mark.parametrize(
+    ("key", "change"),
+    [(k, {"verified_by": AUTHORITY}) for k in ("signatures", "attestations", "artifacts")]
+    + [
+        ("signatures", {"issuer": AUTHORITY}),
+        ("attestations", {"envelope_format": AUTHORITY}),
+        ("attestations", {"subject_count": True}),
+        ("attestations", {"signature_refs": ["signatures/run.sig"]}),
+        ("artifacts", {"media_type": AUTHORITY}),
+        ("artifacts", {"verified_by": None}),
+    ],
+)
+def test_the_unsigned_entries_hold_nothing_a_builder_does_not_write(
+    built: dict[str, Any], tmp_path: Path, kind: str, key: str, change: dict[str, Any]
+) -> None:
+    field = "envelope_path" if key == "signatures" else "path"
+
+    def edit(m: dict[str, Any], _files: dict[str, bytes]) -> None:
+        for entry in m[key]:
+            if entry[field] in MEMBERS_STATEMENT_FILES:
+                entry.update(change)
+
+    outcome = _verify(_rewrite(built[kind], tmp_path / "f.zip", edit), built["trusted"])
+    assert not outcome.ok and not outcome.members_signed
+    (problem,) = outcome.problems()
+    assert "unsigned" in problem and AUTHORITY not in problem and "verified_by" not in problem
 
 
 @pytest.mark.parametrize("path", sorted(MEMBERS_STATEMENT_FILES))

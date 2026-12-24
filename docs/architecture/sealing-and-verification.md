@@ -538,11 +538,13 @@ holding a bundle whose README said "Verified by the EU AI Office" and whose
   anchor pins who signed the run, lineage and redaction statements, not the files no
   statement covers.
 
-**The statement cannot sign its own entry in `manifest.json`.** Anybody can edit that one
-`signatures[]` entry and recompute `manifest_hash`. `nova verify`, the API, the MCP evidence server
-and the browser verifier fail a bundle when the entry is listed twice, or when its
-`signer_identity`, `issuer` or `signature_algorithm` contradicts the signed entries of the same key.
-Its `signed_at` is stated, not signed: it is not checked, because a corrected clock can put an honest
+**The statement cannot sign its own entries in `manifest.json`.** Anybody can edit these (one each
+in `attestations[]` and `signatures[]`, three in `artifacts[]`) and recompute `manifest_hash`. So
+`nova verify`, the API, the MCP evidence server and the browser verifier recompute them from the
+bundle's files, compare `signer_identity` and `signature_algorithm` with the signed entries of the
+same key, and fail a bundle on any other value, on a field no builder writes, or on a second entry.
+Bundles from every release since v0.107.0, the first with this statement, have exactly these
+fields. The one value left is `signed_at`: it must be a UTC time, but which time is stated, not signed: it is not checked, because a corrected clock can put an honest
 entry before the others, and none of these surfaces shows it. They identify a signer by the
 fingerprint of the key that verified.
 
