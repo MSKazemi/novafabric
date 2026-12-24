@@ -150,8 +150,6 @@ def load_capsule_manifest(
         raise ManifestFormatError(
             f"capsule.yaml in {capsule_dir} nests too deeply to parse"
         ) from None
-    except yaml.YAMLError:
-        raise
     except ValueError as exc:
         raise ManifestFormatError(
             f"capsule.yaml in {capsule_dir} holds an impossible value: {exc}"

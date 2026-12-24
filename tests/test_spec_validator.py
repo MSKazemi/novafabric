@@ -260,7 +260,7 @@ def test_hint_for_enum_with_expected_ctx() -> None:
 def test_duplicate_yaml_key_is_refused(tmp_path: Path, text: str) -> None:
     path = tmp_path / "spec.yaml"
     path.write_text(text)
-    with pytest.raises(SpecValidationError, match="duplicate key"):
+    with pytest.raises(SpecValidationError, match="duplicate key '(name|team)'"):
         validate_spec(path)
 
 

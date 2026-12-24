@@ -134,11 +134,7 @@ def _capsule_identity(capsule_dir: Path) -> tuple[str, Literal["absent", "valid"
             if (capsule_dir / name).exists() or (capsule_dir / name).is_symlink()
         ]
         seal = seal_status_of(seal_verdict(capsule_dir, present))
-    except CapsuleManifestError as exc:
-        # Not its message, and not as the cause: a YAML error quotes the manifest.
-        why = type(exc.__cause__).__name__ if exc.__cause__ else "not a usable manifest"
-        raise OtlpExportError(f"cannot read {exc.rel} of capsule {capsule_dir} ({why})") from None
-    except (OSError, CapsuleEntryError) as exc:
+    except (OSError, CapsuleEntryError, CapsuleManifestError) as exc:
         raise OtlpExportError(f"cannot read capsule {capsule_dir}: {exc}") from exc
     if seal == "invalid":
         raise OtlpExportError(
