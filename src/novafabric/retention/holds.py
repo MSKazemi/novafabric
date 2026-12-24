@@ -542,12 +542,12 @@ def _parse_line(line: str, registry: str, path: Path) -> HoldRecord:
         duration = raw.get("duration_days")
         released = raw.get("released_at")
         return HoldRecord(
-            hold_id=hold_id,
+            hold_id=_encodable(hold_id),
             registry=registry,
             reason=_encodable(str(raw.get("reason", ""))),
             duration_days=duration if isinstance(duration, int) else None,
             created_at=_encodable(str(raw.get("created_at", ""))),
-            released_at=None if released is None else str(released),
+            released_at=None if released is None else _encodable(str(released)),
             source=path,
         )
     except (ValueError, KeyError, TypeError, RecursionError) as exc:

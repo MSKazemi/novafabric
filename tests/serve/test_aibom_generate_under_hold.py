@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 from typing import Any
@@ -72,6 +73,27 @@ def test_an_unreadable_worm_database_is_named_without_its_path(tmp_path: Path, c
     assert "WORM database" in response.json()["detail"]
     assert str(tmp_path) not in response.text
     assert (cap / "aibom.json").read_bytes() == OLD
+
+
+def test_a_hold_id_that_no_answer_can_hold_still_refuses(tmp_path: Path, cap: Path) -> None:
+    """A hand-edited ledger: the refusal, and then the list of holds, was a plain 500."""
+    ledger = tmp_path / "nf" / "registries" / "r" / "holds.jsonl"
+    ledger.parent.mkdir(parents=True)
+    active = {"hold_id": "h\ud800", "reason": "r", "created_at": "2026-01-01T00:00:00Z"}
+    released = {**active, "hold_id": "g\ud800", "released_at": "\ud800"}
+    ledger.write_text(json.dumps(active) + "\n" + json.dumps(released) + "\n")
+    response = _post(tmp_path, cap, {"run_id": "run-1", "force": True})
+    assert response.status_code == 409, response.text
+    assert "h\\ud800" in response.json()["detail"]
+    assert (cap / "aibom.json").read_bytes() == OLD
+    app = create_app(
+        token=TOKEN, capsule_dir=cap.parent, db_path=tmp_path / "registry.db", static_dir=None
+    )
+    with TestClient(app) as client:
+        listed = client.get("/api/holds", headers=HEADERS)
+    assert listed.status_code == 200, listed.text
+    (registry,) = listed.json()["registries"]
+    assert [hold["hold_id"] for hold in registry["holds"]] == ["h\\ud800"]
 
 
 def test_without_a_hold_the_file_is_replaced(tmp_path: Path, cap: Path) -> None:

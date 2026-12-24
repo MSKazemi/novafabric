@@ -184,10 +184,9 @@ def _checked_slsa_path(out: Optional[Path], name: str, version: str) -> Path:
     out_path = out or Path(f"{name}-{version}.slsa.json")
     require_writable_file(out_path, "--slsa-out")
     if out is None:  # a named path is checked for every command
-        from novafabric.cli._sealed_output import refuse_sealed_output, warn_uncovered_output  # noqa: PLC0415
+        from novafabric.cli._sealed_output import check_chosen_output  # noqa: PLC0415
 
-        refuse_sealed_output(out_path, flag="--slsa-out")
-        warn_uncovered_output([out_path])
+        check_chosen_output(out_path, flag="--slsa-out")
     return out_path
 
 

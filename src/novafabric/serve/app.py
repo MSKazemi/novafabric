@@ -1930,10 +1930,36 @@ def create_app(
         """A signing key/certificate the request names: key material allowed, no other secret."""
         return _confine_path(candidate, lambda c: _serve_paths.confine_key(c, capsule_dir))
 
+    def _refuse_held_file(
+        path: Path, *, instead: str, capsule: Path | None = None
+    ) -> None:
+        """409 when a legal hold or WORM lock keeps the file at *path* as it is."""
+        from novafabric.capsule._held import replace_blocked  # noqa: PLC0415
+
+        blocked = replace_blocked(path, capsule=capsule, locations=hold_locations)
+        if blocked is None:
+            return
+        # A WORM database is a server path, so its message stays in the log.
+        text = (
+            client_error_text(
+                blocked,
+                where="replacing a file of a capsule",
+                message="Change blocked: a WORM database cannot be read.",
+            )
+            if blocked.code == "worm_state_unavailable"
+            else str(blocked)
+        )
+        raise HTTPException(
+            status_code=409,
+            detail=f"{text} {path.name} is already in the capsule. "
+            f"Nothing was written. {instead}",
+        )
+
     def _confine_write(candidate: str | Path, *, directory: bool = False) -> Path:
         """A path the request asks the server to write: the export/evidence dirs only.
 
-        Never a file a capsule's seal covers, nor a directory in a sealed capsule.
+        Never a file a capsule's seal covers or a hold keeps, nor a directory in a
+        sealed capsule.
         Unless the route writes a *directory*, never a folder either: a write root that
         does not exist yet, or a folder above one, would be created as a file, and refuse
         every later export.
@@ -1958,6 +1984,8 @@ def create_app(
             raise HTTPException(
                 status_code=400, detail="path names a folder; name a file inside it"
             )
+        if not directory:
+            _refuse_held_file(target, instead="Name a path outside the capsule.")
         return target
 
     def _capsule_target(capsule_path_str: str, *, require_manifest: bool = True) -> Path:
@@ -12770,7 +12798,6 @@ def create_app(
         request: Request, body: dict[str, Any] = Body(...)
     ) -> dict[str, Any]:
         """Generate CycloneDX AI-BOM(s) for one or all capsules — nova aibom generate."""
-        from novafabric.capsule._held import replace_blocked  # noqa: PLC0415
         from novafabric.cli._sealed_output import sealed_default_refusal  # noqa: PLC0415
         from novafabric.compliance.export.aibom import (  # noqa: PLC0415
             BOM_STREAMS,
@@ -12800,23 +12827,11 @@ def create_app(
             )
             if reason is not None:
                 raise HTTPException(status_code=409, detail=reason)
-            blocked = replace_blocked(out_path, capsule=cap, locations=hold_locations)
-            if blocked is not None:
-                # A WORM database is a server path, so its message stays in the log.
-                text = (
-                    client_error_text(
-                        blocked,
-                        where="POST /api/aibom/generate",
-                        message="Change blocked: a WORM database cannot be read.",
-                    )
-                    if blocked.code == "worm_state_unavailable"
-                    else str(blocked)
-                )
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"{text} aibom.json is already in the capsule. Nothing was written. "
-                    "Export it with POST /api/compliance/export/aibom.",
-                )
+            _refuse_held_file(
+                out_path,
+                capsule=cap,
+                instead="Export it with POST /api/compliance/export/aibom.",
+            )
             doc = exporter.build_aibom(cap)
             exporter.export_json(doc, out_path)
             skipped_lines += sum(count_skipped_lines(cap, *BOM_STREAMS).values())
