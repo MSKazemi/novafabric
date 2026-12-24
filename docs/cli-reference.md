@@ -4249,7 +4249,7 @@ SKIP means the category was not assessed. It is neither a finding nor a clean re
 | Authorization and enforcement decisions | Not read. A recorded decision is not proof that it was enforced |
 | Unknown: nothing in the capsule assesses it | SKIP, listed in `not_assessed`, never counted as a pass |
 | Seal signature, timestamp, transparency log, evidence digests of a sealed capsule | Verified as `nova verify` does, with the anchors `novaseal.yaml` configures (see **Integrity** below) |
-| Signer identity | Reported as `signer_trust`, **not required**. Run [`nova verify --ca-bundle`](#nova-verify-capsule) to require yours |
+| Signer identity | Reported as `signer_trust`, **not required** by default. `--strict` with `ca_bundle` in `novaseal.yaml`, or [`nova verify --ca-bundle`](#nova-verify-capsule), requires yours |
 | Events that were never written | **Not visible.** `completeness` is never "complete" |
 
 **Integrity.** The report's `integrity` field (the `Integrity:` line of the text report) is:
@@ -4267,7 +4267,7 @@ A seal that verifies is **not** proof of who sealed: anyone can seal a capsule w
 
 **Completeness.** `completeness` (the `Completeness:` line) is `incomplete`, and the report FAIL with exit `1`, when a top-level `*.jsonl` file has an unreadable line or cannot be read, the capture stopped part way, or `tool-calls.jsonl` holds fewer distinct `tool_call_id`s than `tool_call_count`; `completeness_detail` names each. Otherwise it is `unknown`: nothing in a capsule shows that every event of the run was recorded.
 
-Removing `.seal` can leave an `unsealed` capsule, which can PASS: `nova assure` does not require a seal, and `--require` cannot demand one. Only where the configured NovaSeal log records the run does a removal fail, as in `nova verify`. A PASS on an unsealed capsule says nothing about whether it was edited.
+Removing `.seal` can leave an `unsealed` capsule, which can PASS: `nova assure` does not require a seal without `--strict`, and `--require` cannot demand one. Only where the configured NovaSeal log records the run does a removal fail, as in `nova verify`. A PASS on an unsealed capsule says nothing about whether it was edited.
 
 **Requiring checks.** `--require` names checks that must be PASS for this run, for a CI gate:
 
@@ -4277,12 +4277,25 @@ nova assure <capsule> --require LLM02,LLM05 --require LLM10
 
 A required check that is FAIL, WARN, SKIP or absent makes the command exit `1` and prints `Required but not PASS: ...`. It does not change any check status or the overall status. An id that is not `LLM01` to `LLM10` exits `2` before anything is read. LLM01, LLM08 and LLM09 can never be PASS, so requiring one always exits `1`. The JSON report adds `required` and `required_not_passed`.
 
+**Strict** (works today). `--strict` adds the refusals below to those of a plain run. `strict_refusals` in the JSON report, and the `Strict:` lines of the text report, give a `code` and a `reason` for each; without `--strict` the list is empty.
+
+| `code` | Refused because |
+|---|---|
+| `unsealed` | the capsule has no seal, so nothing shows whether its files were edited |
+| `identity-self-asserted` | the seal verifies, but no `ca_bundle` in `novaseal.yaml` vouches for its signer: anyone could have made it |
+| `files-not-covered` | the capsule holds a file its seal does not cover (added after sealing). A plain run lists it under `Not covered by the seal` (`not_covered_by_seal`), skips any check that would rest on it and exits `0` |
+| `allowed-attempt-unresolved` | LLM01 is WARN: a jailbreak attempt was recorded as allowed, and its detector called it neither confirmed (already a FAIL) nor benign |
+
+Set `ca_bundle` to a CA certificate you obtained separately from the capsule. For your own capsules sealed after `nova seal init`, that is `<home>/keys/novaseal/ca.crt.pem`. Without a `ca_bundle`, `--strict` refuses every capsule.
+
+`--strict` does not show that a capsule is complete or is the one you expected. It still exits `0` on a capsule that leaves out an event consistently (records and count agree), on a genuine capsule of another run (compare `run_id`), and with LLM01, LLM08 and LLM09 not assessed. It does not require a trusted timestamp or a transparency log; `nova verify --strict` checks those. Other warnings, such as a long run, do not fail it. The [challenge kit](../tests/assurance_challenge/README.md) lists the cases it refuses and accepts.
+
 Options:
 - `--format {rich,json}` — Output format: `rich` (default, colored table) or `json`. Tab-completion available via `nova --install-completion`.
 - `--require IDS` — comma-separated check ids that must be PASS. Repeatable.
-- `--strict` — also exit `1` when the capsule holds a file its seal does not cover (added after sealing), as `nova verify --strict` does. Plain `nova assure` lists such files under `Not covered by the seal` (`--format json`: `not_covered_by_seal`), skips any check that would rest on them and exits `0`. An unsealed capsule has no such files.
+- `--strict` — also exit `1` on evidence a plain run accepts but cannot vouch for (see **Strict** below).
 
-Exit codes: `0` = no FAIL and every `--require` check PASS, `1` = any FAIL (a check, the seal or completeness), an unmet `--require`, or `--strict` with a file outside the seal, `2` = unknown `--require` id, capsule path not found, or a file a check reads (`capsule.yaml`, `redaction-proof.json`, `env.lock`, `replay.yaml`, `model-calls.jsonl`, `trace.jsonl`, and `tool-calls.jsonl` when `capsule.yaml` records a tool call count) is present but unusable: a link (dangling ones too), FIFO or directory, or YAML or JSON that does not parse.
+Exit codes: `0` = no FAIL and every `--require` check PASS, `1` = any FAIL (a check, the seal or completeness), an unmet `--require`, or a `--strict` refusal, `2` = unknown `--require` id, capsule path not found, or a file a check reads (`capsule.yaml`, `redaction-proof.json`, `env.lock`, `replay.yaml`, `model-calls.jsonl`, `trace.jsonl`, and `tool-calls.jsonl` when `capsule.yaml` records a tool call count) is present but unusable: a link (dangling ones too), FIFO or directory, or YAML or JSON that does not parse.
 
 ---
 
