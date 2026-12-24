@@ -2,6 +2,7 @@
 recorded as separate calls then, and a mocked replay serves them as such."""
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -12,6 +13,7 @@ from novafabric.capture.hooks._sdk_streams import (
 )
 from novafabric.capture.hooks._stream_fragments import chat_chunk_kind
 from novafabric.capture.hooks._tool_call_refs import openai_tool_call_refs_with_dropped
+from novafabric.proxy.api_proxy import _merge_openai_streaming_response
 from novafabric.replay._dispatcher import _openai_chat_chunks
 from novafabric.replay._stream_bytes import BYTES_OTHER_CHUNKS, StreamPlan
 
@@ -78,6 +80,58 @@ def test_an_index_still_decides_when_there_is_one() -> None:
         _delta(":1}", index=0), _delta(":2}", index=1),
     )
     assert _calls(_fold(chunks)) == TWO_CALLS
+
+
+def _proxied(*deltas: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """The same deltas as ``nova api-proxy`` reads them from the wire."""
+    body = b"".join(
+        b"data: " + json.dumps({"choices": [{"index": 0, "delta": {"tool_calls": [d]}}]}).encode()
+        + b"\n\n"
+        for d in deltas
+    )
+    [choice] = _merge_openai_streaming_response(body + b"data: [DONE]\n\n")["choices"]
+    return [
+        (c["id"], c["function"]["name"], c["function"]["arguments"])
+        for c in choice["message"]["tool_calls"]
+    ]
+
+
+@pytest.mark.parametrize(("deltas", "calls"), [
+    pytest.param(
+        [_delta("", name="f"), _delta('{"a"', id="1"), _delta(":1}")], TWO_CALLS[:1],
+        id="late-id"),
+    pytest.param(
+        [_delta('{"a"', name="f"), _delta(":1}"), _delta("", id="1")], TWO_CALLS[:1],
+        id="id-last"),
+    pytest.param(
+        [_delta(""), _delta('{"a":1}', id="1", name="f")], TWO_CALLS[:1], id="late-id-and-name"),
+    pytest.param(
+        [_delta('{"a"', name="f"), _delta(":1}", id="1"),
+         _delta('{"b"', id="2", name="g"), _delta(":2}")], TWO_CALLS,
+        id="late-id-then-a-second-call"),
+    pytest.param(
+        [_delta('{"a":1}', name="f"), _delta('{"b":2}', id="2", name="g")],
+        [("", "f", '{"a":1}'), TWO_CALLS[1]], id="first-call-never-gets-an-id"),
+    pytest.param(
+        [_delta('{"a"', id="1", name="f"), _delta('{"b"', id="2", name="g"),
+         _delta(":1}", id="1"), _delta(":2}", id="2")], TWO_CALLS, id="interleaved-by-id"),
+    pytest.param(
+        [_delta('{"a"', name="f", index=0), _delta('{"b"', name="g", index=1),
+         _delta(":2}", id="2", index=1), _delta(":1}", id="1", index=0)], TWO_CALLS,
+        id="interleaved-by-index-with-late-ids"),
+    pytest.param(
+        [_delta('{"a"', id="1", name="f", index=0), _delta(":1}", index=0),
+         _delta('{"b"', id="2", name="g", index=1), _delta(":2}", index=1)], TWO_CALLS,
+        id="well-formed"),
+    pytest.param(
+        [_delta('{"a"', id="1", name="f"), _delta(":1}", id=""),
+         _delta('{"b":2}', id="2", name="g")], TWO_CALLS, id="empty-id-continues"),
+])
+def test_the_sdk_hook_and_the_proxy_agree_on_the_calls(
+    deltas: list[dict[str, Any]], calls: list[tuple[str, str, str]]
+) -> None:
+    assert _calls(_fold(_chunks(*deltas))) == calls
+    assert _proxied(*deltas) == calls
 
 
 def test_a_mocked_replay_serves_the_calls_apart_and_cut_as_recorded() -> None:

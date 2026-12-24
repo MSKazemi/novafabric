@@ -208,15 +208,16 @@ class OpenAIChatStreamAccumulator:
             if isinstance(_get(delta, "refusal"), str):
                 state["refusal"].append(_get(delta, "refusal"))
             for call in _get(delta, "tool_calls") or []:
+                function = _get(call, "function")
                 position = tool_delta_position(
-                    state["tool_calls"], _get(call, "index"), _get(call, "id")
+                    state["tool_calls"], _get(call, "index"), _get(call, "id"),
+                    _get(function, "name"),
                 )
                 slot = state["tool_calls"].setdefault(
                     position, {"id": "", "name": "", "arguments": []}
                 )
                 if _get(call, "id"):
                     slot["id"] = _get(call, "id")
-                function = _get(call, "function")
                 if _get(function, "name") and not slot["name"]:
                     slot["name"] = _get(function, "name")
                 if isinstance(_get(function, "arguments"), str):
