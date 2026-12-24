@@ -305,3 +305,29 @@ def test_what_is_kept_is_bounded(composed: list[int], monkeypatch: pytest.Monkey
     assert _bounded_yaml._kept_bytes == sum(map(len, kept.values())) <= 1_000
     safe_load(f"pad: {'x' * (_bounded_yaml._KEPT_TEXT_CHARS + 1)}\n")
     assert _bounded_yaml._kept_bytes <= 1_000  # a long text is not kept
+
+
+def test_a_busy_cache_is_passed_by_never_waited_for(
+    composed: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A child forked while another thread holds the lock never sees it released.
+    class Held:
+        def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+            assert not blocking, "waited for the lock"
+            return False
+
+        def __enter__(self) -> None:
+            raise AssertionError("waited for the lock")
+
+        def __exit__(self, *_: object) -> None: ...
+
+    safe_load("a: 1\n")
+    kept = dict(_bounded_yaml._kept)
+    with monkeypatch.context() as patch:
+        patch.setattr(_bounded_yaml, "_kept_lock", Held())
+        assert safe_load("a: 1\n") == {"a": 1}
+        assert safe_load("b: 2\n") == {"b": 2}
+    assert dict(_bounded_yaml._kept) == kept
+    assert len(composed) == 3
+    assert safe_load("a: 1\n") == {"a": 1}  # and it is used again once it is free
+    assert len(composed) == 3

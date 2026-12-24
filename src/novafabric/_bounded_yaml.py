@@ -165,6 +165,8 @@ _Key = tuple[type[BoundedSafeLoader], type, bytes, int, int]
 #: copy is cheap to make and a caller that changes its own cannot reach another's.
 _kept: OrderedDict[_Key, bytes] = OrderedDict()
 _kept_bytes = 0
+#: Only ever tried, never waited for: a child forked while another thread holds it, or a
+#: signal handler that interrupts its holder, would wait forever. Busy means "not kept".
 _kept_lock = threading.Lock()
 
 
@@ -176,10 +178,14 @@ def _load(stream: str | bytes | IO[str] | IO[bytes], loader_class: type[BoundedS
         # The limits are part of the key: they decide whether a text loads at all.
         digest = hashlib.sha256(raw).digest()
         key = (loader_class, type(stream), digest, MAX_DEPTH, MAX_ALIAS_EXPANSION)
-        with _kept_lock:
-            found = _kept.get(key)
-            if found is not None:
-                _kept.move_to_end(key)
+        found = None
+        if _kept_lock.acquire(blocking=False):
+            try:
+                found = _kept.get(key)
+                if found is not None:
+                    _kept.move_to_end(key)
+            finally:
+                _kept_lock.release()
         if found is not None:
             return pickle.loads(found)  # noqa: S301 -- written below, never read from a file
     loader = loader_class(stream)
@@ -189,12 +195,15 @@ def _load(stream: str | bytes | IO[str] | IO[bytes], loader_class: type[BoundedS
         loader.dispose()
     if key is not None:
         kept = pickle.dumps(value, pickle.HIGHEST_PROTOCOL)
-        with _kept_lock:
-            if len(kept) <= _KEPT_BYTES and key not in _kept:
-                _kept[key] = kept
-                _kept_bytes += len(kept)
-                while _kept_bytes > _KEPT_BYTES:
-                    _kept_bytes -= len(_kept.popitem(last=False)[1])
+        if _kept_lock.acquire(blocking=False):
+            try:
+                if len(kept) <= _KEPT_BYTES and key not in _kept:
+                    _kept[key] = kept
+                    _kept_bytes += len(kept)
+                    while _kept_bytes > _KEPT_BYTES:
+                        _kept_bytes -= len(_kept.popitem(last=False)[1])
+            finally:
+                _kept_lock.release()
     return value
 
 

@@ -173,7 +173,7 @@ def test_only_bytes_the_main_scan_found_clean_are_not_read_by_the_rules_again(
     checked = {t["ref"]: t for t in proof["targets"]}
     trace = _sha((tmp_path / "trace.jsonl").read_bytes())
     assert checked["trace.jsonl"]["hash_after_redaction"] == trace
-    assert proof["residual_check"]["files_scanned"] == 4
+    assert proof["residual_check"]["files_rescanned"] == 4
     # Another scanner has read nothing yet, whatever this one found clean.
     read.clear()
     SecretScannerV0(tmp_path, RUN_ID).residual_scan(proof)
