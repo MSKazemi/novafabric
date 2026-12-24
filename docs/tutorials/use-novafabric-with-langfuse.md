@@ -1,8 +1,9 @@
 # Use NovaFabric next to Langfuse
 
 **Status: experimental.** The export is a Python API; there is no `nova` command for it. The steps
-below were run on Linux from a source checkout against a mock model and a local stand-in receiver.
-**They have not been run against a Langfuse server**, Cloud or self-hosted.
+below were run on Linux from a source checkout against a mock model and a local stand-in receiver,
+**not against Langfuse**. The export they use was tested on 2026-12-24 against a self-hosted Langfuse
+4.104.0, with [a script](../../integrations/langfuse/README.md). Langfuse Cloud has not been tested.
 
 In about five minutes, with no API key and no paid tokens, you capture one agent run as a sealed
 Run Capsule, send its call metadata over OTLP/HTTP, and read exactly what left the machine.
@@ -12,7 +13,7 @@ flowchart LR
   A[Your agent] -->|nova capture| C[Run Capsule on your disk]
   C -->|nova verify| V[Seal check, offline]
   C -->|export_capsule, only when you call it| R[OTLP/HTTP traces endpoint]
-  R -.->|not tested| L[Langfuse]
+  R -.->|tested with self-hosted 4.104.0| L[Langfuse]
 ```
 
 This is not an official Langfuse integration, and Langfuse does not endorse it. Where each tool is
@@ -100,11 +101,11 @@ This protects only a sealed capsule. An unsealed one is exported and reports `se
 
 Stop the two servers with `kill %1 %2`.
 
-## 6. Point it at Langfuse (not tested)
+## 6. Point it at Langfuse
 
-The same script sends to an `https` endpoint and adds the headers that Langfuse's
-[OpenTelemetry guide](https://langfuse.com/integrations/native/opentelemetry) described on
-2026-12-23. Check the URL for your region or server, and use a test project.
+For an `https` endpoint the same script adds the headers of the
+[export guide](../integrations/langfuse.md). Check the URL for your region or server, and use a test
+project. This command has not been run, against Langfuse Cloud or another server.
 
 ```bash
 export LANGFUSE_SECRET_KEY=...   # from your project settings; do not commit it
@@ -113,15 +114,20 @@ python examples/langfuse-export/export_run.py "$CAPSULE" \
   https://cloud.langfuse.com/api/public/otel/v1/traces
 ```
 
-We have not seen how Langfuse displays or merges these spans. If your agent already sends the same
-run to that project through Langfuse's own instrumentation, each call appears twice.
+The script sends no key over plain `http`, so for a Langfuse on this machine use the Python call in the
+guide.
+
+In our test, Langfuse's API gave the run back as one trace with its calls below it, and merged a
+request that was sent twice. If your agent already sends the same run to that project through
+Langfuse's own instrumentation, each call appears twice.
 
 ## What each side holds
 
 | | Run Capsule (your disk) | What the export sends |
 |---|---|---|
 | Model names, token counts, times, tool names | yes | yes |
-| Prompts, responses, tool arguments and results | yes, by default, after secret redaction | no |
+| Prompts, responses, MCP tool arguments and results | yes, by default, after secret redaction | no |
+| Arguments and results of `record.tool` and framework tools | only with `NOVA_CAPTURE_LEVEL=forensic` or `air_gapped` | no |
 | Files, environment, seal material | yes | no |
 | Can be verified offline | yes, when sealed | no: the spans are not evidence |
 
@@ -129,9 +135,12 @@ Names are still your data: a tool or agent name that mentions a customer is sent
 
 ## Limits
 
-- One direction only: nothing is imported or read back from Langfuse.
 - Nothing is exported automatically; you call it for each capsule.
-- No scores, sessions, prompts or datasets are transferred.
+- The export sends no scores, sessions, prompts or datasets, and reads nothing back.
+- The other way, two things can be imported, both by a call of yours (experimental):
+  [scores from a file](../integrations/langfuse.md#read-an-exported-score-file) you exported, and
+  spans of the Langfuse SDK, with
+  [the prompt version they name](../integrations/langfuse.md#which-langfuse-prompt-a-run-used).
 - The receiver stands in for the HTTP exchange only. It does not check the request the way
   Langfuse would.
 

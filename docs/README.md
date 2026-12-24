@@ -85,7 +85,7 @@ Learning-oriented, read in any order. Full index: [tutorials/README.md](tutorial
 | [Cluster scale — 1,000,000 agents](tutorials/cluster-scale.md) | Where the shipped single-cluster design ends and the cluster-scale *design intent* begins |
 | [Architecture, as built](architecture/README.md) | Illustrated deep dives — pipeline, capsule anatomy, sealing, replay modes, lineage, deployment topologies, OTLP ingest, the `nova serve` request path, encryption at rest, the server data plane — with animated diagrams, code-path citations, and an offline [interactive explainer](architecture/explainer.html) |
 | [NovaFabric vs Langfuse](tutorials/novafabric-vs-langfuse.md) | Honest comparison: monitoring vs reproducibility, and why they are complementary |
-| [Use NovaFabric next to Langfuse](tutorials/use-novafabric-with-langfuse.md) | Capture, verify and export one run's call metadata over OTLP with no paid tokens (experimental; not tested against a Langfuse server) |
+| [Use NovaFabric next to Langfuse](tutorials/use-novafabric-with-langfuse.md) | Capture, verify and export one run's call metadata over OTLP with no paid tokens (experimental; uses a local stand-in receiver) |
 
 ## Use (guides)
 
