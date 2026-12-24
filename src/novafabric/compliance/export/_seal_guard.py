@@ -189,7 +189,10 @@ def _verdict(
     run_log: ConfiguredLog | None = None,
 ) -> SealVerdict:
     verdict = capsule_seal_verdict(
-        capsule_dir, must_cover=must_cover, profile_loader=profile_loader or _load_profile
+        capsule_dir,
+        must_cover=must_cover,
+        profile_loader=profile_loader or _load_profile,
+        trees=run_log.trees if run_log is not None else None,
     )
     if verdict.coverage != "absent":
         return verdict
