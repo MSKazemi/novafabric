@@ -416,11 +416,13 @@ def governing_proposal(
     """Which of *capsule_id*'s stored proposals decides its verification.
 
     ``list_proposals`` orders by random UUID, so its first entry says nothing about
-    which proposal is current. A proposal file that cannot be read outranks all
-    others: it may be the newest one, so verification fails on it (exit 11) and
-    does not fall back to an older approval. Next, a proposal whose signature
-    verifies outranks one that does not; among those, the latest signed
-    ``timestamp`` wins, approved or not: a re-proposal needs its own approval.
+    which proposal is current. A proposal that cannot be read outranks all others:
+    it may be the newest one, so verification fails on it and does not fall back to
+    an older approval. That is a damaged file (exit 11), and a proposal whose
+    signature verifies but whose payload or ``timestamp`` cannot be read. Next, a
+    proposal whose signature verifies outranks one that does not; among those, the
+    latest signed ``timestamp`` wins, approved or not: a re-proposal needs its own
+    approval.
     *proposal_uuids* must not be empty.
     """
     if len(proposal_uuids) == 1:
@@ -436,8 +438,10 @@ def governing_proposal(
                 PROPOSAL_PAYLOAD_TYPE,
                 trust=trust,
             )
-            signed_at = _parse_utc(json.loads(payload).get("timestamp"))
             verified = True
+            signed = _signed_object(payload)
+            signed_at = None if signed is None else _parse_utc(signed.get("timestamp"))
+            damaged = signed_at is None
         except DamagedBundleError as exc:
             damaged = True
             log.warning("%s", exc)
