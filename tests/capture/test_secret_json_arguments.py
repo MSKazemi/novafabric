@@ -68,8 +68,8 @@ def test_everything_but_the_value_stays_as_typed(typed: str, recorded: str) -> N
     '{"user": "u", "note": "the password is in the vault"}',
     '{"max_tokens": 5, "tokenizer": "t", "pad_token": "[PAD]", "password_file": "/run/pw"}',
     '{"password": null, "token": false, "secret": "", "api_key": {}, "passwd": []}',
-    '["password", "token"]', "[]", "{}", "[", "{password: x}", "{ echo a; }", "[ -f x ]",
-    '{"password": "x"} trailing', "[REDACTED:github-token]", '"password"', "password", "",
+    '["password", "token"]', "[]", "{}", "[", "{ echo a; }", "[ -f x ]",
+    "{ TOKEN=$T run; }", "{'user': 'u',}", "[INST] the password: none", "[REDACTED:github-token]", '"password"', "password", "",
 ])
 def test_other_arguments_are_left_alone(argument: str) -> None:
     assert _masked(argument) == argument
@@ -85,7 +85,7 @@ def test_json_after_a_flag_name_or_white_space_is_read(before: str) -> None:
 
 
 @pytest.mark.parametrize("argument", [
-    '--config={"user": "u", "password": null}', "--config={password: x}", "--config={", "--x=[1]",
+    '--config={"user": "u", "password": null}', "--config={'user': 'x'}", "--config={", "--x=[1]",
     " {", "\n", " ", "--config=", "--={}", "-", "--note=see {\"password\": \"x\"}",
 ])
 def test_the_same_forms_without_a_secret_are_left_alone(argument: str) -> None:
@@ -122,13 +122,35 @@ def test_only_a_brace_or_bracket_starts_a_parse(monkeypatch: pytest.MonkeyPatch)
     def refuse(text: str) -> Any:
         raise AssertionError(f"parsed {text!r}")
 
-    monkeypatch.setattr(secrets, "loads_bounded", refuse)
+    monkeypatch.setattr(secrets, "_loads_lenient", refuse)
     argv = ["python", "agent.py", "--note", 'say {"password": "x"}', "a=[1]", '"x"', "12", "",
             "--n=1", "--note=a {}", " x", "\n"]
     assert mask_secret_flag_values(argv) == argv
     for argument in ("{}", " []", "--config={}"):
         with pytest.raises(AssertionError, match="parsed"):
             mask_secret_flag_values([argument])
+
+
+@pytest.mark.parametrize("before", ["", "\ufeff", " \ufeff ", "--config=\ufeff"])
+@pytest.mark.parametrize("value", ["line 1\nline 2", "tab\there", "nul\x00\x1b"])
+def test_control_characters_and_a_byte_order_mark_are_read(before: str, value: str) -> None:
+    """A key of several lines that was pasted into a string."""
+    typed = f'{before}{{"password": "{value}", "a\n": {{"token": ["{value}"]}}, "u": 1}}'
+    assert _masked(typed) == f'{before}{{"password": "{MARK}", "a\n": {{"token": "{MARK}"}}, "u": 1}}'
+    out = mask_flag_values_in_text(f"no key {value}!", ["t", typed])
+    assert out == f"no key {MARK}!"
+
+
+@pytest.mark.parametrize("argument", [
+    f'{{"password": "{PW}",}}', f'{{"a": 1}} {{"password": "{PW}"}}', f'{{"password": "{PW}"}} rest',
+    f"{{'n': None, 'db_password': '{PW}'}}", f"{{password: {PW}}}", f"{{n: 1, token : {PW}}}",
+    f'{{\\"password\\": \\"{PW}\\"}}', f"{{'p\\x61ssword': '{PW}'}}", f'{{"p\\u0061ssword": "{PW}",}}',
+    f'{{"password": "{PW}"', f'[{{"api_key" : "{PW}"}}, ...]',
+])
+def test_what_strict_json_refuses_is_masked_whole_if_it_names_a_secret(argument: str) -> None:
+    assert _masked(argument) == MARK
+    assert _masked(f"--config={argument}") == f"--config={MARK}"
+    assert _masked(f"\n{argument}") == MARK
 
 
 def test_an_argument_that_cannot_be_checked_is_masked_whole(
@@ -198,8 +220,8 @@ def test_an_error_text_may_quote_only_the_json(shown: str) -> None:
     for argument in (f"--config={body}", f" {body}\n", f"--config=\n{body}"):
         assert mask_flag_values_in_text(
             shown.replace("{}", body), ["tool", argument]) == shown.replace("{}", kept)
-    # A value that is masked whole does not leave a broken marker.
-    assert mask_flag_values_in_text(body, ["t", "--token", f"-x={body}"]) == body
+    # After --token the argument is one value, whatever it looks like.
+    assert mask_flag_values_in_text(body, ["t", "--token", f"-x={body}"]) == MARK
 
 
 def test_a_captured_run_holds_no_value_and_is_not_re_run(tmp_path: Path) -> None:
