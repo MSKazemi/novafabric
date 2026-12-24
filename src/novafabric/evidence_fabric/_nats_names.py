@@ -20,6 +20,7 @@ A consumer whose stream does not exist fails with
 from __future__ import annotations
 
 import logging
+import socket
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +56,31 @@ async def log_nats_error(exc: Exception) -> None:
     Only the class name: the message of a connect error can name the server URL.
     """
     logger.warning("NATS error: %s", type(exc).__name__)
+
+
+class UnusableNatsUrlError(RuntimeError):
+    """The NATS URL cannot lead to a server, however often it is tried."""
+
+
+#: ``getaddrinfo`` answers that mean "no such name". ``EAI_AGAIN`` is not one: the name
+#: server did not answer, and may later.
+_NO_SUCH_NAME = {socket.EAI_NONAME, getattr(socket, "EAI_NODATA", socket.EAI_NONAME)}
+
+
+def unusable_url_reason(exc: BaseException) -> str | None:
+    """Why the URL behind a failed connection attempt can never work, else ``None``.
+
+    A refused or timed-out attempt is not such a case: the broker may still be starting.
+    The reason does not quote *exc*, whose message can name the URL and its password.
+    """
+    for err in (exc, exc.__cause__):  # the WebSocket client wraps the name error
+        if isinstance(err, socket.gaierror) and err.errno in _NO_SUCH_NAME:
+            return "its host name does not exist"
+        if isinstance(err, ValueError):  # IDNA: an empty or too long label, not UTF-8
+            return "it does not hold a usable host name"
+        if isinstance(err, ImportError):
+            return "a WebSocket URL (ws://, wss://) needs the aiohttp package"
+    return None
 
 
 class EvidenceStreamNotFoundError(RuntimeError):

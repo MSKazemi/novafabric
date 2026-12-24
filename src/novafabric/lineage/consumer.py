@@ -49,7 +49,11 @@ from typing import Any, Callable
 from novafabric._dsn import redact_url_credentials
 from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 from novafabric.capsule._manifest_write import SealedCapsuleError
-from novafabric.evidence_fabric._nats_names import log_nats_error
+from novafabric.evidence_fabric._nats_names import (
+    UnusableNatsUrlError,
+    log_nats_error,
+    unusable_url_reason,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -362,7 +366,19 @@ class LineageConsumer:
             ) from exc
 
         logger.info("Connecting to NATS at %s", redact_url_credentials(nats_url))
-        nc = await nats.connect(nats_url, error_cb=log_nats_error)
+        connected = False
+
+        async def on_error(exc: Exception) -> None:
+            # nats-py applies its reconnect settings (60 retries, 2 s apart) to the first
+            # connection too. Raising here ends that wait; once connected it only logs.
+            if not connected and (reason := unusable_url_reason(exc)) is not None:
+                raise UnusableNatsUrlError(
+                    f"cannot use the NATS URL: {reason}. Check --nats-url or NOVA_NATS_URL."
+                ) from exc
+            await log_nats_error(exc)
+
+        nc = await nats.connect(nats_url, error_cb=on_error)
+        connected = True
         js = nc.jetstream()
 
         kuzu_conn = kuzu.Connection(kuzu.Database(self.kuzu_path))
