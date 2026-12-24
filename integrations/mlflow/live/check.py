@@ -301,17 +301,11 @@ class Live:
     # -- set-up ----------------------------------------------------------------
 
     def install(self, nova_wheel: str | None) -> None:
-        _run([sys.executable, "-m", "venv", str(self.work / "venv")])
-        pip = [self.python, "-m", "pip"]
-        if nova_wheel is None:
-            _run([*pip, "wheel", "--quiet", "--no-deps",
-                  "--wheel-dir", str(self.work / "dist"), str(REPO)])
-            (built,) = (self.work / "dist").glob("novafabric-*.whl")
-            nova_wheel = str(built)
+        new_environment(self.work)
         # One environment, as for a user who installs both.
-        _run([*pip, "install", "--quiet", f"{nova_wheel}[serve,otlp]",
-              f"mlflow[auth]=={MLFLOW_VERSION}", f"openai=={OPENAI_VERSION}",
-              f"opentelemetry-exporter-otlp-proto-http=={EXPORTER_VERSION}"], timeout=1200)
+        install_wheel(self.work, nova_wheel or build_wheel(self.work), "[serve,otlp]",
+                      f"mlflow[auth]=={MLFLOW_VERSION}", f"openai=={OPENAI_VERSION}",
+                      f"opentelemetry-exporter-otlp-proto-http=={EXPORTER_VERSION}")
 
     def capture(self, name: str, mode: str, level: str | None, model_url: str) -> None:
         env = {**self.env, **CONTENT, **SLURM, "NOVA_LIVE_MODEL_URL": model_url,
@@ -450,6 +444,26 @@ def _run(argv: list[str], env: dict[str, str] | None = None, timeout: float = 60
             f"{' '.join(argv[:4])} ... exited {done.returncode}:\n"
             f"{done.stdout[-2000:]}{done.stderr[-2000:]}")
     return done.stdout
+
+
+# Also used by demo_from_wheel.py, which needs no MLflow.
+
+
+def new_environment(work: Path) -> None:
+    _run([sys.executable, "-m", "venv", str(work / "venv")])
+
+
+def build_wheel(work: Path) -> str:
+    """Build NovaFabric's wheel from this checkout."""
+    _run([str(work / "venv" / "bin" / "python"), "-m", "pip", "wheel", "--quiet", "--no-deps",
+          "--wheel-dir", str(work / "dist"), str(REPO)])
+    (built,) = (work / "dist").glob("novafabric-*.whl")
+    return str(built)
+
+
+def install_wheel(work: Path, wheel: str, extras: str = "", *packages: str) -> None:
+    _run([str(work / "venv" / "bin" / "python"), "-m", "pip", "install", "--quiet",
+          f"{wheel}{extras}", *packages], timeout=1200)
 
 
 def _digests(folder: Path) -> dict[str, str]:
