@@ -1982,6 +1982,8 @@ class PostgresMerkleLog:
             row = cur.fetchone()
         if row is None:
             raise MerkleError(f"leaf_index {leaf_index} not found")
+        if not _is_leaf_hash(row[0]):
+            raise UnreadableLeafError(f"entry {leaf_index} has an unreadable hash")
         return str(row[0])
 
     def find_leaf_index(self, leaf_hash: str) -> int | None:

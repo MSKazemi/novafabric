@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 from typer.testing import CliRunner
@@ -18,6 +20,7 @@ from novafabric.trust.novaseal.merkle import (
     MerkleError,
     MerkleLog,
     PostgresMerkleLog,
+    UnreadableLeafError,
 )
 from seal.test_postgres_log_verify_earlier_heads import _Conn, _conn
 from seal.test_root_versions import _v2_capsule, _v2_sealer_log
@@ -210,3 +213,55 @@ def test_the_server_route_reports_it(
     body = response.json()
     assert body["consistent"] is False
     assert _unreadable(body["errors"]) == ["entry 2"]
+
+
+@pytest.mark.parametrize("sealed_again", [False, True])
+def test_a_capsule_whose_own_entry_is_damaged_is_told_so(
+    tmp_path: Path, sealed_again: bool
+) -> None:
+    """Not that the log was "rolled back or replaced": the entry is there, unreadable."""
+    from novafabric.trust.novaseal import (
+        SEALER_LOG_ENTRY_FOUND,
+        SEALER_LOG_MISSING,
+        verify_seal_dir,
+    )
+
+    capsule = _v2_capsule(tmp_path)
+    own = json.loads((capsule / ".seal" / "log-entry.json").read_text())["leaf_index"]
+    # The entry after it is the same capsule, sealed a second time.
+    _v2_sealer_log(tmp_path / "s.db", own + 1 + sealed_again).close()
+    log = MerkleLog(tmp_path / "s.db", read_only=True)
+    assert verify_seal_dir(capsule / ".seal", merkle_log=log).valid
+    log.close()
+
+    log = MerkleLog(_damage(tmp_path / "s.db", DAMAGE["not_hex"], own), read_only=True)
+    result = verify_seal_dir(capsule / ".seal", merkle_log=log)
+    log.close()
+    said = " ".join(result.errors)
+    assert not result.valid
+    assert result.sealer_log == (SEALER_LOG_ENTRY_FOUND if sealed_again else SEALER_LOG_MISSING)
+    assert f"entry {own} of the sealer's local Merkle log" in said and "unreadable hash" in said
+    assert "rolled back" not in said and "is not in the local Merkle log" not in said
+    assert "not at" not in said
+
+
+def test_postgres_names_an_unreadable_hash_it_is_asked_for() -> None:
+    log = PostgresMerkleLog("postgresql://unused/unused")
+    log._conn = MagicMock()
+    cursor = log._conn.cursor.return_value.__enter__.return_value
+    cursor.fetchone.return_value = ("damaged",)
+    with pytest.raises(UnreadableLeafError, match="entry 2 has an unreadable hash"):
+        log.get_leaf_hash(2)
+    cursor.fetchone.return_value = (GOOD,)
+    assert log.get_leaf_hash(2) == GOOD
+
+
+def test_a_log_that_never_held_the_capsule_is_still_called_that(tmp_path: Path) -> None:
+    from novafabric.trust.novaseal import verify_seal_dir
+
+    capsule = _v2_capsule(tmp_path)
+    own = json.loads((capsule / ".seal" / "log-entry.json").read_text())["leaf_index"]
+    log = _v2_sealer_log(tmp_path / "s.db", own)  # every entry before it
+    said = " ".join(verify_seal_dir(capsule / ".seal", merkle_log=log).errors)
+    log.close()
+    assert "is not in the local Merkle log" in said
