@@ -564,7 +564,7 @@ export default function EventInspector({
                       </span>
                     )}
                     {ev.contentNotStored && (
-                      <span className="shrink-0 text-[9px] text-[var(--color-text-faint)]" title="The record did not store all of this call's content; the detail says what and why">
+                      <span className="shrink-0 text-2xs text-[var(--color-text-faint)]" title="The record did not store all of this call's content; the detail says what and why">
                         content not stored
                       </span>
                     )}
