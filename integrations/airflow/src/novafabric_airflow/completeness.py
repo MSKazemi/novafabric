@@ -16,7 +16,7 @@ try; neither is signed.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -108,6 +108,46 @@ class Report:
     def to_dict(self) -> dict[str, object]:
         """Fit for XCom or a task log."""
         return asdict(self)
+
+
+def task_states(
+    pages: Iterable[Mapping[str, object]], *, dag_id: str, dag_run_id: str
+) -> tuple[TaskState, ...] | None:
+    """``observed`` for :func:`evaluate`, from Airflow's REST API. No request is made here.
+
+    *pages* are the decoded answers of
+    ``GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances``, read with
+    ``limit`` and ``offset`` until all are there. ``None``, which :func:`evaluate`
+    reports as ``UNKNOWN``, if an answer is malformed, is about another run, or the
+    pages hold another number of task instances than ``total_entries`` says.
+    """
+    states: list[TaskState] = []
+    seen: set[object] = set()
+    totals: set[object] = set()
+    try:
+        for page in pages:
+            totals.add(page["total_entries"])
+            instances = page["task_instances"]
+            if not isinstance(instances, list):
+                return None
+            for item in instances:
+                if item["dag_id"] != dag_id or item["dag_run_id"] != dag_run_id:
+                    return None
+                task_id, state = item["task_id"], item["state"]
+                map_index, try_number = item["map_index"], item["try_number"]
+                if (type(task_id), type(map_index), type(try_number)) != (str, int, int):
+                    return None
+                if state is not None and not isinstance(state, str):
+                    return None
+                seen.add(item["id"])
+                states.append(TaskState(task_id, map_index, try_number, state))
+    except (KeyError, TypeError):
+        return None
+    # Offsets shift when rows change between requests: one is then read twice and another
+    # not at all, with the right number of rows.
+    if totals != {len(states)} or len(seen) != len(states):
+        return None
+    return tuple(states)
 
 
 def require_pass(report: Report) -> None:

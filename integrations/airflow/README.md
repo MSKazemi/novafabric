@@ -142,12 +142,17 @@ policy = completeness.Policy(
     not_captured=frozenset({"evidence_gate"}),
     ca_bundle="/etc/nova/signer.pem",
 )
-states = [completeness.TaskState(ti.task_id, ti.map_index, ti.try_number, ti.state)
-          for ti in task_instances]            # from your scheduler; None if unreachable
+# The decoded pages of GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/taskInstances
+states = completeness.task_states(pages, dag_id=dag_id, dag_run_id=run_id)
 report = completeness.evaluate(policy, states, "/mnt/capsules", "/mnt/receipts",
                                dag_id=dag_id, dag_run_id=run_id)
 completeness.require_pass(report)
 ```
+
+You make the requests, with your own credentials and `limit`/`offset` paging.
+`task_states` returns `None` if the pages are malformed, about another run or do not
+add up to `total_entries`. `None`, also what to pass when the scheduler cannot be
+reached, gives `UNKNOWN`.
 
 `PASS` needs, for every expected instance, exactly one receipt and one unchanged,
 readable, accepted capsule for **each try** up to the reported one. `nova
@@ -169,9 +174,11 @@ validate` always runs; `nova verify` runs too unless `require_seal=False`.
   another run or try left it, but whoever can write the capsule root can copy a
   signed capsule into this try's directory. A removed receipt of an unexpected child that the
   scheduler does not report is not detected.
-- **Not covered:** no operator that reads the task states from Airflow, no
-  Evidence Bundle for the DAG run, no comparison of a capsule's own status with
-  the scheduler's state, task loops, and no run on a real Airflow.
+- **Task loops (Airflow 3.4) never pass.** All iterations of a task have the same
+  map index and try number, so more than one gives `conflicting_capsules`.
+- **Not covered:** no operator that asks Airflow for the task states, no Evidence
+  Bundle for the DAG run, no comparison of a capsule's own status with the
+  scheduler's state, and no run on a real Airflow.
 
 ## OpenLineage correlation
 
