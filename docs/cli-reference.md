@@ -1634,6 +1634,9 @@ lists them under `not_checked`. The other ADR-0152 surfaces are **planned**, not
 the model group's provenance bind/show/verify, fingerprint pin, rlhf show, reconcile and
 poisoning list verbs, and a model walk under the lineage group.
 
+The same facet can name the [MLflow registered model versions](integrations/mlflow-registry.md) a run
+used (Python API only). These commands do not show them.
+
 ---
 
 ## Replay commands (v0.3)
