@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import sys
@@ -10,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from jsonschema import Draft202012Validator, FormatChecker
 
 SRC = Path(__file__).resolve().parent.parent / "integrations" / "airflow" / "src"
 sys.path.insert(0, str(SRC))
@@ -132,6 +134,62 @@ def test_rejected_receipt_files_are_counted(tmp_path: Path) -> None:
     (path,) = (tmp_path / "receipts").rglob("*.json")
     (path.parent / "junk.json").write_text("{", encoding="utf-8")
     assert _correlate(tmp_path, dag_id="other").rejected == 1
+
+
+def test_an_unreadable_receipt_withholds_every_match(tmp_path: Path) -> None:
+    """It may be the receipt that contradicts the match, as for the gate and the MLflow join."""
+    nova = _nova()
+    _record(tmp_path, _capsule(tmp_path))
+    twice = _capsule(tmp_path, RUN_B)
+    _record(tmp_path, twice, replace(ATTEMPT, try_number=2))
+    _record(tmp_path, twice, replace(ATTEMPT, try_number=3))
+    assert _correlate(tmp_path, nova=nova).rows[0].state == lineage.MATCHED
+
+    stray = tmp_path / "receipts" / "of-another-task"
+    stray.mkdir()
+    (stray / "junk.json").write_text("{", encoding="utf-8")
+    result = _correlate(tmp_path, expected_tries=[4], nova=nova)
+    assert result.rejected == 1
+    assert result.rows == (
+        lineage.Row(1, lineage.UNKNOWN, None, None, (), reason="unreadable_receipt"),
+        lineage.Row(2, lineage.AMBIGUOUS, None, None, ()),
+        lineage.Row(3, lineage.AMBIGUOUS, None, None, ()),
+        lineage.Row(4, lineage.UNKNOWN, None, None, ()),
+    )
+
+
+#: Never edit the published file: a changed facet gets a new version directory and URL.
+_FACET_SCHEMA = "0-1-0/NovaFabricAirflowRunFacet.json"
+_FACET_SCHEMA_SHA256 = "43cffd9855df91c9f888e1c5a70eb976e23337340336e1d1528b72d563a7c7c8"
+
+
+def test_the_facet_names_a_schema_file_that_exists_and_describes_it(tmp_path: Path) -> None:
+    published = SRC.parent / "schemas" / _FACET_SCHEMA
+    content = published.read_bytes()
+    assert hashlib.sha256(content).hexdigest() == _FACET_SCHEMA_SHA256
+    schema = json.loads(content)
+    address, pointer = lineage._SCHEMA_URL.split("#")
+    repository = "https://raw.githubusercontent.com/MSKazemi/novafabric/main/"
+    assert address == schema["$id"]
+    assert address == repository + published.relative_to(SRC.parents[2]).as_posix()
+    assert pointer == "/$defs/NovaFabricAirflowRunFacet"
+
+    Draft202012Validator.check_schema(schema)
+    validator = Draft202012Validator(schema, format_checker=FormatChecker())
+    fields: set[str] = set()
+    for number, deployment in enumerate((None, "prod"), start=1):
+        attempt = replace(ATTEMPT, try_number=number, deployment=deployment)
+        _record(tmp_path, _capsule(tmp_path, (RUN_A, RUN_B)[number - 1]), attempt)
+        (receipt,) = receipts.load(
+            str(tmp_path / "receipts"), **TASK, deployment=deployment).receipts
+        facet = lineage._facet(receipt)
+        # Under its key, as in the `facets` of an event.
+        validator.validate({lineage.FACET_KEY: facet})
+        fields |= facet.keys()
+        for key in facet.keys() - {"deployment"}:
+            without = {k: v for k, v in facet.items() if k != key}
+            assert not validator.is_valid({lineage.FACET_KEY: without}), key
+    assert fields == schema["$defs"]["NovaFabricAirflowRunFacet"]["properties"].keys()
 
 
 def test_mapped_tasks_and_retries_keep_their_own_capsule(tmp_path: Path) -> None:
