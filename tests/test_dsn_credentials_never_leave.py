@@ -83,6 +83,8 @@ def test_a_user_name_with_an_at_sign_keeps_host_and_database() -> None:
     ("postgresql://nova@db/nova?password=hid@den", "hid@den", "postgresql://nova@db/nova"),
     ("postgresql://:hidden@db?application_name=me@h", "hidden",
      "postgresql://db?application_name=me%40h"),
+    ("postgresql://nova:hidden@db/nova?sslrootcert=/home/me@corp/ca.pem", "hidden",
+     "postgresql://nova@db/nova?sslrootcert=/home/me%40corp/ca.pem"),
     ("postgresql://us@er:hidden@db/nova", "hidden", "postgresql://us%40er@db/nova"),
     ("postgres://:hidden@[::1]:5432,b:1/nova", "hidden", "postgres://[::1]:5432,b:1/nova"),
 ])
@@ -93,12 +95,21 @@ def test_libpq_args_reads_a_dsn_as_libpq_does(dsn: str, password: str, clean: st
 @pytest.mark.parametrize("dsn", [
     "postgresql://nova@db:5432/nova?application_name=me@host&sslmode=require",
     "postgresql:///nova?host=/run/postgresql",
+    "postgresql:///nova?host=@socket",
+    "postgresql://nova@db/nova?sslcert=/home/me@corp/c.pem&sslkey=/home/me@corp/k.pem",
+    "postgresql://nova@db/nova?passfile=/home/me@corp/pass&options=-capp.user%3Dme@corp",
     "postgresql://%2Frun%2Fpostgresql/nova",
     "postgresql://a:1,b:,[::1]:3/nova",
     "postgresql://",
 ])
 def test_a_url_without_a_password_is_unchanged(dsn: str) -> None:
     assert libpq_args(dsn) == (dsn, {})
+
+
+def test_an_at_sign_in_a_keyword_host_or_database_name_is_kept() -> None:
+    dsn = "host=@socket dbname=no@va"
+    assert libpq_args(dsn) == (dsn, {})
+    assert redact_dsn(dsn) == "@socket/no@va"
 
 
 REFUSED = [
@@ -114,6 +125,13 @@ REFUSED = [
     "postgresql+psycopg://nova:hidden@db/nova?sslmode=require",
     "host=db PASSWORD=hidden dbname=nova",
     '"postgresql://nova:hidden@db/nova?a=b"',
+    # libpq takes the whole value for the name, and its errors and the arguments repeat it.
+    "dbname=postgresql://nova:hidden@db/nova",
+    "host=db dbname='postgresql://db/nova?password=hidden'",
+    "host=nova:hidden@db dbname=nova",
+    "dbname=nova:hidden@db/nova",
+    "postgresql://db/?dbname=postgresql%3A%2F%2Fnova%3Ahidden%40db/nova",
+    "postgresql:///nova?host=nova:hidden@db",
 ]
 
 
@@ -135,6 +153,9 @@ def test_redaction_reads_a_keyword_password_that_looks_like_a_url() -> None:
     ("postgresql://nova:a%23b@db/nova?password=c%23d", ["a%23b", "a#b", "c%23d", "c#d"]),
     ("postgresql://nova@db/nova?sslpassword=key%20word", ["key%20word", "key word"]),
     ("host=db password=one sslpassword=two", ["one", "two"]),
+    ("host=db oauth_client_secret=one scram_client_key=two scram_server_key=three",
+     ["one", "two", "three"]),
+    ("postgresql://db/nova?oauth_client_secret=a%23b", ["a%23b", "a#b"]),
 ])
 def test_every_spelling_of_a_secret_is_known(dsn: str, spellings: list[str]) -> None:
     from novafabric.storage._postgres import dsn_secrets
@@ -163,6 +184,15 @@ def test_no_error_text_is_shown_when_libpq_reads_the_password_elsewhere(dsn: str
         _postgres._read_failure(dsn, error),
     ):
         assert "hidden" not in shown
+
+
+def test_every_option_that_libpq_marks_as_secret_is_known() -> None:
+    psycopg = pytest.importorskip("psycopg")
+    from novafabric._dsn import _SECRET_KEYS
+
+    marked = {o.keyword.decode() for o in psycopg.pq.Conninfo.get_defaults() if o.dispchar == b"*"}
+    assert "password" in marked
+    assert marked <= _SECRET_KEYS
 
 
 def test_restore_does_not_show_a_password_with_an_at_sign() -> None:
