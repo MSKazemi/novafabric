@@ -141,3 +141,71 @@ def test_a_run_that_is_not_there_is_still_a_404(client: TestClient, store: Path)
 
     for run_id in ("run-a", "a-file"):
         assert client.get(f"/v0/capsules/{run_id}").status_code == 404
+
+
+@needs_permissions
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_bulk_delete_reports_the_unusable_one_and_does_the_others(
+    client: TestClient, store: Path, closed: Path, tmp_path: Path, dry_run: bool
+) -> None:
+    """The first item's result must survive: that capsule is already gone."""
+    for run_id in ("run-0", "run-z"):
+        (store / run_id).mkdir()
+        (store / run_id / "capsule.yaml").write_text(f"run_id: {run_id}\n")
+
+    answer = client.post(
+        "/v0/capsules/bulk-delete",
+        json={"run_ids": ["run-0", "run-a", "run-z", "run-none"], "dry_run": dry_run},
+    )
+
+    assert answer.status_code == 200, answer.text
+    body = answer.json()
+    assert [item["outcome"] for item in body["results"]] == [
+        "deleted", "error", "deleted", "not_found",
+    ]
+    failed = body["results"][1]
+    assert failed["code"] == "capsule_file_unusable"
+    assert failed["message"].startswith("capsule.yaml of run-a is present but cannot be used")
+    assert str(tmp_path) not in answer.text
+    assert (body["summary"]["deleted"], body["summary"]["errors"]) == (2, 1)
+    assert closed.exists()
+    assert (store / "run-0").exists() is dry_run
+
+
+@pytest.fixture
+def closed_store(store: Path) -> Iterator[Path]:
+    """The whole store may not be entered, so nothing is known about any run."""
+    store.chmod(0)
+    yield store
+    store.chmod(0o700)
+
+
+@needs_permissions
+@pytest.mark.parametrize("request_name", sorted(set(REQUESTS) - {"upload of a child"}))
+def test_a_store_the_server_may_not_enter_is_its_own_fault(
+    client: TestClient,
+    closed_store: Path,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    request_name: str,
+) -> None:
+    answer = REQUESTS[request_name](client)
+
+    assert answer.status_code == 503, answer.text
+    assert answer.json()["error"]["code"] == "capsule_store_unavailable"
+    assert "run-a" not in answer.text and str(tmp_path) not in answer.text
+    assert str(closed_store) in caplog.text
+
+
+@needs_permissions
+def test_a_bulk_delete_in_such_a_store_says_so_for_each_run(
+    client: TestClient, closed_store: Path, tmp_path: Path
+) -> None:
+    answer = client.post("/v0/capsules/bulk-delete", json={"run_ids": ["run-a", "run-b"]})
+
+    assert answer.status_code == 200, answer.text
+    results = answer.json()["results"]
+    assert [(r["outcome"], r["code"]) for r in results] == [
+        ("error", "capsule_store_unavailable")
+    ] * 2
+    assert str(tmp_path) not in answer.text

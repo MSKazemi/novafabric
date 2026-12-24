@@ -505,6 +505,8 @@ registry schema change with no ROADMAP target).
   identical report and deletes nothing. If an audit entry cannot be written, the
   batch stops deleting and says so per item (`audit_append_failed`: deleted
   without its entry; `audit_unavailable`: not deleted) and in `audit_errors`.
+  A capsule whose folder the server may not read is an `error` item (`capsule_file_unusable`), and the
+  batch goes on.
 - **A delete can be partial** (experimental). Both routes, and `nova serve`'s
   `DELETE /api/runs/{id}`, answer 200 with a `not_erased` list when a configured
   store may still hold the run's rows. See

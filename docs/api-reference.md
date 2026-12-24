@@ -451,7 +451,12 @@ sent, such as a damaged ZIP member, invalid JSON, a token or a spec.
 For example, on `nova server`, reading, scoring, exporting, replaying or deleting a capsule whose folder
 the server may not read is a **409** `capsule_file_unusable` that names the run and not the folder, and
 so is the upload of a child of that capsule. `GET /v0/capsules/{run_id}` answers the same for a
-`capsule.yaml` that is not valid YAML or not a mapping.
+`capsule.yaml` that is not valid YAML or not a mapping. `POST /v0/capsules/bulk-delete` reports such a folder as
+an `error` item with that code and goes on with the other capsules.
+
+If the server may not enter the capsule store itself, it cannot tell which runs exist. Reading, scoring,
+exporting, replaying or deleting a capsule is then a **503** `capsule_store_unavailable`, and a bulk
+delete reports that code for each run. The server log names the store and the cause.
 
 ### Stored records that cannot be read (works today)
 
