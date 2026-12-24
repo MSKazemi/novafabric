@@ -22,6 +22,7 @@ from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file, replace
 from novafabric.capture._control_sequences import (
     SEQUENCE_PATTERN,
     View,
+    has_sequence,
     sequence_limit,
     strip_sequences,
 )
@@ -116,7 +117,7 @@ def _guarded(start: str, token_class: str, body: str) -> re.Pattern[str]:
 # token, or ``body``, the pattern without the boundary.
 _AWS_KEY_ID = r"(?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16}"
 # The gap between the key name and the value is bounded and possessive: a longer one
-# is not matched here but refused (``_AWS_LONG_GAP``), and a quantifier that cannot
+# is not matched here but refused (``_aws_long_gap``), and a quantifier that cannot
 # give characters back is linear however many whitespace characters follow a name.
 _GAP_MAX = 4096
 #: One character that can stand between a key name and its value: `name=value`,
@@ -160,13 +161,33 @@ _AWS_NAME_RAW = (
     rf"(?:(?:{_word('aws')}{_SEP})?{_word('secret')}{_SEP}{_word('access')}{_SEP}{_word('key')}"
     rf"|{_word('aws')}{_SEP}{_word('secret')}{_SEP}{_word('key')})"
 )
-_AWS_LONG_GAP = re.compile(
-    r"(?=[aAsS])" + _AWS_NAME_RAW
-    + rf"((?:{SEQUENCE_PATTERN}|\\[nrtf]|{_GAP_UNICODE}|{_GAP_CHAR}){{{_GAP_MAX + 1},}}+)"
-    # The word after the gap, up to the next key name: that name, with its own gap
-    # and value, is what the next match (or the pattern) reads.
-    + rf"(?:(?!{_AWS_NAME_RAW})(?:{SEQUENCE_PATTERN}|\S))*"
-)
+_AWS_NAME_PLAIN = re.compile(_AWS_NAME)
+
+
+@functools.cache
+def _aws_long_gap() -> re.Pattern[str]:
+    """The pattern above. Compiling its 80,000 characters takes longer than importing
+    the rest of the package's capture code, and few processes meet a text that needs it."""
+    return re.compile(
+        r"(?=[aAsS])" + _AWS_NAME_RAW
+        + rf"((?:{SEQUENCE_PATTERN}|\\[nrtf]|{_GAP_UNICODE}|{_GAP_CHAR}){{{_GAP_MAX + 1},}}+)"
+        # The word after the gap, up to the next key name: that name, with its own gap
+        # and value, is what the next match (or the pattern) reads.
+        + rf"(?:(?!{_AWS_NAME_RAW})(?:{SEQUENCE_PATTERN}|\S))*"
+    )
+
+
+def _long_gaps(text: str) -> Iterator[re.Match[str]]:
+    """Every match of :func:`_aws_long_gap` in *text*.
+
+    None is possible in a text no longer than the gap alone, nor in one that has
+    neither the key name as it is written nor a sequence that could split it.
+    """
+    if len(text) <= _GAP_MAX or not (_AWS_NAME_PLAIN.search(text) or has_sequence(text)):
+        return iter(())
+    return _aws_long_gap().finditer(text)
+
+
 _AWS_SECRET_END = r"(?![A-Za-z0-9/+=])"
 _GITHUB_TOKEN = r"gh[pousr]_[A-Za-z0-9]{36,}"
 _GITHUB_PAT = r"github_pat_[A-Za-z0-9_]{22,}"
@@ -967,7 +988,7 @@ def _pieces(text: str) -> Iterator[tuple[int, int, bool]]:
     follows a key name after a gap too long to match is a piece of its own, refused.
     """
     pos = 0
-    for gap in _AWS_LONG_GAP.finditer(text):
+    for gap in _long_gaps(text):
         yield from _cut(text, pos, gap.start(1))
         yield gap.start(1), gap.end(), True
         pos = gap.end()
