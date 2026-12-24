@@ -1047,11 +1047,11 @@ def log_verify_cmd(
     head at N, which proves internal consistency only: a log rewritten together
     with its stored heads passes it.
 
-    Verification recomputes the full Merkle root from every stored leaf
-    hash on every run, so a clean result trusts nothing it did not
-    re-derive. The cost scales linearly with the log: measured ~1.9 s at
-    1M entries (CI runner + Postgres 16). Schedule it as an audit at that
-    scale. There is no faster, weaker mode (ADR-0268).
+    Verification recomputes the Merkle root of every size from the stored
+    leaf hashes on every run, so a clean result trusts nothing it did not
+    re-derive. The cost grows slightly faster than the log (N log N).
+    Schedule it as an audit for a log of a million entries. There is no
+    faster, weaker mode (ADR-0268).
 
     Exit codes:
       0 — log is consistent (or empty)

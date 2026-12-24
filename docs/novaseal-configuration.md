@@ -488,20 +488,19 @@ directories you ran `nova` from.
 
 **What Postgres does and does not buy you.** It removes SQLite's single-writer
 limit and its sequential table scan, which is the reason to switch at high write
-volume. It does **not** make `nova seal log verify` sub-linear: the Merkle root is
-recomputed from every stored leaf hash on both backends, so verification is O(N)
-either way — roughly **1.9 s at 1M entries**, dominated by ~1M SHA-256 calls in
-Python rather than by the database.
+volume. It does **not** make `nova seal log verify` sub-linear: the Merkle root of
+every size is recomputed from the stored leaf hashes on both backends, so
+verification is O(N log N) either way, dominated by SHA-256 calls in Python rather
+than by the database.
 
-**Full recompute is the guarantee, and linear cost is its documented price**
+**Full recompute is the guarantee, and its cost is the documented price**
 ([ADR-0268](decisions.md), decided 2026-10-09). A clean `nova seal log verify`
-means every stored leaf hash was folded back into the recorded root — no signer
-or cached interior node is trusted. *Measured:* ~1.9 s end to end at 1M entries
-(GitHub-hosted runner + Postgres 16, 2026-09); 1361 ms of that is in-process
-hashing with no database, and the in-process pass scales at roughly 1.2 µs per
-leaf (re-measured 2026-10 on a laptop). Plan on roughly 1.2–2 s per million
-entries plus the time to read the leaf hashes from the backend, and run
-verification at that scale as a scheduled audit, not an interactive check.
+means every stored leaf hash was folded back into the recorded root of every size
+from its own on; no signer or cached interior node is trusted. That takes about 10
+hashes per leaf at 1M entries (19 for a v1 log), where the newest root alone takes
+one. The ~1.9 s at 1M entries published earlier covered only the newest root; the
+time of the whole check at that size is not measured yet. Run verification at that
+scale as a scheduled audit, not an interactive check.
 
 ⚠ Earlier releases documented a p99 < 200 ms verification at 1M entries. **That
 figure was never achieved and is withdrawn by decision**, not deferred — see the
