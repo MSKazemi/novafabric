@@ -5,10 +5,13 @@ urllib3 retries and follows redirects by calling ``self.urlopen`` again, and
 the capture hook, so a 503 that was retried read as two successful calls and no
 503. The other HTTP hooks (httpx, aiohttp) record one record per call the workload
 made; these two now do the same.
+
+A redirect that leaves the asked origin is listed too, as a network event per hop.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 from collections.abc import Iterator
@@ -17,6 +20,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+import aiohttp
+import httpx
 import pytest
 import requests
 import urllib3
@@ -25,6 +30,8 @@ from urllib3.util.retry import Retry
 
 from novafabric.capture.capsule import CapsuleWriter
 from novafabric.capture.event_recorder import EventRecorder, set_current_recorder
+from novafabric.capture.hooks._aiohttp import AiohttpHook
+from novafabric.capture.hooks._httpx import HttpxHook
 from novafabric.capture.hooks._requests import RequestsHook
 from novafabric.capture.hooks._url_registry import UrlRegistry, UrlRegistryEntry
 from novafabric.capture.hooks._urllib3 import Urllib3Hook
@@ -96,7 +103,7 @@ class _Capture:
 
 @contextmanager
 def _captured(tmp_path: Path) -> Iterator[_Capture]:
-    """A local server registered as a model host, with both hooks installed, and a
+    """A local server registered as a model host, with the HTTP hooks installed, and a
     second one (another port, so another origin) that is not registered."""
     _Handler.seen = []
     servers = [ThreadingHTTPServer(("127.0.0.1", 0), _Handler) for _ in range(2)]
@@ -111,6 +118,8 @@ def _captured(tmp_path: Path) -> Iterator[_Capture]:
     hooks = [
         Urllib3Hook(writer=writer, parent_span_id="0" * 16, registry=registry),
         RequestsHook(writer=writer, parent_span_id="0" * 16, registry=registry),
+        HttpxHook(writer=writer, parent_span_id="0" * 16, registry=registry),
+        AiohttpHook(writer=writer, parent_span_id="0" * 16, registry=registry),
     ]
     for hook in hooks:
         hook.install()
@@ -271,3 +280,121 @@ def test_urllib3_refused_cross_host_redirect_lists_no_other_host(tmp_path: Path)
         with pytest.raises(urllib3.exceptions.HostChangedError):
             _urlopen(cap.base, "/v1/far", retries=_retry())
         assert cap.network() == [("/v1/far", 599)]
+
+
+def _httpx_post(url: str, follow: bool = True) -> int:
+    with httpx.Client(follow_redirects=follow, trust_env=False) as client:
+        return client.post(url, content=BODY).status_code
+
+
+def _httpx_async_post(url: str, follow: bool = True) -> int:
+    async def send() -> int:
+        async with httpx.AsyncClient(follow_redirects=follow, trust_env=False) as client:
+            return (await client.post(url, content=BODY)).status_code
+
+    return asyncio.run(send())
+
+
+def _aiohttp_post(url: str, follow: bool = True) -> int:
+    async def send() -> int:
+        async with aiohttp.ClientSession() as session:
+            async with session.post(url, data=BODY, allow_redirects=follow) as response:
+                await response.read()
+                return response.status
+
+    return asyncio.run(send())
+
+
+def _manager_post(url: str, follow: bool = True) -> int:
+    manager = urllib3.PoolManager()
+    return manager.request("POST", url, body=BODY, redirect=follow, retries=_retry()).status
+
+
+_CLIENTS = [_httpx_post, _httpx_async_post, _aiohttp_post]
+
+
+@pytest.mark.parametrize("post", _CLIENTS)
+def test_followed_redirect_lists_every_hop_off_the_asked_host(
+    tmp_path: Path, post: Any,
+) -> None:
+    with _captured(tmp_path) as cap:
+        assert post(cap.base + "/v1/far") == 200
+        assert cap.calls() == ["success"]
+        assert cap.network() == [
+            ("/v1/far", 200), (cap.other + "/v1/moved", 307), (cap.other + "/v1/ok", 200),
+        ]
+
+
+@pytest.mark.parametrize("post", _CLIENTS)
+def test_followed_redirect_masks_the_credentials_in_a_hop(tmp_path: Path, post: Any) -> None:
+    with _captured(tmp_path) as cap:
+        assert post(cap.base + "/v1/away") == 200
+        assert cap.network() == [("/v1/away", 200), (cap.other + _MASKED, 200)]
+
+
+@pytest.mark.parametrize("post", _CLIENTS)
+def test_redirect_to_an_unreachable_host_lists_it(tmp_path: Path, post: Any) -> None:
+    with _captured(tmp_path) as cap:
+        _Handler.other = "http://127.0.0.1:1"  # nothing listens there
+        with pytest.raises((httpx.ConnectError, aiohttp.ClientConnectorError)):
+            post(cap.base + "/v1/far")
+        assert cap.calls() == ["error"]
+        assert cap.network() == [("/v1/far", 599), ("http://127.0.0.1:1/v1/moved", 599)]
+
+
+@pytest.mark.parametrize("post", [*_CLIENTS, _manager_post])
+def test_redirect_not_followed_or_on_the_asked_host_adds_no_hop(
+    tmp_path: Path, post: Any,
+) -> None:
+    with _captured(tmp_path) as cap:
+        assert post(cap.base + "/v1/far", follow=False) == 307
+        assert cap.network() == [("/v1/far", 307)]
+
+
+@pytest.mark.parametrize("post", _CLIENTS)
+def test_same_host_redirect_adds_no_hop(tmp_path: Path, post: Any) -> None:
+    with _captured(tmp_path) as cap:
+        assert post(cap.base + "/v1/moved") == 200
+        assert cap.network() == [("/v1/moved", 200)]
+
+
+def test_redirect_of_a_request_an_event_hook_makes_is_not_a_hop(tmp_path: Path) -> None:
+    """The inner send is not recorded, so its redirect is not the outer call's."""
+    with _captured(tmp_path) as cap:
+        def on_response(response: httpx.Response) -> None:
+            if response.url.path == "/v1/ok":
+                _httpx_post(cap.other + "/v1/moved")
+
+        with httpx.Client(
+            follow_redirects=True, trust_env=False, event_hooks={"response": [on_response]}
+        ) as client:
+            assert client.post(cap.base + "/v1/moved", content=BODY).status_code == 200
+        assert cap.network() == [("/v1/moved", 200)]
+
+
+def test_urllib3_pool_manager_lists_hops_to_hosts_outside_the_registry(
+    tmp_path: Path,
+) -> None:
+    with _captured(tmp_path) as cap:
+        assert _manager_post(cap.base + "/v1/far") == 200
+        assert cap.calls() == ["success"]  # one call record: the registry hop's 307
+        assert cap.network() == [
+            ("/v1/far", 307), (cap.other + "/v1/moved", 307), (cap.other + "/v1/ok", 200),
+        ]
+
+
+def test_urllib3_pool_manager_redirect_to_an_unreachable_host_lists_it(
+    tmp_path: Path,
+) -> None:
+    with _captured(tmp_path) as cap:
+        _Handler.other = "http://127.0.0.1:1"
+        with pytest.raises(urllib3.exceptions.MaxRetryError):
+            _manager_post(cap.base + "/v1/far")
+        assert cap.network() == [("/v1/far", 307), ("http://127.0.0.1:1/v1/moved", 599)]
+
+
+def test_urllib3_pool_manager_outside_the_registry_lists_nothing(tmp_path: Path) -> None:
+    with _captured(tmp_path) as cap:
+        assert _manager_post(cap.other + "/v1/moved") == 200
+        assert cap.calls() == []
+        assert cap.network() == []

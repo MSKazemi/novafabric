@@ -1,7 +1,7 @@
 """Network events for the redirect hops of one recorded call.
 
-``requests`` and ``urllib3`` capture write one record, and one network event, for the
-URL the program asked for. A redirect to another scheme, host or port reaches a server
+HTTP capture writes one record, and one network event, for the URL the program asked
+for. A redirect to another scheme, host or port reaches a server
 the capsule would otherwise not name, so each such hop gets a network event of its own.
 A hop on the asked origin adds none, and a retry is part of the hop it repeats.
 """
@@ -37,6 +37,9 @@ class HopTrail:
     _open: Hop | None = None
 
     def open(self, method: str, url: str) -> None:
+        current = self._open
+        if current is not None and (current.method, current.url) == (method, url):
+            return  # sent again before it answered: a retry
         self._open = Hop(method, url, time.monotonic())
         self.hops.append(self._open)
 
