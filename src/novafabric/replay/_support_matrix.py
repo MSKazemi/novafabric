@@ -55,6 +55,7 @@ _SLICE4 = "tests/replay/test_slice4_matching_and_echo_contract.py"
 _ECHO = "tests/replay/test_echo_and_nested_coverage_e2e.py"
 _ADK = "tests/replay/test_adk_tool_replay_e2e.py"
 _OAI = "tests/replay/test_openai_agents_tool_replay_e2e.py"
+_PYDANTIC = "tests/replay/test_pydantic_ai_tool_replay_e2e.py"
 _PYDANTIC_PROBE = "tests/replay/test_pydantic_ai_tool_seam_probe.py"
 _HF = "tests/capture/test_hf_inference_capture.py"
 _HF_E2E = "tests/replay/test_hf_inference_replay_e2e.py"
@@ -1088,25 +1089,55 @@ ROWS: tuple[SurfaceRow, ...] = (
         servers=("langchain_core.tools.BaseTool",),
     ),
     SurfaceRow(
-        surface="Pydantic AI tool (`@agent.tool`, `FunctionToolset` and other toolsets)",
+        surface=(
+            "Pydantic AI function tool, through the NovaFabric tool capability "
+            "(`novafabric.adapters.pydantic_ai.make_tool_capability`, ADR-0306 slice 3)"
+        ),
+        capture=(
+            "one `transport: python` record per tool call (`pydantic_ai.tool` marker, the "
+            "model's tool call id and the validated arguments); arguments and result kept "
+            "only at the `forensic`/`air_gapped` capture level, digests otherwise"
+        ),
+        replay="served",
+        replay_note=(
+            "through the library's public `WrapperToolset` around each leaf toolset, before "
+            "the tool body runs and after approval checks and `before_tool_execute` hooks; "
+            "one-to-one by the model's tool call id (same name and arguments) or by name and "
+            "canonical arguments; JSON-native results up to 1 MiB; a tool that raised "
+            "(`ModelRetry` too) and a tool of a toolset other than `FunctionToolset` or the "
+            "agent's own is recorded and refused; an unmatched or unservable call is refused "
+            "(`--permissive` runs it live only if a ladder flag permits the class the "
+            "capability declares); effects other than the returned value are not reproduced; "
+            "durable execution is not covered; checked with `pydantic-ai-slim` 2.84.0 only, "
+            "on `nova capture python …` capsules"
+        ),
+        streaming="served in `run_stream` (tools themselves are not streamed)",
+        asynchronous="served (`async def` tools)",
+        status="experimental",
+        evidence=(
+            f"{_PYDANTIC}::test_sync_and_async_tool_calls_are_served_and_their_bodies_never_run",
+            f"{_PYDANTIC}::test_a_call_with_no_recorded_answer_is_refused_before_the_body_runs",
+            f"{_PYDANTIC}::test_the_call_id_pairs_identical_calls",
+            f"{_PYDANTIC}::test_two_toolsets_with_one_tool_name_do_not_answer_each_other",
+            f"{_PYDANTIC}::test_permissive_runs_an_unmatched_tool_only_with_the_ladder",
+            f"{_PYDANTIC}::test_a_call_that_cannot_be_served_is_recorded_and_refused",
+            f"{_PYDANTIC}::test_record_tool_functions_keep_their_own_surface",
+            f"{_PYDANTIC_PROBE}::test_only_the_leaf_seam_keeps_a_toolset_approval_check",
+        ),
+        servers=("pydantic_ai.toolsets.FunctionToolset",),
+    ),
+    SurfaceRow(
+        surface="Pydantic AI tool of an agent **without** the tool capability",
         capture="no tool record; the model calls around it are recorded",
         replay="not intercepted",
         replay_note=(
-            "runs **live**: there is no Pydantic AI tool replay. A probe of the library "
-            "(`pydantic-ai-slim` 2.84.0) shows that a `WrapperToolset` around each leaf "
-            "toolset can answer a call before the tool body runs and keeps approval checks "
-            "and `before_tool_execute` hooks, which `wrap_tool_execute` does not. "
-            "`MCPToolset` calls reach `mcp.ClientSession.call_tool`, the MCP surface"
+            "runs **live**, except that `MCPToolset` calls reach "
+            "`mcp.ClientSession.call_tool`, the MCP surface"
         ),
         streaming="—",
         asynchronous="—",
         status="not controlled",
-        evidence=(
-            f"{_PYDANTIC_PROBE}::test_both_seams_answer_before_the_body_runs",
-            f"{_PYDANTIC_PROBE}::test_only_the_leaf_seam_keeps_a_toolset_approval_check",
-            f"{_PYDANTIC_PROBE}::test_answering_in_wrap_tool_execute_skips_every_before_hook",
-            f"{_PYDANTIC_PROBE}::test_mcp_tools_reach_the_mcp_client_session",
-        ),
+        evidence=(f"{_PYDANTIC_PROBE}::test_mcp_tools_reach_the_mcp_client_session",),
     ),
     SurfaceRow(
         surface="MCP session set-up (server start, `initialize`, `list_tools`)",
@@ -1160,7 +1191,7 @@ ROWS: tuple[SurfaceRow, ...] = (
         surface=(
             "HTTP, shell, filesystem, framework-native tools "
             "(other than Google ADK tools through the tool plugin, OpenAI Agents "
-            "function tools, and LangChain tools)"
+            "function tools, LangChain tools, and Pydantic AI tools)"
         ),
         capture="network/file events, not tool records",
         replay="not intercepted",

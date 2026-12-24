@@ -2068,7 +2068,7 @@ the optional `fidelity.recorded_call_substitution_exercised` key of `replay_resu
 ✓ Replay written: /home/you/.novafabric/replays/01HXBM1Y3K2NGH9V0RD9P0ZDC4  (replay_id=01HXBM1Y3K2NGH9V0RD9P0ZDC4  mode=mocked)
   capsule seal: verified
   model calls: 2 of 2 served from the capsule, 0 unmatched
-  tool calls (MCP call_tool, record.tool, ADK, Agents SDK, LangChain): 2 of 2 served, 0 live, 0 unmatched; 0 recorded on surfaces replay does not intercept
+  tool calls (MCP call_tool, record.tool, ADK, Agents SDK, LangChain, Pydantic AI): 2 of 2 served, 0 live, 0 unmatched; 0 recorded on surfaces replay does not intercept
   network: 0 connect attempts from the replayed Python process — observed, not blocked; counted: IPv4/IPv6 connect() on Python sockets and datagrams sent with sendto/sendmsg (also on a direct _socket), not native code (grpcio, uvloop), Unix sockets or DNS lookups
   fidelity: faithful
     scope: the launched Python process and the Python children that reported in, the intercepted call surfaces, IPv4/IPv6 connect() on Python sockets, and the compared outputs (files those processes opened for writing, renamed or removed); not proof that nothing else ran, was contacted or changed
@@ -15460,8 +15460,8 @@ nova replay <run-id>                 # tool bodies do not run; results come from
 - A function declared with `novafabric.capture.record.tool` is already a boundary of its
   own, so the seam steps aside for it.
 - **Only `nova capture python …` capsules can be replayed**, as for ADK (ADR-0306 open
-  question 7). The LangChain / LangGraph seam is described under §LangGraph adapter; the
-  other framework seams (Pydantic AI, LlamaIndex, CrewAI) are **planned**.
+  question 7). The LangChain / LangGraph seam is described under §LangGraph adapter, the
+  Pydantic AI one under §Pydantic AI adapter; LlamaIndex and CrewAI are **planned**.
 
 ### Google ADK adapter (E-6)
 
@@ -15946,6 +15946,37 @@ through the `run_stream` and `run` they drive, so their capsules carry
 `entry_point: run_stream` / `run`.
 
 Top-level alias: `from novafabric.adapters import wrap_pydantic_ai`
+
+**Tool calls in a mocked replay (experimental).** Give the agent the NovaFabric tool
+capability, **first** in the list, and capture the script with
+`NOVA_CAPTURE_LEVEL=forensic nova capture python agent.py`:
+
+```python
+from novafabric.adapters.pydantic_ai import make_tool_capability
+
+agent = Agent(model, capabilities=[make_tool_capability({"lookup_order": "read-only"})])
+```
+
+- **Capture** writes one `tool-calls.jsonl` record per tool call (`io.novafabric.tool_surface:
+  "pydantic_ai.tool"`), with the arguments as Pydantic AI validated them and the tool name the
+  model used. Without the capability no tool call is recorded.
+- **`nova replay`** returns the recorded result and never runs the tool body, for sync and async
+  tools. A call with no record, with another argument or with a record that cannot be served is
+  refused before the body runs, and the replay fails, also when an `on_tool_execute_error` hook
+  hides the refusal from the run.
+- **Checks still run.** The call is answered inside each toolset, so `requires_approval`,
+  `ApprovalRequiredToolset` and `before_tool_execute` hooks come first.
+- **Recorded but refused:** a tool that raised (also `ModelRetry`), a result that is not plain JSON
+  (a model, a dataclass, a `ToolReturn`), an argument that is not (a `datetime`, a tuple), and tools
+  of any toolset but `FunctionToolset` and the agent's own, such as one built during the run with
+  `@agent.toolset`.
+- **Left to their own surface:** `MCPToolset` calls and functions declared with `record.tool`.
+- **Not reproduced:** what a tool does besides returning a value, such as a change to `ctx.deps` or
+  `ctx.usage`. **Not covered:** agents under durable execution (Temporal, DBOS, Prefect).
+- The mutation class that gates `--permissive` and `replay.yaml` `allow: true` is declared in
+  `make_tool_capability` (default `unknown`), never read from the capsule.
+- Checked with `pydantic-ai-slim` 2.84.0 only, on `nova capture python …` capsules. Replaying a
+  `wrap_agent` capsule with this capability is not tested.
 
 ### Haystack adapter
 

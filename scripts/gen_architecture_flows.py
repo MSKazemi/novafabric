@@ -763,7 +763,7 @@ REPLAY = Flow(
              "experimental); one that cannot be "
              "served is refused. Every other tool still runs live: a tool that writes "
              "files or calls an API does so again on replay, so replay in a sandbox. "
-             "Pydantic AI, LlamaIndex and CrewAI seams are <strong>planned</strong>.</p>",
+             "LlamaIndex and CrewAI seams are <strong>planned</strong>.</p>",
              "replay/_dispatcher.py:MockToolDispatcher · replay/_contract.py",
              "experimental", "tool", "rep"),
         Step(("net",), ("dnet",),
@@ -1310,10 +1310,10 @@ STORY = Flow(
             "metadata_store/postgres.py",
             "experimental", "server", "seal", "$ nova server start --backend postgres"),
         _ss("next", "Planned: more framework tool seams", ("next", "replay"), (), (),
-            "Planned: Pydantic AI, LlamaIndex and CrewAI tool seams (ADR-0306 slice 3). "
+            "Planned: LlamaIndex and CrewAI tool seams (ADR-0306 slice 3). "
             "Their tools run live in a mocked replay today.",
             "<p><strong>Planned</strong> (ADR-0306 slice 3, one seam and one end-to-end test "
-            "per framework): serving Pydantic AI, LlamaIndex and CrewAI tool calls. Until "
+            "per framework): serving LlamaIndex and CrewAI tool calls. Until "
             "then, declare the underlying function with <code>record.tool</code> to have it "
             "served. Already implemented, see <a href=\"#story-11\">step 11</a>: MCP "
             "results (works today); <code>record.tool</code>, the Google ADK tool plugin, "

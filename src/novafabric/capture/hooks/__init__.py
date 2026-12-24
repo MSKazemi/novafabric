@@ -274,6 +274,9 @@ _BUILT_IN_HOOKS: tuple[tuple[str, str, str], ...] = (
     # ADR-0306 slice 3: the capture sink of `langchain_tools.wrap_tools`.
     # Installed when langchain_core is importable; it imports nothing from it.
     ("langchain_core", "novafabric.adapters._langchain_tool_seam", "LangChainToolHook"),
+    # ADR-0306 slice 3: the capture sink of `pydantic_ai.make_tool_capability`.
+    # Installed when pydantic_ai is importable; it imports nothing from it.
+    ("pydantic_ai", "novafabric.adapters._pydantic_ai_tool_seam", "PydanticAiToolHook"),
     ("requests",   "novafabric.capture.hooks._requests",   "RequestsHook"),
     ("httpx",      "novafabric.capture.hooks._httpx",      "HttpxHook"),
     # openai 3.x builds its default client on httpx2, not httpx; without this

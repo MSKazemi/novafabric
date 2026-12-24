@@ -1457,9 +1457,9 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     792,
     562
    ],
-   "caption": "Planned: Pydantic AI, LlamaIndex and CrewAI tool seams (ADR-0306 slice 3). Their tools run live in a mocked replay today.",
+   "caption": "Planned: LlamaIndex and CrewAI tool seams (ADR-0306 slice 3). Their tools run live in a mocked replay today.",
    "color": "amb",
-   "detail": "<p><strong>Planned</strong> (ADR-0306 slice 3, one seam and one end-to-end test per framework): serving Pydantic AI, LlamaIndex and CrewAI tool calls. Until then, declare the underlying function with <code>record.tool</code> to have it served. Already implemented, see <a href=\"#story-11\">step 11</a>: MCP results (works today); <code>record.tool</code>, the Google ADK tool plugin, and the OpenAI Agents SDK and LangChain <code>wrap_tools</code> seams (experimental); unwrapped LangChain and Agents SDK tools recorded and served when their results were kept (experimental). Functions a model asks the workload to run that are not declared are only compared with the recording (the report-only echo check, experimental).</p>",
+   "detail": "<p><strong>Planned</strong> (ADR-0306 slice 3, one seam and one end-to-end test per framework): serving LlamaIndex and CrewAI tool calls. Until then, declare the underlying function with <code>record.tool</code> to have it served. Already implemented, see <a href=\"#story-11\">step 11</a>: MCP results (works today); <code>record.tool</code>, the Google ADK tool plugin, and the OpenAI Agents SDK and LangChain <code>wrap_tools</code> seams (experimental); unwrapped LangChain and Agents SDK tools recorded and served when their results were kept (experimental). Functions a model asks the workload to run that are not declared are only compared with the recording (the report-only echo check, experimental).</p>",
    "edges": [],
    "mat": "planned",
    "nodes": [
@@ -2427,7 +2427,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     ],
     "caption": "MCP results, record.tool functions and wrapped ADK, Agents SDK and LangChain tools are served 1:1; unmatched fails closed.",
     "color": "rep",
-    "detail": "<p>MCP <code>call_tool</code> results are served (works today); <code>record.tool</code> functions and the ADK, Agents SDK and LangChain <code>wrap_tools</code> seams are served too (experimental, ADR-0306). Unwrapped LangChain tools and Agents SDK function tools are recorded and served too when the capsule holds their results (capture level forensic; experimental); one that cannot be served is refused. Every other tool still runs live: a tool that writes files or calls an API does so again on replay, so replay in a sandbox. Pydantic AI, LlamaIndex and CrewAI seams are <strong>planned</strong>.</p>",
+    "detail": "<p>MCP <code>call_tool</code> results are served (works today); <code>record.tool</code> functions and the ADK, Agents SDK and LangChain <code>wrap_tools</code> seams are served too (experimental, ADR-0306). Unwrapped LangChain tools and Agents SDK function tools are recorded and served too when the capsule holds their results (capture level forensic; experimental); one that cannot be served is refused. Every other tool still runs live: a tool that writes files or calls an API does so again on replay, so replay in a sandbox. LlamaIndex and CrewAI seams are <strong>planned</strong>.</p>",
     "edges": [
      "dtool",
      "ddiv"

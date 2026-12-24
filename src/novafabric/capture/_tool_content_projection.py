@@ -96,6 +96,8 @@ STRUCTURAL_EXTENSIONS: Final[frozenset[str]] = frozenset({
     "io.novafabric.openai_agents_tool_class",
     "io.novafabric.adk_function_call_id",
     "io.novafabric.adk_tool_class",
+    "io.novafabric.pydantic_ai_tool_call_id",
+    "io.novafabric.pydantic_ai_toolset_class",
     "io.novafabric.smolagents.outcome_scope",
     "io.novafabric.smolagents.requested_only",
     "io.novafabric.smolagents.managed_agent",
@@ -145,7 +147,7 @@ _OPTIONAL_STRUCTURAL: Final[frozenset[str]] = frozenset({
 #: ``tool_provider`` schemes NovaFabric writes itself: what follows is a module, a class or
 #: the name of an MCP server, not an address.
 _NAME_SCHEMES: Final[frozenset[str]] = frozenset({
-    "google-adk", "langchain", "mcp", "openai-agents", "python",
+    "google-adk", "langchain", "mcp", "openai-agents", "pydantic-ai", "python",
 })
 #: References to a schema: kept without a URL's user info and query.
 _SCHEMA_REFS: Final[frozenset[str]] = frozenset({"arguments_schema_ref", "result_schema_ref"})
