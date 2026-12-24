@@ -1850,7 +1850,8 @@ def _verify_evidence_bundle(
         counts = outcome.selection.counts
         console.print(
             "[yellow]Evidence Bundle verification PASSED — PARTIAL hand-over[/yellow] "
-            f"({counts.held} of {counts.listed} listed runs; {counts.left_out} left out)"
+            f"({safe(counts.held)} of {safe(counts.listed)} listed runs; "
+            f"{safe(counts.left_out)} left out)"
         )
         return
     console.print("[green]Evidence Bundle verification PASSED[/green]")
@@ -1970,7 +1971,7 @@ def _print_scope(outcome: Any) -> None:
     said = outcome.selection.export_statement
     console.print(
         f"    exported by: {_archive_text(said.exported_by or 'not stated')}; "
-        f"authority: {_archive_text(said.authority or 'not stated')} ({said.basis})",
+        f"authority: {_archive_text(said.authority or 'not stated')} ({_archive_text(said.basis)})",
         soft_wrap=True,
     )
     left_out = outcome.selection.left_out_run_ids
@@ -1978,7 +1979,8 @@ def _print_scope(outcome: Any) -> None:
         console.print(f"    left out: {_archive_text(run_id)}", soft_wrap=True)
     if len(left_out) > _LEFT_OUT_SHOWN:
         console.print(
-            f"    … and {len(left_out) - _LEFT_OUT_SHOWN} more (selection.json names them all)"
+            f"    … and {safe(len(left_out) - _LEFT_OUT_SHOWN)} more "
+            "(selection.json names them all)"
         )
 
 
