@@ -961,8 +961,9 @@ constructed, and `JanusGraphLineageStore` opens its Gremlin connection on first 
 ### `index_capsule_lineage(capsule_dir, db_path=None, *, run_id=None) → ImportResult`
 
 Index one capsule's `lineage.jsonl` into the graph store. The run is keyed by
-`run_id` when given, else by the directory name (a `nova capture` capsule
-directory is named after its run id). A capsule without `lineage.jsonl` returns
+`run_id` when given, else by the `run_id` of `capsule.yaml`, and by the directory
+name only when the manifest names none (`run_id_from_folder` is then `True`). Rows
+an earlier version stored under the directory name are replaced. A capsule without `lineage.jsonl` returns
 `skipped=True`; a `lineage.jsonl` that is present but unreadable (a symlink,
 FIFO or directory) raises instead of reporting zero edges.
 
@@ -998,6 +999,8 @@ class ImportResult:
     nodes_indexed: int
     skipped: bool
     warning: str | None = None
+    folder: str = ""                  # the capsule's directory name
+    run_id_from_folder: bool = False  # capsule.yaml names no run_id
 ```
 
 > The lineage store also emits **OpenLineage 2.0.2** START/COMPLETE/FAIL events

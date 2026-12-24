@@ -1677,7 +1677,8 @@ Options: `--kind`, `--output` (same as `provenance`).
 
 (Re-)index lineage from capsule directories into the local SQLite graph. Use
 this to backfill runs captured before the lineage graph was set up, or to
-rebuild the index after moving the database.
+rebuild the index after moving the database. A capsule is indexed under the
+`run_id` of its `capsule.yaml`, so a renamed folder is still the same run.
 
 ```bash
 nova lineage import ~/.novafabric/capsules/01HX.../    # single capsule

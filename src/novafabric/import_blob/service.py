@@ -311,12 +311,14 @@ def _reindex_capsule(
     from novafabric.serve.capsule_loader import load_capsule_manifest  # noqa: PLC0415
 
     capsule_id = capsule_dir.name
+    lineage_key = capsule_id
     try:
         result = index_capsule_lineage(capsule_dir, db_path=db_path)
         if result.warning:
             reindex_info.errors.append(f"lineage {capsule_id}: {result.warning}")
         elif not result.skipped:
             reindex_info.lineage_capsules += 1
+            lineage_key = result.capsule_run_id
     except Exception as exc:  # noqa: BLE001 — indexes are derived, never fatal
         reindex_info.errors.append(f"lineage {capsule_id}: {exc}")
 
@@ -361,7 +363,7 @@ def _reindex_capsule(
         # written from it meanwhile is removed again. Checked after that commit.
         if not capsule_dir.is_dir():
             try:
-                remove_run_lineage(conn, capsule_id)
+                remove_run_lineage(conn, lineage_key)
                 conn.commit()
             except sqlite3.Error as exc:
                 reindex_info.errors.append(f"lineage cleanup {capsule_id}: {exc}")

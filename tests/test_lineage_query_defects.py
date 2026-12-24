@@ -54,7 +54,7 @@ def test_copied_capsule_is_skipped_and_the_batch_continues(tmp_path: Path) -> No
     results = import_capsule_dir(runs, db_path=db)
 
     assert [r.skipped for r in results] == [False, True, False]
-    assert "edge_id" in (results[1].warning or "")
+    assert "copy of r1" in (results[1].warning or "")
     with LineageStore(db) as store:
         assert not store.has_node("r1-copy")
         assert len(store.provenance("r1")) == 1

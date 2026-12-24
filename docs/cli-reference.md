@@ -3932,7 +3932,13 @@ A bare `name@version` resolves to the local registry; an unknown ref exits `1` (
 nova lineage import <path>
 ```
 
-(Re-)index lineage from a capsule directory or a parent runs/ directory. A capsule whose
+(Re-)index lineage from a capsule directory or a parent runs/ directory. A capsule is indexed under
+the `run_id` of its `capsule.yaml`, whatever its folder is called; the output names the folder when it
+differs. Only when `capsule.yaml` names no `run_id` is the folder name used, and a note on stderr says
+so (works today). Up to 0.122.0 the folder name was always used: importing such a capsule again
+replaces what was stored under the folder name, in one transaction. A renamed copy that lies beside
+the run's own folder, and a capsule that names a run already indexed from a different capsule, are
+reported as skipped. A capsule whose
 `lineage.jsonl` is invalid, or whose edges are already indexed under another capsule, is reported
 as skipped, the others are still indexed, and the command exits `1`. A capsule with no
 `lineage.jsonl` is skipped without failing. A capsule with a

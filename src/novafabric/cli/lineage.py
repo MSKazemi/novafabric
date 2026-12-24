@@ -11,6 +11,7 @@ import typer
 from rich.console import Console
 from rich.tree import Tree
 
+from novafabric._oneline import printable
 from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.cli._capsule_check import capsule_problem, require_readable_capsule
 from novafabric.cli._lineage_args import check_node_kind
@@ -227,9 +228,6 @@ def blast_radius_cmd(
 
     Traces forward through the lineage graph. Useful for impact analysis:
     which runs will be affected if this asset is retracted or rolled back?
-
-    Scope: lineage graph.
-
     \b
     Examples:
       # Blast radius of an asset version
@@ -365,7 +363,8 @@ def import_cmd(
 
     Accepts a single capsule directory or a parent directory containing
     multiple capsule subdirectories. Each capsule's lineage.jsonl is
-    indexed into the lineage graph store.
+    indexed into the lineage graph store, under the run_id of its capsule.yaml.
+    The folder name is used only when capsule.yaml names no run_id.
 
     Exits 1 when a capsule's capsule.yaml or lineage.jsonl is damaged: nothing
     is indexed for that capsule (the others are still indexed). A capsule with
@@ -423,13 +422,24 @@ def _refuse_capsule_without_manifest(path: Path, command: str) -> None:
 
 
 def _print_import_result(r: ImportResult) -> None:
+    where = f" from {r.folder}" if r.folder != r.capsule_run_id else ""
     if r.skipped:
         msg = r.warning or "no lineage.jsonl"
-        console.print(f"[yellow]![/yellow] skipped {safe(r.capsule_run_id)} ({escape(msg)})")
-    else:
         console.print(
-            f"[green]ok[/green] indexed {r.capsule_run_id} "
-            f"({r.edges_indexed} edges, {r.nodes_indexed} nodes)"
+            f"[yellow]![/yellow] skipped {safe(r.capsule_run_id)}{safe(where)} ({escape(msg)})",
+            soft_wrap=True,
+        )
+        return
+    console.print(
+        f"[green]ok[/green] indexed {safe(r.capsule_run_id)}{safe(where)} "
+        f"({r.edges_indexed} edges, {r.nodes_indexed} nodes)",
+        soft_wrap=True,
+    )
+    if r.run_id_from_folder:
+        typer.echo(
+            f"Note: the capsule.yaml of {printable(r.folder)} names no run_id; "
+            "its folder name is used as the run id.",
+            err=True,
         )
 
 
