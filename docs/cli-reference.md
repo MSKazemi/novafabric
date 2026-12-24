@@ -1083,6 +1083,21 @@ and `extensions["io.novafabric.mcp_protocol_version"]` (sniffed from the
 upstream's `initialize` response). Verbatim JSON-RPC envelopes — request and
 response — are recorded; the proxy never rewrites bytes.
 
+**Which definition the tool had (experimental).** MCP gives a tool no version, so `tool_version`
+is `"unknown"` for every MCP call. `extensions["io.novafabric.mcp_tool_definition_digest"]`, from
+the hook and from both proxy transports, is a `sha256:` digest of the definition (name, description,
+schemas and every other field) from the last `tools/list` asked for before the call. A server that
+changes a tool under the same name changes the digest. The description and schemas are not stored, and
+secrets are redacted before the digest is taken. It is `"unknown"` when it is not certain which definition
+applied: the tool is not on the current list, or a listing asked for before the call failed, was over the
+recording limit, or had not been answered when the call was. Only the tool that is called is digested,
+beside the call, so a long list does not delay it. A definition over 64,000 characters, a tool name over
+256, or a digest not ready 50 ms after the call ended also reads `"unknown"`. In HTTP mode the proxy
+keeps one list for all its clients, so if the server offers them different definitions, the digest
+is that of the last one offered to any of them. [`nova diff`](#nova-diff-capsule-a-capsule-b)
+says when it differs between two runs. Replay does not compare it: in a mocked replay `list_tools`
+runs live, and the recorded result is served whatever definition the server offers now.
+
 **Status: experimental.** `resources/read`, `prompts/get`, and
 `sampling/createMessage` are forwarded but not recorded. Multi-upstream routing and
 config files are out of scope — one proxy invocation per upstream server.
@@ -2109,6 +2124,24 @@ version or content hash, and counts it as a change, so `--assert-no-regressions`
 that used the same version is not a change. An asset whose version is `unknown` on either side is
 listed in `assets_not_comparable`, not reported as equal. This compares what each run recorded; it
 does not show that the recorded text reached the model or that a file was read.
+
+**MCP tool definitions** *(experimental)*. When both runs called the same MCP tool (same server name
+and tool name), the report says whether the
+[definition the server had offered](#nova-mcp-proxy-experimental-v05x) differs. This is information: it is
+not counted, and it changes neither the exit code nor `has_changes` or `complete`. The `json` report adds
+`tool_definitions` with `changed`, `same` and `not_known`. A tool is `not_known`, never `same` or
+`changed`, when a run recorded no digest for it (an older capsule, or no listing before the call), when
+the server gave no name, or when a side is a replay capsule, whose records are copies of the original
+run's. `unknown_calls` counts the calls of a listed tool without a digest.
+
+**Skill files** *(experimental)*. When both runs recorded the same asset and checked its file with
+[`record.skill`](python-api.md#recordskillref-path), the report says whether the file differs, also when
+the registry version is the same. This is information, as for tool definitions: it changes no count, exit
+code, `has_changes` or `complete`. The `json` report adds `skill_files` with `changed`, `same` and
+`not_known`, and in `statuses` what each run said of its file against its registry. A file is `not_known`,
+never `same` or `changed`, when a run holds no digest for it: the file was missing or could not be read,
+or the run recorded the asset without checking a file. The digest is of the raw bytes, so other line
+endings alone make a file `changed` while both runs say `match`.
 
 Environment gating, as run against a temporary `NOVAFABRIC_HOME` (capsule A captured with
 `--environment production`, B with `--environment staging`):

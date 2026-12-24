@@ -374,8 +374,9 @@ written, at every capture level; the asset's content is not.
   `$NOVAFABRIC_HOME/registry.db`). It does not know which text your code then
   sent to the model: it records what the registry resolved when you called it.
 - MCP servers and skills are not registry asset types, so this does not cover
-  them (for a skill's text, see [`record.skill`](#recordskillref-path)). An MCP tool call records the `serverInfo` version when the server sends
-  one, and `"unknown"` otherwise.
+  them (for a skill's text, see [`record.skill`](#recordskillref-path)). An MCP tool call records the server's name and version when the server sends
+  them, and `"unknown"` otherwise, and a digest of the tool's definition
+  ([details](cli-reference.md#nova-mcp-proxy-experimental-v05x)).
 
 ### `record.skill(ref, path)`
 
@@ -412,6 +413,9 @@ if check and check["status"] != "match":
 file equals what your local registry holds, not who wrote it, and anyone who can
 write that registry can change both. It does not show that the agent used the
 file, or followed it. Outside capture the call does nothing and returns `None`.
+
+`nova diff` says when the file differs between two runs, also under the same registry version
+([details](cli-reference.md#nova-diff-capsule-a-capsule-b)).
 
 ### `record.wrap_retriever(fn, *, vector_store, collection=None, operation="query")`
 

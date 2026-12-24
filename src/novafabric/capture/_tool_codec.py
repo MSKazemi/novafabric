@@ -104,6 +104,10 @@ def is_withheld_tool_record(record: Any) -> bool:
 #: ``nova mcp-proxy`` omitted an oversized message from this record: ``request``,
 #: ``response`` or ``request,response``.
 RECORD_TRUNCATED_EXT = "io.novafabric.record_truncated"
+#: Digest of the definition an MCP server last offered (``tools/list``) for the tool
+#: before the call, or ``unknown`` when it offered none (``capture/_mcp_offer``).
+#: Absent on older records.
+MCP_TOOL_DEFINITION_EXT = "io.novafabric.mcp_tool_definition_digest"
 TRUNCATED_TOOL_REASON = "the recording omitted a message over the size limit"
 
 

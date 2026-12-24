@@ -56,7 +56,12 @@ from datetime import datetime, timezone
 from types import FrameType
 from typing import IO, TYPE_CHECKING, Any, TypeGuard
 
-from novafabric.capture._tool_codec import RECORD_TRUNCATED_EXT
+from novafabric.capture._mcp_offer import (
+    UNKNOWN_DEFINITION,
+    ToolOffers,
+    server_identity,
+)
+from novafabric.capture._tool_codec import MCP_TOOL_DEFINITION_EXT, RECORD_TRUNCATED_EXT
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.hooks._fail_open import note_capture_failure
 from novafabric.capture.hooks._mcp import mcp_tool_error
@@ -88,6 +93,9 @@ _DRAIN_SECONDS = 10.0
 #: with SIGKILL after about two seconds, and the records must be written before that.
 _STOP_GRACE_SECONDS = 1.0
 _STOP_DRAIN_SECONDS = 0.5
+
+#: ``tools/list`` requests remembered while they are open.
+_MAX_LISTINGS = 1000
 
 #: Bytes of a stdio line read, and forwarded, at a time.
 _PIECE_BYTES = 64 * 1024
@@ -185,6 +193,8 @@ class _PendingCall:
     truncated: bool = False
     #: The request held what a person typed, so its error text is not stored.
     typed: bool = False
+    #: Its place among the listings asked for, which says what it was offered.
+    ticket: int = 0
 
 
 @dataclass
@@ -199,6 +209,11 @@ class _ProxyState:
     pending: dict[str, _PendingCall] = field(default_factory=dict)
     server: _ServerIdentity = field(default_factory=_ServerIdentity)
     lock: threading.Lock = field(default_factory=threading.Lock)
+    #: The tool definitions offered. HTTP clients share it, as they share
+    #: ``server``. Locks internally.
+    offers: ToolOffers = field(default_factory=ToolOffers)
+    #: Ticket by id of the open ``tools/list`` requests (stdio).
+    listings: dict[str, int] = field(default_factory=dict)
     #: SEP-2322 round-trip grouping (NF-038 R3/R4). Guarded by ``lock`` above
     #: rather than locking internally — a second lock would be a second place
     #: for the locking to be wrong.
@@ -390,6 +405,12 @@ class MCPProxy:
             self._capture_elicitation(msg, direction="client_to_server")
         method = msg.get("method")
         rpc_id = msg.get("id")
+        if rpc_id is not None and method == "tools/list":
+            ticket = self._state.offers.ask(first=_is_first_page(msg))
+            with self._state.lock:
+                if len(self._state.listings) >= _MAX_LISTINGS:
+                    del self._state.listings[next(iter(self._state.listings))]
+                self._state.listings[_id_key(rpc_id)] = ticket
         if rpc_id is None or method != "tools/call":
             return
         params = msg.get("params") or {}
@@ -408,7 +429,9 @@ class MCPProxy:
             t0=time.monotonic(),
             truncated=truncated,
             typed=carries_typed_values(msg),
+            ticket=self._state.offers.ticket(),
         )
+        self._state.offers.prepare(name, before=call.ticket)
         key = _id_key(rpc_id)
         with self._state.lock:
             displaced = self._state.pending.pop(key, None)
@@ -450,6 +473,10 @@ class MCPProxy:
             return
         if "result" in msg and isinstance(msg.get("result"), dict):
             self._maybe_capture_initialize(msg["result"])
+        with self._state.lock:
+            listed = self._state.listings.pop(_id_key(rpc_id), None)
+        if listed is not None:
+            _note_offer(self._state, listed, msg.get("result"), truncated=truncated)
         with self._state.lock:
             pending = self._pop_pending(rpc_id)
         if pending is None:
@@ -512,15 +539,7 @@ class MCPProxy:
         _capture_legs(self._state, self._writer, (msg, direction))
 
     def _maybe_capture_initialize(self, result: dict[str, Any]) -> None:
-        server_info = result.get("serverInfo")
-        if isinstance(server_info, dict):
-            name = server_info.get("name")
-            version = server_info.get("version")
-            with self._state.lock:
-                if isinstance(name, str) and name:
-                    self._state.server.name = name
-                if isinstance(version, str) and version:
-                    self._state.server.version = version
+        _note_identity(self._state, result)
         proto = result.get("protocolVersion")
         if isinstance(proto, str) and proto:
             with self._state.lock:
@@ -584,6 +603,9 @@ class MCPProxy:
             "extensions": {
                 "io.novafabric.capture_method": "proxy",
                 "io.novafabric.mcp_protocol_version": server.protocol_version,
+                MCP_TOOL_DEFINITION_EXT: self._state.offers.digest(
+                    pending.name, before=pending.ticket
+                ),
             },
         }
         if is_error:
@@ -594,6 +616,25 @@ class MCPProxy:
                 record["result"] = result
                 _mark_tool_error(record, result)
         return record
+
+
+def _note_identity(state: _ProxyState, result: Any) -> None:
+    """Remember the server name and version *result* gives, whichever way it does."""
+    name, version = server_identity(result)
+    with state.lock:
+        if name is not None:
+            state.server.name = name
+        if version is not None:
+            state.server.version = version
+
+
+def _note_offer(state: _ProxyState, ticket: int, result: Any, *, truncated: bool) -> None:
+    """Remember the tool definitions of a ``tools/list`` *result*.
+
+    One over the recording limit was not read, so what it offers is not known, and an
+    earlier digest may be stale: every tool reads ``unknown`` until the next listing.
+    """
+    state.offers.note(ticket, None if truncated else result)
 
 
 def _capture_legs(
@@ -660,12 +701,27 @@ def _is_initialize(msg: Any) -> bool:
     return isinstance(msg, dict) and msg.get("method") == "initialize"
 
 
+def _is_tools_list(msg: Any) -> bool:
+    return isinstance(msg, dict) and msg.get("method") == "tools/list"
+
+
+def _is_first_page(msg: dict[str, Any]) -> bool:
+    """Whether a ``tools/list`` request asks for the start of the list: no cursor."""
+    params = msg.get("params")
+    return not isinstance(params, dict) or params.get("cursor") is None
+
+
 def _is_tools_call(msg: Any) -> bool:
     return (
         isinstance(msg, dict)
         and msg.get("method") == "tools/call"
         and msg.get("id") is not None
     )
+
+
+def _is_read(msg: Any) -> bool:
+    """True for a request whose answer the HTTP proxy reads, not only relays."""
+    return _is_tools_call(msg) or _is_initialize(msg) or _is_tools_list(msg)
 
 
 def _id_key(rpc_id: Any) -> str:
@@ -717,6 +773,7 @@ def _record_from_http_call(
     server: "_ServerIdentity",
     streamed: bool,
     chunk_count: int,
+    definition: str = UNKNOWN_DEFINITION,
 ) -> dict[str, Any]:
     """Build a tool-call record from an HTTP-mode tools/call exchange.
 
@@ -766,6 +823,7 @@ def _record_from_http_call(
         "extensions": {
             "io.novafabric.capture_method": "proxy",
             "io.novafabric.mcp_protocol_version": server.protocol_version,
+            MCP_TOOL_DEFINITION_EXT: definition,
             "io.novafabric.transport_kind": "http",
         },
     }
@@ -782,6 +840,43 @@ def _record_from_http_call(
             record["result"] = result
             _mark_tool_error(record, result)
     return record
+
+
+def _called_tool(request_msg: dict[str, Any]) -> Any:
+    """The tool a ``tools/call`` names, of whatever type the client sent."""
+    params = request_msg.get("params")
+    return params.get("name") if isinstance(params, dict) else None
+
+
+def _ask_offers(offers: ToolOffers, request_msg: Any) -> int:
+    """The ticket of one POST about to be forwarded; each tool it calls is digested
+    while the upstream answers."""
+    messages = _messages(request_msg)
+    listings = [m for m in messages if _is_tools_list(m)]
+    ticket = (
+        offers.ask(first=any(_is_first_page(m) for m in listings))
+        if listings else offers.ticket()
+    )
+    for message in messages:
+        if _is_tools_call(message):
+            offers.prepare(_called_tool(message), before=ticket)
+    return ticket
+
+
+def _settle_offers(offers: ToolOffers, request_msg: Any, ticket: int) -> None:
+    """Wait, briefly and outside any lock, for the digests the record of a POST names."""
+    called = [_called_tool(m) for m in _messages(request_msg) if _is_tools_call(m)]
+    offers.settle(called, before=ticket)
+
+
+def _offered(offers: ToolOffers, ticket: int | None, request_msg: dict[str, Any]) -> str:
+    """The digest in *offers* of the tool a ``tools/call`` names, else ``unknown``.
+
+    Does not wait: the caller may hold the lock every client's record takes.
+    """
+    if ticket is None:
+        return UNKNOWN_DEFINITION
+    return offers.digest(_called_tool(request_msg), before=ticket, wait_s=0.0)
 
 
 def _aggregate_sse_for_response(body: bytes, request_id: Any) -> dict[str, Any]:
@@ -837,8 +932,7 @@ def _count_sse_events(body: bytes) -> int:
 def _answer_for(request_msg: Any, content_type: str) -> Answer:
     """The :class:`Answer` that keeps the responses *request_msg* is recorded from."""
     return Answer(content_type, [
-        str(m.get("id")) for m in _messages(request_msg)
-        if _is_tools_call(m) or _is_initialize(m)
+        str(m.get("id")) for m in _messages(request_msg) if _is_read(m)
     ])
 
 
@@ -851,6 +945,7 @@ class _Flight:
     t0: float
     content_type: str = "application/json"
     answer: Answer | None = None
+    ticket: int = 0
 
 
 #: Request headers the MCP proxy sets itself (not copied from the client).
@@ -932,6 +1027,7 @@ class MCPHttpProxy:
 
         upstream_headers = self._upstream_headers(request_headers)
         request_msg = _parse_http_request(request_body)
+        ticket = _ask_offers(self._state.offers, request_msg)
 
         started_at = _now()
         t0 = time.monotonic()
@@ -947,7 +1043,7 @@ class MCPHttpProxy:
             # the client gets something structured back.
             error_body = self._unreachable(request_msg,
                                            f"upstream unreachable: {failure_text(exc)}",
-                                           started_at, t0)
+                                           started_at, t0, ticket=ticket)
             return 502, error_body, "application/json", []
 
         duration_ms = int((time.monotonic() - t0) * 1000)
@@ -955,7 +1051,10 @@ class MCPHttpProxy:
         ct_header = response.headers.get("content-type", "application/json")
         content_type = ct_header.split(";")[0].strip()
         body_bytes = response.content
-        self._after_response(request_msg, content_type, body_bytes, started_at, duration_ms)
+        _settle_offers(self._state.offers, request_msg, ticket)
+        self._after_response(
+            request_msg, content_type, body_bytes, started_at, duration_ms, ticket=ticket
+        )
         return response.status_code, body_bytes, content_type, relay_headers
 
     def _relay(
@@ -978,10 +1077,15 @@ class MCPHttpProxy:
         request_msg = _parse_http_request(request_body)
         # Keep the bytes only for an answer the proxy reads: a long stream of
         # anything else is relayed without being held.
-        keep = any(_is_tools_call(m) or _is_initialize(m) for m in _messages(request_msg))
+        keep = any(_is_read(m) for m in _messages(request_msg))
         started_at = _now()
         t0 = time.monotonic()
-        flight = _Flight(request_msg, started_at, t0)
+        ticket = _ask_offers(self._state.offers, request_msg)
+        # A listing leaves no record, so its answer goes out before it is read.
+        read_later = keep and all(
+            _is_tools_list(m) for m in _messages(request_msg) if _is_read(m)
+        )
+        flight = _Flight(request_msg, started_at, t0, ticket=ticket)
         if keep:
             with self._flight_lock:
                 if not self._stopped:
@@ -1063,7 +1167,8 @@ class MCPHttpProxy:
             with self._flight_lock:
                 mine = not keep or self._flights.pop(id(flight), None) is not None
                 error_body = self._unreachable(
-                    request_msg, f"{prefix}: {failed_with}", started_at, t0, record=mine
+                    request_msg, f"{prefix}: {failed_with}", started_at, t0,
+                    record=mine, ticket=ticket,
                 )
             sink.start(502, "application/json", [], len(error_body))
             sink.write(error_body)
@@ -1086,12 +1191,29 @@ class MCPHttpProxy:
                            "the stream ended without the response to this request")
         elif status >= 400:
             no_response = ("error", "HttpError", f"HTTP {status} without a JSON-RPC response")
+        if read_later:
+            with self._flight_lock:
+                self._flights.pop(id(flight), None)
+            self._state.offers.arrived(ticket)
+            try:
+                if not streaming:
+                    sink.start(status, content_type, relay_headers, len(whole))
+                    sink.write(whole)
+                elif failure is None and not client_gone:
+                    sink.end()
+            finally:
+                self._after_response(
+                    request_msg, content_type, b"" if answer is None else answer,
+                    started_at, duration_ms, no_response=no_response, ticket=ticket,
+                )
+            return
+        _settle_offers(self._state.offers, request_msg, ticket)
         with self._flight_lock:
             if not keep or self._flights.pop(id(flight), None) is not None:
                 try:
                     self._after_response(
                         request_msg, content_type, b"" if answer is None else answer,
-                        started_at, duration_ms, no_response=no_response,
+                        started_at, duration_ms, no_response=no_response, ticket=ticket,
                     )
                 except Exception as exc:  # noqa: BLE001 - the client's response comes first
                     _log.warning("mcp-proxy: could not record a call: %r", exc)
@@ -1126,11 +1248,12 @@ class MCPHttpProxy:
                     flight.started_at, int((time.monotonic() - flight.t0) * 1000),
                     no_response=("error", "NoResponse",
                                  "the proxy was stopped before the response to this request"),
+                    ticket=flight.ticket,
                 )
 
     def _unreachable(
         self, request_msg: Any, message: str, started_at: str, t0: float,
-        *, record: bool = True,
+        *, record: bool = True, ticket: int | None = None,
     ) -> bytes:
         """The JSON-RPC error the client gets when the upstream gave no answer (one
         per request of a batch); each ``tools/call`` is recorded with its own."""
@@ -1148,6 +1271,7 @@ class MCPHttpProxy:
                     duration_ms=int((time.monotonic() - t0) * 1000),
                     streamed=False,
                     chunk_count=0,
+                    ticket=ticket,
                 )
         if isinstance(request_msg, list) and errors:
             return json.dumps(errors).encode()
@@ -1166,9 +1290,11 @@ class MCPHttpProxy:
         duration_ms: int,
         *,
         no_response: tuple[str, str, str] | None = None,
+        ticket: int | None = None,
     ) -> None:
-        """Note the server identity from an ``initialize`` answer and record each
-        ``tools/call``, from the answer body as the client received it."""
+        """Note what an ``initialize`` or ``tools/list`` answer says and record each
+        ``tools/call``, from the answer body as the client received it. *ticket*
+        is the request's place among them (``ToolOffers``)."""
         batched = isinstance(request_msg, list)
         if isinstance(body, bytes):
             answer = _answer_for(request_msg, content_type)
@@ -1179,7 +1305,7 @@ class MCPHttpProxy:
             try:
                 self._after_one(
                     message, content_type, answer, started_at, duration_ms,
-                    batched=batched, no_response=no_response,
+                    batched=batched, no_response=no_response, ticket=ticket,
                 )
             except Exception as exc:  # noqa: BLE001 - one call never costs the others
                 note_capture_failure("mcp-proxy", "tool-calls", exc)
@@ -1194,6 +1320,7 @@ class MCPHttpProxy:
         *,
         batched: bool,
         no_response: tuple[str, str, str] | None,
+        ticket: int | None,
     ) -> None:
         # Capture the initialize response's serverInfo so subsequent
         # tools/call records carry the right server identity.
@@ -1205,7 +1332,7 @@ class MCPHttpProxy:
             if isinstance(resp, dict) and isinstance(resp.get("result"), dict):
                 self._capture_initialize(resp["result"])
 
-        if not _is_tools_call(request_msg):
+        if not (_is_tools_call(request_msg) or _is_tools_list(request_msg)):
             return
 
         # Build the response envelope to record.
@@ -1218,6 +1345,13 @@ class MCPHttpProxy:
             response_msg = _response_in(parsed, request_msg.get("id"), batched=batched)
             chunk_count = 0
             streamed = False
+        _note_identity(self._state, response_msg.get("result"))
+        if _is_tools_list(request_msg):
+            if ticket is not None:
+                _note_offer(
+                    self._state, ticket, response_msg.get("result"), truncated=truncated
+                )
+            return
 
         # An HTTP error body such as ``{"detail": "Unauthorized"}`` is not a
         # JSON-RPC response, so the call did not succeed.
@@ -1235,6 +1369,7 @@ class MCPHttpProxy:
             chunk_count=chunk_count,
             no_response=no_response,
             truncated=truncated and bool(response_msg),
+            ticket=ticket,
         )
 
     def _record_tools_call(
@@ -1248,6 +1383,7 @@ class MCPHttpProxy:
         chunk_count: int,
         no_response: tuple[str, str, str] | None = None,
         truncated: bool = False,
+        ticket: int | None = None,
     ) -> None:
         """Record one ``tools/call``. ``no_response`` is ``(status, error type,
         message)`` when no JSON-RPC response to it arrived."""
@@ -1273,6 +1409,7 @@ class MCPHttpProxy:
             server=server,
             streamed=streamed,
             chunk_count=chunk_count,
+            definition=_offered(self._state.offers, ticket, request_msg),
         )
         _mark_truncated(record, request=False, response=truncated)
         if no_response is not None:
@@ -1286,15 +1423,8 @@ class MCPHttpProxy:
             note_capture_failure("mcp-proxy", "tool-calls", exc)
 
     def _capture_initialize(self, result: dict[str, Any]) -> None:
-        server_info = result.get("serverInfo")
+        _note_identity(self._state, result)
         with self._state.lock:
-            if isinstance(server_info, dict):
-                name = server_info.get("name")
-                version = server_info.get("version")
-                if isinstance(name, str) and name:
-                    self._state.server.name = name
-                if isinstance(version, str) and version:
-                    self._state.server.version = version
             proto = result.get("protocolVersion")
             if isinstance(proto, str) and proto:
                 self._state.server.protocol_version = proto
