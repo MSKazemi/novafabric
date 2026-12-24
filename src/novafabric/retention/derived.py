@@ -7,14 +7,17 @@ A ``DELETE`` alone leaves the deleted bytes on free pages, in old
 full-text index segments and in the write-ahead log, so a sweep that purged
 anything also scrubs those files (:func:`scrub`).
 
-Not covered: a PostgreSQL metadata store, non-SQLite lineage backends, free
-pages and the write-ahead log of the knowledge graph (KuzuDB), graph counts
+A PostgreSQL metadata store and a KuzuDB lineage file are purged too when the
+settings allow it (:mod:`novafabric.retention.external`).
+
+Not covered: other non-SQLite lineage backends, free pages and the write-ahead
+log of the knowledge graph and the lineage file (KuzuDB), graph counts
 added without a capsule key (NATS, earlier versions), a knowledge graph
 kept at a path this process is not configured with, the NATS JetStream streams,
 OpenLineage output, local spool segments, the DuckDB and ClickHouse evidence
 stores, and blocks the filesystem has already released. :func:`not_erased`
-reports the stores this process can tell are configured or present. None of them
-is cleared here.
+reports the stores this process can tell are configured or present and that the
+delete did not clear.
 """
 
 from __future__ import annotations
@@ -41,6 +44,12 @@ from novafabric.lineage._store import remove_run_lineage
 from novafabric.metadata_store.sqlite import remove_run_rows
 from novafabric.query.cache import cache_db_path, forget_capsule
 from novafabric.registry.runs_cache import ensure_runs_cache
+from novafabric.retention.external import (
+    KUZU_LINEAGE,
+    POSTGRES_METADATA,
+    ExternalStores,
+    kuzu_lineage_paths,
+)
 from novafabric.server import capsule_index
 
 log = logging.getLogger(__name__)
@@ -149,13 +158,19 @@ def _copy_stores() -> list[str]:
     return left
 
 
-def not_erased(*, metadata_rows_removed: int = 0, kept: Iterable[str] = ()) -> list[str]:
+def not_erased(
+    *,
+    metadata_rows_removed: int = 0,
+    kept: Iterable[str] = (),
+    cleared: Iterable[str] = (),
+) -> list[str]:
     """Stores that may still hold the run after a local purge.
 
     *metadata_rows_removed* is what the delete itself removed from the metadata
     store (a server delete with a tenant): a PostgreSQL store it did delete from
     is then not named. *kept* names the local stores in which the delete kept rows
-    (the ``left`` of :func:`drop_derived_rows`); they come first.
+    (the ``left`` of :func:`drop_derived_rows`); they come first. *cleared* names
+    the stores the delete did clear (:meth:`ExternalStores.cleared`): left out.
 
     Read from the settings and the files on this host; no connection is made, so
     a named store *may* hold rows of the run. An empty list is not proof of
@@ -165,8 +180,9 @@ def not_erased(*, metadata_rows_removed: int = 0, kept: Iterable[str] = ()) -> l
     env = os.environ
     left: list[str] = list(kept)
     postgres = env.get("NOVAFABRIC_METADATA_BACKEND", "").lower() == "postgres"
-    if postgres and not metadata_rows_removed:
-        left.append("postgresql-metadata-store")
+    done = set(cleared)
+    if postgres and not metadata_rows_removed and POSTGRES_METADATA not in done:
+        left.append(POSTGRES_METADATA)
     # The Postgres registry (a server's, or a `nova migrate-to-postgres` copy)
     # holds the lineage tables. A DSN alone counts: the copy outlives the setting.
     backends = ("NOVAFABRIC_BACKEND", "NOVAFABRIC_SERVER_BACKEND")
@@ -174,13 +190,12 @@ def not_erased(*, metadata_rows_removed: int = 0, kept: Iterable[str] = ()) -> l
         env.get(name, "").strip() for name in ("NOVAFABRIC_POSTGRES_DSN", "NOVA_DSN")
     ):
         left.append("postgresql-lineage")
-    # `nova lineage consume` writes here; its default is relative to its directory.
-    kuzu = env.get("NOVA_KUZU_PATH") or ".nova/kg/lineage.kuzu"
     # The NOVA_LINEAGE_* settings are not read by NovaFabric, but the deployment
     # profiles set them: a deployment that has them may have filled that backend.
     lineage = env.get("NOVA_LINEAGE_BACKEND", "").strip().lower()
-    if Path(kuzu).exists() or lineage == "kuzudb" or env.get("NOVA_KUZU_DB_PATH"):
-        left.append("kuzudb-lineage")
+    kuzu = kuzu_lineage_paths()[0].exists() or env.get("NOVA_KUZU_DB_PATH")
+    if (kuzu or lineage == "kuzudb") and KUZU_LINEAGE not in done:
+        left.append(KUZU_LINEAGE)
     if lineage == "janusgraph" or env.get("NOVA_JANUSGRAPH_URL"):
         left.append("janusgraph-lineage")
     if lineage not in ("", "sqlite", "kuzudb", "janusgraph"):
@@ -441,6 +456,7 @@ def drop_derived_rows(
     in_graph: bool = True,
     known: RunIdDirs | None = None,
     left: list[str] | None = None,
+    external: ExternalStores | None = None,
 ) -> None:
     """Remove the run's rows from every local derived store that exists.
 
@@ -459,7 +475,11 @@ def drop_derived_rows(
     :func:`not_erased`: the erasure is then incomplete. For the knowledge graph,
     which is not searched, that means it *may* hold the run.
 
-    Raises on any failure, so the caller keeps the capsule and can retry. The
+    *external* is the pass's :class:`ExternalStores`. They come last, after the
+    local commit, and never fail the delete: ``external.cleared(run_id)`` tells
+    :func:`not_erased` which of them no longer hold the run.
+
+    Raises on any other failure, so the caller keeps the capsule and can retry. The
     graph is purged first, before any database is write-locked, because that call
     can wait many seconds. No SQLite delete is committed until every database has
     taken its own, so one that refuses leaves the rows in the others too; the
@@ -485,7 +505,9 @@ def drop_derived_rows(
         doubt: dict[str, list[str]] = {}
         remains: list[str] = []
         has_graph = any(path.exists() for path in _by_graph([graph]))
-        if registry is not None or metadata is not None or has_graph:
+        external = external or ExternalStores()
+        has_external = external.present()
+        if registry is not None or metadata is not None or has_graph or has_external:
             ids = sorted({run_id, graph.run_id, graph.capsule_path.name})
             # Before the first delete: an unlistable store removes nothing.
             entries = [replace(graph, run_id=i) for i in ids]
@@ -525,6 +547,8 @@ def drop_derived_rows(
             )
             if left is not None:
                 left.extend(remains)
+        if has_external and not doubt:  # in doubt: these rows are kept too, and named
+            external.purge(run_id, [i for i in ids if i not in kept])
     finally:
         for conn in opened.values():
             conn.close()  # discards whatever was not committed

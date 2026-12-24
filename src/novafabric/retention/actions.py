@@ -50,6 +50,7 @@ from novafabric.retention.derived import (
     not_erased,
     scrub,
 )
+from novafabric.retention.external import ExternalStores
 from novafabric.retention.holds import HoldLocations
 from novafabric.retention.models import (
     PURGE_RESIDUE_REASON,
@@ -158,6 +159,7 @@ class SweepExecutor:
         #: The plan being applied, and the run ids of its stores, read at the first purge.
         self._plan: list[PlannedDecision] = []
         self._run_ids: RunIdDirs | None = None
+        self._external = ExternalStores(actor=principal)
         #: Databases the last pass could not scrub after a purge (see ``derived.scrub``).
         self.scrub_failures: list[str] = []
 
@@ -218,6 +220,7 @@ class SweepExecutor:
         self._purged = False
         self.scrub_failures = []
         self._plan, self._run_ids = plan, None
+        self._external = ExternalStores(actor=self._principal)
         for decision in plan:
             if decision.decision is Decision.DUE:
                 if limit is not None and applied_count >= limit:
@@ -453,10 +456,12 @@ class SweepExecutor:
             None,
             actor=self._principal,
             drop_rows=lambda: drop_derived_rows(
-                decision.item.item_id, path, graph=graph, known=known, left=left
+                decision.item.item_id, path, graph=graph, known=known, left=left,
+                external=self._external,
             ),
             reap=False,  # no index connection here: it could erase another capsule
         )
+        cleared = self._external.cleared(decision.item.item_id)
         if outcome.residue is not None:
             # Never "applied" while the bytes are still on disk.
             return self._record(
@@ -464,13 +469,13 @@ class SweepExecutor:
                 SweepOutcome.ERROR,
                 reason=f"{PURGE_RESIDUE_REASON} at {outcome.residue}",
                 seal_root_digest=seal_digest,
-                not_erased=not_erased(kept=left),
+                not_erased=not_erased(kept=left, cleared=cleared),
             )
         return self._record(
             decision,
             SweepOutcome.APPLIED,
             seal_root_digest=seal_digest,
-            not_erased=not_erased(kept=left),
+            not_erased=not_erased(kept=left, cleared=cleared),
         )
 
     def _known_run_ids(self) -> RunIdDirs:

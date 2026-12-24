@@ -12039,15 +12039,37 @@ purged a second time after them. If that fails, each deleted item reports `error
 may still hold its run. No command removes one run afterwards: to clear it, move the graph files
 and `ingest_tracker.db` aside, run `nova kg init` and ingest the remaining capsules again.
 
+**PostgreSQL metadata store and KuzuDB lineage file** (experimental). After the local rows, the
+same commands and routes also remove the run from these two. A failure there never keeps the
+capsule: the store is named under `not_erased` instead. After three failures in a row a store is
+not tried again in the same `retention apply` or bulk delete.
+
+- **PostgreSQL metadata store** (`NOVAFABRIC_METADATA_BACKEND=postgres`). Set
+  `NOVAFABRIC_METADATA_TENANT_ID` to the UUID of the tenant whose rows may be removed. The rows of
+  the run go from `runs`, `capsules` and `signatures` in one transaction, under row-level
+  security. Connecting is bounded to 5 seconds for each address, and each statement, lock waits
+  included, to 5 seconds. The store stays named when the setting is missing, when the run id is
+  not a UUID, when the role has no `DELETE` grant (`nova db upgrade --backend postgres` adds it),
+  and when that tenant had no row of the run. Rows that another tenant has under the same run id
+  are neither removed nor reported. A server delete by a caller with a tenant removes that
+  tenant's rows instead and does not read the setting; there a refused delete keeps the capsule.
+- **KuzuDB lineage file** (`nova lineage consume`), at `NOVA_KUZU_PATH`, else
+  `./.nova/kg/lineage.kuzu`, and at `NOVA_KUZU_DB_PATH` when set. The edges that the run's own
+  events recorded go, then their nodes that no edge uses. An edge that a child run recorded stays
+  and still names the run as its parent. The file stays named when another process has it open (a
+  running consumer does), when KuzuDB is not installed or cannot open it, when it holds tables or
+  edge types that NovaFabric did not write, and when a file that a setting names is not on this
+  host. Its free pages are not scrubbed. Events still in the NATS stream can add the run again.
+
 **What is not erased** (experimental). This command and `nova retention apply` do not clear:
 
-- **A PostgreSQL metadata store.** Delete the run's rows from `runs`, `capsules` and
-  `signatures` yourself.
+- **A PostgreSQL metadata store or KuzuDB lineage file in the cases above.** Delete the run there
+  yourself.
 - **A PostgreSQL registry or lineage store** (a `backend: postgres` server, a
   `nova migrate-to-postgres` copy, or your own `PostgresLineageStore`). Delete the run's rows
   from `lineage_edges` and `lineage_nodes` yourself.
-- **Other non-SQLite lineage backends**: KuzuDB (filled by `nova lineage consume`), Apache
-  AGE and JanusGraph. Remove the run there yourself.
+- **Other non-SQLite lineage backends**: Apache AGE and JanusGraph. Remove the run there
+  yourself.
 - **NATS JetStream** (experimental). The lineage and evidence streams keep published events
   until the stream's own limits drop them, so purge or expire them on the NATS server.
 - **OpenLineage output** (experimental). Events appended to `OPENLINEAGE_FILE` or sent to
@@ -12060,17 +12082,17 @@ and `ingest_tracker.db` aside, run `nova kg init` and ingest the remaining capsu
   are not deleted, so delete the run's rows there.
 
 When one of these is configured, the command names it, records `not_erased` in the audit log
-and exits **4**: deleted, but the erasure is incomplete. No network connection is made, so the
-store *may* hold the run's data. It is detected from:
+and exits **4**: deleted, but the erasure is incomplete. Apart from the two stores above, none is
+opened over the network, so a named store *may* hold the run's data. It is detected from:
 
 | Name under `not_erased` | Detected from |
 |---|---|
 | `local-lineage` | rows of the run kept in the registry database, because another capsule's manifest does not say which run it has |
 | `local-metadata-store` | the same in the local metadata database |
 | `knowledge-graph` | the same for a local graph file, which is not searched, so it *may* hold the run; or a bulk delete whose second graph purge failed |
-| `postgresql-metadata-store` | `NOVAFABRIC_METADATA_BACKEND=postgres` |
+| `postgresql-metadata-store` | `NOVAFABRIC_METADATA_BACKEND=postgres`, unless the delete removed the run's rows |
 | `postgresql-lineage` | `NOVAFABRIC_BACKEND` or `NOVAFABRIC_SERVER_BACKEND` = `postgres`, or `NOVAFABRIC_POSTGRES_DSN` or `NOVA_DSN` set |
-| `kuzudb-lineage` | a file at `NOVA_KUZU_PATH` (else `./.nova/kg/lineage.kuzu`), or `NOVA_LINEAGE_BACKEND=kuzudb`, or `NOVA_KUZU_DB_PATH` set |
+| `kuzudb-lineage` | a file at `NOVA_KUZU_PATH` (else `./.nova/kg/lineage.kuzu`), or `NOVA_LINEAGE_BACKEND=kuzudb`, or `NOVA_KUZU_DB_PATH` set, unless the delete cleared the file |
 | `janusgraph-lineage` | `NOVA_LINEAGE_BACKEND=janusgraph` or `NOVA_JANUSGRAPH_URL` set |
 | `non-sqlite-lineage` | any other value of `NOVA_LINEAGE_BACKEND` except `sqlite` |
 | `nats-jetstream` | `NOVA_NATS_URL`, `NOVA_NATS_STREAM` or `NOVAFABRIC_SPOOL_STREAM` set |
@@ -12090,7 +12112,7 @@ so deleted text can remain on free pages of those databases. Their responses car
 names in an optional `not_erased` list (experimental): `DELETE /v0/capsules/{run_id}`,
 `POST /v0/capsules/bulk-delete` (top level, over the items deleted) and the dashboard's
 `DELETE /api/runs/{id}`. The field is absent when no such store is configured and on a bulk
-`dry_run`. `postgresql-metadata-store` is left out when a server delete removed the caller
+`dry_run`. `postgresql-metadata-store` is also left out when a server delete removed the caller
 tenant's rows from it. When a route cannot remove all of the moved-aside capsule, its response
 also carries `residue`, the name of the leftover directory (on the bulk route, on that item).
 
@@ -12342,8 +12364,9 @@ purge removes the capsule's runs-cache, content-search, lineage, local metadata-
 query-cache rows before its files (if that fails, the capsule is kept and recorded `error`), then
 runs `VACUUM` once on those SQLite databases so deleted text does not stay on free pages (time and
 free disk grow with their size; a database that cannot be scrubbed is named on stderr; a
-PostgreSQL metadata store and non-SQLite lineage backends are not covered, see
-[what is not erased](#nova-capsule-delete-capsule-id), and with one of them configured
+PostgreSQL metadata store and a KuzuDB lineage file are cleared under conditions, and other
+non-SQLite lineage backends are not, see
+[what is not erased](#nova-capsule-delete-capsule-id), and with one left uncleared
 `apply` adds `not_erased` to each purge record and exits 4; `nova capsule
 delete` and the server delete routes remove the same rows); they also remove the run from the
 local knowledge graph and its ingest tracker (experimental; what stays is listed under

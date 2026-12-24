@@ -685,9 +685,10 @@ def apply_cmd(
     earlier delete left capsule data behind (warned with its path). A failed purge
     or leftover delete leaves the data on disk.
 
-    Exit code 4: something was purged while a store that is not cleared is
-    configured or present: a PostgreSQL metadata store or registry, a KuzuDB,
-    JanusGraph or other non-SQLite lineage backend, NATS JetStream, OpenLineage
+    Exit code 4: something was purged while a store that was not cleared is
+    configured or present: a PostgreSQL metadata store (cleared only for the tenant
+    in NOVAFABRIC_METADATA_TENANT_ID) or registry, a KuzuDB file that was busy or
+    refused, JanusGraph or another lineage backend, NATS JetStream, OpenLineage
     output, spool segments, or a DuckDB or ClickHouse evidence store. The
     erasure is incomplete; the records
     name each store under `not_erased`. Exit code 0 does not prove that no other

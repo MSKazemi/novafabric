@@ -102,6 +102,7 @@ def capsule_delete(
         not_erased,
         scrub,
     )
+    from novafabric.retention.external import ExternalStores
     from novafabric.retention.holds import InvalidRegistryNameError, validate_registry_name
     from novafabric.server import capsule_delete as core
 
@@ -189,6 +190,7 @@ def capsule_delete(
 
     graph = graph_entry(store / capsule_id)  # before the delete moves it
     kept: list[str] = []  # local stores that keep rows of the run
+    external = ExternalStores(actor=_ACTOR)
     conn = get_connection()
     try:
         init_schema(conn)
@@ -199,7 +201,7 @@ def capsule_delete(
             actor=_ACTOR,
             # Inside the delete, so a failure that keeps the capsule keeps its rows.
             drop_rows=lambda: drop_derived_rows(
-                capsule_id, store / capsule_id, graph=graph, left=kept
+                capsule_id, store / capsule_id, graph=graph, left=kept, external=external
             ),
         )
     except core.DeleteFailedError as exc:
@@ -221,7 +223,7 @@ def capsule_delete(
             err=True,
         )
 
-    left = not_erased(kept=kept)
+    left = not_erased(kept=kept, cleared=external.cleared(capsule_id))
     AuditLog(resolve_audit_log_path()).append(
         event_type=AuditEventType.CAPSULE_DELETE,
         actor=_ACTOR,

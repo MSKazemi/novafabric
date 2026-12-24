@@ -27,6 +27,7 @@ from novafabric.kg.capsule_ingest import capsule_event_files, ingest_capsule_dir
 from novafabric.kg.pipeline import KGIngestionPipeline
 from novafabric.kg.spkg.graph_store import SpkgGraphStore
 from novafabric.kg.store import LOCKED_MESSAGE, KGStore
+from novafabric.lineage._kuzu_erase import KuzuLineageEraser
 from novafabric.trust.novaseal.capsule_verify import seal_status_of
 
 #: How long a worker whose parent closed stdin may take to finish before it exits
@@ -180,14 +181,23 @@ def run_graph_query(store: SpkgGraphStore, op: str, args: dict[str, Any]) -> Any
     return walk(args["node_id"], args["max_depth"])
 
 
+#: The one operation on a lineage file, which is not a knowledge-graph store.
+_FORGET_LINEAGE_OP = "forget_lineage_runs"
+
+
+def _open(op: str, path: str) -> Any:
+    """The store that *op* works on."""
+    if op == _FORGET_LINEAGE_OP:
+        return KuzuLineageEraser(path)
+    if op in _GRAPH_QUERY_OPS:
+        return SpkgGraphStore(path)
+    return KGStore(path, read_only=op in _READ_OPS)
+
+
 def _serve(request: dict[str, Any], channel: _Channel, stop: threading.Event) -> None:
     query = request["op"] in _GRAPH_QUERY_OPS
     try:
-        store: Any = (
-            SpkgGraphStore(request["path"])
-            if query
-            else KGStore(request["path"], read_only=request["op"] in _READ_OPS)
-        )
+        store = _open(request["op"], request["path"])
     except ImportError as exc:
         channel.send({"type": "error", "kind": "import", "message": str(exc)})
         return
@@ -198,7 +208,9 @@ def _serve(request: dict[str, Any], channel: _Channel, stop: threading.Event) ->
     try:
         try:
             value = (
-                run_graph_query(store, request["op"], request["args"])
+                store.forget_runs(request["args"]["run_ids"])
+                if request["op"] == _FORGET_LINEAGE_OP
+                else run_graph_query(store, request["op"], request["args"])
                 if query
                 else run_op(
                     store,
