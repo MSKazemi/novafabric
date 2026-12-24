@@ -38,7 +38,7 @@ runs after the key is resolved and refuses with **403**:
 
 | Code | When |
 |---|---|
-| `workspace_binding_invalid` | The bound workspace does not exist, or the workspace store cannot be read (fails closed); or a key, webhook or usage route is called and the slug names workspaces in more than one organization. |
+| `workspace_binding_invalid` | The bound workspace does not exist, its stored name is empty, or the workspace store cannot be read (fails closed); or a key, webhook or usage route is called and the slug names workspaces in more than one organization. |
 | `workspace_binding_mismatch` | The request names a different workspace, in the `X-NovaFabric-Workspace` header, the `workspace` query parameter or a `/v0/workspaces/{ws_id}` path; or it asks for a credential not bound to the key's workspace (API-key create or rotate, service-account token); or it manages an API key or webhook outside the key's workspace. `details` carries `binding`, `requested` and `source`. |
 | `workspace_binding_org_scope` | The route is not open to bound keys. It is refused, never filtered. |
 

@@ -4354,14 +4354,14 @@ completes in minutes regardless of chain length (AC-1, BQ-013).
 
 ```
 nova rebuild-metadata-db [--prefix TEXT] [--target-db PATH]
-    [--backend s3|minio|ceph_rgw|azure_blob|gcs]
+    [--backend s3|minio|ceph_rgw]
 ```
 
 | Flag | Default | Env var | Description |
 |---|---|---|---|
 | `--prefix` | `""` (all tenants) | — | Tenant or `tenant/run_id` to scan, matched on whole components: `acme` selects tenant `acme` only, not `acme-eu` |
 | `--target-db` | `nova-metadata-rebuild.db` | — | Path to the output SQLite database |
-| `--backend` | `local` | `NOVA_OCS_BACKEND` | Storage backend holding the chain log: `s3`, `minio`, `ceph_rgw`, `azure_blob`, `gcs` (`worm-gcs` extra). `local` is the in-memory test adapter — empty in a new process — and is refused (exit 2) |
+| `--backend` | `local` | `NOVA_OCS_BACKEND` | Storage backend holding the chain log: `s3`, `minio`, `ceph_rgw`. `azure_blob` and `gcs` are accepted names but exit 1 (see below). `local` is the in-memory test adapter — empty in a new process — and is refused (exit 2) |
 
 `--data-dir` is not supported and exits 2: no object-store backend reads a local directory.
 (Before 2026-10-23 it was forwarded to the adapter — the in-memory `local` backend ignored it
@@ -4384,9 +4384,12 @@ NOVA_S3_BUCKET=nova-capsules NOVA_S3_ENDPOINT_URL=http://minio:9000 \
 use the bucket in `NOVA_S3_BUCKET`, which has no default here. `minio` and `ceph_rgw` also need
 `NOVA_S3_ENDPOINT_URL`; `s3` uses it when set. `NOVA_S3_ACCESS_KEY` and `NOVA_S3_SECRET_KEY` are used
 when both are set, otherwise the AWS SDK finds the credentials. A missing setting is named, with exit 1.
-`gcs` (**planned** for the commands): no setting names its bucket yet, so the command exits 1. The same
+`gcs` and `azure_blob` (**planned** for the commands): no setting names their bucket or container yet, so
+the command exits 1; use `make_adapter` from Python. The same
 holds for `nova backup create --profile manifest` and `nova restore`. If the store cannot be listed,
-the command exits 1 and writes no database.
+the command exits 1 and writes no database. If it is lost later (two runs in a row get no answer, or the login is
+refused), the rebuild stops, says how many runs were not rebuilt and exits 1. A damaged or refused object stops
+only its own run.
 
 Prints per-step progress, total capsules found, elapsed time, and any integrity
 warnings.  The output SQLite file is ready for use as a replacement metadata DB when the
@@ -5508,7 +5511,7 @@ does not change that; it pins who signed, not what nobody signed.
 | Exit | Meaning |
 |---|---|
 | `0` | Every check that ran passed. A check printed `NOT CHECKED` or `NOT PRESENT` does not fail (with `--strict` an unanchored claim does). |
-| `1` | Verification failed: a check failed (capsule, Evidence Bundle ZIP, export manifest, `--check-redaction` or `--backend sigstore`); the capsule is unsealed, incomplete or not found; its seal was [removed without a record](architecture/sealing-and-verification.md#a-removed-seal) (`TAMPERED`); `--strict` met an unanchored claim; there is no Sigstore bundle or the `sigstore` extra is missing; `--backend sigstore` over a capsule whose seal fails or whose capture is incomplete or tampered, even with a good signature; `--backend` names no backend; a `--ca-bundle` cannot be read. |
+| `1` | Verification failed: a check failed (capsule, Evidence Bundle ZIP, export manifest, `--check-redaction` or `--backend sigstore`); the capsule is unsealed, incomplete or not found; its seal was [removed without a record](architecture/sealing-and-verification.md#a-removed-seal) (`TAMPERED`); `--strict` met an unanchored claim; there is no Sigstore bundle or the `sigstore` extra is missing; `--backend sigstore` over a capsule whose seal fails or whose capture is incomplete or tampered, even with a good signature; `--backend` names no backend; a `--ca-bundle` cannot be read; the seal log is in Postgres and cannot be reached (`Not verified`, which says nothing about the capsule). |
 | `2` | Nothing was verified because of how it was asked or what is on disk: an unknown or missing option or argument; `--strict` on a ZIP; `--json` on a file that is not a capsule directory or a bundle ZIP, or with `--check-redaction`, the sigstore backend, or `--ca-bundle`/`--seal-config` on a ZIP; `--ca-bundle`, `--seal-config`, a `--backend` other than `local`, or `--crl-dir`/`--crl-strict` without `--tsa-ca-bundle`, on a ZIP; `--crl-dir` without a CA bundle; `--ledger-pubkey` without `--strict`, on anything but a capsule directory, or with a key that cannot be used; `--check-redaction` given a directory or a missing file, or an option it does not read; on any path, an option that path would not read; a capsule file that is present but unusable (a link, a special file, over the loader's limits). |
 | `3` | `--backend sigstore` only: `NOT CHECKED`. No Sigstore trust root could be fetched or read, so the signature was neither accepted nor rejected. |
 
@@ -12260,9 +12263,9 @@ Options:
 - `--output, -o PATH` — target `.tar.gz` file (or existing directory). Default: `./nova-backup-<set_id>.tar.gz`
 - `--home PATH` — NovaFabric home to back up (default: `NOVAFABRIC_HOME` or `~/.novafabric`)
 - `--profile TEXT` — backup profile: `local` (SQLite deployment), `pg` (adds a `pg_dump --format=custom` member), or `manifest` (chain heads + checkpoints against a WORM object store, no blobs). Default: `local`
-- `--dsn TEXT` — Postgres DSN for `--profile pg` (default: `NOVA_DSN` or `NOVAFABRIC_POSTGRES_DSN`). Never logged; the manifest stores only the redacted host/dbname
+- `--dsn TEXT` — Postgres DSN for `--profile pg` (default: `NOVA_DSN` or `NOVAFABRIC_POSTGRES_DSN`). Never logged; the manifest stores only the redacted host/dbname. A DSN whose password cannot be located, such as one with an unescaped `/`, is refused with exit 1: [percent-encode it](ops/backup-restore.md#12-server-mode-postgres)
 - `--include-keys` — ALSO pack the signing keyring and `novaseal.yaml` + its key/cert PEMs (ADR-0216 D4). Default off; a set created with this flag requires key-custody care
-- `--backend TEXT` — object-store backend for `--profile manifest`: `local | s3 | minio | ceph_rgw | azure_blob | gcs` (env: `NOVA_OCS_BACKEND`). The bucket comes from [`NOVA_S3_BUCKET`](#nova-rebuild-metadata-db); `gcs` has no bucket setting yet
+- `--backend TEXT` — object-store backend for `--profile manifest`: `local | s3 | minio | ceph_rgw | azure_blob | gcs` (env: `NOVA_OCS_BACKEND`). The bucket comes from [`NOVA_S3_BUCKET`](#nova-rebuild-metadata-db); `gcs` and `azure_blob` have no such setting yet and exit 1
 - `--tenant TEXT` — scope the manifest listing to these tenant(s) (repeatable)
 - `--wal-db PATH` — `--profile manifest`: the object-store client's local WAL database to check. Pending **and dead-lettered** uploads in it are in no chain, so the set refuses them; a path that does not exist is refused. Without it the WAL is **not** checked and the command says so (releases up to v0.107.0 never checked it from the CLI at all: the refusal could not fire)
 - `--allow-pending-wal` — proceed with `--profile manifest` even when the local WAL has pending or dead-lettered un-chained uploads (the gap is recorded in the listing); default: refuse
@@ -12326,7 +12329,7 @@ fingerprint. Validating the signer through a CA chain is **future design**.
 Restore a backup set, then run the verification chain. The verified
 manifest's profile drives dispatch — there is no restore-side `--profile`
 flag. Normative order (ADR-0181/0216/0217): verify the set → prepare the home
-→ extract (sensitive members restored 0600; external-origin members such as
+→ extract (sensitive members and `registry.db` restored 0600; external-origin members such as
 the audit log restored to their real roots, never silently overwritten) →
 migrate to head → replay crypto-shreds (shredded data stays shredded — a
 moved-aside live audit log is also replayed, so shreds applied after the
@@ -12374,8 +12377,8 @@ Options:
 - `--home PATH` — target NovaFabric home (default: `NOVAFABRIC_HOME` or `~/.novafabric`)
 - `--force` — restore into a non-empty home: existing data is moved aside into a timestamped `.pre-restore-…/` directory (never deleted). For a pg-dump set, also overwrite a target database that has tables: after a safety dump, its schemas are replaced in one transaction (needs `psql`)
 - `--restore-keys` — restore `key_material` members from a set created with `--include-keys` (ADR-0216 D4); default off — the opt-in is required on both sides
-- `--dsn TEXT` — target Postgres DSN when restoring a pg-dump set (default: `NOVA_DSN` or `NOVAFABRIC_POSTGRES_DSN`). Never logged
-- `--backend TEXT` — object-store backend when restoring a manifest-only set (env: `NOVA_OCS_BACKEND`). The bucket comes from [`NOVA_S3_BUCKET`](#nova-rebuild-metadata-db); `gcs` has no bucket setting yet
+- `--dsn TEXT` — target Postgres DSN when restoring a pg-dump set (default: `NOVA_DSN` or `NOVAFABRIC_POSTGRES_DSN`). Never logged. Refused with exit 1 in the same cases as for `nova backup create`
+- `--backend TEXT` — object-store backend when restoring a manifest-only set (env: `NOVA_OCS_BACKEND`). The bucket comes from [`NOVA_S3_BUCKET`](#nova-rebuild-metadata-db); `gcs` and `azure_blob` have no such setting yet and exit 1
 - `--sample INT` — manifest-only sets: spot-check this many capsule payload hashes against the live bucket (default: `0`; a negative number exits 2)
 - `--signer-key VALUE` — **experimental** (ADR-0331). Pin the set's signer, as for `nova backup verify --signer-key` (PEM public key or certificate file, or a `sha256:` SPKI fingerprint). A set not signed with that key fails the first step, verify-set, and nothing is written
 
@@ -12531,7 +12534,7 @@ all three are API Activity (6003):
 
 | `event_type` | Written when | OCSF activity |
 |---|---|---|
-| `capsule.rewrite` | files of a stored capsule are changed in place: `nova redact`, `nova migrate-schema`, `nova doctor --recover`, and [the writers of `capsule.yaml`](#commands-that-rewrite-capsuleyaml). The details name the capsule's `run_id` when its manifest does | Update (3) |
+| `capsule.rewrite` | files of a stored capsule are changed in place: `nova redact`, `nova migrate-schema`, `nova doctor --recover`, `nova validate --schemas --write`, and [the writers of `capsule.yaml`](#commands-that-rewrite-capsuleyaml). The details name the capsule's `run_id` when its manifest does | Update (3) |
 | `seal.ratchet.rotate` | a [signing-key ratchet](#nova-seal-ratchet-experimental-v0500-adr-0089) moves to its next epoch | Update (3) |
 | `run.index_delete_refused` | a delete is refused by a hold, a WORM lock, a seal or the retention window | Other (99) |
 
@@ -12693,7 +12696,7 @@ create`, for example) also exit `1`.
 | `NOVAFABRIC_CAPSULE_DIR` | `$NOVAFABRIC_HOME/capsules` | Capsule storage root; overrides the `NOVAFABRIC_HOME`-derived default for all commands |
 | `NOVA_OBJECT_STORE_BACKEND` | `local-wal` | **Display only:** the `backend_type` label `nova serve` reports in `GET /api/storage/stats`. It selects no backend. The object-store backend for `nova backup`/`nova restore`/`nova rebuild-metadata-db` is `--backend` / `NOVA_OCS_BACKEND`. |
 | `NOVA_OBJECT_STORE_PATH` | — | Display only: when set (or `NOVA_S3_BUCKET` is), `GET /api/storage/stats` reports the store as configured. It moves no data. |
-| `NOVA_OCS_BACKEND` | — | Object-store backend for `nova backup create --profile manifest`, `nova restore` and `nova rebuild-metadata-db`: `s3`, `minio`, `ceph_rgw`, `azure_blob`, `gcs` (`local` is the in-memory test adapter). Same as their `--backend` flag. The S3 family needs `NOVA_S3_BUCKET`; `gcs` has no bucket setting yet, so these commands refuse it. |
+| `NOVA_OCS_BACKEND` | — | Object-store backend for `nova backup create --profile manifest`, `nova restore` and `nova rebuild-metadata-db`: `s3`, `minio` or `ceph_rgw`, which need `NOVA_S3_BUCKET` (`local` is the in-memory test adapter). Same as their `--backend` flag. `gcs` and `azure_blob` have no bucket or container setting yet, so these commands exit 1 for them. |
 | `NOVA_S3_BUCKET` | `nova-capsules` | S3 bucket for the `nova storage` commands and the `nova serve` storage views. The commands that take `NOVA_OCS_BACKEND` use it too, but with no default. Setting it, or `NOVA_S3_ENDPOINT_URL`, makes those paths use S3. |
 | `NOVA_S3_ENDPOINT_URL` | — | S3-compatible endpoint URL (e.g. `http://minio:9000` for MinIO). Defaults to AWS S3 when unset. |
 | `NOVAFABRIC_KG_WORKER_MAX_MB` | `4096` | **Works today, Linux only.** Most resident memory, in MiB, of a knowledge-graph worker of `nova serve` or of a purge; one that uses more is stopped ([the graph in `nova serve`](#the-graph-in-nova-serve-isolation-and-recovery)). At least `512`. A value that is not such a whole number is refused: `nova serve` does not start (exit 2), and a purge does not touch the graph and reports that it failed. |
