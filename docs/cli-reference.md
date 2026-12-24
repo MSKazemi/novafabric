@@ -12968,7 +12968,8 @@ that cannot be read — malformed YAML, permission denied, a dangling symbolic l
 directory, a FIFO or device, or a file over 1 MiB — refuses with
 `retention_policy_unavailable` (fail closed) without waiting on it. A refusal by a hold,
 WORM lock, unreadable WORM state or seal is recorded as a `run.index_delete_refused` audit
-event. After the capsule is gone, a `capsule.delete` entry is appended to the hash-chained
+event. So is a refusal by the retention window (experimental), with the typed and the measured
+age. After the capsule is gone, a `capsule.delete` entry is appended to the hash-chained
 audit log. Room for it is claimed before the delete starts. If the log still does not take it, the
 command says that the capsule is deleted, prints the entry for you to keep, and exits 1.
 
