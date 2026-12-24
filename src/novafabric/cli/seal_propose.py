@@ -17,8 +17,10 @@ from pathlib import Path
 
 import typer
 from rich.console import Console
+from rich.text import Text
 
 from novafabric import _paths as _nf_paths
+from novafabric._oneline import visible
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import (
     policy_db_to_read,
@@ -52,6 +54,34 @@ from novafabric.promote.verifier import (
 
 console = Console()
 err_console = Console(stderr=True)
+
+
+def _shown(value: object) -> str:
+    """*value* literally and without a line break: each is spelled as its escape.
+
+    For text that someone else signed. ``safe`` alone keeps newlines, so a field could
+    add a line that reads like one of this command.
+    """
+    return escape(visible(value))
+
+
+def _print_under(head: Text, value: object, *, to: Console) -> None:
+    """Print *head* and then *value*, which wraps under itself and never under *head*.
+
+    Wrapped at the edge of the terminal, padding in a signed text could put words of its
+    choice at the start of a line.
+    """
+    width = max(to.width - head.cell_len, 20)
+    lines = Text(visible(value)).wrap(to, width, overflow="fold")
+    for line in lines or [Text()]:
+        to.print(head + line, soft_wrap=True)
+        head = Text(" " * head.cell_len)
+
+
+def _print_field(label: str, value: object) -> None:
+    """Print one signed field of a proposal."""
+    _print_under(Text(f"  {label + ':':<15}"), value, to=console)
+
 
 seal_app = typer.Typer(
     help="NovaSeal cryptographic signing (init, propose, approve, verify).",
@@ -449,7 +479,7 @@ def seal_propose_cmd(
 
     console.print(f"[green]Proposal created:[/green] {proposal_uuid}")
     console.print(f"  capsule: {capsule_id}")
-    console.print(f"  proposer: {proposer_subject}")
+    console.print(f"  proposer: {_shown(proposer_subject)}")
     console.print(f"  policy version: {policy_version}")
     console.print(
         f"  Run [bold]nova seal approve {proposal_uuid} --capsule-id {capsule_id}[/bold] "
@@ -513,7 +543,7 @@ def seal_approve_cmd(
     except typer.Exit:
         raise
     except Exception as exc:  # pragma: no cover
-        err_console.print(f"[red]Error:[/red] Cannot read proposal envelope: {escape(exc)}")
+        err_console.print(f"[red]Error:[/red] Cannot read proposal envelope: {_shown(exc)}")
         raise typer.Exit(code=1)
 
     proposal_pred = signed_object(proposal_payload)
@@ -530,11 +560,11 @@ def seal_approve_cmd(
         raise typer.Exit(code=1)
 
     console.print("\n[bold]Proposal details:[/bold]")
-    console.print(f"  capsule_id:   {escape(proposal_pred.get('capsule_id'))}")
-    console.print(f"  justification: {escape(proposal_pred.get('justification'))}")
-    console.print(f"  proposer:      {escape(proposer_subject)}")
-    console.print(f"  timestamp:     {escape(proposal_pred.get('timestamp'))}")
-    console.print(f"  target_env:    {escape(proposal_pred.get('target_environment'))}")
+    _print_field("capsule_id", proposal_pred.get("capsule_id"))
+    _print_field("justification", proposal_pred.get("justification"))
+    _print_field("proposer", proposer_subject)
+    _print_field("timestamp", proposal_pred.get("timestamp"))
+    _print_field("target_env", proposal_pred.get("target_environment"))
     console.print()
 
     # Confirm
@@ -612,7 +642,7 @@ def seal_approve_cmd(
 
     console.print(f"[green]Approval recorded:[/green] {approval_uuid}")
     console.print(f"  capsule: {capsule_id}")
-    console.print(f"  approver: {approver_subject}")
+    console.print(f"  approver: {_shown(approver_subject)}")
     if log_uuid:
         console.print(f"  rekor log:  {log_uuid}")
     console.print(
@@ -755,11 +785,17 @@ def seal_verify_cmd(
         if result.bypass_used:
             console.print("[yellow]  (bypass active — SoD checks skipped)[/yellow]")
         if result.target_environment:
-            console.print(f"  signed for environment: {escape(result.target_environment)}")
+            _print_under(
+                Text("  signed for environment: "), result.target_environment, to=console
+            )
         _print_replaced(replaced)
         raise typer.Exit(code=0)
     else:
-        err_console.print(f"[red]SoD verification failed:[/red] {escape(result.message)}")
+        _print_under(
+            Text("SoD verification failed:", style="red") + Text(" "),
+            result.message,
+            to=err_console,
+        )
         _print_replaced(replaced)
         sys.exit(result.exit_code)
 
@@ -774,9 +810,10 @@ def _print_replaced(replaced: list[ReplacedDecision]) -> None:
             )
         else:
             what = f"{kept.decision} by {kept.approver_subject} at {kept.timestamp}"
+        # One unbroken line, so that the ids can be copied.
         console.print(
-            f"  replaced approval {escape(kept.approval_uuid or 'without an id')}: {escape(what)}; "
-            f"proposal {escape(kept.proposal_uuid)}",
+            f"  replaced approval {_shown(kept.approval_uuid or 'without an id')}: {_shown(what)}; "
+            f"proposal {_shown(kept.proposal_uuid)}",
             highlight=False, soft_wrap=True,
         )
 
@@ -964,7 +1001,7 @@ def seal_bypass_cmd(
 
     console.print(f"[green]Bypass created:[/green] {bypass_uuid}")
     console.print(f"  capsule:     {capsule_id}")
-    console.print(f"  authorized:  {authorized_by}")
+    console.print(f"  authorized:  {_shown(authorized_by)}")
     console.print(f"  valid until: {valid_until_str}")
     if log_uuid:
         console.print(f"  rekor log:   {log_uuid}")
