@@ -9136,7 +9136,7 @@ nova eval evidence-gate <baseline_id> <candidate_id> \
 | Verdict | When |
 |---|---|
 | `FAIL` | A capsule was altered (for example `evidence_modified`, `signature_invalid`, `seal_removed`), or the ADR-0080 gate finds a significant regression |
-| `UNKNOWN` | Anything is missing or cannot be checked: an experiment or capsule, a seal, a finished capture, a scored item, the same items on both sides, a comparable score config, the calibration of a judge that made a score, the metric on every item on both sides, or enough items to decide |
+| `UNKNOWN` | Anything is missing or cannot be checked: an experiment or capsule, a seal, a finished capture, a scored item, the same items on both sides, a comparable score config, the calibration of a judge that made a score, the metric on every item on both sides, or enough items to decide; or the evidence is ambiguous (see "One score, one result") |
 | `PASS_CANDIDATE` | None of the above, the gate answers `accept_h0`, and the observed pass rate is at least `--p0` |
 
 `PASS_CANDIDATE` is not an approval: a person decides whether to promote.
@@ -9152,7 +9152,17 @@ which no seal covers. It gives `UNKNOWN` (`score_unsigned`) unless you pass
 id of a sealed score, or withdraws a sealed score, gives `UNKNOWN` too.
 
 **One score, one result.** A score that counts for more than one item, or for both experiments, gives
-`UNKNOWN` (`score_repeated`). This includes a capsule that is listed twice and a copy of a capsule.
+`UNKNOWN` (`score_repeated`). This includes a capsule that is listed twice, a copy of a capsule, and
+two capsules with the same `run_id`, even when each has its own scores and its own seal. An item must
+also have one answer, from its own run. Each of these gives `UNKNOWN`:
+
+| Finding | When |
+|---|---|
+| `score_ambiguous` | An item lists more than one effective score for the metric, in any order. A score that a later one supersedes or withdraws does not count |
+| `score_unlisted` | The capsule holds another effective score for the metric with a different value, and the item does not list it |
+| `score_of_another_run` | A score names a `run_id` that is not the capsule's |
+| `run_not_identified` | The capsule has no `run_id`, so a repeated run cannot be ruled out |
+| `run_not_successful` | The capsule's `status` is `failure`, `partial` or `aborted`. The run is reported, not failed: a person decides what it means |
 
 **Scores from a judge** (experimental). A score whose source is `judge` gives `UNKNOWN`
 (`judge_calibration_unknown`) unless the [evaluator card](#nova-eval-card--nova-eval-score-experimental) it
@@ -9854,6 +9864,10 @@ nova experiment compare <baseline_id> <candidate_id> --require-comparable
 `compare` prints both means, the shift and whether it is drift (a 95% confidence interval that
 excludes 0, from 2 paired items up). A shift is reported, never gated: the exit code stays `0`
 however large it is, unless an item scored in the baseline has no score in the candidate (`3`).
+
+**One score per item.** `compare` and `run --baseline` refuse an experiment in which an item has more
+than one effective score for the metric (exit `2`): neither value is chosen. Correct a score by
+superseding it (`nova eval score`), not by adding a second one.
 
 **Item counts.** The record's `item_counts` holds `attempted`, `errored`, `not_evaluated` (the run
 did not error but has no score, for example an item without `expected`) and `scored`;

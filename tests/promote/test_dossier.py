@@ -582,3 +582,18 @@ def test_unreadable_tool_records_are_not_read_as_none(tmp_path: Path) -> None:
     assert dossier.tool_schemas.status == "unreadable"
     assert dossier.tool_permissions.status == "unreadable"
     assert dossier.lineage.status == "unreadable"
+
+
+def test_unanchored_items_are_counted_in_the_gaps(tmp_path: Path) -> None:
+    baseline, base = _experiment(tmp_path, "base")
+    candidate, cand = _experiment(tmp_path, "cand")
+    evaluation = _evaluation(base, cand)
+    gap = f"evaluation: {2 * ITEMS} item capsule(s) not anchored: identity-self-asserted"
+    loose = build_dossier(candidate, baseline, trust=TRUST, evaluation=evaluation)
+    assert gap in loose.gaps
+    assert loose.evaluation.status == "PASS_CANDIDATE"
+    anchored = build_dossier(
+        candidate, baseline, trust=TRUST, evaluation=evaluation,
+        ca_bundle=FIXTURE_KEYS / "proposer_cert.pem",
+    )
+    assert not any("identity-self-asserted" in gap for gap in anchored.gaps)

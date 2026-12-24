@@ -62,9 +62,11 @@ MAX_DEPTH = 100
 #: Ceiling for the running size sum, so it stays a machine-sized integer.
 _SIZE_CEILING = 2**62
 
-#: Longest text whose value is kept, and the most bytes kept in all.
+#: Longest text whose value is kept, and the most bytes and values kept in all. An entry
+#: costs some 300 bytes besides its value, which only the number of entries bounds.
 _KEPT_TEXT_CHARS = 65_536
 _KEPT_BYTES = 16_000_000
+_KEPT_ENTRIES = 10_000
 
 _log = logging.getLogger(__name__)
 
@@ -201,7 +203,7 @@ def _load(stream: str | bytes | IO[str] | IO[bytes], loader_class: type[BoundedS
                 if len(kept) <= _KEPT_BYTES and key not in _kept:
                     _kept[key] = kept
                     _kept_bytes += len(kept)
-                    while _kept_bytes > _KEPT_BYTES:
+                    while _kept_bytes > _KEPT_BYTES or len(_kept) > _KEPT_ENTRIES:
                         _kept_bytes -= len(_kept.popitem(last=False)[1])
             finally:
                 _kept_lock.release()

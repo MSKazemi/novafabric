@@ -313,6 +313,20 @@ def test_what_is_kept_is_bounded(composed: list[int], monkeypatch: pytest.Monkey
     assert _bounded_yaml._kept_bytes <= 1_000  # a long text is not kept
 
 
+def test_the_number_of_kept_texts_is_bounded(
+    composed: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The byte limit does not see what each entry costs besides its value.
+    monkeypatch.setattr(_bounded_yaml, "_KEPT_ENTRIES", 10)
+    for n in range(50):
+        safe_load(f"{n}")
+    kept = _bounded_yaml._kept
+    assert len(kept) == 10
+    assert _bounded_yaml._kept_bytes == sum(map(len, kept.values()))
+    assert safe_load("49") == 49 and len(composed) == 50  # the newest are the ones kept
+    assert safe_load("0") == 0 and len(composed) == 51
+
+
 def test_a_busy_cache_is_passed_by_never_waited_for(
     composed: list[int], monkeypatch: pytest.MonkeyPatch
 ) -> None:

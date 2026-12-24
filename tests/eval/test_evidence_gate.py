@@ -8,6 +8,7 @@ import shutil
 import socket
 import sqlite3
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.x509.oid import NameOID
 from typer.testing import CliRunner
 
+from novafabric.capture._ulid import new_ulid
 from novafabric.capture.finalize import evidence_digests
 from novafabric.cli.main import app
 from novafabric.eval.card import Calibration, EvalCard, JudgeModel, sign_card
@@ -348,7 +350,10 @@ def test_an_item_only_one_side_scored_is_not_a_pass(tmp_path: Path) -> None:
 def test_a_store_record_cannot_stand_in_for_a_sealed_score(tmp_path: Path, second: str) -> None:
     base = _experiment(tmp_path, "base", [True] * 30)
     cand = _experiment(tmp_path, "cand", [False] * 30, second=second)
-    assert _gate(base, cand) == ("FAIL", {"regression"})
+    ambiguous = ("UNKNOWN", {"score_ambiguous"})
+    assert _gate(base, cand) == (
+        ambiguous if second == "exact_match" else ("FAIL", {"regression"})
+    )
     for index in range(30):
         capsule = tmp_path / "cand" / f"i{index}"
         judged, other = read_scores(capsule / SCORES_FILENAME)
@@ -386,3 +391,134 @@ def test_a_capsule_the_caller_cannot_verify_supports_no_pass(tmp_path: Path) -> 
     for side in ("base", "cand"):
         own = tmp_path / side / "i7"
         assert _gate(base, cand, verified=lambda path, own=own: path != own) == unknown
+
+
+_ITEMS = 24
+
+
+def _score(value: bool, **fields: object) -> Score:
+    return Score(
+        subject=_DIGEST,
+        name="exact_match",
+        value=value,
+        value_type=ScoreValueType.BOOLEAN,
+        source=ScoreSource.CODE,
+        evaluator_id="ev",
+        eval_card_digest=_DIGEST,
+        **fields,  # type: ignore[arg-type]
+    )
+
+
+def _runs(
+    tmp_path: Path,
+    tag: str,
+    scores: Callable[[int], list[Score]],
+    *,
+    listed: int | None = None,
+    run_id: Callable[[int], str] = lambda index: f"run-{index}",
+    status: str = "success",
+) -> Path:
+    """Items whose sealed capsules hold *scores*; an item lists the first *listed* of them."""
+    config = _key(tmp_path)
+    runs = []
+    for index in range(_ITEMS):
+        capsule = tmp_path / tag / f"i{index}"
+        capsule.mkdir(parents=True)
+        (capsule / "capsule.yaml").write_text(
+            yaml.safe_dump({"run_id": run_id(index), "status": status})
+        )
+        held = scores(index)
+        for score in held:
+            append_score(capsule / SCORES_FILENAME, score)
+        _seal(capsule, config, tmp_path / "merkle.db")
+        ids = [score.score_id for score in held[:listed]]
+        runs.append(ItemRun(item_id=f"i{index}", capsule_ref=str(capsule), score_ids=ids))
+    return _record(tmp_path, tag, runs)
+
+
+@pytest.mark.parametrize("values", [(True, False), (False, True), (True, True)])
+def test_two_scores_for_one_metric_are_not_a_result(
+    tmp_path: Path, values: tuple[bool, bool]
+) -> None:
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    cand = _runs(tmp_path, "cand", lambda _: [_score(value) for value in values])
+    assert _gate(base, cand) == ("UNKNOWN", {"score_ambiguous"})
+
+
+def test_a_corrected_score_is_one_result(tmp_path: Path) -> None:
+    def corrected(index: int) -> list[Score]:
+        first = _score(False)
+        return [first, _score(True, supersedes=first.score_id)]
+
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    assert _gate(base, _runs(tmp_path, "cand", corrected, listed=1)) == ("PASS_CANDIDATE", set())
+
+
+def test_one_capsule_with_many_scores_is_one_result(tmp_path: Path) -> None:
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    scores = [_score(True) for _ in range(_ITEMS)]
+    _runs(tmp_path, "one", lambda index: scores if index == 0 else [])
+    capsule = tmp_path / "one" / "i0"
+    link = tmp_path / "another-name"
+    link.symlink_to(capsule, target_is_directory=True)
+    runs = [
+        ItemRun(
+            item_id=f"i{index}",
+            capsule_ref=str(link if index % 2 else capsule),
+            score_ids=[score.score_id],
+        )
+        for index, score in enumerate(scores)
+    ]
+    cand = _record(tmp_path, "cand", runs)
+    assert _gate(base, cand) == ("UNKNOWN", {"score_repeated"})
+
+
+def test_one_run_scored_again_is_one_result(tmp_path: Path) -> None:
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    cand = _runs(tmp_path, "cand", lambda _: [_score(True)], run_id=lambda _: "same-run")
+    assert _gate(base, cand) == ("UNKNOWN", {"score_repeated"})
+
+
+@pytest.mark.parametrize("status", ["failure", "partial", "aborted"])
+def test_a_run_that_did_not_succeed_is_reported(tmp_path: Path, status: str) -> None:
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    cand = _runs(tmp_path, "cand", lambda _: [_score(True)], status=status)
+    assert _gate(base, cand) == ("UNKNOWN", {"run_not_successful"})
+
+
+def test_a_contrary_score_the_item_does_not_list_is_reported(tmp_path: Path) -> None:
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    hidden = _runs(tmp_path, "cand", lambda _: [_score(True), _score(False)], listed=1)
+    assert _gate(base, hidden) == ("UNKNOWN", {"score_unlisted"})
+    agrees = _runs(tmp_path, "same", lambda _: [_score(True), _score(True)], listed=1)
+    assert _gate(base, agrees) == ("PASS_CANDIDATE", set())
+
+
+def test_a_score_of_another_run_is_reported(tmp_path: Path) -> None:
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    ids = [new_ulid() for _ in range(_ITEMS)]
+    own = _runs(
+        tmp_path, "own", lambda i: [_score(True, run_id=ids[i])], run_id=lambda i: ids[i]
+    )
+    assert _gate(base, own) == ("PASS_CANDIDATE", set())
+    others = [new_ulid() for _ in range(_ITEMS)]
+    cand = _runs(
+        tmp_path, "cand", lambda i: [_score(True, run_id=ids[i])], run_id=lambda i: others[i]
+    )
+    assert _gate(base, cand) == ("UNKNOWN", {"score_of_another_run"})
+
+
+def test_a_capsule_that_names_no_run_is_reported(tmp_path: Path) -> None:
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    cand = _runs(tmp_path, "cand", lambda _: [_score(True)], run_id=lambda _: "")
+    verdict, codes = _gate(base, cand)
+    assert verdict != "PASS_CANDIDATE" and codes
+
+
+def test_earlier_refusals_stay(tmp_path: Path) -> None:
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    runs = load_experiment(str(_experiment(tmp_path, "cand", [True] * _ITEMS))).runs
+    twice = _record(tmp_path, "twice", [*runs[:-1], runs[0]])
+    assert _gate(base, twice)[0] == "UNKNOWN"
+    lost = [run.model_copy(update={"score_ids": [_score(True).score_id]}) for run in runs]
+    assert _gate(base, _record(tmp_path, "lost", lost)) == ("UNKNOWN", {"evaluation_error"})
