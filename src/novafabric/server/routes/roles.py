@@ -28,6 +28,7 @@ from novafabric.server.rbac import (
     role_assignments_in_force,
 )
 from novafabric.server.rbac_store import LastAdminError
+from novafabric.server.read_limits import MAX_LIST_ROWS
 from novafabric.server.step_up import require_step_up
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -85,11 +86,12 @@ def _list_roles_response(db_path: Path | None) -> dict[str, Any]:
     # deployment reported every row effective while ``require_role`` ignored them.
     # It now asks the exact gate ``require_role`` applies.
     in_force = role_assignments_in_force(db_path=db_path)
-    assignments = rbac_store.list_assignments(db_path=db_path)
-    enriched = [{**row, "effective_now": in_force} for row in assignments]
+    assignments = rbac_store.list_assignments(db_path=db_path, limit=MAX_LIST_ROWS + 1)
+    enriched = [{**row, "effective_now": in_force} for row in assignments[:MAX_LIST_ROWS]]
     return {
         "server_mode": oidc,
         "roles": enriched,
+        "truncated": len(assignments) > MAX_LIST_ROWS,
         "message": "" if in_force else f"Assignments are not in force: {NOT_IN_FORCE_EXPLANATION}",
     }
 

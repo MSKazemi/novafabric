@@ -26,6 +26,7 @@ from novafabric.server.auth import AuthContext
 from novafabric.server.errors import BadRequestError, NotFoundError
 from novafabric.server.key_binding import bound_workspace, enforce_bound_credential
 from novafabric.server.rbac import Role, require_role
+from novafabric.server.read_limits import MAX_LIST_ROWS
 from novafabric.server.step_up import require_step_up
 
 router = APIRouter(prefix="/api-keys", tags=["api-keys"])
@@ -100,12 +101,11 @@ async def list_api_keys(
 ) -> dict[str, Any]:
     """List API keys (admin only) — metadata only, never secrets or hashes."""
     binding = bound_workspace(request, auth)
-    rows = [
-        _with_status(r)
-        for r in api_keys.list_keys(db_path=_db_path(request))
-        if binding is None or r["workspace"] == binding
-    ]
-    return {"api_keys": rows, "total": len(rows)}
+    found = api_keys.list_keys(
+        db_path=_db_path(request), workspace=binding, limit=MAX_LIST_ROWS + 1
+    )
+    rows = [_with_status(r) for r in found[:MAX_LIST_ROWS]]
+    return {"api_keys": rows, "total": len(rows), "truncated": len(found) > MAX_LIST_ROWS}
 
 
 @router.delete("/{key_id}")

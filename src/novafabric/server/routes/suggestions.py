@@ -7,13 +7,18 @@ Used by the dashboard Registry empty-state panel.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import APIRouter, Depends, Query
+from starlette.concurrency import run_in_threadpool
 
 from novafabric.server.auth import AuthContext
 from novafabric.server.deps import get_capsule_dir, get_db_path
 from novafabric.server.rbac import Role, require_role
+from novafabric.server.read_limits import hold_files
+
+if TYPE_CHECKING:
+    from novafabric.registry.suggestion_engine import RegistrationSuggestion
 
 router = APIRouter(prefix="/runs", tags=["suggestions"])
 
@@ -30,16 +35,20 @@ async def get_registration_suggestions(
     Skips assets already present in the registry — the configured one, or the
     default registry when ``server.db_path`` is unset (``db_path`` is then
     ``None``, which the engine reads as "do not filter"). ``total_capsules_analyzed``
-    is the number of capsules read, at most ``capsule_limit``.
+    is the number of capsules read, at most ``capsule_limit``. 413 when a file of one
+    of them is over a read limit: suggestions from the others would read as complete.
     """
     from novafabric._capsule_fs import iter_capsule_dirs
     from novafabric._paths import registry_db_path
-    from novafabric.registry.suggestion_engine import SuggestionEngine
+    from novafabric.registry.suggestion_engine import SuggestionEngine, analyzed_files
 
-    engine = SuggestionEngine()
-    suggestions = engine.analyze_recent(
-        capsule_dir, db_path=db_path or registry_db_path(), limit=capsule_limit
-    )
+    def analyze() -> list[RegistrationSuggestion]:
+        hold_files(capsule_dir, analyzed_files(capsule_dir, capsule_limit))
+        return SuggestionEngine().analyze_recent(
+            capsule_dir, db_path=db_path or registry_db_path(), limit=capsule_limit
+        )
+
+    suggestions = await run_in_threadpool(analyze)
     analyzed = min(capsule_limit, len(iter_capsule_dirs(capsule_dir)))
     return {
         "total_capsules_analyzed": analyzed,

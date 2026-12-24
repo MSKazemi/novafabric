@@ -27,6 +27,7 @@ from novafabric.server.pagination import (
     parse_cursor,
 )
 from novafabric.server.rbac import Role, require_role
+from novafabric.server.read_limits import MAX_LIST_ROWS
 
 router = APIRouter(prefix="/lineage", tags=["lineage"])
 
@@ -179,14 +180,17 @@ async def blast_radius(
     from novafabric.lineage._store import LineageStore
 
     store = LineageStore(db_path=db_path)
-    results = store.blast_radius(ref, kind, depth)
-    nodes = _to_nodes(results)
+    results = store.blast_radius(ref, kind, depth, limit=MAX_LIST_ROWS + 1)
+    more = len(results) > MAX_LIST_ROWS
+    nodes = _to_nodes(results[:MAX_LIST_ROWS])
     return {
         "ref": ref,
         "kind": kind,
         "depth": depth,
         "nodes": nodes,
-        "truncated": store.cut_by_depth(ref, kind, depth, downstream=True),
+        "truncated": more
+        or store.cut_by_depth(ref, kind, depth, downstream=True, limit=MAX_LIST_ROWS + 1),
+        "nodes_truncated": more,  # over the row limit, which a greater depth cannot help
     }
 
 
@@ -206,14 +210,17 @@ async def provenance(
     from novafabric.lineage._store import LineageStore
 
     store = LineageStore(db_path=db_path)
-    results = store.provenance(ref, kind, depth)
-    nodes = _to_nodes(results)
+    results = store.provenance(ref, kind, depth, limit=MAX_LIST_ROWS + 1)
+    more = len(results) > MAX_LIST_ROWS
+    nodes = _to_nodes(results[:MAX_LIST_ROWS])
     return {
         "ref": ref,
         "kind": kind,
         "depth": depth,
         "nodes": nodes,
-        "truncated": store.cut_by_depth(ref, kind, depth),
+        "truncated": more
+        or store.cut_by_depth(ref, kind, depth, limit=MAX_LIST_ROWS + 1),
+        "nodes_truncated": more,  # over the row limit, which a greater depth cannot help
     }
 
 

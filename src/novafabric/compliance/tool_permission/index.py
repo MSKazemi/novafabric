@@ -128,15 +128,27 @@ class PermissionEventIndex:
     # Query
     # ------------------------------------------------------------------
 
-    def query_by_capsule(self, capsule_id: str) -> list[ToolPermissionEvent]:
-        """Return all events for a given capsule."""
+    def query_by_capsule(
+        self, capsule_id: str, *, limit: int | None = None
+    ) -> list[ToolPermissionEvent]:
+        """Return the events of a capsule in the order recorded, at most *limit*."""
         if self._conn is None:
             raise RuntimeError("PermissionEventIndex is not open; call open() first")
         rows = self._conn.execute(
-            "SELECT raw_json FROM tool_permission_idx WHERE capsule_id = ?",
-            (capsule_id,),
+            "SELECT raw_json FROM tool_permission_idx WHERE capsule_id = ?"
+            " ORDER BY rowid LIMIT ?",
+            (capsule_id, -1 if limit is None else limit),
         ).fetchall()
         return [ToolPermissionEvent.model_validate_json(row[0]) for row in rows]
+
+    def count_by_capsule(self, capsule_id: str) -> int:
+        """The number of events recorded for a capsule."""
+        if self._conn is None:
+            raise RuntimeError("PermissionEventIndex is not open; call open() first")
+        row = self._conn.execute(
+            "SELECT COUNT(*) FROM tool_permission_idx WHERE capsule_id = ?", (capsule_id,)
+        ).fetchone()
+        return int(row[0])
 
     def query_by_tool_and_decision(
         self, tool_name: str, decision: str

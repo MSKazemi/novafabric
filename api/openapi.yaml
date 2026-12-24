@@ -1821,7 +1821,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
-          description: The request body exceeds the configured size limit.
+          description: The request body, or a capsule file the route reads, exceeds
+            a size limit.
         '422':
           content:
             application/json:
@@ -2176,6 +2177,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
           description: The request conflicts with the current state of the resource.
+        '413':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request body, or a capsule file the route reads, exceeds
+            a size limit.
         '422':
           content:
             application/json:
@@ -2257,6 +2265,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
           description: The request conflicts with the current state of the resource.
+        '413':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request body, or a capsule file the route reads, exceeds
+            a size limit.
         '422':
           content:
             application/json:
@@ -2761,7 +2776,10 @@ paths:
 
         ``None``, which the engine reads as "do not filter"). ``total_capsules_analyzed``
 
-        is the number of capsules read, at most ``capsule_limit``.'
+        is the number of capsules read, at most ``capsule_limit``. 413 when a file
+        of one
+
+        of them is over a read limit: suggestions from the others would read as complete.'
       operationId: get_registration_suggestions_v0_runs_suggest_register_get
       parameters:
       - in: query

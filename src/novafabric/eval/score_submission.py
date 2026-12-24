@@ -109,7 +109,7 @@ _SHA256_HEX_RE = re.compile(r"sha256:[0-9a-f]{64}")
 
 #: Top-level capsule evidence files scanned for recorded ``sha256:`` digests
 #: (bounded: one read per file, no recursion into inputs/ or outputs/).
-_EVIDENCE_GLOBS = ("*.jsonl", "*.json", "*.yaml", "*.lock")
+EVIDENCE_GLOBS = ("*.jsonl", "*.json", "*.yaml", "*.lock")
 
 
 # ── Errors (named, mapped to transport codes by the callers) ──────────────────
@@ -259,7 +259,7 @@ def capsule_known_digests(capsule_dir: str | Path) -> set[str]:
             read_capsule_file(root, "capsule.yaml", operation="score submission")
         ).hexdigest(),
     }
-    for pattern in _EVIDENCE_GLOBS:
+    for pattern in EVIDENCE_GLOBS:
         for path in sorted(root.glob(pattern)):
             # Never through a link or into a FIFO (novafabric._capsule_fs).
             text = read_capsule_text_or_none(

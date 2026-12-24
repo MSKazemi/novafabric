@@ -485,21 +485,21 @@ def verify_key(
 
 
 def list_keys(
-    *, db_path: Path | None = None, limit: int | None = None
+    *, db_path: Path | None = None, limit: int | None = None, workspace: str | None = None
 ) -> list[dict[str, Any]]:
     """Return key metadata rows — never secrets, never hashes.
 
     ``limit`` (optional, additive) bounds the read at the SQL layer
     (ADR-0199); ``None`` keeps the historical return-everything behavior.
+    ``workspace`` keeps the keys of that workspace only, before the limit.
     """
     conn = _get_conn(db_path)
     try:
-        sql = f"SELECT {_LIST_COLUMNS} FROM api_keys ORDER BY created_at"
-        params: tuple[int, ...] = ()
-        if limit is not None:
-            sql += " LIMIT ?"
-            params = (int(limit),)
-        rows = conn.execute(sql, params).fetchall()
+        rows = conn.execute(
+            f"SELECT {_LIST_COLUMNS} FROM api_keys WHERE ? IS NULL OR workspace = ?"
+            " ORDER BY created_at LIMIT ?",
+            (workspace, workspace, -1 if limit is None else int(limit)),
+        ).fetchall()
     finally:
         conn.close()
     out: list[dict[str, Any]] = []

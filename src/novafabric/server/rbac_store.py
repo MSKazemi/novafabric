@@ -105,12 +105,15 @@ def get_assigned_by(
         conn.close()
 
 
-def list_assignments(*, db_path: Path | None = None) -> list[dict[str, str]]:
-    """Return all role assignments."""
+def list_assignments(
+    *, db_path: Path | None = None, limit: int | None = None
+) -> list[dict[str, str]]:
+    """Return the role assignments: all of them, or at most *limit*."""
     conn = _get_conn(db_path)
     try:
         rows = conn.execute(
-            "SELECT subject, role, assigned_by, assigned_at FROM role_assignments"
+            "SELECT subject, role, assigned_by, assigned_at FROM role_assignments LIMIT ?",
+            (-1 if limit is None else limit,),
         ).fetchall()
         return [dict(row) for row in rows]
     finally:

@@ -60,7 +60,7 @@ _ERROR_DESCRIPTIONS: dict[int, str] = {
     404: "The requested resource does not exist.",
     409: "The request conflicts with the current state of the resource.",
     412: "A precondition on the request was not met.",
-    413: "The request body exceeds the configured size limit.",
+    413: "The request body, or a capsule file the route reads, exceeds a size limit.",
 }
 
 

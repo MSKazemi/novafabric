@@ -39,6 +39,7 @@ from novafabric.server.pagination import (
     parse_cursor,
 )
 from novafabric.server.rbac import Role, require_role
+from novafabric.server.read_limits import MAX_LIST_ROWS
 
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
 
@@ -147,12 +148,11 @@ async def list_webhooks(
 ) -> dict[str, Any]:
     """List subscriptions (admin, auditor) — metadata only, never secrets."""
     binding = bound_workspace(request, auth)
-    rows = [
-        _served(row)
-        for row in store.list_webhooks(db_path=_db_path(request))
-        if binding is None or row["workspace"] == binding
-    ]
-    return {"webhooks": rows, "total": len(rows)}
+    found = store.list_webhooks(
+        db_path=_db_path(request), workspace=binding, limit=MAX_LIST_ROWS + 1
+    )
+    rows = [_served(row) for row in found[:MAX_LIST_ROWS]]
+    return {"webhooks": rows, "total": len(rows), "truncated": len(found) > MAX_LIST_ROWS}
 
 
 @router.get("/{hook_id}")
