@@ -456,3 +456,25 @@ def test_unknown_top_level_key_rejected_by_schema() -> None:
     assert list(  # metric/unit conditional binding enforced
         _VALIDATOR.iter_errors({**base, "unit": {"kind": "score", "name": "gaia"}})
     )
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [b"\xff\xfe\n", b"[" * 200_000 + b"\n"],
+    ids=["not-utf-8", "nested-too-deep"],
+)
+def test_capsule_with_damaged_calls_is_skipped_not_fatal(
+    make_capsule: CapsuleFactory,
+    capsule_dir: Path,
+    model_call: RecordFactory,
+    damage: bytes,
+) -> None:
+    make_capsule("run-a", created_at="2026-07-10T08:00:00Z",
+                 model_calls=[model_call(cost=0.02)])
+    bad = make_capsule("run-bad", created_at="2026-07-10T09:00:00Z",
+                       model_calls=[model_call(cost=0.5)])
+    (bad / "model-calls.jsonl").write_bytes(damage)
+    report = _build(capsule_dir, metric="cost", since=SINCE, until=UNTIL)
+    assert report["capsule_count"] == 1
+    assert report["skipped_count"] == 1
+    assert any("run-bad" in w for w in report["warnings"])

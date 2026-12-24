@@ -481,6 +481,14 @@ def _read_import_record(capsule_dir: Path) -> dict[str, Any]:
     return loaded if isinstance(loaded, dict) else {}
 
 
+def _source_total(kept: object, key: str) -> int | None:
+    """A sample total the imported log stated, if the import record holds one."""
+    value = kept.get(f"results.{key}") if isinstance(kept, dict) else None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
 @sealed_export("capsule")
 def export_inspect_log(capsule: str | Path) -> dict[str, Any]:
     """Export a capsule's ``scores.jsonl`` as an Inspect-compatible JSON log dict.
@@ -488,7 +496,9 @@ def export_inspect_log(capsule: str | Path) -> dict[str, Any]:
     A capsule without a score log exports a valid, honest, empty log (additive-
     first). When the capsule was itself imported from Inspect, the preserved
     ``org.inspect`` header (task/model/run id) is restored so the Inspect-native
-    header portion round-trips.
+    header portion round-trips. So are its sample totals: a sample that errored
+    before it was scored has no score here, and counting only scored samples would
+    make an incomplete run read as a complete one.
     """
     capsule_dir = Path(capsule)
     if not capsule_dir.is_dir():
@@ -565,6 +575,9 @@ def export_inspect_log(capsule: str | Path) -> dict[str, Any]:
             }
         )
 
+    total = _source_total(kept, "total_samples")
+    completed = _source_total(kept, "completed_samples")
+
     return {
         "version": prov.get("log_version", SUPPORTED_LOG_VERSIONS[-1]),
         "status": status if isinstance(status, str) else "success",
@@ -583,8 +596,9 @@ def export_inspect_log(capsule: str | Path) -> dict[str, Any]:
         },
         "plan": {"name": "plan", "steps": []},
         "results": {
-            "total_samples": len(samples),
-            "completed_samples": len(samples),
+            # Scores added after the import can name samples the source did not have.
+            "total_samples": len(samples) if total is None else max(total, len(samples)),
+            "completed_samples": len(samples) if completed is None else completed,
             "scores": results_scores,
         },
         "stats": {"started_at": "", "completed_at": ""},

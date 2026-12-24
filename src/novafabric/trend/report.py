@@ -31,9 +31,15 @@ from pathlib import Path
 from typing import Any
 
 from novafabric.query.engine import QueryIndex
-from novafabric.query.errors import QueryIndexError, QueryParseError
+from novafabric.query.errors import QueryParseError
 from novafabric.query.executor import _aggregate_values, resolve_time_window
-from novafabric.query.indexer import CallRow, IndexRows, ScoreRow, scan_capsule
+from novafabric.query.indexer import (
+    UNUSABLE_CAPSULE_ERRORS,
+    CallRow,
+    IndexRows,
+    ScoreRow,
+    scan_capsule,
+)
 from novafabric.query.model import Predicate
 from novafabric.query.parser import validate_query_object
 from novafabric.trend.errors import TrendError, TrendUsageError
@@ -139,7 +145,7 @@ def _scan_tolerant(
             continue
         try:
             scanned = scan_capsule(child)
-        except QueryIndexError as exc:
+        except UNUSABLE_CAPSULE_ERRORS as exc:
             skipped += 1
             warnings.append(f"skipped unreadable capsule '{child.name}': {exc}")
             continue
