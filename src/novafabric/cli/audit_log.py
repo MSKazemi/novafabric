@@ -50,8 +50,8 @@ def _say_unreadable(count: int, first: list[int], left_out_of: str) -> None:
     lines = ", ".join(map(str, first))
     more = ", …" if count > len(first) else ""
     err_console.print(
-        f"[yellow]![/yellow] {count} line(s) could not be read and "
-        f"are not in the {left_out_of}: line(s) {lines}{more}",
+        f"[yellow]![/yellow] {escape(count)} line(s) could not be read and "
+        f"are not in the {escape(left_out_of)}: line(s) {escape(lines)}{escape(more)}",
         highlight=False,
         soft_wrap=True,
     )
@@ -59,7 +59,7 @@ def _say_unreadable(count: int, first: list[int], left_out_of: str) -> None:
 
 def _say_unreadable_now(lineno: int) -> None:
     err_console.print(
-        f"[yellow]![/yellow] line {lineno} could not be read and is not in the stream",
+        f"[yellow]![/yellow] line {escape(lineno)} could not be read and is not in the stream",
         highlight=False,
         soft_wrap=True,
     )
@@ -360,7 +360,7 @@ def tail_cmd(
     _say_unreadable(result.unreadable_count, result.unreadable_lines, "stream")
     if result.unterminated_line is not None:
         err_console.print(
-            f"[yellow]![/yellow] line {result.unterminated_line} has no line ending yet "
+            f"[yellow]![/yellow] line {escape(result.unterminated_line)} has no line ending yet "
             "and is not in the stream",
             highlight=False,
             soft_wrap=True,
