@@ -272,16 +272,18 @@ class RequestsHook:
         except Exception as exc:  # noqa: BLE001 -- capture must never block the workload
             note_capture_failure(_LIBRARY, MODEL_CALLS_STREAM, exc)
             return None, None
-        if _is_redirected(prepared_request):
-            # A hop is the call already counted, whether ``send`` follows the redirect or
-            # the workload sends ``response.next``.
-            earlier = take_hop(prepared_request, url)
-            if earlier is not None:
-                return None, earlier
-        return None, note_unlisted_model_call(
-            _LIBRARY, getattr(prepared_request, "method", ""), url,
-            lambda: getattr(prepared_request, "body", None),
-        )
+        with fail_open(_LIBRARY, MODEL_CALLS_STREAM):
+            if _is_redirected(prepared_request):
+                # A hop is the call already counted, whether ``send`` follows the redirect
+                # or the workload sends ``response.next``.
+                earlier = take_hop(prepared_request, url)
+                if earlier is not None:
+                    return None, earlier
+            return None, note_unlisted_model_call(
+                _LIBRARY, getattr(prepared_request, "method", ""), url,
+                lambda: getattr(prepared_request, "body", None),
+            )
+        return None, None
 
     def _wrapped_send(
         self, prepared_request: Any, original: Any = None, **kwargs: Any
